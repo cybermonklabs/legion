@@ -197,7 +197,10 @@ const pageApprovalPill: Record<keyof typeof approvalPill, string> = {
  * lets a long document name break, and so drops the pill's min-content width to something a
  * narrow row can hold. Both utilities belong to this one string rather than being appended by a
  * host, for the reason `pillShapeClassName` records above: two conflicting Tailwind utilities
- * are settled by the generated CSS's order, not the attribute's.
+ * are settled by the generated CSS's order, not the attribute's. The one exception is the phone
+ * reading view's 44 px strip (`ApprovalChip`'s `fitStrip`, `RequestAwaits`), one line that must
+ * hold four controls at 320 px: there the label ends in an ellipsis inside its own element, and
+ * the whole label is the chip's `title` and accessible name.
  *
  * `compact` is the new issue page header's: the prototype's `.pill`, 12 px type on an 18 px
  * line inside its rule, and 24 px tall at every width, the height of every other control on

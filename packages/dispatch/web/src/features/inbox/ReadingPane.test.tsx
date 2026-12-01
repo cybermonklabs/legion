@@ -755,12 +755,14 @@ function expectApprovedSpecChip(container: HTMLElement): void {
   expect(chip).toHaveAttribute("aria-haspopup", "dialog");
 }
 
-function expectWaitingMark(mark: HTMLElement, label: string, readOut = label): void {
+function expectWaitingMark(mark: HTMLElement, label: string, readOut = label): HTMLElement {
   const pill = within(mark).getByTitle(readOut);
   expect(pill).toHaveAttribute("data-request-awaits");
-  expect(pill.firstChild?.textContent).toBe(label);
-  expect(pill).toHaveTextContent(readOut);
+  const shown = pill.querySelectorAll(":scope > :not(.sr-only)");
+  expect(Array.from(shown, (part) => part.textContent).join("")).toBe(label);
+  expect(pill.textContent).toBe(readOut);
   expect(within(mark).queryByRole("button")).not.toBeInTheDocument();
+  return pill;
 }
 
 function expectUnknownSecondDocument(menu: HTMLElement): void {
@@ -808,8 +810,10 @@ test("the strip of an approval of one document keeps its chip, which opens the d
     expectMore(menu, { approve: true, earlier: false });
     const headerChip = within(menu).getByRole("button", { name: "Awaiting approval" });
     expect(headerChip).toHaveAttribute("aria-haspopup", "dialog");
+    expect(headerChip).not.toHaveAttribute("title");
     const chip = within(mark).getByRole("button", { name: "Awaiting approval" });
     expect(chip).toHaveAttribute("aria-haspopup", "dialog");
+    expect(chip).toHaveAttribute("title", "Awaiting approval");
     expect(mark.querySelector("[data-request-awaits]")).toBeNull();
     await userEvent.setup().click(chip);
     expect(screen.getByRole("dialog", { name: "Reviews" })).toHaveTextContent("No reviews yet.");
@@ -885,7 +889,9 @@ test("the strip names the one document of an approval that waits", () => {
     },
   });
   try {
-    expectWaitingMark(mark, "Verification v2", "Verification v2 awaits you");
+    const pill = expectWaitingMark(mark, "Verification v2", "Verification v2 awaits you");
+    expect(within(pill).getByText("Verification")).toHaveClass("truncate");
+    expect(within(pill).getByText("v2")).toHaveClass("shrink-0");
     expectMore(menu, { approve: true, earlier: false });
     expectApprovedSpecChip(menu);
   } finally {

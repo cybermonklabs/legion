@@ -11,6 +11,7 @@ import {
 import { inboxQuery } from "../../api/queries";
 import type { Artifact, ArtifactApproval } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
+import { TruncatedText } from "../../components/TruncatedText";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -403,6 +404,9 @@ export interface ApprovalChipProps {
    *  alone. Every other host draws both, the default. */
   approve?: boolean;
   artifact: Artifact;
+  /** The phone Inbox strip can shorten the label to one line with an ellipsis. The button keeps
+   *  the full label as its accessible name and title. */
+  fitStrip?: boolean;
   /** `header`: shown on the document header, with an approval-state chip.
    * `list` (default): shown in a compact list row. */
   variant?: "header" | "list";
@@ -446,6 +450,7 @@ export function ApprovalChip({
   actionsDocument,
   approve = true,
   artifact,
+  fitStrip = false,
   keepActionsTogether = false,
   layout = "inline",
   onReviewed,
@@ -586,28 +591,36 @@ export function ApprovalChip({
               : `${approveLabel} ${actionsDocument}`,
           requestChanges: `${requestChangesLabel} ${page.CONTROL_LABELS.approval_request_changes_to} ${actionsDocument}`,
         };
+  const label = approvalLabel(approval, page?.CONTROL_LABELS.approval_latest);
 
   return (
     <div
-      className={layout === "contents" ? "contents" : "inline-flex flex-wrap items-center gap-2"}
+      className={
+        layout === "contents"
+          ? "contents"
+          : `inline-flex ${fitStrip ? "min-w-0" : "flex-wrap"} items-center gap-2`
+      }
       ref={chipRef}
     >
       <button
         aria-haspopup="dialog"
-        className={approvalPillClassName(approval.state, size, page !== null)}
+        // The strip can shrink the button below the 44 px touch floor in styles.css.
+        className={`${approvalPillClassName(approval.state, size, page !== null)}${fitStrip ? " min-w-0!" : ""}`}
         // Inside `NoTooltips`, the document whose approval this is, which an approval request's
         // own address puts the focus on.
         data-approval-artifact={page === null ? undefined : artifact.id}
         onClick={() => setReviewsOpen(true)}
         ref={chipButton}
         title={
-          tooltips && approval.state === "stale"
-            ? `Approved at version ${approval.version}; the latest version is ${approval.latest_version}`
-            : undefined
+          fitStrip
+            ? label
+            : tooltips && approval.state === "stale"
+              ? `Approved at version ${approval.version}; the latest version is ${approval.latest_version}`
+              : undefined
         }
         type="button"
       >
-        {approvalLabel(approval, page?.CONTROL_LABELS.approval_latest)}
+        {fitStrip ? <TruncatedText className="min-w-0">{label}</TruncatedText> : label}
       </button>
       {variant === "header" && showActions ? (
         <ActionsGroup together={keepActionsTogether}>

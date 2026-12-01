@@ -36,10 +36,12 @@ export interface PhoneMore {
 }
 
 /** The open item's title on a phone's strip: the issue, document or session it belongs to, as
- *  the list's row names it, on one line that ends in an ellipsis. */
+ *  the list's row names it, on one line that ends in an ellipsis. Its flex basis of 0 gives it
+ *  only the room the strip leaves beside the mark, so it gives way first, and its 24 px minimum
+ *  keeps the key's ellipsis drawn before the mark starts to give way. */
 function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
   return (
-    <div className="flex min-w-0 flex-1 items-center" data-inbox-reading-title="">
+    <div className="flex min-w-6 flex-1 items-center" data-inbox-reading-title="">
       {row.kind === "ask" ? (
         <InboxOwnerLink ask={row.ask} fitStrip rowOwner={false} />
       ) : (
@@ -79,12 +81,11 @@ const SCROLL_SLACK = 4;
  * the whole height, scrolling in itself with its answer box, under one strip of 44 px that lies
  * over its top. In this order, which is also the order of the focus and of a screen reader:
  *
- * - **Strip**, one line that never wraps: Back, the item's title, which is the one element that
- *   shortens, the item's marks (`StripMark`: a question's urgency, an approval's state), the
- *   previous and the next item, and **More**. Each control is a shape and no word
- *   (`phoneControl`). It slides away as the reader scrolls the item down and comes back as they
- *   scroll up or as the focus enters it; it stays while More is open, and each row opens with it
- *   in place.
+ * - **Strip**, one line that never wraps: Back, the item's title, the item's marks (`StripMark`:
+ *   a question's urgency or an approval's state), Previous, Next, and **More**. The title shortens
+ *   first, then the approval mark shortens if needed. The four buttons keep their
+ *   width and show shapes rather than words (`phoneControl`). The strip slides away on scroll
+ *   down and returns on scroll up or focus. It stays while More is open and shows for each new row.
  * - **More**: the pane head's controls (`PaneHead`), in a panel over the item under the strip. A
  *   press outside it, a scroll down, a step to another row, and the head's own moves in the item
  *   (Skip to the answer, Next change) close it. A control's refusal or dialog stays in it while it
@@ -218,7 +219,7 @@ export function PhoneReadingView({
           <PhoneShape shape="back" />
         </button>
         <ReadingViewTitle row={row} />
-        <span className="flex shrink-0 items-center gap-1 empty:hidden" ref={setMark} />
+        <span className="flex min-w-0 items-center gap-1 empty:hidden" ref={setMark} />
         <button
           aria-label="Previous item"
           className={phoneControl}
