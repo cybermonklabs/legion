@@ -315,3 +315,68 @@ func TestOwedNewsOwesEachAgentWhatItHasNotTaken(t *testing.T) {
 		t.Fatalf("q is owed %+v, want nothing: its own record took version 5", got)
 	}
 }
+
+// A member that runs no step is weighed on every record of its agents, folded into one: each
+// step's highest version any of them took, and the opening owed only where every one of them owes
+// it. A merged child whose accepting start wrote the issue's own record at spec 3, and whose
+// implementer took spec 4 in its retro, owes nothing of spec 4, so the criteria the root approves
+// then leave it not concerned, not merged. A done root whose own record took spec 5 and whose
+// implementer took criteria 2 took both. A done child whose own record took the opening while its
+// implementer's still owes it took the opening. A done child none of whose records took spec 5 is
+// still owed it, and names its phase.
+func TestOwedNewsWeighsAMemberThatRunsNoStepOnEveryRecordOfItsAgents(t *testing.T) {
+	child := "LEGION-101"
+	took := func(issue string, agent claim.Agent, versions map[DesignStep]int) DesignTold {
+		told := holderTook(issue, versions)
+		told.Agent = agent
+		return told
+	}
+	steps := []DesignStep{DesignStepSpec, DesignStepCriteria}
+	architect := architectTook(map[DesignStep]int{DesignStepSpec: 5, DesignStepCriteria: 2})
+	doneChild := newsMember(child, phase.Done)
+	doneRoot := newsMember(newsRoot, phase.Done)
+	for _, tc := range []struct {
+		name  string
+		facts NewsFacts
+		want  TreeNews
+	}{
+		{
+			name: "a merged child whose implementer took the approved spec",
+			facts: NewsFacts{Steps: steps, Gates: newsRows(newsGate(DesignStepSpec, 4, 4), newsGate(DesignStepCriteria, 2, 2)),
+				Members: []Issue{doneChild}, Merged: map[string]bool{child: true},
+				Told: []DesignTold{architect, took(child, "", map[DesignStep]int{DesignStepSpec: 3, DesignStepCriteria: 1}),
+					took(child, "implementer", map[DesignStep]int{DesignStepSpec: 4, DesignStepCriteria: 1})}},
+			want: TreeNews{Untold: map[string]UntoldReason{child: UntoldNotConcerned}},
+		},
+		{
+			name: "a done root whose records each took one step's approved version",
+			facts: NewsFacts{Steps: steps, Gates: newsRows(newsGate(DesignStepSpec, 5, 5), newsGate(DesignStepCriteria, 2, 2)),
+				Members: []Issue{doneRoot},
+				Told: []DesignTold{architect, took(newsRoot, "", map[DesignStep]int{DesignStepSpec: 5, DesignStepCriteria: 1}),
+					took(newsRoot, "implementer", map[DesignStep]int{DesignStepSpec: 4, DesignStepCriteria: 2})}},
+			want: TreeNews{Untold: map[string]UntoldReason{newsRoot: UntoldTaken}},
+		},
+		{
+			name: "a done child one of whose records took the opening",
+			facts: NewsFacts{Steps: steps, Gates: newsRows(newsGate(DesignStepSpec, 5, 5), newsGate(DesignStepCriteria, 2, 2)),
+				Members: []Issue{doneChild},
+				Told: []DesignTold{architect, took(child, "", map[DesignStep]int{DesignStepSpec: 5, DesignStepCriteria: 2}),
+					owingTheOpening(took(child, "implementer", map[DesignStep]int{DesignStepSpec: 5, DesignStepCriteria: 2}))}},
+			want: TreeNews{Untold: map[string]UntoldReason{child: UntoldTaken}},
+		},
+		{
+			name: "a done child none of whose records took the approved spec",
+			facts: NewsFacts{Steps: steps, Gates: newsRows(newsGate(DesignStepSpec, 5, 5), newsGate(DesignStepCriteria, 2, 2)),
+				Members: []Issue{doneChild},
+				Told: []DesignTold{architect, took(child, "", map[DesignStep]int{DesignStepSpec: 3}),
+					took(child, "implementer", map[DesignStep]int{DesignStepSpec: 4}), took(child, "tester", map[DesignStep]int{DesignStepSpec: 4})}},
+			want: TreeNews{Untold: map[string]UntoldReason{child: UntoldDone}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := OwedNews(tc.facts); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("OwedNews = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}

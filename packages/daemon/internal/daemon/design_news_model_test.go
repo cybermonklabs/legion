@@ -49,7 +49,7 @@ import (
 // phase task that tells it and completes in that turn, and the reviewer, a fresh agent of the run,
 // starts from the tester's record as every reader reads it, the tester's credit, not final while the
 // tester's turn runs, copied onto the reviewer's record and bound to the tester's confirmation
-// (record.Store.BaselineTold); a person approves another version, and the reviewer's phase start
+// (record.Store.BaselineAgentTold); a person approves another version, and the reviewer's phase start
 // tells that one from there. A seed makes two: the first tester's turn ends in a provider error once
 // the reviewer has taken that news to its result, which gives the tester's credit back on the
 // tester's record and the reviewer's copy of it, so the reviewer is owed the tester's version again;
@@ -376,7 +376,7 @@ type newsModelRecord struct {
 	// from the seed, or once a write for an agent with no record of its own makes it.
 	written bool
 	// base is the version the record started the run from: for an agent's own record what its entry
-	// wrote (record.Store.BaselineTold), the version approved then for the first entry of a run and
+	// wrote (record.Store.BaselineAgentTold), the version approved then for the first entry of a run and
 	// the record of the agent before it as every reader read it for each later one, less each credit
 	// of that record it inherited that has been given back since (inherited), and, for the entry a
 	// re-admission's promotion made while the clear left no gate, newsModelUnknown until the
@@ -399,7 +399,7 @@ type newsModelRecord struct {
 	inherited *newsModelInherited
 }
 
-// newsModelInherited is what a fresh agent's record took at its entry (record.Store.BaselineTold)
+// newsModelInherited is what a fresh agent's record took at its entry (record.Store.BaselineAgentTold)
 // from the record it started from, as that record stood: its start and final credits (base) and
 // whether it was told the opening it held (told), number seq, as stored; and the credit of each
 // confirmed delivery whose turn had not run on it, copied and bound to that confirmation (credits).
@@ -761,7 +761,7 @@ func (m *newsModel) toldRows() map[toldKey]record.DesignTold {
 // newNewsModel builds seed's run: the root in implementing and its child in testing at version 4
 // of the root's spec, every audience having taken 4, the child's reviewer brought into reviewing
 // and between turns, holding nothing. The reviewer's entry wrote its own record from the child's
-// own, at 4 (record.Store.BaselineTold: no step of its task ran before it), and the tester has none.
+// own, at 4 (record.Store.BaselineAgentTold: no step of its task ran before it), and the tester has none.
 // The child's tester and the root's architect have no claim until a step starts one. The review
 // history names, for each version, the one below it: every version of a run is approved when it is
 // saved.

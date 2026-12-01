@@ -92,7 +92,7 @@ func TestEachOpenStepSettlesTheOpeningOfItsOwnAgent(t *testing.T) {
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		records := record.NewStore()
 		for _, agent := range []claim.Agent{implementer, reviewer} {
-			if err := records.BaselineTold(t.Context(), tx, gatedRoot, record.AudienceHolder, record.ToldAgent{Name: agent}, gatedRoot, at); err != nil {
+			if err := records.BaselineAgentTold(t.Context(), tx, gatedRoot, record.ToldAgent{Name: agent}, gatedRoot, at); err != nil {
 				return err
 			}
 		}

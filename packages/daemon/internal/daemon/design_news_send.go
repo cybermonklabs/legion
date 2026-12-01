@@ -553,16 +553,15 @@ func (n newsRecorded) carriedChange(item record.DeliveryNewsItem) (workflow.News
 }
 
 // memberDraft is one member of a tree as the root architect's summary reads it before the change
-// sets are read, once for each of its agents owed news and once where none is: its record, the
-// agent its line speaks of (agent, record.MemberNews.Agent), how it is told (memberTelling: its
-// state, and the issue whose architect holds it in accepting where that is not the tree root's),
-// for an agent owed news, the items its record is owed now (record.OwedNews) and whether its record
-// owes the opening, and, for a member the root architect answers itself (workflow.NewsYouAnswer),
-// the phases a move back of it reaches (moveBackOf), which its line names.
+// sets are read, once for each of its agents owed news and once where none is: its record, how it
+// is told (memberTelling: its state, and the issue whose architect holds it in accepting where that
+// is not the tree root's), for an agent owed news, the items its record is owed now
+// (record.OwedNews) and whether its record owes the opening, and, for a member the root architect
+// answers itself (workflow.NewsYouAnswer), the phases a move back of it reaches (moveBackOf), which
+// its line names.
 type memberDraft struct {
 	memberTelling
 	issue       record.Issue
-	agent       claim.Agent
 	owed        []record.NewsItem
 	openingOwed bool
 	back        []phase.Phase
@@ -648,7 +647,7 @@ func readTreeMembers(ctx context.Context, tx pgx.Tx, records record.Store, steps
 				continue
 			}
 			key := toldKey{news.Issue, record.AudienceHolder, news.Agent}
-			draft := memberDraft{memberTelling: told[key], issue: member, agent: news.Agent, owed: news.Items,
+			draft := memberDraft{memberTelling: told[key], issue: member, owed: news.Items,
 				openingOwed: record.ToldRow(facts.Told, member.Key, record.AudienceHolder, news.Agent).OpeningOwed}
 			if draft.state == workflow.NewsYouAnswer {
 				if !backRead {

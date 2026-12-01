@@ -3620,11 +3620,11 @@ Under a `gates.design` list that names `criteria`, the earlier release holds suc
 Under `off`, neither release holds a tree on a `criteria` row.
 So under either of those two settings, a tree that the read names needs no park.
 The second cost is the told rows of a cleared generation: this release deletes the `design_news_told` rows of an issue when it clears the issue's generation, and the earlier release does not know that table.
-So an issue that re-enters the workflow during the rollback keeps its old generation's rows, and after the roll forward `BaselineTold` leaves an existing row as it is.
+So an issue that re-enters the workflow during the rollback keeps its old generation's rows, and after the roll forward `BaselineTold` leaves an existing architect's row as it is, and `BaselineAgentTold` an agent's record written for that agent's session or for none.
 The new generation's holders are then owed news of versions their work never stood on, and each gets one news task for them, which it reads against its work.
 The third cost is work that first starts while the earlier release runs.
 An issue can enter its first working phase, and a tree's gate can open for the first time, during the rollback, and the earlier release writes no told row for either.
-This release writes those rows only where the work starts (`BaselineTold`, from `Engine.enter` in `workflow/effects.go`, the first opening in `workflow/gate.go` and a re-admission in `admit/admit.go`), and the migration's seed does not run again at the roll forward.
+This release writes those rows only where the work starts (`BaselineAgentTold`, from `Engine.enter` in `workflow/effects.go`, and `BaselineTold`, at the first opening in `workflow/gate.go` and a re-admission in `admit/admit.go`), and the migration's seed does not run again at the roll forward.
 So after the roll forward each such holder's row does not know the version its work started from, and `OwedNews` owes it that version (`owedItems` in `record/design_news.go`).
 The reconcile fills the row from the version a person approved before it (`ApprovedVersionBefore`), and the holder gets one news task about the version its work started from, which it reads against its work.
 

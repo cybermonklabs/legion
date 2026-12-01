@@ -185,7 +185,7 @@ func (r *newsPathRig) member(m pathMember, i int) {
 // told raises issue's audience row to version of the spec, writing the row where there is none. A
 // holder row it writes is the issue's own record (record.DesignTold.Agent ""), which each agent's
 // entry starts its own record from where its task ran no step of another agent before it
-// (record.Store.BaselineTold).
+// (record.Store.BaselineAgentTold).
 func (r *newsPathRig) told(issue string, audience record.DesignAudience, version int) {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {

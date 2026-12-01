@@ -24,13 +24,11 @@ import (
 // the send and the root architect's summary all name it (newsClaims.holderOf): the claim of the
 // role of the member's running step that agent works, or, for a member in accepting, the architect
 // that owns it. issue is the issue whose role that claim holds, the member itself or the issue the
-// owning architect's token names, role and token are the claim's, and agent is the agent of the
-// member's step whose record the holder is told on (record.DesignTold.Agent).
+// owning architect's token names, and role and token are the claim's.
 type newsHolder struct {
 	issue record.Issue
 	role  claim.Role
 	token claim.Token
-	agent claim.Agent
 }
 
 // phaseHolder is the holder of agent's step of member where a phase worker holds it: in the
@@ -51,7 +49,7 @@ func phaseHolder(project string, member record.Issue, agent claim.Agent) (newsHo
 	if err != nil {
 		return newsHolder{}, false
 	}
-	return newsHolder{issue: member, role: role, token: token, agent: agent}, true
+	return newsHolder{issue: member, role: role, token: token}, true
 }
 
 // newsClaims names the holder of each member of one tree (holderOf). project is the tree's project
@@ -162,7 +160,7 @@ func (c *newsClaims) holderOf(ctx context.Context, tx pgx.Tx, records record.Sto
 	if err != nil {
 		return newsHolder{}, false, nil
 	}
-	return newsHolder{issue: owner, role: claim.RoleArchitect, token: token, agent: agent}, true, nil
+	return newsHolder{issue: owner, role: claim.RoleArchitect, token: token}, true, nil
 }
 
 // holdsRecord says whether token's claim holds the step of an agent of member whose record is the

@@ -1169,7 +1169,7 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, issue string
 // it, so a raise that names no wait clears the one an earlier entry's resume left.
 //
 // It also writes the record of what the step's agent knows of the approved design, by the fresh
-// agent's rule (baselineTold, record.Store.BaselineTold): each agent of the issue owns its own
+// agent's rule (baselineTold, record.Store.BaselineAgentTold): each agent of the issue owns its own
 // record (record.DesignTold.Agent). An agent with a record of the session its claim runs keeps it,
 // so an agent that comes back to its task is owed what it never took (record.OwedNews). An agent
 // with none, or with one of another session, is fresh: its record is written from what the agent
@@ -1231,25 +1231,29 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, issue record.Issue, w *Wa
 		return row.Entry, row.EntryTask, nil
 	}
 	// The claim of the step's agent, which a record key that is no issue key names none of.
-	var told claim.Token
+	var token claim.Token
 	if recordsSteps(issue) {
-		if told, err = stepClaim(issue, issue.Key, role); err != nil {
+		if token, err = stepClaim(issue, issue.Key, role); err != nil {
 			return 0, "", err
 		}
 	}
-	place, placed := w.PlaceOf(record.StandsAt(issue))
-	if err := e.baselineTold(ctx, tx, issue, *w, place, placed, role, told); err != nil {
+	agent := claim.Agent(role)
+	if place, placed := w.PlaceOf(record.StandsAt(issue)); placed {
+		agent = agentOf(*w, place)
+	}
+	if err := e.baselineTold(ctx, tx, issue, *w, agent, token); err != nil {
 		return 0, "", err
 	}
 	// Every entry a phase worker is handed is the start of a run of its step: a transition's start
 	// and the promotion's start of a mid-phase member (StartPromotedWorker). The architect's own
 	// entry, which answered above, is no step of the issue's task.
 	if step, ok := standingStep(*w, issue); ok {
-		agent, err := stepClaim(issue, issue.Key, role)
-		if err != nil {
-			return 0, "", err
+		if token == "" {
+			if token, err = stepClaim(issue, issue.Key, role); err != nil {
+				return 0, "", err
+			}
 		}
-		if err := e.startStep(ctx, tx, issue, step, agent); err != nil {
+		if err := e.startStep(ctx, tx, issue, step, token); err != nil {
 			return 0, "", err
 		}
 	}

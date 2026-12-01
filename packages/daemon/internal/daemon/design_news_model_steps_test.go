@@ -482,7 +482,7 @@ func (m *newsModel) clear(row *newsModelRow) {
 }
 
 // entered is the model's side of the entry of agent of the child: its entry wrote its own record,
-// which it reads and credits from then on, at version base (record.Store.BaselineTold), and which
+// which it reads and credits from then on, at version base (record.Store.BaselineAgentTold), and which
 // inherits no credit.
 func (m *newsModel) entered(agent claim.Agent, base int) *newsModelRecord {
 	rec := m.child.record(agent)
@@ -495,7 +495,7 @@ func (m *newsModel) entered(agent claim.Agent, base int) *newsModelRecord {
 // whatever they hold. The gate stands open, so the child's first phase starts at once. The clear
 // left no record, so its agent's entry writes its record at the approved version, and each later
 // entry of the run writes its agent's record from the record of the agent before it, at that
-// version too (record.Store.BaselineTold): no credit of the run stands yet. Dispatch shows the
+// version too (record.Store.BaselineAgentTold): no credit of the run stands yet. Dispatch shows the
 // child's own status before the todo, as the daemon's status write makes it: a todo that only
 // repeats what Dispatch last showed moves nothing. The run's phases are then completed by their
 // roles until the child stands in until, so the tester's entry wrote the tester's record, and the
@@ -556,7 +556,7 @@ func (m *newsModel) startReviewer() {
 // turn, which moves the child into reviewing; its turn goes on, so its credit stands and is not
 // final. The reviewer is a fresh agent of the run: its entry writes its record from the tester's as
 // every reader reads it then, its stored versions and opening with that standing credit copied and
-// bound to the tester's confirmation (record.Store.BaselineTold), so the tester's give-back of it
+// bound to the tester's confirmation (record.Store.BaselineAgentTold), so the tester's give-back of it
 // later lowers both records, and its fold makes it final on both. A person then approves another
 // version, the reconcile records what changed, and the reviewer's phase start tells the reviewer
 // that version from the one its record took from the tester's.
@@ -638,7 +638,7 @@ func (m *newsModel) handover() {
 // putGateTold). The re-admission's promotion, in the todo's own pass and so before that
 // registration, starts the child's running step again at a new entry (admit's
 // startMidPhaseMembers), whose entry writes that step's agent's own record by the fresh agent's
-// rule (record.Store.BaselineTold): the clear left no record of it, of the agent before it or of
+// rule (record.Store.BaselineAgentTold): the clear left no record of it, of the agent before it or of
 // the issue, and no gate, so the record knows no version, and nothing says yet what the agent
 // stood on until the reconcile reads the review history. Its agent reads and credits that record.
 func (m *newsModel) readmit() {

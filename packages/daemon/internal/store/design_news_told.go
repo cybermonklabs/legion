@@ -24,7 +24,7 @@ import (
 //
 // That copy, on a confirmed delivery, is the delivery's credit, and it is held nowhere else but in
 // the copies a fresh agent's record inherited of it, each bound to its confirmation
-// (design_news_inherited, record.Postgres.BaselineTold): the record of what each audience took
+// (design_news_inherited, record.Postgres.BaselineAgentTold): the record of what each audience took
 // (design_news_told, 20261119203047_design_news) is read as a function of the told rows and of
 // every credit that stands (the SQL function design_news_told_in), so no write raises or puts back
 // a told version for a confirmation. The write that records the confirmation makes the credit by

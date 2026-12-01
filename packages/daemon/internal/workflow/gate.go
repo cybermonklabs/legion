@@ -2009,7 +2009,7 @@ func (e *Engine) putGateTold(ctx context.Context, tx pgx.Tx, gate record.DesignG
 	}
 	gates[step] = gate
 	if !released && (record.TreeGate{Steps: e.cfg.Steps, Rows: gates}).ToldOpen() {
-		if err := e.store.BaselineTold(ctx, tx, gate.Issue, record.AudienceArchitect, record.ToldAgent{}, gate.Issue, e.now()); err != nil {
+		if err := e.store.BaselineTold(ctx, tx, gate.Issue, gate.Issue, e.now()); err != nil {
 			return err
 		}
 	}

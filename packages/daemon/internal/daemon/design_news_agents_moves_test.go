@@ -22,8 +22,8 @@ import (
 // The cases of an agent's own record of the approved design that moves, comes back, is named
 // again or is started again. The engine cannot walk a plan of two tasks in this release
 // (record.StoredPlan.Task refuses one), so a case of two tasks writes each step's place and each
-// agent's entry itself, the entry as the engine's writes it (record.Store.BaselineTold), and reads
-// what a start carries as the start's executor reads it (outbox.newsForStart).
+// agent's entry itself, the entry as the engine's writes it (record.Store.BaselineAgentTold), and
+// reads what a start carries as the start's executor reads it (outbox.newsForStart).
 
 // agentStep is one step of a task of a plan these cases seed: the role that works it and its agent.
 type agentStep struct {
@@ -33,8 +33,8 @@ type agentStep struct {
 
 // agentPlan records the rig's root at step with a plan of tasks, each the steps tasks gives it in
 // order, written as plan rows since register_plan refuses a plan of two tasks in this release,
-// every task waiting. Each agent the steps name has an idle claim of the root, in session
-// "ses-<agent>", given entry 1. It answers each agent's claim token.
+// every task waiting. Each agent the steps name has an idle claim of the root (stepToken), in
+// session "ses-<agent>", given entry 1. It answers each agent's claim token.
 func (r *newsReconcileRig) agentPlan(tasks map[string][]agentStep) map[claim.Agent]claim.Token {
 	r.t.Helper()
 	r.member(reconcileRoot, "", phase.Step)
@@ -53,10 +53,7 @@ func (r *newsReconcileRig) agentPlan(tasks map[string][]agentStep) map[claim.Age
 				if _, named := tokens[step.agent]; named {
 					continue
 				}
-				token, err := claim.AgentToken("legion", reconcileRoot, step.agent)
-				if err != nil {
-					return err
-				}
+				token := r.stepToken(step.role)
 				tokens[step.agent] = token
 				if _, err := tx.Exec(r.ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 					serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry, suspended_by)
@@ -69,6 +66,12 @@ func (r *newsReconcileRig) agentPlan(tasks map[string][]agentStep) map[claim.Age
 		return r.records.PutPlan(r.ctx, tx, v, planned, rows)
 	})
 	return tokens
+}
+
+// stepToken is the token the daemon gives the claim of a step of role on the rig's root.
+func (r *newsReconcileRig) stepToken(role claim.Role) claim.Token {
+	r.t.Helper()
+	return mustClaimToken(r.t, reconcileRoot, role)
 }
 
 // runStep moves task to its step at position, running, worked in role by the claim token, as the
@@ -95,13 +98,13 @@ func (r *newsReconcileRig) endTask(task string) {
 }
 
 // enter writes agent's record of issue's holder audience as the entry of its step writes it
-// (record.Store.BaselineTold, the fresh agent's rule): its claim runs session, and before ("" where
-// the task ran none) is the agent of the step of its task that ran last before it.
+// (record.Store.BaselineAgentTold, the fresh agent's rule): its claim runs session, and before (""
+// where the task ran none) is the agent of the step of its task that ran last before it.
 func (r *newsReconcileRig) enter(issue string, agent claim.Agent, session string, before claim.Agent) {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {
-		return r.records.BaselineTold(r.ctx, tx, issue, record.AudienceHolder,
-			record.ToldAgent{Name: agent, Session: session, Before: before}, reconcileRoot, time.Now())
+		return r.records.BaselineAgentTold(r.ctx, tx, issue, record.ToldAgent{Name: agent, Session: session,
+			BeforeOf: func() (claim.Agent, error) { return before, nil }}, reconcileRoot, time.Now())
 	})
 }
 

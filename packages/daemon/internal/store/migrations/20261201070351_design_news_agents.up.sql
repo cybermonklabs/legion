@@ -38,17 +38,17 @@
 -- credit. So a fresh agent's record follows the record it started from, that record's credits that
 -- are not final included, whichever way each ends. A clear of the record deletes its copies with it.
 --
--- The upgrade gives each holder row to the agent that holds the issue's phase at the release, as
--- the release before named it (its phaseHolder): the role of the issue's running step at its phase
--- (a phase of Legion's own workers, or a step of a role the deployment defines), whose claim is the
--- one that role's phases row names while the row runs a step of the plan, and the role's own token
--- otherwise (record.WorkerClaim). The record takes the agent's name from that token (claim.Token.Cut)
--- and the session its claim records. An issue whose phase no agent holds (accepting, held, waiting
--- on a person or on its children, admitted, done) keeps its row under agent "", the record its next
--- fresh agent starts from. Each holder item and opening of a pending delivery's design_news and
--- carried_news takes the agent of that delivery's own claim_token, never the phase holder's, so a
--- credit standing at the release raises only the record of the agent that received it; that agent
--- gets a record equal to the issue's row, with its claim's session, where it has none. No row is
+-- The upgrade gives each holder row to the agent that holds the issue's phase at the release: the
+-- role of the issue's running step at its phase (a phase of Legion's own workers, or a step of a
+-- role the deployment defines), and the claim that role's phases row names while the row runs a
+-- step of the plan, or the role's own token otherwise. The record takes the agent's name from that
+-- token (claim.Token.Cut) and the session its claim records. An issue whose phase no agent holds
+-- (accepting, held, waiting on a person or on its children, admitted, done) keeps its row under
+-- agent "", the record its next fresh agent starts from. Each holder item and opening of a pending
+-- delivery's design_news and carried_news takes the agent of that delivery's own claim_token, never
+-- the phase holder's, so a credit standing at the release raises only the record of the agent that
+-- received it; that agent gets a record equal to the issue's row, with its claim's session, where
+-- it has none. No row is
 -- copied to an agent that no delivery and no phase names. An architect's delivery carries the news
 -- of each member it holds in accepting in the holder form, which this release reads on the record of
 -- the member's accepting step's agent (workflow's acceptingStepAgent): none for the key owner's
@@ -352,9 +352,9 @@ create function design_news_told_in(tree text)
   order by pair.issue, pair.audience, pair.agent
 $$;
 
--- The phase holder of each issue that holds a holder row, as the release before names it: the role
--- of its running step at its phase, and the claim of that role's worker (record.WorkerClaim: the
--- claim its phases row names while the row runs a step of the plan, else the role's own token).
+-- The phase holder of each issue that holds a holder row: the role of its running step at its
+-- phase, and the claim that role's phases row names while the row runs a step of the plan, else the
+-- role's own token.
 -- planned is whether the issue's run has plan rows, whose running task must stand at a place of that
 -- phase; a run with none stands at its phase on today's line. A key or a project no token can be
 -- built of names no holder, and neither does a phase no worker holds.
@@ -393,11 +393,10 @@ token as (
       || '-' || worker.role) as token
   from worker
   where worker.role is not null)
-select token.key, substring(token.token from '^legion-[^-]+-[^-]+-[^-]+-(.+)$') as agent,
-  coalesce((select claim.session from claims claim where claim.token = token.token), '') as session
-from token
-where substring(token.token from '^legion-[^-]+-[^-]+-[^-]+-(.+)$') is distinct from 'controller'
-  and substring(token.token from '^legion-[^-]+-[^-]+-[^-]+-(.+)$') <> '';
+select token.key, cut.agent, coalesce((select claim.session from claims claim where claim.token = token.token), '') as session
+from token,
+  lateral (select substring(token.token from '^legion-[^-]+-[^-]+-[^-]+-(.+)$') as agent) cut
+where cut.agent is distinct from 'controller' and cut.agent <> '';
 
 update design_news_told told set agent = holder.agent, session = holder.session
 from design_news_phase_holders holder

@@ -912,11 +912,23 @@ func stepOfRow(row pods.RunningRow) RunningStep {
 	if step.Role = claim.Role(row.Role); step.Phase != phase.Step {
 		step.Role = phase.RoleFor(step.Phase)
 	}
-	step.Agent = claim.Agent(step.Role)
-	if row.Role != "" {
-		step.Agent = PlanStep{Task: row.Task, Position: row.At, Role: row.Role, AgentKey: row.Key, Agent: claim.Agent(row.Agent)}.AgentName()
-	}
+	step.Agent = PlaceAgent(PlanStep{Task: row.Task, Position: row.At, Role: row.Role, AgentKey: row.Key, Agent: claim.Agent(row.Agent)},
+		row.Role != "", step.Phase)
 	return step
+}
+
+// PlaceAgent is the name of the agent that works a place of a task whose phase is at, as
+// RunningStep.Agent names it: where a plan step works the place (planned), that step's agent
+// (PlanStep.AgentName, "" for a step of the key owner, whose agent has no name on the issue); and
+// otherwise — the merge, a retro no step of the type implementation runs, every place of a run
+// with no plan rows — the name of the role of at (phase.RoleFor), as the role's own claim token
+// names it. The read of a running step (stepOfRow) and the workflow's agent of a place of its walk
+// (agentOf) each name the agent through it.
+func PlaceAgent(step PlanStep, planned bool, at phase.Phase) claim.Agent {
+	if planned {
+		return step.AgentName()
+	}
+	return claim.Agent(phase.RoleFor(at))
 }
 
 // IssueStanding is the issue key as a read of its pod gives it (pods.StepStanding):
@@ -3451,11 +3463,14 @@ type Store interface {
 	// as each audience took it, the credit of every confirmed delivery not yet final counted on the
 	// record of the agent it names (Postgres.TreeTold).
 	TreeTold(ctx context.Context, tx pgx.Tx, tree string) ([]DesignTold, error)
-	// BaselineTold writes the record an entry starts from: the architect's row at the approved
-	// versions root's gate rows hold in this transaction, when issue holds no such row; and a
-	// holder agent's record by the fresh agent's rule, from the agent before it on its task, where
-	// the agent has no record or its record was written for another session (Postgres.BaselineTold).
-	BaselineTold(ctx context.Context, tx pgx.Tx, issue string, audience DesignAudience, agent ToldAgent, root string, at time.Time) error
+	// BaselineTold writes the record the architect's entry starts from: the architect's row at the
+	// approved versions root's gate rows hold in this transaction, when issue holds no such row
+	// (Postgres.BaselineTold).
+	BaselineTold(ctx context.Context, tx pgx.Tx, issue, root string, at time.Time) error
+	// BaselineAgentTold writes the record a holder agent's entry starts from, by the fresh agent's
+	// rule, from the agent before it on its task, where the agent has no record or its record was
+	// written for another session (Postgres.BaselineAgentTold).
+	BaselineAgentTold(ctx context.Context, tx pgx.Tx, issue string, agent ToldAgent, root string, at time.Time) error
 	// RaiseTold raises the record of agent of issue's audience past each of items, from its From
 	// (nil for none) to its To, as a final credit that reaches only a record that took its From,
 	// writing the record when there is none; a step items do not name keeps what the record holds

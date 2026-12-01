@@ -48,7 +48,7 @@
 // mid-phase member starts it (Engine.StartPromotedWorker). Each start of a root's architect or a
 // worker raises its role's entry on the role's phases row; the plain start of a child's own
 // architect raises none and carries no task. A worker's raise also writes its issue's holder row
-// of the told record, from the gate the seed wrote (record.Store.BaselineTold). Each claim is a
+// of the told record, from the gate the seed wrote (record.Store.BaselineAgentTold). Each claim is a
 // launch the daemon before the boot began and never recorded, which the boot relaunches. That
 // daemon's outbox ran each start, and every other row a child's first phase start queued (the row
 // that creates its branch, the notices of its move into planning), so the seed takes those rows

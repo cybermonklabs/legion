@@ -12,7 +12,8 @@ import (
 // claim, what a send tells, and the fold of a confirmed delivery's credit and of each copy of it a
 // fresh agent's record inherited.
 var newsLedgerUses = map[string][]string{
-	modulePath + "/internal/record": {"BaselineTold", "RaiseTold", "FillTold", "SettleOpening", "CloseOpenings", "TreeTold", "OwedNews"},
+	modulePath + "/internal/record": {"BaselineTold", "BaselineAgentTold", "RaiseTold", "FillTold", "SettleOpening", "CloseOpenings", "TreeTold",
+		"OwedNews"},
 	modulePath + "/internal/daemon": {"phaseHolder", "owedToClaim", "readNewsAtSend"},
 	modulePath + "/internal/store":  {"foldDesignNews", "foldInheritedNews"},
 }
@@ -32,8 +33,8 @@ var newsLedgerReaders = map[roleForSite]inventoryReader{
 	{file: "internal/daemon/design_news.go", fn: "outbox.newsForStart"}: {calls: 1, tests: []string{
 		"TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews"}},
 	{file: "internal/daemon/design_news.go", fn: "outbox.owedToClaim"}: {calls: 1, tests: []string{
-		"TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews", "TestOwedNewsOwesEachAgentWhatItHasNotTaken",
-		"TestAnAcceptingMembersNewsIsCreditedToItsAcceptingAgentAlone", "TestAnAgentThatMovesToAnotherTaskBeforeItsNewsIsToldItThere"}},
+		"TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews", "TestAnAcceptingMembersNewsIsCreditedToItsAcceptingAgentAlone",
+		"TestAnAgentThatMovesToAnotherTaskBeforeItsNewsIsToldItThere"}},
 	{file: "internal/daemon/design_news.go", fn: "outbox.mergerNewsUnrecorded"}: {calls: 1, tests: []string{
 		"TestTheMergersStartWaitsWhileItsMembersChangeSetIsUnrecorded"}},
 	{file: "internal/daemon/design_news.go", fn: "workflowRuntime.queueOwedDesignNews"}: {calls: 1, tests: []string{
@@ -54,13 +55,13 @@ var newsLedgerReaders = map[roleForSite]inventoryReader{
 	{file: "internal/workflow/engine.go", fn: "Engine.queueMovedNews"}: {calls: 1, tests: []string{
 		"TestAMoveIntoAcceptingOfAnOwedMemberQueuesTheReconcile"}},
 	{file: "internal/workflow/gate.go", fn: "Engine.tellGateMoved"}: {calls: 3, tests: []string{
-		"TestEachOpenStepSettlesTheOpeningOfItsOwnAgent", "TestOwedNewsOwesEachAgentWhatItHasNotTaken"}},
+		"TestEachOpenStepSettlesTheOpeningOfItsOwnAgent"}},
 	{file: "internal/workflow/gate.go", fn: "Engine.settleChildArchitectOpenings"}: {calls: 1, tests: []string{
 		"TestEachOpenStepSettlesTheOpeningOfItsOwnAgent", "TestAnAcceptingMembersNewsIsCreditedToItsAcceptingAgentAlone"}},
 	{file: "internal/workflow/gate.go", fn: "Engine.putGateTold"}: {calls: 1, tests: []string{
 		"TestTheFirstOpeningAndEachFirstEntryTakeTheApprovedVersionsAsTheirBaseline"}},
 	{file: "internal/workflow/gate.go", fn: "Engine.newsDue"}: {calls: 1, tests: []string{
-		"TestHashGateFollowsDispatchApprovalVerdict", "TestOwedNewsOwesEachAgentWhatItHasNotTaken"}},
+		"TestHashGateFollowsDispatchApprovalVerdict"}},
 	{file: "internal/workflow/steps.go", fn: "Engine.baselineTold"}: {calls: 1, tests: []string{
 		"TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask", "TestAnAgentThatComesBackToItsTaskIsToldWhatItNeverTook"}},
 }

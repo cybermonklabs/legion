@@ -49,11 +49,11 @@ func TestToldRowsTakeOneBaselineAndOnlyRise(t *testing.T) {
 		}
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepSpec, ArtifactID: "doc-spec", LatestVersion: 3, ApprovedVersion: new(3)}))
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepCriteria, ArtifactID: "doc-criteria", LatestVersion: 2}))
-		must(t, records.BaselineTold(ctx, tx, child.Key, AudienceHolder, ToldAgent{}, root.Key, at))
+		must(t, records.BaselineAgentTold(ctx, tx, child.Key, ToldAgent{}, root.Key, at))
 		// The gate moves on, and a second baseline of the same holder is no baseline at all: the
 		// row read back below keeps the first one's version and moment.
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepSpec, ArtifactID: "doc-spec", LatestVersion: 4, ApprovedVersion: new(4)}))
-		must(t, records.BaselineTold(ctx, tx, child.Key, AudienceHolder, ToldAgent{}, root.Key, at.Add(time.Hour)))
+		must(t, records.BaselineAgentTold(ctx, tx, child.Key, ToldAgent{}, root.Key, at.Add(time.Hour)))
 	})
 	toldOf := func(issue string, audience DesignAudience) DesignTold {
 		t.Helper()

@@ -469,12 +469,13 @@ func (n newsRecorded) change(item record.NewsItem) (workflow.NewsChange, bool) {
 //     opening, has its versions raised directly (record.Store.RaiseTold), and nothing is sent;
 //   - otherwise an agent's news goes to the claim of its running step by a news-only start
 //     (record.SuperviseRequest.News), one for each owed agent, queued as a row of its own on the
-//     member's issue for the role of that step, whose worker's claim (record.WorkerClaim) is that
-//     agent's, unless one is queued for that claim already, or the claim holds a task its worker has
-//     not taken yet (holdsUntakenTask), or the claim is one a news-only start may not reach
-//     (recordedClaimTakesNews): none, behind the entry its phases row names — owed its phase start,
-//     which carries the news — retired, failed, or one a suspension that holds (the operator's or
-//     the controller's) is over, each of which the start that brings its agent back tells;
+//     member's issue for the role of that step, whose claim (phaseHolder: the role's own token)
+//     holds that agent's step, unless one is queued for that claim already, or the claim holds a
+//     task its worker has not taken yet (holdsUntakenTask), or the claim is one a news-only start
+//     may not reach (recordedClaimTakesNews): none, behind the entry its phases row names — owed its
+//     phase start, which carries the news — retired, failed, or one a suspension that holds (the
+//     operator's or the controller's) is over, each of which the start that brings its agent back
+//     tells;
 //   - a member in accepting is held by the architect that owns it (newsClaims.holderOf, the owner
 //     walk over the architect claims the record holds: its own architect while that claim holds its
 //     role, else the nearest one above it whose claim does, else the tree root's), and the news of
@@ -587,7 +588,7 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 		store.OnCommit(ctx, func() {
 			for _, start := range queued {
 				r.log.Info("outbox design_changes queued a news-only start", "row", row.ID, "tree", tree, "issue", start.issue.Key,
-					"role", start.role, "agent", start.agent)
+					"role", start.role)
 			}
 			if raised > 0 || len(queued) > 0 {
 				r.log.Info("outbox design_changes settled the news its tree is owed", "row", row.ID, "tree", tree, "raised", raised, "starts", len(queued))
