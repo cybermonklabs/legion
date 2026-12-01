@@ -12,6 +12,7 @@ import type {
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
+import { addressPath } from "../../lib/page-address";
 import {
   badgeHigh,
   badgeLow,
@@ -60,13 +61,9 @@ function rowAround(node: Element | null): HTMLElement | null {
   return closestMatching(node, ROW_SELECTOR);
 }
 
-const VIEWS: Record<string, AttachmentView> = {
-  none: "none",
-  retired: "retired",
-  unassigned: "unassigned",
-};
-
 type PaneView = AttachmentView | "no-work";
+
+const VIEWS: readonly PaneView[] = ["none", "no-work", "retired", "unassigned"];
 
 /** Rewrites the pane's URL state; `null` deletes a parameter, `undefined` leaves it alone. */
 type UpdatePaneState = (changes: { component?: string | null; view?: PaneView | null }) => void;
@@ -81,8 +78,7 @@ function usePaneState(): {
   const [searchParams, setSearchParams] = useSearchParams();
   const component = searchParams.get(ARCHITECTURE_COMPONENT_PARAM);
   const viewParam = searchParams.get("view");
-  const view: PaneView | null =
-    viewParam === "no-work" ? "no-work" : (VIEWS[viewParam ?? ""] ?? null);
+  const view = VIEWS.find((one) => one === viewParam) ?? null;
   const update: UpdatePaneState = useCallback(
     (changes) => {
       setSearchParams((current) => {
@@ -341,7 +337,8 @@ function ArchitectureTreeView({
   ]);
 
   const path = levelId === null ? [] : componentPath(index, levelId);
-  const rowSearch = (id: string) => `?${ARCHITECTURE_COMPONENT_PARAM}=${encodeURIComponent(id)}`;
+  const rowSearch = (id: string) =>
+    addressPath("", new URLSearchParams({ [ARCHITECTURE_COMPONENT_PARAM]: id }));
   return (
     <div className="space-y-4" data-testid="architecture-pane">
       <header className={`space-y-1 text-sm ${textSecondaryOnCanvas}`}>
