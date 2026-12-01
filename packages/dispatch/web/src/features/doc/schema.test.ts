@@ -93,8 +93,15 @@ test("the compiled manifest is the page's own: it creates the new blocks, plan_t
   const subject = check?.attributes.subject;
   const program = check?.attributes.program;
   const ciRepo = check?.attributes.ci_repo;
-  if (check === undefined || subject === undefined || program === undefined || ciRepo === undefined) {
-    throw new Error("the compiled manifest declares the check block's subject, program and ci_repo");
+  if (
+    check === undefined ||
+    subject === undefined ||
+    program === undefined ||
+    ciRepo === undefined
+  ) {
+    throw new Error(
+      "the compiled manifest declares the check block's subject, program and ci_repo"
+    );
   }
   const ask = compiledBlockSchema.types.find(({ name }) => name === "ask");
   const decision = compiledBlockSchema.types.find(({ name }) => name === "decision");
