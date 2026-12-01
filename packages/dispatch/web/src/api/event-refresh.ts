@@ -365,6 +365,36 @@ const DOCUMENT_ASK_LISTS_DECIDED_BY_DEFAULT: RefreshTarget = {
     rowsOf<Ask>(data).some(openAndNotHandedOn),
 };
 
+/** Every document's live text (`["artifact", id, "text"]`) that holds a copy of an ask on another
+ *  document: an entry of its `asks` naming the source (`copied_from`), or, from a Dispatch of the
+ *  release before, which sends no `asks`, a `copied_from` on an ask block's opening line. A
+ *  project document's page reads a copy's source from that text (`liveAskOf`), since no route
+ *  lists a project's asks, and an answer, a resolution or a reopening of the source changes no
+ *  byte of the copy's document, so no event of that document refreshes it. Of any document, since
+ *  the key names the document by id alone; a text that holds no copy is not read again. */
+const LIVE_TEXTS_RENDERING_COPIES: RefreshTarget = {
+  queryKey: ["artifact"],
+  when: (data, query) => {
+    if (query.queryKey.length !== 3 || query.queryKey[2] !== "text") return false;
+    if (typeof data !== "object" || data === null) return false;
+    if ("asks" in data && Array.isArray(data.asks)) {
+      return data.asks.some(
+        (entry: unknown) =>
+          typeof entry === "object" &&
+          entry !== null &&
+          "copied_from" in entry &&
+          typeof entry.copied_from === "string"
+      );
+    }
+    // kept for one release: release-before-text
+    return (
+      "markdown" in data &&
+      typeof data.markdown === "string" &&
+      data.markdown.includes("copied_from=")
+    );
+  },
+};
+
 /** The project the ask of a cached thread names, or undefined when it names none: its issue's
  *  (`issueProject`), else the project of the document an anchored ask or an approval request sits
  *  on. A block ask on a project document names its document by id alone (`block_artifact`). */
@@ -1098,6 +1128,7 @@ export const QUESTION_MAP_RULES: Record<EventType, "none" | "version" | "ask" | 
   "settings.architecture_source.updated": "none",
   "settings.project_default_assignee.updated": "none",
   "settings.repo_project.updated": "none",
+  "settings.spec_source.updated": "none",
   "subscription.remove_requested": "none",
   "subscription.removed": "none",
   "suggestion.accepted": "none",
@@ -1262,6 +1293,15 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
   }
   if (isAskEvent(event)) {
     appendAskReads(targets, event);
+    // A copy of the ask on another of the project's documents reads its source's state from that
+    // document's live text.
+    if (
+      event.type === "ask.answered" ||
+      event.type === "ask.resolved" ||
+      event.type === "ask.opened"
+    ) {
+      targets.push(LIVE_TEXTS_RENDERING_COPIES);
+    }
   }
   if (isCommentLikeEvent(event)) {
     appendCommentReads(targets, event);
@@ -1315,6 +1355,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   // history. A project's default repository is on the project now, so it changes nothing that a
   // page reads.
   if (event.type === "settings.repo_project.updated") {
+    return [];
+  }
+  // A project's spec sources: no page reads them yet, so the write moves nothing a page reads.
+  if (event.type === "settings.spec_source.updated") {
     return [];
   }
   // The Settings table always, and the Inbox, issue, document and Reply-thread reads of a question
@@ -1549,13 +1593,19 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // A correction moves the title the issue's document list, the document's own read and every
     // reference to it show; a removal takes the row out of them. Both name the document itself,
     // and both move the `attached_to` edge the issue's backlink panel lists. Neither touches a
-    // version, so the coverage and the results stand.
+    // version, so the coverage and the results stand. A removal also states the document's own
+    // node gone, which its Referenced by reads: nothing else lists it, since Dispatch removes
+    // only a document nothing links to and that holds no text (`artifactIsUntouched`).
+    const { id } = event.payload.artifact;
     targets.push(
       { queryKey: ["artifacts", key] },
-      { queryKey: ["artifact", event.payload.artifact.id] },
+      { queryKey: ["artifact", id] },
       issueSummaryOf(key, event),
       referencePanel(issueReference)
     );
+    if (event.type === "artifact.removed") {
+      targets.push(referencePanels(({ node }) => node.kind === "artifact" && node.id === id));
+    }
     return targets;
   }
   if (event.type === "artifact.approved" || event.type === "artifact.changes_requested") {
@@ -1706,10 +1756,11 @@ function changedReferences(event: DispatchEvent): readonly ChangedReference[] {
   return Array.isArray(changed) ? (changed as ChangedReference[]) : [];
 }
 
-/** Every read that holds a count or a panel: what an event that says it was cut without saying
- *  which kinds refreshes, as a server written before `references_changed_truncated_kinds` says. */
+/** Every read that holds a count or a panel: what an event that cut a kind this build does not
+ *  know refreshes, since any of them may count it. */
 const EVERY_REFERENCE_READ: readonly RefreshTarget[] = [
   { queryKey: ["issue"] },
+  { queryKey: ["ask"] },
   { queryKey: ["asks"] },
   { queryKey: ["ask-thread"] },
   { queryKey: ["artifact"] },
@@ -1721,8 +1772,10 @@ const EVERY_REFERENCE_READ: readonly RefreshTarget[] = [
  *  kind from `references_changed` refreshes in place of the targets it no longer names: every
  *  issue's detail and references tab and every issue panel; every ask's read and thread, every
  *  ask list (an issue's, and a document's, the `["artifact", id, "asks"]` read whose rows are
- *  asks), the Inbox and every ask panel; every document panel; every block's graph read and every
- *  document panel, which lists the edges at its blocks. */
+ *  asks), the Inbox and every ask panel; every document panel; every graph read of a block of a
+ *  document and every document panel, which lists the edges at its blocks. A block of a comment,
+ *  a message or an ask is counted as its item (`refs.CountedChanges`), so no cut of blocks moves
+ *  its read. */
 const TRUNCATED_KIND_READS: Readonly<Partial<Record<string, readonly RefreshTarget[]>>> = {
   artifact: [referencePanels(({ node }) => node.kind === "artifact")],
   ask: [
@@ -1736,9 +1789,19 @@ const TRUNCATED_KIND_READS: Readonly<Partial<Record<string, readonly RefreshTarg
     { queryKey: inboxKey },
     referencePanels(({ node }) => node.kind === "ask"),
   ],
-  block: [referencePanels(({ node }) => node.kind === "block" || node.kind === "artifact")],
+  block: [
+    referencePanels(
+      ({ node }) =>
+        node.kind === "artifact" || (node.kind === "block" && node.parent?.kind === "artifact")
+    ),
+  ],
   issue: [{ queryKey: ["issue"] }, referencePanels(({ node }) => node.kind === "issue")],
 };
+
+/** The kinds a server written before `references_changed_truncated_kinds` counted, and so the
+ *  kinds an event it cut without that list may have cut: the list came with the document and
+ *  block kinds, and before it the server counted issues and asks alone. */
+const UNLISTED_TRUNCATED_KINDS: readonly string[] = ["issue", "ask"];
 
 /**
  * The reads that carry a changed target's backlinks, which `refs.CountedChanges` names in the
@@ -1749,19 +1812,18 @@ const TRUNCATED_KIND_READS: Readonly<Partial<Record<string, readonly RefreshTarg
  * panel, which lists the edges at its blocks. Past the server's cap of one kind the event names
  * none of that kind's targets and lists the kind in `references_changed_truncated_kinds`, so every
  * read of that kind refreshes beside the targets of the other kinds; an event that is truncated
- * without the list (an older server), or lists a kind this build does not know, refreshes every
- * read that holds a count or a panel.
+ * without the list (an older server) cut issues or asks, and one that lists a kind this build
+ * does not know refreshes every read that holds a count or a panel.
  */
 function changedReferenceTargets(event: DispatchEvent): RefreshTarget[] {
-  const truncatedKinds = payloadStrings(event, "references_changed_truncated_kinds");
-  if (
-    (truncatedKinds === undefined &&
-      payloadValue(event, "references_changed_truncated") === true) ||
-    truncatedKinds?.some((kind) => TRUNCATED_KIND_READS[kind] === undefined) === true
-  ) {
+  const listedKinds = payloadStrings(event, "references_changed_truncated_kinds");
+  if (listedKinds?.some((kind) => TRUNCATED_KIND_READS[kind] === undefined) === true) {
     return [...EVERY_REFERENCE_READ];
   }
-  const targets: RefreshTarget[] = (truncatedKinds ?? []).flatMap(
+  const truncatedKinds =
+    listedKinds ??
+    (payloadValue(event, "references_changed_truncated") === true ? UNLISTED_TRUNCATED_KINDS : []);
+  const targets: RefreshTarget[] = truncatedKinds.flatMap(
     (kind) => TRUNCATED_KIND_READS[kind] ?? []
   );
   for (const target of changedReferences(event)) {

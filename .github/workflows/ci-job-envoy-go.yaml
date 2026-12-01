@@ -110,15 +110,11 @@ jobs:
       - name: Postgres service version
         run: |
           docker exec "${{ job.services.postgres.id }}" psql -U postgres -Atc "select current_setting('server_version_num'), coalesce((select default_version from pg_available_extensions where name = 'vector'), 'no vector')"
-      # The images the module's tests start, pulled first for the reason the action gives:
-      # testnats.HubImage, the image the hub runs Envoy on, testnats.Image (nats:2.10), and
-      # tests3.Image.
+      # Untagged tests run NATS in process. Only the natslive job needs its server images.
       - name: Pull test container images
         uses: ./.github/actions/pull-test-images
         with:
           consts: |
-            packages/envoy/internal/testnats/nats.go Image
-            packages/envoy/internal/testnats/nats.go HubImage
             packages/envoy/internal/tests3/seaweedfs.go Image
       # The unit step below runs the leg's packages in one go test, several test binaries at once
       # against this one service, and some of them run their own tests several at a time, each
@@ -132,6 +128,12 @@ jobs:
         run: |
           # shellcheck disable=SC2016 # $1 and $2 are the inner bash's arguments, expanded there
           nohup bash -c 'while :; do docker exec "$1" psql -U postgres -Atc "select count(*) from pg_stat_activity where backend_type = '"'"'client backend'"'"'" >> "$2" 2>/dev/null; sleep 2; done' _ "${{ job.services.postgres.id }}" "$RUNNER_TEMP/pg-connections.txt" >/dev/null 2>&1 &
+      # why: .github/ci-notes/ci.md#why-envoy-go-leg-5-installs-quint
+      - name: Install pinned Quint for model replay
+        if: matrix.leg == 5
+        uses: ./.github/actions/install-model-tools
+        with:
+          java: 'false'
       # go_legs.py checks the leg and `elsewhere` lists against `go list ./...`. `unlisted` puts a
       # new package in leg 5 with a warning. pipefail makes a refused list fail the step.
       # ci_job_reads.py's hold_envoy_legs keeps `elsewhere` in sync with the jobs that run those
@@ -257,15 +259,11 @@ jobs:
       - name: Postgres service version
         run: |
           docker exec "${{ job.services.postgres.id }}" psql -U postgres -Atc "select current_setting('server_version_num'), coalesce((select default_version from pg_available_extensions where name = 'vector'), 'no vector')"
-      # The images the module's tests start, pulled first for the reason the action gives:
-      # testnats.HubImage, the image the hub runs Envoy on, testnats.Image (nats:2.10), and
-      # tests3.Image.
+      # These untagged tests also run NATS in process.
       - name: Pull test container images
         uses: ./.github/actions/pull-test-images
         with:
           consts: |
-            packages/envoy/internal/testnats/nats.go Image
-            packages/envoy/internal/testnats/nats.go HubImage
             packages/envoy/internal/tests3/seaweedfs.go Image
       # The unit packages' rows whose bound is on time (ci_job_reads.py's UNIT_ALONE_TESTS).
       # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
@@ -402,7 +400,7 @@ jobs:
       # each of these packages therefore cannot make, so envoy-go keeps a plain run of exactly
       # them: internal/bus counts HoldsSeed's allocations, which the race runtime's own
       # allocations would be counted into; the API's priorities read's four tests run over a corpus
-      # of production's counts (13,298 issues, 678,943 events), whose seed is heavy work, and the
+      # of production's counts (15,771 issues, 699,947 events), whose seed is heavy work, and the
       # bound's test prints read times, which the detector stretches; and the documents package
       # measures the heap a room keeps, which the detector's shadow memory and instrumentation move.
       # Those are out of the race build altogether (//go:build !race), and the two render-reuse
@@ -411,17 +409,18 @@ jobs:
       # (DISPATCH_TEST_DATABASE_URL): the bound's test reads each statement's database time from
       # pg_stat_statements, which a server loads only at its start, and the service starts on the
       # one command line every Postgres service is held to, which preloads nothing. The four assert
-      # no time: the bound's test holds the answers of the reads it times and their shape under
-      # each plan (the statements, the round trips and the event probes) and prints their times,
+      # no time: the bound's test holds the answers of the reads it times, their shape under each
+      # plan (the statements, the round trips and the event probes) and each form's buffers on the
+      # generic plan against the plan for its values, and prints their times,
       # which c-both-forms' step, outside CI, holds to the bound, and the other three hold answers,
       # walks and buffer ratios on clones of the corpus
       # the first of them builds once per test binary (storetest.OpenFrom),
       # so they run in its go test, on the same server. On a four-CPU build pod (c4d-highmem-8,
       # INFRA-5791), the bound's test (TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan) took
-      # 47.1 s for the corpus's build and its 840 reads,
-      # TestThePrioritiesReadKeepsItsPlansWithAProjectNamed 1.4 s,
-      # TestThePrioritiesReadWalksIssuesOnceOnTheCorpus 1.3 s and
-      # TestThePrioritiesReadAnswersAsTheMergeBaseAnswers 4.5 s, 54.4 s for the package's run. The
+      # 93.7 s for the corpus's build and its 840 reads,
+      # TestThePrioritiesReadKeepsItsPlansWithAProjectNamed 3.2 s,
+      # TestThePrioritiesReadWalksIssuesOnceOnTheCorpus 42.2 s and
+      # TestThePrioritiesReadAnswersAsTheMergeBaseAnswers 12.3 s, 151.4 s for the package's run. The
       # documents package's line runs under Go's cleanup detector (GODEBUG=checkfinalizers=1), as
       # envoy-go-race-docs' run of the rest of it does, since it is the one package that registers
       # a cleanup (ci_job_reads.py's CLEANUP_DETECTOR), and with -v, so its TestMain's count of
@@ -440,7 +439,7 @@ jobs:
         run: |
           gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-internal-bus.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 10m -run '^(TestHoldsSeedAllocatesAtMostOneCopyPerDecoding)$' ./internal/bus
           DISPATCH_TEST_DATABASE_URL='postgres://postgres:ci@localhost:5433/postgres?sslmode=disable' gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-internal-dispatch-api-pg-stat.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 10m -run '^(TestThePrioritiesReadAnswersAsTheMergeBaseAnswers|TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan|TestThePrioritiesReadKeepsItsPlansWithAProjectNamed|TestThePrioritiesReadWalksIssuesOnceOnTheCorpus)$' ./internal/dispatch/api
-          GODEBUG=checkfinalizers=1 gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-internal-dispatch-docs.jsonl" --format standard-verbose --raw-command -- go test -json -v -count=1 -timeout 10m -run '^(TestARoomFedOnlyByAgentWritesKeepsMemoryWithinTheBound|TestRenderReuseARandomisedEditStorm|TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly|TestUploadsOverOpenAnchorsKeepMemoryWithinTheBound|TestUploadsToARoomInUseKeepMemoryWithinTheBound)$' ./internal/dispatch/docs
+          GODEBUG=checkfinalizers=1 gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-internal-dispatch-docs.jsonl" --format standard-verbose --raw-command -- go test -json -v -count=1 -timeout 10m -run '^(TestADocumentReadWeighsAboutTheHeapItHolds|TestARoomFedOnlyByAgentWritesKeepsMemoryWithinTheBound|TestRenderReuseARandomisedEditStorm|TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly|TestUploadsOverOpenAnchorsKeepMemoryWithinTheBound|TestUploadsToARoomInUseKeepMemoryWithinTheBound)$' ./internal/dispatch/docs
         working-directory: packages/envoy
       # Keep each Go run's test2json events, including on failure.
       # why: docs/testing.md#which-tests-a-ci-job-ran
