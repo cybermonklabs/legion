@@ -10,15 +10,12 @@ import {
 } from "react";
 
 import type { Actor, CheckBlock } from "../../../api/types";
+import { Chip } from "../../../components/Chip";
 import {
   focusVisibleRing,
-  forcedColorsPressedOutline,
   pageFailedText,
   pageGuideBg,
   pageHairBg,
-  pageHairBorder,
-  pageInkBorder,
-  pageInkFill,
   pageInkText,
   pageKindBullet,
   pageKindTag,
@@ -1021,6 +1018,8 @@ function Summary({
   );
 }
 
+const VERIFICATION_CHIP_ORDER = ["all", ...STATEMENT_STATES] as const;
+
 /** The chips over the table (the prototype's `.vchips`): All, and one per state a statement can
  *  be in with how many of the issue's stand in it. Pressing one draws those statements alone,
  *  pressing it again or pressing All draws them all, as the filter row's own controls work.
@@ -1037,41 +1036,25 @@ function Chips({
   onPress: (state: StatementState | undefined) => void;
   total: number;
 }): ReactNode {
-  const chip = (on: boolean): string =>
-    `rounded-full border px-3 py-0.5 text-sm leading-5 font-semibold ${focusVisibleRing} ${forcedColorsPressedOutline} ${
-      on ? `${pageInkFill} ${pageInkBorder}` : `${pageHairBorder} ${pagePaperBg} ${pageMutedText}`
-    }`;
   return (
     <div className="my-[14px] flex min-w-0 flex-wrap gap-1.5" data-verification-chips="">
-      <button
-        aria-pressed={onlyState === undefined}
-        className={chip(onlyState === undefined)}
-        data-verification-chip="all"
-        onClick={() => onPress(undefined)}
-        type="button"
-        {...pageChrome}
-      >
-        {VERIFICATION_WORDS.all}{" "}
-        <span className="text-xs font-medium" {...authorText}>
-          {total}
-        </span>
-      </button>
-      {STATEMENT_STATES.map((state) => (
-        <button
-          aria-pressed={onlyState === state}
-          className={chip(onlyState === state)}
-          data-verification-chip={state}
-          key={state}
-          onClick={() => onPress(onlyState === state ? undefined : state)}
-          type="button"
-          {...pageChrome}
-        >
-          {VERIFICATION_WORDS.states[state]}{" "}
-          <span className="text-xs font-medium" {...authorText}>
-            {counts[state]}
-          </span>
-        </button>
-      ))}
+      {VERIFICATION_CHIP_ORDER.map((state) => {
+        const selected = state === (onlyState ?? "all");
+        return (
+          <Chip
+            data-verification-chip={state}
+            key={state}
+            onClick={() => onPress(state === "all" || selected ? undefined : state)}
+            selected={selected}
+            size="compact"
+          >
+            <span {...pageChrome}>
+              {state === "all" ? VERIFICATION_WORDS.all : VERIFICATION_WORDS.states[state]}
+            </span>{" "}
+            <span {...authorText}>{state === "all" ? total : counts[state]}</span>
+          </Chip>
+        );
+      })}
     </div>
   );
 }

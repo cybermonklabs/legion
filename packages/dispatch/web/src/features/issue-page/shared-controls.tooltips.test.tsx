@@ -20,6 +20,7 @@ import type {
   Priorities,
   Subscriber,
 } from "../../api/types";
+import { Chip } from "../../components/Chip";
 import { CopyButton } from "../../components/CopyButton";
 import { MultiSelect } from "../../components/MultiSelect";
 import { LabelPill, Pill, StatusPill } from "../../components/Pill";
@@ -1395,6 +1396,20 @@ const searchBoxes: Mount = {
   ),
 };
 
+const chips: Mount = {
+  name: "Chip, at rest and selected",
+  node: () => (
+    <>
+      <Chip onClick={() => undefined} selected={false} title="Mine">
+        Mine
+      </Chip>
+      <Chip onClick={() => undefined} selected title="All">
+        All
+      </Chip>
+    </>
+  ),
+};
+
 /** The mount of `MOUNTS` named `name`. */
 function mountNamed(name: string): Mount {
   const mount = MOUNTS.find((candidate) => candidate.name === name);
@@ -2513,8 +2528,8 @@ test("outside NoTooltips each shared control sets the title that main sets", asy
 // Inside `NoTooltips` no shared control sets a `title` it sets on `main`,
 // the two the source kept (the stale chip and `AgentUnresponsiveNote`), an open
 // `MultiSelect`'s options, a repository row's "None" and its repository's text in Details among
-// them. This case also reads both search boxes, and reads `AskCard`'s own elements but not its
-// children from other files (`askCardChildren`).
+// them. This case also reads both search boxes and chips. It reads `AskCard`'s own elements
+// but not its children from other files (`askCardChildren`).
 test("inside NoTooltips no shared control sets a title", async () => {
   const scope = (view: RenderResult) => within(view.baseElement);
   const named = new Map<Mount, (view: RenderResult) => readonly Element[]>([
@@ -2560,10 +2575,17 @@ test("inside NoTooltips no shared control sets a title", async () => {
         scope(view).getByRole("searchbox", { name: "Search holding a query" }),
       ],
     ],
+    [
+      chips,
+      (view) => [
+        scope(view).getByRole("button", { name: "Mine", pressed: false }),
+        scope(view).getByRole("button", { name: "All", pressed: true }),
+      ],
+    ],
   ]);
   const titled: string[] = [];
   const unread: string[] = [];
-  for (const mount of [...EVERY_MOUNT, searchBoxes]) {
+  for (const mount of [...EVERY_MOUNT, searchBoxes, chips]) {
     await readDrawn(mount, "inside", (view, elements) => {
       for (const element of elements) {
         const title = element.getAttribute("title");
@@ -3225,7 +3247,7 @@ test("inside NoTooltips a stale chip draws its latest version", async () => {
 test("inside NoTooltips every colour is one of the page's colours", async () => {
   const offenders: string[] = [];
   const colourless: string[] = [];
-  for (const mount of [...EVERY_MOUNT, searchBoxes]) {
+  for (const mount of [...EVERY_MOUNT, searchBoxes, chips]) {
     await readDrawn(mount, "inside", (_view, elements) => {
       const read = offPageColours(mount.name, elements);
       offenders.push(...read.offenders);
