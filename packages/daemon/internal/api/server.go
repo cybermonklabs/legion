@@ -231,7 +231,7 @@ type Options struct {
 	Handlers []intake.Handler
 	// PrepareRepository readies what the workflow reads in memory of a Dispatch issue's repository
 	// before release_children applies its view of a child (the daemon's prepareObserved, handed the
-	// child as Dispatch's detail shows it, intake.ObservedIssue). Nil prepares nothing.
+	// child as Dispatch's row of it shows it, intake.ObservedIssue). Nil prepares nothing.
 	PrepareRepository func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error)
 	// RepositoryUnread says whether a repository is left out for now because GitHub did not answer
 	// its read of it, its GitHub App installation read or its default-branch read past GitHub's

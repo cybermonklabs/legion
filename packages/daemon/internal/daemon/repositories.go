@@ -2531,7 +2531,7 @@ func (w *workflowRuntime) unrecordedRepository(ctx context.Context, key string) 
 		w.workLaunched(ctx, kept.Name)
 		return kept.Name, kept.DefaultBranch, nil
 	}
-	issue, err := w.dispatch.GetIssue(ctx, key)
+	issue, err := w.dispatch.IssueRow(ctx, key)
 	if err != nil {
 		return ghrepo.Repository{}, "", fmt.Errorf("read the repository of %s from Dispatch: %w", key, err)
 	}
@@ -2612,19 +2612,19 @@ func (w *workflowRuntime) recordOf(ctx context.Context, key string) (*record.Iss
 // (ResolvedRepoMissing) takes the record's. It asks GitHub nothing either, unless the event names
 // another repository, which the record follows Dispatch onto and whose reads the correction is
 // written from (prepareRecorded). For an issue not yet recorded, a retained event's repository is
-// read from Dispatch's issue detail, a read that fails leaving the event to be retried; then, for
-// an event in todo that admission would record (handed to Legion, or under a parent of its own
-// project), what the workflow reads in memory when it records the issue (ResolveRepository) is
-// readied: a repository an entry records issues on has its default branch read again once the
-// read Legion holds is older than its TTL, and any other is read from GitHub now (prepareRead), so
-// a repository just made, or an App just installed, is taken at this preparation. An unrecorded
-// issue's event in any other status asks GitHub nothing.
+// read from Dispatch's row of the issue (dispatch.Client.IssueRow), a read that fails leaving the
+// event to be retried; then, for an event in todo that admission would record (handed to Legion,
+// or under a parent of its own project), what the workflow reads in memory when it records the
+// issue (ResolveRepository) is readied: a repository an entry records issues on has its default
+// branch read again once the read Legion holds is older than its TTL, and any other is read from
+// GitHub now (prepareRead), so a repository just made, or an App just installed, is taken at this
+// preparation. An unrecorded issue's event in any other status asks GitHub nothing.
 //
 // An unrecorded issue has no sequence to fence a stale event with, and its admission event may come
 // after the issue's newer events: redelivered after its preparation or apply failed or its
 // acknowledgement window ran out, or put off by Dispatch's outbox, which publishes the events behind
 // a failed publish first. So an admission event of an unrecorded issue is prepared as Dispatch's
-// issue detail now shows the issue, at the sequence Dispatch has run to (intake.ObservedIssue),
+// row of the issue now shows it, at the sequence Dispatch has run to (intake.ObservedIssue),
 // not as the event says: a person who withdrew the issue meanwhile is not overruled, and an issue
 // whose repository changed with no event of its own (an ancestor's, or the project's default) is
 // admitted on the one it resolves to now. That view applies only while the issue stays unrecorded
@@ -2651,9 +2651,9 @@ func (w *workflowRuntime) prepareRepository(ctx context.Context, issue intake.Di
 	return w.prepareIssue(ctx, issue, true)
 }
 
-// prepareObserved readies release_children's todo child, already observed as Dispatch's issue
-// detail shows it now (intake.ObservedIssue), as prepareRepository readies an event's, but reads no
-// other root's chain again: the view is no re-parent.
+// prepareObserved readies release_children's todo child, already observed as Dispatch's row of
+// the issue shows it now (intake.ObservedIssue), as prepareRepository readies an event's, but
+// reads no other root's chain again: the view is no re-parent.
 func (w *workflowRuntime) prepareObserved(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
 	return w.prepareIssue(ctx, issue, false)
 }
@@ -2687,7 +2687,7 @@ func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.Dispatc
 	}
 	delivered := issue.Seq
 	if observe {
-		now, err := w.dispatch.GetIssue(ctx, issue.Key)
+		now, err := w.dispatch.IssueRow(ctx, issue.Key)
 		if err != nil {
 			return issue, fmt.Errorf("read %s from Dispatch before applying its admission event %d: %w", issue.Key, delivered, err)
 		}
@@ -2737,8 +2737,8 @@ func (w *workflowRuntime) labelSetter(ctx context.Context, key string) (string, 
 // no view where the listing holds no row of the issue: an issue that is not parked or carries no
 // label, which the approval cannot queue. The row holds each field the decision reads (status,
 // parent, label and primary document) and none of the issue's documents, asks or children, so the
-// read does not grow with one issue's history, as a read of the issue's detail (GetIssue), which
-// carries each version of each document, does.
+// read does not grow with one issue's history, as a read of the issue's detail, which carries each
+// version of each document, does.
 //
 // The view is the issue as it is now, so it cannot say whether the status changed after the
 // approval. For an approval that needs the issue's whole Dispatch event log
@@ -3421,11 +3421,11 @@ func (w *workflowRuntime) chainOf(ctx context.Context, walk ancestry, key, paren
 		chain = append(chain, ancestor)
 		next, ok := walk[ancestor]
 		if !ok {
-			detail, err := w.dispatch.GetIssue(ctx, ancestor)
+			shown, err := w.dispatch.IssueRow(ctx, ancestor)
 			if err != nil {
 				return nil, fmt.Errorf("read %s from Dispatch, an ancestor of %s: %w", ancestor, key, err)
 			}
-			next = parentKey(detail.Parent)
+			next = parentKey(shown.Parent)
 			walk[ancestor] = next
 		}
 		ancestor = next
@@ -3459,11 +3459,11 @@ func parentKey(parent *string) string {
 // the recovery to read (prepareListed says why).
 func (w *workflowRuntime) prepareUnrecorded(ctx context.Context, issue intake.DispatchIssue, boot bool) (intake.DispatchIssue, error) {
 	if issue.ResolvedRepoMissing {
-		detail, err := w.dispatch.GetIssue(ctx, issue.Key)
+		shown, err := w.dispatch.IssueRow(ctx, issue.Key)
 		if err != nil {
 			return issue, fmt.Errorf("read the repository Dispatch resolves for %s, which its event %d predates: %w", issue.Key, issue.Seq, err)
 		}
-		issue.ResolvedRepo, issue.ResolvedRepoMissing = detail.ResolvedRepo, false
+		issue.ResolvedRepo, issue.ResolvedRepoMissing = shown.ResolvedRepo, false
 	}
 	if !admissionBound(issue) || issue.ResolvedRepo == "" {
 		return issue, nil

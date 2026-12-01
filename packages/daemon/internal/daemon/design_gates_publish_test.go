@@ -90,7 +90,7 @@ func (d *gatePublishDispatch) ListIssues(context.Context, string, []string) ([]d
 func (d *gatePublishDispatch) ListChildren(context.Context, string) ([]dispatch.IssueSummary, error) {
 	return nil, nil
 }
-func (d *gatePublishDispatch) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
+func (d *gatePublishDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	return dispatch.Issue{Key: key}, nil
 }
 func (d *gatePublishDispatch) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {

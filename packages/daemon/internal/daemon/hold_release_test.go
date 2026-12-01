@@ -355,7 +355,7 @@ func (d *pilotDispatch) ListIssues(context.Context, string, []string) ([]dispatc
 func (d *pilotDispatch) ListChildren(_ context.Context, parent string) ([]dispatch.IssueSummary, error) {
 	return childrenIn(d.summaries, parent), nil
 }
-func (d *pilotDispatch) GetIssue(context.Context, string) (dispatch.Issue, error) {
+func (d *pilotDispatch) IssueRow(context.Context, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, nil
 }
 func (d *pilotDispatch) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
@@ -434,7 +434,7 @@ func (d *filteringDispatch) ListIssues(_ context.Context, _ string, statuses []s
 func (d *filteringDispatch) ListChildren(_ context.Context, parent string) ([]dispatch.IssueSummary, error) {
 	return childrenIn(d.summaries, parent), nil
 }
-func (d *filteringDispatch) GetIssue(context.Context, string) (dispatch.Issue, error) {
+func (d *filteringDispatch) IssueRow(context.Context, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, nil
 }
 func (d *filteringDispatch) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {

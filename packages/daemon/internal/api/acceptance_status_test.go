@@ -905,7 +905,8 @@ func TestACloseRootRefusedByTheParentStatusRuleNamesTheChildrenThatHoldIt(t *tes
 			w.Header().Set(dispatch.IdempotencyKeyHeader, key)
 		}
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/LEGION-208":
+		// The daemon reads one issue through its row (dispatch.Client.IssueRow).
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/LEGION-208" && r.URL.RawQuery == "exclude=artifacts":
 			_, _ = w.Write([]byte(`{"key":"LEGION-208","title":"LEGION-208","status":"todo","last_seq":7}`))
 		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/issues/LEGION-208":
 			var patch map[string]any

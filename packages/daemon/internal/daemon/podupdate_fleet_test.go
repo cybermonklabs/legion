@@ -540,7 +540,7 @@ func (d *fleetHandoffs) ListIssues(context.Context, string, []string) ([]dispatc
 func (d *fleetHandoffs) ListChildren(context.Context, string) ([]dispatch.IssueSummary, error) {
 	return nil, nil
 }
-func (d *fleetHandoffs) GetIssue(context.Context, string) (dispatch.Issue, error) {
+func (d *fleetHandoffs) IssueRow(context.Context, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, nil
 }
 func (d *fleetHandoffs) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
