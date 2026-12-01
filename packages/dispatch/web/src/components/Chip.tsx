@@ -44,10 +44,10 @@ export type ChipPageShape = "chip" | { readonly composerKind: keyof typeof pageC
 /** Outside `NoTooltips`: the chip's shape and type, on one line or with its words wrapping
  *  (`wraps`), where it narrows with its row and its lines start at its left; and a chip at rest,
  *  the quiet outlined pill every tone shares, its words in the danger colour where it warns. */
-const chipShape =
-  "inline-flex max-w-full shrink-0 items-center gap-1 rounded-full border text-xs font-medium whitespace-nowrap";
-const wrappingChipShape =
-  "inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border text-left text-xs font-medium";
+const chipFrame =
+  "inline-flex max-w-full items-center gap-1 rounded-full border text-xs font-medium";
+const chipShape = `${chipFrame} shrink-0 whitespace-nowrap`;
+const wrappingChipShape = `${chipFrame} min-w-0 text-left`;
 const restingChip = `${borderDefault} ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
 const warningChip = `${borderDefault} ${surfaceMutedBg} ${dangerText}`;
 
@@ -136,9 +136,10 @@ export function Chip({
 }): ReactNode {
   const tooltips = useTooltips();
   const named = typeof removable === "object" ? removable : undefined;
+  const resting = warns ? warningChip : restingChip;
   const className = tooltips
     ? `${wraps ? wrappingChipShape : chipShape} ${chipPadding[size]} ${controlHoverBorder} ${
-        selected === true ? selectedChip[tone] : warns ? warningChip : restingChip
+        selected === true ? selectedChip[tone] : resting
       }`
     : pageChipClass(pageShape, selected === true);
   return (

@@ -3,9 +3,11 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { NoTooltips } from "../features/issue-page/NoTooltips";
-import { tokens } from "../features/issue-page/shared-controls-fixture";
 import { dangerText, pageComposer, pageComposerControl } from "../theme/classes";
 import { Chip } from "./Chip";
+
+/** The class tokens of `className`. */
+const tokens = (className: string): string[] => className.split(/\s+/).filter(Boolean);
 
 test("a chip presses, says whether it is selected, and names itself to a check", async () => {
   const user = userEvent.setup();

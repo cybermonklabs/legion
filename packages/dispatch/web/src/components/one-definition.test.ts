@@ -63,14 +63,14 @@ interface Mark {
   readonly exceptions?: readonly MarkException[];
 }
 
-// Stop at the end of the input's opening tag, but not at an arrow in a callback or a `>` in
-// a quoted prop. The mark must not read an ARIA attribute on the next element as the input's.
-const INPUT_ATTRIBUTES = String.raw`(?:[^<>"'\x60]|=>|"[^"]*"|'[^']*'|\x60[^\x60]*\x60)*?`;
+// Stop at the end of the element's opening tag, but not at an arrow in a callback or a `>` in
+// a quoted prop. The mark must not read an attribute on the next element as the element's.
+const TAG_ATTRIBUTES = String.raw`(?:[^<>"'\x60]|=>|"[^"]*"|'[^']*'|\x60[^\x60]*\x60)*?`;
 const NON_TEXT_TYPE = String.raw`\s+type\s*=\s*(?:\{\s*)?["'\x60](?:button|checkbox|color|file|hidden|image|radio|range|reset|submit)["'\x60]`;
 
 // `rounded-full` as a class of the tag: inside a quoted string or a template literal, or where a
 // template literal nested in another's `${…}` leaves it between two of the template literals
-// `INPUT_ATTRIBUTES` reads them as.
+// `TAG_ATTRIBUTES` reads them as.
 const PILL_CLASS = String.raw`(?:"[^"]*?(?<![\w-])rounded-full(?![\w-])[^"]*"|'[^']*?(?<![\w-])rounded-full(?![\w-])[^']*'|\x60[^\x60]*?(?<![\w-])rounded-full(?![\w-])[^\x60]*\x60|(?<![\w-])rounded-full(?![\w-]))`;
 
 /** The elements the chip mark leaves alone, by the architect's ruling
@@ -84,11 +84,11 @@ const CHIP_EXCEPTIONS = [
 ] as const;
 
 /** A chip a page builds for itself: a `<button>` whose opening tag, read as the list filter's
- *  `<input>` is, holds `rounded-full` and `aria-pressed`. */
+ *  `<input>`'s is (`TAG_ATTRIBUTES`), holds `rounded-full` and `aria-pressed`. */
 const HAND_BUILT_CHIP: Mark = {
   what: "writes a chip of its own (a `<button>` with `rounded-full` and `aria-pressed`) — draw `components/Chip.tsx`",
   pattern: new RegExp(
-    String.raw`<button(?=\s|/?>)(?=${INPUT_ATTRIBUTES}\saria-pressed(?![\w-]))(?=${INPUT_ATTRIBUTES}${PILL_CLASS})`
+    String.raw`<button(?=\s|/?>)(?=${TAG_ATTRIBUTES}\saria-pressed(?![\w-]))(?=${TAG_ATTRIBUTES}${PILL_CLASS})`
   ),
   exceptions: CHIP_EXCEPTIONS,
 };
@@ -104,7 +104,7 @@ const SHARED_MARKS: readonly Mark[] = [
     // Treat aria-controls on a text-taking input as a filter mark even if another component
     // renders the list. A checkbox or another non-text input can control something else.
     pattern: new RegExp(
-      String.raw`<input(?=\s|/?>)(?:${INPUT_ATTRIBUTES}\s+(?:role\s*=\s*(?:\{\s*)?["'\x60]combobox["'\x60]|aria-autocomplete\s*=)|(?!${INPUT_ATTRIBUTES}${NON_TEXT_TYPE})${INPUT_ATTRIBUTES}\s+aria-controls\s*=)`
+      String.raw`<input(?=\s|/?>)(?:${TAG_ATTRIBUTES}\s+(?:role\s*=\s*(?:\{\s*)?["'\x60]combobox["'\x60]|aria-autocomplete\s*=)|(?!${TAG_ATTRIBUTES}${NON_TEXT_TYPE})${TAG_ATTRIBUTES}\s+aria-controls\s*=)`
     ),
   },
   HAND_BUILT_CHIP,
@@ -122,15 +122,6 @@ const SHARED_MARKS: readonly Mark[] = [
     pattern: /components\/AnchoredPanel(?:\.js)?["']/,
   },
 ];
-
-const HAND_JOINED_QUERY: Mark = {
-  what: "writes a query parameter by hand — use `lib/page-address.ts`'s `copyAddress` and `addressPath`, or `URL`",
-  // A query separator can start a string, follow a path literal, or follow a template
-  // interpolation with or without a path suffix. The separator and the parameter name can
-  // each be supplied by an interpolation.
-  pattern:
-    /(?:(?:["'`](?:(?:https?:\/\/|\/)[\w./~%:-]*)?|\}[\w./~%:-]*)[?&](?:[\w.-]+|\$\{[^}\n]+\})|\}\$\{[^}\n]+\}[\w.-]*)=/,
-};
 
 /** The exact request URL expressions the mark sees that do not build app addresses. */
 const API_QUERY_EXCEPTIONS = [
@@ -151,6 +142,16 @@ const API_QUERY_EXCEPTIONS = [
   },
 ] as const;
 
+const HAND_JOINED_QUERY: Mark = {
+  what: "writes a query parameter by hand — use `lib/page-address.ts`'s `copyAddress` and `addressPath`, or `URL`",
+  // A query separator can start a string, follow a path literal, or follow a template
+  // interpolation with or without a path suffix. The separator and the parameter name can
+  // each be supplied by an interpolation.
+  pattern:
+    /(?:(?:["'`](?:(?:https?:\/\/|\/)[\w./~%:-]*)?|\}[\w./~%:-]*)[?&](?:[\w.-]+|\$\{[^}\n]+\})|\}\$\{[^}\n]+\}[\w.-]*)=/,
+  exceptions: API_QUERY_EXCEPTIONS,
+};
+
 /** The line, counted from 1, where each match starts in the stripped source. */
 function matchingLines(code: string, pattern: RegExp): number[] {
   return Array.from(
@@ -159,45 +160,34 @@ function matchingLines(code: string, pattern: RegExp): number[] {
   );
 }
 
-/** `code` as `mark` scans it in `relativePath`: each of the mark's exceptions in that file blanked
- *  out, every character but a line break a space, so the matches that remain keep their lines;
- *  and a refusal of each exception whose text is gone, or whose element the mark no longer
- *  finds, with its reason. */
+/** The lines `mark` matches in `code` of `relativePath`, each of the mark's exceptions in that
+ *  file blanked out first, every character but a line break a space, so the matches that remain
+ *  keep their lines; and a refusal of each exception whose text is gone, or whose element the
+ *  mark no longer finds, with its reason. */
 function markScan(
   relativePath: string,
   code: string,
   mark: Mark
-): { readonly code: string; readonly stale: readonly string[] } {
+): { readonly lines: readonly number[]; readonly stale: readonly string[] } {
   const stale: string[] = [];
+  let lines = matchingLines(code, mark.pattern);
   for (const { file, text, reason } of mark.exceptions ?? []) {
     if (file !== relativePath) continue;
     const blanked = code.replace(text, text.replace(/[^\n]/g, " "));
-    if (matchingLines(blanked, mark.pattern).length === matchingLines(code, mark.pattern).length) {
+    const remaining = matchingLines(blanked, mark.pattern);
+    if (remaining.length === lines.length) {
       stale.push(`${file} no longer needs the exception for ${text}. ${reason}`);
       continue;
     }
     code = blanked;
+    lines = remaining;
   }
-  return { code, stale };
+  return { lines, stale };
 }
 
 function handJoinedQueryRefusals(relativePath: string, code: string): string[] {
-  const refused: string[] = [];
-  for (const { file, text, reason } of API_QUERY_EXCEPTIONS) {
-    if (file !== relativePath) continue;
-    if (!code.includes(text) || !HAND_JOINED_QUERY.pattern.test(text)) {
-      refused.push(`${file} no longer needs the API query exception for ${text}. ${reason}`);
-      continue;
-    }
-    // Exempt one occurrence without shifting the lines for any remaining matches.
-    code = code.replace(text, text.replace(/[^\n]/g, " "));
-  }
-  return [
-    ...refused,
-    ...matchingLines(code, HAND_JOINED_QUERY.pattern).map(
-      (line) => `${relativePath}:${line} ${HAND_JOINED_QUERY.what}`
-    ),
-  ];
+  const { lines, stale } = markScan(relativePath, code, HAND_JOINED_QUERY);
+  return [...stale, ...lines.map((line) => `${relativePath}:${line} ${HAND_JOINED_QUERY.what}`)];
 }
 
 /** The feature directories whose whole address is `lib/page-address.ts`'s: the pages this change
@@ -409,9 +399,7 @@ function codeRefusals(relativePath: string, code: string): string[] {
     : SHARED_MARKS;
   const scans = marks.map((mark) => ({ mark, ...markScan(relativePath, code, mark) }));
   const found = scans
-    .flatMap(({ code: scanned, mark: { pattern, what } }) =>
-      matchingLines(scanned, pattern).map((line) => ({ line, what }))
-    )
+    .flatMap(({ lines, mark: { what } }) => lines.map((line) => ({ line, what })))
     .sort((left, right) => left.line - right.line)
     .map(({ line, what }) => `${relativePath}:${line} ${what}`);
   return [
@@ -461,11 +449,16 @@ describe("no page builds a control or an address of its own", () => {
     const refused = FEATURE_FILES.flatMap(([relativePath, file]) =>
       handJoinedQueryRefusals(relativePath, codeOf(relativePath, file))
     );
-    const missingFiles = API_QUERY_EXCEPTIONS.filter(
-      (entry) => !FEATURE_FILES.some(([relativePath]) => relativePath === entry.file)
-    );
-    expect(missingFiles).toEqual([]);
     expect(refused).toEqual([]);
+  });
+
+  // Each exception names a file the walk scans, so a stale one there is refused.
+  test("every mark's exceptions name files the walk scans", () => {
+    const walked = new Set(FEATURE_FILES.map(([relativePath]) => relativePath));
+    const missing = [HAND_JOINED_QUERY, ...SHARED_MARKS, ...ADDRESS_MARKS]
+      .flatMap((mark) => mark.exceptions ?? [])
+      .filter((exception) => !walked.has(exception.file));
+    expect(missing).toEqual([]);
   });
 
   test("a page of the seven that redirects with `<Navigate>` is sent to `AddressRedirect`", () => {
@@ -589,8 +582,6 @@ describe("no page builds a control or an address of its own", () => {
 
   test("the chip mark excepts the Focus branch switch alone, and refuses the exception once stale", () => {
     const [focusBranch] = CHIP_EXCEPTIONS;
-    // The walk scans the file the exception names, so a stale exception there is refused.
-    expect(FEATURE_FILES.map(([relativePath]) => relativePath)).toContain(focusBranch.file);
     const stale = `${focusBranch.file} no longer needs the exception for ${focusBranch.text}. ${focusBranch.reason}`;
     // The switch gone, or drawn as no pill, leaves the exception nothing to except.
     expect(refusals(focusBranch.file, "export const Contents = () => null;")).toEqual([stale]);
