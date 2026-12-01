@@ -233,7 +233,7 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 	// through the outage would reach JetStream on that connection before the marker.
 	waitForMarker := func(t *testing.T, js natsgo.JetStreamContext, topic string) {
 		t.Helper()
-		testwait.Until(t, "the listener's marker "+topic+" to reach the stream", func() (error, bool) {
+		_ = testwait.Until(t, "the listener's marker "+topic+" to reach the stream", func() (error, bool) {
 			_, err := js.GetLastMsg(bus.Stream, topic)
 			return err, err == nil
 		})

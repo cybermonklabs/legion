@@ -71,7 +71,7 @@ func silentCutProbeDate(t *testing.T, listener *listenerProcess) time.Time {
 	if err != nil {
 		t.Fatalf("read the listener's pre-cut /livez response: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("pre-cut /livez status = %d, want 204", resp.StatusCode)
 	}

@@ -789,7 +789,7 @@ func TestTheAgentSubjectGiveUpStopsAtItsWindowWhileItsHandoffIsStillInProcess(t 
 	}
 
 	thaw()
-	testwait.Receive(t, "the earlier hand-off to return after the thaw", earlier)
+	_ = testwait.Receive(t, "the earlier hand-off to return after the thaw", earlier)
 }
 
 // A delivery exception is published under no Nats-Msg-Id (publishDeliveryException), so a
