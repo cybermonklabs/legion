@@ -897,17 +897,21 @@ func markEvalCuts(ctx context.Context, tx pgx.Tx, project, evalID string, repos 
 // the eval tables' lock order (defaults.go). It reads, with no lock, the mark of each cut of
 // scope's project that the rows it wrote of repos fold into (evalCuts, readCutMark), and of each
 // cut no mark holds, or whose mark names the eval alone, folds the first paint (firstPaintOf) with
-// the day rows of every day its ranges hold, from its reach on (paintReach). It then marks every
-// one of those cuts stale, naming the eval (markStaleCuts), and records the first paint it folded
-// of a cut with the cut's mark (recordFirstPaint) where the mark it wrote names the eval alone at
-// the generation its read foretold: one past the generation it read, or 1 where no mark stood. So
-// a first paint of such a cut reads its stored figures from the write's commit on, and every other
-// read of the eval in the cut folds its day rows (builtCut.serves) until the refresher's refold, in
-// budgeted batches, newest end day first, has folded it again (refoldStaleCuts); the day rows of
-// the reach leave no day the first paint's ranges hold moved for the figures' read of the write's
-// change, which leaves every earlier day to that refold (leaveToRefolds). The refold writes no day
-// row, so it logs no change: a view is sent the write's one change and no other, and every read
-// before the refold's end answers the fold of the rows that stand, as every read after it does.
+// the day rows of every day its ranges hold, from its reach on (paintReach, foldFigureEnds). Once
+// every one of those first paints is folded, it writes them all at once (writeFigures), under the
+// project's figures lock, which it takes then, so a writer that waits for that lock, a readings
+// write of another eval of the project among them, waits for none of those folds. It then marks
+// every one of those cuts stale, naming the eval (markStaleCuts), and records the first paint it
+// folded of a cut with the cut's mark (recordFirstPaint) where the mark it wrote names the eval
+// alone at the generation its read foretold: one past the generation it read, or 1 where no mark
+// stood. So a first paint of such a cut reads its stored figures from the write's commit on, and
+// every other read of the eval in the cut folds its day rows (builtCut.serves) until the
+// refresher's refold, in budgeted batches, newest end day first, has folded it again
+// (refoldStaleCuts); the day rows of the reach leave no day the first paint's ranges hold moved for
+// the figures' read of the write's change, which leaves every earlier day to that refold
+// (leaveToRefolds). The refold writes no day row, so it logs no change: a view is sent the write's
+// one change and no other, and every read before the refold's end answers the fold of the rows
+// that stand, as every read after it does.
 //
 // A cut whose mark names another eval too keeps its first paint owed, and so does a cut whose mark
 // another writer moved between the read and the write's own mark, such as a move of a default
@@ -928,8 +932,9 @@ func foldWrittenPaints(ctx context.Context, tx pgx.Tx, scope figureScope, entry 
 	entries := entriesByID([]Entry{entry})
 	paint := paintReached(scope.through)
 	// foretold is the generation of each cut's mark once the write has marked it, of each cut whose
-	// first paint it folded, as the read foretells it.
+	// first paint it folded, as the read foretells it; writes is what those folds write.
 	foretold := map[staleCut]int64{}
+	var writes figureWrites
 	for _, cut := range cuts {
 		standing, held, err := readCutMark(ctx, tx, cut)
 		if err != nil {
@@ -938,10 +943,15 @@ func foldWrittenPaints(ctx context.Context, tx pgx.Tx, scope figureScope, entry 
 		if held && !slices.Equal(standing.evals, alone) {
 			continue
 		}
-		if err := buildFigureEnds(ctx, tx, scope, entries, &cut.repo, false, paint); err != nil {
+		if err := foldFigureEnds(ctx, tx, scope, entries, &cut.repo, false, paint, &writes); err != nil {
 			return err
 		}
 		foretold[cut] = standing.generation + 1
+	}
+	if len(foretold) > 0 {
+		if err := writeFigures(ctx, tx, scope, writes); err != nil {
+			return err
+		}
 	}
 	marks := make(map[staleCut][]string, len(cuts))
 	for _, cut := range cuts {

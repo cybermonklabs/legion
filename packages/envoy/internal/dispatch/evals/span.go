@@ -540,12 +540,6 @@ func (b *spanWrite) writeMembers(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// fold folds again, in tx, after the span write's rows and members, the stored figures of the days
-// whose rows it moved, each project once, an owner key's into its readers' (foldFiguresInTx).
-func (b *spanWrite) fold(ctx context.Context, tx pgx.Tx) error {
-	return foldFiguresInTx(ctx, tx, b.build, b.spans.sets()...)
-}
-
 // MarkRebuild marks tx as a rebuild's write of day rows, before its first write of a day row: the
 // refresher's write of a span (writeSpans) and a verified rebuild's flip (flipRebuild). It sets
 // the transaction-local setting dispatch.eval_days_cause to delivery.EvalDaysWrittenByRebuild
@@ -566,10 +560,12 @@ func markCause(ctx context.Context, tx pgx.Tx, cause, what string) error {
 }
 
 // writeSpans writes spans in tx, a page's commit, before the page's cursors: marked a rebuild's
-// (MarkRebuild), every one's rows, then every one's members, then the stored figures, the order
-// every writer of the three takes them in. A span that finds a repository's runs gone begins the
-// rebuild that is building again (replaceRebuild): every day of the repository goes, and building
-// them all again before the flip would be a whole rebuild in the flip's pass.
+// (MarkRebuild), every one's rows, then every one's members, then the stored figures of every one
+// at once, each project folded once over all of them and every project folded before any is
+// written (foldFiguresInTx), the order every writer of the three takes them in. Every span is its
+// pass's build's. A span that finds a repository's runs gone begins the rebuild that is building
+// again (replaceRebuild): every day of the repository goes, and building them all again before the
+// flip would be a whole rebuild in the flip's pass.
 func writeSpans(ctx context.Context, tx pgx.Tx, spans []*spanWrite) error {
 	if len(spans) == 0 {
 		return nil
@@ -593,10 +589,12 @@ func writeSpans(ctx context.Context, tx pgx.Tx, spans []*spanWrite) error {
 		}
 		gone = gone || len(one.goneRepos) > 0
 	}
+	var written []map[string]map[string]daySpan
 	for _, one := range spans {
-		if err := one.fold(ctx, tx); err != nil {
-			return err
-		}
+		written = append(written, one.spans.sets()...)
+	}
+	if err := foldFiguresInTx(ctx, tx, spans[0].build, written...); err != nil {
+		return err
 	}
 	if gone {
 		return replaceRebuild(ctx, tx, "", "", nil)
