@@ -73,15 +73,18 @@ func TestCarryRefusesDirtyOrRebase(t *testing.T) {
 		})
 	}
 
-	// A git rebase stopped in a colocated jj workspace is refused before any jj command runs,
-	// and git's rebase state is still there afterwards.
+	// A git rebase stopped in a colocated jj workspace, on a branch git has checked out (as an
+	// ordinary `git rebase -i` runs), is refused before any jj command runs: a jj command would
+	// import git's moved HEAD and clear the rebase state. The state is still there afterwards,
+	// and the refusal's Next line ends the rebase.
 	t.Run("a git rebase stopped in a colocated jj workspace", func(t *testing.T) {
 		testrepo.RequireJJ(t)
 		h := newRename(t, branchWork())
 		ws := filepath.Join(t.TempDir(), "ws")
 		testrepo.JJ(t, filepath.Dir(ws), "git", "clone", "--colocate", h.dir, ws)
 		testrepo.JJ(t, ws, "new", h.head)
-		if _, err := testrepo.Try(ws, "git", "-c", "sequence.editor=true", "rebase", "-i", "--exec", "false", h.base); err == nil {
+		testrepo.Git(t, ws, "checkout", "-q", "-b", "work")
+		if _, err := testrepo.Try(ws, "git", "-c", "sequence.editor=true", "rebase", "-i", "--force-rebase", "--exec", "false", h.base); err == nil {
 			t.Fatal("the rebase did not stop")
 		}
 		o := runCarry(t, carry.Options{Dir: ws})
@@ -90,6 +93,14 @@ func TestCarryRefusesDirtyOrRebase(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(ws, ".git", "rebase-merge")); err != nil {
 			t.Fatalf("git's rebase state is gone after the refusal: %v", err)
+		}
+		next := "`git -C '" + ws + "' rebase --abort`"
+		if !strings.Contains(o.printed, next) {
+			t.Fatalf("the refusal's Next line does not name %s:\n%s", next, o)
+		}
+		testrepo.Git(t, ws, "rebase", "--abort")
+		if branch := testrepo.Git(t, ws, "symbolic-ref", "--short", "HEAD"); branch != "work" {
+			t.Fatalf("after `git rebase --abort` HEAD is on %q, want work", branch)
 		}
 	})
 }

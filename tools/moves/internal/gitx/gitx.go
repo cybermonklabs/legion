@@ -30,7 +30,10 @@ type Repo struct {
 // Open finds the innermost checkout that holds dir. A jj workspace is chosen when `jj root`
 // answers for dir and its root is the git toplevel or lies below it (a colocated workspace is a
 // git checkout too); a git checkout nested inside a jj workspace, such as a git worktree made
-// there, is that git checkout.
+// there, is that git checkout. A colocated workspace's store is git's own --absolute-git-dir:
+// Open runs no jj command there that loads the repository, since one would import git's moved
+// HEAD and clear a rebase in progress before the carry's checks read it. Only a workspace that is
+// not colocated asks jj for its store (`jj git root`).
 func Open(ctx context.Context, dir string) (*Repo, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
@@ -49,6 +52,9 @@ func Open(ctx context.Context, dir string) (*Repo, error) {
 		}
 	}
 	if root, err := jjLine(ctx, abs, "root"); err == nil && root != "" && (gitErr != nil || within(root, lines[0])) {
+		if gitErr == nil && within(lines[0], root) {
+			return &Repo{Dir: root, GitDir: lines[1], JJ: true}, nil
+		}
 		store, err := jjLine(ctx, root, "git", "root")
 		if err != nil {
 			return nil, fmt.Errorf("%s is a jj workspace whose git store jj does not name: %w", root, err)
