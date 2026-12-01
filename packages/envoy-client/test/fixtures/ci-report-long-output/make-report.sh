@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# legion: not a test - makes again the go test -json report that ci-report-long-output.live.test.ts reads, for a person to run when Go or the case changes
+# legion: tool - makes again the go test -json report that ci-report-long-output.live.test.ts reads, for a person to run when Go or the case changes
 # Makes again go-test-long-output.jsonl, which ci-report-long-output.live.test.ts hands ci-report:
 # a real run of Go 1.27.3, the Go that packages/envoy/go.mod names, of the package in cases/, in a
 # scratch module example.com/acc, `go test -json -count=1 -trimpath ./output/`, which exits 1,

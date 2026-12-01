@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# legion: not a test - makes again the go test -json reports that ci-report.live.test.ts reads, for a person to run when Go or the cases change
+# legion: tool - makes again the go test -json reports that ci-report.live.test.ts reads, for a person to run when Go or the cases change
 # Makes again the go test -json reports beside it, which ci-report.live.test.ts hands ci-report:
 # real runs of Go 1.27.3, the Go that packages/envoy/go.mod names, of the package in cases/, in a
 # scratch module example.com/acme/probe. A test of it fails when PROBE_FAILS names it.

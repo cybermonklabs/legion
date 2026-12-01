@@ -354,6 +354,7 @@ packages/envoy:
       - internal/dispatch/deliveryaudit         # 6 s
       - cmd/dev-oidc-issuer                     # 6 s
       - internal/dispatch/texttrees             # 6 s
+      - internal/dispatch/cmd/seed-issue-shape  # 6 s (run 46413618134)
       - internal/dispatch/embed                 # 5 s
       - internal/dispatch/asks                  # 5 s
       - internal/dispatch/dashboard             # 5 s
@@ -509,7 +510,7 @@ packages/envoy:
       - programfile
       - testexec
       # The leg whose envoy-go step installs the pinned Quint (.github/ci-notes/ci.md#why-envoy-go-leg-6-installs-quint).
-      - internal/modelreplay
+      - modelreplay
   # envoy-go-race (.github/workflows/ci-job-envoy-go-race.yaml, job envoy-go-race-legs): under the
   # race detector, the packages of ci_job_reads.py's ENVOY_RACE_LANE entry for envoy-go-race.
   envoy-go-race:
