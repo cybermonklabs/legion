@@ -699,14 +699,21 @@ REFGEN_API = envoy_import_closure(f"{ENVOY}/internal/cipher/api", f"{ENVOY}/inte
 
 
 # ---------------------------------------------------------------- GATES
+# ci.yaml's job lint calls LINT_FILE, which holds the notices step, the release-path check and the
+# go-notices restore before them in NOTICES_JOB, a job beside the file's job lint
+# (.github/ci-notes/ci.md#the-go-notices-job-beside-lint). Their gates stay on ci.yaml's lint, and
+# each citation of those steps names NOTICES_JOB and that file.
+LINT_FILE = job_file("lint")
+NOTICES_JOB = "go-notices"
 NOTICES_STEP = "Check every Go release archive's third-party notices can be written and the cross-built commands compile"
 
 
 def go_notices_runs():
     """Every go command .github/scripts/go-release-notices.sh starts, one per release target of
-    each list it reads. The lines are the script's, not the step's: lint's notices step runs the
-    script, and ci-caches.yaml's notices job runs the same one to fill the cache lint restores."""
-    started_by = at("lint", NOTICES_STEP)
+    each list it reads. The lines are the script's, not the step's: the notices step of lint's
+    go-notices job runs the script, and ci-caches.yaml's notices job runs the same one to fill the
+    cache that job restores."""
+    started_by = at(NOTICES_JOB, NOTICES_STEP, LINT_FILE)
     out = []
     for target in targets(GO_TARGETS, "legion"):
         goos, goarch = target.split("/")
@@ -745,10 +752,10 @@ RELEASE_BUILD_LEGION = ".github/scripts/release-build-legion.sh"
 
 
 def legion_release_paths_runs():
-    """The go list lint's release-path check runs for each legion target: the line is
-    release-build-legion.sh's list mode, which the check runs with -deps over ./cmd/legion, with
-    the environment that script's build gives the target."""
-    started_by = at("lint", RELEASE_PATHS_STEP)
+    """The go list the release-path check of lint's go-notices job runs for each legion target:
+    the line is release-build-legion.sh's list mode, which the check runs with -deps over
+    ./cmd/legion, with the environment that script's build gives the target."""
+    started_by = at(NOTICES_JOB, RELEASE_PATHS_STEP, LINT_FILE)
     out = []
     for target in targets(GO_TARGETS, "legion"):
         goos, goarch = target.split("/")

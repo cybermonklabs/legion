@@ -251,7 +251,8 @@ class Gate:
     step) it gates reads. `workflow` is the file that holds that job's steps: ci.yaml, or a
     workflow ci.yaml calls, since a job that calls a reusable workflow keeps its id, its
     `needs: changes` and the whole `if:` that tests the filter in ci.yaml and holds its steps in
-    the called file under the same id."""
+    the called file, under the same id or, for a step's gate, in any job of that file the caller
+    runs (gated_steps)."""
 
     filter: str
     job: str
@@ -2089,17 +2090,18 @@ ENV_ALLOWED = frozenset({
     "BROKER_TEST_DATABASE_URL", "CI_OK_ALWAYS_RUN", "CI_OK_EXEMPT", "CI_OK_PULL_REQUEST_ONLY", "CI_OK_SELECTED_BY",
     # The file of the filters this run's changes job computed, which the lint job hands
     # check-image-trigger-paths.sh and check-ts-filters.sh. around_job reads the env of every step
-    # of the job that runs go-release-notices.sh, so without this name here every go command of
-    # that script would count as unreduced and go_notices would have to match every Go file of the
-    # repository again. go reads it nowhere.
+    # ci.yaml's job lint runs, its called file's job lint as much as the go-notices job beside it,
+    # which runs go-release-notices.sh, so without this name here every go command of that script
+    # would count as unreduced and go_notices would have to match every Go file of the repository
+    # again. go reads it nowhere.
     "CI_FILTERS_FILE",
     # The env of the lint job's later steps: BASE, the commit the ShellCheck gate diffs the change
     # with, and IMAGE and CHECK, the ShellCheck image it runs and the loop each container runs; and
     # the quality report's GH_TOKEN, HEAD_SHA, CHECK_NAME, SUMMARY_FILE, DETAILS_URL and
     # EXTERNAL_ID, which .github/scripts/post-check-run.sh reads to post its check run. around_job
-    # reads the env of every step of the job that runs go-release-notices.sh, as for
-    # CI_FILTERS_FILE above, so without these names every go command of that script would count
-    # as unreduced, and go_notices would match every Go file again. go reads none of them.
+    # reads the env of every step ci.yaml's job lint runs, as for CI_FILTERS_FILE above, so without
+    # these names every go command of go-release-notices.sh would count as unreduced, and
+    # go_notices would match every Go file again. go reads none of them.
     "BASE", "CHECK", "CHECK_NAME", "DETAILS_URL", "EXTERNAL_ID", "GH_TOKEN", "HEAD_SHA", "IMAGE",
     "SUMMARY_FILE",
     "DATABASE_URL",
@@ -2274,6 +2276,26 @@ def where_job(path: str, name: str, owner: str) -> str:
 def owner_steps(units: list, owner: str) -> list:
     """Every step a ci.yaml job runs: its own, and those of the jobs of a workflow it calls."""
     return [s for own, _, _, _, job in units if own == owner for s in job.get("steps") or []]
+
+
+def gated_steps(units: list, g: Gate) -> list:
+    """(the job that holds it, the step) for each step named like a step gate's step in the gate's
+    file, over every job of that file ci.yaml's job g.job runs: the job of that id, or another job
+    of the file it calls (the go-notices job of ci-job-lint.yaml, beside its job lint). The gate
+    holds when exactly one is found, whichever job holds it."""
+    return [(name, s) for own, path, name, _, job in units if own == g.job and path == g.workflow
+            for s in job.get("steps") or [] if step_matches(s, g.step)]
+
+
+def held_in(found: list, g: Gate) -> str:
+    """How a step gate's refusal names the jobs holding the steps gated_steps found, where one of
+    them is not the job of the gate's own id; '' where none is, so the refusal reads as before."""
+    jobs = list(dict.fromkeys(name for name, _ in found))
+    if not set(jobs) - {g.job}:
+        return ""
+    names = f"job {jobs[0]}" if len(jobs) == 1 else f"jobs {', '.join(jobs[:-1])} and {jobs[-1]}"
+    steps = "the one step of that name is" if len(found) == 1 else f"the {len(found)} steps of that name are"
+    return f"; {steps} in {names} of {g.workflow}"
 
 
 def around_job(units: list, owner: str) -> str:
@@ -2515,10 +2537,11 @@ def check_table(documents: dict, data, files: set, problems: list[Annotation]) -
     # to its one value): only a gate read as an output of its own needs that output.
     list_output = LIST_OUTPUT in (((caller_jobs.get("changes") or {}).get("outputs")) or {})
     for g in data.GATES:
-        via_list = list_output and bool(g.step) and any(
-            step_matches(s, g.step) and g.filter in LIST_GATE.findall(
+        found = gated_steps(units, g) if g.step else []
+        via_list = list_output and any(
+            g.filter in LIST_GATE.findall(
                 resolve_condition(str(s.get("if", "")), inputs_of.get((g.workflow, g.job), {})))
-            for s in (((documents.get(g.workflow) or {}).get("jobs") or {}).get(g.job) or {}).get("steps") or [])
+            for _, s in found)
         if g.filter not in outputs and not via_list:
             problems.append(error(WORKFLOW, f"{g.job} has no filter {g.filter} in the changes job: no output of it "
                                             f"hands on the paths-filter step's {g.filter}, so the job's if: reads an "
@@ -2533,18 +2556,16 @@ def check_table(documents: dict, data, files: set, problems: list[Annotation]) -
             problems.append(error(declared(g), f"gate {g.filter} holds job {g.job}'s steps in {g.workflow}, which "
                                                f"{WORKFLOW} neither is nor calls"))
             continue
-        job = (steps_document.get("jobs") or {}).get(g.job)
-        if job is None:
-            problems.append(error(declared(g), f"gate {g.filter} names job {g.job}, which {g.workflow} does not have"))
-            continue
         if g.step:
-            steps = [s for s in job.get("steps") or [] if step_matches(s, g.step)]
-            if len(steps) != 1 or g.filter not in gated_filters(
-                    resolve_condition(str(steps[0].get("if", "")), inputs_of.get((g.workflow, g.job), {}))):
+            if len(found) != 1 or g.filter not in gated_filters(
+                    resolve_condition(str(found[0][1].get("if", "")), inputs_of.get((g.workflow, g.job), {}))):
                 problems.append(error(g.workflow, f"gate {g.filter} names step \"{g.step}\" of {g.job}, but "
                                                   f"no single step of that name has an if: on "
                                                   f"needs.changes.outputs.{g.filter}, nor one reading "
-                                                  f"{g.filter} out of needs.changes.outputs.{LIST_OUTPUT}"))
+                                                  f"{g.filter} out of needs.changes.outputs.{LIST_OUTPUT}"
+                                                  f"{held_in(found, g)}"))
+        elif (steps_document.get("jobs") or {}).get(g.job) is None:
+            problems.append(error(declared(g), f"gate {g.filter} names job {g.job}, which {g.workflow} does not have"))
         elif g.filter not in gated[(WORKFLOW, g.job)]:
             problems.append(error(WORKFLOW, f"job {g.job}'s if: does not test needs.changes.outputs.{g.filter}"))
     for name, kept in excluded.items():

@@ -1,6 +1,6 @@
 package workspace
 
-//ci:reads packages/daemon/docker/git TestTheImagesGitWrapperCarriesTheReviewersRule and TestReviewerGitReadsNoRepositoryConfiguration read the image's git wrapper through ../../docker/git (imageGitWrapper)
+//ci:reads packages/daemon/docker/git TestTheImagesGitWrapperCarriesTheReviewersRule and TestReviewerGitReadsNoRepositoryConfiguration ../../docker/git
 
 import (
 	"context"
