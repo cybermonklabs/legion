@@ -556,7 +556,8 @@ func TestTheOverlayCensusIsWellFormed(t *testing.T) {
 	}
 	// Rows of one script (the census key's hash) agree on its class, unless each names why its
 	// step differs (same_script_differs), and no row rests on a line number or a count, which
-	// move with the tree.
+	// move with the tree. Only census rows are compared with each other here; a row's step is
+	// compared with today's marked tree through what it rests on, below.
 	raw, err := os.ReadFile(filepath.Join("testdata", "overlay-census.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -592,6 +593,51 @@ func TestTheOverlayCensusIsWellFormed(t *testing.T) {
 					t.Errorf("script %s is %s in row %d, and another class in rows %v, with no reason its step differs", hash, class, i, byClass)
 				}
 			}
+		}
+	}
+	// A row rests on a step of the same class: a marked step of today's tree, named
+	// "<file> (<job>/<name or uses>...)", or another census row, named "census row <key> (...)",
+	// of the same script. A row whose class differs says why (same_script_differs).
+	marked, err := Load(context.Background(), repoRoot(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	byKey := map[string]int{}
+	for i, r := range doc.Rows {
+		byKey[r.Key] = i
+	}
+	markedStep := regexp.MustCompile(`^(\.github/\S+) \(([^/]+)/(.+?)(?:, [a-z-]+(?:: .+)?)?\)$`)
+	for i, r := range doc.Rows {
+		if rest, ok := strings.CutPrefix(r.RestsOn, "census row "); ok {
+			key, _, _ := strings.Cut(rest, " ")
+			j, ok := byKey[key]
+			switch {
+			case !ok:
+				t.Errorf("row %d rests on census row %s, which the census does not hold", i, key)
+			case key[strings.LastIndex(key, "|")+1:] != r.Key[strings.LastIndex(r.Key, "|")+1:]:
+				t.Errorf("row %d rests on row %d, which runs another script", i, j)
+			case doc.Rows[j].Class != r.Class || doc.Rows[j].Reason != r.Reason:
+				t.Errorf("row %d (%s: %s) rests on row %d (%s: %s)", i, r.Class, r.Reason, j, doc.Rows[j].Class, doc.Rows[j].Reason)
+			}
+			continue
+		}
+		m := markedStep.FindStringSubmatch(r.RestsOn)
+		if m == nil || r.Differs != "" {
+			continue
+		}
+		var found, same bool
+		for _, s := range marked.Steps {
+			if s.File != m[1] || s.Job != m[2] || (s.Name != m[3] && s.Uses != m[3]) {
+				continue
+			}
+			found = true
+			same = same || (string(s.Marker.Class) == r.Class && s.Marker.Reason == r.Reason)
+		}
+		switch {
+		case !found:
+			t.Errorf("row %d rests on %s, which today's tree does not hold", i, r.RestsOn)
+		case !same:
+			t.Errorf("row %d (%s: %s) rests on %s, a step of another class", i, r.Class, r.Reason, r.RestsOn)
 		}
 	}
 }
