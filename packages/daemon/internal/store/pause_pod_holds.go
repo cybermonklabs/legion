@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -264,9 +263,9 @@ func unusedPausePod(project, issue string) string {
 func pausePodNeededOnlyByClaims(project, issue, reviewerWaiting string) string {
 	return `not exists (select 1 from project_pauses active where lower(active.project) = ` + project + ` and active.ended_at is null)
 		and not exists (select 1 from outbox o where o.issue = ` + issue + ` and o.held_by_pause is not null
-			and ((` + reviewerWaiting + `) and o.kind = '` + string(record.OutboxKindMergeForward) + `'
+			and ((` + reviewerWaiting + `) and o.kind = 'merge_forward'
 				and o.payload->>'role' = '` + string(claim.RoleReviewer) + `'
-				and o.payload->>'step' in ('` + string(record.MergeForwardHold) + `', '` + string(record.MergeForwardLanded) + `', '` + string(record.MergeForwardReview) + `')) is not true)
+				and o.payload->>'step' in ('hold', 'landed', 'review')) is not true)
 		and not exists (` + pauseOwesLaunch(project, issue) + ` and not exists (select 1 from claims oc
 			where oc.project = ` + project + ` and oc.issue = ` + issue + ` and oc.role = owed.role))`
 }
