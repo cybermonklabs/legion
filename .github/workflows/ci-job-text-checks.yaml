@@ -105,11 +105,14 @@ jobs:
         working-directory: packages/daemon
       # The tools module's unit tests (tools/, the quality report's command and its packages): its
       # own workspace, tools/go.work, so it runs from inside that directory. Its tests that need a
-      # real linter skip here, since no step of this job sets QUALITY_REQUIRE_TOOLS; the lint job
-      # runs those behind a filter of their own (.github/ci-gates/lint.quality_tools.py), and the
-      # report's own run there reads the real tools on every pull request.
+      # real linter need QUALITY_REQUIRE_TOOLS=1, which no step of this job sets, and fail on GitHub
+      # Actions without it, so the -skip leaves them out by name; the lint job runs those behind a
+      # filter of their own (.github/ci-gates/lint.quality_tools.py), and the report's own run
+      # there reads the real tools on every pull request. The -skip is built in
+      # .github/scripts/ci_job_reads.py from QUALITY_TOOLS_TESTS, the list the lint step's -run
+      # is built from too, and check-ci-filters.sh refuses this step when its run: is not that text.
       - name: Test the tools module
-        run: ../.github/scripts/go-test.sh go test -count=1 ./...
+        run: ../.github/scripts/go-test.sh go test -count=1 -skip '^(TestIntegrationCommandKeepsAllOfBunsOutputAtExit|TestIntegrationDepcruise|TestIntegrationDockerMountReadsARootHoldingAColon|TestIntegrationGolangci|TestIntegrationGolangciRunsPastAnUnreadFileAndNamesIt|TestIntegrationKnip|TestIntegrationMarkdownlint|TestIntegrationMarkdownlintIgnoresTheHeadsOwnConfig|TestIntegrationMarkdownlintPathWithGlobCharactersIsLiteral|TestIntegrationNpmToolsInstallsOnceIntoTheCache|TestIntegrationRyl|TestIntegrationRylPathWithGlobCharactersIsLiteral|TestIntegrationShellCheck|TestIntegrationShellCheckAtErrorSeverityFindsTheErrorAlone|TestIntegrationSqruff|TestIntegrationTsc)$' ./...
         working-directory: tools
       # The tests of the API's static source checks read the module's source and
       # open no database, so they run here rather than in the job that carries Postgres for that

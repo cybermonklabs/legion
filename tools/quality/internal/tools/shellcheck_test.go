@@ -199,8 +199,9 @@ func TestShellCheckWithoutDockerRefusesAShellCheckOffItsPin(t *testing.T) {
 	}
 }
 
-// shellcheckRequire skips an integration test unless QUALITY_REQUIRE_TOOLS=1, and there fails it
-// when neither docker, which runs ShellCheckImage, nor shellcheck is on PATH.
+// shellcheckRequire skips an integration test unless QUALITY_REQUIRE_TOOLS=1, and fails it on
+// GitHub Actions instead (requireTools); with it set, it fails the test when neither docker,
+// which runs ShellCheckImage, nor shellcheck is on PATH.
 func shellcheckRequire(t *testing.T) {
 	t.Helper()
 	requireTools(t)

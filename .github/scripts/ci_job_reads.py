@@ -2748,19 +2748,88 @@ GUARD_SCRIPT = under_runner(ENVOY, "go test -count=1 -run "
                            f"'^({'|'.join(sorted(name for names in TEXT_CHECK_TESTS.values() for name in names))})$' "
                            f"{GUARD_PACKAGE}")
 
-# The lint job's run of the tools module's integration tests, the tests whose name begins
-# TestIntegration: each puts one tool of the quality report to the real tool at its pin, and each
-# skips unless QUALITY_REQUIRE_TOOLS=1, which the step's env sets
+# The lint job's run of the tools module's integration tests, QUALITY_TOOLS_TESTS: each puts one
+# tool of the quality report to the real tool at its pin, and each needs QUALITY_REQUIRE_TOOLS=1,
+# which the step's env sets. Without it each skips, and on GitHub Actions fails
 # (`tools/quality/internal/tools/exec_test.go#requireTools`), so this step is the one place they
-# run. A -run is outside the simple form, so the step is pinned whole. A -run moves no closure -
-# the step compiles every test file of the package whichever tests the run then selects - so the
-# Run is the plain go test of the package, which is why this gate reads what every test of it
-# reads.
+# run, and text-checks' step of the module's tests leaves them out with a -skip of the same names
+# (TOOLS_TEST_SCRIPT). Both step texts are built from this one list, and check-ci-filters.sh pins
+# each step's whole script, so the -run and the -skip cannot come to name different tests. The
+# names are written out rather than read as the prefix `^TestIntegration` because the step reader
+# the test-reach search reads every -skip with refuses any -skip but the anchored alternation of
+# whole names (`.github/scripts/go_test_steps.py#SKIP_ALTERNATION` says why), and
+# hold_quality_tools_tests() below holds the list to every test of the package that the prefix
+# names. A -run and a -skip are outside the simple form, so both steps are pinned whole. Neither
+# moves a closure - each step compiles every test file of its packages whichever tests it then
+# runs - so each Run is the plain go test of its packages, which is why each of the two gates reads
+# what every test of those packages reads.
+QUALITY_TOOLS_TESTS = [
+    "TestIntegrationCommandKeepsAllOfBunsOutputAtExit",
+    "TestIntegrationDepcruise",
+    "TestIntegrationDockerMountReadsARootHoldingAColon",
+    "TestIntegrationGolangci",
+    "TestIntegrationGolangciRunsPastAnUnreadFileAndNamesIt",
+    "TestIntegrationKnip",
+    "TestIntegrationMarkdownlint",
+    "TestIntegrationMarkdownlintIgnoresTheHeadsOwnConfig",
+    "TestIntegrationMarkdownlintPathWithGlobCharactersIsLiteral",
+    "TestIntegrationNpmToolsInstallsOnceIntoTheCache",
+    "TestIntegrationRyl",
+    "TestIntegrationRylPathWithGlobCharactersIsLiteral",
+    "TestIntegrationShellCheck",
+    "TestIntegrationShellCheckAtErrorSeverityFindsTheErrorAlone",
+    "TestIntegrationSqruff",
+    "TestIntegrationTsc",
+]
+QUALITY_TOOLS_PREFIX = "TestIntegration"
 QUALITY_TOOLS_JOB = "lint"
 QUALITY_TOOLS_MODULE = "tools"
+QUALITY_TOOLS_SOURCE = f"{QUALITY_TOOLS_MODULE}/quality/internal/tools"
 QUALITY_TOOLS_PACKAGE = "./quality/internal/tools/..."
 QUALITY_TOOLS_STEP = "Test each tool of the quality report against the real program at its pin"
-QUALITY_TOOLS_SCRIPT = under_runner(QUALITY_TOOLS_MODULE, f"go test -count=1 -run '^TestIntegration' {QUALITY_TOOLS_PACKAGE}")
+QUALITY_TOOLS_PATTERN = names_pattern(QUALITY_TOOLS_TESTS)
+QUALITY_TOOLS_SCRIPT = under_runner(QUALITY_TOOLS_MODULE, f"go test -count=1 -run {QUALITY_TOOLS_PATTERN} {QUALITY_TOOLS_PACKAGE}")
+# text-checks' step of the tools module: every test of every package of it but the integration
+# tests above.
+TOOLS_TEST_SCRIPT = under_runner(QUALITY_TOOLS_MODULE, f"go test -count=1 -skip {QUALITY_TOOLS_PATTERN} ./...")
+
+
+def hold_quality_tools_tests():
+    """Refuse a QUALITY_TOOLS_TESTS that is no longer the truth about the tests of
+    tools/quality/internal/tools whose name begins QUALITY_TOOLS_PREFIX: a name this list holds
+    that no file of the package declares as a test `go test` runs, and such a test this list does
+    not name. The list stands for the prefix, so it must name exactly the tests the prefix names.
+    A test renamed or added outside the list is in neither the lint step's -run nor text-checks'
+    -skip, so text-checks runs it without the tools and requireTools fails it on GitHub Actions,
+    while lint, which gives it the tools, never runs it; and a name whose test is gone keeps both
+    steps green while it names nothing. A test is what hold_plugin_pack_tests() reads one as
+    (declared_tests), in a file the two steps' runner (ubuntu-24.04-arm, arm64) compiles with no
+    -tags, since neither step passes -tags. What this does not see is a test of one of these names
+    in another package of the module: text-checks' -skip is read in every package of the module,
+    while the lint step runs this package alone, so such a test would run in no step, which is
+    what check-test-reach.sh's skip rule finds. Only the files that write the prefix are read,
+    since each of these names holds it."""
+    files = declared_tests(QUALITY_TOOLS_MODULE, [QUALITY_TOOLS_SOURCE], [QUALITY_TOOLS_PREFIX, *QUALITY_TOOLS_TESTS],
+                           (ARM64,))
+    declared = {name for names in files.values() for name in names}
+    gone = ", ".join(name for name in sorted(QUALITY_TOOLS_TESTS) if name not in declared)
+    if gone:
+        raise ValueError(f"QUALITY_TOOLS_TESTS names {gone}, which no file of {QUALITY_TOOLS_SOURCE} that the "
+                         f"runner's linux/arm64 build compiles declares as a test `go test` runs (a top-level "
+                         f"`func Test…`, `func Fuzz…` or `func Example…`, TestMain apart): the lint step's -run "
+                         f"matches nothing of that name and text-checks' -skip skips nothing. Follow the rename, or "
+                         f"take the name out")
+    unnamed = ", ".join(sorted(name for name in declared
+                               if name.startswith(QUALITY_TOOLS_PREFIX) and name not in QUALITY_TOOLS_TESTS))
+    if unnamed:
+        raise ValueError(f"{QUALITY_TOOLS_SOURCE} declares {unnamed}, which QUALITY_TOOLS_TESTS does not name: a "
+                         f"test whose name begins {QUALITY_TOOLS_PREFIX} needs the real tools, which the lint step "
+                         f"alone gives, and a test this list leaves out runs in text-checks instead, where "
+                         f"requireTools fails it on GitHub Actions. Add the name to this list and to both steps' "
+                         f"text, or rename the test")
+
+
+hold_quality_tools_tests()
 
 
 def quality_tools_reads():

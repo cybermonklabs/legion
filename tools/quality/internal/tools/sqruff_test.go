@@ -233,7 +233,8 @@ func sqruffIndex(list []string, s string) int {
 }
 
 // sqruffRequireTool is requireTools for sqruff, which runs through docker or as its binary: it
-// skips unless QUALITY_REQUIRE_TOOLS=1, and there fails when neither is on PATH, naming both.
+// skips unless QUALITY_REQUIRE_TOOLS=1, and fails on GitHub Actions instead (requireTools); with
+// it set, it fails when neither is on PATH, naming both.
 func sqruffRequireTool(t *testing.T) {
 	t.Helper()
 	requireTools(t)

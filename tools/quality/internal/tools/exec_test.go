@@ -124,11 +124,18 @@ func TestLastLinesKeepsTheTail(t *testing.T) {
 	}
 }
 
-// requireTools skips an integration test unless QUALITY_REQUIRE_TOOLS=1, and there fails it
-// naming each program of programs that is not on PATH.
+// requireTools skips an integration test unless QUALITY_REQUIRE_TOOLS=1, and on GitHub Actions
+// (GITHUB_ACTIONS is "true") fails it instead: there lint's step "Test each tool of the quality
+// report against the real program at its pin" sets it and runs these tests, and every other step
+// leaves them out by name (QUALITY_TOOLS_TESTS in .github/scripts/ci_job_reads.py), so a skip
+// would hide the one run that counts. With QUALITY_REQUIRE_TOOLS=1 it fails the test naming each
+// program of programs that is not on PATH.
 func requireTools(t *testing.T, programs ...string) {
 	t.Helper()
 	if os.Getenv("QUALITY_REQUIRE_TOOLS") != "1" {
+		if os.Getenv("GITHUB_ACTIONS") == "true" {
+			t.Fatal(`an integration test on GitHub Actions without QUALITY_REQUIRE_TOOLS=1: lint's step "Test each tool of the quality report against the real program at its pin" sets it and runs this test, and every other step leaves it out by name (QUALITY_TOOLS_TESTS in .github/scripts/ci_job_reads.py)`)
+		}
 		t.Skip("an integration test: set QUALITY_REQUIRE_TOOLS=1 to run it against the real tools")
 	}
 	for _, p := range programs {

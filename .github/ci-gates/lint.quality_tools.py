@@ -1,5 +1,5 @@
 # The lint job's run of the tools module's integration tests, gated on a filter of its own: the
-# tests `-run '^TestIntegration'` names are the one check that each tool of the quality report
+# tests its -run names, QUALITY_TOOLS_TESTS, are the one check that each tool of the quality report
 # reads its real tool at its pin, and they can fail for a real reason only when the report's own
 # files, the root configuration their fixtures copy or the lockfiles the npm tools' pins read
 # change, while they install those tools and start two containers when they run. The lint job's

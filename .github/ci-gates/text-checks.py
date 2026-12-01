@@ -4,12 +4,12 @@
 # binds packages/daemon and packages/envoy, packages/envoy/infra's own binds itself and
 # packages/envoy, and tools/go.work binds tools alone - so each Run's workspace names the module
 # files it reads. No Bun and no database: nothing here starts either, and the tools module's tests
-# that need a real linter skip unless QUALITY_REQUIRE_TOOLS=1, which the lint job's step of its
-# own sets and no step here does (.github/ci-gates/lint.quality_tools.py).
+# that need a real linter, QUALITY_TOOLS_TESTS, are left out by name: they need
+# QUALITY_REQUIRE_TOOLS=1, which the lint job's step of its own sets, and without it each fails on
+# GitHub Actions (.github/ci-gates/lint.quality_tools.py).
 GATE = gate("text_checks", TEXT_CHECK_JOB, runs=[
     *[step_run(TEXT_CHECK_JOB, TEXT_CHECK_STEPS[module], TEXT_CHECK_TEXT, module, [TEXT_CHECK_PKG])
       for module in TEXT_CHECK_MODULES],
-    step_run(TEXT_CHECK_JOB, TOOLS_TEST_STEP, "go test -count=1 ./...", "tools", ["./..."]),
 ], exact=[
     # The static tests by name: a -run is outside the simple form, so the step is
     # pinned whole. A -run moves no closure - the whole package compiles whichever tests the
@@ -25,5 +25,12 @@ GATE = gate("text_checks", TEXT_CHECK_JOB, runs=[
     pinned_step(TEXT_CHECK_JOB, SUPERVISE_TABLE_STEP, DAEMON, SUPERVISE_TABLE_SCRIPT, [
         (DAEMON, [f"./{SUPERVISE_TABLE_PACKAGE}/"],
          f"go test -run of the table's two pure pins in {SUPERVISE_TABLE_PACKAGE}", {}),
+    ]),
+    # The tools module's tests less its integration tests, which the -skip leaves to the lint job
+    # (QUALITY_TOOLS_TESTS): a -skip is outside the simple form too, so the step is pinned whole, and
+    # its Run is the plain go test of the module, since the step compiles every test file of it
+    # whichever tests the -skip leaves out.
+    pinned_step(TEXT_CHECK_JOB, TOOLS_TEST_STEP, QUALITY_TOOLS_MODULE, TOOLS_TEST_SCRIPT, [
+        (QUALITY_TOOLS_MODULE, ["./..."], "go test -skip of the tools module's integration tests in ./...", {}),
     ]),
 ], reads=setup_go(TEXT_CHECK_JOB, f"{ENVOY}/go.mod") + go_test_runner(TEXT_CHECK_JOB))

@@ -2183,12 +2183,12 @@ ENV_ALLOWED = frozenset({
     # commands its other job runs. go reads it nowhere.
     "PRIVATE_NAME_PUBLIC_ONLY",
     # Whether the tools module's integration tests put each tool of the quality report to the
-    # real tool or skip, read at run time by `tools/quality/internal/tools/exec_test.go#requireTools`:
-    # the lint job's step that runs them sets it in its env. go compiles the same files with it
-    # set as without, and go test runs the same tests - each of them is compiled and run either
-    # way, and without it each skips in its first line. The lint job's other go commands are read
-    # under the env of every step of the job (around_job, job_up_to), so without this name here
-    # they would all count as unreduced.
+    # real tool or skip, and on GitHub Actions fail, read at run time by
+    # `tools/quality/internal/tools/exec_test.go#requireTools`: the lint job's step that runs them
+    # sets it in its env. go compiles the same files with it set as without, and go test runs the
+    # same tests - each of them is compiled and run either way, and without it each skips or fails
+    # in its first line. The lint job's other go commands are read under the env of every step of
+    # the job (around_job, job_up_to), so without this name here they would all count as unreduced.
     "QUALITY_REQUIRE_TOOLS",
     # How long the server holds each admin login of TestTheDropsTakeABoundOfTheirOwnNotTheTests's
     # child once that child's test has returned, read at run time by that row (storetest's

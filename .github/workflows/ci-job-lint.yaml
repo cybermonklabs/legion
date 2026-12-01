@@ -363,8 +363,11 @@ jobs:
         uses: ./.github/actions/install-gotestsum
 
       # The tools module's integration tests (tools/quality/internal/tools): each puts one tool of
-      # the quality report to the real tool at its pin, and each skips unless
-      # QUALITY_REQUIRE_TOOLS=1, which only this step sets, so this is the one place they run.
+      # the quality report to the real tool at its pin, and each needs QUALITY_REQUIRE_TOOLS=1,
+      # which only this step sets: without it each skips, and on GitHub Actions fails, and
+      # text-checks' step of the module leaves them out by name, so this is the one place they run.
+      # The -run is built in .github/scripts/ci_job_reads.py from QUALITY_TOOLS_TESTS, the list
+      # text-checks' -skip is built from too.
       # They need Docker (the ShellCheck and sqruff images), bun and git, which this runner and
       # the install above give. Behind a filter of their own
       # (.github/ci-gates/lint.quality_tools.py): they install the npm tools and start two
@@ -377,7 +380,7 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"quality_tools"')
         env:
           QUALITY_REQUIRE_TOOLS: "1"
-        run: ../.github/scripts/go-test.sh go test -count=1 -run '^TestIntegration' ./quality/internal/tools/...
+        run: ../.github/scripts/go-test.sh go test -count=1 -run '^(TestIntegrationCommandKeepsAllOfBunsOutputAtExit|TestIntegrationDepcruise|TestIntegrationDockerMountReadsARootHoldingAColon|TestIntegrationGolangci|TestIntegrationGolangciRunsPastAnUnreadFileAndNamesIt|TestIntegrationKnip|TestIntegrationMarkdownlint|TestIntegrationMarkdownlintIgnoresTheHeadsOwnConfig|TestIntegrationMarkdownlintPathWithGlobCharactersIsLiteral|TestIntegrationNpmToolsInstallsOnceIntoTheCache|TestIntegrationRyl|TestIntegrationRylPathWithGlobCharactersIsLiteral|TestIntegrationShellCheck|TestIntegrationShellCheckAtErrorSeverityFindsTheErrorAlone|TestIntegrationSqruff|TestIntegrationTsc)$' ./quality/internal/tools/...
         working-directory: tools
 
       # Keep the go test events of the one go test step above, including on failure. Its filter

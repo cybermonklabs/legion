@@ -2687,16 +2687,19 @@ tools module's unit tests run in the text-checks job and block like any test; th
 real program run in this job, in the step below.
 
 That step, "Test each tool of the quality report against the real program at its pin", runs the
-module's integration tests: `go test -count=1 -run '^TestIntegration' ./quality/internal/tools/...` in
-`tools`, under .github/scripts/go-test.sh, with `QUALITY_REQUIRE_TOOLS=1` in its env. Each of
-those tests skips without that value (`tools/quality/internal/tools/exec_test.go#requireTools`),
-and together they are the one check that each tool installs or starts the real program at its pin
-and reads what that program printed: the report's own run above fails no job when a tool cannot
-be read, since each of its steps carries `continue-on-error` and no ruleset requires its check
-run, and the module's unit tests read captured output rather than running a program. The step is
-in the lint job because what the tests need is already here - Docker for the ShellCheck and
-sqruff images, the install above for the npm tools, git for each fixture repository - and a job
-of its own would cost the runner allocation and the queue wait this section weighs above.
+module's integration tests: `go test -count=1 -run` of their names, QUALITY_TOOLS_TESTS in
+.github/scripts/ci_job_reads.py, over `./quality/internal/tools/...` in `tools`, under
+.github/scripts/go-test.sh, with `QUALITY_REQUIRE_TOOLS=1` in its env. Each of those tests skips
+without that value, and fails without it on GitHub Actions
+(`tools/quality/internal/tools/exec_test.go#requireTools`), so text-checks' step of the module
+leaves them out with a `-skip` of the same names. Together those tests are the one check that each
+tool installs or starts the real program at its pin and reads what that program printed: the report's
+own run above fails no job when a tool cannot be read, since each of its steps carries
+`continue-on-error` and no ruleset requires its check run, and the module's unit tests read
+captured output rather than running a program. The step is in the lint job because what the tests
+need is already here - Docker for the ShellCheck and sqruff images, the install above for the npm
+tools, git for each fixture repository - and a job of its own would cost the runner allocation
+and the queue wait this section weighs above.
 
 It runs behind a filter of its own, `quality_tools` (.github/ci-gates/lint.quality_tools.py):
 the tests install those programs and start containers on every run, and they can fail for a real

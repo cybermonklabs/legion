@@ -213,7 +213,7 @@ variables:
   QUALITY_REQUIRE_TOOLS:
     class: set
     jobs: [lint]
-    why: The word that the tools module's integration tests are to run each tool of the quality report against the real program at its pin rather than skip; lint's step "Test each tool of the quality report against the real program at its pin" sets it, and that runner gives those tests the Docker, bun and git they then need.
+    why: The word that the tools module's integration tests are to run each tool of the quality report against the real program at its pin rather than skip, or on GitHub Actions fail; lint's step "Test each tool of the quality report against the real program at its pin" sets it, and that runner gives those tests the Docker, bun and git they then need.
   RIG_TEXTS_ANSWER:
     class: opt-out
     why: With RIG_TEXTS_REQUEST, a person or a rig sets it to make TestRigPlanCheck and TestRigLaunch serve as the rig's program, which answers the request and returns; no job sets either, and daemon-go and daemon-go-race run both tests' assertions.
