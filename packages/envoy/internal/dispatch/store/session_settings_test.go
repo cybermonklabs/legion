@@ -107,6 +107,8 @@ func TestEverySessionDispatchOpensRunsWithJITOff(t *testing.T) {
 		{"background", store.Pool.Background},
 		{"live", store.Pool.Live},
 		{"settlements", store.Pool.Settlements},
+		{"events outbox", store.Pool.Outbox},
+		{"display tree fill", store.Pool.TextTrees},
 	} {
 		pool, err := wrapped.open()
 		if err != nil {
@@ -114,16 +116,6 @@ func TestEverySessionDispatchOpensRunsWithJITOff(t *testing.T) {
 		}
 		off("the "+wrapped.name+" pool", pool.QueryRow)
 	}
-	outbox, err := store.Pool.Outbox()
-	if err != nil {
-		t.Fatalf("open the events outbox pool: %v", err)
-	}
-	off("the events outbox pool", outbox.QueryRow)
-	trees, err := store.Pool.TextTrees()
-	if err != nil {
-		t.Fatalf("open the display tree fill pool: %v", err)
-	}
-	off("the display tree fill pool", trees.QueryRow)
 
 	listener, err := store.Pool.Listener(ctx)
 	if err != nil {

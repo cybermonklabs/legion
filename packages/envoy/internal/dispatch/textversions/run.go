@@ -47,7 +47,8 @@ const (
 // ReserveLeases reserves the fill's two connections of the lease pool, its own goroutine's and its
 // hold's renewal's (store.LeaseCallers.ForAll), and answers the pool they are taken from, which is
 // the Config.Leases Run takes. The server reserves them while it wires itself, as every caller of
-// the lease pool does, so the count it checks against store.LeasePoolSize is the one the pool is
+// the lease pool does, so the count store.LeaseCallers.Complete checks them against, the lease
+// pool's connection per caller (leaseCallerConnections in store/pools.go), is the one the pool is
 // sized for.
 func ReserveLeases(callers *store.LeaseCallers) (*store.RawPool, error) {
 	return callers.ForAll(fillCaller, fillRenewalCaller)

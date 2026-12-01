@@ -29,8 +29,8 @@ import (
 // from runtime.NumCPU or GOMAXPROCS: a test's pool is the same size on every machine.
 //
 // A pool a store's own Open builds is not one of these: it takes the size its DSN names, or
-// Dispatch's store the sizes of its own pools (store.SharedPoolSize, 48, for its request pool),
-// and a test that opens a store keeps that store's size.
+// Dispatch's store the sizes of its own pools (store.SharedPoolSize for its request pool), and a
+// test that opens a store keeps that store's size.
 // A test that needs another size names it in the DSN or sets MaxConns itself.
 const PoolConns = 4
 

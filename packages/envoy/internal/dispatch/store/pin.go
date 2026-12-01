@@ -19,8 +19,10 @@ import (
 // A pinned connection between statements holds no lock and no transaction, so nothing waits on
 // it but its own request. A read whose statements run side by side, or whose request runs on
 // without the database for minutes (a file download, an event stream), is not one to pin, and
-// neither is a write: a write waits for a document's writer gate between its statements, which a
-// caller holding a connection must never do (ConnectionHeld).
+// neither is a write: a conditional edit waits between its statements for its turn at its
+// document's conditional-edit gate (docs.Service.AcquireConditionalEdit), behind an edit that may
+// be waiting for a connection itself, which a caller holding a connection must never do
+// (ConnectionHeld).
 //
 // The nested-acquire guard holds on the pinned connection as on any other. A pinned connection
 // runs one call at a time: a call that arrives while another is still running on it - a statement

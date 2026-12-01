@@ -4,9 +4,10 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // acquireCount is how many acquires pool's own tracer has counted.
@@ -21,6 +22,10 @@ func acquireCount(pool *Pool) uint64 {
 func TestAPinnedContextRunsEveryCallOnOneConnection(t *testing.T) {
 	pool := smallRequestPool(t, 2, testAcquireBound)
 	ctx, end := PinConnection(WithTransactionTracking(context.Background()))
+	// Deferred as well as called below, so a failure before that call still gives the pinned
+	// connection back and the pool's Close at the test's end does not wait for it; a second end
+	// does nothing.
+	defer end()
 	if ConnectionHeld(ctx) {
 		t.Fatal("a pinned context holds a connection before its first call")
 	}
@@ -107,13 +112,16 @@ func TestAPinnedContextIsRefusedTheOtherPools(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open the %s pool: %v", separate.name, err)
 		}
+		before := acquireCount(opened)
 		for _, call := range poolCalls("select 1") {
 			if err := call.call(ctx, opened); !errors.Is(err, ErrNestedAcquire) {
 				t.Errorf("%s on the %s pool under a held pin: %v, want ErrNestedAcquire", call.name, separate.name, err)
 			}
 		}
-		if conns := opened.Stat().AcquiredConns(); conns != 0 {
-			t.Errorf("the %s pool has %d connections taken under a held pin, want 0", separate.name, conns)
+		// A call that took a connection and gave it back would leave none taken too; one refused
+		// before it asked for a connection leaves the pool's acquires where they were.
+		if acquires := acquireCount(opened) - before; acquires != 0 {
+			t.Errorf("the %s pool took %d acquires under a held pin, want none", separate.name, acquires)
 		}
 	}
 
@@ -245,8 +253,7 @@ func TestAPinnedConnectionRefusesACallWhileAnotherRunsOnIt(t *testing.T) {
 // connection of pool's own, and fails the test if ran answers first.
 func awaitActiveQuery(t *testing.T, pool *Pool, pattern string, ran <-chan error) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
+	testwait.Until(t, "the statement to be seen running", func() (bool, bool) {
 		var running bool
 		if err := pool.QueryRow(context.Background(),
 			`select exists (select 1 from pg_stat_activity where state = 'active' and query like $1 and pid <> pg_backend_pid())`,
@@ -254,18 +261,15 @@ func awaitActiveQuery(t *testing.T, pool *Pool, pattern string, ran <-chan error
 			t.Fatalf("read pg_stat_activity: %v", err)
 		}
 		if running {
-			return
+			return true, true
 		}
 		select {
 		case err := <-ran:
 			t.Fatalf("the statement answered %v before it was seen running", err)
 		default:
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("the statement was never seen running")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		return false, false
+	})
 }
 
 // A pin's end while a call still runs on its connection leaves the connection to that call, and
@@ -273,6 +277,10 @@ func awaitActiveQuery(t *testing.T, pool *Pool, pattern string, ran <-chan error
 func TestAPinEndedDuringACallGivesItsConnectionBackWhenTheCallEnds(t *testing.T) {
 	pool := smallRequestPool(t, 1, testAcquireBound)
 	ctx, end := PinConnection(WithTransactionTracking(context.Background()))
+	// Deferred as well as called below, so a failure before that call still gives the pinned
+	// connection back and the pool's Close at the test's end does not wait for it; a second end
+	// does nothing.
+	defer end()
 	rows, err := pool.Query(ctx, "select generate_series(1, 3)")
 	if err != nil {
 		t.Fatalf("open a cursor on the pinned connection: %v", err)

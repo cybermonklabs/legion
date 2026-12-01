@@ -185,7 +185,7 @@ func (r cutRow) Scan(dest ...any) error {
 	err := r.row.Scan(dest...)
 	endRead(r.ctx, r.tx)
 	finished(r.done)
-	return poolBusyUntil(r.ctx.Done(), r.pool, err, commitsNothing)
+	return poolBusy(r.ctx, r.pool, err, commitsNothing)
 }
 
 // cutTx is a transaction opened under a cut. It binds each statement that it sends to that cut,
@@ -397,14 +397,14 @@ func (b *cutBatchResults) Close() error {
 }
 
 // answer is err as the batch answers it: for the batch's own read-only transaction, mapped as a
-// call of the pool's that commits nothing (poolBusyUntil, commitsNothing); for a batch of a
+// call of the pool's that commits nothing (poolBusy, commitsNothing); for a batch of a
 // transaction under a cut, as the transaction's statement gave it, since a statement inside a
 // caller's transaction is not the pool's call.
 func (b *cutBatchResults) answer(err error) error {
 	if !b.own || err == nil {
 		return err
 	}
-	return poolBusyUntil(b.ctx.Done(), b.pool, err, commitsNothing)
+	return poolBusy(b.ctx, b.pool, err, commitsNothing)
 }
 
 // Tx is nil: a batch under a cut begins no transaction of its own (bindBatch).

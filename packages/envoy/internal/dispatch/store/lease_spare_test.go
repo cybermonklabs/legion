@@ -18,10 +18,10 @@ const spareAcquireWithin = 5 * time.Second
 // (leaseSpareConnections). They are for what holds a connection without being a caller's
 // statement - a pass whose unlock failed, holding its connection until its session closes, and
 // pgxpool's own ping or replacement of an idle connection - so such a holder never leaves a
-// leased pass or a hold's renewal waiting for a connection (review BG-5). The pool is then full.
+// leased pass or a hold's renewal waiting for a connection. The pool is then full.
 func TestTheLeasePoolServesTwoAcquiresAtOnceBeyondOneConnectionPerCaller(t *testing.T) {
 	ctx := testwait.Context(t)
-	database := openEmptyTestStore(t)
+	database := openTestStore(t)
 	callers, err := database.Pool.Leases()
 	if err != nil {
 		t.Fatalf("open the lease pool: %v", err)
@@ -31,9 +31,7 @@ func TestTheLeasePoolServesTwoAcquiresAtOnceBeyondOneConnectionPerCaller(t *test
 		t.Fatalf("the callers reserved are not the pool's callers: %v", err)
 	}
 	leases := callers.pool
-	for range leaseCallerConnections {
-		holdOne(t, leases.Acquire)
-	}
+	holdEvery(t, leaseCallerConnections, leases.Acquire)
 	if acquired := leases.Stat().AcquiredConns(); acquired != leaseCallerConnections {
 		t.Fatalf("the lease pool has %d connections taken, want one for each of its %d callers", acquired, leaseCallerConnections)
 	}

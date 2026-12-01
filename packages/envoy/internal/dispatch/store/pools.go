@@ -112,8 +112,7 @@ func (r *RawPool) CopyFrom(
 // are the loads and registrations that belong to no request: no hold mark to clear, no
 // BeforeCommit step to take, and its commit's error as pgx answers it.
 func (r *RawPool) Begin(ctx context.Context) (pgx.Tx, error) {
-	tx, err := r.Pool.Begin(ctx)
-	return tx, r.busy(ctx, err, commitsNothing)
+	return r.BeginTx(ctx, pgx.TxOptions{})
 }
 
 // BeginTx opens a transaction with options, as Begin opens one.
@@ -122,7 +121,7 @@ func (r *RawPool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, e
 	return tx, r.busy(ctx, err, commitsNothing)
 }
 
-// SharedPoolSize bounds the shared pool - the request pool - deliberately and in code. pgx's
+// SharedPoolSize bounds the request pool deliberately and in code. pgx's
 // default, max(4, NumCPU), is four on production's one Fargate task at cpu="512", and a
 // connection per blocked writer is all it takes to starve everything else: with four writers
 // parked on one issue's row lock, a read of an unrelated issue waited the whole seventeen seconds
@@ -142,9 +141,11 @@ func (r *RawPool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, e
 // the event horizon 2 (Horizon) and the server process registry's own 1 (registryPoolSize). The
 // partition added nothing to the budget: the request pool gave up 16 of its 64, which the
 // background, live and settlements pools and the lease pool's two spare connections took. The
-// background loops, the live-update readers and the settlements wait on pools of their own, so
-// neither side can starve the other. No pool bounds its acquires yet (defaultAcquireBound), so an
-// acquire here waits for a connection for as long as its caller's context lets it.
+// background loops and the live-update readers wait on pools of their own, so neither they nor
+// the requests can starve the other; the settlements pool is set aside for the document
+// settlements, which still run on the request pool (Settlements). No pool bounds its acquires yet
+// (defaultAcquireBound), so an acquire here waits for a connection for as long as its caller's
+// context lets it.
 //
 // The database bounds the budget from above. Dispatch's database is the gcp:Dispatch component's
 // Cloud SQL Postgres instance, whose default max_connections follows its tier's memory
@@ -453,7 +454,7 @@ const leaseCallerConnections = 30
 // without being a reserved caller's statement: pgxpool's own health check and lifetime expiry
 // take an idle connection while they ping or replace it, and a pass whose unlock failed holds its
 // connection until the close that ends its session (duty.FreeSessionLock). Without them the next
-// pass, or a hold's renewal, waits on those (review BG-5): a renewal that waited for a connection
+// pass, or a hold's renewal, waits on those: a renewal that waited for a connection
 // behind a compaction pass, which holds its lease for minutes, would see its hold reported lost
 // at the loss deadline and the durable's delivery stop. Three such holders at once leave the next
 // caller waiting for one of them to give its connection back.
@@ -568,7 +569,7 @@ func (c *LeaseCallers) Complete() error {
 	if len(c.reserved) == leaseCallerConnections {
 		return nil
 	}
-	return fmt.Errorf("%d callers reserved a connection of the lease pool and it holds one for %d callers and %d spare: it holds one connection per caller that can be inside a lease or a hold statement at the same moment, so a caller added here is a connection added in store.LeasePoolSize; reserved: %s",
+	return fmt.Errorf("%d callers reserved a connection of the lease pool and it holds one for %d callers and %d spare: it holds one connection per caller that can be inside a lease or a hold statement at the same moment, so a caller added here is a connection added in leaseCallerConnections (store/pools.go); reserved: %s",
 		len(c.reserved), leaseCallerConnections, leaseSpareConnections, strings.Join(c.reserved, ", "))
 }
 
@@ -739,10 +740,10 @@ func (p *Pool) wrapped(name string, size int32) (*Pool, error) {
 }
 
 // SetAcquireBoundForTest sets the acquire bound the separate pool named name opens with, in place
-// of its own (defaultAcquireBound, which gives none). It is for tests outside this package alone,
-// which bound a pool so a full pool refuses in milliseconds rather than waiting for as long as its
-// caller's context lets it; nothing in production calls it, since every pool's bound is set in
-// code. A pool already open keeps its bound.
+// of its own (defaultAcquireBound, which gives none). It is for tests, this package's and those
+// outside it, which bound a pool so a full pool refuses in milliseconds rather than waiting for as
+// long as its caller's context lets it; nothing in production calls it, since every pool's bound
+// is set in code. A pool already open keeps its bound.
 func (p *Pool) SetAcquireBoundForTest(name string, bound time.Duration) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -940,7 +941,7 @@ func (p *Pool) opened() []openedPool {
 }
 
 // Stats reports, for this pool and every separate pool it has opened, the pool's connection
-// counts and what its acquire tracer has counted: what the metrics a scrape reads are made of.
+// counts and what its acquire tracer has counted.
 func (p *Pool) Stats() []PoolStats {
 	opened := p.opened()
 	stats := make([]PoolStats, len(opened))

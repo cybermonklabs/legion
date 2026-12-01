@@ -135,11 +135,11 @@ func hold(ctx context.Context) func() {
 
 // ConnectionHeld reports whether ctx's caller holds a pooled connection: its transaction, a
 // cursor, a connection it acquired or marked (HoldsConnection), or its request's pinned connection
-// (PinConnection), idle between statements or not. Whatever a connection holder must never wait
-// for refuses the callers it reports - a document's writer gate, whose holder may be waiting for a
-// connection itself. The pools refuse a second acquire to every one of them (ErrNestedAcquire);
-// only the pool that pinned the connection serves a call under a pin, and it runs that call on
-// the pinned connection instead of taking a second.
+// (PinConnection), idle between statements or not. ForConcurrentRead refuses the callers it
+// reports, and PinConnection returns their context as it is, pinning nothing. The pools refuse a
+// second acquire to every one of them (ErrNestedAcquire); only the pool that pinned the connection
+// serves a call under a pin, and it runs that call on the pinned connection instead of taking a
+// second.
 func ConnectionHeld(ctx context.Context) bool {
 	state, ok := ctx.Value(holdingKey{}).(*holding)
 	return ok && (state.connection.Load() || state.pin.held())
@@ -158,8 +158,8 @@ func ConnectionHeld(ctx context.Context) bool {
 // pin on the connection the request already holds rather than taking a second, so a pinned read
 // that asks the table for its trees takes no connection beside its pin and cannot deadlock on
 // one: were a pin reported here, every pinned read would skip the table and read each of its
-// texts for display again. ConnectionHeld answers the other question, whether the caller may wait
-// (a document's writer gate), where a pin counts because the request holds it while it waits.
+// texts for display again. ConnectionHeld answers the other question, whether the caller holds a
+// connection at all, where a pin counts because the request holds it between its statements.
 // TestAPinnedRequestDoesNotHoldAPooledConnection holds this apart.
 func HoldsPooledConnection(ctx context.Context) bool {
 	state, ok := ctx.Value(holdingKey{}).(*holding)
@@ -355,8 +355,8 @@ func logRefusal() {
 		"error", ErrNestedAcquire, "stack", string(debug.Stack()))
 }
 
-// Pool is a Dispatch connection pool: the shared request pool store.Open opens, or one of the
-// pools of its own that wraps (Outbox, Background, Live, Settlements, TextTrees). Every way it
+// Pool is a Dispatch connection pool: the request pool store.Open opens, or one of the pools of
+// its own that wraps (Outbox, Background, Live, Settlements, TextTrees). Every way it
 // hands out a connection refuses one asked for while the caller already holds one; see
 // ErrNestedAcquire. The pgx pool is private so no caller can reach past the refusal.
 //
@@ -371,12 +371,12 @@ func logRefusal() {
 // (PinConnection), else on a connection of the pgx pool. A statement that Bind refuses is not
 // sent, and the call returns the refusal. The pool refuses a connection that it hands out
 // (Acquire, AcquireFunc, Listener, Dedicated) and a copy (RefusedAtCutError). The separate pools
-// handed out raw (RawPool: Rooms, RoomAppends, Compaction, Horizon, the lease pool) check no
-// cut: a statement sent through one of them goes as the caller wrote it. Under a context with no
-// cut, the pool sends each statement as the caller wrote it.
+// handed out raw (RawPool: Rooms, RoomAppends, Compaction, Horizon, the lease pool, OpenRegistry's)
+// check no cut: a statement sent through one of them goes as the caller wrote it. Under a context
+// with no cut, the pool sends each statement as the caller wrote it.
 type Pool struct {
 	pool *pgxpool.Pool
-	// name is the pool's name (RequestsPool for the shared pool), and acquire the tracer that
+	// name is the pool's name (RequestsPool for the request pool), and acquire the tracer that
 	// bounds and counts its acquires, nil for a pool opened without one (configurePool).
 	name    string
 	acquire *acquireTracer

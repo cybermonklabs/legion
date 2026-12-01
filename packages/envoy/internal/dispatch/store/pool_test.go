@@ -325,7 +325,7 @@ func TestAReadLimitHoldsEveryGroupOfACallTreeToItsPlaces(t *testing.T) {
 		if ran != 8 {
 			t.Errorf("%d places: %d leaves ran, want all 8", places, ran)
 		}
-		if peak < 1 || (places > 1 && peak < 2) {
+		if int(peak) < places {
 			t.Errorf("%d places: at most %d leaves ran at once, want the limit used, which a read that waited on a place its parent held never reaches", places, peak)
 		}
 	}
@@ -665,20 +665,7 @@ func TestHorizonIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 	}
 	database := &Store{Pool: NewPool(shared)}
 	t.Cleanup(database.Pool.Close)
-	// The release is deferred before the first take, as the listener's row defers it.
-	held := make([]*pgxpool.Conn, 0, database.Pool.Config().MaxConns)
-	defer func() {
-		for _, conn := range held {
-			conn.Release()
-		}
-	}()
-	for range database.Pool.Config().MaxConns {
-		conn, err := database.Pool.Acquire(ctx)
-		if err != nil {
-			t.Fatalf("acquire a shared connection: %v", err)
-		}
-		held = append(held, conn)
-	}
+	holdEvery(t, database.Pool.Config().MaxConns, database.Pool.Acquire)
 	if stat := database.Pool.Stat(); stat.AcquiredConns() != stat.MaxConns() {
 		t.Fatalf("shared pool holds %d of %d connections, want all", stat.AcquiredConns(), stat.MaxConns())
 	}
@@ -795,11 +782,28 @@ const busySlack = 200 * time.Millisecond
 // its hundred.
 func smallRequestPool(t *testing.T, size int32, bound time.Duration) *Pool {
 	t.Helper()
+	return tracedRequestPool(t, size, bound, nil)
+}
+
+// tracedRequestPool is smallRequestPool on a configuration that already carries tracer, nil for
+// none, which the pool's acquire tracer is composed with (configurePool).
+//
+// The pool dials all of its connections itself as it opens (MinConns), and is handed out only once
+// it holds every one of them idle: a test's acquire bound covers a dial that an acquire of a cold
+// pool makes, and on a loaded machine a dial outlasts a bound of a fraction of a second, which
+// fails the call that met it rather than the property under test. pgxpool's own dials run outside
+// any acquire, so neither the acquire tracer nor pgxpool's acquire count sees them, and it dials
+// one again the same way, in the background, when it discards a connection and so falls below
+// MinConns.
+func tracedRequestPool(t *testing.T, size int32, bound time.Duration, tracer pgx.QueryTracer) *Pool {
+	t.Helper()
 	config, err := pgxpool.ParseConfig(testDatabaseURL(t))
 	if err != nil {
 		t.Fatalf("parse the test database URL: %v", err)
 	}
 	config.MaxConns = size
+	config.MinConns = size
+	config.ConnConfig.Tracer = tracer
 	configurePool(config, RequestsPool, bound)
 	opened, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
@@ -807,11 +811,19 @@ func smallRequestPool(t *testing.T, size int32, bound time.Duration) *Pool {
 	}
 	pool := NewPool(opened)
 	t.Cleanup(pool.Close)
+	// Idle rather than total: pgxpool counts a connection it is still dialling in TotalConns.
+	testwait.Until(t, "the request pool to dial its connections (its idle connections last counted)", func() (int32, bool) {
+		idle := opened.Stat().IdleConns()
+		return idle, idle == size
+	})
 	return pool
 }
 
 // holdEvery takes count connections with acquire and holds them until the returned release runs,
-// or the test ends.
+// or the test ends. An acquire the pool's own bound refuses (IsPoolBusy) is made again for as long
+// as the test runs: a separate pool opens no connection before it is asked for one, so a hold of a
+// bounded one dials under the bound, and on a loaded machine a dial can outlast a bound of a
+// fraction of a second, which would fail the hold rather than the call under test.
 func holdEvery(t *testing.T, count int32, acquire func(context.Context) (*pgxpool.Conn, error)) func() {
 	t.Helper()
 	held := make([]*pgxpool.Conn, 0, count)
@@ -822,8 +834,11 @@ func holdEvery(t *testing.T, count int32, acquire func(context.Context) (*pgxpoo
 		held = nil
 	}
 	t.Cleanup(release)
-	for range count {
-		conn, err := acquire(context.Background())
+	for int32(len(held)) < count {
+		conn, err := acquire(t.Context())
+		if IsPoolBusy(err) && t.Context().Err() == nil {
+			continue
+		}
 		if err != nil {
 			t.Fatalf("hold a connection: %v", err)
 		}
@@ -975,7 +990,7 @@ func TestAFullPoolAnswersErrPoolBusyWithinItsBound(t *testing.T) {
 		started := time.Now()
 		err := call.call(context.Background(), pool)
 		waited := time.Since(started)
-		if !IsPoolBusy(err) || !errors.Is(err, ErrPoolBusy) || !errors.Is(err, context.DeadlineExceeded) {
+		if !IsPoolBusy(err) || !errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("%s on a full pool: %v, want ErrPoolBusy wrapping context.DeadlineExceeded", call.name, err)
 		}
 		if waited > testAcquireBound+busySlack {
@@ -1062,26 +1077,14 @@ func TestEveryPoolMethodGivesItsConnectionBack(t *testing.T) {
 
 // A connection counts as finished (ConnectionUse.Finished) only when its caller hands it back open
 // and idle, on a pool whose configuration carried no tracer and on one that carried a tracer of its
-// own. One whose statement its context cut off is taken back and discarded, and finished nothing:
-// the shutdown's wait for the pools to come back counts a database that has stopped answering by
-// probes that fail with no connection finishing, and a discard must not read as work done.
+// own. One whose statement its context cut off is taken back and discarded: it counts in Returned,
+// as every connection taken back does, and finished nothing, so a discard never reads as work done.
 func TestOnlyAConnectionHandedBackOpenCountsAsFinished(t *testing.T) {
 	ctx := context.Background()
-	config, err := pgxpool.ParseConfig(testDatabaseURL(t))
-	if err != nil {
-		t.Fatalf("parse the test database URL: %v", err)
-	}
-	config.MaxConns = 1
-	config.ConnConfig.Tracer = &countingTracer{}
-	configurePool(config, RequestsPool, testAcquireBound)
-	opened, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		t.Fatalf("open the pool: %v", err)
-	}
-	traced := NewPool(opened)
-	t.Cleanup(traced.Close)
-
-	for name, pool := range map[string]*Pool{"plain": smallRequestPool(t, 1, testAcquireBound), "traced": traced} {
+	for name, pool := range map[string]*Pool{
+		"plain":  smallRequestPool(t, 1, testAcquireBound),
+		"traced": tracedRequestPool(t, 1, testAcquireBound, &countingTracer{}),
+	} {
 		before := pool.Use()
 		var one int
 		if err := pool.QueryRow(ctx, "select 1").Scan(&one); err != nil {
@@ -1101,10 +1104,10 @@ func TestOnlyAConnectionHandedBackOpenCountsAsFinished(t *testing.T) {
 		}
 		// pgxpool discards a closed connection on a goroutine of its own, so the pool takes it back
 		// a moment after the statement returns.
-		after := pool.Use()
-		for deadline := time.Now().Add(5 * time.Second); after.InUse != 0 && time.Now().Before(deadline); after = pool.Use() {
-			time.Sleep(10 * time.Millisecond)
-		}
+		after := testwait.Until(t, name+" pool's discarded connection to be taken back (its use last read)", func() (ConnectionUse, bool) {
+			use := pool.Use()
+			return use, use.InUse == 0
+		})
 		if after.Returned != before.Returned+1 || after.Finished != before.Finished || after.InUse != 0 {
 			t.Errorf("%s pool: a statement its context cut off moved Returned %d->%d, Finished %d->%d and left %d in use, want Returned up by one, Finished unchanged and none in use",
 				name, before.Returned, after.Returned, before.Finished, after.Finished, after.InUse)
@@ -1116,7 +1119,8 @@ func TestOnlyAConnectionHandedBackOpenCountsAsFinished(t *testing.T) {
 // methods, the listener's through Listener.
 func TestSeparatePoolsAnswerErrPoolBusyWhenFull(t *testing.T) {
 	pool := smallRequestPool(t, 1, testAcquireBound)
-	pool.acquireBounds = map[string]time.Duration{BackgroundPool: testAcquireBound, ListenPool: testAcquireBound}
+	pool.SetAcquireBoundForTest(BackgroundPool, testAcquireBound)
+	pool.SetAcquireBoundForTest(ListenPool, testAcquireBound)
 
 	background, err := pool.Background()
 	if err != nil {
@@ -1149,10 +1153,12 @@ func TestSeparatePoolsAnswerErrPoolBusyWhenFull(t *testing.T) {
 // with ErrPoolBusy too, through every way their callers take a connection: a document load's
 // transaction and read on the rooms pool, a maintenance pass's Acquire on the leases pool. A
 // caller that cannot tell a pool with nothing free from a deadline of its own has to guess, and
-// the guess reads a commit cut off at its bound as a pool that refused before anything ran.
+// the guess reads a commit the database never answered, whose outcome is unknown, as a pool that
+// refused before anything ran.
 func TestTheRawPoolsAnswerErrPoolBusyWhenFull(t *testing.T) {
 	pool := smallRequestPool(t, 1, testAcquireBound)
-	pool.acquireBounds = map[string]time.Duration{RoomsPool: testAcquireBound, LeasesPool: testAcquireBound}
+	pool.SetAcquireBoundForTest(RoomsPool, testAcquireBound)
+	pool.SetAcquireBoundForTest(LeasesPool, testAcquireBound)
 
 	rooms, err := pool.Rooms()
 	if err != nil {
@@ -1217,20 +1223,8 @@ func TestTheRawPoolsAnswerErrPoolBusyWhenFull(t *testing.T) {
 // A tracer the configuration already carried keeps every call it took, and the acquire bound
 // still applies beside it.
 func TestThePoolsAcquireTracerKeepsATracerAlreadyConfigured(t *testing.T) {
-	config, err := pgxpool.ParseConfig(testDatabaseURL(t))
-	if err != nil {
-		t.Fatalf("parse the test database URL: %v", err)
-	}
-	config.MaxConns = 1
 	counting := &countingTracer{}
-	config.ConnConfig.Tracer = counting
-	configurePool(config, RequestsPool, testAcquireBound)
-	opened, err := pgxpool.NewWithConfig(context.Background(), config)
-	if err != nil {
-		t.Fatalf("open the pool: %v", err)
-	}
-	pool := NewPool(opened)
-	t.Cleanup(pool.Close)
+	pool := tracedRequestPool(t, 1, testAcquireBound, counting)
 
 	var one int
 	if err := pool.QueryRow(context.Background(), "select 1").Scan(&one); err != nil {
@@ -1280,7 +1274,7 @@ func TestEachPoolNamesItsConnectionsInPgStatActivity(t *testing.T) {
 	for _, open := range []func() (*RawPool, error){
 		pool.Rooms, pool.RoomAppends, pool.Horizon, pool.Compaction,
 		func() (*RawPool, error) { return reservedLeases(t, pool), nil },
-		func() (*RawPool, error) { return pool.separate(HealthPool, healthPoolSize) },
+		pool.healthPool,
 	} {
 		opened, err := open()
 		if err != nil {
@@ -1308,7 +1302,7 @@ func TestEachPoolNamesItsConnectionsInPgStatActivity(t *testing.T) {
 	}
 	var want []string
 	for _, name := range poolNames {
-		want = append(want, "dispatch-"+name)
+		want = append(want, applicationNamePrefix+name)
 	}
 	slices.Sort(want)
 	if !slices.Equal(names, want) {
@@ -1327,6 +1321,10 @@ func TestAConnectionStringsApplicationNameStaysBeforeEachPoolsName(t *testing.T)
 	ctx := context.Background()
 	short := "pooltest_" + randomDatabaseSuffix(t)
 	long := short + "_ü_" + strings.Repeat("x", maxApplicationName)
+	testURL, err := url.Parse(testDatabaseURL(t))
+	if err != nil {
+		t.Fatalf("parse the test database URL: %v", err)
+	}
 	for _, name := range []struct {
 		asked string
 		// shown is the name as pg_stat_activity shows it, before it is cut to fit beside a pool's.
@@ -1335,10 +1333,7 @@ func TestAConnectionStringsApplicationNameStaysBeforeEachPoolsName(t *testing.T)
 		{asked: short, shown: short},
 		{asked: long, shown: strings.Replace(long, "ü", "??", 1)},
 	} {
-		named, err := url.Parse(testDatabaseURL(t))
-		if err != nil {
-			t.Fatalf("parse the test database URL: %v", err)
-		}
+		named := *testURL
 		query := named.Query()
 		query.Set("application_name", name.asked)
 		named.RawQuery = query.Encode()
@@ -1368,7 +1363,7 @@ func TestAConnectionStringsApplicationNameStaysBeforeEachPoolsName(t *testing.T)
 			if err := conn.QueryRow(ctx, `select application_name from pg_stat_activity where pid = pg_backend_pid()`).Scan(&got); err != nil {
 				t.Fatalf("read the %s connection's application_name: %v", pool.name, err)
 			}
-			own := "/dispatch-" + pool.name
+			own := "/" + applicationNamePrefix + pool.name
 			if want := name.shown[:min(len(name.shown), maxApplicationName-len(own))] + own; got != want {
 				t.Errorf("a %s connection from a connection string naming the application %q is %q in pg_stat_activity, want %q: the connection string's name, then the pool's",
 					pool.name, name.asked, got, want)

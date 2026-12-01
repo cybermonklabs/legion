@@ -46,7 +46,7 @@ func (s *sentStatements) count() int {
 }
 
 // Under an as-of cut, each pool Pool wraps - the request pool and the background pool here - runs
-// a statement as main's Pool does: a statement of Query, QueryRow, Exec or SendBatch, and one of a
+// a statement the same way: a statement of Query, QueryRow, Exec or SendBatch, and one of a
 // transaction Begin opens, reaches the database bound to the cut (asof.Bind: the shadows of the
 // tables it names, at the cut's literal, in front of it) and never as its caller wrote it, inside
 // a read-only transaction (begin read only); and Acquire and CopyFrom are refused before anything
@@ -55,13 +55,21 @@ func (s *sentStatements) count() int {
 func TestUnderACutEachWrappedPoolBindsEveryStatementAndRefusesAConnectionOrACopy(t *testing.T) {
 	ctx := testwait.Context(t)
 	sent := &sentStatements{}
-	database := openIsolatedStoreWithPool(t, func(config *pgxpool.Config) {
-		config.ConnConfig.Tracer = sent
-		configurePool(config, RequestsPool, defaultAcquireBound(RequestsPool))
-	})
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
+	// A copy of the migrated template, so the shadowed tables are there, on a request pool of the
+	// test's own whose tracer records what it sends.
+	config, err := PoolConfig(openMigratedTestStore(t, latestVersion).Pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("parse the migrated database's URL: %v", err)
 	}
+	config.ConnConfig.Tracer = sent
+	configurePool(config, RequestsPool, defaultAcquireBound(RequestsPool))
+	opened, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("open the traced request pool: %v", err)
+	}
+	database := &Store{Pool: NewPool(opened)}
+	// Close closes the background pool the request pool opens below, with the request pool.
+	t.Cleanup(database.Pool.Close)
 	background, err := database.Pool.Background()
 	if err != nil {
 		t.Fatalf("open the background pool: %v", err)

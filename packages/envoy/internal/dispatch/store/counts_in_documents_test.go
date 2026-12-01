@@ -1,8 +1,8 @@
 package store
 
-//ci:reads docs/site/src/content/docs/dispatch/running-dispatch.md internal/dispatch/store/counts_in_documents_test.go reads it: the connection counts it states of this package's pools must equal the constants that decide them: store.LeasePoolSize, store.ConnectionsPerProcess and every pool of the sum (SharedPoolSize, backgroundPoolSize, livePoolSize, settlementsPoolSize, RoomsPoolSize, roomAppendsPoolSize, compactionPoolSize, textTreePoolSize, healthPoolSize, outboxPoolSize, horizonPoolSize, registryPoolSize, listenerConnections)
-//ci:reads .dispatch/architecture/dispatch-store.md internal/dispatch/store/counts_in_documents_test.go reads it, for the lease pool's own count, which that document states in words
-//ci:reads packages/envoy/cmd/dispatch/README.md TestTheDocumentsStateTheCountsThisPackageHolds docnumbers.Check and sumTerms os.ReadFile under ../../../../..: the pool table and connection sum it states must equal the same constants
+//ci:reads docs/site/src/content/docs/dispatch/running-dispatch.md TestTheDocumentsStateTheCountsThisPackageHolds docnumbers.Check os.ReadFile under ../../../../..: each count of this package's pools in a sentence its entries name must equal the constant that decides it: store.LeasePoolSize, store.ConnectionsPerProcess and every pool of the sum (SharedPoolSize, backgroundPoolSize, livePoolSize, settlementsPoolSize, RoomsPoolSize, roomAppendsPoolSize, compactionPoolSize, textTreePoolSize, healthPoolSize, outboxPoolSize, horizonPoolSize, registryPoolSize, listenerConnections)
+//ci:reads .dispatch/architecture/dispatch-store.md TestTheDocumentsStateTheCountsThisPackageHolds docnumbers.Check os.ReadFile under ../../../../..: the budget, each pool's size, the listener connections and the LISTEN ones among them, and the lease pool's callers it states must equal the constants that decide them: store.ConnectionsPerProcess, every pool of the sum and leaseCallerConnections
+//ci:reads packages/envoy/cmd/dispatch/README.md TestTheDocumentsStateTheCountsThisPackageHolds docnumbers.Check and sumTerms os.ReadFile under ../../../../..: the pool table, the connection sum and the sentences around them, the lease pool's callers, the request pool's size in the DATABASE_URL entry and the background pool's in the sweep's share must equal the same constants
 
 import (
 	"os"
@@ -15,12 +15,14 @@ import (
 	"github.com/sjawhar/envoy/internal/docnumbers"
 )
 
-// Every count the three documents of the connection-count check state of this package's pools,
-// held to the constant that decides it, from the shared pool to the listeners, with the sum's own
-// terms, the per-process total and the two-process ceiling beside them. Three rounds of
-// dispatch://INFRA-558 went to one class: a constant is raised, every test of both sides stays
-// green because no test reads a sentence, and the number a person reads is left behind. These
-// entries read those sentences, so the next raise fails here instead of in a person's reading.
+// The counts of this package's pools that three documents state, each in a sentence an entry
+// below names and held to the constant that decides it: each pool's size, from the request pool
+// to the listeners, the lease pool's callers, the sum's own terms, the per-process total and the
+// two-process ceiling. Three rounds of dispatch://INFRA-558 went to one class: a constant is
+// raised, every test of both sides stays green because no test reads a sentence, and the number a
+// person reads is left behind. These entries read those sentences, so the next raise fails here
+// instead of in a person's reading. A count stated in a sentence no entry names is held by
+// nothing, so a sentence that states one of these counts gets its entry in the same change.
 //
 // This header states no count of its own and names no line number. An earlier one did, said
 // "three documents and two constants" of a registration that held far more, and was prose this
@@ -33,8 +35,9 @@ import (
 // what is here is the registration, and nothing else. Each entry names one sentence: the file, a
 // pattern over docnumbers.Number, the constant that number must equal, and what the number is of.
 // A word reads as readily as digits, since the site page spells several of its counts and
-// .dispatch/architecture/dispatch-store.md spells the lease pool's, a pattern that matches
-// nothing fails too, and a match that reads the tail of a longer token is no match at all.
+// .dispatch/architecture/dispatch-store.md spells the lease pool's callers and its LISTEN
+// connections, a pattern that matches nothing fails too, and a match that reads the tail of a
+// longer token is no match at all.
 //
 // One sentence of the site page is declined rather than registered, and this is where that is
 // said. The listeners' breakdown is two sentences, "Four of them wait on Postgres notifications"
@@ -74,10 +77,13 @@ func TestTheDocumentsStateTheCountsThisPackageHolds(t *testing.T) {
 			Says:   "the reservations a server must hold before it serves"},
 		{File: readme, Pattern: `= ` + number + ` connections to Postgres`,
 			Number: ConnectionsPerProcess,
-			Says:   "the sum of the counted pools and the permanent listeners"},
+			Says:   "the sum of the counted pools and the listener connections"},
 		{File: readme, Pattern: `at most ` + number + ` connections a process in all`,
 			Number: ConnectionsPerProcess,
 			Says:   "the connections a process opens, in the connection string's entry"},
+		{File: readme, Pattern: `the request pool's ` + number + ` is ` + "`store.SharedPoolSize`",
+			Number: SharedPoolSize,
+			Says:   "the request pool's connections, in the connection string's entry"},
 		// The sum's own terms, one entry each, are generated by sumTerms below from the
 		// constants themselves, so no term of it is written here as a literal.
 		{File: readme, Pattern: `\| Leases \(` + "`store.LeasePoolSize`" + `\) \| ` + number + ` \|`,
@@ -95,9 +101,10 @@ func TestTheDocumentsStateTheCountsThisPackageHolds(t *testing.T) {
 			Says:   "the lease pool's callers, one per leased name and per hold caller"},
 
 		// The rest of the pool table, each row stating the constant beside its name, and the
-		// site page's enumeration of the same pools in prose, where four of the counts are
-		// spelled. One sentence each way for every pool, so a raise that moves one and not the
-		// other fails here rather than in a person's reading.
+		// site page's and the store's architecture note's enumerations of the same pools in
+		// prose, where the site page spells some of the counts. One sentence in each document
+		// for every pool, so a raise that moves one and not another fails here rather than in a
+		// person's reading.
 		{File: readme, Pattern: `\| Requests \(` + "`store.SharedPoolSize`" + `\) \| ` + number + ` \|`,
 			Number: SharedPoolSize, Says: "the request pool's row of the pool table"},
 		{File: site, Pattern: `up\s+to ` + number + ` connections for requests`,
@@ -106,6 +113,8 @@ func TestTheDocumentsStateTheCountsThisPackageHolds(t *testing.T) {
 			Number: SharedPoolSize, Says: "the request pool's connections"},
 		{File: readme, Pattern: `\| Background \(` + "`backgroundPoolSize`" + `\) \| ` + number + ` \|`,
 			Number: backgroundPoolSize, Says: "the background pool's row of the pool table"},
+		{File: readme, Pattern: `the delivery sweep's resume \(at most [a-z]+ of the ` + number + ` at once\)`,
+			Number: backgroundPoolSize, Says: "the background pool's connections the delivery sweep's resume takes a share of"},
 		{File: site, Pattern: number + ` for its background work`,
 			Number: backgroundPoolSize, Says: "the connections for background work"},
 		{File: storeArch, Pattern: `background loops ` + number + `, live-update readers`,
@@ -126,47 +135,68 @@ func TestTheDocumentsStateTheCountsThisPackageHolds(t *testing.T) {
 			Number: textTreePoolSize, Says: "the display tree fill's row of the pool table"},
 		{File: site, Pattern: `up to ` + number + ` for the background fill of documents'`,
 			Number: textTreePoolSize, Says: "the connections for the display tree fill"},
+		{File: storeArch, Pattern: `the display tree fill ` + number + `, the event log's safe horizon`,
+			Number: textTreePoolSize, Says: "the display tree fill's connections"},
 		{File: readme, Pattern: `\| Room appends \(` + "`roomAppendsPoolSize`" + `\) \| ` + number + ` \|`,
 			Number: roomAppendsPoolSize, Says: "the room-appends pool's row of the pool table"},
 		{File: site, Pattern: `up to ` + number + ` for saving what people type in documents`,
 			Number: roomAppendsPoolSize, Says: "the connections for saving what people type"},
+		{File: storeArch, Pattern: `the document rooms' appends ` + number + `, document compactions`,
+			Number: roomAppendsPoolSize, Says: "the room-appends pool's connections"},
 		{File: readme, Pattern: `\| Rooms \(` + "`RoomsPoolSize`" + `\) \| ` + number + ` \|`,
 			Number: RoomsPoolSize, Says: "the rooms pool's row of the pool table"},
 		{File: site, Pattern: `up to ` + number + ` for loading\s+documents`,
 			Number: RoomsPoolSize, Says: "the connections for loading documents"},
+		{File: storeArch, Pattern: `document loads ` + number + `, the document rooms' appends`,
+			Number: RoomsPoolSize, Says: "the rooms pool's connections"},
 		{File: readme, Pattern: `\| Compaction \(` + "`compactionPoolSize`" + `\) \| ` + number + ` \|`,
 			Number: compactionPoolSize, Says: "the compaction pool's row of the pool table"},
 		{File: site, Pattern: `up to ` + number + ` for compacting documents`,
 			Number: compactionPoolSize, Says: "the connections for compacting documents"},
+		{File: storeArch, Pattern: `document compactions ` + number + `, the display tree fill`,
+			Number: compactionPoolSize, Says: "the compaction pool's connections"},
 		{File: readme, Pattern: `\| Health \(` + "`healthPoolSize`" + `\) \| ` + number + ` \|`,
 			Number: healthPoolSize, Says: "the health pool's row of the pool table"},
 		{File: site, Pattern: number + ` for the health check`,
 			Number: healthPoolSize, Says: "the connection for the health check"},
+		{File: storeArch, Pattern: `the health probe ` + number + `, the outbox`,
+			Number: healthPoolSize, Says: "the health pool's connection"},
 		{File: readme, Pattern: `\| Outbox \(` + "`outboxPoolSize`" + `\) \| ` + number + ` \|`,
 			Number: outboxPoolSize, Says: "the outbox pool's row of the pool table"},
 		{File: site, Pattern: `for the health check, ` + number + ` for publishing`,
 			Number: outboxPoolSize, Says: "the connections for publishing notifications"},
+		{File: storeArch, Pattern: `the outbox ` + number + `, the server process registry`,
+			Number: outboxPoolSize, Says: "the outbox pool's connections"},
 		{File: readme, Pattern: `\| Horizon \(` + "`horizonPoolSize`" + `\) \| ` + number + ` \|`,
 			Number: horizonPoolSize, Says: "the horizon pool's row of the pool table"},
 		{File: site, Pattern: `up to ` + number + ` for reading where the event log is safe`,
 			Number: horizonPoolSize, Says: "the connections for reading the event horizon"},
+		{File: storeArch, Pattern: `the event log's safe horizon ` + number + `, the health probe`,
+			Number: horizonPoolSize, Says: "the horizon pool's connections"},
 		{File: readme, Pattern: `\| Registry \(` + "`registryPoolSize`" + `\) \| ` + number + ` \|`,
 			Number: registryPoolSize, Says: "the registry pool's row of the pool table"},
 		{File: site, Pattern: `and ` + number + ` for its entry in the list of running servers`,
 			Number: registryPoolSize, Says: "the connection for its entry in the registry"},
+		{File: storeArch, Pattern: `the server process registry ` + number + `, `,
+			Number: registryPoolSize, Says: "the registry pool's connection"},
 		{File: readme, Pattern: `\| Listeners \(` + "`listenerConnections`" + `\) \| ` + number + ` \|`,
 			Number: listenerConnections, Says: "the listeners' row of the pool table"},
 		{File: readme, Pattern: `up to ` + number + ` Postgres connections per process outside the shared pool`,
 			Number: listenerConnections, Says: "the listeners a process holds outside the shared pool"},
 		{File: site, Pattern: `holds up to ` + number + ` more open for as long as it runs`,
 			Number: listenerConnections, Says: "the listeners a server holds for as long as it runs"},
+		{File: storeArch, Pattern: `, ` + number + ` listener connections and leases`,
+			Number: listenerConnections, Says: "the listener connections a process may hold at once"},
 		// The breakdown of that total, one level down: the listeners that wait on a Postgres
 		// notification are every one of them but the cursor sender, so this term is the total
-		// less one and a raise leaves it false unless it is read here. The sentence beside it,
-		// "The fifth sends the cursors", is declined in the header above.
+		// less one and a raise leaves it false unless it is read here. The site page's sentence
+		// beside it, "The fifth sends the cursors", is declined in the header above.
 		{File: site, Pattern: number + ` of them wait on Postgres notifications`,
 			Number: listenerConnections - 1,
 			Says:   "the listeners that wait on a Postgres notification, the total less the cursor sender"},
+		{File: storeArch, Pattern: number + ` of the listener connections ` + "`LISTEN`",
+			Number: listenerConnections - 1,
+			Says:   "the listener connections that LISTEN, the total less the NOTIFY sender"},
 	}...)
 	docnumbers.Check(t, root, stated)
 }
@@ -201,7 +231,7 @@ func sumTerms(t *testing.T, root, readme, number string) []docnumbers.Stated {
 		{outboxPoolSize, "the outbox pool"},
 		{horizonPoolSize, "the horizon pool"},
 		{registryPoolSize, "the registry pool"},
-		{listenerConnections, "the permanent listeners"},
+		{listenerConnections, "the listener connections"},
 	}
 	stated := make([]docnumbers.Stated, 0, len(terms))
 	prefix := `opens at most `

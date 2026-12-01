@@ -55,12 +55,18 @@ func TestTheLeasePoolIsCompleteOnlyAtOneCallerPerConnection(t *testing.T) {
 	if err == nil {
 		t.Fatalf("%d callers of a lease pool for %d passed the check: the one without a connection waits for one for as long as the longest pass", callers+1, callers)
 	}
-	// The error says how many callers reserved a connection, how many the pool has, and which
-	// callers they are, so whoever reads it can tell the caller that was added from the ones
-	// the count was taken for.
-	for _, want := range []string{strconv.Itoa(callers + 1), strconv.Itoa(callers)} {
+	// The error says how many callers reserved a connection, how many callers the pool holds a
+	// connection for and how many spare, and which callers they are, so whoever reads it can tell
+	// the caller that was added from the ones the count was taken for. Each count is read with the
+	// word after it: a reserved caller's name holds a number too ("caller 30"), so a count read
+	// alone could pass on a name.
+	for _, want := range []string{
+		strconv.Itoa(callers+1) + " callers",
+		strconv.Itoa(callers) + " callers",
+		strconv.Itoa(leaseSpareConnections) + " spare",
+	} {
 		if !strings.Contains(err.Error(), want) {
-			t.Errorf("the refusal %q does not name %s, the callers reserved and the pool's connections", err, want)
+			t.Errorf("the refusal %q does not say %q: the callers reserved, the callers the pool holds a connection for and its spare connections", err, want)
 		}
 	}
 	for _, name := range names {
@@ -104,8 +110,9 @@ func TestTheLeasePoolKeepsOneRegistryPerPool(t *testing.T) {
 	}
 }
 
-// leaseCallersOfANewPool opens a database of its own and returns its lease pool's registry, so a
-// test can reserve a set of callers that no other set is counted with.
+// leaseCallersOfANewPool opens a pool of its own on the test database (openTestStore) and returns
+// its lease pool's registry, which every pool keeps for itself, so a test can reserve a set of
+// callers that no other set is counted with.
 func leaseCallersOfANewPool(t *testing.T) *LeaseCallers {
 	t.Helper()
 	callers, err := openTestStore(t).Pool.Leases()

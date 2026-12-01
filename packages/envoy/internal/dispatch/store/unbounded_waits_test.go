@@ -8,11 +8,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// lockHeldPastEveryBound is how long the two lock rows below hold the lock their waiter waits on:
-// past ten seconds, the longest bound a request's lock wait would carry, so a waiter that a bound
-// ended would answer inside the hold.
+// lockHeldPastEveryBound is how long the two lock rows below hold the lock their waiter waits on,
+// reading the waiter's answer for the whole hold (testwait.Quiet): a waiter that a bound ended
+// would answer inside the hold, so a bound shorter than the hold on either wait fails its row.
 const lockHeldPastEveryBound = 12 * time.Second
 
 // sessionRow reads one row on one pool's connection: a pool's QueryRow or a connection's own.
@@ -70,14 +71,14 @@ func everyPoolsSession(t *testing.T, database *Store) map[string]sessionRow {
 }
 
 // awaitLockWait returns once one statement of database's own whose text starts with prefix waits
-// for a lock (pg_stat_activity's wait_event_type Lock).
+// for a lock (an ungranted request of its backend in pg_locks, lockwaittest.Waiting).
 func awaitLockWait(t *testing.T, ctx context.Context, database *Store, prefix string) {
 	t.Helper()
 	testwait.Until(t, "the waiter's statement to wait for the lock (the waiting statements last counted)", func() (int, bool) {
 		var waiting int
 		if err := database.Pool.QueryRow(ctx, `
 			select count(*) from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock' and starts_with(query, $1)
+			where datname = current_database() and `+lockwaittest.Waiting+` and starts_with(query, $1)
 		`, prefix).Scan(&waiting); err != nil {
 			t.Fatalf("count the statements waiting for a lock: %v", err)
 		}
@@ -85,14 +86,17 @@ func awaitLockWait(t *testing.T, ctx context.Context, database *Store, prefix st
 	})
 }
 
-// No wait has a bound yet: no pool bounds its acquire (defaultAcquireBound gives every pool name
-// none, and every pool a store opens carries that none), no pool's session carries lock_timeout or
+// No wait has a bound: no pool bounds its acquire (defaultAcquireBound gives every pool name none,
+// and every pool a store opens carries that none), no pool's session carries lock_timeout or
 // idle_in_transaction_session_timeout, and a request-pool transaction waiting for a row lock, and
 // an owner lock taken on the request pool (LockOwner), each wait for as long as the lock's holder
-// holds it - here past ten seconds, the longest lock bound a request's wait would carry - and
-// then go on and commit. Each wait keeps the behaviour it had before the pools were partitioned,
-// until the change that handles its refusal brings its bound.
+// holds it - here lockHeldPastEveryBound - and then go on and commit.
 func TestNoPoolBoundsAWaitForAConnectionALockOrAnIdleTransaction(t *testing.T) {
+	// The first two rows only read, so they share one store, with every one of its pools opened
+	// before either row runs.
+	database := openEmptyTestStore(t)
+	sessions := everyPoolsSession(t, database)
+
 	t.Run("no pool has an acquire bound", func(t *testing.T) {
 		t.Parallel()
 		for _, name := range poolNames {
@@ -100,8 +104,6 @@ func TestNoPoolBoundsAWaitForAConnectionALockOrAnIdleTransaction(t *testing.T) {
 				t.Errorf("defaultAcquireBound(%q) = %v, want no bound", name, bound)
 			}
 		}
-		database := openEmptyTestStore(t)
-		everyPoolsSession(t, database)
 		opened := database.Pool.opened()
 		if len(opened) != len(poolNames) {
 			t.Fatalf("the store opened %d pools, want every one of %d (%v)", len(opened), len(poolNames), poolNames)
@@ -118,8 +120,6 @@ func TestNoPoolBoundsAWaitForAConnectionALockOrAnIdleTransaction(t *testing.T) {
 	t.Run("no pool's session carries a lock bound or an idle bound", func(t *testing.T) {
 		t.Parallel()
 		ctx := testwait.Context(t)
-		database := openEmptyTestStore(t)
-		sessions := everyPoolsSession(t, database)
 		if len(sessions) != len(poolNames) {
 			t.Fatalf("read %d pools' sessions, want every one of %d", len(sessions), len(poolNames))
 		}
@@ -211,7 +211,7 @@ func TestNoPoolBoundsAWaitForAConnectionALockOrAnIdleTransaction(t *testing.T) {
 			var waiting int
 			if err := database.Pool.QueryRow(ctx, `
 				select count(*) from pg_stat_activity
-				where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'
+				where datname = current_database() and `+lockwaittest.WaitingOn("advisory")+`
 			`).Scan(&waiting); err != nil {
 				t.Fatalf("count the advisory lock waits: %v", err)
 			}

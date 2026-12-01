@@ -155,8 +155,10 @@ func TestTheRequestAndBackgroundPoolsKeepNoLargeArguments(t *testing.T) {
 				pool := caller.pool(t, database)
 				call := func(run func(ctx context.Context, on statementRunner)) {
 					callCtx, on, end := caller.start(ctx, t, pool)
+					// Deferred, so a run that fails the test still gives its connection back, and
+					// the pool's Close at the test's end does not wait for it.
+					defer end()
 					run(callCtx, on)
-					end()
 				}
 				// The connection is dialled and the statement prepared before the first
 				// measurement, so neither counts as growth.

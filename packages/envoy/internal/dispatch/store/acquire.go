@@ -18,7 +18,7 @@ import (
 // pg_stat_activity is dispatch-<name>, after the connection string's own name and a slash where it
 // names one (applicationName), and the name is its entry in Stats and what Use is asked about.
 const (
-	// RequestsPool is the shared pool store.Open opens: what every API request reads and writes
+	// RequestsPool is the request pool store.Open opens: what every API request reads and writes
 	// through (SharedPoolSize).
 	RequestsPool = "requests"
 	// RoomsPool is where a document load takes its connection (Pool.Rooms).
@@ -59,7 +59,7 @@ var poolNames = [...]string{
 
 // applicationNamePrefix begins every pool's own name in application_name: dispatch-<pool>, the one
 // convention every pool of the process shares, so pg_stat_activity groups a process's connections
-// by pool and the metrics' pool label is the part after the prefix (applicationName).
+// by pool (applicationName).
 const applicationNamePrefix = "dispatch-"
 
 // maxApplicationName is how many bytes of an application_name pg_stat_activity shows: Postgres
@@ -121,10 +121,11 @@ func defaultAcquireBound(string) time.Duration {
 // of them from a deadline of the caller's own.
 //
 // Every pool answers a bound it ran out with it, the wrapped pools (Pool) and the raw ones
-// (RawPool: rooms, leases, listen, registry, health) alike, so a caller tells a pool that could
-// not serve it from its own deadline by IsPoolBusy rather than by guessing from a bare
-// context.DeadlineExceeded - a guess that would read a commit the database never answered
-// (ErrCommitTimeout), whose outcome is unknown, as a pool that refused before anything ran.
+// (RawPool: rooms, room-appends, compaction, horizon, leases, listen, registry, health) alike, so
+// a caller tells a pool that could not serve it from its own deadline by IsPoolBusy rather than by
+// guessing from a bare context.DeadlineExceeded - a guess that would read a commit the database
+// never answered (ErrCommitTimeout), whose outcome is unknown, as a pool that refused before
+// anything ran.
 var ErrPoolBusy = errors.New("a bound of this server's ended the call before the database answered it")
 
 // IsPoolBusy reports whether err is a call one of this server's bounds ended before the database
@@ -171,8 +172,7 @@ func IsStatementOutcomeUnknown(err error) bool { return errors.Is(err, ErrStatem
 // connection's ping and that ping's statement-cache deallocation under (pgxpool's Acquire,
 // pgx.Conn.Exec), or a bound that passed on an earlier call of the same pooled connection, whose
 // deadline pgx had not lifted by the time this call read (the race pgconn's
-// exitPotentialWriteReadDeadlock names). Before this such a call was answered 500 naming no
-// cause (INFRA-592).
+// exitPotentialWriteReadDeadlock names).
 //
 // It is the socket's timeout alone. A context's deadline pgx reports as
 // context.DeadlineExceeded is poolBusy's own case; the caller's own deadline or cancellation is
@@ -180,7 +180,7 @@ func IsStatementOutcomeUnknown(err error) bool { return errors.Is(err, ErrStatem
 // connectionLost's; and any other error that is no timeout - a statement Postgres refused - stays
 // the error it is, so a fault the server should be alarmed over is not hidden behind a refusal.
 func stalled(ctx context.Context, err error) bool {
-	return err != nil && stalledWhile(ctx.Err() == nil, err)
+	return stalledWhile(ctx.Err() == nil, err)
 }
 
 // stalledWhile is stalled for a caller whose context is still live (live), where the caller has
@@ -271,38 +271,6 @@ func outcomeUnknown(err error) bool {
 	return IsStatementOutcomeUnknown(err) || IsCommitTimeout(err)
 }
 
-// Unserved reports whether err is any call a bound of this server's ended before the database
-// answered it: a pool with no connection free (ErrPoolBusy), a stall after which nothing can
-// have committed (DatabaseStalled), and a statement outside a transaction the database may
-// still have run (ErrStatementOutcomeUnknown) alike.
-//
-// It is for a caller whose work it may run again whatever that statement did, because the work
-// reads what it needs and writes what it reads, such as a pass of a loop, which its next tick
-// makes again. Such a caller must not count the database's overload as a failure of its own, and
-// must not tell the three shapes apart, because for it they mean one thing. A caller answering a
-// client does tell them apart, and uses IsPoolBusy, DatabaseStalled, ConnectionLost and
-// IsStatementOutcomeUnknown instead (admission.WriteUnserved): a client may repeat a request,
-// where a pass only runs again. A connection that ended under a pass's call is not this, even
-// where poolBusy names it ErrStatementOutcomeUnknown (connectionLost): it stays a failure of the
-// pass. A caller of a read, which a lost connection leaves with nothing done, asks UnservedRead
-// instead.
-func Unserved(ctx context.Context, err error) bool {
-	return IsPoolBusy(err) || stalled(ctx, err)
-}
-
-// UnservedRead reports whether err is a read the database did not serve: any call Unserved
-// reports, and a connection that ended under the read (connectionLost), before it was sent or
-// after it reached the database, where poolBusy names it ErrStatementOutcomeUnknown. A read commits
-// nothing, so a statement of it whose answer never came leaves no outcome unknown: it is only a
-// read not made, as one a busy pool refused is, and the next connection makes it.
-//
-// It is for a caller whose answer turns on what a read found, and which must not answer a read it
-// could not make as one that found nothing, such as the read of a sign-in's session, which a
-// missing row would answer as a person signed out.
-func UnservedRead(ctx context.Context, err error) bool {
-	return Unserved(ctx, err) || connectionLost(err)
-}
-
 // outcome is what the call poolBusy maps an error for can have left behind at the database if it
 // reached it, which only the caller of the pool knows: a statement it runs outside a transaction
 // commits itself, and everything else a pool does commits nothing.
@@ -386,16 +354,6 @@ var acquireBuckets = [...]time.Duration{
 // AcquireBucketCount is how many buckets the acquire-wait histogram has.
 const AcquireBucketCount = len(acquireBuckets)
 
-// AcquireBucketBounds are the upper bounds, in seconds, of the acquire-wait histogram's buckets:
-// AcquireStats.Buckets[i] counts the acquires that waited at most AcquireBucketBounds()[i].
-func AcquireBucketBounds() [AcquireBucketCount]float64 {
-	var bounds [AcquireBucketCount]float64
-	for i, bound := range acquireBuckets {
-		bounds[i] = bound.Seconds()
-	}
-	return bounds
-}
-
 // AcquireStats is what one pool's acquire tracer has counted since the pool opened.
 type AcquireStats struct {
 	// Waiting is the acquires in progress now: callers waiting for a connection of the pool.
@@ -406,8 +364,8 @@ type AcquireStats struct {
 	// waits added together, in seconds.
 	Count uint64
 	Sum   float64
-	// Buckets[i] is how many of those acquires waited at most AcquireBucketBounds()[i]:
-	// cumulative, as a Prometheus histogram's buckets are, so Count is the bucket past the last.
+	// Buckets[i] is how many of those acquires waited at most acquireBuckets[i]: cumulative, as a
+	// Prometheus histogram's buckets are, so Count is the bucket past the last.
 	Buckets [AcquireBucketCount]uint64
 }
 
@@ -515,7 +473,7 @@ func (*acquireTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.Tr
 
 func (*acquireTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// stats reads what the tracer has counted. The counters are read one at a time, so a scrape that
+// stats reads what the tracer has counted. The counters are read one at a time, so a read that
 // races an acquire may see it in one counter and not yet in another.
 func (t *acquireTracer) stats() AcquireStats {
 	stats := AcquireStats{
