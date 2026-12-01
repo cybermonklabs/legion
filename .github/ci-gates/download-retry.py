@@ -1,5 +1,6 @@
 # The jobs that prove the retry rather than the build (dispatch://INFRA-1545, T7):
-# download-retry runs each real site under .github/scripts/ci-fault-proxy.py, and
+# download-retry runs one real site of each retry mechanism under
+# .github/scripts/ci-fault-proxy.py, at bounds of seconds, and
 # download-retry-images and download-retry-images-worker build the four Dockerfiles under the
 # same fault, the first with the browser image twice and the second with the worker image five
 # times, as five runs of one matrix, both on the download_retry_images input, which the gate

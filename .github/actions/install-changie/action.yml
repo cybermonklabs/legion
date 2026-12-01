@@ -7,11 +7,37 @@ description: >-
   names the version, the one sha256 of the whole release tarball that both sources are checked
   against, and the second source this install reads when GitHub's release assets do not serve the
   bytes: the copy of that tarball in ghcr.io/cybermonklabs/legion/ci.
+
+  The two inputs are the download-retry lane's alone, which passes both so that it proves the
+  fetch's retry at a bound of seconds. Every other caller passes neither, and its install is
+  bounded by the row's `max_time` and the ladder .github/scripts/ci-tools.sh writes.
+inputs:
+  max-time:
+    description: >-
+      The download-retry lane's per-attempt bound, in whole seconds above 0, which takes the place
+      of the row's `max_time` on each request of the fetch. Empty, the default, for every other
+      caller. Passed with `retry-max-time` or not at all: ci_tools_fetch refuses one without the
+      other by name.
+    required: false
+    default: ''
+  retry-max-time:
+    description: >-
+      The download-retry lane's bound on each of the fetch's retry ladders, in whole seconds above
+      0: curl starts no attempt once this much time has passed since the first. Empty, the
+      default, for every other caller. The block above ci_tools_curl in
+      .github/scripts/ci-tools.sh says how it reaches curl.
+    required: false
+    default: ''
 runs:
   using: composite
   steps:
     - name: Install changie
       shell: bash
+      # The step's own env, which shadows a value of either name a job sets, so a bound reaches
+      # this install through the two inputs and no other way.
+      env:
+        INSTALL_CHANGIE_MAX_TIME: ${{ inputs.max-time }}
+        INSTALL_CHANGIE_RETRY_MAX_TIME: ${{ inputs.retry-max-time }}
       run: |
         set -euo pipefail
         # shellcheck source=.github/scripts/ci-tools.sh
@@ -26,7 +52,16 @@ runs:
             ;;
         esac
         tarball="$RUNNER_TEMP/$(basename "$(ci_tools_field "$row" primary)")"
-        ci_tools_fetch "$row" "$tarball"
+        # Both bounds or neither: with either input set both are handed on, so ci_tools_fetch
+        # refuses an empty one by name rather than taking half of the lane's bounds. One call,
+        # with no prefix assignment, because the gate (.github/scripts/check-download-retry.sh at
+        # 6af467e2) charges each lexical call of a library's fetching function, and a second call
+        # here would make every step that uses this action need an entry of its own.
+        bounds=()
+        if [ -n "${INSTALL_CHANGIE_MAX_TIME:-}" ] || [ -n "${INSTALL_CHANGIE_RETRY_MAX_TIME:-}" ]; then
+          bounds=("${INSTALL_CHANGIE_MAX_TIME:-}" "${INSTALL_CHANGIE_RETRY_MAX_TIME:-}")
+        fi
+        ci_tools_fetch "$row" "$tarball" ${bounds[@]+"${bounds[@]}"}
         mkdir -p "$RUNNER_TEMP/changie"
         tar -xzf "$tarball" -C "$RUNNER_TEMP/changie"
         echo "$RUNNER_TEMP/changie" >> "$GITHUB_PATH"

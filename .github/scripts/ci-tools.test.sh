@@ -97,6 +97,13 @@ mkdir -p "$runner_temp" "$work/payloads" "$work/dest" "$work/bin"
 # of the call that ran last.
 curl_arguments="$work/curl-arguments"
 
+# While this directory exists, the stand-in also writes each call's arguments into a file of its
+# own there, named by the call's number from 1 in the order the calls were made: a fetch that
+# reaches a ghcr-mirror row's second source makes four calls, and the cases of the download-retry
+# lane's two bounds hold each of them, where the record above keeps the last alone. A case makes
+# it before its run and removes it after, so no other case writes one.
+curl_calls="$work/curl-calls"
+
 # The curl the cases run, first on their PATH: the record of what it was handed, then the real
 # one with `--retry-max-time 1` after the arguments the helper wrote, which is the bound the
 # header above explains.
@@ -113,6 +120,11 @@ real_curl=$(command -v curl)
 cat > "$work/bin/curl" <<SH
 #!/usr/bin/env bash
 printf '%s\n' "\$@" > "$curl_arguments"
+if [ -d "$curl_calls" ]; then
+  call=1
+  while [ -e "$curl_calls/\$call" ]; do call=\$((call + 1)); done
+  printf '%s\n' "\$@" > "$curl_calls/\$call"
+fi
 forward=()
 if [ -e "$forwarding_curl" ]; then
   for argument in "\$@"; do
@@ -635,6 +647,12 @@ run_with_mktemp() {
   rm -f -- "$mktemp_control"
 }
 
+# run_text <text>: that same run with a line of bash in place of one function and its arguments,
+# so that one shell makes several calls in turn and what one call leaves behind reaches the next,
+# as it would in a step's `run:`. The line runs through `eval` in the shell that sourced the
+# helper, so "$1" there is the helper's path, which a line that sources it again reads.
+run_text() { run eval "$1"; }
+
 # run_real <function> <argument…>: the same, against the repository's own manifest with
 # CI_TOOLS_MANIFEST unset, so the default resolved from ${BASH_SOURCE[0]} is what answers.
 run_real() {
@@ -698,6 +716,63 @@ whole_record() {
   printf '%s\n' "$RECORDED_TEMPORARY_FILE" "$2"
 }
 
+# The line recorded_calls writes after each call's arguments, so that the words of two calls stay
+# apart and a call that lost a word cannot borrow one from the call after it.
+RECORDED_CALL_END='<the end of a call>'
+
+# recorded_calls: every call the directory $curl_calls holds, in the order they were made, one
+# argument a line, each followed by that line. The word after `-o` stands in for itself as the
+# tenth does in recorded_ladder: it is the tenth word of ci_tools_curl's call and the eleventh of
+# ci_tools__curl_held's, which writes `-q` first.
+recorded_calls() {
+  local call=1 argument previous
+  while [ -e "$curl_calls/$call" ]; do
+    previous=''
+    while IFS= read -r argument; do
+      [ "$previous" != -o ] || argument=$RECORDED_TEMPORARY_FILE
+      printf '%s\n' "$argument"
+      previous=$argument
+    done < "$curl_calls/$call"
+    printf '%s\n' "$RECORDED_CALL_END"
+    call=$((call + 1))
+  done
+}
+
+# chain_origin <name>: an origin of that name whose release asset is gone and whose package
+# answers the tarred row's blob with a 307 to a store, an origin of its own named <name>-store, so
+# that one ci_tools_fetch of that row makes each of the four calls a fetch of a ghcr-mirror row can
+# make: the asset, the pull token, the blob and the store. Sets what `origin` sets, for the first
+# of the two, and `store_base` and `lane_blob_path`.
+chain_origin() {
+  origin "$1-store"
+  store_base=$base
+  origin "$1"
+  rm -- "$root/$ASSET_PATH"
+  lane_blob_path="/ghcr/v2/$REGISTRY_PATH/blobs/sha256:$TARRED"
+  printf '307 %s\n' "$store_base$lane_blob_path" > "$root$lane_blob_path.redirect"
+}
+
+# chain_records <max_time> [<word>…]: the four calls a fetch of the tarred row makes on a chain
+# origin, as recorded_calls writes them: each at that per-attempt bound with `--retry-max-time 300`
+# in its place, and with those words after the file it writes and, in the two calls that carry a
+# credential, after the `-w` that follows that file. The words are the download-retry lane's
+# `--retry-max-time <n>`, and none for a fetch that passes no bound of the lane.
+chain_records() {
+  local max_time=$1
+  shift
+  pinned_ladder "$max_time"
+  printf '%s\n' "$RECORDED_TEMPORARY_FILE" "$@" "$base/$ASSET_PATH" "$RECORDED_CALL_END"
+  printf '%s\n' -q -fsS --retry 7 --retry-all-errors --retry-max-time 300 --max-time "$max_time" \
+    -o "$RECORDED_TEMPORARY_FILE" -w '%{http_code} %{redirect_url}' "$@" \
+    "$base/ghcr/token?service=ghcr.io&scope=repository:$REGISTRY_PATH:pull" "$RECORDED_CALL_END"
+  printf '%s\n' -q -fsS --retry 7 --retry-all-errors --retry-max-time 300 --max-time "$max_time" \
+    -o "$RECORDED_TEMPORARY_FILE" -w '%{http_code} %{redirect_url}' "$@" -H @- \
+    "$base$lane_blob_path" "$RECORDED_CALL_END"
+  pinned_ladder "$max_time"
+  printf '%s\n' "$RECORDED_TEMPORARY_FILE" "$@" --proto =http,https "$store_base$lane_blob_path" \
+    "$RECORDED_CALL_END"
+}
+
 echo "case: github-release — the primary serves the bytes"
 origin primary-serves
 dest="$work/dest/primary-serves"
@@ -743,8 +818,9 @@ check "and its record carries that bound and that row's own URL, so --max-time f
 check "and neither fetch left a temporary file" "$(is "$(temporary_files)" "")"
 
 echo "case: ci_tools_curl's attempt log, where CI_RETRY_ATTEMPT_LOG names one"
-# The download-retry job's recover runs of install-changie name a file in CI_RETRY_ATTEMPT_LOG and
-# read from it which attempt passed (`.github/scripts/download-retry-proof.sh#report`). A fetch
+# The download-retry job's one recovering run of install-changie names a file in
+# CI_RETRY_ATTEMPT_LOG and reads from it which attempt passed
+# (`.github/scripts/download-retry-proof.sh#report`). A fetch
 # the origin serves is one attempt, exit 0. A fetch of a path the origin does not hold fails each
 # attempt with exit 22, the stand-in's `--retry-max-time 1` letting curl make one or two of them,
 # and each is one line, numbered from 1, as many as the `curl: (22)` lines the call still prints
@@ -768,6 +844,138 @@ check "and its curl: (22) lines still reach standard error, at least one of them
 check "and it writes one line per such line, numbered from 1, each exit 22" \
   "$(is "$refused_log" "$(for ((n = 1; n <= refused_lines; n++)); do echo "attempt $n exit 22"; done)")"
 check "and neither call left a temporary file" "$(is "$(temporary_files)" "")"
+
+echo "case: ci_tools_fetch with the lane's two bounds"
+# The download-retry lane's install-changie steps hand the action a per-attempt bound and a ladder
+# bound of seconds, and the action hands both to ci_tools_fetch after the row and the destination
+# (the block above ci_tools_curl in ci-tools.sh says why). The first takes the place of the row's
+# `max_time` on every call of that fetch, the second source's included, and the second reaches
+# curl as one more `--retry-max-time <n>` after the file, the word curl reads last on that option,
+# while `--retry-max-time 300` stays where it stands. The stand-in's own `--retry-max-time 1`
+# still comes after both, so the case waits no longer than any other.
+origin lane-bounds
+run ci_tools_field tarred max_time
+row_bound=$out
+check "the row's own bound is another than the lane's 10, so the records below tell the two apart" \
+  "$(is "$(is "$row_bound" 10)" false)"
+dest="$work/dest/lane-bounds"
+run ci_tools_fetch tarred "$dest" 10 57
+check "a fetch the primary serves, handed the bounds 10 and 57, exits 0" "$(is "$status" 0)"
+check "the destination holds the bytes" "$(is "$(digest_of "$dest")" "$TARRED")"
+check "the whole record is the pinned ladder at --max-time 10 with --retry-max-time 300 in its place, the file, --retry-max-time 57 and the URL" \
+  "$(is "$(recorded_ladder)" "$(pinned_ladder 10; printf '%s\n' "$RECORDED_TEMPORARY_FILE" --retry-max-time 57 "$base/$ASSET_PATH")")"
+chain_origin lane-bounds-chain
+dest="$work/dest/lane-bounds-chain"
+mkdir "$curl_calls"
+run ci_tools_fetch tarred "$dest" 10 57
+lane_calls=$(recorded_calls)
+rm -rf -- "$curl_calls"
+check "a fetch whose primary refuses, handed the same two bounds, exits 0" "$(is "$status" 0)"
+check "and names the copy as the source that served the bytes" \
+  "$(contains "$out" "^ci-tools: tarred: ghcr-mirror served the bytes, sha256 $TARRED$")"
+check "the asset, the pull token, the blob and the store are one call each, each at --max-time 10 with --retry-max-time 300 in its place and --retry-max-time 57 after its file" \
+  "$(is "$lane_calls" "$(chain_records 10 --retry-max-time 57)")"
+check "and neither fetch left a temporary file" "$(is "$(temporary_files)" "")"
+
+echo "case: ci_tools_fetch with two arguments after a lane call"
+# ci_tools_fetch declares both of the lane's values for each call it makes, so a call with the two
+# arguments every production call passes, made in the same shell after a lane call, is handed the
+# words of case: the retry ladder every fetch is made under, on the primary and on each call of
+# the second source.
+origin lane-then-two
+first="$work/dest/lane-then-two.lane"
+second="$work/dest/lane-then-two.two"
+mkdir "$curl_calls"
+run_text "ci_tools_fetch tarred $(printf '%q' "$first") 10 57; ci_tools_fetch tarred $(printf '%q' "$second")"
+ladder=$(recorded_ladder)
+lane_calls=$(recorded_calls)
+rm -rf -- "$curl_calls"
+check "a lane call and then a two-argument call, in one shell, both exit 0" "$(is "$status" 0)"
+check "and the second holds the bytes" "$(is "$(digest_of "$second")" "$TARRED")"
+check "the two-argument call's whole record is the pinned ladder with the row's own bound, the file and the URL, and nothing more" \
+  "$(is "$ladder" "$(whole_record "$row_bound" "$base/$ASSET_PATH")")"
+check "after the lane call's own record, which carried its two bounds" \
+  "$(is "$lane_calls" "$(pinned_ladder 10; printf '%s\n' "$RECORDED_TEMPORARY_FILE" --retry-max-time 57 "$base/$ASSET_PATH" "$RECORDED_CALL_END"; whole_record "$row_bound" "$base/$ASSET_PATH"; printf '%s\n' "$RECORDED_CALL_END")")"
+chain_origin lane-then-two-chain
+first="$work/dest/lane-then-two-chain.lane"
+second="$work/dest/lane-then-two-chain.two"
+mkdir "$curl_calls"
+run_text "ci_tools_fetch tarred $(printf '%q' "$first") 10 57; ci_tools_fetch tarred $(printf '%q' "$second")"
+lane_calls=$(recorded_calls)
+rm -rf -- "$curl_calls"
+check "on an origin whose primary refuses, both exit 0 too" "$(is "$status" 0)"
+check "and the two-argument fetch's four calls are today's words at the row's own bound, after the lane fetch's four at its bounds" \
+  "$(is "$lane_calls" "$(chain_records 10 --retry-max-time 57; chain_records "$row_bound")")"
+check "and no fetch left a temporary file" "$(is "$(temporary_files)" "")"
+
+# refused_lane_call <what> <sentence> <argument…>: ci_tools_fetch with those arguments, held to
+# exit 1, to that one sentence after `::error::ci-tools: `, and to no call of curl at all.
+refused_lane_call() {
+  local what=$1 sentence=$2
+  shift 2
+  rm -f -- "$curl_arguments"
+  run ci_tools_fetch "$@"
+  check "$what: exits 1" "$(is "$status" 1)"
+  check "and is refused in one sentence that names the call and what it was given" \
+    "$(is "$out" "::error::ci-tools: $sentence")"
+  check "and handed curl nothing" "$(nothing_at "$curl_arguments")"
+}
+
+echo "case: ci_tools_fetch refuses three arguments, five, and a bound that is not a whole number above 0"
+# A call that hands the lane's bounds hands both, and each is a whole number of seconds above 0:
+# curl reads `--max-time 0` and `--retry-max-time 0` as no limit at all, and a value curl cannot
+# read would be refused by curl only after the fetch had begun. Each refusal comes before the
+# manifest is read and before any call, and leaves nothing behind.
+origin lane-refusals
+dest="$work/dest/lane-refusals"
+LANE_COUNT_WHY="ci_tools_fetch takes a row and a destination, or those and the download-retry lane's two bounds, and this call gave"
+refused_lane_call "three arguments" "$LANE_COUNT_WHY 3" tarred "$dest" 10
+refused_lane_call "five arguments" "$LANE_COUNT_WHY 5" tarred "$dest" 10 57 1
+for value in 0 010 1.5 '' -1; do
+  refused_lane_call "a per-attempt bound of '$value'" \
+    "ci_tools_fetch tarred: its third argument, the per-attempt bound, is '$value', which is not a whole number of seconds above 0" \
+    tarred "$dest" "$value" 57
+done
+for value in 0 57s 5.7 '' ' 57'; do
+  refused_lane_call "a ladder bound of '$value'" \
+    "ci_tools_fetch tarred: its fourth argument, the ladder bound, is '$value', which is not a whole number of seconds above 0" \
+    tarred "$dest" 10 "$value"
+done
+check "the origin was asked nothing" "$(is "$(cat "$log")" "")"
+check "nothing is at the destination" "$(nothing_at "$dest")"
+check "and no temporary file is left" "$(is "$(temporary_files)" "")"
+
+echo "case: a global or inherited ci_tools__lane_ladder and ci_tools__lane_max_time reach no two-argument fetch"
+# A job's `env:` can carry a string of either name, and a shell that sources ci-tools.sh can set
+# either before it sources the file or after. The file empties both when it is sourced, which
+# keeps a value of the environment from every function that reads them, ci_tools_curl called on
+# its own included: a bash array cannot come from the environment, but "${name[@]}" of a string
+# is that string. And ci_tools_fetch declares both empty for each call, which keeps a value set
+# after sourcing from a two-argument fetch.
+chain_origin lane-global
+dest="$work/dest/lane-global-inherited"
+mkdir "$curl_calls"
+export ci_tools__lane_ladder='--retry-max-time 1' ci_tools__lane_max_time=2
+run_text "printf 'the lane after sourcing: [%s] [%s]\n' \"\${ci_tools__lane_ladder[*]-}\" \"\${ci_tools__lane_max_time-}\"; ci_tools_fetch tarred $(printf '%q' "$dest"); ci_tools_curl $(printf '%q' "$dest.curl") 30 $(printf '%q' "$store_base/$ASSET_PATH")"
+unset ci_tools__lane_ladder ci_tools__lane_max_time
+lane_calls=$(recorded_calls)
+rm -rf -- "$curl_calls"
+check "with a string of each name in the environment, a fetch and a ci_tools_curl of its own both exit 0" \
+  "$(is "$status" 0)"
+check "sourcing the file left both empty" "$(contains "$out" '^the lane after sourcing: \[\] \[\]$')"
+check "and the fetch's four calls are today's words at the row's own bound, and the ci_tools_curl's are today's at its own" \
+  "$(is "$lane_calls" "$(chain_records "$row_bound"; whole_record 30 "$store_base/$ASSET_PATH"; printf '%s\n' "$RECORDED_CALL_END")")"
+dest="$work/dest/lane-global-set"
+mkdir "$curl_calls"
+run_text "ci_tools__lane_ladder=(--retry-max-time 1); ci_tools__lane_max_time=2; source \"\$1\"; printf 'the lane after sourcing: [%s] [%s]\n' \"\${ci_tools__lane_ladder[*]-}\" \"\${ci_tools__lane_max_time-}\"; ci_tools__lane_ladder=(--retry-max-time 1); ci_tools__lane_max_time=2; ci_tools_fetch tarred $(printf '%q' "$dest")"
+lane_calls=$(recorded_calls)
+rm -rf -- "$curl_calls"
+check "with both set by the shell before it sources the file and set again after, the fetch exits 0" \
+  "$(is "$status" 0)"
+check "sourcing the file left both empty" "$(contains "$out" '^the lane after sourcing: \[\] \[\]$')"
+check "and the fetch's four calls are today's words at the row's own bound" \
+  "$(is "$lane_calls" "$(chain_records "$row_bound")")"
+check "and no fetch left a temporary file" "$(is "$(temporary_files)" "")"
 
 echo "case: ghcr-mirror — the primary refuses and the copy serves the bytes"
 origin primary-refuses

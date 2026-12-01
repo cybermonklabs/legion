@@ -202,10 +202,12 @@
 #                                         installed binary to its row, so it leaves the file where
 #                                         it is, whichever way it answers.
 #   ci_tools_fetch <row> <dest>           the primary first, then the second source — and no
-#                                         second source after a local write error of this run,
-#                                         which no other address cures. Where the row names a
+#                  [<max_time>            second source after a local write error of this run,
+#                   <retry_max_time>]     which no other address cures. Where the row names a
 #                                         `primary_member`, what reaches <dest> is that member
-#                                         of the primary's archive.
+#                                         of the primary's archive. The two bounds are the
+#                                         download-retry lane's alone (the block above
+#                                         ci_tools_curl).
 #   ci_tools_fetch_primary <row> <dest>   the primary alone, and the archive rather than the
 #                                         member: the bytes that URL serves, held to the row's
 #                                         `primary_digest` where it names one and to its own
@@ -300,6 +302,16 @@ ci_tools__damaged_archive=4
 # ci_tools__curl_report below writes the one sentence for it and hands this number back, and
 # ci_tools_fetch, ci_tools__second_source and ci_tools_fetch_primary read it to refuse.
 ci_tools__write_error=23
+
+# The download-retry lane's two bounds, which ci_tools_fetch declares for each call and the block
+# above ci_tools_curl explains: the per-attempt bound that takes the place of a row's `max_time`,
+# and the `--retry-max-time <n>` words curl is handed after the file it writes. Both are emptied
+# here, so a value of either name that the environment or the sourcing shell held is gone once
+# this file is sourced, and a function that reads them outside a lane call reads no bound. A bash
+# array cannot come from the environment, but a string of that name can, and "${name[@]}" of a
+# string is that string.
+ci_tools__lane_max_time=''
+ci_tools__lane_ladder=()
 
 # ci_tools__manifest: the manifest this call reads.
 ci_tools__manifest() {
@@ -763,10 +775,30 @@ ci_tools__tempfile() {
 # 256 s are this issue's own measurement of it, made twice on curl 8.14.1 and read again in
 # run 43202546798's job 131129681795, where each `ci_tools_curl` ladder made five.
 #
+# THE DOWNLOAD-RETRY LANE'S TWO BOUNDS. `ci_tools_fetch <row> <dest> <max_time> <retry_max_time>`
+# is the lane's call alone: its install-changie steps pass that action's `max-time` and
+# `retry-max-time` inputs, so that the lane proves this ladder at a bound of seconds rather than
+# waiting out the 300 s above on every stalled ladder. The third argument takes the place of the
+# row's `max_time` on every request of that fetch, the second source's included, through
+# ci_tools__lane_max_time. The fourth reaches curl through ci_tools__lane_ladder as
+# `--retry-max-time <n>` after the file, in this function and in ci_tools__curl_held below, and
+# curl takes the last value it is given for an option, which is what
+# .github/scripts/ci-tools.test.sh's stand-in curl relies on for its own bound.
+# The override is a later word, and no variable in place of `300`, because of the gate
+# (`curl_waits` in .github/scripts/check-download-retry.sh at 6af467e2): it reads the words of
+# this line as written, refuses a `--retry-max-time` whose value is not a literal number, since it
+# cannot then say when the last attempt starts, and refuses one whose ladder ends inside its floor
+# of 120 s. So `--retry-max-time 300` stays the figure the gate reads, and the lane's figure is
+# the value of an array, which is no option word to it.
+# No production call passes the two: every other `ci_tools_fetch`, and every other `uses:` of
+# install-changie, passes two arguments; ci_tools_fetch then declares both empty whatever a
+# global of either name holds; and this file empties both when it is sourced. So every other
+# call hands curl the words above byte for byte, and the file after `-o` is still its tenth.
+#
 # THE ATTEMPT LOG. Where CI_RETRY_ATTEMPT_LOG names a file, each attempt this curl makes appends
 # one line there as .github/scripts/ci-retry.sh's retry_fetch writes it, `attempt <n> exit
-# <status>`, 0 for the attempt that succeeded: the download-retry job's recover runs of
-# install-changie read from it which attempt passed (that file's header). curl makes the attempts
+# <status>`, 0 for the attempt that succeeded: the download-retry job's one recovering run of
+# install-changie reads from it which attempt passed (that file's header). curl makes the attempts
 # itself and says nothing of one that succeeds, but under `-sS` it prints one `curl: (<exit>) …`
 # line on standard error for each attempt that fails, that attempt's own exit status in the
 # parentheses, as the eight attempts of run 45383555145's recover-changie printed seven such
@@ -781,7 +813,8 @@ ci_tools_curl() {
     errors=$(ci_tools__tempfile attempts) || errors=""
     [ -z "$errors" ] || set -- "$@" --stderr "$errors"
   fi
-  curl -fsSL --retry 7 --retry-all-errors --retry-max-time 300 --max-time "$max_time" -o "$file" "$@" "$url" || status=$?
+  curl -fsSL --retry 7 --retry-all-errors --retry-max-time 300 --max-time "$max_time" -o "$file" \
+    ${ci_tools__lane_ladder[@]+"${ci_tools__lane_ladder[@]}"} "$@" "$url" || status=$?
   if [ -n "$errors" ]; then
     cat -- "$errors" >&2 || true
     awk -v status="$status" '
@@ -801,6 +834,8 @@ ci_tools_curl() {
 # The ladder is ci_tools_curl's to the word, `--retry-max-time 300` included, so a request that
 # carries a credential rides out the flap a request that carries none rides out, and the block
 # above that function is what one of these ladders costs too (dispatch://INFRA-1545, R1 and R2).
+# The download-retry lane's words that block describes come after `-w`, as they come after the
+# file there.
 # It writes `<status> <redirect address>` on standard output, the address empty where the answer
 # is no redirect. `--fail` makes a 4xx or 5xx curl exit 22 as before, so exit 0 is a 2xx or a 3xx,
 # and a 3xx is one answer, which no `--retry` repeats. The caller reads that line: the token
@@ -820,7 +855,8 @@ ci_tools__curl_held() {
   local file=$1 max_time=$2 url=$3
   shift 3
   curl -q -fsS --retry 7 --retry-all-errors --retry-max-time 300 --max-time "$max_time" -o "$file" \
-    -w '%{http_code} %{redirect_url}' "$@" "$url"
+    -w '%{http_code} %{redirect_url}' ${ci_tools__lane_ladder[@]+"${ci_tools__lane_ladder[@]}"} \
+    "$@" "$url"
 }
 
 # ci_tools_curl_status <max_time> <url> [curl argument…]: the HTTP status of one request of the
@@ -1532,6 +1568,9 @@ ci_tools__second_source() {
   local second source fetch max_time file report status=0
   ci_tools__read second "$row" second_source || return 1
   ci_tools__read max_time "$row" max_time || return 1
+  # The download-retry lane's per-attempt bound, where the ci_tools_fetch this call is part of
+  # was handed one, so that the second source of a lane call is bounded as its primary is.
+  [ -z "${ci_tools__lane_max_time:-}" ] || max_time=$ci_tools__lane_max_time
   # The row's own word is the source a line and a refusal name, so nothing here translates it,
   # and the list above decides the one thing left: which function reads that source on this
   # side. A word the manifest carries and no fetch answers to is refused there rather than left
@@ -1630,8 +1669,9 @@ ci_tools__primary_open() {
   return 0
 }
 
-# ci_tools_fetch <row> <dest>: the row's bytes at <dest>, from the primary where it serves them
-# and from the second source where it does not.
+# ci_tools_fetch <row> <dest> [<max_time> <retry_max_time>]: the row's bytes at <dest>, from the
+# primary where it serves them and from the second source where it does not. The two bounds are
+# the download-retry lane's alone, and the block above ci_tools_curl says what each does.
 # OF THE THREE CAUSES THIS FILE'S HEADER NAMES, THIS FETCH PROVES ONE: a local write error of
 # this run, which curl answers with exit 23. It stops this fetch where it stands, on either
 # side, and no second source is read, because no other address cures a file this runner will
@@ -1641,11 +1681,35 @@ ci_tools__primary_open() {
 # failures that stop this fetch where the bytes did arrive — a digest mismatch, and damage the
 # archive itself raised — stop it for the opposite reason: those bytes answer for themselves.
 ci_tools_fetch() {
-  if [ "$#" -ne 2 ]; then
-    ci_tools__error "ci_tools_fetch takes a row and a destination, and this call gave $#"
+  if [ "$#" -ne 2 ] && [ "$#" -ne 4 ]; then
+    ci_tools__error "ci_tools_fetch takes a row and a destination, or those and the download-retry lane's two bounds, and this call gave $#"
     return 1
   fi
   local row=$1 dest=$2 primary word fetch max_time file report status=0
+  # The lane's two bounds, which the block above ci_tools_curl explains, are this call's own:
+  # empty, and no words at all, on every call that passes two arguments, whatever a global of
+  # either name holds, and the fetches below inherit them in their `$(…)` subshells.
+  local ci_tools__lane_max_time=''
+  local -a ci_tools__lane_ladder=()
+  if [ "$#" -eq 4 ]; then
+    # Each is a whole number of seconds above 0, refused here before anything is read: curl
+    # takes `--max-time 0` and `--retry-max-time 0` as no limit at all, and a value it cannot
+    # read would end the fetch only once it had begun.
+    case $3 in
+      '' | 0* | *[!0-9]*)
+        ci_tools__error "ci_tools_fetch $row: its third argument, the per-attempt bound, is '$3', which is not a whole number of seconds above 0"
+        return 1
+        ;;
+    esac
+    case $4 in
+      '' | 0* | *[!0-9]*)
+        ci_tools__error "ci_tools_fetch $row: its fourth argument, the ladder bound, is '$4', which is not a whole number of seconds above 0"
+        return 1
+        ;;
+    esac
+    ci_tools__lane_max_time=$3
+    ci_tools__lane_ladder=(--retry-max-time "$4")
+  fi
   ci_tools__read primary "$row" primary || return 1
   if [ -z "$primary" ]; then
     # A third party fetches this row's primary bytes, so there is nothing here to try first.
@@ -1654,6 +1718,7 @@ ci_tools_fetch() {
   fi
   ci_tools__read word "$row" primary_source || return 1
   ci_tools__read max_time "$row" max_time || return 1
+  [ -z "$ci_tools__lane_max_time" ] || max_time=$ci_tools__lane_max_time
   # Which source reads that URL is the row's own `primary_source`, and the list answers it
   # before a byte is fetched, so a word no primary is read with is refused here rather than
   # after an outage has sent this row to its second source.

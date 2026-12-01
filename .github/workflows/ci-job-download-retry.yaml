@@ -42,42 +42,40 @@ on:
         type: string
         required: true
 
-# A `|` between proxy entries makes a go command fall through to the next source after ANY error,
-# where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
-# proxy.golang.org reset a download mid-stream and turned a Go lane red on a module whose hash
-# go.sum already holds (sjawhar/legion#2512); with `|direct` the command fetches the same bytes
-# straight from the source and checks them against go.sum, so this is a second path, not a weaker
-# check.
-env:
-  GOPROXY: https://proxy.golang.org|direct
-
 jobs:
   # Proves the retries against the two faults they answer, a host that refuses and then serves and
-  # one that stalls; the rig is .github/ci-budgets.md, "The download-retry job's rig".
+  # one that stalls, at bounds of seconds; the rig is .github/ci-budgets.md, "The download-retry
+  # job's rig". It drives one site of each retry mechanism the workflows' sites use under each
+  # fault, install-changie's ci_tools_fetch, whose curl makes its attempts itself, and a gh api
+  # read through retry_fetch, and it installs the dependency the tree carries once. It does not
+  # drive the production bounds, 60 s an attempt and 300 s a ladder for ci_tools_curl and each
+  # site's own bound, to exhaustion: they are proven by reading the configuration, the arithmetic
+  # .github/ci-budgets.md gives. No production call takes the small bounds this job passes.
   #
   # timeout-minutes (ci-budgets.md's Budgets note): this job's unretried duration is what it costs
   # when its own injected faults are the only thing wrong — the sum of the budgets the report
-  # steps enforce, plus its rig. The recover half's 2 x 153 + 2 x 178 + 1130 + 1130 + 2 x 310 +
-  # 1730 + 380 = 5652 s, the stall half's seven at 6740 s, the carried dependency's 620 s, and
-  # about 330 s for the checkout, the bypass clearing, the tool installs, the cache emptyings, the
-  # unfaulted install the stalled Playwright site needs and the 29 rig steps (every step that is
-  # neither a site nor its report): in job 138409596939 everything outside the fifteen sites'
-  # reports, 31 rig steps among it, took 7352 - 7295 = 57 s. That is 13342 s. Each faulted
-  # site's report holds it to its budget, and
-  # the term the rule adds is this job's slowest retried step: setup-bun's two `ci_tools_fetch`
-  # calls, 3416 s (ci-budgets.md's Budgets note), above every faulted site's own key
-  # (install-changie's 29 minutes the longest), the unfaulted workspace install's 1050 s and the
-  # ci-ok report's 2460 s. So 13342 + 3416 = 16758 s -> 280 min, the whole minute above the 279.3
-  # that sum gives. It was 285 until round 65 dropped the Go download's sum.golang.org run, 303
-  # until round 64 split three recover arms into a run per faulted host, 298 until round 63 gave
-  # those arms a window per host, and 305 before that, from install-jj's 3866 s, while this job
-  # installed jj for the mise install-omp ran. What this key
-  # read before, and why each site's budget carries the probe's 20 s: .github/ci-budgets.md, "The
-  # download-retry job's rig".
+  # steps enforce, plus its rig. The five reports' 89 + 280 + 210 + 280 + 620 = 1479 s, and
+  # about 330 s for the checkout, the bypass clearing, the tool install, the unfaulted workspace
+  # install before the arm `carried`, the cache emptying and the rig steps (every step that is
+  # neither a site nor its report). This job's own run bounds it: in job 142014972887 of run
+  # 46461010141 (at 7743e0c9), which ran without that install, the job took 595 s, and
+  # everything outside the five arms' start, site and report steps took 595 - 569 = 26 s by
+  # the steps' times; with the install at the 89 s the arm `carried`'s cold install took
+  # there, 26 + 89 = 115 s, under the 330. That is 1809 s. Each faulted site's report holds it
+  # to its budget, and the term the rule adds is this job's slowest retried step: setup-bun's
+  # two `ci_tools_fetch` calls, 3416 s (ci-budgets.md's Budgets note), above every faulted
+  # site's own key (install-changie's 29 minutes the longest), the two workspace installs'
+  # 1050 s each and the ci-ok report's 2460 s. So 1809 + 3416 = 5225 s -> 88 min, the whole
+  # minute above the 87.08 that sum gives. The second sum, the steps before setup-bun (the
+  # bypass clearing and the checkout, 20 s in job 142014972887 and inside the rig's 330 s) and
+  # setup-bun's own 57-minute limit, is 330 + 3420 = 3750 s, under the first. The job holds no
+  # build, so the 1500 s floor the note gives a job whose slowest step holds one does not
+  # apply. What this key read before, and why each site's budget carries the probe's 20 s:
+  # .github/ci-budgets.md, "The download-retry job's rig".
   download-retry:
     if: inputs.download_retry_sites == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 280
+    timeout-minutes: 88
     steps:
       # The bypass, emptied for every step of this job, which the job's comment derives: a
       # `no_proxy` or `NO_PROXY` of `*` sends every host past the proxy, and a fault nothing
@@ -93,45 +91,49 @@ jobs:
         with:
           persist-credentials: false
       # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
-      # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
+      # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min. The unfaulted install and
+      # the arm `carried` below install the workspace with the Bun this puts on PATH.
       - uses: ./.github/actions/setup-bun
         timeout-minutes: 57
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-      # No module cache is restored anywhere in this job, and that is the point: a go command
-      # reads its own module cache before it reaches any proxy, so a faulted `go mod download`
-      # over a warm cache would download nothing and prove nothing.
 
-      # --- the recovering fault: 504 for 60 s, then the request passes (check #0946ed09) -------
+      # --- the recovering fault: 504 for a window, then the request passes (check #0946ed09) ---
 
-      # What a recover site's budget is, what this arm checks, and the rule it was written to
-      # until round 30: .github/ci-budgets.md, "The download-retry job's rig". install-changie,
-      # install-omp and the Go download each run once per outage of their call's chain, each run
-      # faulting its outage's host so that only the retry passes, and checking that the site met
-      # it and passed on a retry with an attempt to spare:
-      # .github/ci-notes/ci-job-download-retry.md, "The sites lane's arms with a window per host".
+      # One arm for each retry mechanism, each at a bound of seconds only this job passes. Each
+      # arm's attempts are refused at once, so it proves that the retry recovers and not a bound,
+      # which the stall arms below prove. Each faults one host, and its report checks that the site
+      # met it and, from the helper's attempt log, that the call passed on a retry with an attempt
+      # to spare. What a recover site's budget is and what each arm checks: .github/ci-budgets.md,
+      # "The download-retry job's rig", and .github/ci-notes/ci-job-download-retry.md, "The sites
+      # lane's recovering arms".
 
-      # curl of a release asset. curl makes the attempts itself, in the spelling
-      # .github/actions/install-changie explains: 8, the last starting 127 s after the first,
-      # each bounded at 60 s. The asset's address on github.com redirects to
-      # release-assets.githubusercontent.com, and each of the two runs faults one of them.
+      # install-changie: ci_tools_fetch's curl of the release asset, which makes the attempts
+      # itself in the spelling .github/actions/install-changie explains, here at the lane's
+      # 10 s an attempt and 57 s a ladder, the action's two inputs. Against an immediate 504
+      # curl's attempts start at 0, 1, 3, 7, 15, 31 and 63 s from its first, and the decision
+      # at 63 s is past 57, so it makes seven at most. The asset's address is on github.com,
+      # faulted in a window of 20 s that the site's own first request opens: the first five
+      # attempts are refused and the sixth passes, with one to spare, where a 60 s window
+      # would pass only the seventh, its last, which the report's attempt check refuses.
       - name: Start the recovering fault for install-changie on github.com
         id: recover-changie-github-proxy
         run: |
           .github/scripts/download-retry-proof.sh start recover-changie-github \
-            --mode recover --recover-after 60 --per-host-window --hosts github.com --attempt-log
+            --mode recover --recover-after 20 --per-host-window --hosts github.com --attempt-log
           .github/scripts/download-retry-proof.sh probe recover-changie-github
       - id: recover-changie-github
         continue-on-error: true
         # install-changie's own retry arithmetic, which rule 8 reads from the declaration for
         # .github/scripts/ci-tools.sh: one `ci_tools_fetch`, four ladders, 1708 s (ci-budgets.md's
-        # Budgets note) -> 29 min. The report below holds the step to far less.
+        # Budgets note) -> 29 min. The lane's two inputs make the real ladder 2 x 65 s under
+        # this job's stall (ci-budgets.md, "The ten stalls of install-changie"), but the key is
+        # the action's charge, which the gate (.github/scripts/check-download-retry.sh at
+        # 6af467e2) charges every `uses:` of the action whatever its inputs. The report below
+        # holds the step to far less.
         timeout-minutes: 29
         uses: ./.github/actions/install-changie
+        with:
+          max-time: 10
+          retry-max-time: 57
         env:
           http_proxy: ${{ steps.recover-changie-github-proxy.outputs.proxy }}
           https_proxy: ${{ steps.recover-changie-github-proxy.outputs.proxy }}
@@ -140,289 +142,63 @@ jobs:
         id: report-recover-changie-github
         continue-on-error: true
         # why: .github/ci-notes/ci-job-download-retry.md#the-sites-lanes-arms-with-a-window-per-host
-        # 127 + 6 + 20 = 153 s: curl's waits, the call measured at fbcc6647 and the probe.
+        # 63 + 6 + 20 = 89 s: curl's waits before a seventh attempt, 1 + 2 + 4 + 8 + 16 + 32 s,
+        # the call measured at fbcc6647 and the probe.
         run: >-
           .github/scripts/download-retry-proof.sh report recover-changie-github
-          --what "changie's release asset with github.com faulted (curl, 8 attempts of 60 s)"
-          --outcome ${{ steps.recover-changie-github.outcome }} --attempts 8 --floor 0 --budget 153
+          --what "changie's release asset with github.com faulted (curl, 7 attempts of 10 s)"
+          --outcome ${{ steps.recover-changie-github.outcome }} --attempts 7 --floor 0 --budget 89
           --faulted github.com
-      - name: Start the recovering fault for install-changie on release-assets.githubusercontent.com
-        id: recover-changie-assets-proxy
-        run: |
-          .github/scripts/download-retry-proof.sh start recover-changie-assets --mode recover --recover-after 60 \
-            --per-host-window --hosts release-assets.githubusercontent.com --attempt-log
-          .github/scripts/download-retry-proof.sh probe recover-changie-assets
-      - id: recover-changie-assets
-        continue-on-error: true
-        # install-changie's own retry arithmetic, as above: 1708 s -> 29 min.
-        timeout-minutes: 29
-        uses: ./.github/actions/install-changie
-        env:
-          http_proxy: ${{ steps.recover-changie-assets-proxy.outputs.proxy }}
-          https_proxy: ${{ steps.recover-changie-assets-proxy.outputs.proxy }}
-          CI_RETRY_ATTEMPT_LOG: ${{ steps.recover-changie-assets-proxy.outputs.attempt_log }}
-      - name: What install-changie's curl did under the recovering fault on release-assets.githubusercontent.com
-        id: report-recover-changie-assets
-        continue-on-error: true
-        # why: .github/ci-notes/ci-job-download-retry.md#the-sites-lanes-arms-with-a-window-per-host
-        # 127 + 6 + 20 = 153 s, as above.
-        run: >-
-          .github/scripts/download-retry-proof.sh report recover-changie-assets
-          --what "changie's release asset with release-assets.githubusercontent.com faulted (curl, 8 attempts of 60 s)"
-          --outcome ${{ steps.recover-changie-assets.outcome }} --attempts 8 --floor 0 --budget 153
-          --faulted release-assets.githubusercontent.com
 
-      # install-omp's curl of the release archive from the address GitHub serves a release asset
-      # at, through retry_fetch: github.com, and the host its redirect lands on, one run each.
-      - name: Start the recovering fault for install-omp on github.com
-        id: recover-omp-github-proxy
-        run: |
-          .github/scripts/download-retry-proof.sh start recover-omp-github \
-            --mode recover --recover-after 60 --per-host-window --hosts github.com --attempt-log
-          .github/scripts/download-retry-proof.sh probe recover-omp-github
-      - id: recover-omp-github
-        continue-on-error: true
-        # install-omp's own retry arithmetic: 5 x 60 + 150 = 450 s -> 8 min.
-        timeout-minutes: 8
-        uses: ./.github/actions/install-omp
-        env:
-          http_proxy: ${{ steps.recover-omp-github-proxy.outputs.proxy }}
-          https_proxy: ${{ steps.recover-omp-github-proxy.outputs.proxy }}
-          CI_RETRY_ATTEMPT_LOG: ${{ steps.recover-omp-github-proxy.outputs.attempt_log }}
-      - name: What install-omp's curl did under the recovering fault on github.com
-        id: report-recover-omp-github
-        continue-on-error: true
-        # why: .github/ci-notes/ci-job-download-retry.md#the-sites-lanes-arms-with-a-window-per-host
-        # 150 + 8 + 20 = 178 s: the helper's sleeps, the call measured at fbcc6647 and the probe.
-        run: >-
-          .github/scripts/download-retry-proof.sh report recover-omp-github
-          --what "the pinned Oh My Pi's release archive with github.com faulted (curl through retry_fetch, 5 attempts of 60 s)"
-          --outcome ${{ steps.recover-omp-github.outcome }} --attempts 5 --floor 0 --budget 178
-          --faulted github.com
-      - name: Start the recovering fault for install-omp on release-assets.githubusercontent.com
-        id: recover-omp-assets-proxy
-        run: |
-          .github/scripts/download-retry-proof.sh start recover-omp-assets --mode recover --recover-after 60 \
-            --per-host-window --hosts release-assets.githubusercontent.com --attempt-log
-          .github/scripts/download-retry-proof.sh probe recover-omp-assets
-      - id: recover-omp-assets
-        continue-on-error: true
-        # install-omp's own retry arithmetic: 5 x 60 + 150 = 450 s -> 8 min.
-        timeout-minutes: 8
-        uses: ./.github/actions/install-omp
-        env:
-          http_proxy: ${{ steps.recover-omp-assets-proxy.outputs.proxy }}
-          https_proxy: ${{ steps.recover-omp-assets-proxy.outputs.proxy }}
-          CI_RETRY_ATTEMPT_LOG: ${{ steps.recover-omp-assets-proxy.outputs.attempt_log }}
-      - name: What install-omp's curl did under the recovering fault on release-assets.githubusercontent.com
-        id: report-recover-omp-assets
-        continue-on-error: true
-        # why: .github/ci-notes/ci-job-download-retry.md#the-sites-lanes-arms-with-a-window-per-host
-        # 150 + 8 + 20 = 178 s, as above.
-        run: >-
-          .github/scripts/download-retry-proof.sh report recover-omp-assets
-          --what "the pinned Oh My Pi's release archive with release-assets.githubusercontent.com faulted (curl through retry_fetch, 5 attempts of 60 s)"
-          --outcome ${{ steps.recover-omp-assets.outcome }} --attempts 5 --floor 0 --budget 178
-          --faulted release-assets.githubusercontent.com
-
-      # bun add, of the npm registry.
-      - name: Start the recovering fault for install-claude-code
-        id: recover-claude-proxy
-        run: |
-          .github/scripts/download-retry-proof.sh start recover-claude \
-            --mode recover --recover-after 60 --hosts npmjs.org
-          .github/scripts/download-retry-proof.sh probe recover-claude
-      - id: recover-claude
-        continue-on-error: true
-        # install-claude-code's own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
-        timeout-minutes: 18
-        uses: ./.github/actions/install-claude-code
-        env:
-          http_proxy: ${{ steps.recover-claude-proxy.outputs.proxy }}
-          https_proxy: ${{ steps.recover-claude-proxy.outputs.proxy }}
-      - name: What install-claude-code's bun add did under the recovering fault
-        id: report-recover-claude
-        continue-on-error: true
-        run: >-
-          .github/scripts/download-retry-proof.sh report recover-claude
-          --what "the pinned Claude Code (bun add, 5 attempts of 180 s)"
-          --outcome ${{ steps.recover-claude.outcome }} --attempts 5 --floor 0 --budget 1130
-
-      # bun install --frozen-lockfile, the install every job of this workflow makes, in the very
-      # spelling they make it in.
-      - name: Start the recovering fault for the workspace install
-        id: recover-install-proxy
-        run: |
-          .github/scripts/download-retry-proof.sh start recover-install \
-            --mode recover --recover-after 60 --hosts npmjs.org
-          .github/scripts/download-retry-proof.sh probe recover-install
-      - name: bun install --frozen-lockfile under the recovering fault
-        id: recover-install
-        continue-on-error: true
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
-        timeout-minutes: 18
-        env:
-          http_proxy: ${{ steps.recover-install-proxy.outputs.proxy }}
-          https_proxy: ${{ steps.recover-install-proxy.outputs.proxy }}
-        run: |
-          . .github/scripts/ci-retry.sh
-          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
-      - name: What the workspace install did under the recovering fault
-        id: report-recover-install
-        continue-on-error: true
-        run: >-
-          .github/scripts/download-retry-proof.sh report recover-install
-          --what "the workspace's dependencies (bun install --frozen-lockfile, 5 attempts of 180 s)"
-          --outcome ${{ steps.recover-install.outcome }} --attempts 5 --floor 0 --budget 1130
-
-      # go mod download, once per outage of its chain, each run faulting it so that only the retry
-      # passes, since `|direct` in GOPROXY falls through to a module's own source after any error
-      # (check #0946ed09): the proxy.golang.org run faults every host in one window from the
-      # proxy's start, sum.golang.org among them; and the storage.googleapis.com run the zips and
-      # packages/envoy's direct sources, a module's direct host first asked a second or so after
-      # its zip's 504, so their windows overlap into one outage, and a module whose direct host is
-      # not listed is fetched directly while the call still needs its retry for the others. No run
-      # faults sum.golang.org alone: on a complete go.sum, with proxy.golang.org answering, this
-      # download never asks it. Why each, and why go.googlesource.com stands for golang.org:
-      # .github/ci-notes/ci-job-download-retry.md, "The sites lane's arms with a window per host".
-      # The step between the two runs empties the module cache.
-      - name: Start the recovering fault for the Go modules on proxy.golang.org
-        id: recover-go-index-proxy
-        run: |
-          .github/scripts/download-retry-proof.sh start recover-go-index --mode recover --recover-after 60 --attempt-log
-          .github/scripts/download-retry-proof.sh probe recover-go-index
-      - name: Download packages/envoy's Go modules under the recovering fault on proxy.golang.org
-        id: recover-go-index
-        continue-on-error: true
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
-        timeout-minutes: 18
-        env:
-          http_proxy: ${{ steps.recover-go-index-proxy.outputs.proxy }}
-          https_proxy: ${{ steps.recover-go-index-proxy.outputs.proxy }}
-          CI_RETRY_ATTEMPT_LOG: ${{ steps.recover-go-index-proxy.outputs.attempt_log }}
-        run: |
-          . .github/scripts/ci-retry.sh
-          retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
-      - name: What the Go module download did under the recovering fault on proxy.golang.org
-        id: report-recover-go-index
-        continue-on-error: true
-        # why: .github/ci-notes/ci-job-download-retry.md#the-sites-lanes-arms-with-a-window-per-host
-        # 150 + 140 + 20 = 310 s: the helper's sleeps, the call measured at fbcc6647 and the probe.
-        run: >-
-          .github/scripts/download-retry-proof.sh report recover-go-index
-          --what "packages/envoy's Go modules with proxy.golang.org faulted (go mod download, 5 attempts of 180 s)"
-          --outcome ${{ steps.recover-go-index.outcome }} --attempts 5 --floor 0 --budget 310
-          --faulted proxy.golang.org
-      - name: Empty the Go module cache before the storage.googleapis.com run
-        run: go clean -modcache
-      - name: Start the recovering fault for the Go modules on storage.googleapis.com
-        id: recover-go-zips-proxy
-        run: |
-          .github/scripts/download-retry-proof.sh start recover-go-zips \
-            --mode recover --recover-after 60 --per-host-window --attempt-log \
-            --hosts storage.googleapis.com,github.com,googlesource.com,gitlab.com,google.golang.org,authelia.com,cloud.google.com,dario.cat,dmitri.shuralyov.com,go.opencensus.io,go.opentelemetry.io,go.uber.org,go.yaml.in,go4.org,gonum.org,gopkg.in,gotest.tools,honnef.co,k8s.io,modernc.org,rsc.io
-          .github/scripts/download-retry-proof.sh probe recover-go-zips
-      - name: Download packages/envoy's Go modules under the recovering fault on storage.googleapis.com
-        id: recover-go-zips
-        continue-on-error: true
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
-        timeout-minutes: 18
-        env:
-          http_proxy: ${{ steps.recover-go-zips-proxy.outputs.proxy }}
-          https_proxy: ${{ steps.recover-go-zips-proxy.outputs.proxy }}
-          CI_RETRY_ATTEMPT_LOG: ${{ steps.recover-go-zips-proxy.outputs.attempt_log }}
-        run: |
-          . .github/scripts/ci-retry.sh
-          retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
-      - name: What the Go module download did under the recovering fault on storage.googleapis.com
-        id: report-recover-go-zips
-        continue-on-error: true
-        # why: .github/ci-notes/ci-job-download-retry.md#the-sites-lanes-arms-with-a-window-per-host
-        # 150 + 140 + 20 = 310 s, as above.
-        run: >-
-          .github/scripts/download-retry-proof.sh report recover-go-zips
-          --what "packages/envoy's Go modules with storage.googleapis.com faulted (go mod download, 5 attempts of 180 s)"
-          --outcome ${{ steps.recover-go-zips.outcome }} --attempts 5 --floor 0 --budget 310
-          --faulted storage.googleapis.com
-
-      # bunx playwright install chromium, which fetches from Playwright's own CDN. Only that host
-      # is faulted, so the download after the window is the real one.
-      - name: Start the recovering fault for Playwright's Chromium
-        id: recover-playwright-proxy
-        run: |
-          .github/scripts/download-retry-proof.sh start recover-playwright \
-            --mode recover --recover-after 60 --hosts playwright.dev
-          .github/scripts/download-retry-proof.sh probe recover-playwright
-      - name: Install Playwright's Chromium under the recovering fault
-        id: recover-playwright
-        continue-on-error: true
-        # Its own retry arithmetic: 5 x 300 + 150 = 1650 s -> 28 min.
-        timeout-minutes: 28
-        working-directory: packages/dispatch
-        env:
-          http_proxy: ${{ steps.recover-playwright-proxy.outputs.proxy }}
-          https_proxy: ${{ steps.recover-playwright-proxy.outputs.proxy }}
-        run: |
-          . "$GITHUB_WORKSPACE/.github/scripts/ci-retry.sh"
-          retry_fetch "Playwright's Chromium" 300 -- bunx playwright install chromium >&2
-      - name: What the Playwright download did under the recovering fault
-        id: report-recover-playwright
-        continue-on-error: true
-        run: >-
-          .github/scripts/download-retry-proof.sh report recover-playwright
-          --what "Playwright's Chromium (bunx playwright install, 5 attempts of 300 s)"
-          --outcome ${{ steps.recover-playwright.outcome }} --attempts 5 --floor 0 --budget 1730
-
-      # A gh api read, in the spelling .github/scripts/ci-ok-report.sh reads this same route
-      # with. That script is not run here because it posts ci-ok; the read is what retries, and
-      # this is the read.
+      # A gh api read through retry_fetch, in the spelling .github/scripts/ci-ok-report.sh reads
+      # this same route with, here at a bound of 10 s, which no production read passes. That
+      # script is not run here because it posts ci-ok; the read is what retries, and this is the
+      # read. Against an immediate 504 the helper's attempts start at 0, 10, 30 and 70 s, so the
+      # 60 s window from the proxy's start passes the fourth, with one to spare.
       - name: Start the recovering fault for the gh api read
         id: recover-gh-proxy
         run: |
           .github/scripts/download-retry-proof.sh start recover-gh \
-            --mode recover --recover-after 60 --hosts api.github.com
+            --mode recover --recover-after 60 --hosts api.github.com --attempt-log
           .github/scripts/download-retry-proof.sh probe recover-gh
       - name: Read the run's artifact list under the recovering fault
         id: recover-gh
         continue-on-error: true
-        # Its own retry arithmetic: 5 x 30 + 150 = 300 s, a whole number of minutes, so the
-        # budget is the next one strictly above it -> 6 min.
-        timeout-minutes: 6
+        # Its own retry arithmetic: 5 x 10 + 150 = 200 s, not a whole number of minutes, so the
+        # next minute above it -> 4 min.
+        timeout-minutes: 4
         env:
           GH_TOKEN: ${{ github.token }}
           http_proxy: ${{ steps.recover-gh-proxy.outputs.proxy }}
           https_proxy: ${{ steps.recover-gh-proxy.outputs.proxy }}
+          CI_RETRY_ATTEMPT_LOG: ${{ steps.recover-gh-proxy.outputs.attempt_log }}
         run: |
           . .github/scripts/ci-retry.sh
           # The redirection is this shell's own and is applied once: the helper buffers each
           # attempt's output and prints the successful attempt's alone, so no refused attempt's
           # body reaches the file.
-          retry_fetch "the run's artifact list" 30 -- \
+          retry_fetch "the run's artifact list" 10 -- \
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=1" \
             > "$RUNNER_TEMP/artifacts.json"
       - name: What the gh api read did under the recovering fault
         id: report-recover-gh
         continue-on-error: true
+        # why: .github/ci-notes/ci-job-download-retry.md#the-sites-lanes-arms-with-a-window-per-host
+        # Its stall twin's 280 s, which report-stall-gh derives: the step's own key and the
+        # probe, 240 + 20 = 260 s, end it first.
         run: >-
           .github/scripts/download-retry-proof.sh report recover-gh
-          --what "the run's artifact list (gh api, 5 attempts of 30 s)"
-          --outcome ${{ steps.recover-gh.outcome }} --attempts 5 --floor 0 --budget 380
+          --what "the run's artifact list (gh api, 5 attempts of 10 s)"
+          --outcome ${{ steps.recover-gh.outcome }} --attempts 5 --floor 0 --budget 280
+          --faulted api.github.com
 
       # --- the stalling fault: the connection is accepted and nothing is sent (check #55bc6685) -
 
-      # Everything the recover half left behind, so the stall half's downloads reach the network
-      # again: `go mod download` over a warm module cache, `bun install` over a warm
-      # ~/.bun/install/cache and a full node_modules, and `playwright install` over an installed
-      # browser each fetch nothing at all. The reports below hold this step to account, since a
-      # site that fetched nothing ends in seconds.
-      - name: Empty every cache the recovering half filled
-        run: |
-          go clean -modcache
-          rm -rf node_modules packages/*/node_modules docs/site/node_modules \
-            "$HOME/.bun/install/cache" "$HOME/.cache/ms-playwright"
-
-      # What each stall site's floor and budget measure: .github/ci-budgets.md, "The
-      # download-retry job's rig".
+      # The same two mechanisms at the same bounds, which a stalled attempt spends whole, so each
+      # arm shows an attempt that ends at its bound. Neither site reads a cache the recovering
+      # arms filled: ci_tools_fetch fetches the asset anew on every call and a gh api read keeps
+      # nothing, so no step empties one between the two halves. What each stall site's floor and
+      # budget measure: .github/ci-budgets.md, "The download-retry job's rig".
       - name: Start the stalling fault for install-changie
         id: stall-changie-proxy
         run: |
@@ -432,149 +208,31 @@ jobs:
       - id: stall-changie
         continue-on-error: true
         # install-changie's own retry arithmetic: one `ci_tools_fetch`, 1708 s
-        # (ci-budgets.md's Budgets note) -> 29 min.
+        # (ci-budgets.md's Budgets note) -> 29 min. The lane's two inputs make the real ladder
+        # 2 x 65 s, the asset's and the store's, but the key is the action's charge, which the
+        # gate (.github/scripts/check-download-retry.sh at 6af467e2) charges every `uses:` of the
+        # action whatever its inputs.
         timeout-minutes: 29
         uses: ./.github/actions/install-changie
+        with:
+          max-time: 10
+          retry-max-time: 57
         env:
           http_proxy: ${{ steps.stall-changie-proxy.outputs.proxy }}
           https_proxy: ${{ steps.stall-changie-proxy.outputs.proxy }}
-      # Ten stalls, two ladders of five, and the run these assertions are read from:
+      # Ten stalls, two ladders of five, the asset's and the store's: each stalled attempt spends
+      # its 10 s and curl waits 1, 2, 4 and 8 s between them, so a ladder's attempts start at
+      # about 0, 11, 23, 37 and 55 s, and the decision after the fifth, at about 65 s, is past
+      # 57: 5 x 10 + 15 = 65 s a ladder. Floor 10 + 2 x 65 = 140 s, the probe's 10 s and the two
+      # ladders; budget 2 x 65 + 20 + 60 = 210 s. Why, and the negative control:
       # .github/ci-budgets.md, "The ten stalls of install-changie".
       - name: What install-changie's curl did under the stalling fault
         id: report-stall-changie
         continue-on-error: true
         run: >-
           .github/scripts/download-retry-proof.sh report stall-changie
-          --what "changie's release asset and the copy behind it (two ci_tools_curl ladders, each bounded at 300 s)"
-          --outcome ${{ steps.stall-changie.outcome }} --attempts 10 --floor 640 --budget 710
-
-      - name: Start the stalling fault for install-omp
-        id: stall-omp-proxy
-        run: |
-          .github/scripts/download-retry-proof.sh start stall-omp \
-            --mode stall --hosts github.com,githubusercontent.com
-          .github/scripts/download-retry-proof.sh probe stall-omp
-      - id: stall-omp
-        continue-on-error: true
-        # install-omp's own retry arithmetic: 5 x 60 + 150 = 450 s -> 8 min.
-        timeout-minutes: 8
-        uses: ./.github/actions/install-omp
-        env:
-          http_proxy: ${{ steps.stall-omp-proxy.outputs.proxy }}
-          https_proxy: ${{ steps.stall-omp-proxy.outputs.proxy }}
-      - name: What install-omp's curl did under the stalling fault
-        id: report-stall-omp
-        continue-on-error: true
-        run: >-
-          .github/scripts/download-retry-proof.sh report stall-omp
-          --what "the pinned Oh My Pi's release archive (curl through retry_fetch, 5 attempts of 60 s)"
-          --outcome ${{ steps.stall-omp.outcome }} --attempts 5 --floor 150 --budget 530
-
-      - name: Start the stalling fault for install-claude-code
-        id: stall-claude-proxy
-        run: |
-          .github/scripts/download-retry-proof.sh start stall-claude \
-            --mode stall --hosts npmjs.org
-          .github/scripts/download-retry-proof.sh probe stall-claude
-      - id: stall-claude
-        continue-on-error: true
-        # install-claude-code's own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
-        timeout-minutes: 18
-        uses: ./.github/actions/install-claude-code
-        env:
-          http_proxy: ${{ steps.stall-claude-proxy.outputs.proxy }}
-          https_proxy: ${{ steps.stall-claude-proxy.outputs.proxy }}
-      - name: What install-claude-code's bun add did under the stalling fault
-        id: report-stall-claude
-        continue-on-error: true
-        run: >-
-          .github/scripts/download-retry-proof.sh report stall-claude
-          --what "the pinned Claude Code (bun add, 5 attempts of 180 s)"
-          --outcome ${{ steps.stall-claude.outcome }} --attempts 5 --floor 150 --budget 1130
-
-      - name: Start the stalling fault for the workspace install
-        id: stall-install-proxy
-        run: |
-          .github/scripts/download-retry-proof.sh start stall-install \
-            --mode stall --hosts npmjs.org
-          .github/scripts/download-retry-proof.sh probe stall-install
-      - name: bun install --frozen-lockfile under the stalling fault
-        id: stall-install
-        continue-on-error: true
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
-        timeout-minutes: 18
-        env:
-          http_proxy: ${{ steps.stall-install-proxy.outputs.proxy }}
-          https_proxy: ${{ steps.stall-install-proxy.outputs.proxy }}
-        run: |
-          . .github/scripts/ci-retry.sh
-          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
-      - name: What the workspace install did under the stalling fault
-        id: report-stall-install
-        continue-on-error: true
-        run: >-
-          .github/scripts/download-retry-proof.sh report stall-install
-          --what "the workspace's dependencies (bun install --frozen-lockfile, 5 attempts of 180 s)"
-          --outcome ${{ steps.stall-install.outcome }} --attempts 5 --floor 150 --budget 1130
-
-      - name: Start the stalling fault for the Go modules
-        id: stall-go-proxy
-        run: |
-          .github/scripts/download-retry-proof.sh start stall-go --mode stall
-          .github/scripts/download-retry-proof.sh probe stall-go
-      - name: Download packages/envoy's Go modules under the stalling fault
-        id: stall-go
-        continue-on-error: true
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
-        timeout-minutes: 18
-        env:
-          http_proxy: ${{ steps.stall-go-proxy.outputs.proxy }}
-          https_proxy: ${{ steps.stall-go-proxy.outputs.proxy }}
-        run: |
-          . .github/scripts/ci-retry.sh
-          retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
-      - name: What the Go module download did under the stalling fault
-        id: report-stall-go
-        continue-on-error: true
-        run: >-
-          .github/scripts/download-retry-proof.sh report stall-go
-          --what "packages/envoy's Go modules (go mod download, 5 attempts of 180 s)"
-          --outcome ${{ steps.stall-go.outcome }} --attempts 5 --floor 150 --budget 1130
-
-      # The stalled install above left no node_modules, and `bunx playwright install` is the
-      # playwright this workspace locks. So the install is made once, unfaulted, for it: this is
-      # the step .github/scripts/ci_job_reads.py's bun_job cites this job's install by.
-      - name: bun install --frozen-lockfile
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
-        timeout-minutes: 18
-        run: |
-          . .github/scripts/ci-retry.sh
-          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
-      - name: Start the stalling fault for Playwright's Chromium
-        id: stall-playwright-proxy
-        run: |
-          .github/scripts/download-retry-proof.sh start stall-playwright \
-            --mode stall --hosts playwright.dev
-          .github/scripts/download-retry-proof.sh probe stall-playwright
-      - name: Install Playwright's Chromium under the stalling fault
-        id: stall-playwright
-        continue-on-error: true
-        # Its own retry arithmetic: 5 x 300 + 150 = 1650 s -> 28 min.
-        timeout-minutes: 28
-        working-directory: packages/dispatch
-        env:
-          http_proxy: ${{ steps.stall-playwright-proxy.outputs.proxy }}
-          https_proxy: ${{ steps.stall-playwright-proxy.outputs.proxy }}
-        run: |
-          . "$GITHUB_WORKSPACE/.github/scripts/ci-retry.sh"
-          retry_fetch "Playwright's Chromium" 300 -- bunx playwright install chromium >&2
-      - name: What the Playwright download did under the stalling fault
-        id: report-stall-playwright
-        continue-on-error: true
-        run: >-
-          .github/scripts/download-retry-proof.sh report stall-playwright
-          --what "Playwright's Chromium (bunx playwright install, 5 attempts of 300 s)"
-          --outcome ${{ steps.stall-playwright.outcome }} --attempts 5 --floor 150 --budget 1730
+          --what "changie's release asset and the copy behind it (two ci_tools_curl ladders, each bounded at 57 s, of 10 s attempts)"
+          --outcome ${{ steps.stall-changie.outcome }} --attempts 10 --floor 140 --budget 210
 
       - name: Start the stalling fault for the gh api read
         id: stall-gh-proxy
@@ -585,34 +243,55 @@ jobs:
       - name: Read the run's artifact list under the stalling fault
         id: stall-gh
         continue-on-error: true
-        # Its own retry arithmetic: 5 x 30 + 150 = 300 s, a whole number of minutes, so the
-        # budget is the next one strictly above it -> 6 min.
-        timeout-minutes: 6
+        # Its own retry arithmetic: 5 x 10 + 150 = 200 s, not a whole number of minutes, so the
+        # next minute above it -> 4 min.
+        timeout-minutes: 4
         env:
           GH_TOKEN: ${{ github.token }}
           http_proxy: ${{ steps.stall-gh-proxy.outputs.proxy }}
           https_proxy: ${{ steps.stall-gh-proxy.outputs.proxy }}
         run: |
           . .github/scripts/ci-retry.sh
-          retry_fetch "the run's artifact list" 30 -- \
+          retry_fetch "the run's artifact list" 10 -- \
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=1" \
             > "$RUNNER_TEMP/artifacts.json"
       - name: What the gh api read did under the stalling fault
         id: report-stall-gh
         continue-on-error: true
+        # Floor 150 s, the helper's sleeps; budget 5 x 10 + 150 + 20 + 60 = 280 s, the attempts
+        # at their bound, the sleeps, the probe and a minute.
         run: >-
           .github/scripts/download-retry-proof.sh report stall-gh
-          --what "the run's artifact list (gh api, 5 attempts of 30 s)"
-          --outcome ${{ steps.stall-gh.outcome }} --attempts 5 --floor 150 --budget 380
+          --what "the run's artifact list (gh api, 5 attempts of 10 s)"
+          --outcome ${{ steps.stall-gh.outcome }} --attempts 5 --floor 150 --budget 280
 
       # --- the dependency the tree carries, which no fault can reach (check #662bc39b) --------
+
+      # The one unfaulted workspace install of this job, which keeps the arm below off
+      # github.com: keep it, so that the next change to the lane does not delete it again.
+      # better-sqlite3's install script is `prebuild-install || node-gyp rebuild --release`, and
+      # prebuild-install fetches its prebuilt binary from a github.com release unless
+      # ~/.npm/_prebuilds already holds it; refused, node-gyp reads node's headers from
+      # nodejs.org and builds from source. So a cold runner's install asks github.com once,
+      # which the arm's fault refuses: in run 46461010141 (job 142014972887, at 7743e0c9),
+      # which ran this job without this step, the proxy refused one CONNECT github.com:443 at
+      # +9 s, the arm's install built from source and passed in 89 s, and its report failed it.
+      # This install fills that cache, and the arm's emptying leaves it, so the arm proves that the
+      # workspace's install asks none of proof-sdk's old hosts.
+      - name: bun install --frozen-lockfile
+        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        timeout-minutes: 18
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
 
       # The other half of this change: proof-sdk used to come from api.github.com on every
       # install, and over the 884 merge-group runs from 2026-11-03 to 2026-11-06 that fetch was
       # 79 of the 222 failures. It is a tarball beside packages/proof-editor/package.json now,
       # so the four GitHub hosts an install used to read it from answer 504 for the whole of
-      # this step and the install does not notice. The caches are emptied first, because an
-      # install that reads a warm one proves nothing about what it would fetch.
+      # this step and the install does not notice. Bun's cache and every node_modules are
+      # emptied first, because an install that reads a warm one proves nothing about what it
+      # would fetch; the prebuild cache the step above filled stays, for the reason it gives.
       - name: Empty Bun's install cache and every node_modules
         run: |
           rm -rf ~/.bun/install/cache

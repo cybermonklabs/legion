@@ -1692,20 +1692,21 @@ each attempt took up to 30 + 30 s, the ladder 3 x 60 + 10 + 20 = 210 s at most, 
 
 A spent API budget is not in the ladder's bound: when the rate_limit route shows the core budget
 this read spends at 0, gh-read.sh's gh_wait_reset, which the read's ladder runs through, waits
-for its reset only when that time, one more run of the ladder (5 x 40 + 150 = 350 s) and 30 s
+for its reset only when that time, one more run of the ladder (5 x 30 + 150 = 300 s) and 30 s
 end before this step's limit and the job's, which the job's env passes as JOB_TIMEOUT_MINUTES
 and the step's as STEP_TIMEOUT_MINUTES, and otherwise fails the step at once, naming the wait
 and the limit. So the wait never outlives either budget, and the budgets need no room for it: a
 step that would have to wait past them fails by name instead, and a re-run after the reset
 reads the jobs again. The read is paginated, so gh-read.sh has no answer of its own to read: it
 asks the rate_limit route, bounded by its own `timeout 30`, once, after a ladder whose last
-attempt exited 1, and the step's budget holds those 30 s on top of the ladder's 350 s. In
+attempt exited 1, and the step's budget holds those 30 s on top of the ladder's 300 s. In
 "Reading one, the rows" no wait can ever fit: the first ladder's own waits take 150 s before
-the helper decides, and that margin, 350 + 30 = 380 s, on top of them is more than the step's
-whole 7 min, 420 s, so a rate-limited jobs read there fails by name after its one ladder. The
-key stays at 7 min all the same: a re-run after the reset reads the jobs again. A secondary rate
-limit is not waited for on this read: GitHub names its wait in the answer's retry-after, which a
-paginated read leaves unread, so it is one of the ladder's failed attempts.
+the helper decides, and that margin, 300 + 30 = 330 s, on top of them comes to 150 + 330 =
+480 s, more than the step's whole 7 min, 420 s, so a rate-limited jobs read there fails by name
+after its one ladder. The key stays at 7 min all the same: a re-run after the reset reads the
+jobs again. A secondary rate limit is not waited for on this read: GitHub names its wait in the
+answer's retry-after, which a paginated read leaves unread, so it is one of the ladder's failed
+attempts.
 
 So by the rule in this file's head main's job budget is the sum of its step budgets, that
 one step's 240 s, plus the measured maximum of every step without one: 40 s less reading
@@ -1726,21 +1727,23 @@ arithmetic rather than a measured maximum: the workspace install, 5 x 180 + 150 
 -> 18 min; the two that run .github/scripts/dispatch-browser-run-reads.sh - "Reading one, the
 rows", through .github/scripts/dispatch-browser-reading-rows.sh, and "Report a refused blob
 download as a refused read" - from that file's one ladder, which a step reaching the file
-carries whichever mode the step asks for, 5 x 40 + 150 = 350 s: the report at 6 min, and "Reading
-one, the rows"
-at 7 min, since it adds the 30 s bound of gh-read.sh's one rate_limit read after a ladder whose
-last attempt exited 1 (the paragraph above) and its own 5.75 s of work, 385.75 s; and the ci-ok
+carries whichever mode the step asks for, 5 x 30 + 150 = 300 s: the report at 6 min; "Reading
+one, the rows", which adds the 30 s bound of gh-read.sh's one rate_limit read after a ladder
+whose last attempt exited 1 (the paragraph above) and its own 5.75 s of work, 335.75 s, whose
+least budget is 6 min, at the 7 min it carried when the ladder's bound was 40 s, since the
+Budgets note lets a step carry more than its least budget and dispatch://INFRA-2037, which
+moved that bound to 30 s, moved no step's limit; and the ci-ok
 report, 2460 s -> 43 min, the Budgets note's figure. Of the two that run that file only "Reading
 one, the rows" waits on a host at all: `blobs-refused` is one `echo` and makes no request. The
 measured half of the rule gives this job the 40 s of step maxima above, which is under the
 two-minute floor, and its first term is main's own 5 minutes, 300 s, kept rather than
 tightened: it stands far above the 34 s this job measured, so it only loosens this ceiling. To
 it the rule adds the arithmetic of this job's slowest retried step, the setup-bun step at
-3416 s, above the workspace install's 1050 s, the ci-ok report's 2460 s, the 380 s of "Reading
-one, the rows" and the report's 350 s: 300 + 3416 = 3716 s -> 62 min, which stands above the
+3416 s, above the workspace install's 1050 s, the ci-ok report's 2460 s, the 330 s of "Reading
+one, the rows" and the report's 300 s: 300 + 3416 = 3716 s -> 62 min, which stands above the
 largest step budget of this job, the setup-bun step's own 57. The ladder "Reading one, the rows"
-waits on is .github/scripts/ci-retry.sh's now, at 40 s an attempt, where it was gh-read.sh's
-three attempts bounded at 30 s.
+waits on is .github/scripts/ci-retry.sh's now, at 30 s an attempt (40 s around an inner 30 s
+until dispatch://INFRA-2037), where it was gh-read.sh's three attempts bounded at 30 s.
 
 ## Why every leg's blob report is downloaded without merge-multiple, and the two layouts it lands in
 

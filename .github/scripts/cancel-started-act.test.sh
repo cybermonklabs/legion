@@ -37,6 +37,8 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 mkdir "$work/bin"
+# The real sleep, for a call of the stand-in below that a case makes slow (<route>.delay).
+real_sleep=$(type -P sleep)
 cat > "$work/bin/gh" <<GH
 #!/usr/bin/env bash
 # The stand-in GitHub: it counts each route's calls in <route>.count, refuses the first
@@ -47,7 +49,13 @@ cat > "$work/bin/gh" <<GH
 # runner's colour codes, unless the call passes --allow-escape-sequences; and it puts the
 # answer's status line and rate-limit headers in front of a \`gh api -i\` answer, with
 # <work>/budget (10000 when absent) as X-RateLimit-Remaining and <work>/budget-limit (15000 when
-# absent) as X-RateLimit-Limit.
+# absent) as X-RateLimit-Limit. A case may give the n-th call of a route words or a body of its
+# own, <route>.words.<n> or <route>.body.<n> (n counting that route's calls from 1), which answer
+# that call alone in place of <route>.words or <route>.body. gh-read.sh's read of a spent budget,
+# \`gh api rate_limit --jq <filter>\`, is the route rate_limit where a case wrote rate_limit.body,
+# and a call this stand-in does not know in every other case, which gh-read.sh reads as a route
+# that did not answer, so as no budget at 0. A case may make each call of a route take
+# <route>.delay seconds of the real sleep, as calls take on a busy runner.
 set -euo pipefail
 echo "\$*" >> "$work/calls"
 body=''
@@ -74,13 +82,20 @@ case "\$*" in
       echo "\$id unlogged" >> "$work/posts"
     fi
     ;;
+  "api rate_limit "*)
+    [ -e "$work/rate_limit.body" ] || { echo "unexpected gh \$*" >&2; exit 2; }
+    route=rate_limit
+    ;;
   *) echo "unexpected gh \$*" >&2; exit 2 ;;
 esac
 count=\$((\$(cat "$work/\$route.count" 2> /dev/null || echo 0) + 1))
 echo "\$count" > "$work/\$route.count"
+[ ! -e "$work/\$route.delay" ] || "$real_sleep" "\$(cat "$work/\$route.delay")"
 refuse=\$(cat "$work/\$route.refuse" 2> /dev/null || echo 0)
 if [ "\$refuse" = always ] || [ "\$count" -le "\$refuse" ]; then
-  cat "$work/\$route.words" >&2
+  words="$work/\$route.words"
+  [ ! -e "\$words.\$count" ] || words=\$words.\$count
+  cat "\$words" >&2
   exit 1
 fi
 filter='' include='' escapes='' previous=''
@@ -108,6 +123,7 @@ case \$route in
   jobs | logs) [ ! -e "$work/budget" ] || echo \$((\$(cat "$work/budget") - 1)) > "$work/budget" ;;
 esac
 body=\${body:-$work/\$route.body}
+[ ! -e "\$body.\$count" ] || body=\$body.\$count
 [ -e "\$body" ] || exit 0
 if [ -n "\$filter" ]; then
   jq -r "\$filter" "\$body"
@@ -167,12 +183,16 @@ echo "git \$*" >> "$work/calls"
 exec "$real_git" "\$@"
 GIT
 chmod +x "$work/bin/set-refs" "$work/bin/sleep" "$work/bin/git"
+# The stand-in for the runner's per-job process, which gh-read.sh reads the job's start off before
+# it waits for a spent budget: bash under the name Runner.Worker.
+ln -s "$(type -P bash)" "$work/bin/Runner.Worker"
 
 # fresh: a case's stand-in GitHub, with no refusal, no answer and no call behind it, and a bare
 # repository with no branch.
 fresh() {
   rm -f "$work"/*.count "$work"/*.refuse "$work"/*.words "$work"/*.body "$work/calls" \
-    "$work/posts" "$work/out" "$work/pause.refs" "$work/budget" "$work/budget-limit"
+    "$work/posts" "$work/out" "$work/pause.refs" "$work/budget" "$work/budget-limit" \
+    "$work"/*.words.* "$work"/*.body.* "$work"/*.delay
   rm -rf "$work/cache"
   git -C "$bare" for-each-ref --format='delete %(refname)' refs/heads | git -C "$bare" update-ref --stdin
 }
@@ -393,6 +413,87 @@ check "it names the run" "$(contains "$out" '^::error::.*run 45500000100')"
 check "with gh's words from the ladder's last attempt, not a marker of its block" \
   "$(contains "$out" '^::error::force-cancel of run 45500000100 failed: gh: Resource not accessible by integration (HTTP 403)$')"
 
+echo "case: removed: cancel 403 whose words open with a blank line"
+# The first line of the last attempt's words is a blank one here, so the act drops the blank lines
+# of those words before it quotes the first: the `::error::` names the refusal, not an empty line.
+fresh
+set_refs main "$main_first"
+answers runs "$(removal_runs 45500000100 "$group_head" in_progress)"
+answers compare '{"status": "diverged"}'
+refuses cancel always $'\ngh: Resource not accessible by integration (HTTP 403)'
+run_removed
+check "the act fails" "$(is "$(test "$status" -ne 0 && echo failed || echo "$status")" failed)"
+check "it quotes the first of gh's words that is not blank" \
+  "$(contains "$out" '^::error::force-cancel of run 45500000100 failed: gh: Resource not accessible by integration (HTTP 403)$')"
+check "and not the blank line in front of it" \
+  "$(is "$(contains "$out" '^::error::force-cancel of run 45500000100 failed: *$')" false)"
+
+# How far ahead of the case's start the spent budget's reset lies, in the two cases below. It must
+# lie past the act's reads and the force-cancel's first run of the ladder on a loaded runner, which
+# can take more than 5 s there (the second case below was red at 5): a reset that has passed by the
+# time gh-read.sh would sleep for it leaves it no wait, so it runs the ladder again at once, logs
+# no wait, and neither case proves anything of the wait. At 60 s the suite passed whole on such a
+# runner, 172 passed and 0 failed. A later reset costs the suite no time: gh-read.sh waits with
+# `sleep`, and the stand-in `sleep` first on each case's PATH sleeps for none. It must still leave
+# the wait and one more ladder of the force-cancel (gh-read.sh's margin, 5 x 30 + 150 + 30 s)
+# within the case's job limit of 10 minutes, or gh-read.sh fails by name instead of waiting.
+spent_budget_reset_after=60
+
+echo "case: removed: cancel 409 after a wait for a spent rate limit"
+# The first run of the force-cancel's ladder is refused for the spent budget at each of its five
+# attempts. gh-read.sh then reads the rate_limit route, which shows the core budget at 0 until a
+# reset seconds away, waits for it (the stand-in `sleep` waits for none) and runs the ladder again,
+# and GitHub answers each attempt of that run 409: the run completed meanwhile. The words the act
+# reads are the last attempt's of the run the wait ended on, so it warns of the 409 and does not
+# fail. The wait needs a limit to wait within, so the act runs under a job's limit and the
+# stand-in Runner.Worker, with no step limit.
+fresh
+set_refs main "$main_first"
+answers runs "$(removal_runs 45500000100 "$group_head" in_progress)"
+answers compare '{"status": "diverged"}'
+refuses cancel always "gh: API rate limit exceeded for installation ID 1. (HTTP 403)"
+for n in 6 7 8 9 10; do
+  printf '%s\n' "gh: Cannot cancel a workflow run that is completed. (HTTP 409)" > "$work/cancel.words.$n"
+done
+printf '{"resources": {"core": {"remaining": 0, "reset": %s}}}\n' "$(($(date +%s) + spent_budget_reset_after))" \
+  > "$work/rate_limit.body.1"
+answers rate_limit '{"resources": {"core": {"remaining": 5000, "reset": 0}}}'
+run_removed JOB_TIMEOUT_MINUTES=10 STEP_TIMEOUT_MINUTES= "$work/bin/Runner.Worker" -c '"$@"; exit $?' worker
+check "the act ends green" "$(is "$status" 0)"
+check "gh-read.sh waited for the reset" "$(contains "$out" '^::warning::the API budget is spent until ')"
+check "the force-cancel took the ladder's five attempts, then five more after the wait" \
+  "$(is "$(reads cancel)" 10)"
+check "the rate_limit route was read after each run" "$(is "$(reads rate_limit)" 2)"
+check "it warns of the 409 the run after the wait ended on, naming the run" \
+  "$(contains "$out" '^::warning::force-cancel of run 45500000100 was answered 409: the run completed between the list and the call$')"
+check "and does not call the force-cancel failed" \
+  "$(is "$(contains "$out" '^::error::force-cancel of run')" false)"
+check "it logs no cancelled line for a run it did not cancel" "$(is "$(lines 'cancelled 45500000100')" 0)"
+
+echo "case: removed: cancel 409 after a wait for a spent rate limit, each force-cancel taking a second"
+# The case above on a busy runner, where each of the force-cancel's calls takes a second, as a
+# runner that runs other harnesses beside this file can make it take (harness-pool.sh runs one a
+# processor). The budget's reset must still lie past the first run and the rate_limit read after
+# it: where it does not, gh-read.sh finds the budget back, never waits, and the case above proves
+# nothing of the wait.
+fresh
+set_refs main "$main_first"
+answers runs "$(removal_runs 45500000100 "$group_head" in_progress)"
+answers compare '{"status": "diverged"}'
+refuses cancel always "gh: API rate limit exceeded for installation ID 1. (HTTP 403)"
+for n in 6 7 8 9 10; do
+  printf '%s\n' "gh: Cannot cancel a workflow run that is completed. (HTTP 409)" > "$work/cancel.words.$n"
+done
+printf '1\n' > "$work/cancel.delay"
+printf '{"resources": {"core": {"remaining": 0, "reset": %s}}}\n' "$(($(date +%s) + spent_budget_reset_after))" \
+  > "$work/rate_limit.body.1"
+answers rate_limit '{"resources": {"core": {"remaining": 5000, "reset": 0}}}'
+run_removed JOB_TIMEOUT_MINUTES=10 STEP_TIMEOUT_MINUTES= "$work/bin/Runner.Worker" -c '"$@"; exit $?' worker
+check "the act ends green" "$(is "$status" 0)"
+check "gh-read.sh waited for the reset" "$(contains "$out" '^::warning::the API budget is spent until ')"
+check "it warns of the 409 the run after the wait ended on, naming the run" \
+  "$(contains "$out" '^::warning::force-cancel of run 45500000100 was answered 409: the run completed between the list and the call$')"
+
 echo "case: removed: merged"
 fresh
 set_refs main "$main_first"
@@ -548,6 +649,26 @@ run_report "$since"
 check "it is UNKNOWN" "$(is "$status" 3)"
 check "it names read 4" "$(contains "$out" '^UNKNOWN: read 4 (.*) refused: HTTP 502')"
 check "it stores no answer it was refused" "$(is "$(find "$work/cache" -name '*.log' | wc -l | tr -d ' ')" 0)"
+
+echo "case: report: a read refused with gh's words and a blank line after them"
+# The last line of the last attempt's words is a blank one here, so the report drops the blank
+# lines of those words before it quotes the last: the UNKNOWN line names the refusal, not
+# `gh printed nothing`.
+one_cancel
+refuses logs always $'HTTP 502: Bad Gateway (https://api.github.com/repos/o/r/actions/jobs/141300000100/logs)\n'
+run_report "$since"
+check "it is UNKNOWN" "$(is "$status" 3)"
+check "it quotes the last of gh's words that is not blank" \
+  "$(contains "$out" '^UNKNOWN: read 4 (the log of job 141300000100 of merge-group-removed.yaml run 46000000100) refused: HTTP 502: Bad Gateway (https://api.github.com/repos/o/r/actions/jobs/141300000100/logs)$')"
+
+echo "case: report: a read refused with no words"
+one_cancel
+refuses logs always ''
+: > "$work/logs.words"
+run_report "$since"
+check "it is UNKNOWN" "$(is "$status" 3)"
+check "it says gh printed nothing" \
+  "$(contains "$out" '^UNKNOWN: read 4 (the log of job 141300000100 of merge-group-removed.yaml run 46000000100) refused: gh printed nothing$')"
 
 echo "case: report: window at the cap"
 fresh

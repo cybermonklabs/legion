@@ -411,58 +411,47 @@ although no run reaches it: neither by-host list of job 138666740482 names it. A
 attempt runs longer than measured, a recovering call can meet a fresh outage, and the last-attempt
 check then reds it.
 
-## The sites lane's arms with a window per host
+<a id="the-sites-lanes-arms-with-a-window-per-host"></a>
 
-install-changie, install-omp and the Go module download each run once per outage of their call's
-chain (dispatch://INFRA-1545, round 64, INFRA-1310's architect's ruling), each run faulting that
-outage's host in a way only the call's retry passes:
+## The sites lane's recovering arms
 
-- install-changie and install-omp: github.com; and release-assets.githubusercontent.com, where the
-  release asset's address on github.com redirects. Each run lists its one host under
-  `--per-host-window`.
-- the Go download. With `|direct` in GOPROXY a go command falls through to the module's own source
-  after an error, so a run whose direct sources answered would pass with no retry at all (check
-  #0946ed09). The proxy.golang.org run faults every host in one window from the proxy's start,
-  as recover-go did before round 63: the proxy and every direct source are down together for
-  60 s, sum.golang.org among them, and storage.googleapis.com, first reached after that window,
-  has a run of its own. The storage.googleapis.com run lists the zips' host and the direct
-  sources of packages/envoy's modules under `--per-host-window`: the module path hosts of its
-  go.sum and the workspace's, and the repository hosts their go-get pages name (github.com,
-  go.googlesource.com, gitlab.com).
-  A module's direct host is first asked a second or so after its zip's 504, in the same attempt,
-  so the windows overlap into one outage. golang.org cannot be listed without faulting
-  proxy.golang.org and sum.golang.org, so go.googlesource.com, where its modules' repositories
-  are, stands for it; a module whose direct host is not listed is fetched directly, and the call
-  still needs its retry for the others.
-- No run faults sum.golang.org alone (round 65, INFRA-1310's architect's ruling). This download
-  runs on a complete go.sum, and with proxy.golang.org answering it asks no checksum database:
-  round 64's sum.golang.org run, in job 138666740400 of run 45455967236 (at e3e586f3), after the
-  step before it emptied the module cache, passed 4 tunnels to proxy.golang.org and 1 to
-  storage.googleapis.com, refused nothing, and passed on attempt 1, so its three checks failed it
-  as built. sum.golang.org is asked only after a `|direct` fall-through, which the
-  proxy.golang.org run already faults, so an outage of sum.golang.org alone cannot fail this
-  download. The round-64 text here said go asks it about a module go.sum does not hold, which is
-  true and is not this download's case: a run that fetched such a module would drive a download
-  CI does not make.
+Since dispatch://INFRA-2037 (R4) the sites lane drives one recovering arm of each retry mechanism,
+each at a bound of seconds (dispatch://INFRA-1310/artifact/decisions-md, "The fault drive proves
+each retry mechanism once"), and each faults one host in a way only the call's retry passes:
 
-Round 63 faulted each chain's hosts together, each in a window of its own, after job 138228769946
-of run 45329962650 (at f3e50c3f) showed one window from the proxy's start closing before the call
-first reached its second host: release-assets.githubusercontent.com at +68 s and +75 s, and
-storage.googleapis.com and sum.golang.org at +80 s, none of them faulted. But a call that reaches
-each host only once the last has passed then meets the windows in a series. In job 138409596939
-of run 45383555145 (at fbcc6647) recover-go met three in a row, proxy.golang.org from +5.1 s,
-sum.golang.org from +90.9 s and storage.googleapis.com from +167.4 s, and passed on attempt 5 of
-5 with none to spare; recover-omp passed only after "attempt 4 of 5 failed", and recover-changie's
-curl on its eighth attempt of eight. A real outage is one window, and one host a run is one
-outage, under which each ladder keeps attempts to spare: changie's curl, its attempts at 0, 1, 3,
-7, 15, 31 and 63 s from its first, passes on its seventh of eight once a 60 s window from its
-first request has closed, and install-omp's retry_fetch, at 0, 10, 30 and 70 s, on its fourth of
-five.
+- install-changie, ci_tools_fetch's curl at the action's `max-time: 10` and `retry-max-time: 57`:
+  github.com, under `--per-host-window` and a window of 20 s. Against an immediate 504 curl's
+  attempts start at 0, 1, 3, 7, 15, 31 and 63 s from its first, and the decision at 63 s is past
+  57, so it makes seven at most. The window refuses the first five and the sixth passes, with one
+  to spare; a 60 s window would pass only the seventh, the last, which the attempt check below
+  refuses.
+- the gh api read, retry_fetch at 10 s: api.github.com, in one window of 60 s from its proxy's
+  start, since the read reaches no other host. The helper's attempts start at 0, 10, 30 and 70 s
+  against an immediate 504, so the window passes the fourth, with one to spare.
 
-Each run's window opens on its site's own first request to its host, not on the probe's: under
-`--per-host-window` the probe asks for `download-retry-probe.<host>`, a name the entry covers and
-no site fetches (`.github/scripts/download-retry-proof.sh#probe`), and the proxy keys a window by
-the host a request names. Each run's report checks two things beyond what every recover arm
+Until R4 install-changie and install-omp each ran once for github.com and once for
+release-assets.githubusercontent.com, where a release asset's address on github.com redirects,
+and the Go module download once for proxy.golang.org and once for storage.googleapis.com and the
+direct sources that `|direct` in GOPROXY falls through to (dispatch://INFRA-1545, rounds 64 and
+65, INFRA-1310's architect's rulings), each at its production bounds. R4 keeps install-changie's
+github.com run, the host its call reaches first.
+
+A window per host is round 64's. Round 63 faulted each chain's hosts together, each in a window
+of its own, after job 138228769946 of run 45329962650 (at f3e50c3f) showed one window from the
+proxy's start closing before the call first reached its second host:
+release-assets.githubusercontent.com at +68 s and +75 s, and storage.googleapis.com and
+sum.golang.org at +80 s, none of them faulted. But a call that reaches each host only once the
+last has passed then meets the windows in a series. In job 138409596939 of run 45383555145 (at
+fbcc6647) the Go download met three in a row, proxy.golang.org from +5.1 s, sum.golang.org from
++90.9 s and storage.googleapis.com from +167.4 s, and passed on attempt 5 of 5 with none to
+spare, and install-changie's curl passed on its eighth attempt of eight. A real outage is one
+window, and one host a run is one outage, under which each ladder keeps attempts to spare.
+
+install-changie's window opens on its site's own first request to github.com, not on the probe's:
+under `--per-host-window` the probe asks for `download-retry-probe.<host>`, a name the entry covers
+and no site fetches (`.github/scripts/download-retry-proof.sh#probe`), and the proxy keys a window
+by the host a request names. The gh read's window opens at its proxy's start, so the probe, made in
+the start step, falls inside it. Each arm's report checks two things beyond what the recover mode
 checks (the same script's `report`), and fails naming which:
 
 - the faulted-host check: at least one of the site's own requests for its one host was refused,
@@ -471,33 +460,27 @@ checks (the same script's `report`), and fails naming which:
   passed at once ("the call passed with no retry") fails, and so does one that passed on its last.
   Which attempt passed is read from the retry helper's own attempt log, which `start
   --attempt-log` names and the site's step passes on as CI_RETRY_ATTEMPT_LOG: retry_fetch writes
-  it for install-omp's curl and the Go download (.github/scripts/ci-retry.sh), and ci-tools.sh's
-  ci_tools_curl for the eight attempts install-changie's curl makes itself, from curl's own line
-  for each attempt that failed. Neither is inferred from the proxy's log.
+  it for the gh read (.github/scripts/ci-retry.sh), and ci-tools.sh's ci_tools_curl for the
+  attempts install-changie's curl makes itself, from curl's own line for each attempt that
+  failed. Neither is inferred from the proxy's log.
 
-Each run's budget is its ladder's sleeps plus the call measured at fbcc6647, plus the probe's
-20 s, as every site carries it (.github/ci-budgets.md, "The download-retry job's rig"). The
-measured call is the arm's time from its proxy's start less the sleeps its ladder took before the
-attempt that passed, which the helper's own lines count: one `curl: (22)` line, or one "attempt
-n of 5 failed" line, for each attempt that failed.
+install-changie's budget is its ladder's waits plus the call measured at fbcc6647, plus the
+probe's 20 s, as every site carries it (.github/ci-budgets.md, "The download-retry job's rig").
+The measured call is the arm's time from its proxy's start less the waits its ladder took before
+the attempt that passed, which curl's own lines count: one `curl: (22)` line for each attempt
+that failed. In job 138409596939 install-changie's recovering run ran 133 s and its curl failed
+seven attempts, which waited 1 + 2 + 4 + 8 + 16 + 32 + 64 = 127 s, so the call took 6 s, and each
+of its two runs then carried 127 + 6 + 20 = 153 s. At the lane's bounds curl waits
+1 + 2 + 4 + 8 + 16 + 32 = 63 s before a seventh attempt, its last, so 63 + 6 + 20 = 89 s. The gh
+read carries its stall twin's 280 s, and its step's key with the probe, 240 + 20 = 260 s, ends it
+first, as the step's 360 s and the probe's 20 s ended it at the production bound's 380 s.
 
-- install-changie: recover-changie ran 133 s and its curl failed seven attempts, which slept
-  1 + 2 + 4 + 8 + 16 + 32 + 64 = 127 s, so the call took 6 s. Each of its two runs:
-  127 + 6 + 20 = 153 s.
-- install-omp: recover-omp ran 158 s and failed four attempts, which slept 10 + 20 + 40 + 80 =
-  150 s, so the call took 8 s. Each of its two runs: 150 + 8 + 20 = 178 s.
-- the Go download: recover-go ran 290 s and failed four attempts, which slept 150 s, so the call
-  took 140 s. Each of its two runs: 150 + 140 + 20 = 310 s. That arm faulted every host, each
-  in a window of its own, so it is the measured call of both runs, and the change of round
-  64 to how each run faults its hosts leaves the figure where it was.
-
-The steps' own keys are unchanged, and each is above its runs' budget, so a run's report can now
-fail it first: install-changie's 29 minutes, install-omp's 8 and the Go download's 18.
-Between the Go runs a step empties the module cache, so no run reads what an earlier one fetched.
-The job's key moves with the recover half's sum, from 7020 s to 5962 s in round 64 and to 5652 s
-in round 65, which dropped the sum.golang.org run: .github/workflows/ci-job-download-retry.yaml's
-comment above the job's id derives 13342 + 3416 = 16758 s and 280 minutes, where it read 303
-before round 64 and 285 after it.
+install-changie's step keeps its 29 minutes, the action's charge of one ci_tools_fetch, above its
+run's budget, so its report can fail it first. The job's key moved with the recover half's sum,
+from 7020 s to 5962 s in round 64, to 5652 s in round 65, which dropped the sum.golang.org run,
+and to 369 s in R4: .github/workflows/ci-job-download-retry.yaml's comment above the job's id
+derives 1809 + 3416 = 5225 s and 88 minutes, where it read 303 before round 64, 285 after it and
+280 after round 65.
 
 ## How the proxy reaches an origin
 

@@ -130,7 +130,7 @@ IMAGES_JOB = "download-retry-images"
 IMAGES_WORKER_JOB = "download-retry-images-worker"
 RETRY_FIRST_PROXY = "Start the recovering fault for install-changie on github.com"
 RETRY_FIRST_REPORT = "What install-changie's curl did under the recovering fault on github.com"
-RETRY_GO_STEP = "Download packages/envoy's Go modules under the recovering fault on proxy.golang.org"
+RETRY_GH_STEP = "Read the run's artifact list under the recovering fault"
 IMAGES_WORKER_STEP = "Build the worker image under the recovering fault"
 IMAGES_WORKER_STAMP_STEP = "Read the contract entries' merge order"
 BUILD_TAGS = ".github/scripts/go_build_tags.py"
@@ -2948,24 +2948,23 @@ PUSH_WORKFLOWS = {"docs": ".github/workflows/docs-pages.yaml"}
 
 # The two lanes of ci.yaml's download-retry job, each in .github/workflows/ci-job-download-retry.yaml
 # and gated by an input of its own (dispatch://INFRA-1545, T7; the gates below say why each declares
-# the machinery alone). download-retry runs each real site under .github/scripts/ci-fault-proxy.py,
+# the machinery alone). download-retry runs one real site of each retry mechanism under
+# .github/scripts/ci-fault-proxy.py, at bounds of seconds,
 # and download-retry-images and download-retry-images-worker build the four Dockerfiles under the
 # same fault, the worker image's in the second, as five runs of one matrix, and the other three in
 # the first, which builds the browser image twice.
 RETRY_FILE = job_file(RETRY_JOB)
 RETRY_SITE_READS = reads(
-    *ci_retry(f"{at(RETRY_JOB, RETRY_GO_STEP)} and every other faulted site written as a run: step "
+    *ci_retry(f"{at(RETRY_JOB, RETRY_GH_STEP)} and every other faulted site written as a run: step "
               f"source it and call retry_fetch"),
     (FAULT_PROXY, f"{at(RETRY_JOB, RETRY_FIRST_PROXY)} and every other proxy step of the job run it"),
     (RETRY_RIG, f"{at(RETRY_JOB, RETRY_FIRST_PROXY)} starts the proxy with it and "
                 f"{at(RETRY_JOB, RETRY_FIRST_REPORT)} reads its log with it"),
-    (".github/scripts/ci-tools.sh", "install-changie sources it, and under the CI_RETRY_ATTEMPT_LOG its two recover runs set, "
-                                    f"ci_tools_curl writes the attempt log {at(RETRY_JOB, RETRY_FIRST_REPORT)} and its twin "
-                                    "read which attempt passed from"),
+    (".github/scripts/ci-tools.sh", "install-changie sources it, and under the CI_RETRY_ATTEMPT_LOG its recover run sets, "
+                                    f"ci_tools_curl writes the attempt log {at(RETRY_JOB, RETRY_FIRST_REPORT)} "
+                                    "reads which attempt passed from"),
     (".github/actions/setup-bun/**", at(RETRY_JOB, "./.github/actions/setup-bun")),
     (".github/actions/install-changie/**", at(RETRY_JOB, "./.github/actions/install-changie")),
-    (".github/actions/install-claude-code/**", at(RETRY_JOB, "./.github/actions/install-claude-code")),
-    (".github/actions/install-omp/**", at(RETRY_JOB, "./.github/actions/install-omp")),
 )
 RETRY_IMAGE_READS = reads(
     (f"{DAEMON}/docker/worker.Dockerfile", f"{at(IMAGES_WORKER_JOB, IMAGES_WORKER_STEP, RETRY_FILE)} builds it"),
