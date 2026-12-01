@@ -228,16 +228,15 @@ func groupedFlags(flags []string, props []manifest.Property) []string {
 
 // searchStages are the simulate and exhaustive stages of a Quint model on one scratch tree. They
 // run side by side; an exhaustive check waits for simulation only where a simulated trace in the
-// same entry can decide it.
+// same entry can decide it, and then only for its own property's simulated row.
 type searchStages struct {
-	model                 selection.Model
-	props                 []manifest.Property
-	sim, tlc              *search
-	tree                  string
-	backed                func(manifest.Property) bool
-	simulated, exhaustive map[string]report.Row
-	simulatedDone         chan struct{}
-	// Each property's unpatched rows as each stage decides them, which a planted fault reads.
+	model    selection.Model
+	props    []manifest.Property
+	sim, tlc *search
+	tree     string
+	backed   func(manifest.Property) bool
+	// Each property's unpatched rows as each stage decides them, which a planted fault and the
+	// exhaustive checks that a simulated trace can settle read.
 	base *baselines
 }
 
@@ -293,21 +292,21 @@ func (b *baselines) row(stage, name string) report.Row {
 	return b.rows[[2]string{stage, name}]
 }
 
-// decided is closed once each stage that checks p has decided it.
+// decided is closed once each stage that checks p has decided it. A simulated row that settles
+// the exhaustive check decides the exhaustive side too, as TLC then runs no check of p.
 func (st *searchStages) decided(p manifest.Property) <-chan struct{} {
-	var waits []chan struct{}
-	if st.sim != nil && p.ChecksStage("simulate") {
-		waits = append(waits, st.base.done[[2]string{"simulate", p.Name}])
-	}
-	if st.tlc != nil && p.ChecksStage("exhaustive") {
-		waits = append(waits, st.base.done[[2]string{"exhaustive", p.Name}])
-	}
 	all := make(chan struct{})
 	go func() {
-		for _, w := range waits {
-			<-w
+		defer close(all)
+		if st.sim != nil && p.ChecksStage("simulate") {
+			<-st.base.done[[2]string{"simulate", p.Name}]
+			if st.settledInSimulation(p) {
+				return
+			}
 		}
-		close(all)
+		if st.tlc != nil && p.ChecksStage("exhaustive") {
+			<-st.base.done[[2]string{"exhaustive", p.Name}]
+		}
 	}()
 	return all
 }
@@ -343,7 +342,7 @@ func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest
 	if sim != nil {
 		sim.backed = backed
 	}
-	st := &searchStages{model: m, props: props, sim: sim, tlc: tlc, simulatedDone: make(chan struct{}), backed: backed, base: newBaselines(props)}
+	st := &searchStages{model: m, props: props, sim: sim, tlc: tlc, backed: backed, base: newBaselines(props)}
 	if sim == nil && tlc == nil {
 		return st, nil
 	}
@@ -358,10 +357,11 @@ func (st *searchStages) simulationDecides(p manifest.Property) bool {
 	return st.sim != nil && st.backed(p) && p.Stage == "" && p.Kind != "hold"
 }
 
-// decidedInSimulation reports a simulated pass that needs no exhaustive result.
-func (st *searchStages) decidedInSimulation(p manifest.Property) bool {
-	row, ok := st.simulated[p.Name]
-	return ok && passedInSimulation(row)
+// settledInSimulation reports a check that its property's simulated row settles: a simulated pass
+// that needs no exhaustive result. It reads the row the simulate stage published, so it is called
+// once that row is published.
+func (st *searchStages) settledInSimulation(p manifest.Property) bool {
+	return st.simulationDecides(p) && passedInSimulation(st.base.row("simulate", p.Name))
 }
 
 // passedInSimulation reports a simulated row that ends its property: a pass TLC need not confirm.
@@ -380,7 +380,6 @@ func on(q *search, c *session) *search {
 }
 
 func (st *searchStages) simulate(ctx context.Context, c *session) error {
-	defer close(st.simulatedDone)
 	defer st.base.finish("simulate")
 	if st.sim == nil {
 		return nil
@@ -388,7 +387,7 @@ func (st *searchStages) simulate(ctx context.Context, c *session) error {
 	checks := slices.DeleteFunc(slices.Clone(st.props), func(p manifest.Property) bool { return !p.ChecksStage("simulate") })
 	q := on(st.sim, c)
 	q.decided = func(name string, row *report.Row) { st.base.decide("simulate", name, row) }
-	st.simulated = q.baseline(ctx, st.tree, checks, st.tlc != nil, nil)
+	q.baseline(ctx, st.tree, checks, st.tlc != nil, nil)
 	return interruptErr(ctx)
 }
 
@@ -416,13 +415,13 @@ func (st *searchStages) exhaustiveStage(ctx context.Context, c *session) error {
 			return nil
 		}
 		return func() bool {
-			<-st.simulatedDone
-			return !st.decidedInSimulation(p)
+			<-st.base.done[[2]string{"simulate", p.Name}]
+			return !st.settledInSimulation(p)
 		}
 	}
 	q := on(st.tlc, c)
 	q.decided = func(name string, row *report.Row) { st.base.decide("exhaustive", name, row) }
-	st.exhaustive = q.baseline(ctx, st.tree, checks, false, needs)
+	q.baseline(ctx, st.tree, checks, false, needs)
 	return interruptErr(ctx)
 }
 
@@ -442,7 +441,7 @@ func (st *searchStages) faults(s *session, tasks faultTasks, ready map[string]<-
 		ready[f.Name] = st.decided(p)
 		tasks[f.Name] = func(ctx context.Context) []faultCheck {
 			simulated, exhaustive := st.base.row("simulate", p.Name), st.base.row("exhaustive", p.Name)
-			if st.tlc != nil && st.simulationDecides(p) && p.ChecksStage("exhaustive") && passedInSimulation(simulated) {
+			if st.tlc != nil && p.ChecksStage("exhaustive") && st.settledInSimulation(p) {
 				exhaustive = simulated
 			}
 			var eligible []faultSearch
