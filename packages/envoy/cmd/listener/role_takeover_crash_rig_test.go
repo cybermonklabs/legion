@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -45,9 +46,11 @@ const crashTakeoverLane = "notifications.envoy.takeover."
 // (newRelayBounds), so no relay sends a frame again for a receipt wait a loaded machine outlasted.
 // Its forwards (cfg.forwardRole) pass a hold a row can set (holdForward). The stream keeps its own
 // clock, so the time it stored each of those forwards is read on the row's clock (storedAt). The
-// session registry keeps the real clock, so a session the row registered stays live whatever the
-// row does to the listener's clock. The listener's bus client waits for each request it needs
-// answered until the test's give-up, with its own bounds held (heldClient).
+// session registry stands on the harness's still session clock (listenerDeliveryHarness.sessionClock),
+// so a session the row registered stays live however long the row runs, whatever the row does to
+// the listener's clock; every other listener a row starts over the rig's stream (anotherListener,
+// depsOn) runs its session registry on that same clock. The listener's bus client waits for each
+// request it needs answered until the test's give-up, with its own bounds held (heldClient).
 //
 // Its routes answer under two machine ids. mux is the listener's own: a session that registers
 // through it is relayed here, to its stand-in. away is the routes of a machine whose listener is
@@ -261,12 +264,13 @@ func (rig *crashRig) cfg() listenerDeliveryHandlerConfig { return rig.harness.co
 
 // anotherListener is a second listener of the deployment over the same stream - another task, or
 // this one started again - with a connection, caches and guards of its own, on the row's clock,
-// and its own bounds held on a clock of its own that nothing moves (holdDeliveryBounds), as a
-// second process has its own. It shares the rig's takeover seams, since a row's fault is a point
-// every listener of the deployment passes.
+// its own bounds held on a clock of its own that nothing moves (holdDeliveryBounds), as a second
+// process has its own, and its session registry on the rig's session clock, so it judges each
+// session the rig's registry stamped as the rig's registry does. It shares the rig's takeover
+// seams, since a row's fault is a point every listener of the deployment passes.
 func (rig *crashRig) anotherListener() listenerDeliveryHandlerConfig {
 	rig.t.Helper()
-	cfg := newListenerDeliveryHarnessOn(rig.t, setupPublishTestClient(rig.t)).config
+	cfg := newListenerDeliveryHarnessOn(rig.t, setupPublishTestClient(rig.t), session.WithSessionClock(rig.harness.sessionClock.Now)).config
 	cfg.now = rig.clock.Now
 	cfg.takeoverFaults = rig.harness.config.takeoverFaults
 	cfg.keptScanMax = rig.harness.config.keptScanMax

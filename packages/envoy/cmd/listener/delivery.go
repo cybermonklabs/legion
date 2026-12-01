@@ -233,7 +233,8 @@ type listenerDeliveryHandlerConfig struct {
 	// and loop on this list then waits on that fake too, and ends only where the test moves it. A
 	// test that only must not be ended by a bound its machine outlasted sets a clock whose bounds
 	// nothing moves and whose pauses run on the machine's clock (heldBounds, in the role takeover
-	// and role claim tests). A copy's age is measured on now, not on this clock.
+	// and role claim tests). A copy's age is measured on now, not on this clock. The one attempt
+	// (wakeReportAttempt) of the agent delivery's wake report (storeAgentWake) runs on it too.
 	clock clock.Clock
 	// keptScanMax is how many copies one walk of a role's kept lane reads (walkKeptRole), one
 	// takeover pass reads from the previous holder's agent subject (runTakeoverPass), and the

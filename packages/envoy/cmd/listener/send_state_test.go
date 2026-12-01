@@ -463,7 +463,7 @@ func TestASendToAnEntryWithoutConsumerDeliveryIsNotProbed(t *testing.T) {
 	startSecondListener(t, rig.url)
 
 	const older = "ses_older_entry"
-	storeSessionHeartbeat(t, rig.harness.client, older, time.Now())
+	storeSessionHeartbeat(t, rig.harness.client, older, rig.harness.sessionClock.Now())
 	if entry, err := rig.harness.sessions.Refresh(context.Background(), older); err != nil || entry.Delivery != "" {
 		t.Fatalf("the entry written straight into the bucket reads %+v (error %v), want one recording no delivery", entry, err)
 	}
@@ -847,7 +847,7 @@ func TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotForAProbeStoppedEntry(t *tes
 	awaitWake(t, wakes, wakeKindAgent, cleanlyStopped)
 
 	const pastHorizon = "ses_wake_past_horizon"
-	storeSessionHeartbeat(t, rig.harness.client, pastHorizon, time.Now().Add(-(session.GoneHorizon + time.Minute)))
+	storeSessionHeartbeat(t, rig.harness.client, pastHorizon, rig.harness.sessionClock.Now().Add(-(session.GoneHorizon + time.Minute)))
 	if err := rig.known.RecordWithin(context.Background(), session.KnownSession{SessionID: pastHorizon, Title: "a session past its horizon"}); err != nil {
 		t.Fatalf("record %s: %v", pastHorizon, err)
 	}

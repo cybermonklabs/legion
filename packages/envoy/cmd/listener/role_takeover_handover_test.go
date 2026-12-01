@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -130,18 +128,6 @@ func (rig *copiesRig) handoverUnread(t *testing.T, sessionID, instance, source s
 	seqs := copiesSeqs(t, receiveFrames(t, standIn, len(all)), all...)
 	awaitAckState(t, rig.consumers, sessionID, len(all)-1, seqs[read])
 	return standIn, direct, role
-}
-
-// receiveFrames returns the next n frames standIn, a session's process, receives, in the order they
-// came, with the test binary's deadline as the only bound of each (testwait.Receive), whose failure
-// names the frames that came before the one it waited for.
-func receiveFrames(t *testing.T, standIn *sessionStandIn, n int) []relayedFrame {
-	t.Helper()
-	frames := make([]relayedFrame, 0, n)
-	for len(frames) < n {
-		frames = append(frames, testwait.Receive(t, fmt.Sprintf("frame %d of the %d the session's process is sent; the frames before it %v", len(frames)+1, n, frameEvents(frames)), standIn.frames))
-	}
-	return frames
 }
 
 // readMessageOf is the event id of the one message to sessionID that handoverUnread had it read,

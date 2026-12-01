@@ -8,7 +8,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -64,12 +63,11 @@ type staleHolderRig struct {
 func newStaleHolderRig(t *testing.T, role, holder string, since time.Duration) staleHolderRig {
 	t.Helper()
 	// The session registry judges a holder's record by its own clock (SessionRegistry.EntryState),
-	// so the heartbeat is stamped since before that clock's moment. The clock stands still, so the
-	// record is since old whenever the delivery reads it.
-	sessionClock := clocktest.New(time.Now())
-	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t), session.WithSessionClock(sessionClock.Now))
+	// the harness's still session clock, so the heartbeat is stamped since before that clock's
+	// moment. The clock stands still, so the record is since old whenever the delivery reads it.
+	harness := newListenerDeliveryHarness(t)
 	holdHarnessDeliveryBounds(t, &harness)
-	storeSessionHeartbeat(t, harness.client, holder, sessionClock.Now().Add(-since))
+	storeSessionHeartbeat(t, harness.client, holder, harness.sessionClock.Now().Add(-since))
 	if _, err := harness.registry.SetRoleWithPrevious(testwait.Context(t), store.RoleClaimRequest{SessionID: holder, MachineID: "test-machine", Role: role}); err != nil {
 		t.Fatalf("claim the role: %v", err)
 	}
