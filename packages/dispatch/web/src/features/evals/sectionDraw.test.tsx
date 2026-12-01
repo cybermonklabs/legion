@@ -1,8 +1,9 @@
-import { test as bunTest, expect, spyOn } from "bun:test";
+import { test as bunTest, expect, jest, spyOn } from "bun:test";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { type ReactNode, StrictMode, useRef } from "react";
 
 import { marked } from "../../__tests__/evals-fixture";
+import { jump, realClock } from "../../__tests__/fake-clock";
 import {
   SectionCharts,
   SectionDrawing,
@@ -100,6 +101,36 @@ function holdIdleCallbacks(): { run: () => void; restore: () => void } {
       page.cancelIdleCallback = before.cancel;
     },
     run: () => act(() => held.shift()?.({ didTimeout: false, timeRemaining: () => 50 })),
+  };
+}
+
+/** Holds every animation frame the page asks for, for the row to run one at a time: a frame that
+ *  one asks for is held behind it. `pending` counts the frames held; `restore` gives the page back
+ *  what it had. */
+function holdAnimationFrames(): { pending: () => number; run: () => void; restore: () => void } {
+  const held = new Map<number, FrameRequestCallback>();
+  let last = 0;
+  const page = globalThis as { requestAnimationFrame?: unknown; cancelAnimationFrame?: unknown };
+  const before = { cancel: page.cancelAnimationFrame, request: page.requestAnimationFrame };
+  page.requestAnimationFrame = (run: FrameRequestCallback) => {
+    last += 1;
+    held.set(last, run);
+    return last;
+  };
+  page.cancelAnimationFrame = (handle: number) => held.delete(handle);
+  return {
+    pending: () => held.size,
+    restore: () => {
+      page.requestAnimationFrame = before.request;
+      page.cancelAnimationFrame = before.cancel;
+    },
+    run: () =>
+      act(() => {
+        const next = held.entries().next();
+        if (next.done) return;
+        held.delete(next.value[0]);
+        next.value[1](performance.now());
+      }),
   };
 }
 
@@ -328,4 +359,127 @@ test("a plan whose one section leads the page says the first screen and every se
   expect(told).toEqual([]);
   rerender(leading(false));
   await waitFor(() => expect(told).toEqual(["first screen", "every section"]));
+});
+
+// Chromium may run an idle callback before it renders the next frame, so a section drawn in one
+// delays the presentation of the first screen. The plan arms its idle drain only once the first
+// screen it told drawn has been presented: two animation frames after it told it, as
+// `firstScreenDrawn` of `firstPaint.ts` reads the presentation.
+test("a section below the screen draws in no idle callback before two animation frames have passed since the first screen was told drawn, and draws in the page's idle time after them", async () => {
+  const places = layBelow();
+  const idle = holdIdleCallbacks();
+  const frames = holdAnimationFrames();
+  const told: string[] = [];
+  const twoSections = (mark: string) => (
+    <SectionDrawing
+      onEverySectionDrawn={() => told.push("every section")}
+      onFirstScreenDrawn={() => told.push("first screen")}
+    >
+      <Section box={false} draw={false} leads />
+      <Section below box={false} draw={false} mark={mark} />
+    </SectionDrawing>
+  );
+  try {
+    const { container, rerender } = render(twoSections("test:below-box"));
+    const below = container.querySelector("section[data-below]");
+    await waitFor(() => expect(told).toEqual(["first screen"]));
+
+    // The first screen is told drawn and no frame has run: an idle callback draws nothing, and a
+    // replan arms none.
+    idle.run();
+    expect(below).toHaveAttribute("data-drawn", "false");
+    rerender(twoSections("test:below-box-again"));
+    idle.run();
+    expect(below).toHaveAttribute("data-drawn", "false");
+    expect(frames.pending()).toBe(1);
+
+    // One frame has passed: the first screen is not presented yet.
+    frames.run();
+    expect(frames.pending()).toBe(1);
+    idle.run();
+    expect(below).toHaveAttribute("data-drawn", "false");
+
+    // The second has: the plan replans, and the waiting section draws in the page's idle time.
+    frames.run();
+    expect(frames.pending()).toBe(0);
+    expect(below).toHaveAttribute("data-drawn", "false");
+    idle.run();
+    expect(below).toHaveAttribute("data-drawn", "true");
+    await waitFor(() => expect(told).toEqual(["first screen", "every section"]));
+  } finally {
+    // Unmounted before the holds are given back: the plan's stop cancels the idle callback it
+    // still waits for through the page's `cancelIdleCallback`, which the page lacks once restored.
+    cleanup();
+    frames.restore();
+    idle.restore();
+    places.restore();
+  }
+});
+
+test("a plan stopped before the first screen it told drawn has been presented cancels the frames it waits for", async () => {
+  const places = layBelow();
+  const idle = holdIdleCallbacks();
+  const frames = holdAnimationFrames();
+  const told: string[] = [];
+  try {
+    const { container, unmount } = render(
+      <SectionDrawing onFirstScreenDrawn={() => told.push("first screen")}>
+        <Section box={false} draw={false} leads />
+        <Section below box={false} draw={false} />
+      </SectionDrawing>
+    );
+    const below = container.querySelector("section[data-below]");
+    await waitFor(() => expect(told).toEqual(["first screen"]));
+    expect(frames.pending()).toBe(1);
+
+    unmount();
+    expect(frames.pending()).toBe(0);
+    idle.run();
+    expect(below).toHaveAttribute("data-drawn", "false");
+  } finally {
+    cleanup();
+    frames.restore();
+    idle.restore();
+    places.restore();
+  }
+});
+
+// A box held back (a view that never answers) keeps the first screen from being told drawn, so
+// the frames that read its presentation are never asked for: the wait for the presentation ends
+// SETTLE_WAIT_MS (1000) after a section first waits to draw, so that no section is kept from
+// drawing within the ruling's 2 s.
+test("a section below the screen draws in the page's idle time once SETTLE_WAIT_MS has passed and not before, while another section's box is held back and the first screen is never told drawn", async () => {
+  jest.useFakeTimers();
+  const places = layBelow();
+  const idle = holdIdleCallbacks();
+  const told: string[] = [];
+  try {
+    const { container } = render(
+      <SectionDrawing
+        onEverySectionDrawn={() => told.push("every section")}
+        onFirstScreenDrawn={() => told.push("first screen")}
+      >
+        <Section box={false} draw={false} leads />
+        <Section box draw={false} mark="test:held-box" />
+        <Section below box={false} draw={false} />
+      </SectionDrawing>
+    );
+    const below = container.querySelector("section[data-below]");
+
+    // `jump(ms)` leaves the clock `ms` + 1 ms on: 999 ms after the section first waited.
+    await jump(998);
+    idle.run();
+    expect(below).toHaveAttribute("data-drawn", "false");
+
+    // 1001 ms: the wait for the presentation has ended, and the section draws in idle time.
+    await jump(1);
+    idle.run();
+    expect(below).toHaveAttribute("data-drawn", "true");
+    expect(told).toEqual([]);
+  } finally {
+    cleanup();
+    realClock();
+    idle.restore();
+    places.restore();
+  }
 });

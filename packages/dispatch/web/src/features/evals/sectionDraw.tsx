@@ -14,9 +14,10 @@ import { flushSync } from "react-dom";
  *  of the navigation with no scroll, however busy the page stays. */
 const IDLE_TIMEOUT_MS = 250;
 
-/** How long a section that shows its box waits for every section to be settled before the page's
- *  idle time draws it anyway: a view that never answers (refused late, or held back) must not
- *  keep the sections around it from drawing within the ruling's 2 s. */
+/** How long a section that shows its box waits for every section to be settled, and for the first
+ *  screen to be presented, before the page's idle time draws it anyway: a view that never answers
+ *  (refused late, or held back) must not keep the sections around it from drawing within the
+ *  ruling's 2 s. */
 const SETTLE_WAIT_MS = 1000;
 
 /**
@@ -126,7 +127,12 @@ function whenIdle(run: () => void): () => void {
  * box, before the browser paints. Every other one waits: once every section is settled, or
  * SETTLE_WAIT_MS after the first box was shown while one still is not, the waiting ones draw one
  * at a time in the page's idle time, in the order of the page, each in an idle callback of its
- * own; and one the reader scrolls into view before then draws as it comes into view. The plan
+ * own, once the first screen the plan said drawn (`firstScreenDrawn`) has been presented: two
+ * animation frames after it said so, as `firstScreenDrawn` of `firstPaint.ts` reads it, or
+ * SETTLE_WAIT_MS after a section first waited to draw where that has not come (a box held back
+ * keeps the first screen from being said drawn). The browser may run an idle callback before it
+ * renders the next frame, and a section drawn in one then delays the presentation of the first
+ * screen. One the reader scrolls into view before then draws as it comes into view. The plan
  * says, once each, after the task that made it so: that the first screen is drawn
  * (`firstScreenDrawn`), once every section it plans shows its box, each in the viewport drawn
  * unless its drawing is held (`useHoldDraw`), or once it waits for that no more; and that every
@@ -145,6 +151,15 @@ function createDrawPlan(firstScreenDrawn: () => void, everySectionDrawn: () => v
   let toldFirstScreen = false;
   let toldEverySection = false;
   let telling = false;
+  // Whether the first screen the plan told drawn has been presented (two animation frames after
+  // it told it, or SETTLE_WAIT_MS after a section first waited to draw where that has not come: a
+  // box held back keeps the first screen from being told drawn), the cancelling of the frames
+  // that wait for that, and the timer that ends that wait. Until then the plan drains no waiting
+  // section in the page's idle time, which the browser may run before it renders the frame that
+  // shows the first screen.
+  let presented = false;
+  let cancelFrames: (() => void) | null = null;
+  let presentation: ReturnType<typeof setTimeout> | null = null;
   // Whether the plan was stopped (its tab unmounted, or StrictMode's first mount undone).
   let stopped = false;
   const inOrder = () =>
@@ -165,6 +180,7 @@ function createDrawPlan(firstScreenDrawn: () => void, everySectionDrawn: () => v
       if (!toldFirstScreen && (!patient || planned.every((one) => one.shown))) {
         toldFirstScreen = true;
         firstScreenDrawn();
+        awaitPresented();
       }
       if (!planned.every((one) => one.drawn)) return;
       toldEverySection = true;
@@ -215,13 +231,37 @@ function createDrawPlan(firstScreenDrawn: () => void, everySectionDrawn: () => v
       above &&= section.settled;
     }
     const waiting = [...sections].some((section) => section.waiting);
-    if (waiting && (above || !patient)) drainWhenIdle();
-    else if (waiting && patience === null)
+    if (waiting && (above || !patient)) {
+      // Before the first screen is presented it arms nothing in idle time: the plan replans once
+      // it is, or once SETTLE_WAIT_MS has passed without it (the timer armed here).
+      if (presented) drainWhenIdle();
+      else if (presentation === null) {
+        presentation = setTimeout(() => {
+          presentation = null;
+          presented = true;
+          replan();
+        }, SETTLE_WAIT_MS);
+      }
+    } else if (waiting && patience === null)
       patience = setTimeout(() => {
         patient = false;
         replan();
         tellOnceDrawn();
       }, SETTLE_WAIT_MS);
+  };
+  /** Replans once the first screen the plan told drawn has been presented: two animation frames
+   *  after it told it, as `firstScreenDrawn` of `firstPaint.ts` reads the presentation. */
+  const awaitPresented = () => {
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        cancelFrames = null;
+        clearTimeout(presentation ?? undefined);
+        presentation = null;
+        presented = true;
+        replan();
+      });
+    });
+    cancelFrames = () => cancelAnimationFrame(frame);
   };
   return {
     remove: (section) => {
@@ -235,6 +275,9 @@ function createDrawPlan(firstScreenDrawn: () => void, everySectionDrawn: () => v
       if (!stopped) return;
       stopped = false;
       patient = true;
+      presented = false;
+      clearTimeout(presentation ?? undefined);
+      presentation = null;
       toldFirstScreen = false;
       toldEverySection = false;
       replan();
@@ -242,6 +285,10 @@ function createDrawPlan(firstScreenDrawn: () => void, everySectionDrawn: () => v
     },
     stop: () => {
       stopped = true;
+      cancelFrames?.();
+      cancelFrames = null;
+      clearTimeout(presentation ?? undefined);
+      presentation = null;
       cancelIdle?.();
       cancelIdle = null;
       clearTimeout(patience ?? undefined);
