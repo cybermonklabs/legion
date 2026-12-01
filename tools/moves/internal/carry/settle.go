@@ -35,58 +35,73 @@ func settle(ctx context.Context, r *gitx.Repo, moves []manifest.Loaded, merged g
 	if merged.Clean {
 		return merged, nil
 	}
+	// Each conflicted per-entry file of a map with settle rules, its stages by number, and every
+	// stage's blob, read in one git cat-file.
+	type candidate struct {
+		path  string
+		owner *manifest.Loaded
+		sides [4]*gitx.Stage
+	}
+	byPath := map[string]*candidate{}
+	var candidates []*candidate
+	for _, p := range merged.Conflicted {
+		if m := settleOwner(moves, p); m != nil && len(m.Settle) > 0 {
+			c := &candidate{path: p, owner: m}
+			byPath[p] = c
+			candidates = append(candidates, c)
+		}
+	}
+	var oids []string
+	for i, s := range merged.Stages {
+		if c := byPath[s.Path]; c != nil {
+			c.sides[s.Number] = &merged.Stages[i]
+			oids = append(oids, s.OID)
+		}
+	}
+	if len(candidates) == 0 {
+		return merged, nil
+	}
+	blobs, err := r.Blobs(ctx, oids)
+	if err != nil {
+		return merged, err
+	}
+
 	var edits []gitx.Edit
 	settled := map[string]bool{}
-	for _, p := range merged.Conflicted {
-		m := settleOwner(moves, p)
-		if m == nil || len(m.Settle) == 0 {
-			continue
-		}
-		var sides [4]*gitx.Stage
+	for _, c := range candidates {
 		regular := true
-		for i, s := range merged.Stages {
-			if s.Path != p {
-				continue
-			}
-			if s.Mode != "100644" && s.Mode != "100755" {
+		for _, s := range c.sides[1:] {
+			if s != nil && s.Mode != "100644" && s.Mode != "100755" {
 				regular = false
 			}
-			sides[s.Number] = &merged.Stages[i]
 		}
 		if !regular {
 			continue
 		}
-		var oids []string
-		for _, s := range sides[1:] {
-			if s != nil {
-				oids = append(oids, s.OID)
-			}
-		}
-		blobs, err := r.Blobs(ctx, oids)
-		if err != nil {
-			return merged, err
-		}
 		copyOf := func(n int) *settleCopy {
-			if sides[n] == nil {
+			if c.sides[n] == nil {
 				return nil
 			}
-			return &settleCopy{mode: sides[n].Mode, lines: settleLines(blobs[sides[n].OID])}
+			return &settleCopy{mode: c.sides[n].Mode, oid: c.sides[n].OID, lines: settleLines(blobs[c.sides[n].OID])}
 		}
-		rule, kept, why := settleRule(m.Settle, copyOf(1), copyOf(2), copyOf(3))
+		rule, kept, why := settleRule(c.owner.Settle, copyOf(1), copyOf(2), copyOf(3))
 		if rule == "" {
 			continue
 		}
-		settled[p] = true
-		if kept == nil {
-			edits = append(edits, gitx.Edit{Path: p, Delete: true})
-		} else {
+		settled[c.path] = true
+		switch {
+		case kept == nil:
+			edits = append(edits, gitx.Edit{Path: c.path, Delete: true})
+		case kept.oid != "":
+			edits = append(edits, gitx.Edit{Path: c.path, Mode: kept.mode, OID: kept.oid})
+		default:
 			oid, err := r.HashBlob(ctx, []byte(strings.Join(kept.lines, "")))
 			if err != nil {
 				return merged, err
 			}
-			edits = append(edits, gitx.Edit{Path: p, Mode: kept.mode, OID: oid})
+			edits = append(edits, gitx.Edit{Path: c.path, Mode: kept.mode, OID: oid})
 		}
-		_, _ = fmt.Fprintf(stdout, "legion-carry: SETTLED [%s]: %s: %s (map %s)\n", rule, p, why, m.ID)
+		_, _ = fmt.Fprintf(stdout, "legion-carry: SETTLED [%s]: %s: %s (map %s)\n", rule, c.path, why, c.owner.ID)
 	}
 	if len(settled) == 0 {
 		return merged, nil
@@ -115,17 +130,18 @@ func settle(ctx context.Context, r *gitx.Repo, moves []manifest.Loaded, merged g
 func settleOwner(moves []manifest.Loaded, p string) *manifest.Loaded {
 	for i := range moves {
 		m := &moves[i]
-		if m.Kind == manifest.FileSplit && len(m.Sources) == 1 && p != m.Sources[0] && manifest.MatchAny(m.Destinations, p) {
+		if m.Kind == manifest.FileSplit && p != m.Sources[0] && manifest.MatchAny(m.Destinations, p) {
 			return m
 		}
 	}
 	return nil
 }
 
-// settleCopy is one side's copy of an entry: its mode and its lines, each with its newline.
+// settleCopy is one side's copy of an entry: its mode, its lines, each with its newline, and its
+// blob, which a copy built by a rule has none of.
 type settleCopy struct {
-	mode  string
-	lines []string
+	mode, oid string
+	lines     []string
 }
 
 func settleLines(content []byte) []string {
@@ -193,15 +209,15 @@ func settleRule(declared []string, base, main, branch *settleCopy) (string, *set
 		}
 		for _, s := range sides {
 			switch rule {
-			case "removed":
+			case transform.SettleRemoved:
 				if base != nil && s.this == nil && s.other != nil && slices.Equal(s.other.body(), base.body()) {
 					return rule, nil, s.name + " removed this entry and the other side changed only its comment lines: it is removed, with them"
 				}
-			case "reason":
+			case transform.SettleReason:
 				if base == nil && s.this != nil && s.other != nil && slices.Equal(s.this.body(), s.other.body()) && s.this.commented() && !s.other.commented() {
 					return rule, s.this, "both sides added this entry, and only " + s.name + " wrote comment lines for it: that copy is kept"
 				}
-			case "appended":
+			case transform.SettleAppended:
 				if base == nil || s.this == nil || s.other == nil || !slices.Equal(s.this.body(), base.body()) ||
 					!base.leading() || !s.this.leading() || !s.other.leading() {
 					continue

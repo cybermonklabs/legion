@@ -1,17 +1,17 @@
-// Command split is the moves tests' splitter of a file_split map, and the one the slice's real
-// run uses on a file of this repository. It reads the shared file on standard input and writes,
-// each path and each content followed by a NUL byte, one <path> <content> pair for each of the
-// file's entries, and last the skeleton the shared file keeps, at the shared file's path: the
-// protocol of the file_split transform (tools/moves/internal/transform/split.go).
+// Command split is the moves tests' splitter of a file_split map. It reads the shared file on
+// standard input and writes, each path and each content followed by a NUL byte, one <path>
+// <content> pair for each of the file's entries, and last the skeleton the shared file keeps, at
+// the shared file's path: the protocol of the file_split transform
+// (tools/moves/internal/transform/split.go).
 //
 // Usage: go run split.go <shared path> <entry directory> <start regexp>
 //
 // An entry starts at a line the start regexp matches, with the comment lines (#) right above it,
 // and runs to the next entry's first line or the end of the file. Its path is the entry directory
-// and its start line's slug: the line's letters and digits, lower-cased, each other run of bytes
-// one dash. The skeleton is the file with each entry replaced by one line, "@entry <path>", so
-// splitting a skeleton again gives the skeleton alone. A NUL byte, a start line with no slug and
-// two entries with one slug are refused, every such line named, and the splitter exits 1.
+// and its start line's slug: the line's ASCII letters and digits, lower-cased, each other run of
+// bytes one dash. The skeleton is the file with each entry replaced by one line, "@entry <path>",
+// so splitting a skeleton again gives the skeleton alone. A NUL byte, a start line with no slug
+// and two entries with one slug are refused, every such line named, and the splitter exits 1.
 package main
 
 import (
@@ -44,7 +44,8 @@ func main() {
 		lines = lines[:len(lines)-1]
 	}
 
-	// first[i] is where the entry whose start line is i begins: the comment lines right above it.
+	// starts[n] is entry n's start line, and firsts[n] its first line: the comment lines right
+	// above the start line, if any.
 	var starts, firsts []int
 	var problems []string
 	for i, line := range lines {
@@ -55,7 +56,7 @@ func main() {
 			continue
 		}
 		first := i
-		for first > 0 && strings.HasPrefix(lines[first-1], "#") && (len(firsts) == 0 || first-1 >= starts[len(starts)-1]+1) {
+		for first > 0 && strings.HasPrefix(lines[first-1], "#") && (len(starts) == 0 || first-1 > starts[len(starts)-1]) {
 			first--
 		}
 		starts, firsts = append(starts, i), append(firsts, first)
@@ -104,8 +105,8 @@ func main() {
 	}
 }
 
-// slug is line's letters and digits, lower-cased, with each other run of bytes one dash, and no
-// dash at either end, cut to 100 bytes.
+// slug is line's ASCII letters and digits, lower-cased, with each other run of bytes one dash,
+// and no dash at either end, cut to 100 bytes.
 func slug(line string) string {
 	var b strings.Builder
 	dash := false

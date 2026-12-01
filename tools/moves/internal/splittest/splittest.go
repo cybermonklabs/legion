@@ -34,23 +34,19 @@ func Map(id, shared, dir, start string, settle ...string) manifest.Manifest {
 	}
 }
 
-// WithRegistry is tree with m's registry directory added: its manifest.json, and files (names in
-// the directory to their contents), split.go the tests' splitter where files names none. It
-// returns the tree and m with its Registry set to the directory's tree, as manifest.Read sets it.
-func WithRegistry(t testing.TB, r *gitx.Repo, tree string, m manifest.Manifest, files map[string]string) (string, manifest.Manifest) {
+// WithRegistry is tree with m's registry directory added, holding its manifest.json and the
+// tests' splitter as split.go. It returns the tree and m with its Registry set to the directory's
+// tree, as manifest.Read sets it.
+func WithRegistry(t testing.TB, r *gitx.Repo, tree string, m manifest.Manifest) (string, manifest.Manifest) {
 	t.Helper()
 	ctx := context.Background()
-	if files == nil {
-		files = map[string]string{"split.go": Splitter}
-	}
 	data, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		t.Fatal(err)
 	}
-	files["manifest.json"] = string(data) + "\n"
 	dir := manifest.RegistryDir + "/" + m.ID
 	var edits []gitx.Edit
-	for name, content := range files {
+	for name, content := range map[string]string{"manifest.json": string(data) + "\n", "split.go": Splitter} {
 		blob, err := r.HashBlob(ctx, []byte(content))
 		if err != nil {
 			t.Fatal(err)
@@ -61,24 +57,30 @@ func WithRegistry(t testing.TB, r *gitx.Repo, tree string, m manifest.Manifest, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.Registry, err = r.Line(ctx, "rev-parse", "--verify", out+":"+dir); err != nil {
+	// <tree>:<dir> names the directory's tree; Repo.Tree would add ^{tree} to the path itself.
+	if m.Registry, err = r.Line(ctx, "rev-parse", "--verify", "--end-of-options", out+":"+dir); err != nil {
 		t.Fatal(err)
 	}
 	return out, m
 }
 
-// MoveCommit commits on parent the split m as a move pull request makes it with legion-carry
-// apply: m's registry directory added to parent's tree, then m applied to that tree. It returns
-// the commit, which no ref names.
-func MoveCommit(t testing.TB, r *gitx.Repo, parent string, m manifest.Manifest) string {
+// MoveTree is tree as the split m's move pull request makes it with legion-carry apply: m's
+// registry directory added, then m applied.
+func MoveTree(t testing.TB, r *gitx.Repo, tree string, m manifest.Manifest) string {
 	t.Helper()
-	ctx := context.Background()
-	tree, m := WithRegistry(t, r, parent+"^{tree}", m, nil)
-	moved, err := transform.Apply(ctx, r, tree, m)
+	tree, m = WithRegistry(t, r, tree, m)
+	moved, err := transform.Apply(context.Background(), r, tree, m)
 	if err != nil {
 		t.Fatal(err)
 	}
-	commit, err := r.CommitTree(ctx, nil, moved, []string{parent}, "move "+m.ID+"\n")
+	return moved
+}
+
+// MoveCommit commits on parent the split m as its move pull request makes it. It returns the
+// commit, which no ref names.
+func MoveCommit(t testing.TB, r *gitx.Repo, parent string, m manifest.Manifest) string {
+	t.Helper()
+	commit, err := r.CommitTree(context.Background(), nil, MoveTree(t, r, parent+"^{tree}", m), []string{parent}, "move "+m.ID+"\n")
 	if err != nil {
 		t.Fatal(err)
 	}

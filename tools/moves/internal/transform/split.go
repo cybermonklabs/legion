@@ -20,8 +20,15 @@ import (
 
 func init() { Register(manifest.FileSplit, splitTree) }
 
+// The settle rules a file_split map may declare.
+const (
+	SettleRemoved  = "removed"
+	SettleReason   = "reason"
+	SettleAppended = "appended"
+)
+
 // SettleRules are the rules a file_split map may declare, in the order the carry tries them.
-var SettleRules = []string{"removed", "reason", "appended"}
+var SettleRules = []string{SettleRemoved, SettleReason, SettleAppended}
 
 // splitRecord is one <path> <content> pair a splitter wrote.
 type splitRecord struct {
@@ -39,10 +46,12 @@ var splitRuns sync.Map
 // the file on standard input and writes, each path and each content followed by a NUL byte, one
 // <path> <content> pair per entry and last the skeleton, at the shared path. It runs with
 // GOTOOLCHAIN=local, GOPROXY=off, GOSUMDB=off and GOWORK=off, so a Go splitter builds from what
-// the machine already has and downloads nothing. A tree with no shared file is left as it is. A
-// splitter that fails, output that is not the protocol's, an entry outside the map's destinations
-// or writes, and an entry where the tree holds other bytes or a directory are refused, each
-// listing every offending line or path in one refusal.
+// the machine already has and downloads nothing, and with -trimpath added to GOFLAGS, so a Go
+// splitter's build is cached across the scratch directories it runs from. A tree with no shared
+// file is left as it is. A shared file that is not a regular file, a splitter that fails, output
+// that is not the protocol's, an entry outside the map's destinations or writes, and an entry
+// where the tree holds other bytes, a directory, or a file where the entry needs a directory are
+// refused, each listing every offending line or path in one refusal.
 func splitTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest) (string, error) {
 	if err := checkSplitMap(m); err != nil {
 		return "", err
@@ -79,28 +88,35 @@ func splitTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manife
 			dirs[dir] = true
 		}
 	}
+	oids, err := splitHashBlobs(ctx, r, records)
+	if err != nil {
+		return "", err
+	}
 	edits := make([]gitx.Edit, 0, len(records))
 	var clashes []string
-	for n, rec := range records {
-		oid, err := r.HashBlob(ctx, rec.content)
-		if err != nil {
-			return "", err
+	subject := ""
+	clash := func(p, why string) {
+		if subject == "" {
+			subject = p
 		}
-		mode := source.Mode
+		clashes = append(clashes, p+": "+why)
+	}
+	for n, rec := range records {
+		oid, mode := oids[n], source.Mode
 		if n < len(records)-1 {
 			mode = "100644"
 			if e, ok := files[rec.path]; ok {
 				if e.OID != oid || e.Mode != mode {
-					clashes = append(clashes, rec.path+": the tree holds other bytes there")
+					clash(rec.path, "the tree holds other bytes there")
 				}
 				continue
 			}
 			if dirs[rec.path] {
-				clashes = append(clashes, rec.path+": the tree holds a directory there")
+				clash(rec.path, "the tree holds a directory there")
 				continue
 			}
 			if dir := splitFileAbove(files, rec.path); dir != "" {
-				clashes = append(clashes, rec.path+": the tree holds a file at "+dir)
+				clash(rec.path, "the tree holds a file at "+dir)
 				continue
 			}
 		} else if oid == source.OID {
@@ -111,7 +127,7 @@ func splitTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manife
 	if len(clashes) > 0 {
 		return "", &refuse.Refusal{
 			Kind:    "occupied-destination",
-			Subject: strings.SplitN(clashes[0], ":", 2)[0],
+			Subject: subject,
 			Reason: fmt.Sprintf("map %s splits %s into per-entry files, and the tree already holds other content where %d of them go:\n  %s",
 				m.ID, shared, len(clashes), strings.Join(clashes, "\n  ")),
 			Next: fmt.Sprintf("move or remove each path above in your branch, commit, and run legion-carry again: map %s puts an entry of %s there", m.ID, shared),
@@ -212,17 +228,13 @@ func runSplitter(ctx context.Context, r *gitx.Repo, m manifest.Manifest, oid str
 	}
 	cmd := exec.CommandContext(ctx, m.Splitter[0], m.Splitter[1:]...)
 	cmd.Dir = scratch
-	cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off", "GOWORK=off")
+	cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off", "GOWORK=off",
+		"GOFLAGS="+strings.TrimSpace(os.Getenv("GOFLAGS")+" -trimpath"))
 	cmd.Stdin = bytes.NewReader(input)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
-		var lines []string
-		for line := range strings.SplitSeq(strings.TrimRight(stderr.String(), "\n"), "\n") {
-			if line != "" {
-				lines = append(lines, line)
-			}
-		}
+		lines := strings.FieldsFunc(stderr.String(), func(c rune) bool { return c == '\n' })
 		if len(lines) == 0 {
 			lines = []string{"(the splitter wrote nothing on standard error)"}
 		}
@@ -230,6 +242,33 @@ func runSplitter(ctx context.Context, r *gitx.Repo, m manifest.Manifest, oid str
 	}
 	splitRuns.Store(key, stdout.Bytes())
 	return stdout.Bytes(), nil
+}
+
+// splitHashBlobs writes each record's content into the store as a blob, with one git
+// hash-object for them all, and returns their ids in the records' order.
+func splitHashBlobs(ctx context.Context, r *gitx.Repo, records []splitRecord) ([]string, error) {
+	scratch, err := os.MkdirTemp("", "legion-carry-split-blobs-")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(scratch) }()
+	var paths strings.Builder
+	for n, rec := range records {
+		file := filepath.Join(scratch, fmt.Sprint(n))
+		if err := os.WriteFile(file, rec.content, 0o644); err != nil {
+			return nil, err
+		}
+		paths.WriteString(file + "\n")
+	}
+	out, err := r.Run(ctx, []byte(paths.String()), "hash-object", "-w", "--no-filters", "--stdin-paths")
+	if err != nil {
+		return nil, err
+	}
+	oids := strings.Fields(string(out))
+	if len(oids) != len(records) {
+		return nil, fmt.Errorf("git hash-object --stdin-paths answered %d ids for %d contents", len(oids), len(records))
+	}
+	return oids, nil
 }
 
 // writeRegistry writes every file of m's registry tree under dir, as the tree holds it: a file's

@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/splittest"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
-	"github.com/sjawhar/legion/tools/moves/internal/transform"
 )
 
 const (
@@ -78,8 +77,8 @@ func checkSplitCarried(t *testing.T, dir, rev string) {
 	}
 	r := openRepo(t, dir)
 	for p, content := range want {
-		if got, err := r.Run(context.Background(), nil, "cat-file", "blob", rev+":"+p); err != nil || string(got) != content {
-			t.Fatalf("%s at %s = %q (%v), want %q", p, rev, got, err, content)
+		if got, ok := splitShow(r, rev, p); !ok || got != content {
+			t.Fatalf("%s at %s = %q (present %v), want %q", p, rev, got, ok, content)
 		}
 	}
 	var docs []string
@@ -156,15 +155,9 @@ func TestTransformedBaseCarrySplit(t *testing.T) {
 // same id, the map shipped: a move whose splitter the carry then runs is shipped's, not m's.
 func malformedMove(t *testing.T, dir, parent string, m, shipped manifest.Manifest) string {
 	t.Helper()
-	ctx := context.Background()
 	r := openRepo(t, dir)
-	tree, m := splittest.WithRegistry(t, r, parent+"^{tree}", m, nil)
-	moved, err := transform.Apply(ctx, r, tree, m)
-	if err != nil {
-		t.Fatal(err)
-	}
-	moved, _ = splittest.WithRegistry(t, r, moved, shipped, nil)
-	commit, err := r.CommitTree(ctx, nil, moved, []string{parent}, "move "+m.ID+"\n")
+	moved, _ := splittest.WithRegistry(t, r, splittest.MoveTree(t, r, parent+"^{tree}", m), shipped)
+	commit, err := r.CommitTree(context.Background(), nil, moved, []string{parent}, "move "+m.ID+"\n")
 	if err != nil {
 		t.Fatal(err)
 	}

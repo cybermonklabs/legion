@@ -35,7 +35,7 @@ func TestSplitTransform(t *testing.T) {
 
 	t.Run("split", func(t *testing.T) {
 		r, dir, tree := repo(t, map[string]string{"docs/guide.md": splitGuide, "README.md": "readme\n"})
-		tree, m := splittest.WithRegistry(t, r, tree, splitMap(), nil)
+		tree, m := splittest.WithRegistry(t, r, tree, splitMap())
 		got, err := transform.Apply(ctx, r, tree, m)
 		if err != nil {
 			t.Fatal(err)
@@ -63,7 +63,7 @@ func TestSplitTransform(t *testing.T) {
 
 	t.Run("no shared file", func(t *testing.T) {
 		r, _, tree := repo(t, map[string]string{"README.md": "readme\n"})
-		tree, m := splittest.WithRegistry(t, r, tree, splitMap(), nil)
+		tree, m := splittest.WithRegistry(t, r, tree, splitMap())
 		got, err := transform.Apply(ctx, r, tree, m)
 		if err != nil || got != tree {
 			t.Fatalf("Apply = %s, %v; want the tree %s as it was", got, err, tree)
@@ -76,7 +76,7 @@ func TestSplitTransform(t *testing.T) {
 			"docs/guide/entry-alpha":      "the branch's own alpha\n",
 			"docs/guide/entry-beta/notes": "a directory where an entry goes\n",
 		})
-		tree, m := splittest.WithRegistry(t, r, tree, splitMap(), nil)
+		tree, m := splittest.WithRegistry(t, r, tree, splitMap())
 		_, err := transform.Apply(ctx, r, tree, m)
 		var refusal *refuse.Refusal
 		if !errors.As(err, &refusal) || refusal.Kind != "occupied-destination" || refusal.Next == "" {
@@ -91,7 +91,7 @@ func TestSplitTransform(t *testing.T) {
 
 	t.Run("bad map", func(t *testing.T) {
 		r, _, tree := repo(t, map[string]string{"docs/guide.md": splitGuide})
-		tree, good := splittest.WithRegistry(t, r, tree, splitMap(), nil)
+		tree, good := splittest.WithRegistry(t, r, tree, splitMap())
 		for _, tc := range []struct {
 			name, says string
 			edit       func(*manifest.Manifest)

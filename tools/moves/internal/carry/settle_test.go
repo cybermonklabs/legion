@@ -8,31 +8,27 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/tools/moves/internal/carry"
+	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
-
-// splitGuideWithout is the guide with the lines of entry name taken out.
-func splitGuideWithout(t *testing.T, name string) string {
-	t.Helper()
-	entry := map[string]string{
-		"alpha": "# Alpha's reason.\nentry alpha\n  value 1\n\n",
-		"beta":  "entry beta\n  value 2\n\n",
-	}[name]
-	if !strings.Contains(splitGuide, entry) {
-		t.Fatalf("the guide holds no entry %s", name)
-	}
-	return strings.Replace(splitGuide, entry, "", 1)
-}
 
 const (
 	splitSkeleton = "# The guide.\nRead each entry.\n\n@entry docs/guide/entry-alpha\n@entry docs/guide/entry-beta\n@entry docs/guide/entry-gamma\n"
 	alphaEntry    = "# Alpha's reason.\nentry alpha\n  value 1\n\n"
 )
 
-// splitShow is path at rev, or "" with ok false where rev's tree holds no path.
-func splitShow(t *testing.T, dir, rev, path string) (string, bool) {
+// splitGuideWithoutAlpha is the guide with entry alpha's lines taken out.
+func splitGuideWithoutAlpha(t *testing.T) string {
 	t.Helper()
-	out, err := openRepo(t, dir).Run(context.Background(), nil, "cat-file", "blob", rev+":"+path)
+	if !strings.Contains(splitGuide, alphaEntry) {
+		t.Fatal("the guide holds no entry alpha")
+	}
+	return strings.Replace(splitGuide, alphaEntry, "", 1)
+}
+
+// splitShow is path at rev, byte for byte, or "" with ok false where rev's tree holds no path.
+func splitShow(r *gitx.Repo, rev, path string) (string, bool) {
+	out, err := r.Run(context.Background(), nil, "cat-file", "blob", rev+":"+path)
 	return string(out), err == nil
 }
 
@@ -68,7 +64,7 @@ func TestTransformedBaseCarrySettleRules(t *testing.T) {
 			name:     "removed: the branch removed the entry, main changed only its comment",
 			settle:   all,
 			onMain:   map[string]string{entryPath("alpha"): strings.Replace(alphaEntry, "# Alpha's reason.", "# Alpha's better reason.", 1)},
-			onBranch: map[string]string{splitShared: splitGuideWithout(t, "alpha")},
+			onBranch: map[string]string{splitShared: splitGuideWithoutAlpha(t)},
 			rule:     "removed", path: entryPath("alpha"), gone: true,
 		},
 		{
@@ -146,7 +142,7 @@ func TestTransformedBaseCarrySettleRules(t *testing.T) {
 			if !strings.Contains(o.stdout, "legion-carry: SETTLED ["+tc.rule+"]: "+tc.path+": ") {
 				t.Fatalf("the report does not say %s was settled by %s:\n%s", tc.path, tc.rule, o)
 			}
-			got, ok := splitShow(t, s.dir, "HEAD", tc.path)
+			got, ok := splitShow(openRepo(t, s.dir), "HEAD", tc.path)
 			switch {
 			case tc.gone && ok:
 				t.Fatalf("%s is still in the carried tree:\n%s", tc.path, got)
