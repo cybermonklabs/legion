@@ -66,12 +66,11 @@ func TestADeniedBucketLookupIsNotSentAgain(t *testing.T) {
 // the two apart on a loaded machine.
 const refusalAnswerBound = 3 * time.Second
 
-// grantedClient is a client of a single server whose one user may publish only to allow, the
-// connection a start opens its buckets on (a client's, so the server's refusals are recorded),
-// with the user's seed handed to the client alone (WithEnvironment) and the client's own timers on
-// fake (WithClock), and a JetStream context on it whose requests each wait RequestTimeout on fake
-// (fakeWaitJetStream), or, the lookup inside js.KeyValue, to the test's give-up (untilGiveUp). A
-// row that never moves fake sees a request end only on an answer or a refusal.
+// grantedClient connects to a single server whose user may publish only to allow. The client
+// records the server's refusals and uses fake as its clock. A start's account read, create and
+// update each wait RequestTimeout on that clock (resentWriteWait). The client's other JetStream
+// requests wait to the test's give-up (answered). A row that does not move fake sees a request
+// end only on an answer or a refusal.
 func grantedClient(t *testing.T, fake *clocktest.Fake, allow ...string) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
 	seed, public := testnats.User(t)
@@ -81,7 +80,7 @@ func grantedClient(t *testing.T, fake *clocktest.Fake, allow ...string) (*nats.C
 		t.Fatalf("connect the granted client: %v", err)
 	}
 	t.Cleanup(client.Close)
-	return client.Conn, fakeWaitJetStreamOn(t, client.Conn, fake)
+	return client.Conn, client.JS()
 }
 
 // A start that raises a bucket the grant does not let it update ends at once, with the server's
@@ -282,7 +281,7 @@ func TestAKeyReadWriteAndWatchTheGrantRefusesNameTheRefusal(t *testing.T) {
 		t.Fatalf("connect the client that creates the bucket: %v", err)
 	}
 	t.Cleanup(creator.Close)
-	if _, err := EnsureKeyValue(t.Context(), creator.Conn, fakeWaitJetStreamOn(t, creator.Conn, creatorClock), config); err != nil {
+	if _, err := EnsureKeyValue(t.Context(), creator.Conn, creator.JS(), config); err != nil {
 		t.Fatalf("create the bucket: %v", err)
 	}
 	for _, row := range []struct {
@@ -324,7 +323,7 @@ func TestAKeyReadWriteAndWatchTheGrantRefusesNameTheRefusal(t *testing.T) {
 				short := shortWaitKeyValue(t, client.Conn, bucket)
 				err = refusedInTime(t, relay, client, row.name, row.refused, func() error { return row.call(ctx, short) })
 			} else {
-				kv, openErr := EnsureKeyValue(t.Context(), client.Conn, fakeWaitJetStreamOn(t, client.Conn, fake), config)
+				kv, openErr := EnsureKeyValue(t.Context(), client.Conn, client.JS(), config)
 				if openErr != nil {
 					t.Fatalf("open the bucket on the row's client: %v", openErr)
 				}
