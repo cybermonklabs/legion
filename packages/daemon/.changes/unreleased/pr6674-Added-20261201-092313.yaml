@@ -11,14 +11,16 @@ body: |-
   reason. The launcher asks the stop, the connection and the bound once more immediately before it
   starts the child, so a start stopped, left by its connection or past its bound before that moment
   starts no child even where its files hold the token; a stop read after that moment finds the
-  child and stops it. The launcher refuses a credential with no bound, or with a `hostsFile` that
-  is empty, absolute, climbs out of the role's gh directory, is not in its clean form or does not
-  end in `hosts.yml`, before it makes anything of the start. It now reads its daemon connection on
-  a goroutine of its own that never waits for the command before to be handled, so a stop that
-  arrives while a start waits is read at once and ends the wait of each start of its generation.
-  Its hello says it waits so (`credentialWait`); a sender names a credential only to a launcher
-  whose hello said so. A start that names no credential starts at once, as before, and this
-  release's daemon names none.
+  child and stops it, even where the launcher cannot write the start's answer and leaves the
+  connection before the stop's turn. Where a stop of the start and the end of its connection both
+  stand, the start is refused as stopped. The launcher refuses a credential with no bound, or with
+  a `hostsFile` that is empty, absolute, climbs out of the role's gh directory, is not in its clean
+  form or does not end in `hosts.yml`, before it makes anything of the start. It now reads its
+  daemon connection on a goroutine of its own that never waits for the command before to be
+  handled, so a stop that arrives while a start waits is read at once and ends the wait of each
+  start of its generation. Its hello says it waits so (`credentialWait`); a sender names a
+  credential only to a launcher whose hello said so. A start that names no credential starts at
+  once, as before, and this release's daemon names none.
 time: 2026-12-01T09:23:13Z
 custom:
   Issue: pr6674

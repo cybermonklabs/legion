@@ -3,6 +3,7 @@ package launcher
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,7 +23,9 @@ import (
 // while the container lives on, and a start whose hosts.yml is a named pipe, which the wait never
 // waits on. A start already past its bound, or already stopped, starts nothing even where its
 // files hold the credential, and nor does a start whose stop is read after its wait found the
-// credential and before its child starts. A start that names no credential starts at once. A
+// credential and before its child starts. A start whose stop and connection's end both stand is
+// refused as stopped, and so is the same start sent again. A start that names no credential
+// starts at once. A
 // launcher whose configuration names its gh directory (Config.GHDir) reads the files there and
 // not under the start's LEGION_GH_OWNERS_DIR. Each case has its own files and its own launcher,
 // and no case reads the clock against a span of its own: each waits for an answer, or for a read
@@ -121,17 +124,38 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 		t.Parallel()
 		c := newCredentialCase(t, Config{})
 		root := credentialFiles(t, "ghs_review", "review")
-		// The stop is read once the wait has found the token and asked the start's mark for the
-		// last time: only the check start makes immediately before the child can see it.
+		// The stop is read once the wait has found the token and the generation's command is
+		// built, at the last moment before the check start makes immediately before the child:
+		// only that check, where it stands, can see it.
 		stopped := make(chan struct{})
-		c.m.credentialRead = func(matched bool) {
-			if matched {
-				close(stopped)
-			}
-		}
+		c.m.childStarting = func(startMark) { close(stopped) }
 		got := c.start(context.Background(), 1, root, credentialFor("ghs_review", time.Hour), startMark{received: time.Now(), stopped: stopped})
 		if got.OK || !strings.Contains(got.Error, "stop of generation 1") {
 			t.Fatalf("the start = %+v, want the refusal naming the stop of generation 1", got)
+		}
+		c.requireNoChild(t)
+	})
+
+	t.Run("a start whose stop and connection's end both stand", func(t *testing.T) {
+		t.Parallel()
+		c := newCredentialCase(t, Config{})
+		root := credentialFiles(t, "ghs_review", "review")
+		// A stop of the start's generation and then the end of its connection were both read
+		// before the start's first check: the stop decides, every time.
+		stopped, ended := make(chan struct{}), make(chan struct{})
+		close(stopped)
+		close(ended)
+		credential := credentialFor("ghs_review", time.Hour)
+		got := c.start(context.Background(), 1, root, credential, startMark{received: time.Now(), stopped: stopped, connectionEnded: ended})
+		if got.OK || !strings.Contains(got.Error, "stop of generation 1") {
+			t.Fatalf("the start = %+v, want the refusal naming the stop of generation 1", got)
+		}
+		// The same start sent again on a later connection, which neither stopped it nor ended: the
+		// stop's refusal is remembered under its id, so it is refused as stopped and never runs,
+		// though its files hold the credential.
+		again := c.start(context.Background(), 1, root, credential, startMark{received: time.Now(), stopped: make(chan struct{}), connectionEnded: make(chan struct{})})
+		if again.OK || !strings.Contains(again.Error, "stop of generation 1") {
+			t.Fatalf("the same start sent again = %+v, want the remembered refusal naming the stop of generation 1", again)
 		}
 		c.requireNoChild(t)
 	})
@@ -307,6 +331,55 @@ func TestTheEndOfItsConnectionEndsTheWaitOfAStartForItsCredential(t *testing.T) 
 		t.Fatalf("stop result = %#v, want the stop obeyed with no child to end", stopped)
 	}
 	requireNeverRan(t, marker)
+}
+
+// A stop the launcher read before an answer it cannot write still ends its generation: the daemon
+// sends a start that names no credential and that start's stop, and the connection breaks while
+// the start is in hand (the daemon's end resets it once the launcher has read the stop). The
+// start's child starts and its answer cannot be written, so serve returns before the stop's turn,
+// and obeys the stop as it returns: the generation does not run on into the next connection.
+func TestAStopReadBeforeAnAnswerTheLauncherCannotWriteEndsItsGeneration(t *testing.T) {
+	t.Parallel()
+	token := ownToken("launcher-token")
+	end := listenForLauncher(t, token)
+	managers, err := newManagers(Config{Connect: "tcp://" + end.Addr().String(), Token: token, Sandbox: "legion-legion-legion-208",
+		Role: "tester", PodUID: "pod-1", PrivateDir: shortTempDir(t), Stderr: &lockedBuffer{}, StopGrace: time.Second}, &pidGuard{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := managers[0]
+	t.Cleanup(m.stopActive)
+	// The daemon's end of the connection, handed to the seam once the case holds it. The seam
+	// runs in start, before the child: it waits until the reader has read the stop, resets the
+	// connection, and waits until the reader has seen it end, so the answer's write must fail.
+	daemon := make(chan net.Conn, 1)
+	m.childStarting = func(mark startMark) {
+		<-mark.stopped
+		conn := <-daemon
+		if tcp, ok := conn.(*net.TCPConn); ok {
+			_ = tcp.SetLinger(0)
+		}
+		_ = conn.Close()
+		<-mark.connectionEnded
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	served := make(chan error, 1)
+	go func() { served <- m.serve(ctx, end.Addr().String()) }()
+	conn := acceptRole(t, end)
+	conn.acknowledge()
+	daemon <- conn.conn
+	conn.send(shimwire.LauncherStart{ID: "start-1", Generation: 1, Argv: []string{"/bin/sh", "-c", "exec sleep 600"},
+		Env: []string{"LEGION_WORKSPACE=" + filepath.Join(t.TempDir(), "workspace")}})
+	conn.send(shimwire.LauncherStop{ID: "stop-1", Generation: 1, GraceMs: 1000})
+	if err := testwait.Receive(t, "serve's return once the start's answer cannot be written", served); err == nil || !strings.HasPrefix(err.Error(), "answer ") {
+		t.Fatalf("serve returned %v, want the failed write of the start's answer", err)
+	}
+	testwait.Eventually(t, "the stopped generation to end", func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.child == nil && m.lastExit != nil && m.lastExit.Generation == 1
+	})
 }
 
 // credentialExpiry is the expiry every case's hosts.yml names; nothing reads it.
