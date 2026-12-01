@@ -1837,8 +1837,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A server-side write (an agent's edit, a settlement, an import) is bound by this build's manifest alone, so one can still add such an element during a roll; a build of this manifest at an earlier version then answers `409 DOC_NEWER_CONTENT` for that document (the release before the manifest: Generations and holds, below).
   Every write path refuses an element this build reads but may not create yet (`pmdoc`, `refuseUncreatable`), unless the document already holds it, and the editor offers only the elements it may create.
   This build reads and creates `check`'s `subject` and `program`, which manifest version 6 reads and version 7 creates.
-  This build reads and creates `plan_task`'s `parent` (read from version 7, created from 8) and `owner` (read from 8, created from 9).
-  It reads `plan_task`'s `merges` from version 11 and creates it from version 12, so it refuses a write that adds `merges` to a document that does not already hold it.
+  This build reads and creates `plan_task`'s `parent` (read from version 7, created from 8), `owner` (read from 8, created from 9) and `merges` (read from 11, created from 12).
+  It reads `decision`, `reading` and `ask`'s `shaped` from manifest version 12 and creates them from version 13, so it refuses a write that adds any of those three to a document not already holding that element.
   An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
   A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (Document errors, below).
   No route repairs, replaces or rebuilds such a document, since each of those would delete the element;
@@ -1962,7 +1962,7 @@ The two-build test checks this rule (`cmd/dispatch/twobuild_*_test.go`, `go test
 ./cmd/dispatch`, CI job `dispatch-two-builds`).
 `packages/envoy/scripts/build-dispatch-build.sh` builds the previous release from its commit, and the test runs it beside this tree on one Postgres, cloned at this tree's schema, and one NATS.
 It drives each build's `dispatch` command against the other build's server, reads and edits each build's stored documents and opens their document socket on the other build, passes messages both ways while it checks that the stream and consumer settings stay as they are, races a write of each build on one issue, the previous build's committing first, boots the previous build, with its web app, while a write of this tree is between its owner lock and its write, and boots it with no web app while a write of this tree holds the gate longer than the registration's bound, which refuses that registration and keeps every heartbeat of this tree inside the live window.
-On the previous build it makes a document again where this build removed one, and removes a document this build made, once it has read whether that build writes document nodes (`twobuild_nodes_test.go`): beside a build that writes none, it holds the census to naming the removed document's node `orphaned`, the backfill to leaving it, and this build's block-index tick to curing every row the previous build left once that build stops; beside one that writes them, as this tree built as the previous build does (CI job `dispatch-two-builds-same`), it holds each node to that build's own statement and the census to naming none.
+On the previous build it makes a document again where this build removed one, and removes a document this build made, once it has read whether that build writes document nodes (`twobuild_nodes_test.go`): beside a build that writes none, it holds the census to naming the removed document's node `orphaned`, the backfill to leaving it, and this build's own passes (the block-index tick's object pass and the decisions step's phase 1) to curing every row the previous build left once that build stops; beside one that writes them, as this tree built as the previous build does (CI job `dispatch-two-builds-same`), it holds each node to that build's own statement and the census to naming none.
 It also runs the page admission across the earlier build's departure.
 Beside the previous release, a page of this tree is admitted by that release's numbers, and it stays writable throughout when they are this tree's own.
 The first rollout of the fleet's numbers needs a release before the fleet columns, so `build-dispatch-build.sh` builds the first-rollout build as well, with `--commit edb69e0d7588ec037847182e74a04a343a0664c9` (the release tagged `legion-envoy-v30.20.2`), and the test runs it and holds a page of this tree read-only while that build's process is live and writable once that process has left.
@@ -4573,7 +4573,7 @@ Where a write states facts beyond its node, each such fact is a term of its own,
 
 - `blocks-child`, the child that moves issues, their documents, a block's text and rank, results and components: the text and rank values of each block whose text a version wrote; an issue's `child_of` and `needs`; an artifact's `part_of` its issue and a document version's node; a result's node with its values and tuples, its screenshots and its retraction; a component's node with its `part_of`, `depends_on` and `affects`; and a criterion's `authored_by`.
 
-- `asks-child`, the child that moves decisions, readings, asks and their answers: an ask's `answer_state`, question, options, `authored_by`, `anchored_to` and `owned_by` that `ask.opened` states, and what its other `ask.*` events state, an edit, an answer, a resolution and a follower; a Keep; and an agent's decision and its reading.
+- `asks-child`, the child that moves decisions, readings, asks and their answers: an ask's `answer_state`, question, options, `authored_by`, `anchored_to` and `owned_by` that `ask.opened` states, and what its other `ask.*` events state, an edit, an answer, a resolution and a follower; a Keep; an ask block copy's `copied_from` (`ask_copy`), and an ask node's `invalid` reason and its retraction (`ask_invalid`, over `block.invalid`); and an agent's decision and its reading.
 
 - `lenses-child`, the child that moves interactions, lenses, lens kinds, constraints and risks: an interaction and its frames, a lens and its finding blocks, a lens kind, a constraint and a risk.
 
@@ -4714,6 +4714,10 @@ It requires `btree_gin` to be applied first, as `20261127114415` does.
 Migration `20261129030553` requires `20261128205540` to be applied first.
 It adds `plan_task`'s `merges` attribute node, read from version 11 and created from version 12, and moves every block type to version 11.
 This makes `owner` creatable without changing its node.
+Migration `20261129151022` requires `20261129030553` to be applied first.
+It also sorts above `20261129073743_pull_request_window_facts`, whose `create sequence` is off the census's keep-on list ([Pre-deploy census](#pre-deploy-census)) and takes the census's size exemptions from every later pending migration, so it needs a store where `20261129073743` is applied already: its release follows `legion-envoy-v35.69.0`, and `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` takes its census with the migrations through `20261129073743` applied first.
+It makes `decision` and `reading` block types and adds their attribute nodes and `ask`'s `shaped`, each read from version 12 and created from version 13, marks `ask`'s `invalid` `markdown: false`, and moves every block type to version 12 in the same bounded shape.
+The attribute nodes of `plan_task`'s `parent`, `owner` and `merges` stay as `20261127114415`, `20261128205540` and `20261129030553` wrote them, so this makes `merges` creatable without changing its node.
 
 ### The view over the store
 
@@ -5523,6 +5527,8 @@ The separate pools `Rooms`, `RoomAppends`, `Compaction` and `Horizon` check no c
 A read at a cut reads a table outside the shadows only where that table is a base table that a shadow reads, or where `asof.MachineryTables` or `asof.CutReadTables` lists it with its reason: `TestAPastTimeStatementReadsNoShadowedTableDirectly` fails on any other table.
 A source that is not SQL (the live document room, the route roster, the Envoy listener, GitHub, the embedder) is read at a cut only through a branch of the route that reads it.
 Which nodes the reader may see is read as it stands now (`refs.VisibleKind` and `refs.VisibleEnd` over `graph_nodes`, which keeps no history), so an answer at a cut gives no node that the reader may not see today.
+An ask's answer state at a cut is the one its newest state event at the cut carries: the asks shadow names no ask node (`asksShadow`, `internal/dispatch/asof/shadows_asks.go`), so no read at a cut reads a tuple, and the shadow gives an ask whose row names its node its answer only while it is answered and its resolution only while it is resolved, as a read of the present gives that node's.
+At a cut the text route serves the newest version's markdown in the form the request reads (with or without `Dispatch-Asks: 1`), with its `asks` read the same way.
 At a cut, `GET /api/v1/issues/{key}/results` also reads nothing from GitHub, and writes no pull request head, no branch commit and no event.
 
 **The headers of an answer at a cut.**
