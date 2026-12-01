@@ -154,8 +154,9 @@ func (s *gitLockSweep) pack(ctx, bounded context.Context, kind gitPassKind) {
 	}
 	args, env, dir, err := workspace.PackRefsCommand(s.ws)
 	if err == nil {
-		// The file that keeps refs/jj/keep from emptying when the pack prunes its last keep ref,
-		// which a jj writing beside the pack would fail on (workspace.KeepPackDirectories).
+		// The file that keeps refs/jj/keep from emptying when the pack prunes its last keep ref, so
+		// the prune cannot remove that directory between a jj's making of it and its lock there
+		// (workspace.KeepPackDirectories).
 		err = workspace.KeepPackDirectories(s.ws)
 	}
 	if err != nil {

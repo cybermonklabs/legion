@@ -7302,8 +7302,15 @@ reviewer, merger):
      With `GIT_NO_LAZY_FETCH=1` git fetches no object the clone lacks, because the clone's own configuration is every role's to write, and a lazy fetch through a promisor remote it names would run a program it names in the launcher.
      With `--no-pager` git starts no pager, whatever the clone's configuration names (`pager.pack-refs`, or `core.pager` where `pager.pack-refs` is true), even where a caller gives git a terminal for its standard output.
      The pack moves no ref outside `refs/jj/`, and each ref stays at its commit.
-     The pack does not start while `.git/refs`, `.git/refs/jj` or any entry under `.git/refs/jj` is a symlink, because git follows such a link while it reads the loose refs and its prune deletes each ref-like file it packed there, outside the clone; the pass writes its line, and the next pass reads the clone again.
-     Before each pack, the launcher writes `.git/refs/jj/keep/.keep` again where it is missing (`workspace.KeepPackDirectories`), with no link followed: after it packs a loose ref, git's prune removes each parent directory under `refs/` that empties, and jj, which writes each keep ref through a lock file in `refs/jj/keep`, does not make that directory again, so a jj writing beside a pack of every keep ref would fail; git and jj read no ref whose name begins with a dot, and the launcher counts none.
+     The pack does not start while a path that git resolves for it leads outside the clone's git directory, or would make git wait: a symlink at `.git`, `.git/refs`, `.git/refs/jj` or any entry under `.git/refs/jj`; a `packed-refs`, `HEAD`, `config` or `objects/info/alternates` that is there and is not a regular file; a `commondir` of any kind; or a configuration that names a ref storage other than `files`.
+     Through a symlinked directory under `refs`, git's prune deletes each ref-like file it packed there, outside the clone; through a symlinked `packed-refs`, git writes the new file where the link points; with a `commondir`, git reads and prunes the refs of the directory it names; and with the reftable store, git rewrites the tables under `reftable/`, which can be a link.
+     git waits on a FIFO at `HEAD`, `config`, `packed-refs` or `objects/info/alternates` until the pack's bound ends it.
+     The launcher reads the configuration for that setting through an open that follows no link and cannot block, and it refuses any line that names `refstorage` other than git's own `refstorage = files`.
+     The pass writes its line, and the next pass reads the clone again.
+     Before each pack, the launcher writes `.git/refs/jj/keep/.keep` again where it is missing (`workspace.KeepPackDirectories`), with no link followed and through an open that cannot block.
+     After it packs every keep ref, git's prune removes `refs/jj/keep`, which is then empty, though not `refs/jj`.
+     jj makes that directory again before it writes a keep ref there, but the prune can remove it between jj's making of it and jj's creation of its lock file in it: on 2026-12-01, one of four concurrency runs without the dot-file had a `jj new` fail to obtain its lock.
+     With the dot-file the directory never empties; git and jj read no ref whose name begins with a dot, and the launcher counts none.
      The launcher starts the pack through its `pidGuard`, so the orphan reaper leaves the pack's exit to the pack's own wait, and the memory guard does not choose it.
 
    - Its bound and its lines.

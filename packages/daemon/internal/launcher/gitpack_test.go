@@ -1137,11 +1137,12 @@ func TestRefPackFollowsNoLink(t *testing.T) {
 	}
 }
 
-// After it packs a loose ref, git's prune removes each parent directory that empties, so a pack of
-// every keep ref would remove refs/jj/keep, where jj writes the next keep ref through a lock file
-// and fails when the directory is gone. The launcher keeps a dot-file there before each pack: after
-// a pack that leaves no loose ref under refs/jj, refs/jj and refs/jj/keep are still there with the
-// dot-file, the dot-file counts as no loose ref, and a jj new in the workspace right after exits 0.
+// After it packs every keep ref, git's prune removes refs/jj/keep, which is then empty (it leaves
+// refs/jj). jj makes that directory again before it writes a keep ref there, but the prune can
+// remove it between jj's making of it and jj's lock file in it. The launcher keeps a dot-file there
+// before each pack, so the directory never empties: after a pack that leaves no loose ref under
+// refs/jj, refs/jj and refs/jj/keep are still there with the dot-file, the dot-file counts as no
+// loose ref, and a jj new in the workspace right after exits 0.
 func TestRefPackKeepsRefsJJKeepWithItsDotFile(t *testing.T) {
 	t.Parallel()
 	c := newPackClone(t)

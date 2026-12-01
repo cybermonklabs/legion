@@ -191,11 +191,11 @@ const PackKeepFile = ".keep"
 
 // KeepPackDirectories writes .git/refs/jj/keep/.keep (PackKeepFile) in workspace's clone where it
 // is missing, with refs, refs/jj and refs/jj/keep where they are missing, behind the guard
-// PackRefsCommand runs. After it packs a loose ref, git's prune deletes the ref's file and then each
-// parent directory under refs that is now empty, so a pack that packs every keep ref would remove
-// refs/jj/keep. jj writes each keep ref through a lock file in that directory and does not make the
-// directory again when it is gone, so a jj that writes beside the pack would fail. The file keeps
-// the directory from emptying, and git and jj read no ref whose name begins with a dot. Each
+// PackRefsCommand runs. After it packs every keep ref, git's prune removes refs/jj/keep, which is
+// then empty (it leaves refs/jj). jj makes that directory again before it writes a keep ref there,
+// but the prune can remove it between jj's making of it and the creation of jj's lock file in it,
+// which then fails. The file keeps the directory from emptying, and git and jj read no ref whose
+// name begins with a dot. Each
 // directory is made with no link followed (os.Mkdir, then a read of what is there without following
 // it), and the file is opened with O_NOFOLLOW and without O_TRUNC, so an existing file keeps its
 // content and a link in its place is refused, as the guard refuses every link under refs/jj.

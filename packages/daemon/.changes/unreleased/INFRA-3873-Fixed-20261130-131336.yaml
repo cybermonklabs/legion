@@ -6,14 +6,16 @@ body: |-
     packed them: on 2026-11-15, 4,625 loose keep refs on the issue's 9p volume made a push take
     14.5 to 20 s. The pack starts no program the clone's configuration names: it runs with no hook,
     no fsmonitor, no pager and no lazy fetch (`GIT_NO_LAZY_FETCH=1`), since every role can write
-    the clone's configuration. It does not start while a symlink stands at `.git/refs`,
-    `.git/refs/jj` or under it, and it keeps `.git/refs/jj/keep/.keep`, so its prune never removes
-    the directory a jj writing beside it needs. A pack that outlasts its bound of 30 s gets
-    SIGTERM, then SIGKILL 1 s later, and the launcher removes the files that pack left in the same
-    pass. The git lock sweep,
-    `workspace-init`, the review clone's refresh and the repository cache's lock removal also
-    remove a `packed-refs.new` that a killed git left, which made every later pack, every delete
-    of a packed ref and every `git fetch --prune` that deletes one fail.
+    the clone's configuration. It does not start while a path git resolves for it leads outside
+    the clone's git directory or would make git wait (a symlink at `.git/refs`, `.git/refs/jj` or
+    under it, a `packed-refs`, `HEAD`, `config` or `objects/info/alternates` that is not a regular
+    file, a `commondir`, or a ref storage other than `files`), and it keeps
+    `.git/refs/jj/keep/.keep`, through an open that cannot block, so its prune never empties the
+    directory a jj writing beside it needs. A pack that outlasts its bound of 30 s gets SIGTERM,
+    then SIGKILL 1 s later, and the launcher removes the files that pack left in the same pass.
+    The git lock sweep, `workspace-init`, the review clone's refresh and the repository cache's
+    lock removal also remove a `packed-refs.new` that a killed git left, which made every later
+    pack, every delete of a packed ref and every `git fetch --prune` that deletes one fail.
 time: 2026-11-30T13:13:36Z
 custom:
     Issue: INFRA-3873
