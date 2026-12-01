@@ -441,6 +441,104 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		requireNothingHidden(t, "bob's backlinks of "+open.issue, w.asOK(t, rlsMember, http.MethodGet, target, nil, http.StatusOK).Body.String(), hidden)
 		requireHolds(t, "alice's backlinks of "+open.issue, w.asOK(t, rlsOwner, http.MethodGet, target, nil, http.StatusOK).Body.String(), hush.cite)
 	})
+	t.Run("graph_edges_ask_arms_hold_no_hidden_edge", func(t *testing.T) {
+		// A viewer who cannot see a private ask's project reads no graph_edges row from any ask
+		// arm - legacy asks (anchored_to, owned_by) and ask_followers (followed_by) where
+		// node_kind is null, and the tuple arm's ask cases (anchored_to, owned_by, followed_by,
+		// shaped) where node_kind = 'ask' - while a viewer who sees the private project reads
+		// every one of them under dispatch_app. Each target end that can be public (OPEN's spec,
+		// OPEN's block and a non-private follower session) is visible to bob, so only the private
+		// ask's visibility hides the edge.
+		ctx := context.Background()
+		var openSpecRef, hushSpecRef string
+		if err := w.database.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1::uuid`, open.spec).Scan(&openSpecRef); err != nil {
+			t.Fatalf("read OPEN's spec ref_key: %v", err)
+		}
+		if err := w.database.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1::uuid`, hush.spec).Scan(&hushSpecRef); err != nil {
+			t.Fatalf("read HUSH's spec ref_key: %v", err)
+		}
+		const (
+			legacyAnchorAsk = "00000000-0000-4000-a100-000000000001"
+			legacyOwnedAsk  = "00000000-0000-4000-a100-000000000002"
+			nodeAnchorAsk   = "00000000-0000-4000-a100-000000000003"
+			nodeOwnedAsk    = "00000000-0000-4000-a100-000000000004"
+		)
+		followerSession := open.session
+		openBlock := openSpecRef + "#b-shaped"
+		writes := []string{
+			// Record followerSession in OPEN so both alice and bob see the session end of followed_by.
+			fmt.Sprintf(`insert into session_projects (session_id, project_key, first_at) values ('%s', '%s', now()) on conflict do nothing`, followerSession, rlsOpen),
+			// Legacy rows (node_kind is null): anchored_to, owned_by, followed_by.
+			fmt.Sprintf(`insert into asks (id, issue_key, author, question, anchor) values ('%s', '%s', '{"kind":"user","id":"alice"}', 'Legacy anchor?', jsonb_build_object('artifact_id', '%s'))`, legacyAnchorAsk, hush.issue, open.spec),
+			fmt.Sprintf(`insert into asks (id, artifact_id, author, question) values ('%s', '%s', '{"kind":"user","id":"alice"}', 'Legacy owned?')`, legacyOwnedAsk, hush.spec),
+			fmt.Sprintf(`insert into ask_followers (ask_id, session_id) values ('%s', '%s')`, legacyAnchorAsk, followerSession),
+			// Projected nodes and rows (node_kind = 'ask'): anchored_to, owned_by, followed_by, shaped.
+			fmt.Sprintf(`insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key) values
+				('ask', '%s', 'ask', 'project', 'live', now(), '{}'::jsonb, 0, '%s'),
+				('ask', '%s', 'ask', 'project', 'live', now(), '{}'::jsonb, 0, '%s'),
+				('artifact', '%s', 'artifact', 'project', 'live', now(), '{}'::jsonb, 0, '%s'),
+				('artifact', '%s', 'artifact', 'project', 'live', now(), '{}'::jsonb, 0, '%s'),
+				('session', '%s', 'session', 'project', 'live', now(), '{}'::jsonb, 0, null),
+				('block', '%s', 'block', 'project', 'live', now(), '{}'::jsonb, 0, '%s')
+				on conflict (kind, id) do nothing`,
+				nodeAnchorAsk, rlsHush, nodeOwnedAsk, rlsHush,
+				openSpecRef, rlsOpen, hushSpecRef, rlsHush,
+				followerSession, openBlock, rlsOpen),
+			fmt.Sprintf(`insert into asks (id, issue_key, author, question, anchor, node_kind, node_address) values ('%s', '%s', '{"kind":"user","id":"alice"}', 'Node anchor?', jsonb_build_object('artifact_id', '%s'), 'ask', '%s')`, nodeAnchorAsk, hush.issue, open.spec, nodeAnchorAsk),
+			fmt.Sprintf(`insert into asks (id, artifact_id, author, question, node_kind, node_address) values ('%s', '%s', '{"kind":"user","id":"alice"}', 'Node owned?', 'ask', '%s')`, nodeOwnedAsk, hush.spec, nodeOwnedAsk),
+			fmt.Sprintf(`insert into ask_followers (ask_id, session_id, node_kind, node_address) values ('%s', '%s', 'ask', '%s')`, nodeAnchorAsk, followerSession, nodeAnchorAsk),
+			fmt.Sprintf(`insert into block_refs (artifact_id, block_id, from_node, kind, to_kind, to_id, created_version, node_kind, node_address) values ('%s', 'b-shaped', '%s', 'shaped', 'block', '%s', 1, 'ask', '%s')`, hush.spec, nodeAnchorAsk, openBlock, nodeAnchorAsk),
+			fmt.Sprintf(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event) values
+				('ask', '%s', 'anchored_to', 'artifact', '%s', now(), '{}'::jsonb, 0),
+				('ask', '%s', 'owned_by', 'artifact', '%s', now(), '{}'::jsonb, 0),
+				('ask', '%s', 'followed_by', 'session', '%s', now(), '{}'::jsonb, 0),
+				('ask', '%s', 'shaped', 'block', '%s', now(), '{}'::jsonb, 0)`,
+				nodeAnchorAsk, openSpecRef, nodeOwnedAsk, hushSpecRef,
+				nodeAnchorAsk, followerSession, nodeAnchorAsk, openBlock),
+		}
+		cases := []struct {
+			what, fromID, kind, toKind, toID string
+		}{
+			{"legacy asks anchored_to", legacyAnchorAsk, "anchored_to", "artifact", openSpecRef},
+			{"legacy asks owned_by", legacyOwnedAsk, "owned_by", "artifact", hushSpecRef},
+			{"legacy ask_followers followed_by", legacyAnchorAsk, "followed_by", "session", followerSession},
+			{"tuple arm ask anchored_to", nodeAnchorAsk, "anchored_to", "artifact", openSpecRef},
+			{"tuple arm ask owned_by", nodeOwnedAsk, "owned_by", "artifact", hushSpecRef},
+			{"tuple arm ask followed_by", nodeAnchorAsk, "followed_by", "session", followerSession},
+			{"tuple arm ask shaped", nodeAnchorAsk, "shaped", "block", openBlock},
+		}
+		// Each viewer reads in a transaction of its own, which seeds the rows as the owner, reads
+		// them as dispatch_app under that viewer and rolls back.
+		for _, reader := range []struct {
+			who    string
+			viewer model.Viewer
+			want   int
+		}{
+			{"alice, who sees HUSH", model.Viewer{Person: rlsOwner, Open: true, Sees: []string{rlsOpen, rlsHush}, AnyPrivate: true}, 1},
+			{"bob, who sees OPEN and not HUSH", model.Viewer{Person: rlsMember, Open: true, Sees: []string{rlsOpen}, AnyPrivate: true}, 0},
+		} {
+			tx, err := w.deps.Store.Pool.Begin(store.WithViewer(ctx, reader.viewer))
+			if err != nil {
+				t.Fatalf("begin %s's transaction for graph_edges' ask arms: %v", reader.who, err)
+			}
+			setLocalRole(t, tx, "none")
+			for _, write := range writes {
+				if _, err := tx.Exec(ctx, write); err != nil {
+					_ = tx.Rollback(ctx)
+					t.Fatalf("seed graph_edges' ask arms (%s): %v", write, err)
+				}
+			}
+			setLocalRole(t, tx, store.RequestRole)
+			for _, c := range cases {
+				if got := lookupRowCount(t, ctx, tx, `select 1 from graph_edges where from_kind = 'ask' and from_id = $1 and kind = $2 and to_kind = $3 and to_id = $4`, c.fromID, c.kind, c.toKind, c.toID); got != reader.want {
+					t.Errorf("%s: %s reads %d rows, want %d", c.what, reader.who, got, reader.want)
+				}
+			}
+			if err := tx.Rollback(ctx); err != nil {
+				t.Fatalf("roll back %s's transaction: %v", reader.who, err)
+			}
+		}
+	})
 	t.Run("references_hold_no_hidden_source", func(t *testing.T) {
 		target := "/api/v1/issues/" + open.issue + "/references"
 		requireNothingHidden(t, "bob's references of "+open.issue, w.asOK(t, rlsMember, http.MethodGet, target, nil, http.StatusOK).Body.String(), hidden)

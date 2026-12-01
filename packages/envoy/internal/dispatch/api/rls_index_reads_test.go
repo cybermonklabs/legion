@@ -1291,10 +1291,10 @@ var groupISearchAtACutFixture = append(slices.Clone(groupCFixture[:6]),
 // `e.payload->>'id'` with the ask's id, reads events_ask_payload_id through an owner lookup (F2,
 // group D).
 var plainIndexConditions = map[string]plainIndexCondition{
-	"api/write_advice.go const yourOpenAsksStatement #1": {form: indexFormKept, explain: groupIYourOpenAsks,
-		why: "id::text <> all($3) filters the issue's asks, which asks_issue_key reads by issue_key = $1, a leakproof texteq"},
-	"api/write_advice.go const yourOpenAsksStatement #2": {form: indexFormKept, explain: groupIYourOpenAsks,
+	"api/write_advice.go var yourOpenAsksStatement #1": {form: indexFormKept, explain: groupIYourOpenAsks,
 		why: "id::text = any($5) filters the issue's asks, which asks_issue_key reads by issue_key = $1, a leakproof texteq"},
+	"api/write_advice.go var yourOpenAsksStatement #2": {form: indexFormKept, explain: groupIYourOpenAsks,
+		why: "id::text <> all($3) filters the issue's asks, which asks_issue_key reads by issue_key = $1, a leakproof texteq"},
 	"refs/documents.go DocumentIsCited #1":                            {form: indexFormOwnerRead, why: "the removal's refusal over citations reads through store.AsOwner (plan D5)"},
 	"refs/documents.go DocumentIsCited #2":                            {form: indexFormOwnerRead, why: "the removal's refusal over citations reads through store.AsOwner (plan D5)"},
 	"refs/documents.go DocumentIsCited #3":                            {form: indexFormOwnerRead, why: "the removal's refusal over citations reads through store.AsOwner (plan D5)"},
@@ -1500,10 +1500,14 @@ func requireGraphEdgeLinksReadsKeyed(t *testing.T, database *store.Store) {
 	}{
 		{"refs.Edges into a comment, keyed at its uuid", groupCInComment},
 		{"refs.Edges out of a comment, keyed at its uuid", groupCOutComment},
+		{"refs.Edges into an ask, keyed at its uuid", groupCInAsk},
+		{"refs.Edges out of an ask, keyed at its uuid", groupCOutAsk},
 		{"refs.Edges into a component", groupCInComponent},
 		{"refs.Edges out of a component", groupCOutComponent},
 		{"refs.Edges into an issue, keyed at a text end", groupCInIssue},
 		{"refs.Edges out of an issue, keyed at a text end", groupCEdgesHolding("from graph_edges g", "out", "issue", groupCTextEnd)},
+		{"refs.Edges into a document, keyed at its ref_key", groupCEdgesHolding("from graph_edges g", "in", "artifact", fmt.Sprintf("%s-%d/sheet-%d", groupCProject, groupCRead, groupCRead))},
+		{"refs.Edges into a session, keyed at its id", groupCEdgesHolding("from graph_edges g", "in", "session", fmt.Sprintf("agent-%d", groupCRead))},
 		{"refs.Outgoing of a document, keyed at its uuid as text", groupCOutgoing},
 	} {
 		explain := *read.explain
@@ -1643,6 +1647,41 @@ var (
 			from generate_series(1, %[2]d) n`, groupCProject, groupCRows),
 		`update comments set issue_key = null, artifact_id = ('00000000-0000-4000-b000-' || right(id::text, 12))::uuid,
 			replies_to_block = 'comment/' || id::text || '#b1'`,
+		// Half the asks and their followers carry their graph node (so asks_node_address and
+		// ask_followers_node_address have rows to weigh in the tuple arm's exists probes, and
+		// graph_tuples holds ask anchored_to, owned_by, followed_by and shaped tuples), while the
+		// other half keep node_kind null (so the legacy asks and ask_followers arms weigh their
+		// rows too). Odd asks belong to their document and even asks are anchored to theirs.
+		fmt.Sprintf(`insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key)
+			select 'ask', '00000000-0000-4000-a000-' || lpad(n::text, 12, '0'), 'ask', 'project', 'live', now(), '{}'::jsonb, 0, '%[1]s'
+			from generate_series(1, %[2]d) n
+			union all
+			select 'artifact', '%[1]s-' || n || '/sheet-' || n, 'artifact', 'project', 'live', now(), '{}'::jsonb, 0, '%[1]s'
+			from generate_series(1, %[2]d) n
+			union all
+			select 'session', 'agent-' || n, 'session', 'project', 'live', now(), '{}'::jsonb, 0, null
+			from generate_series(1, %[2]d) n`, groupCProject, groupCRows/2),
+		fmt.Sprintf(`update asks set
+			issue_key = case when right(id::text, 12)::int %% 2 = 1 then null else issue_key end,
+			artifact_id = case when right(id::text, 12)::int %% 2 = 1 then ('00000000-0000-4000-b000-' || right(id::text, 12))::uuid end,
+			anchor = case when right(id::text, 12)::int %% 2 = 0 then jsonb_build_object('artifact_id', '00000000-0000-4000-b000-' || right(id::text, 12)) end,
+			node_kind = case when right(id::text, 12)::int <= %[1]d then 'ask' end,
+			node_address = case when right(id::text, 12)::int <= %[1]d then id::text end`, groupCRows/2),
+		fmt.Sprintf(`update ask_followers set node_kind = 'ask', node_address = ask_id::text
+			where right(ask_id::text, 12)::int <= %[1]d`, groupCRows/2),
+		fmt.Sprintf(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			select 'ask', '00000000-0000-4000-a000-' || lpad(n::text, 12, '0'),
+			       case when n %% 2 = 1 then 'owned_by' else 'anchored_to' end,
+			       'artifact', '%[1]s-' || n || '/sheet-' || n, now(), '{}'::jsonb, 0
+			from generate_series(1, %[2]d) n
+			union all
+			select 'ask', '00000000-0000-4000-a000-' || lpad(n::text, 12, '0'), 'followed_by',
+			       'session', 'agent-' || n, now(), '{}'::jsonb, 0
+			from generate_series(1, %[2]d) n
+			union all
+			select 'ask', '00000000-0000-4000-a000-' || lpad(n::text, 12, '0'), 'shaped',
+			       'block', '%[1]s/doc/sheet-' || n || '#b1', now(), '{}'::jsonb, 0
+			from generate_series(1, %[2]d) n`, groupCProject, groupCRows/2),
 		`update issues set parent_key = '`+groupCIssue+`' where project_key = '`+groupCProject+`' and key <> '`+groupCIssue+`'`,
 		`analyze issues`,
 		privateGraphFixture[len(privateGraphFixture)-1])
