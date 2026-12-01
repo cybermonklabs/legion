@@ -34,17 +34,17 @@ func (h *heldDisconnectLine) WithAttrs([]slog.Attr) slog.Handler { return h }
 func (h *heldDisconnectLine) WithGroup(string) slog.Handler { return h }
 
 // disconnectLineHold is how long the row's disconnect line takes to write: past the client's
-// ReconnectWait (1 s), after which nats.go dials the server again, and inside the 0.8 s to 2.8 s a
-// reconnect line's write took on a builds node whose I/O pressure was up (807147406's message).
+// ReconnectWait (1 s), after which nats.go dials the server again, so the reconnect comes while
+// the line is still being written.
 const disconnectLineHold = 2 * time.Second
 
 // A KV read waited for through BoundedOn, lost with its connection, fails with
 // ErrRequestLostWithConnection within lostRequestAfterReconnect of the reconnect while the
 // client's `envoy nats disconnected` line takes disconnectLineHold to write. nats.go runs a
-// connection's callbacks one after another on one goroutine, and DisconnectedErrCB writes that line
-// before it returns, so a reconnect that comes while the line is still being written is reported
-// only once the write ends: the read waits for the disconnect line as it waited for the reconnect
-// line before 807147406.
+// connection's callbacks one after another on one goroutine, so a line written there would hold
+// the reconnect's report, and the connection watch the read waits under, until the write ended.
+// DisconnectedErrCB hands its line to the connection's writer (callbackLines) and returns, so the
+// reconnect is reported while the line is still held.
 func TestALostRequestFailsAtTheReconnectWhileTheDisconnectLineIsHeld(t *testing.T) {
 	// Not parallel: the read must fail within 500 ms of the reconnect it times.
 	const (
