@@ -1077,10 +1077,13 @@ const PLANNERS_NODE: FocusedNode = {
 
 /** What the facts of the planner's question draw from its thread: its edit history, whose one
  *  earlier wording its control counts, and who a person's answer reaches, its follower and the
- *  issue's claimant, which its control counts. Each is the ask card's own words. */
+ *  issue's claimant, which the heading of its Recipients counts. Each is the ask card's own
+ *  words: the facts draw `AskRecipients` open, as the popover behind the card's asker draws it,
+ *  its count a heading and no control. */
 async function threadDrawn(facts: HTMLElement): Promise<void> {
   expect(await within(facts).findByText("Show 1 previous version")).toBeDefined();
-  expect(within(facts).getByRole("button", { name: "Reaches 2" })).toBeDefined();
+  const recipients = within(facts).getByRole("region", { name: "Recipients" });
+  expect(within(recipients).getByRole("heading", { name: "Reaches 2" })).toBeDefined();
 }
 
 /** Details as the page holds it around the facts: a drawer that starts shut, which `hold.open`

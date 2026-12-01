@@ -2157,9 +2157,10 @@ const FEATURES = "packages/dispatch/web/src/features";
  * (`every entry of the list of fields that hold no stored text is still a draw the walk finds`),
  * so the list cannot outlive the code it speaks for.
  */
-// INFRA-3231's R7 adds four: the page's class strings for a question's later paragraphs and
-// Define's prose (`ON_PAGE.prose`), Dispatch's own reason a rewrite failed, and Define's name of
-// the block a citation names.
+// INFRA-3231's R7 adds six: the page's class strings for a question's later paragraphs and
+// Define's prose (`ON_PAGE.prose`), Dispatch's own reason a rewrite failed, Define's name of
+// the block a citation names, and the two pieces Quote reply's Markdown of a selection is joined
+// from (`selectionMarkdown`), which a box takes as its value.
 const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string }[] = [
   {
     file: "packages/dispatch/web/src/components/DisplayMenu.tsx",
@@ -2346,6 +2347,18 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     holds:
       "the server's own reason a rewrite failed or was not applied (`TextRewrite.reason`), which Dispatch writes, or the badge's own words",
     written: "reason",
+  },
+  {
+    file: `${FEATURES}/threads/selection-markdown.ts`,
+    holds:
+      "Quote reply's Markdown of the words a reader selected, as it is being written (`selectionMarkdown`): the quote a reply or answer box takes as its value (`quoteInto`), which the page never draws as characters",
+    written: "this.text",
+  },
+  {
+    file: `${FEATURES}/threads/selection-markdown.ts`,
+    holds:
+      "the words of that Markdown an inline mark wraps (`wrapSince`): a bold's, an italic's, a link's, written back into the same quote and drawn nowhere",
+    written: "core",
   },
 ];
 
