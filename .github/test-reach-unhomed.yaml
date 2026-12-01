@@ -230,6 +230,8 @@ unhomed:
     row: "test-value-md 6a.12 release-envoy-infra's unit test step (devbox-tests-md, a release workflow's unit test step): delete; INFRA-5796"
   - finding: "variable: packages/envoy/internal/dispatch/store/session_titles_scale_test.go: DISPATCH_SESSION_TITLES_SCALE_URL"
     row: "test-value-md 9.11 TestSessionTitlesBootScale, session-titles-scale.sh's boot scale run: tool; INFRA-5796"
+  - finding: "variable: packages/envoy/internal/dispatch/store/storetest/admin_late_test.go: STORETEST_ADMIN_HOLD"
+    row: "test-value-md 9.43 TestALaterAdminConnectionEndsByTheConnectEnd: keep, run as a child under a short timeout; INFRA-5796"
   - finding: "variable: packages/envoy/internal/dispatch/store/storetest/pool_hold_test.go: STORETEST_POOL_HOLD"
     row: "test-value-md 9.17 TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool: delete; INFRA-5796"
   - finding: "variable: packages/envoy/internal/dispatch/store/storetest/teardown_bound_test.go: STORETEST_TEARDOWN_HOLD"

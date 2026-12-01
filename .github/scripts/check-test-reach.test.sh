@@ -1862,6 +1862,61 @@ check "go-early-return: fails" "$(is "$status" 1)"
 check "go-early-return: names the file, the gate's line and the variable" \
   "$(contains "$out" '^check-test-reach: variable: packages/envoy/unit/early_test.go:9: FIXTURE_EARLY: ')"
 
+echo "case: 3 - a skip on the error a value package's parse of a variable returns"
+root=$(fixture go-parse-error)
+cat > "$root/packages/envoy/unit/parse_test.go" <<'GO'
+package unit
+
+import (
+	"os"
+	"testing"
+	"time"
+)
+
+func TestHoldsForTheWaitItIsGiven(t *testing.T) {
+	wait, err := time.ParseDuration(os.Getenv("FIXTURE_HOLD"))
+	if err != nil {
+		t.Skip("FIXTURE_HOLD names no wait")
+	}
+	_ = wait
+	if err := os.WriteFile(os.DevNull, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+GO
+run_check "$root"
+check "go-parse-error: fails" "$(is "$status" 1)"
+check "go-parse-error: names the file, the gate's line and the variable" \
+  "$(contains "$out" '^check-test-reach: variable: packages/envoy/unit/parse_test.go:11: FIXTURE_HOLD: ')"
+check "go-parse-error: and reads no later err of another call as a gate" \
+  "$(is "$(grep -c 'parse_test.go' <<<"$out")" 1)"
+
+# The error of a parse that takes no read says nothing of any variable, so its skip is no gate.
+echo "case: 3 - a skip on the error of a parse of a constant"
+root=$(fixture go-parse-constant)
+cat > "$root/packages/envoy/unit/parse_constant_test.go" <<'GO'
+package unit
+
+import (
+	"strconv"
+	"testing"
+)
+
+func TestCountsTheConstant(t *testing.T) {
+	count, err := strconv.Atoi("12")
+	if err != nil {
+		t.Skip("the constant is no number")
+	}
+	if count != 12 {
+		t.Fatal("the constant")
+	}
+}
+GO
+run_check "$root"
+check "go-parse-constant: passes" "$(is "$status" 0)"
+check "go-parse-constant: reports no variable" \
+  "$(is "$(grep -c 'parse_constant_test.go' <<<"$out")" 0)"
+
 echo "case: 3 - a Bun test chosen between test and test.skip on a variable no job sets"
 root=$(fixture bun-ternary)
 cat > "$root/packages/web/ternary.test.ts" <<'TS'
