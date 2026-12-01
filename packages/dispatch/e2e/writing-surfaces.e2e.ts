@@ -6,7 +6,7 @@ import {
 
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { REF_PICKER_WORDS } from "../web/src/features/refs/ref-picker";
-import { agentRow, issueOption } from "./agents";
+import { agentRow, type FakeSession, issueOption, setLiveSessions } from "./agents";
 import {
   answerAsk,
   createIssueArtifact,
@@ -24,17 +24,20 @@ import {
   openSpec,
   selectEditorText,
 } from "./editor";
+import { listTrigger } from "./filters";
 import { askCard, inboxPane, selectRow } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
 import { expectIssuePageDrawn, focusRow } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { openedRecord, recordBox, recordEntry, threadsPath } from "./issue-page-threads";
 import { commentField, pickerRows, pickReference, refPicker } from "./ref-picker";
+import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 import {
   ANCHOR,
   type BoxWorld,
+  type CommentRecipients,
   coveredBoxes,
   DOOR_ROWS,
   expectDeliveryClaim,
@@ -70,8 +73,8 @@ import {
  *
  * The check that delivery is unchanged is held in the same rows: each box whose write delivers is
  * sent through its own send control, which its driver hands to `expectRow`, and the fake Envoy
- * listener takes exactly one frame for the party picked in it, in the mode the composer's rule
- * gives, read again once the server has settled the delivery (`expectSend`). A send can close
+ * listener takes exactly one frame per distinct recipient, in the mode the composer's rule
+ * gives, read again once the server has settled the deliveries (`expectSend`). A send can close
  * the box or end the reply a later step starts, so each driver that goes on after one waits for
  * the send to land first, and says what it waits on. Each row a driver holds is recorded
  * (`heldRows`), and every box's test ends by holding that record to the box's covered rows of
@@ -97,11 +100,12 @@ async function expectRow(
   field: Locator,
   box: DispatchWritingBox,
   write: DispatchWriting,
-  send?: SendBox
+  send?: SendBox,
+  recipients?: CommentRecipients
 ): Promise<void> {
   await expectDescription(page, field, box, write);
   await expectIssueRows(field, dispatchWritingBox(box, write).issueRows);
-  await expectDeliveryClaim(field, box, write, send);
+  await expectDeliveryClaim(field, box, write, send, recipients);
 }
 
 /** How one box is reached and driven. `seed` runs before the browser opens. */
@@ -109,6 +113,16 @@ interface Driver {
   readonly seed?: (world: BoxWorld) => Promise<void>;
   readonly drive: (page: Page, world: BoxWorld) => Promise<void>;
 }
+
+/** The dialog's other recipient, whose title does not match the shared picker query. */
+const BROADCAST_RECIPIENT: FakeSession = {
+  capabilities: ["aside", "btw", "steer"],
+  dir: "/srv/checker",
+  machine_id: "box-checker",
+  roles: [],
+  session_id: sessionIds.tester,
+  title: "Checker",
+};
 
 /** Opens the margin's composer of `kind` over the spec's anchor paragraph. */
 async function marginComposer(page: Page, kind: "Comment" | "Suggest" | "Ask"): Promise<Locator> {
@@ -337,7 +351,35 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await expect(field).toBeVisible();
       await walkBox(field, world);
       await expectRow(page, field, "broadcast", "broadcast");
+
+      await page.goto("/");
+      await page.getByRole("button", { exact: true, name: "New message" }).click();
+      const dialog = page.getByRole("dialog", { name: "New message" });
+      await listTrigger(dialog, "Recipients").click();
+      const recipients = page.getByRole("listbox", { name: "Recipients options" });
+      await recipients.getByRole("option", { exact: true, name: SESSION.title }).click();
+      await recipients
+        .getByRole("option", { exact: true, name: BROADCAST_RECIPIENT.title })
+        .click();
+      await page.keyboard.press("Escape");
+      await expect(recipients).toHaveCount(0);
+      await dialog.getByRole("button", { name: "Choose issue" }).click();
+      await issueOption(dialog, world.host).click();
+      const comment = dialog.getByRole("textbox", { name: "Broadcast message" });
+      await walkBox(comment, world);
+      // The dialog's `compositionDelivery` uses `broadcastDelivery`: both sessions take BTW, so
+      // the control defaults to BTW, and `sendIssueComment` chooses it for every mention.
+      await expect(listTrigger(dialog, "Delivery mode")).toHaveAccessibleName("Delivery mode BTW");
+      await expectRow(
+        page,
+        comment,
+        "broadcast",
+        "comment",
+        () => dialog.getByRole("button", { exact: true, name: "Send to 2" }).click(),
+        { mode: "btw", sessionIds: [SESSION.session_id, BROADCAST_RECIPIENT.session_id] }
+      );
     },
+    seed: () => setLiveSessions([SESSION, BROADCAST_RECIPIENT]),
   },
   "conversation-composer": {
     drive: async (page, world) => {

@@ -98,7 +98,7 @@ export function BroadcastComposer({
   agents: readonly Agent[];
   body: string;
   /** When an issue is picked, Send posts a comment instead of using the broadcast plan. */
-  issueComment?: { onSend: () => void; limitRefusal: string | null };
+  issueComment?: { issueKey: string; onSend: () => void; limitRefusal: string | null };
   composed: ComposedBroadcast;
   /** Whether the reader opened the recipients past their "+N"; the page holds it. */
   chosenOpen?: boolean;
@@ -286,6 +286,7 @@ export function BroadcastComposer({
         body={body}
         className="text-sm narrow-or-short:mt-0 narrow-or-short:max-h-32 narrow-or-short:min-h-16! narrow-or-short:field-sizing-content short:max-h-16"
         held={held}
+        issueKey={issueComment?.issueKey}
         label="Broadcast message"
         labelClassName="mt-2 block w-full narrow-or-short:order-1 narrow-or-short:col-span-full narrow-or-short:mt-0 short:col-span-2"
         labelHidden

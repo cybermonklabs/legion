@@ -552,7 +552,11 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
           issueComment={
             commentOwner === undefined
               ? undefined
-              : { limitRefusal: commentLimit, onSend: sendIssueComment }
+              : {
+                  issueKey: commentOwner.issueKey,
+                  limitRefusal: commentLimit,
+                  onSend: sendIssueComment,
+                }
           }
           issuePicker={
             <AgentIssuePicker
