@@ -305,7 +305,9 @@ func readBoundaryCodes(fset *token.FileSet, root string, pkg *testtypes.Package)
 	var rows []string
 	for _, f := range pkg.Files {
 		writes := map[ast.Expr]bool{}
+		dispatchCodes := make(map[types.Object]bool)
 		ast.Inspect(f, func(n ast.Node) bool {
+			rememberDispatchResponseCode(pkg.Info, n, dispatchCodes)
 			switch n := n.(type) {
 			case *ast.AssignStmt:
 				if n.Tok == token.ASSIGN {
@@ -340,6 +342,9 @@ func readBoundaryCodes(fset *token.FileSet, root string, pkg *testtypes.Package)
 		ast.PreorderStack(f, nil, func(n ast.Node, stack []ast.Node) bool {
 			if x, ok := n.(ast.Expr); ok && writes[x] {
 				return true // still visit the expression's operands
+			}
+			for _, r := range dispatchCodeReads(pkg.Info, n, dispatchCodes) {
+				sites = append(sites, site{"Dispatch", r})
 			}
 			for _, check := range boundaryChecks {
 				boundary := check.name

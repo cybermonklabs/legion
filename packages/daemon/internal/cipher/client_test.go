@@ -927,6 +927,8 @@ func TestEnrollWithAValidBodyMissingEnrollmentIDNamesItWithNoWrappedNil(t *testi
 }
 
 func TestEnrollRefusalsCarryTheCodeAndPermanence(t *testing.T) {
+	claimed := podEnrollment
+	claimed.Claim = plannerClaim
 	for _, tc := range []struct {
 		status       int
 		code         string
@@ -944,7 +946,7 @@ func TestEnrollRefusalsCarryTheCodeAndPermanence(t *testing.T) {
 	} {
 		broker, c := newIssuedClient(t)
 		broker.enrollAnswers = []enrollAnswer{{status: tc.status, body: `{"code":"` + tc.code + `","error":"why"}`}}
-		_, err := c.Enroll(context.Background(), podEnrollment)
+		_, err := c.Enroll(context.Background(), claimed)
 		var api *APIError
 		if !errors.As(err, &api) {
 			t.Fatalf("%d: err %v is not an *APIError", tc.status, err)
@@ -952,6 +954,12 @@ func TestEnrollRefusalsCarryTheCodeAndPermanence(t *testing.T) {
 		if api.Status != tc.status || api.Code != tc.code || api.Message != "why" || api.Permanent() != tc.permanent || IsPermanent(err) != tc.permanent ||
 			api.TokenExpired() != tc.tokenExpired {
 			t.Fatalf("%d %s: %+v permanent=%t tokenExpired=%t", tc.status, tc.code, api, api.Permanent(), api.TokenExpired())
+		}
+		broker.mu.Lock()
+		calls := len(broker.enrollReqs)
+		broker.mu.Unlock()
+		if calls != 1 {
+			t.Errorf("%d %s: the broker was called %d times, want one call with no compatibility retry", tc.status, tc.code, calls)
 		}
 	}
 }

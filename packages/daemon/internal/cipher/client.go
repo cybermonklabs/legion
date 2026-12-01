@@ -508,7 +508,7 @@ func (b enrollmentBody) withoutNewFields() enrollmentBody {
 func refusesAnUnknownField(status int, raw []byte, cut bool) bool {
 	var api *APIError
 	return errors.As(refusal(status, raw, cut), &api) &&
-		fault.Broker(fault.BrokerEnroll, status, api.Code, api.Message) == fault.Transient
+		fault.BrokerEnrollUnknownField(status, api.Code, api.Message)
 }
 
 type enrollmentAnswer struct {

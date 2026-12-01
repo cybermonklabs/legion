@@ -986,6 +986,9 @@ func TestClientReturnsDispatchErrorForCoded4xx(t *testing.T) {
 	if dispatchErr.Status != http.StatusConflict || dispatchErr.Code != "ISSUE_CLOSED" || dispatchErr.Message != "issue is closed" {
 		t.Fatalf("Dispatch error = %#v, want 409 ISSUE_CLOSED", dispatchErr)
 	}
+	if got := dispatchErr.Error(); got != "ISSUE_CLOSED: issue is closed" {
+		t.Errorf("error text = %q, want the code followed by the message", got)
+	}
 }
 
 func TestClientReturnsDispatchErrorFor5xx(t *testing.T) {
@@ -1001,6 +1004,9 @@ func TestClientReturnsDispatchErrorFor5xx(t *testing.T) {
 	}
 	if dispatchErr.Status != http.StatusServiceUnavailable || dispatchErr.Code != "" || dispatchErr.Message != "maintenance" {
 		t.Fatalf("Dispatch error = %#v, want 503 with no code", dispatchErr)
+	}
+	if got := dispatchErr.Error(); got != "maintenance" {
+		t.Errorf("error text = %q, want the message alone", got)
 	}
 }
 

@@ -752,8 +752,5 @@ func Unreachable(err error) bool {
 }
 
 func (e *Error) Error() string {
-	if e.Code == "" {
-		return e.Message
-	}
-	return e.Code + ": " + e.Message
+	return fault.FormatDispatchError(e.Code, e.Message)
 }

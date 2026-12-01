@@ -90,6 +90,14 @@ const (
 
 func DispatchAccepted(status int) bool { return accepted(status) }
 
+// FormatDispatchError keeps the message alone when the wire answer has no code.
+func FormatDispatchError(code, message string) string {
+	if code == "" {
+		return message
+	}
+	return code + ": " + message
+}
+
 // Dispatch sorts the same refusal differently for each operation. In
 // particular, a route missing during rollout must not discard a publication
 // that will succeed once the new Dispatch starts answering.
