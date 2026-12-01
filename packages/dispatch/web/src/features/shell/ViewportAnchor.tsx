@@ -75,12 +75,17 @@ interface Snapshot extends AnchorRow, Place {
   /** The window's offset immediately before a commit in which this component holds the
    *  browser's own anchoring off for the window (`holdNativeAnchoring`), else null. */
   windowTop: number | null;
+  /** The top of the box the host named immediately before the commit (`boxMovedSince`), else
+   *  null where the rows scroll in the document. */
+  boxTop: number | null;
 }
 
 /** The page's control row (`components/ControlRow.tsx`) a press of the reader's is live in, on a
  *  control of that row or at its root (`pressMadeIn`), and the row's top, in viewport pixels,
  *  immediately before the commit: the reader's place in that press's commit (`pressedRow`). */
 interface PressedRow {
+  /** The top of the box the host named immediately before the commit, as `Snapshot`'s is. */
+  boxTop: number | null;
   row: Element;
   top: number;
 }
@@ -137,6 +142,9 @@ interface HeldPlace {
   inner: { element: Element; top: number } | null;
   scrollTop: number;
   top: number;
+  /** The top of the box the host named that `top` and `inner`'s top were measured against
+   *  (`followBox`). */
+  boxTop: number;
 }
 
 /** What names a place for `keepPlace` to keep: the row the reader's hand, the host or the place
@@ -933,6 +941,7 @@ export class ViewportAnchor extends Component<
       inner,
       scrollTop: scroller.scrollTop,
       top: row.getBoundingClientRect().top,
+      boxTop: box.top,
     };
   }
 
@@ -1018,17 +1027,30 @@ export class ViewportAnchor extends Component<
 
   /** The kept top of the row `id` (with an element kept in it, the row's top that puts that
    *  element back at its own: `held`), while it is still the place the reader saw: the box
-   *  the host named has not moved since, or moved only because the browser pulled it back to
-   *  its end (`pulledBack`), and the row is still in the group it was saved in. Null otherwise,
-   *  and the caller measures the row. */
+   *  the host named has not scrolled since, or scrolled only because the browser pulled it back
+   *  to its end (`pulledBack`), and the row is still in the group it was saved in. A move of the
+   *  box itself on the page since moves the kept top with it (`followBox`). Null otherwise, and
+   *  the caller measures the row. */
   private heldTop(id: string, group: string | null): number | null {
     const held = this.held;
     const scroller = this.scrollerElement();
     if (held === null || scroller === null) return null;
     const unmoved =
       held.scrollTop === scroller.scrollTop || this.pulledBack(held.scrollTop, scroller);
-    const holds = held.id === id && held.group === group && unmoved;
-    return holds ? held.top : null;
+    if (held.id !== id || held.group !== group || !unmoved) return null;
+    this.followBox(held);
+    return held.top;
+  }
+
+  /** Moves the tops `held` keeps, the row's and `inner`'s, by as far as the box the host named
+   *  has moved on the page since they were measured (`boxMovedSince`): the box carried the row
+   *  with it, so its place in the box is where the reader still sees it. */
+  private followBox(held: HeldPlace): void {
+    const moved = this.boxMovedSince(held.boxTop);
+    if (moved === 0) return;
+    held.top += moved;
+    if (held.inner !== null) held.inner.top += moved;
+    held.boxTop += moved;
   }
 
   /** True when `scroller` sits at its end at a lower offset than `savedAt`, the one it was at
@@ -1054,7 +1076,9 @@ export class ViewportAnchor extends Component<
   private restampHeld(id: string, from: number, to: number): void {
     const held = this.held;
     const scroller = this.scrollerElement();
-    if (held === null || scroller === null || held.id !== id || held.top !== from) return;
+    if (held === null || scroller === null) return;
+    this.followBox(held);
+    if (held.id !== id || held.top !== from) return;
     held.scrollTop = scroller.scrollTop;
     held.top = to;
     if (held.inner !== null) held.inner.top += to - from;
@@ -1145,6 +1169,27 @@ export class ViewportAnchor extends Component<
     if (scroller === null) window.scrollBy(0, delta);
     else scroller.scrollTop += delta;
     this.ownScroll.move(before, scrolledBy(scroller));
+  }
+
+  /** The top of the box the host named, in viewport pixels, else null where the rows scroll in
+   *  the document. */
+  private boxTop(): number | null {
+    return this.scrollerElement()?.getBoundingClientRect().top ?? null;
+  }
+
+  /** How far the box the host named moved on the page since its top stood at `before`, `0` where
+   *  the rows scroll in the document. A line drawn above the box moves the box and every row in
+   *  it down together: that is no change of height above a row in the list, so neither a commit
+   *  (`putPlaceBack`) nor a place kept from before it (`followBox`) makes it up, since scrolling
+   *  the box would carry the row up inside the box, under its sticky head, which moved down with
+   *  the box. Measured on the project List at 390x664: the notice above the table grew by the
+   *  line that says its read has not settled, with that line's Retry, as the selection bar went,
+   *  and with the box scrolled to keep the row the reader marked last at its place on screen, the
+   *  sticky head covered that row's checkbox, so the bar's hand-off put the focus on the table
+   *  instead. */
+  private boxMovedSince(before: number | null): number {
+    if (before === null) return 0;
+    return (this.boxTop() ?? before) - before;
   }
 
   /** Moves the box the host named by `delta`, a scroll the host makes of that box itself, as the
@@ -1261,6 +1306,7 @@ export class ViewportAnchor extends Component<
     // it was kept in was relocated rather than shifted.
     const scroller = this.scrollerElement();
     if (scroller === null || this.groupOf(element) !== held.group) return;
+    this.followBox(held);
     const offset = scroller.scrollTop;
     const holds = held.scrollTop === offset || this.pulledBack(held.scrollTop, scroller);
     if (!holds && !this.ownsBox) return;
@@ -1813,7 +1859,7 @@ export class ViewportAnchor extends Component<
     if (root === null || !pressArmed()) return null;
     const row = controlIn(this.scrollerElement() ?? document, CONTROL.controlRow);
     if (row === null || root.contains(row) || !pressMadeIn(row)) return null;
-    return { row, top: row.getBoundingClientRect().top };
+    return { boxTop: this.boxTop(), row, top: row.getBoundingClientRect().top };
   }
 
   /** The row the reader's hand is on and where it stands before the commit, with the rows a
@@ -1866,6 +1912,7 @@ export class ViewportAnchor extends Component<
       top,
       via: current.via,
       windowTop,
+      boxTop: this.boxTop(),
     };
   }
 
@@ -1889,11 +1936,12 @@ export class ViewportAnchor extends Component<
   /** Puts the row `snapshot` measured back at its top, less the space the rows a press of the
    *  reader's took away from above it freed and more the space the rows such a press brought in
    *  above it take, once the commit is in: every other change of height above it in that commit,
-   *  growing or shrinking, is made up for. Where a press took the row itself away, the row that
-   *  stands in for it (`standIn`) is put back the same way. Where the window scrolls the rows and
-   *  the browser moved it in a commit whose anchoring this component held off, the window is put
-   *  back first: Firefox holds the view against the going of the rows a press took away while a
-   *  dialog's scroll lock is on (`useDialog`), `overflow-anchor: none` on the root and the body
+   *  growing or shrinking, is made up for, but a move of the box the host named itself, which
+   *  carries the row with it (`boxMovedSince`). Where a press took the row itself away, the row
+   *  that stands in for it (`standIn`) is put back the same way. Where the window scrolls the rows
+   *  and the browser moved it in a commit whose anchoring this component held off, the window is
+   *  put back first: Firefox holds the view against the going of the rows a press took away while
+   *  a dialog's scroll lock is on (`useDialog`), `overflow-anchor: none` on the root and the body
    *  notwithstanding, and moved the window 730 px up at 390 px when the Inbox's Decline dialog
    *  went with its row. Once the rows a press took away have gone, or the rows it brought in have
    *  come, a place kept for the hand's row (`held`) that is another row than the one put back -
@@ -1918,7 +1966,8 @@ export class ViewportAnchor extends Component<
     if (group !== undefined && element.getAttribute(group) !== place.group) return;
     const freed = this.freedAbove(element, place.leaving);
     const brought = this.broughtAbove(root, element, snapshot.listBefore);
-    const top = place.top - freed + brought;
+    const boxMoved = this.boxMovedSince(snapshot.boxTop);
+    const top = place.top - freed + brought + boxMoved;
     const delta = element.getBoundingClientRect().top - top;
     // Whether the rows a press of the reader's took away or brought in moved this row.
     const pressMoved = freed > 0 || brought > 0;
@@ -1928,7 +1977,7 @@ export class ViewportAnchor extends Component<
     // made in it, so a control it finds whole and leaves cut was cut by that scroll alone.
     const wholeBefore = delta !== 0 && this.focusSight(element)?.whole === true;
     if (delta !== 0) this.scrollBy(delta);
-    this.restampHeld(place.id, place.top, top);
+    this.restampHeld(place.id, place.top + boxMoved, top);
     // The rows the press took away moved every row after them up, and the rows it brought in moved
     // every row after them down, as the press asked, and a place kept for another row is the place
     // it had before they went or came: the resize this commit makes of the list would put that row
@@ -1949,13 +1998,13 @@ export class ViewportAnchor extends Component<
 
   /** Puts the control row a press of the reader's was made in (`pressedRow`) back at its top once
    *  the commit is in, so what the press changed below it moves nothing above it, and a change
-   *  above it is made up for. The place kept for the hand's row (`held`) is let go: the commit
-   *  moved that row with the list, as the press asked, and a resize after it must not put the row
-   *  back (`contentResized`). */
-  private keepPressedRow({ row, top }: PressedRow): void {
+   *  above it is made up for, but a move of the box itself (`boxMovedSince`). The place kept for
+   *  the hand's row (`held`) is let go: the commit moved that row with the list, as the press
+   *  asked, and a resize after it must not put the row back (`contentResized`). */
+  private keepPressedRow({ boxTop, row, top }: PressedRow): void {
     this.keepPlace(null);
     if (!row.isConnected) return;
-    const delta = row.getBoundingClientRect().top - top;
+    const delta = row.getBoundingClientRect().top - top - this.boxMovedSince(boxTop);
     if (delta !== 0) this.scrollBy(delta);
   }
 

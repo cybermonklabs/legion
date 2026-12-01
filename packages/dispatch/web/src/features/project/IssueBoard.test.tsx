@@ -3002,20 +3002,13 @@ test("board: writing - a lane drop whose chosen write lands after the question c
   const reads = spyOn(api, "getIssue").mockResolvedValue(core1Read());
   const hook = renderMoves(queryClient);
   try {
-    let moved: Promise<void> = Promise.resolve();
-    await act(async () => {
-      moved = hook.result.current.moveCardToLane("CORE-1", "in_progress", 0, 1);
-      await settle();
-    });
-    await act(async () => {
-      hook.result.current.question?.choose("include_children");
-      await settle();
-    });
-    expect(hook.result.current.question?.writing).toBe("include_children");
-    await act(async () => {
-      hook.result.current.question?.close();
-      await moved;
-    });
+    await chooseAndClose(
+      hook,
+      () => hook.result.current.moveCardToLane("CORE-1", "in_progress", 0, 1),
+      {
+        whileWriting: () => expect(hook.result.current.question?.writing).toBe("include_children"),
+      }
+    );
     expect(boardMovesPending(queryClient)).toBe(0);
     expect(patchIssue).not.toHaveBeenCalled();
 
@@ -3460,19 +3453,7 @@ test("board: writing - a card moved again after its question closed with the cha
     .mockResolvedValue(patched);
   const hook = renderMoves(queryClient);
   try {
-    let moved: Promise<void> = Promise.resolve();
-    await act(async () => {
-      moved = hook.result.current.moveCard("CORE-1", "in_progress", 1);
-      await settle();
-    });
-    await act(async () => {
-      hook.result.current.question?.choose("include_children");
-      await settle();
-    });
-    await act(async () => {
-      hook.result.current.question?.close();
-      await moved;
-    });
+    await chooseAndClose(hook, () => hook.result.current.moveCard("CORE-1", "in_progress", 1));
     // The reader moves CORE-1 again, below Bravo in Todo.
     let again: Promise<void> = Promise.resolve();
     await act(async () => {
@@ -3518,19 +3499,7 @@ test("board: writing - a card moved again on a board opened after the reader lef
   const first = renderMoves(queryClient);
   let leaveReopened = () => {};
   try {
-    let moved: Promise<void> = Promise.resolve();
-    await act(async () => {
-      moved = first.result.current.moveCard("CORE-1", "in_progress", 1);
-      await settle();
-    });
-    await act(async () => {
-      first.result.current.question?.choose("include_children");
-      await settle();
-    });
-    await act(async () => {
-      first.result.current.question?.close();
-      await moved;
-    });
+    await chooseAndClose(first, () => first.result.current.moveCard("CORE-1", "in_progress", 1));
     // The reader leaves the board, opens it again, and moves CORE-1 below Bravo in Todo there.
     first.unmount();
     const reopened = renderMoves(queryClient);
@@ -3579,19 +3548,7 @@ test("board: writing - a place that lands once its question closed leaves the re
   const reads = spyOn(api, "getIssue").mockResolvedValue(core1Read());
   const hook = renderMoves(queryClient);
   try {
-    let moved: Promise<void> = Promise.resolve();
-    await act(async () => {
-      moved = hook.result.current.moveCard("CORE-1", "in_progress", 1);
-      await settle();
-    });
-    await act(async () => {
-      hook.result.current.question?.choose("include_children");
-      await settle();
-    });
-    await act(async () => {
-      hook.result.current.question?.close();
-      await moved;
-    });
+    await chooseAndClose(hook, () => hook.result.current.moveCard("CORE-1", "in_progress", 1));
     // The reader moves Bravo, and Dispatch refuses it.
     await act(() => hook.result.current.moveCard("CORE-2", "todo", 0));
     expect(hook.result.current.error).toBe("not your project");
@@ -3906,19 +3863,7 @@ test("board: writing - a chosen write that lands once the board has gone and its
   const reads = spyOn(api, "getIssue").mockResolvedValue(core1Read());
   const hook = renderMoves(queryClient);
   try {
-    let moved: Promise<void> = Promise.resolve();
-    await act(async () => {
-      moved = hook.result.current.moveCard("CORE-1", "in_progress", 1);
-      await settle();
-    });
-    await act(async () => {
-      hook.result.current.question?.choose("include_children");
-      await settle();
-    });
-    await act(async () => {
-      hook.result.current.question?.close();
-      await moved;
-    });
+    await chooseAndClose(hook, () => hook.result.current.moveCard("CORE-1", "in_progress", 1));
     hook.unmount();
     queryClient.removeQueries({ queryKey, exact: true });
 
