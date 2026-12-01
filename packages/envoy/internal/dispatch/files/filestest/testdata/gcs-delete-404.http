@@ -1,0 +1,24 @@
+HTTP/2 404 
+content-type: application/json; charset=UTF-8
+vary: Origin
+vary: X-Origin
+cache-control: no-cache, no-store, max-age=0, must-revalidate
+expires: Mon, 01 Jan 1990 00:00:00 GMT
+pragma: no-cache
+x-goog-gcs-base-ts: 1a232b0ad33
+content-length: 319
+server: UploadServer
+
+{
+  "error": {
+    "code": 404,
+    "message": "No such object: example-bucket/in/infra-4892/delete-probe-20261201173924",
+    "errors": [
+      {
+        "message": "No such object: example-bucket/in/infra-4892/delete-probe-20261201173924",
+        "domain": "global",
+        "reason": "notFound"
+      }
+    ]
+  }
+}

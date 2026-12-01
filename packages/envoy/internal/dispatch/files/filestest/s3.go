@@ -14,11 +14,13 @@ import (
 )
 
 // S3 is one bucket behind S3's REST shape on loopback, enough of it for files.S3: HEAD and GET on
-// the bucket and its objects, PUT, and the XML error bodies the SDK turns into typed errors. A HEAD
-// of a missing key answers a bare 404 with no NoSuchKey, as S3 does. A PUT is refused unless its
-// x-amz-checksum-sha256 header is the SHA-256 of its body: S3 refuses a body that does not match
-// the checksum it was sent, and this fake also refuses one sent with none, so a store that stopped
-// sending the hash fails here rather than in production.
+// the bucket and its objects, PUT, DELETE, and the XML error bodies the SDK turns into typed
+// errors. A HEAD of a missing key answers a bare 404 with no NoSuchKey, as S3 does, and a DELETE
+// answers 204 with no body whether or not the bucket held the key, as S3 does (the real
+// S3-compatible server of internal/tests3 answers TestS3AgainstAnS3CompatibleServer's deletes in
+// CI). A PUT is refused unless its x-amz-checksum-sha256 header is the SHA-256 of its body: S3
+// refuses a body that does not match the checksum it was sent, and this fake also refuses one sent
+// with none, so a store that stopped sending the hash fails here rather than in production.
 type S3 struct {
 	mu       sync.Mutex
 	bucket   string
@@ -101,9 +103,10 @@ func (f *S3) Requests() []string {
 	return append([]string(nil), f.requests...)
 }
 
-// Deny makes every object call (HEAD, GET, PUT) answer 403 AccessDenied, what S3 sends a caller
-// whose grant lacks s3:ListBucket for a missing key, or any key with no grant at all; HeadBucket
-// still answers. A store must read that as a failure, never as an absent object.
+// Deny makes every object call (HEAD, GET, PUT, DELETE) answer 403 AccessDenied, what S3 sends a
+// caller whose grant lacks s3:ListBucket for a missing key, s3:DeleteObject for a delete, or any
+// key with no grant at all; HeadBucket still answers. A store must read that as a failure, never
+// as an absent object.
 func (f *S3) Deny() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -161,6 +164,9 @@ func (f *S3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.objects[key] = memoryObject{mime: r.Header.Get("Content-Type"), body: body}
 		w.Header().Set("ETag", `"fake"`)
 		w.WriteHeader(http.StatusOK)
+	case http.MethodDelete:
+		delete(f.objects, key)
+		w.WriteHeader(http.StatusNoContent)
 	default:
 		writeS3Error(w, http.StatusMethodNotAllowed, "MethodNotAllowed", r.Method)
 	}

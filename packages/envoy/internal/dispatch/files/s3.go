@@ -183,9 +183,25 @@ func (s *S3) Healthy(ctx context.Context) error {
 	return nil
 }
 
+// Delete removes the object under sha, within WriteTimeout. S3 answers DeleteObject 204 whether
+// or not it held the key; an S3-compatible server that answers 404 for a key it does not hold
+// (NoSuchKey, or a bare NotFound) has the object gone too, and that answers nil. A missing bucket
+// (NoSuchBucket) and a caller without s3:DeleteObject (AccessDenied) are failures.
+func (s *S3) Delete(ctx context.Context, sha string) error {
+	ctx, cancel := context.WithTimeout(ctx, WriteTimeout)
+	defer cancel()
+	key := Key(sha)
+	if _, err := s.client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(key)}); err != nil && !isNotFound(err) {
+		return fmt.Errorf("delete object %s: %w", key, err)
+	}
+	return nil
+}
+
 // isNotFound reports whether err is S3 saying the key is absent. HeadObject answers a missing key
 // with a bare 404 (NotFound), GetObject with NoSuchKey; a caller without s3:ListBucket gets
-// AccessDenied for both, which is a store failure, not an absence.
+// AccessDenied for both, which is a store failure, not an absence. DeleteObject has no error of
+// its own in the SDK's model, so a server's 404 to it reaches here untyped, its code NoSuchKey
+// from the body or NotFound from a bare status; NoSuchBucket is a store failure here too.
 func isNotFound(err error) bool {
 	var missing *types.NoSuchKey
 	if errors.As(err, &missing) {
@@ -196,5 +212,5 @@ func isNotFound(err error) bool {
 		return true
 	}
 	var apiErr smithy.APIError
-	return errors.As(err, &apiErr) && apiErr.ErrorCode() == "NotFound"
+	return errors.As(err, &apiErr) && (apiErr.ErrorCode() == "NotFound" || apiErr.ErrorCode() == "NoSuchKey")
 }

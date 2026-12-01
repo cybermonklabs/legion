@@ -24,6 +24,9 @@ type Querier interface {
 	// Acquire takes one connection the caller holds until it releases it: where a pass keeps
 	// its advisory lock, which Postgres scopes to the session that took it.
 	Acquire(ctx context.Context) (*pgxpool.Conn, error)
+	// Begin opens a transaction: the one in which BackfillRows clears a row under its hash's
+	// lock (moveRow).
+	Begin(ctx context.Context) (pgx.Tx, error)
 }
 
 // backfillLock is the advisory lock one pass of BackfillRows or RestoreRows holds for its run, so
@@ -120,17 +123,59 @@ func (r *PassReport) fail(out io.Writer, id string, err error) {
 	fmt.Fprintf(out, "FAILED version %s: %v\n", id, err)
 }
 
+// PassOptions is what a caller sets for one run of BackfillRows, RestoreRows or VerifyRows, an
+// argument of each call rather than a package variable, so tests that run beside each other each
+// pass their own. Production passes the zero value.
+type PassOptions struct {
+	// BetweenReadAndWrite, when set, is called on the pass's goroutine with each row's version
+	// id, after the pass read what it acts on and before it acts: BackfillRows after it read the
+	// row's bytes and before it puts them in the store; RestoreRows after it read the object and
+	// before it writes the bytes into the row; VerifyRows after its listing named the row and
+	// before it reads the object. A test deletes the row or removes its object there.
+	BetweenReadAndWrite func(ctx context.Context, versionID string)
+}
+
+func (o PassOptions) betweenReadAndWrite(ctx context.Context, versionID string) {
+	if o.BetweenReadAndWrite != nil {
+		o.BetweenReadAndWrite(ctx, versionID)
+	}
+}
+
+// rowHoldsHash reads whether the version $1 is live and still holds the hash $2. A version a
+// delete took since a pass read it is marked deleted and holds no hash, its tombstone having
+// cleared it (migration 20261201174845_artifact_versions_deleted), and a row that is gone holds
+// nothing.
+const rowHoldsHash = `select exists (select from artifact_versions where id = $1 and sha256 = $2 and deleted_at is null)`
+
+// rowReader is what rowStillHoldsHash reads through: the pool, or the move's transaction.
+type rowReader interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// rowStillHoldsHash reads rowHoldsHash of the version id and the hash sha.
+func rowStillHoldsHash(ctx context.Context, db rowReader, id, sha string) (bool, error) {
+	var holds bool
+	if err := db.QueryRow(ctx, rowHoldsHash, id, sha).Scan(&holds); err != nil {
+		return false, fmt.Errorf("read the version again: %w", err)
+	}
+	return holds, nil
+}
+
 // BackfillRows moves every file version that still holds its bytes in Postgres into store, oldest
 // first, one row at a time (moveRow): it writes the object, reads it back against the hash, and
-// only then clears the row, in one update that clears only a row still holding them. A row it
-// cannot move (a store failure, a row whose bytes do not hash to its hash) is named in the report
-// and passed over, so one bad row does not hold every newer one; a run stopped anywhere leaves
-// each row either done or untouched, and the next run picks up what is left. The server keeps
-// serving a row from its bytes until they are cleared. A database failure, or a cancelled context,
-// stops the pass with that error. A server process with no bucket serves a file only from its
-// row, so backfill-files runs this only while no live server process lacks one (cmd/dispatch,
-// bucketlessProcesses); RestoreRows and VerifyRows take no bytes out of a row and run beside one.
-func BackfillRows(ctx context.Context, pool Querier, store Store, out io.Writer) (PassReport, error) {
+// only then clears the row, in one update that clears only a row still holding them and the hash.
+// A row it cannot move (a store failure, a row whose bytes do not hash to its hash) is named in the
+// report and passed over, so one bad row does not hold every newer one; a run stopped anywhere
+// leaves each row either done or untouched, and the next run picks up what is left. A row a
+// delete took between its read and its clear is no failure, whether the clear found it deleted or
+// the store failed the Put or the read-back: the move owes its hash's removal again, so any object
+// it wrote leaves the store once no version holds the hash, and no run leaves an object of a
+// deleted hash that no owed removal names. The server keeps serving a row from its bytes until
+// they are cleared. A database failure, or a cancelled context, stops the pass with that error. A
+// server process with no bucket serves a file only from its row, so backfill-files runs this only
+// while no live server process lacks one (cmd/dispatch, bucketlessProcesses); RestoreRows and
+// VerifyRows take no bytes out of a row and run beside one.
+func BackfillRows(ctx context.Context, pool Querier, store Store, out io.Writer, options PassOptions) (PassReport, error) {
 	release, err := acquire(ctx, pool)
 	if err != nil {
 		return PassReport{}, err
@@ -151,6 +196,7 @@ func BackfillRows(ctx context.Context, pool Querier, store Store, out io.Writer)
 			report.fail(out, version.id, errors.New("the row records no sha256 to store its bytes under"))
 			continue
 		}
+		options.betweenReadAndWrite(ctx, version.id)
 		cleared, err := moveRow(ctx, pool, store, version.id, *version.sha, version.mime, body)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -160,8 +206,8 @@ func BackfillRows(ctx context.Context, pool Querier, store Store, out io.Writer)
 			continue
 		}
 		if !cleared {
-			// Cleared between the read and the update; the object is in the store either way, and
-			// nothing here counts it twice.
+			// Cleared by another run since the read, or deleted since it, its hash owed its
+			// removal again whether or not the object was written: nothing here counts it.
 			continue
 		}
 		report.Done++
@@ -170,33 +216,89 @@ func BackfillRows(ctx context.Context, pool Querier, store Store, out io.Writer)
 	}
 }
 
+// clearRowBytes clears the bytes of the version $1 where it still holds them and still holds the
+// hash $2 they were stored under.
+const clearRowBytes = `update artifact_versions set content = null where id = $1 and content is not null and sha256 = $2`
+
 // moveRow writes one row's bytes to the store, reads them back and checks the hash, and only then
-// clears the row, in one update that clears only a row still holding them. It reports whether
-// this call cleared the row.
+// clears the row (clearRowBytes), in a transaction that takes the hash's lock first (LockHash), so
+// the clear and the removal pass take turns on the hash. It reports whether this call cleared the
+// row. Once the Put has been tried, every outcome goes through that transaction: where the clear
+// finds nothing to clear, or the Put or the read-back failed, it reads the row again
+// (rowStillHoldsHash). A row a delete took since its read holds no hash, and its hash is owed its
+// removal again (OweRemovals) in the same transaction, which commits, and the call answers no
+// failure: a Put that failed may still have written the object, a pass may have removed the
+// object before the Put wrote it back, and owing a hash no version holds is always safe, since
+// the pass reads the hash's holders before it deletes. A row that still holds the hash owes
+// nothing: one another run cleared answers no failure, and the store's failure of one still
+// holding its bytes is answered as it was.
 func moveRow(ctx context.Context, pool Querier, store Store, id, sha, mime string, body []byte) (bool, error) {
 	if got := SHA256(body); got != sha {
 		return false, fmt.Errorf("row records sha256 %s but its bytes hash to %s", sha, got)
 	}
-	if err := store.Put(ctx, sha, mime, body); err != nil {
-		return false, err
+	// writeErr is the store's failure once the Put was tried: the Put's own, or the read-back's.
+	writeErr := store.Put(ctx, sha, mime, body)
+	if writeErr == nil {
+		if err := Verify(ctx, store, sha); err != nil {
+			writeErr = fmt.Errorf("read back: %w", err)
+		}
 	}
-	if err := Verify(ctx, store, sha); err != nil {
-		return false, fmt.Errorf("read back: %w", err)
-	}
-	tag, err := pool.Exec(ctx, `update artifact_versions set content = null where id = $1 and content is not null`, id)
-	if err != nil {
+	// failed answers a database failure of the transaction, after the store's where it had one.
+	failed := func(err error) (bool, error) {
+		if writeErr != nil {
+			return false, fmt.Errorf("%w; read the row again after it: %v", writeErr, err)
+		}
 		return false, fmt.Errorf("clear bytes: %w", err)
 	}
-	return tag.RowsAffected() > 0, nil
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return failed(err)
+	}
+	defer tx.Rollback(ctx)
+	if err := LockHash(ctx, tx, sha); err != nil {
+		return failed(err)
+	}
+	cleared := false
+	if writeErr == nil {
+		tag, err := tx.Exec(ctx, clearRowBytes, id, sha)
+		if err != nil {
+			return failed(err)
+		}
+		cleared = tag.RowsAffected() > 0
+	}
+	if !cleared {
+		holds, err := rowStillHoldsHash(ctx, tx, id, sha)
+		if err != nil {
+			return failed(err)
+		}
+		if holds {
+			// Nothing written in this transaction, which rolls back.
+			return false, writeErr
+		}
+		if err := OweRemovals(ctx, tx, []string{sha}); err != nil {
+			return failed(err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return failed(err)
+	}
+	return cleared, nil
 }
+
+// writeRowBytes writes the bytes $2 into the version $1 where it holds none and still holds the
+// hash $3 the pass read the object under: a version a delete took since holds no hash, and gets
+// no bytes.
+const writeRowBytes = `update artifact_versions set content = $2 where id = $1 and content is null and sha256 = $3`
 
 // RestoreRows is the rollback: it reads every file version whose bytes have left Postgres back
 // from store, verified against the row's hash, and writes the bytes into the row, in one update
-// that fills only a row still empty. Once it has run, a server with no store configured, or an
-// image from before the store existed, serves every file from its row again; the objects stay in
-// the bucket, and a later BackfillRows moves the rows out once more. A row whose object is missing
-// or wrong is named and passed over.
-func RestoreRows(ctx context.Context, pool Querier, store Store, out io.Writer) (PassReport, error) {
+// that fills only a row still empty that still holds the hash it read (writeRowBytes). Once it has
+// run, a server with no store configured, or an image from before the store existed, serves every
+// file from its row again; the objects stay in the bucket, and a later BackfillRows moves the rows
+// out once more. A row whose object is missing or wrong is named and passed over, unless the row
+// no longer holds the hash when it is read again: a row a delete took since its read is passed
+// over and counted as no failure, its object gone or going with the delete.
+func RestoreRows(ctx context.Context, pool Querier, store Store, out io.Writer, options PassOptions) (PassReport, error) {
 	release, err := acquire(ctx, pool)
 	if err != nil {
 		return PassReport{}, err
@@ -218,14 +320,22 @@ func RestoreRows(ctx context.Context, pool Querier, store Store, out io.Writer) 
 			if ctx.Err() != nil {
 				return report, ctx.Err()
 			}
-			report.fail(out, version.id, err)
+			holds, holdsErr := rowStillHoldsHash(ctx, pool, version.id, *version.sha)
+			if holdsErr != nil {
+				return report, fmt.Errorf("version %s: %w", version.id, holdsErr)
+			}
+			if holds {
+				report.fail(out, version.id, err)
+			}
 			continue
 		}
-		tag, err := pool.Exec(ctx, `update artifact_versions set content = $2 where id = $1 and content is null`, version.id, body)
+		options.betweenReadAndWrite(ctx, version.id)
+		tag, err := pool.Exec(ctx, writeRowBytes, version.id, body, *version.sha)
 		if err != nil {
 			return report, fmt.Errorf("version %s: write bytes back: %w", version.id, err)
 		}
 		if tag.RowsAffected() == 0 {
+			// Filled by another run since the read, or deleted: nothing to restore either way.
 			continue
 		}
 		report.Done++
@@ -236,8 +346,10 @@ func RestoreRows(ctx context.Context, pool Querier, store Store, out io.Writer) 
 
 // VerifyRows reads back every file version whose bytes have left Postgres and checks each object
 // against the row's hash, changing nothing. A row still holding its bytes is not checked here;
-// BackfillRows checks it when it moves it.
-func VerifyRows(ctx context.Context, pool Querier, store Store, out io.Writer) (PassReport, error) {
+// BackfillRows checks it when it moves it. A row whose object is missing or wrong is read again
+// before it counts as a failure: a row a delete took since the listing no longer holds the hash,
+// its object gone or going with the delete, and is passed over as no failure.
+func VerifyRows(ctx context.Context, pool Querier, store Store, out io.Writer, options PassOptions) (PassReport, error) {
 	rows, err := pool.Query(ctx, `
 		select v.id::text, v.sha256
 		from artifact_versions v
@@ -258,11 +370,18 @@ func VerifyRows(ctx context.Context, pool Querier, store Store, out io.Writer) (
 	}
 	var report PassReport
 	for _, r := range pending {
+		options.betweenReadAndWrite(ctx, r.id)
 		if err := Verify(ctx, store, r.sha); err != nil {
 			if ctx.Err() != nil {
 				return report, ctx.Err()
 			}
-			report.fail(out, r.id, err)
+			holds, holdsErr := rowStillHoldsHash(ctx, pool, r.id, r.sha)
+			if holdsErr != nil {
+				return report, fmt.Errorf("version %s: %w", r.id, holdsErr)
+			}
+			if holds {
+				report.fail(out, r.id, err)
+			}
 			continue
 		}
 		report.Done++

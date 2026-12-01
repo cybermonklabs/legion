@@ -1,7 +1,9 @@
 package filestest
 
 import (
+	"bytes"
 	"crypto/md5"
+	_ "embed"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -21,13 +23,15 @@ import (
 )
 
 // GCS is one bucket behind the Cloud Storage JSON API on loopback, enough of it for files.GCS:
-// an object's metadata and media read, and a one-request multipart upload, with the error bodies
-// GCS sends. As GCS does, it answers a missing object and a missing bucket alike, 404 notFound,
-// told apart only by the message. It is stricter than GCS where the store's guarantees rest on
-// what it sends: an upload is refused unless it is a single multipart request, carries
-// ifGenerationMatch=0 (the store never overwrites) and holds the body's CRC32C and MD5 in its
-// metadata, each matching the body, so a store that stopped sending any of them fails here rather
-// than in production.
+// an object's metadata and media read, a one-request multipart upload and an object's delete,
+// with the error bodies GCS sends. As GCS does, it answers a missing object and a missing bucket
+// alike, 404 notFound, told apart only by the message. A delete is answered as Cloud Storage
+// answered one (testdata/README.md): the captured 204 for an object the bucket held, and the
+// captured 404 for one it did not, naming the object asked for. It is stricter than GCS where the
+// store's guarantees rest on what it sends: an upload is refused unless it is a single multipart
+// request, carries ifGenerationMatch=0 (the store never overwrites) and holds the body's CRC32C
+// and MD5 in its metadata, each matching the body, so a store that stopped sending any of them
+// fails here rather than in production.
 type GCS struct {
 	mu       sync.Mutex
 	url      string
@@ -57,9 +61,9 @@ func (f *GCS) ClientOptions() []option.ClientOption {
 	return []option.ClientOption{option.WithEndpoint(f.url + "/storage/v1/"), option.WithoutAuthentication()}
 }
 
-// Grant limits the caller's permissions on the bucket to permissions
-// ("storage.objects.get", "storage.objects.create"): a call needing any other answers 403, as GCS
-// answers a principal its IAM policy does not grant. No call makes no permission held.
+// Grant limits the caller's permissions on the bucket to permissions ("storage.objects.get",
+// "storage.objects.create", "storage.objects.delete"): a call needing any other answers 403, as
+// GCS answers a principal its IAM policy does not grant. No call makes no permission held.
 func (f *GCS) Grant(permissions ...string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -130,6 +134,22 @@ func (f *GCS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeGCSObject(w, bucket, key, object)
+	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/storage/v1/b/"):
+		bucket, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/storage/v1/b/"), "/o/")
+		if bucket != f.bucket {
+			writeGCSError(w, false, http.StatusNotFound, "notFound", "The specified bucket does not exist.")
+			return
+		}
+		if !f.allowed("storage.objects.delete") {
+			writeGCSError(w, false, http.StatusForbidden, "forbidden", "caller does not have storage.objects.delete access to the Google Cloud Storage object. Permission 'storage.objects.delete' denied on resource (or it may not exist).")
+			return
+		}
+		if _, held := f.objects[key]; !held {
+			deleteMissing.write(w, capturedObject, bucket+"/"+key)
+			return
+		}
+		delete(f.objects, key)
+		deleted.write(w)
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/upload/storage/v1/b/"):
 		bucket, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/upload/storage/v1/b/"), "/o")
 		if bucket != f.bucket {
@@ -174,6 +194,69 @@ func (f *GCS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (f *GCS) allowed(permission string) bool {
 	return f.granted == nil || f.granted[permission]
+}
+
+// capturedObject is the bucket and object the captured 404's message names
+// (testdata/gcs-delete-404.http), which the bucket replaces with the ones a delete asked for, as
+// Cloud Storage writes them.
+const capturedObject = "example-bucket/in/infra-4892/delete-probe-20261201173924"
+
+var (
+	//go:embed testdata/gcs-delete-204.http
+	deletedCapture []byte
+	//go:embed testdata/gcs-delete-404.http
+	deleteMissingCapture []byte
+
+	// deleted is Cloud Storage's answer to the delete of an object it held, and deleteMissing
+	// its answer to the delete of one it did not (testdata/README.md).
+	deleted       = readCapture("gcs-delete-204.http", deletedCapture, "")
+	deleteMissing = readCapture("gcs-delete-404.http", deleteMissingCapture, capturedObject)
+)
+
+// capturedAnswer is one answer of Cloud Storage as a capture of testdata holds it.
+type capturedAnswer struct {
+	status int
+	header http.Header
+	body   string
+}
+
+// readCapture reads raw, the capture testdata/<name> holds: the status line and the headers as
+// curl -D wrote them, a blank line, then the body, which must hold names where names is not
+// empty. Its Content-Length is left out, since a body whose names are replaced is another length.
+// A capture that does not read so panics: every test of a delete would be answered from it.
+func readCapture(name string, raw []byte, names string) capturedAnswer {
+	head, body, ok := bytes.Cut(raw, []byte("\n\n"))
+	lines := strings.Split(string(head), "\n")
+	status := strings.Fields(lines[0])
+	if !ok || len(status) < 2 {
+		panic(fmt.Sprintf("filestest: testdata/%s holds no status line and headers before a blank line", name))
+	}
+	answer := capturedAnswer{header: http.Header{}, body: string(body)}
+	var err error
+	if answer.status, err = strconv.Atoi(status[1]); err != nil {
+		panic(fmt.Sprintf("filestest: testdata/%s: status line %q: %v", name, lines[0], err))
+	}
+	for _, line := range lines[1:] {
+		field, value, ok := strings.Cut(line, ":")
+		if !ok {
+			panic(fmt.Sprintf("filestest: testdata/%s: header line %q holds no colon", name, line))
+		}
+		answer.header.Add(field, strings.TrimSpace(value))
+	}
+	answer.header.Del("Content-Length")
+	if names != "" && !strings.Contains(answer.body, names) {
+		panic(fmt.Sprintf("filestest: testdata/%s: the body does not name %s", name, names))
+	}
+	return answer
+}
+
+// write answers the capture with each of oldNew's pairs replaced in its body (strings.NewReplacer).
+func (a capturedAnswer) write(w http.ResponseWriter, oldNew ...string) {
+	for field, values := range a.header {
+		w.Header()[field] = append([]string(nil), values...)
+	}
+	w.WriteHeader(a.status)
+	_, _ = io.WriteString(w, strings.NewReplacer(oldNew...).Replace(a.body))
 }
 
 // uploadMetadata is the part of an object resource an upload's first part carries that the

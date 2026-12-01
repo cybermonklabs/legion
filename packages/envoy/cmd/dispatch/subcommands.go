@@ -466,7 +466,7 @@ func backfillFiles(ctx context.Context, args []string, databaseURL, bucket strin
 	case *restore:
 		pass, verb = files.RestoreRows, "restored"
 	}
-	report, err := pass(ctx, database.Pool, fileStore, out)
+	report, err := pass(ctx, database.Pool, fileStore, out, files.PassOptions{})
 	fmt.Fprintf(out, "backfill-files: %s=%d bytes=%d failed=%d\n", verb, report.Done, report.Bytes, len(report.Failed))
 	if err != nil {
 		fmt.Fprintf(out, "backfill-files: stopped: %v\n", err)

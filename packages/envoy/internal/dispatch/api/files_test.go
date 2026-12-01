@@ -222,7 +222,7 @@ func TestAClearedRowIsAnsweredByWhatTheStoreSays(t *testing.T) {
 	// The store answers but holds no object under the row's hash: data a retry never brings
 	// back, named as such, 500.
 	memory.SetFailure(nil)
-	memory.Delete(version.Version.SHA256)
+	memory.Drop(version.Version.SHA256)
 	missing := dispatchRequest(t, handler, http.MethodGet, route, nil, "alice")
 	if missing.Code != http.StatusInternalServerError || responseCode(t, missing) != "FILE_MISSING" {
 		t.Fatalf("serve a version whose object is gone: status=%d body=%s, want 500 FILE_MISSING", missing.Code, missing.Body.String())

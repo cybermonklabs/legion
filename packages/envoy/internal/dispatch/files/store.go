@@ -6,7 +6,8 @@
 // the bytes in the row, as every deployment did before the store existed, and a row that still
 // holds bytes is served from the row whichever store is configured, so the backfill
 // (BackfillRows) can move rows one at a time while the server runs, and RestoreRows can put them
-// back.
+// back. A delete of a file owes the removal of each hash it clears (OweRemovals), and the removal
+// pass (RemovalPass) deletes a hash's object once no version holds the hash.
 package files
 
 import (
@@ -24,8 +25,12 @@ import (
 const MaxObjectSize = 25 << 20
 
 const (
-	// WriteTimeout bounds one Put: the upload route calls it with no connection or lock held,
-	// and a bucket that never answers must fail the upload rather than hold its goroutine.
+	// WriteTimeout bounds one Put or Delete: the upload route's first Put runs with no
+	// connection or lock held, and a bucket that never answers must fail the upload rather than
+	// hold its goroutine. It also bounds the calls made while a transaction holds a hash's lock
+	// (LockHash): the removal pass's delete and an upload's second Put (KeepForUpload), so
+	// nothing that waits behind that lock, or behind the owed row a pass holds under it, waits
+	// much longer than this.
 	WriteTimeout = 30 * time.Second
 	// OpenTimeout bounds the time to a Get's first byte. The body that follows is read at the
 	// client's pace and bounded only by the request's own context.
@@ -58,6 +63,12 @@ type Store interface {
 	Get(ctx context.Context, sha string) (*Object, error)
 	// Healthy answers nil when the store can be reached with the credentials it holds.
 	Healthy(ctx context.Context) error
+	// Delete removes the object stored under sha. A store that holds no object under sha
+	// answers nil: the object is gone, which is what the caller asked for, so a removal tried
+	// again after a failure that hid its success is a success. Any other error is a store
+	// failure, after which the object may or may not stand. Only the removal pass calls it
+	// (RemovalPass), once no version holds sha.
+	Delete(ctx context.Context, sha string) error
 }
 
 // Key is the object key a file is stored under: its hash below one prefix, so the bucket's
