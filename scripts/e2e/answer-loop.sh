@@ -1411,37 +1411,30 @@ await_turn() {
 # lower-cased>, which must exist already (internal/runtime/tmux/spawn.go, workspaceDir): the
 # workflow's outbox provisions it for an issue it admits, and it admits no rig issue (none has the
 # `legion` label).
-# provision_workspace ISSUE provisions it as an issue pod's two init containers do, with the branch
-# daemon's own `legion workspace-init`: `fetch` fills the store pass's feed from GitHub once (no
-# repository cache), under an installation token of the implement App for the smoke repository
-# alone, `contents: read`, in a 0600 file removed as soon as the fetch ends; `provision` then makes
-# the shared clone at <state>/repos/github.com/<owner>/<repo> and the issue's workspace on
-# legion/<ISSUE> from main, its clone's credential helper the one a tmux daemon gives every clone it
-# provisions and rewrites at boot (workspace.GitHubCredentialHelper, `!legion git-credential`).
+# provision_workspace ISSUE provisions it as an issue pod's one init container does, with the branch
+# daemon's own `legion workspace-init provision` (packages/daemon/cmd/legion/workspace_init.go):
+# it fills the shared clone at <state>/repos/github.com/<owner>/<repo> from GitHub, with no
+# repository cache, under an installation token of the implement App for the smoke repository
+# alone, `contents: read`, in a 0600 file (LEGION_PROVISION_TOKEN_FILE) removed as soon as the
+# provision ends, and makes the issue's workspace on legion/<ISSUE> from main, its clone's
+# credential helper the one a tmux daemon gives every clone it provisions and rewrites at boot
+# (workspace.GitHubCredentialHelper, `!legion git-credential`).
 # Claims-only, a spec has no repository and the runtime makes <state>/workspaces/<issue> itself.
-# The fetch and the provisioning log to $evidence/logs/workspaces-<store>.log.
+# The provisioning logs to $evidence/logs/workspaces-<store>.log.
 provision_workspace() {
-  local issue=$1 feed=$work/feed-$store dir log=$evidence/logs/workspaces-$store.log out code
+  local issue=$1 dir log=$evidence/logs/workspaces-$store.log out code
   [ "$mode" = workflow ] || return 0
   dir=$state/workspaces/$repo/${issue,,}
   [ ! -d "$dir" ] || return 0
-  if [ ! -d "$feed/$repo.git" ]; then
-    rm -f "$work/provision-token"
-    mint_provision_token "$work/provision-token" ||
-      fail "could not mint the implement App's installation token on $repo for the workspaces' fetch"
-    code=0
-    env -u LEGION_REPOSITORY_CACHE_URL -u LEGION_REPOSITORY_CACHE_TOKEN_FILE "PATH=$daemon_path" "TMPDIR=$work/tmp" \
-      "LEGION_PROVISION_TOKEN_FILE=$work/provision-token" \
-      "$work/branch/legion" workspace-init fetch --repo "$repo" --feed "$feed" >>"$log" 2>&1 || code=$?
-    rm -f "$work/provision-token"
-    [ "$code" = 0 ] || fail "legion workspace-init fetch --repo $repo exited $code; see $log"
-    note "fetched $repo into the $store pass's feed $feed: $(grep '^workspace-init fetch:' "$log" | tail -1)"
-  fi
+  rm -f "$work/provision-token"
+  mint_provision_token "$work/provision-token" ||
+    fail "could not mint the implement App's installation token on $repo for the workspace's fetch"
   code=0
-  out=$(env -u LEGION_PROVISION_TOKEN_FILE -u LEGION_REPOSITORY_CACHE_URL -u LEGION_REPOSITORY_CACHE_TOKEN_FILE \
-    "PATH=$daemon_path" "TMPDIR=$work/tmp" \
+  out=$(env -u LEGION_REPOSITORY_CACHE_URL -u LEGION_REPOSITORY_CACHE_TOKEN_FILE \
+    "PATH=$daemon_path" "TMPDIR=$work/tmp" "LEGION_PROVISION_TOKEN_FILE=$work/provision-token" \
     "$work/branch/legion" workspace-init provision --issue "$issue" --repo "$repo" --default-branch main --root "$state" \
-    --credential-helper '!legion git-credential' --feed "$feed" 2>&1) || code=$?
+    --credential-helper '!legion git-credential' 2>&1) || code=$?
+  rm -f "$work/provision-token"
   printf '%s\n' "$out" >>"$log"
   [ "$code" = 0 ] || fail "legion workspace-init provision --issue $issue exited $code: $(tail -1 <<<"$out")"
   # Its last line names the directory it provisioned, which must be the one spawn.go looks in.
@@ -3879,8 +3872,10 @@ check_a16() {
     recorded_hit "$file" "$text" || printf '%s\n' "$line"
   done <<<"$hits")
   local test_out tests='^(TestAnswerOffersTheLoopToolsAndNoOther|TestAnswerRefusesAToolAddedInTheConfigurationDirectory)$'
-  printf '   $ go test -v -run %q ./internal/answer/\n' "$tests"
-  test_out=$(cd "$root/packages/daemon" && go test -v -run "$tests" ./internal/answer/ 2>&1) || true
+  # The two tests run the pinned Oh My Pi (testbin.OMP), which refuses on GitHub Actions unless
+  # LEGION_TEST_OMP names it: the run's own, omp_bin.
+  printf '   $ LEGION_TEST_OMP=%s go test -v -run %q ./internal/answer/\n' "$omp_bin" "$tests"
+  test_out=$(cd "$root/packages/daemon" && LEGION_TEST_OMP=$omp_bin go test -v -run "$tests" ./internal/answer/ 2>&1) || true
   printf '%s\n' "$test_out"
   if [ -z "$unrelated" ] && grep -q '^--- PASS: TestAnswerOffersTheLoopToolsAndNoOther ' <<<"$test_out" &&
     grep -q '^--- PASS: TestAnswerRefusesAToolAddedInTheConfigurationDirectory ' <<<"$test_out" &&
