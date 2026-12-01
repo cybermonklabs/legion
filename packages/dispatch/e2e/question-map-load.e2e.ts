@@ -71,6 +71,7 @@ import {
   putIssueState,
   rotateLiveSockets,
 } from "./api";
+import { issueReferenceName } from "./reference-surfaces";
 import { expect, type Page, type Request, type Response, test } from "./test";
 import { watchTraffic } from "./traffic";
 import { asUser } from "./users";
@@ -801,7 +802,11 @@ test("unknown event types refresh only their issue over eight events per minute"
     );
     await page.goto(`/issues/${shown.key}/conversation`);
     const turns = page.getByRole("list", { name: "Conversation turns" });
-    await expect(turns).toContainText("Changed reference");
+    // The reference to `changed` draws its status mark and its key, its title in its accessible
+    // name, so the title each read of it brings is read through that name.
+    const changedReference = (title: string) =>
+      turns.getByRole("link", { exact: true, name: issueReferenceName({ ...changed, title }) });
+    await expect(changedReference(changed.title)).toBeVisible();
     await expect(turns).toContainText("Unrelated cached question?");
     await expect(turns).toContainText("Unrelated cached comment.");
     await expect(turns).toContainText("Unrelated cached block.");
@@ -860,7 +865,7 @@ test("unknown event types refresh only their issue over eight events per minute"
       await expect.poll(() => rewritten.length).toBe(index + 1);
       // Observe the entire refresh window, including delayed family reads, rather than ending when the first reference text changes.
       await delay(SETTLE_MS);
-      await expect(turns).toContainText(`Changed reference ${index}`);
+      await expect(changedReference(`Changed reference ${index}`)).toBeVisible();
       await expect.poll(() => quietFor(0)).toBe(true);
       rows.push({ event: index, at, reads: gets.slice(start) });
     }
@@ -894,7 +899,7 @@ test("unknown event types refresh only their issue over eight events per minute"
     await patchIssue(changed.key, { title: "Known correction after resume" }, BOB);
     // Keep the refresh timers running for their full window to prove a known correction still reaches the reopened reader.
     await delay(SETTLE_MS);
-    await expect(turns).toContainText("Known correction after resume");
+    await expect(changedReference("Known correction after resume")).toBeVisible();
   } finally {
     await alice.close();
   }

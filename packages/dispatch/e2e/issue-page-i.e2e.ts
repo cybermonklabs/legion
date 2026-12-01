@@ -33,6 +33,7 @@ import {
   createIssue,
   createMessage,
   createProject,
+  createProjectDocument,
   getArtifact,
   getArtifactText,
   getAsk,
@@ -45,6 +46,7 @@ import {
   listIssueMessages,
   listMyReplies,
   patchIssue,
+  renameArtifact,
   resolveComment,
 } from "./api";
 import { countDocumentSockets, cursorLabel } from "./editor";
@@ -334,16 +336,45 @@ async function enterNode(
     .toBe(true);
 }
 
-/** Makes the project CITED and an issue of it whose title runs past a phone's line, and answers
- *  that issue's key, for a document of the seeded project to cite. */
-async function seedCitedIssue(): Promise<string> {
-  await createProject({ key: "CITED", name: "Cited issues" });
-  const cited = await createIssue({
-    force: true,
-    project: "CITED",
-    title: "A cited issue of another project, whose title runs past a phone's line",
-  });
-  return cited.key;
+/** Makes the project CITED and a document of it named each of `names`, and answers each
+ *  document's address, for a document of the seeded project to cite. Each document is written as
+ *  `d<n>` and then renamed, and a rename moves no slug, so its address stays short while the
+ *  editor draws its whole name in the address's place once the read of it answers. The project is
+ *  another, so nothing the page reads before the editor opens has the names in hand. */
+async function seedCitedDocuments(names: readonly string[]): Promise<string[]> {
+  await createProject({ key: "CITED", name: "Cited documents" });
+  const addresses: string[] = [];
+  for (const [index, name] of names.entries()) {
+    const { artifact } = await createProjectDocument("CITED", {
+      content: `# Cited document ${index + 1}\n\nWhat it says.\n`,
+      name: `d${index + 1}`,
+    });
+    await renameArtifact(artifact.id, { name });
+    addresses.push(`dispatch://CITED/artifact/${artifact.slug}`);
+  }
+  return addresses;
+}
+
+/** Makes one document of CITED whose name runs past a phone's line (`seedCitedDocuments`), and
+ *  answers its address. */
+async function seedCitedDocument(): Promise<string> {
+  const [cited] = await seedCitedDocuments([
+    "A cited document of another project, whose name runs past a phone's line",
+  ]);
+  if (cited === undefined) throw new Error("the seed wrote no cited document");
+  return cited;
+}
+
+/** Makes sixty documents of CITED whose names run long (`seedCitedDocuments`), and answers their
+ *  addresses, for the words above a statement to cite ten to a paragraph. Each address is shorter
+ *  than the name the editor draws in its place, so the words grow as the names are drawn. */
+async function seedSixtyCitedDocuments(): Promise<string[]> {
+  return seedCitedDocuments(
+    Array.from(
+      { length: 60 },
+      (_, index) => `A cited document of another project, number ${index + 1}, whose name runs long`
+    )
+  );
 }
 
 /** The kinds a row draws no tag for, because they are the conversation's own words rather than
@@ -1817,33 +1848,33 @@ test("a row that edits a statement is no taller than the window, and the page ar
 // sideways. Prose wraps, a run with no space in it too, and a wide block scrolls sideways inside
 // itself alone, as the document's reading view draws it. On a real spec at 390 by 664, Enter on a
 // plain statement opened a box whose words were 414 px wide in a 320 px one. Read in this row's
-// 350 px box before the fix, two things were wider than it. A reference the editor draws as its
-// issue's title is one line of up to 24em, 384 px, that nothing held to its line, and in a bullet
-// it starts 30 px in: 414 px. A note's title is an item of the note's header, which held this
-// path, a run with no space in it, at its whole width, 862 px, since the editor's `break-word`
-// gives the run no place to break while the header sizes it. No seed cites an issue in a bullet
-// or titles a block with such a run, and no row read the editor at a phone's width, so no row met
-// it.
-// SLOW(>=2s): a seeded issue, an issue of another project and a spec citing it, a load waited on
-// until the focus lands, then End and Enter, waited on until the editor draws the cited issue's
-// name.
+// 350 px box before the fix, two things were wider than it. A reference the editor draws by a
+// long name is one line of up to 24em, 384 px, that nothing held to its line, and in a bullet it
+// starts 30 px in: 414 px. A note's title is an item of the note's header, which held this path,
+// a run with no space in it, at its whole width, 862 px, since the editor's `break-word` gives
+// the run no place to break while the header sizes it. No seed cited a long-named target in a
+// bullet or titled a block with such a run, and no row read the editor at a phone's width, so no
+// row met it. The bullet here cites a document, which the editor draws by its whole name.
+// SLOW(>=2s): a seeded issue, a document of another project written and renamed and a spec citing
+// it, a load waited on until the focus lands, then End and Enter, waited on until the editor draws
+// the cited document's name.
 test("a row's editor on a phone does not scroll sideways, and its words wrap @phone @phone-only", async ({
   browser,
 }) => {
   await phase(browser, seedNoChildren, async (page) => {
     await page.setViewportSize({ height: 664, width: 390 });
-    // The cited issue is another project's, so its name is drawn once the editor's read of it
+    // The cited document is another project's, so its name is drawn once the editor's read of it
     // answers, as in the row of the names a document cites.
-    const cited = await seedCitedIssue();
+    const cited = await seedCitedDocument();
     const spec = await createIssue({
       force: true,
       project: PROJECT,
       spec: [
-        "# A plain statement under a cited issue and a path",
+        "# A plain statement under a cited document and a path",
         "",
         "## Problem",
         "",
-        `- dispatch://${cited}`,
+        `- ${cited}`,
         "",
         `:::callout{#n-path kind="note" title="${UNBROKEN_PATH}"}`,
         "The note's own words.",
@@ -1863,7 +1894,7 @@ test("a row's editor on a phone does not scroll sideways, and its words wrap @ph
     const box = nodeRow(page, statement).first().locator("[data-editor-box]");
     await expect(
       box.locator("a.dispatch-reference"),
-      "the row's editor draws no name for the cited issue"
+      "the row's editor draws no name for the cited document"
     ).toBeVisible();
     await nextFrames(page);
     const drawn = await box.evaluate((element) => {
@@ -1892,18 +1923,19 @@ test("a row's editor on a phone does not scroll sideways, and its words wrap @ph
 
 // The same ruling's other half: a wide block the node itself holds is still whole by its own
 // scroll, so a box held to its width cuts none of it. A note is the block that holds a table - a
-// statement holds paragraphs alone (`pmdoc/schema/blocks.json`) - and this one names an issue too,
-// whose title is what widened the box at f5d49c35, while the table already scrolled inside itself.
-// SLOW(>=2s): a seeded issue, an issue of another project and a spec citing it, a load waited on
-// until the focus lands, then End and Enter, waited on until the editor draws the cited issue's
-// name, a scroll of the editor's box waited on until it stops with the table's middle on screen,
-// and a scroll of the table waited on until its last column shows.
+// statement holds paragraphs alone (`pmdoc/schema/blocks.json`) - and this one cites a document
+// too, which the editor draws by its whole name, as wide as the reference that widened the box at
+// f5d49c35, while the table already scrolled inside itself.
+// SLOW(>=2s): a seeded issue, a document of another project written and renamed and a spec citing
+// it, a load waited on until the focus lands, then End and Enter, waited on until the editor draws
+// the cited document's name, a scroll of the editor's box waited on until it stops with the
+// table's middle on screen, and a scroll of the table waited on until its last column shows.
 test("a table a row's editor holds scrolls sideways inside itself, and the box around it does not @phone @phone-only", async ({
   browser,
 }) => {
   await phase(browser, seedNoChildren, async (page) => {
     await page.setViewportSize({ height: 664, width: 390 });
-    const cited = await seedCitedIssue();
+    const cited = await seedCitedDocument();
     const columns = Array.from({ length: 16 }, (_, index) => index + 1);
     const spec = await createIssue({
       force: true,
@@ -1918,7 +1950,7 @@ test("a table a row's editor holds scrolls sideways inside itself, and the box a
         ":::",
         "",
         ':::callout{#n-table kind="note"}',
-        `The note names dispatch://${cited} and lists what it found in sixteen columns.`,
+        `The note names ${cited} and lists what it found in sixteen columns.`,
         "",
         `| ${columns.map((column) => `column ${column}`).join(" | ")} |`,
         `| ${columns.map(() => "---").join(" | ")} |`,
@@ -1933,7 +1965,7 @@ test("a table a row's editor holds scrolls sideways inside itself, and the box a
     const box = nodeRow(page, note).first().locator("[data-editor-box]");
     await expect(
       box.locator("a.dispatch-reference"),
-      "the row's editor draws no name for the cited issue"
+      "the row's editor draws no name for the cited document"
     ).toBeVisible();
     const table = box.locator("table");
     await expect(table, "the row's editor draws no table in the note").toHaveCount(1);
@@ -1974,8 +2006,8 @@ test("a table a row's editor holds scrolls sideways inside itself, and the box a
     // wheel over it is the box's, not the table's. The reader brings the table there with the
     // wheel too, over the editor's box, which scrolls inside itself. A script's scroll does not do
     // it: once the editor's drawing settles, the row puts the node's block at the box's top again
-    // (`refocusWhenSettled`, 200 ms after the cited issue's name is drawn), which a reader's wheel
-    // stops and a script's scroll does not. On a slow machine that second placing undid the
+    // (`refocusWhenSettled`, 200 ms after the cited document's name is drawn), which a reader's
+    // wheel stops and a script's scroll does not. On a slow machine that second placing undid the
     // script's scroll before the sideways wheel reached the table (CI at db240615).
     const held = await box.boundingBox();
     const placed = await table.boundingBox();
@@ -2164,32 +2196,24 @@ test("zooming back out of a top-level row keeps that row on screen", async ({ br
 
 // The tester's finding at #4205's 861adff1, on editing in a node and "after each move the
 // focused row is on screen": the row's editor holds the statement's whole document in a box of
-// its own scroll, and the words above the statement in that document cite issues of another
+// its own scroll, and the words above the statement in that document cite targets of another
 // project, whose names the editor draws only once its reads of them answer - after the caret is
 // in. The words above grow, the box keeps the caret's block in place by scrolling itself, and the
 // window, which anchors its own scroll on what the box draws, scrolls by as much: the caret went
 // under the band at the top, at -43 px at 1440 by 900 and at -97 px at 390 by 664, and on a real
 // issue of some 160 rows the whole editing row stood above the window. The seeds' documents cite
-// nothing outside the issue's own project above a statement, so no row met it.
-// SLOW(>=2s): a whole seeded issue, sixty issues of another project and a long spec citing them,
-// a load waited on until the focus lands, then End and Enter, waited on until the editor's reads
-// of the names have answered.
+// nothing outside the issue's own project above a statement, so no row met it. Here the words
+// cite documents, each by an address shorter than the whole name the editor draws in its place.
+// SLOW(>=2s): a whole seeded issue, sixty documents of another project written and renamed and a
+// long spec citing them, a load waited on until the focus lands, then End and Enter, waited on
+// until the editor's reads of the names have answered.
 test("the caret Enter puts in a statement stays on screen while the editor draws the names its document cites", async ({
   browser,
 }) => {
   await phase(browser, seedWholeIssue, async (page) => {
-    // The cited issues are another project's, so nothing the page reads before the editor opens
-    // has their names in hand.
-    await createProject({ key: "CITED", name: "Cited issues" });
-    const cited: string[] = [];
-    for (let number = 1; number <= 60; number += 1) {
-      const issue = await createIssue({
-        force: true,
-        project: "CITED",
-        title: `A cited issue of another project, number ${number}, whose title runs long`,
-      });
-      cited.push(issue.key);
-    }
+    // The cited documents are another project's, so nothing the page reads before the editor
+    // opens has their names in hand.
+    const cited = await seedSixtyCitedDocuments();
     const spec = await createIssue(
       {
         force: true,
@@ -2200,10 +2224,7 @@ test("the caret Enter puts in a statement stays on screen while the editor draws
           "## Problem",
           "",
           ...Array.from({ length: 6 }, (_, paragraph) => [
-            `Paragraph ${paragraph + 1} cites ${cited
-              .slice(paragraph * 10, paragraph * 10 + 10)
-              .map((key) => `dispatch://${key}`)
-              .join(", ")}.`,
+            `Paragraph ${paragraph + 1} cites ${cited.slice(paragraph * 10, paragraph * 10 + 10).join(", ")}.`,
             "",
           ]).flat(),
           "## Requirements",
@@ -2260,32 +2281,24 @@ test("the caret Enter puts in a statement stays on screen while the editor draws
 
 // The box a row's editor scrolls in anchors its own scroll on the words it holds, and the window
 // anchors nothing inside it: `EditorBox` (StagedDocument.tsx) puts `overflow-anchor: none` on an
-// element around the box, not on the box. The editor draws the names of the issues a document
-// cites after the caret is in, so the words above the caret grow, and the box, anchored on the
-// words the caret is in, scrolls by as much in the same frame, so those words stay where they
-// stand. With the property on the box itself, the box anchored nothing: at 1440 by 900 the caret
-// went from 111 px down the window to 136 px, 443 px and then 597 px, for some 600 ms, until the
-// row's second look at the block (`holdEditorAtBlock`) put it back. The row above reads the caret
-// once, after that second look, so it passed with the property on either element.
-// SLOW(>=2s): a whole seeded issue, sixty issues of another project and a long spec citing them,
-// a load waited on until the focus lands, then End and Enter, and the caret read on every frame
-// for two seconds from the frame it is in the statement.
+// element around the box, not on the box. The editor draws the names of the documents a document
+// cites after the caret is in, each in place of a shorter address, so the words above the caret
+// grow, and the box, anchored on the words the caret is in, scrolls by as much in the same frame,
+// so those words stay where they stand. With the property on the box itself, the box anchored
+// nothing: at 1440 by 900 the caret went from 111 px down the window to 136 px, 443 px and then
+// 597 px, for some 600 ms, until the row's second look at the block (`holdEditorAtBlock`) put it
+// back. The row above reads the caret once, after that second look, so it passed with the
+// property on either element.
+// SLOW(>=2s): a whole seeded issue, sixty documents of another project written and renamed and a
+// long spec citing them, a load waited on until the focus lands, then End and Enter, and the caret
+// read on every frame for two seconds from the frame it is in the statement.
 test("the words the caret Enter puts in a statement stand still while the editor draws the names above them", async ({
   browser,
 }) => {
   await phase(browser, seedWholeIssue, async (page) => {
-    // The cited issues are another project's, so nothing the page reads before the editor opens
-    // has their names in hand, and the editor draws them after the caret is in.
-    await createProject({ key: "CITED", name: "Cited issues" });
-    const cited: string[] = [];
-    for (let number = 1; number <= 60; number += 1) {
-      const issue = await createIssue({
-        force: true,
-        project: "CITED",
-        title: `A cited issue of another project, number ${number}, whose title runs long`,
-      });
-      cited.push(issue.key);
-    }
+    // The cited documents are another project's, so nothing the page reads before the editor
+    // opens has their names in hand, and the editor draws them after the caret is in.
+    const cited = await seedSixtyCitedDocuments();
     const spec = await createIssue(
       {
         force: true,
@@ -2296,10 +2309,7 @@ test("the words the caret Enter puts in a statement stand still while the editor
           "## Problem",
           "",
           ...Array.from({ length: 6 }, (_, paragraph) => [
-            `Paragraph ${paragraph + 1} cites ${cited
-              .slice(paragraph * 10, paragraph * 10 + 10)
-              .map((key) => `dispatch://${key}`)
-              .join(", ")}.`,
+            `Paragraph ${paragraph + 1} cites ${cited.slice(paragraph * 10, paragraph * 10 + 10).join(", ")}.`,
             "",
           ]).flat(),
           "## Requirements",

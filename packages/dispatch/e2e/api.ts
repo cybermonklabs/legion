@@ -1010,6 +1010,17 @@ export function getArtifact(id: string, options: ApiOptions = {}) {
   return get("/api/v1/artifacts/{id}", { params: { id } }, options);
 }
 
+/** `PATCH /api/v1/artifacts/{id}`: corrects a document's name. Its slug, and so every reference
+ *  to it, stays the one its first name gave it, so a document whose address is short can be
+ *  named at any length. The route takes a person's credential alone. */
+export function renameArtifact(
+  id: string,
+  input: Body<"/api/v1/artifacts/{id}", "patch">,
+  options: ApiOptions = {}
+) {
+  return patch("/api/v1/artifacts/{id}", { body: input, params: { id } }, options);
+}
+
 /**
  * `POST /api/v1/artifacts/{id}/approval-requests`: the request that asks a person to approve the
  * document's latest settled version, with an optional summary of what they are approving.

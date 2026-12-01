@@ -1,7 +1,6 @@
 import { statusText } from "../web/src/features/project/board-model";
 import { plannerSession, reviewerSession, setLiveSessions } from "./agents";
 import {
-  baseUrl,
   createAgentMessage,
   createComment,
   createIssue,
@@ -12,6 +11,7 @@ import {
   getArtifactText,
   getIssueArtifactText,
   patchIssue,
+  renameArtifact,
   userHeaders,
 } from "./api";
 import { documentEditor } from "./editor";
@@ -243,12 +243,7 @@ test("a document's address written with its current name, which is not its slug,
   });
   expect(uploaded.artifact.slug).toBe("notes-md");
   const renamed = "launch-notes";
-  const correction = await fetch(new URL(`/api/v1/artifacts/${uploaded.artifact.id}`, baseUrl), {
-    body: JSON.stringify({ name: renamed }),
-    headers: { "Content-Type": "application/json", ...(await userHeaders("alice")) },
-    method: "PATCH",
-  });
-  expect(correction.status).toBe(200);
+  await renameArtifact(uploaded.artifact.id, { name: renamed });
   // The precondition: the read route opens the document by the name the reference writes.
   expect((await getIssueArtifactText(target.key, renamed)).markdown).toContain("warms first");
 

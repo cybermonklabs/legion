@@ -57,6 +57,7 @@ import {
   putArchitectureSource,
   putIssueState,
   putStep,
+  renameArtifact,
   requestApproval,
   resolveAsk,
   resolveComment,
@@ -2182,7 +2183,7 @@ test("a keyboard press of the history's last Show more leaves the focus in view"
   expect(failures, failures.join("; ")).toEqual([]);
 });
 
-/** The start of the title of the issue `seedApprovalUnderFirstPage` cites, which the link to it
+/** The start of the name of the document `seedApprovalUnderFirstPage` cites, which the link to it
  *  reads once the names of the references are read. */
 const CITED_TITLE = "Cited:";
 
@@ -2223,25 +2224,36 @@ async function approvalBeneathNotes(
 
 /**
  * An issue whose history's first Show more draws, as its first entry, the line of a person's
- * approval request whose question cites another issue by its address: that issue's title is long
- * enough to wrap over several lines of Details, and the person's name is no control, so the link
- * to it is the line's first control. `PAGE_SIZE` notes of the Legion daemon's, each a thread of
- * its own, are newer than the request. Answers the issue's key, the cited issue's key, and the
- * sequence of the request's `ask.opened`.
+ * approval request whose question cites a document of another issue by its address. The address
+ * is short, since a document's slug is the one its first name gave it, and the name the document
+ * is renamed to is long enough to wrap over several lines of Details, so the link is drawn short
+ * until its target's name is read and tall after. The person's name is no control, so the link is
+ * the line's first control. `PAGE_SIZE` notes of the Legion daemon's, each a thread of its own,
+ * are newer than the request. Answers the issue's key, the key of the issue the cited document is
+ * on, the document's slug, and the sequence of the request's `ask.opened`.
  */
-async function seedApprovalUnderFirstPage(): Promise<{ cited: string; key: string; seq: number }> {
+async function seedApprovalUnderFirstPage(): Promise<{
+  cited: string;
+  key: string;
+  seq: number;
+  slug: string;
+}> {
   await createProject({ key: "CORE", name: "Core" });
-  const cited = await createIssue({
-    project: "CORE",
-    title: `${CITED_TITLE} ${"a title long enough to wrap over several lines of Details ".repeat(3)}`,
+  const cited = await createIssue({ project: "CORE", title: "The cited document's issue" });
+  const { artifact: notes } = await createIssueArtifact(cited.key, {
+    content: "# Notes\n\nWhat the plan follows.\n",
+    name: "notes.md",
+  });
+  await renameArtifact(notes.id, {
+    name: `${CITED_TITLE} ${"a name long enough to wrap over several lines of Details ".repeat(3)}`,
   });
   const issue = await createIssue({
     project: "CORE",
     spec: "The plan.",
     title: "An approval request under Show more",
   });
-  const opened = await approvalBeneathNotes(issue, cited.key);
-  return { cited: cited.key, key: issue.key, seq: opened.seq };
+  const opened = await approvalBeneathNotes(issue, `${cited.key}/artifact/${notes.slug}`);
+  return { cited: cited.key, key: issue.key, seq: opened.seq, slug: notes.slug };
 }
 
 // A keyboard press of Show more hands the focus to the first control of the first entry it drew,
@@ -2250,13 +2262,14 @@ async function seedApprovalUnderFirstPage(): Promise<{ cited: string; key: strin
 // are read, then by its target's name, which can wrap over several lines and so grow the link
 // after the hand-on. Found by the tester on a running build of 9bcd9f18 with a copy of a large
 // real issue: about 120 ms after the press the focused link grew from 15 px to 51 px, and its
-// foot stood 35 px below Details' view at 1440 px, 9 px at 390. Here the names are read late, as
-// a slow answer is: the batched read of the references' names, and the cited issue's summary,
-// which names a reference to an issue, are held back until the press has landed and the focus is
+// foot stood 35 px below Details' view at 1440 px, 9 px at 390. Here the link names a document,
+// which is drawn by its whole name, and the names are read late, as a slow answer is: the batched
+// read of the references' names, and the summary of the issue the document is on, which names a
+// reference to a document of an issue, are held back until the press has landed and the focus is
 // read. The reader's own scroll puts Show more at the foot of Details' view before the press, so
 // the hand-on brings the link in by its foot.
-// SLOW(>=2s): two issues, an approval request and 20 notes written, and at each of two widths a
-// sign-in and one load of the history.
+// SLOW(>=2s): two issues, a document written and renamed, an approval request and 20 notes
+// written, and at each of two widths a sign-in and one load of the history.
 test("a keyboard press of the history's Show more keeps the reference link it focused wholly in Details' view as the link's target's long name lands and wraps it", async ({
   browser,
 }) => {
@@ -2290,7 +2303,9 @@ test("a keyboard press of the history's Show more keeps the reference link it fo
         first,
         "the press did not draw the approval request's line first, so the row proves nothing"
       ).toHaveAttribute("data-event-seq", String(seeded.seq));
-      const link = first.locator(`.dispatch-markdown a[href="/issues/${seeded.cited}"]`);
+      const link = first.locator(
+        `.dispatch-markdown a[href="/issues/${seeded.cited}/artifacts/${seeded.slug}"]`
+      );
       await expect(
         link,
         `at ${size.width} px the press did not hand the focus to the reference in the line it drew first`
@@ -2298,14 +2313,14 @@ test("a keyboard press of the history's Show more keeps the reference link it fo
       await detailsStandStill(page, `the press of ${CONTROL_LABELS.show_more}`);
       await expect(
         link,
-        "the cited issue's name landed before the press, so the row proves nothing"
+        "the cited document's name landed before the press, so the row proves nothing"
       ).not.toContainText(CITED_TITLE);
       // Read once Details' box has stood still after the press: where the hand-on left the link.
       const handed = (await boxOf(link, "the focused link")).y;
 
       names.resolve();
-      await expect(link, "the cited issue's name never landed").toContainText(CITED_TITLE);
-      await detailsStandStill(page, "the cited issue's name landing");
+      await expect(link, "the cited document's name never landed").toContainText(CITED_TITLE);
+      await detailsStandStill(page, "the cited document's name landing");
       // Two reads once Details' box has stood still for two frames: the link, and the view.
       const landed = await link.evaluate((element) => {
         const at = element.getBoundingClientRect();
@@ -2324,7 +2339,7 @@ test("a keyboard press of the history's Show more keeps the reference link it fo
       expect(landed.focused, `at ${size.width} px the focus left the link`).toBe(true);
       expect(
         landed.top >= shown.top - 1 && landed.bottom <= shown.bottom + 1,
-        `at ${size.width} px once the cited issue's name landed, the focused link stood at ${Math.round(landed.top)} to ${Math.round(landed.bottom)} px, out of Details' view (${Math.round(shown.top)} to ${Math.round(shown.bottom)})`
+        `at ${size.width} px once the cited document's name landed, the focused link stood at ${Math.round(landed.top)} to ${Math.round(landed.bottom)} px, out of Details' view (${Math.round(shown.top)} to ${Math.round(shown.bottom)})`
       ).toBe(true);
     } finally {
       names.resolve();
@@ -8663,8 +8678,8 @@ declare global {
 /**
  * Opens the issue `seedCitedIssue` writes at `?issue_page=new` as alice, who has never turned the
  * new page on, at `width` px; opens Details' Referenced by; presses `part` of the excerpt's link
- * to the issue itself (the key the link draws in a span of its own, or the link); and holds that
- * the press kept the parameter and the new page, and loaded no document.
+ * to the issue itself (the span the link holds its status mark and its key in, or the link); and
+ * holds that the press kept the parameter and the new page, and loaded no document.
  */
 async function pressLinkToItself(
   browser: Browser,
@@ -8709,11 +8724,11 @@ async function pressLinkToItself(
 
 // At 767 px and below Details covers the page, and a link pressed inside it closes Details in the
 // capture phase (`Margin.tsx`'s `closeOnLink`), before the press reaches the document. A reference
-// to a known issue is drawn as its key in a span, then its title, so a press on the key lands on
-// that span, and Details' unmount takes the span out of the link before the document hears the
-// press. The page must still follow the link in place, with `?issue_page=new` kept, and load no
-// document. SLOW(>=2s): two issues and a citing comment written, a sign-in, and one load of the
-// issue with Referenced by opened.
+// to a known issue is drawn as its status mark and its key, held on one line in a span inside the
+// link, so a press on the key lands on that span, and Details' unmount takes the span out of the
+// link before the document hears the press. The page must still follow the link in place, with
+// `?issue_page=new` kept, and load no document. SLOW(>=2s): two issues and a citing comment
+// written, a sign-in, and one load of the issue with Referenced by opened.
 test("at 390 px a press on the key of a link in Details' Referenced by to the issue itself keeps ?issue_page=new and loads no document", async ({
   browser,
 }) => {
