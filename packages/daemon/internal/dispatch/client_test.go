@@ -1377,6 +1377,15 @@ func clientWrites() []clientWrite {
 			body: `{"steps":["criteria","spec"],"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
+			method: "PutProjectController", route: "PUT /api/v1/projects/OTHER/controller",
+			call: func(ctx context.Context, client *HTTPClient) error {
+				_, err := client.PutProjectController(ctx, "OTHER", new("ses-controller"), 7)
+				return err
+			},
+			body:   `{"session":"ses-controller","revision":7,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
+			answer: `{"session":"ses-controller","written_at":"2026-11-16T23:00:00Z","revision":7}`,
+		},
+		{
 			method: "PutDesignGates", route: "PUT /api/v1/issues/OTHER-7/design-gates",
 			call: func(ctx context.Context, client *HTTPClient) error {
 				return client.PutDesignGates(ctx, "OTHER-7", []DesignGateDocument{{Step: "spec", ArtifactID: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"}})

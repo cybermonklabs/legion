@@ -154,6 +154,7 @@ func requireControllerP0Event(t *testing.T, rig *controllerAPIRig, issue model.I
 }
 
 func TestProjectControllerGrantsP0ToProvenSession(t *testing.T) {
+	t.Parallel()
 	for _, setting := range []struct {
 		name string
 		on   bool
@@ -235,6 +236,7 @@ func (rig *controllerAPIRig) requireRefusedP0Cases(t *testing.T, cases []control
 }
 
 func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
+	t.Parallel()
 	listener := newRoleRouteListener(t)
 	rig := newControllerAPIRig(t, testServerOptions{envoyURL: listener.server.URL, settle: time.Hour})
 	const project = brokerTestProject

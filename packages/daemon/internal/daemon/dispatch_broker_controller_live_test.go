@@ -25,6 +25,7 @@ import (
 // TestBrokerDaemonPublishesProjectController uses the real workflow boot, registration store and
 // outbox runner against scratch Dispatch. Every P0 attempt comes from a broker-proven role.
 func TestBrokerDaemonPublishesProjectController(t *testing.T) {
+	t.Parallel()
 	r := newDispatchBrokerRig(t, 15*time.Minute)
 	ctx := t.Context()
 	pool := isolatedOutboxPool(t)

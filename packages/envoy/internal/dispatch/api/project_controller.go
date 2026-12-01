@@ -110,6 +110,12 @@ func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) putProjectController(w http.ResponseWriter, r *http.Request) {
 	input := v2Body[projectControllerInput](r)
+	writer, err := s.requestWriter(r, input.Actor)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return
+	}
+
 	var session *string
 	if len(input.Session) == 0 || json.Unmarshal(input.Session, &session) != nil ||
 		(session != nil && (strings.TrimSpace(*session) == "" || strings.TrimSpace(*session) != *session)) {
@@ -117,11 +123,6 @@ func (s *server) putProjectController(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writer, err := s.requestWriter(r, input.Actor)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return
-	}
 	key := r.PathValue("key")
 	daemon := writer.actor.Proven && credentialProvesSession(writer.actor) &&
 		writer.actor.ID == legionDaemonSessionPrefix+key && writer.callerProject == key &&
