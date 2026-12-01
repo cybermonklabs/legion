@@ -236,12 +236,11 @@ func makeTemplate(raw string) (string, error) {
 		return "", err
 	}
 	// The terminate ends only client sessions, since the login that builds can be one that is not a
-	// superuser, and Postgres refuses such a login the end of an autovacuum worker, which has no role
-	// ("permission denied to terminate process"): a worker can visit the build its migrations have
-	// just filled. The rename below ends those workers itself: it sends each autovacuum worker in the
-	// database SIGTERM and waits for it to end (RenameDatabase, through CountOtherDBBackends). A
-	// statement here that fails names Postgres's detail and each backend still in the build, so a
-	// refusal says whose session it was.
+	// superuser, and Postgres refuses such a login the end of an autovacuum worker, which has no role,
+	// unless it holds pg_signal_autovacuum_worker ("permission denied to terminate process"): a worker
+	// can visit the build its migrations have just filled. The rename below ends those workers itself:
+	// it sends each autovacuum worker in the database SIGTERM and waits up to 5 s for it to end
+	// (RenameDatabase, through CountOtherDBBackends).
 	for _, statement := range []string{
 		"select pg_terminate_backend(pid) from pg_stat_activity where datname = '" + build + "' and pid <> pg_backend_pid() and backend_type = 'client backend'",
 		"alter database " + build + " with allow_connections false",
@@ -255,16 +254,19 @@ func makeTemplate(raw string) (string, error) {
 }
 
 // finishFailure is what makeTemplate adds to the error of a statement that finishes the build and
-// fails: Postgres's detail of failure, or "no detail" where it gives none, and the type and login
-// (<none> for a backend with none, as an autovacuum worker has) of each backend still in build
-// other than conn's own, read on conn after the failure, or the error of that read where it fails.
+// fails, so that a refusal says whose session it was: Postgres's detail of failure, and each
+// backend still in build other than conn's own, by its type and login, read on conn after the
+// failure. A worker that the rename waited 5 s for and could not end is one such backend.
+// pg_stat_activity shows a backend's type only to a login that has the privileges of its role or of
+// pg_read_all_stats, and an autovacuum worker has no role, so to a login that is not a superuser
+// such a worker reads as type not visible, login <none>.
 func finishFailure(ctx context.Context, conn *pgx.Conn, build string, failure error) string {
 	detail := "no detail"
 	var postgres *pgconn.PgError
 	if errors.As(failure, &postgres) && postgres.Detail != "" {
 		detail = "detail: " + postgres.Detail
 	}
-	rows, err := conn.Query(ctx, `select format('%s (login %s)', backend_type, coalesce(usename, '<none>'))
+	rows, err := conn.Query(ctx, `select format('%s (login %s)', coalesce(backend_type, 'type not visible'), coalesce(usename, '<none>'))
 		from pg_stat_activity where datname = $1 and pid <> pg_backend_pid() order by pid`, build)
 	if err != nil {
 		return detail + "; the backends still in the build could not be read: " + err.Error()
