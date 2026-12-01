@@ -50,7 +50,13 @@ import {
 } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
-import { type KeymapScope, takesTypedText, useKeymap, useKeymapScope } from "../shell/keymap";
+import {
+  type KeymapScope,
+  type ShortcutEffect,
+  takesTypedText,
+  useKeymap,
+  useKeymapScope,
+} from "../shell/keymap";
 import { closestMatching, focusedMatching, roveFocus } from "../shell/roving";
 import { PHONE_VIEWPORT_QUERY, READING_PANE_QUERY, useMediaQuery } from "../shell/useDialog";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
@@ -1541,9 +1547,13 @@ export function Inbox({
       // Copies the reference and moves nobody. Below 1280 px with no row open, an ask's short
       // row draws no copy control, and on it the key opens the row's reading view in the list's
       // place at the view's own control (`openFocused`), which moves the reader; a thread row
-      // there still copies from its own control. One effect is declared for the whole list, so
-      // the list's is the one that moves the reader.
-      effect: mode === "list" ? "moves the reader" : "moves nothing",
+      // there still copies from its own control. The effect is read at the press, so each press
+      // declares what it does.
+      get effect(): ShortcutEffect {
+        return mode === "list" && inHand(COPY_REF_SELECTOR) === null
+          ? "moves the reader"
+          : "moves nothing";
+      },
       id: "copy-ref",
       keys: "y",
       // An Agent row has no reference of its own - its thread is a message to a session - so
