@@ -2,17 +2,19 @@
 
 import base64
 import gzip
+import hashlib
 import io
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import copy_run_job as job
 from copy_frames import MAX_LINE_BYTES, FrameWriter, read_frames
@@ -288,6 +290,148 @@ class JobFixture(unittest.TestCase):
     def records(self):
         self.writer.end()
         return read_frames(self.output.getvalue().splitlines())
+
+
+class BunTest(JobFixture):
+    version = "9.8.7"
+    member = "package/bin/bun"
+    binary = f"#!/bin/sh\nprintf '%s\\n' '{version}'\n".encode()
+
+    def setUp(self):
+        super().setUp()
+        (self.tool / ".github").mkdir()
+        self.manifest = self.tool / ".github" / "ci-tools.yaml"
+        (self.tool / ".bun-version").write_text(self.version + "\n", encoding="ascii")
+        self.script = self.tool / "measure.sh"
+        self.script.write_text("printf '%s\\n' \"${PATH%%:*}\"\nbun --version\n", encoding="ascii")
+        self.plan["builds"] = [self.build("main"), self.build("head", self.other)]
+        for build in self.plan["builds"]:
+            build["scripts"] = [{"path": self.script.name, "args": []}]
+
+    def row(self, name, *, version=None, digest=None):
+        return (f"  - name: {name}\n"
+                f"    version: {version or self.version}\n"
+                f"    digest: {digest or hashlib.sha256(self.binary).hexdigest()}\n"
+                '    primary: ""\n'
+                "    # The registry package holds the binary.\n"
+                f'    npm_package: "@example/{name}"\n'
+                f"    npm_member: {self.member}\n")
+
+    def write_manifest(self, *rows):
+        self.manifest.write_text("tools:\n" + "".join(rows), encoding="utf-8")
+
+    def write_tarball(self, filename):
+        with tarfile.open(filename, "w:gz") as archive:
+            entry = tarfile.TarInfo(self.member)
+            entry.size = len(self.binary)
+            archive.addfile(entry, io.BytesIO(self.binary))
+
+    def execute_plan(self, run, *, machine="x86_64", fetch=None, execute=None):
+        def make_job(_plan, writer, _scratch):
+            run.writer = writer
+            return run
+
+        command = run.command
+
+        def invoke(args, **kwargs):
+            if args[0] == "curl":
+                self.assertIsNotNone(fetch, "Bun fetch was not expected")
+                return fetch(args[-1], args[args.index("--output") + 1])
+            return command(args, **kwargs)
+
+        output = io.StringIO()
+        with (patch("copy_run.decode_run_plan", return_value=self.plan),
+              patch.object(job.platform, "machine", return_value=machine),
+              patch.object(job, "installed_versions", return_value={"kind": "versions"}),
+              patch.object(job, "CopyJob", side_effect=make_job),
+              patch.object(run, "command", side_effect=invoke),
+              patch.object(run, "run", side_effect=execute) as serve):
+            status = job.main(["plan"], out=output, scratch=self.scratch)
+        return status, read_frames(output.getvalue().splitlines()), serve
+
+    def test_installs_the_machine_pin_and_puts_it_first_on_each_scripts_path(self):
+        self.write_manifest(self.row("bun-linux-x64"), self.row("bun-linux-aarch64"))
+        for machine, row in (("x86_64", "bun-linux-x64"), ("aarch64", "bun-linux-aarch64")):
+            with self.subTest(machine=machine):
+                run = self.job()
+                run.database = job.local_database(job.PG_PORT, "dispatch_seed")
+                destination = run.work / "bin" / "bun"
+
+                def fetch(_url, archive):
+                    self.assertFalse(destination.exists())
+                    self.write_tarball(archive)
+                    return 0, ""
+
+                def serve():
+                    self.assertEqual(destination.read_bytes(), self.binary)
+                    self.assertEqual(destination.stat().st_mode & 0o777, 0o755)
+                    for build in self.plan["builds"]:
+                        run.run_script(build["scripts"][0], build, run.work, self.tool, self.server,
+                                       "http://127.0.0.1:12345")
+
+                fetch = Mock(side_effect=fetch)
+                status, records, served = self.execute_plan(run, machine=machine, fetch=fetch, execute=serve)
+                self.assertEqual(status, 0, records)
+                served.assert_called_once()
+                [(url, _archive)] = [call.args for call in fetch.call_args_list]
+                self.assertEqual(url, f"https://registry.npmjs.org/@example/{row}/-/{row}-{self.version}.tgz")
+                self.assertEqual([r for r in records if r["kind"] == "versions"],
+                                 [{"kind": "versions", "bun": self.version}])
+                self.assertEqual([(r["step"], r["status"]) for r in records if r["kind"] == "timing"],
+                                 [(step, "ok") for step in ("bun-pin", "bun-fetch", "bun-install")])
+                self.assertEqual([(r["output"], r["exit_status"]) for r in records if r["kind"] == "script"],
+                                 [(f"{destination.parent}\n{self.version}\n", 0)] * 2)
+
+    def test_refuses_invalid_pins_and_digest_mismatches_before_serving(self):
+        row = "bun-linux-x64"
+        valid = self.row(row)
+        for manifest, machine, step, message in (
+            (self.row(row, digest="0" * 64), "x86_64", "bun-install", f"{row}: Bun sha256 digest mismatch"),
+            (self.row(row, version="9.8.6"), "x86_64", "bun-pin", f"{row}: version differs from .bun-version"),
+            (self.row("bun-linux-aarch64"), "x86_64", "bun-pin", f"{row}: missing row in .github/ci-tools.yaml"),
+            (valid, "riscv64", "bun-pin", "No Bun row for machine riscv64"),
+            (valid.replace(f"    npm_member: {self.member}\n", ""), "x86_64", "bun-pin",
+             f"{row}: missing npm_member in .github/ci-tools.yaml"),
+            (valid + "    malformed field\n", "x86_64", "bun-pin", f"{row}: cannot read row in .github/ci-tools.yaml"),
+        ):
+            with self.subTest(message=message):
+                self.write_manifest(manifest)
+                run = self.job()
+
+                def fetch(_url, archive):
+                    self.write_tarball(archive)
+                    return 0, ""
+
+                fetch = Mock(side_effect=fetch)
+                status, records, serve = self.execute_plan(run, machine=machine, fetch=fetch)
+                self.assertEqual(status, 1, records)
+                self.assertEqual(records[-1], {"kind": "error", "step": step, "message": message})
+                self.assertEqual(fetch.call_count, int(step == "bun-install"))
+                self.assertFalse((run.work / "bin").exists())
+                serve.assert_not_called()
+
+    def test_refuses_a_failed_fetch_without_framing_transport_details(self):
+        row = "bun-linux-x64"
+        self.write_manifest(self.row(row))
+        run = self.job()
+        fetch = Mock(side_effect=OSError("private transport detail"))
+        status, records, serve = self.execute_plan(run, fetch=fetch)
+        self.assertEqual(status, 1, records)
+        fetch.assert_called_once()
+        self.assertEqual(records[-1], {"kind": "error", "step": "bun-fetch",
+                                       "message": f"{row}: npm package fetch failed"})
+        self.assertNotIn("private transport detail", json.dumps(records))
+        self.assertFalse((run.work / "bin").exists())
+        serve.assert_not_called()
+
+    def test_a_plan_with_no_named_scripts_does_not_fetch_or_report_bun(self):
+        self.plan["builds"] = [self.build("main")]
+        run = self.job()
+        status, records, serve = self.execute_plan(run)
+        self.assertEqual(status, 0, records)
+        self.assertEqual([r for r in records if r["kind"] == "versions"], [{"kind": "versions"}])
+        self.assertFalse((run.work / "bin").exists())
+        serve.assert_called_once()
 
 
 class ScoringJoinTest(JobFixture):

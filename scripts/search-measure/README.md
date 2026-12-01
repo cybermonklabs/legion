@@ -331,6 +331,8 @@ A marked build embeds the whole database again.
 Each `scripts` entry contains a repository-relative `path`, optional string array `args`, and optional boolean `starts_server`.
 The command checks the script in the commit of its own build.
 Named scripts receive the copy's database URL in `DATABASE_URL` and `DISPATCH_BENCH_DATABASE_URL`.
+A named script can run `bun` at the version pinned by `.bun-version` in the tool tree.
+The Job checks the binary's SHA-256 digest against `.github/ci-tools.yaml` before installing it.
 Use `{main_tree}` in a script argument to pass the worktree for the run's `main` commit.
 
 To compare search latency on one copy, add this entry to the `head` build's `scripts` list:

@@ -7,6 +7,7 @@ A seeded Job that does not call a model service runs as build-no-identity.
 
 import base64
 import gzip
+import hashlib
 import json
 import os
 import platform
@@ -15,6 +16,7 @@ import secrets
 import signal
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -117,6 +119,81 @@ def installed_versions(plan):
     return {"kind": "versions", "packages": dict(line.split("\t", 1) for line in versions.splitlines()),
             "pg_textsearch": textsearch, "python": platform.python_version(),
             "go": subprocess.check_output(["go", "version"], text=True).strip()}
+
+
+def bun_pin(tool_tree):
+    machine = platform.machine()
+    row = {"x86_64": "bun-linux-x64", "aarch64": "bun-linux-aarch64"}.get(machine)
+    if row is None:
+        raise JobError(f"No Bun row for machine {machine}")
+    try:
+        version = (tool_tree / ".bun-version").read_text(encoding="ascii").strip()
+    except (OSError, UnicodeError):
+        raise JobError(f"{row}: cannot read .bun-version") from None
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.+-]+)?", version):
+        raise JobError(f"{row}: invalid .bun-version")
+    try:
+        manifest = (tool_tree / ".github/ci-tools.yaml").read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        raise JobError(f"{row}: cannot read .github/ci-tools.yaml") from None
+
+    # The tools list uses flat rows. Read only this row, not the manifest as general YAML.
+    fields = None
+    tools = selected = False
+    for line in manifest.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not line.startswith(" "):
+            if tools:
+                break
+            tools = line == "tools:"
+        elif tools and (line == "  -" or line.startswith("  - ")):
+            selected = line == f"  - name: {row}"
+            if selected:
+                if fields is not None:
+                    raise JobError(f"{row}: duplicate row in .github/ci-tools.yaml")
+                fields = {"name": row}
+        elif selected:
+            field = re.fullmatch(
+                r"""    ([a-z][a-z0-9_]*): (?:"([^"\\]*)"|'([^']*)'|([A-Za-z0-9@/._-][^#]*))""", line)
+            if field is None or field[1] in fields:
+                raise JobError(f"{row}: cannot read row in .github/ci-tools.yaml")
+            fields[field[1]] = next(value for value in field.groups()[1:] if value is not None)
+    if fields is None:
+        raise JobError(f"{row}: missing row in .github/ci-tools.yaml")
+    for key in ("version", "digest", "npm_package", "npm_member"):
+        if not fields.get(key):
+            raise JobError(f"{row}: missing {key} in .github/ci-tools.yaml")
+    if fields["version"] != version:
+        raise JobError(f"{row}: version differs from .bun-version")
+    if not re.fullmatch(r"[0-9a-f]{64}", fields["digest"]):
+        raise JobError(f"{row}: invalid sha256 digest")
+    if not re.fullmatch(r"(?:@[a-z0-9._-]+/)?[a-z0-9][a-z0-9._-]*", fields["npm_package"]):
+        raise JobError(f"{row}: invalid npm_package")
+    return row, version, fields["digest"], fields["npm_package"], fields["npm_member"]
+
+
+def extract_bun(row, archive, member, candidate, digest):
+    sha256 = hashlib.sha256()
+    try:
+        # Stream only the selected regular file; tar member names never become output paths.
+        with tarfile.open(archive, "r|gz") as package:
+            for entry in package:
+                if entry.name != member:
+                    continue
+                if not entry.isfile():
+                    raise JobError(f"{row}: npm_member is not a regular file")
+                with package.extractfile(entry) as source, candidate.open("xb") as out:
+                    while chunk := source.read(1024 * 1024):
+                        sha256.update(chunk)
+                        out.write(chunk)
+                break
+            else:
+                raise JobError(f"{row}: npm_member is missing from the package tarball")
+    except (OSError, EOFError, tarfile.TarError):
+        raise JobError(f"{row}: cannot extract npm_member from the package tarball") from None
+    if sha256.hexdigest() != digest:
+        raise JobError(f"{row}: Bun sha256 digest mismatch")
 
 
 def memory_peak(cgroup=CGROUP):
@@ -425,6 +502,7 @@ class CopyJob:
         self.pg_data = []
         self.trees = {plan["tool_commit"]: tool_tree}
         self.binaries = {}
+        self.bun = None
         self.bearer, self.signing_key = secrets.token_hex(32), secrets.token_hex(32)
         self.token_file = self.work / "bearer"
         self.token_file.write_text(self.bearer + "\n", encoding="ascii")
@@ -492,6 +570,39 @@ class CopyJob:
                 raise JobError(f"{Path(args[0]).name} failed (status {status})")
             out.seek(0)
             return status, out.read().decode("utf-8", errors="replace") if capture else ""
+
+    def prepare_scripts(self):
+        if not any(build["scripts"] for build in self.plan["builds"]):
+            return None
+        with self.stage("bun-pin"):
+            row, version, digest, package, member = bun_pin(self.tool_tree)
+        basename = package.rsplit("/", 1)[-1]
+        url = f"https://registry.npmjs.org/{package}/-/{basename}-{version}.tgz"
+        with tempfile.TemporaryDirectory(dir=self.work) as scratch:
+            archive = Path(scratch) / "package.tgz"
+            candidate = Path(scratch) / "bun"
+            with self.stage("bun-fetch"):
+                try:
+                    status, _ = self.command(
+                        ["curl", "--disable", "--fail", "--silent", "--show-error", "--location",
+                         "--proto", "=https", "--proto-redir", "=https", "--max-time", "60",
+                         "--output", archive, url], check=False)
+                except (JobError, OSError):
+                    raise JobError(f"{row}: npm package fetch failed") from None
+                if status:
+                    raise JobError(f"{row}: npm package fetch failed (curl status {status})")
+            with self.stage("bun-install"):
+                extract_bun(row, archive, member, candidate, digest)
+                candidate.chmod(0o755)
+                status, output = self.command([candidate, "--version"], capture=True, check=False)
+                installed_version = output.strip()
+                if status or installed_version != version:
+                    raise JobError(f"{row}: bun --version did not report the pinned version")
+                destination = self.work / "bin" / "bun"
+                destination.parent.mkdir(exist_ok=True)
+                candidate.rename(destination)
+                self.bun = destination
+        return installed_version
 
     def checkout(self, commit):
         if commit not in self.trees:
@@ -734,6 +845,8 @@ class CopyJob:
                           "DISPATCH_BENCH_DATABASE_URL": self.database,
                           "DISPATCH_SIGNING_KEY": self.signing_key, "COPY_RUN_URL": url,
                           "COPY_RUN_TOKEN_FILE": str(self.token_file), "DISPATCH_TOKEN_FILE": str(self.token_file)}
+        if self.bun is not None:
+            env["PATH"] = os.pathsep.join((str(self.bun.parent), env.get("PATH", os.defpath)))
         args = [path, *(expand_placeholders(arg, values) for arg in script["args"])]
         if not os.access(path, os.X_OK):
             interpreter = {".sh": "bash", ".py": sys.executable}.get(path.suffix)
@@ -905,17 +1018,24 @@ def _main(argv=None, *, out=None, scratch=SCRATCH):
         writer.write({"kind": "start", "tool_commit": plan["tool_commit"],
                       "run_id": plan["run_id"], "source": kind})
         step = "bootstrap"
-        writer.write(installed_versions(plan))
-        writer.write(resources(step, scratch))
-        if kind == "probe":
-            step = "probe"
-            run_probe(plan, writer, scratch)
-        else:
+        versions = installed_versions(plan)
+        if kind != "probe":
             step = "source"
             job = CopyJob(plan, writer, scratch)
-            try:
+        try:
+            if job is not None:
+                bun = job.prepare_scripts()
+                if bun is not None:
+                    versions["bun"] = bun
+            writer.write(versions)
+            writer.write(resources("bootstrap", scratch))
+            if job is None:
+                step = "probe"
+                run_probe(plan, writer, scratch)
+            else:
                 job.run()
-            finally:
+        finally:
+            if job is not None:
                 job.close()
     except JobError as error:
         writer.error(str(error), step=job.failed_step if job else step)
