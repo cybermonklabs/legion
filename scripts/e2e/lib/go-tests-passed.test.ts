@@ -373,8 +373,18 @@ describe("dispatch-broker.sh", () => {
   }
 
   const modes: { mode: string; env: Record<string, string>; checks: string[]; bench: string }[] = [
-    { mode: "the default mode", env: {}, checks: [k2, k4], bench: `^(Benchmark${k2}|Benchmark${k4})$` },
-    { mode: "LEGION_E2E_PROXY=1", env: { LEGION_E2E_PROXY: "1" }, checks: [c2], bench: `^Benchmark${c2}$` },
+    {
+      mode: "the default mode",
+      env: {},
+      checks: [k2, k4],
+      bench: `^(Benchmark${k2}|Benchmark${k4})$`,
+    },
+    {
+      mode: "LEGION_E2E_PROXY=1",
+      env: { LEGION_E2E_PROXY: "1" },
+      checks: [c2],
+      bench: `^Benchmark${c2}$`,
+    },
   ];
 
   for (const { mode, env, checks, bench } of modes) {
