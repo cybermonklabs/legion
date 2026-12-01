@@ -41,6 +41,8 @@ type Tmux struct {
 	// its own, so these and the role's own are the whole of the list. Each is kept as an absolute
 	// path: an absolute one as written, a relative one resolved against the file's directory, and
 	// against the working directory too where the file was named by a relative path (resolveTmux).
+	// One whose settled path holds `:`, which separates the overlays PI_CONFIG_FILES names, is
+	// refused by its entry's number.
 	PiConfigFiles []string
 	// TakeOver is `runtime.tmux.take_over`: the runtime whose claims this daemon takes over from
 	// the project's store, "" for none, and TakeOverKubernetes the one value accepted. With it, a
@@ -89,12 +91,11 @@ func (t *Tmux) SessionStore() string {
 // readTmux reads the `runtime.tmux` block: `pane_env`, a mapping of variable to plain value,
 // `pi_config_files`, a list of overlay paths, `take_over`, the runtime whose claims the daemon
 // takes over, and `session_store`, files by default, with `session_dsn_file`, the one key postgres
-// carries and files refuses, as runtime.kubernetes' session keys do; each optional. A path holding
-// the list separator `:` is refused by its number, never as written, since PI_CONFIG_FILES could
-// not name it and it need not be a path at all, and a take_over other than kubernetes, the one
-// runtime whose claims the tmux runtime can take over, is named as written only where it has a
-// key's shape (shapelessWord). The DSN file is kept as written; resolve settles it against the
-// file's directory.
+// carries and files refuses, as runtime.kubernetes' session keys do; each optional. A take_over
+// other than kubernetes, the one runtime whose claims the tmux runtime can take over, is named as
+// written only where it has a key's shape (shapelessWord). Each overlay path and the DSN file are
+// kept as written; resolveTmux settles them as absolute paths, and refuses an overlay whose settled
+// path holds `:`.
 func readTmux(value *yaml.Node) (*Tmux, error) {
 	block := &Tmux{}
 	if value.Tag == "!!null" {
@@ -115,11 +116,6 @@ func readTmux(value *yaml.Node) (*Tmux, error) {
 	if node, ok := fields["pi_config_files"]; ok {
 		if block.PiConfigFiles, err = readStrings(node, tmuxKey+".pi_config_files"); err != nil {
 			return nil, err
-		}
-		for index, path := range block.PiConfigFiles {
-			if strings.Contains(path, ":") {
-				return nil, fmt.Errorf(tmuxKey+".pi_config_files entry %d holds `:`, which separates the overlays PI_CONFIG_FILES names", index+1)
-			}
 		}
 	}
 	if node, ok := fields["take_over"]; ok {
@@ -225,7 +221,11 @@ func readPaneEnv(value *yaml.Node, key string) (map[string]string, error) {
 // once, and the sessions database's DSN file kept as absolute paths (absoluteUnderConfig), an
 // absolute one as written and a relative one resolved against the file's directory, and against
 // the working directory too where the file was named by a relative path (a refusal naming the key
-// where the working directory cannot be read).
+// where the working directory cannot be read). An overlay whose settled path holds the list
+// separator `:` is refused by its entry's number in the file, never as written, since
+// PI_CONFIG_FILES could not name it and it need not be a path at all. The settled path is the one
+// checked: a relative entry gains `:` from either directory as well as from its own text, and
+// tmux.New refuses such an overlay at boot, so the load refuses it, `legion config check` too.
 func resolveTmux(block *Tmux, configDir string) (*Tmux, error) {
 	if block == nil {
 		return nil, nil
@@ -238,10 +238,13 @@ func resolveTmux(block *Tmux, configDir string) (*Tmux, error) {
 		}
 		settled.SessionDSNFile = dsnFile
 	}
-	for _, path := range block.PiConfigFiles {
+	for index, path := range block.PiConfigFiles {
 		resolved, err := absoluteUnderConfig(path, configDir, tmuxKey+".pi_config_files")
 		if err != nil {
 			return nil, err
+		}
+		if strings.Contains(resolved, ":") {
+			return nil, fmt.Errorf(tmuxKey+".pi_config_files entry %d holds `:`, which separates the overlays PI_CONFIG_FILES names", index+1)
 		}
 		if !slices.Contains(settled.PiConfigFiles, resolved) {
 			settled.PiConfigFiles = append(settled.PiConfigFiles, resolved)

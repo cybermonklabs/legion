@@ -147,3 +147,31 @@ func TestTmuxOverlaysAreAbsoluteWhenLegionYamlIsNamedRelatively(t *testing.T) {
 		}
 	}
 }
+
+// runtime.tmux.pi_config_files refuses an overlay whose settled path holds `:` by its entry's
+// number, never as written: a relative one gains the working directory's `:` where legion.yaml is
+// named by a relative path, and PI_CONFIG_FILES, which separates its overlays with `:`, could not
+// name it. tmux.New refuses such an overlay at boot, so the load refuses it too. Load and
+// LoadForValidation alike.
+//
+// Not parallel: it changes the whole process's working directory (t.Chdir).
+func TestTmuxOverlayRefusedWhereTheWorkingDirectoryHoldsAColon(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "a:b")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	body := minimalFile + `runtime:
+  tmux:
+    pi_config_files: [overlay.yml]
+`
+	if err := os.WriteFile("legion.yaml", []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const want = "runtime.tmux.pi_config_files entry 1 holds `:`, which separates the overlays PI_CONFIG_FILES names"
+	for name, load := range map[string]func(string, func(string) string) (Config, error){"Load": Load, "LoadForValidation": LoadForValidation} {
+		if _, err := load("legion.yaml", noEnv); err == nil || err.Error() != want {
+			t.Errorf("%s = %v, want %q", name, err, want)
+		}
+	}
+}
