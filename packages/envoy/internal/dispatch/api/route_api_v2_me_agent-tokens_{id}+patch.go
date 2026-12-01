@@ -16,7 +16,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"is always 400 TOKEN_SCOPES_INPUT, and so is any other set for a read-only token once the set's own checks " +
 			"pass. A set naming a scope the caller does not hold, even if the token already holds it, is " +
 			"403 OAUTH_SCOPE_REQUIRED. Send [] for projects to clear the list. More than 16 distinct project keys " +
-			"or a key the caller cannot see is 400 TOKEN_PROJECTS_INPUT. Answers the token without plaintext. " +
+			"or a key the caller cannot see is 400 TOKEN_PROJECTS_INPUT, and so is a personal token's edit of a token " +
+			"whose list, as it stands before the edit or as the edit leaves it, names a project the calling token does " +
+			"not see; that refusal names no project. Answers the token without plaintext. " +
 			"Needs the person and approve scopes. 404 AGENT_TOKEN_NOT_FOUND if the caller does not hold the token.",
 		Handler:  s.updateAgentTokenV2,
 		Resource: "agent-tokens", Kind: kindItem, Key: "{id}",

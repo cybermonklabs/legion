@@ -214,6 +214,8 @@ func (s *server) updateAgentToken(w http.ResponseWriter, r *http.Request) {
 // updateAgentTokenScopesFrom replaces the named fields and answers the token after either
 // version decodes its PATCH body. A token of another person's, or none, is 404 NOT_FOUND;
 // the /api/v2 route has answered its own 404 for one already.
+// A personal token acting for its person must see every project the edited token lists
+// both before and after the update.
 func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Request, actor model.Actor, input updateAgentTokenScopesInput) {
 	updateScopes, updateProjects := input.Scopes != nil, input.Projects != nil
 	if !updateScopes && !updateProjects {
@@ -246,25 +248,60 @@ func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	defer tx.Rollback(r.Context())
-	token, err := scanAgentToken(tx.QueryRow(r.Context(), `
-		update agent_tokens
-		set scopes = case when $5 then $3::text[] else scopes end,
-		    projects = case when $6 then $4::text[] else projects end
-		where id = $1 and owner = $2
-		returning `+agentTokenColumns, r.PathValue("id"), actor.ID, scopes, projects, updateScopes, updateProjects))
-	if errors.Is(err, pgx.ErrNoRows) && !updateScopes {
+	id := r.PathValue("id")
+	checkStandingProjects := func(lock, read string) error {
+		if actor.Act == nil {
+			return nil
+		}
+		// Lock the row before reading so this check and the update use the same standing list.
+		// Keep the projects column out of the lock statement: the owner-row guard would
+		// read it as a lock on the projects table.
+		var held bool
+		if err := tx.QueryRow(r.Context(), lock, id, actor.ID).Scan(&held); err != nil {
+			return err
+		}
+		var standing []string
+		if err := tx.QueryRow(r.Context(), read, id, actor.ID).Scan(&standing); err != nil {
+			return err
+		}
+		for _, key := range standing {
+			if !viewer.SeesProject(key) {
+				return errorf(apicode.TokenProjectsInput, "this token lists a project this request's credential does not see")
+			}
+		}
+		return nil
+	}
+
+	var token model.AgentToken
+	err = checkStandingProjects(
+		`select true from agent_tokens where id = $1 and owner = $2 for update`,
+		`select projects from agent_tokens where id = $1 and owner = $2`)
+	if err == nil {
 		token, err = scanAgentToken(tx.QueryRow(r.Context(), `
-			update agent_read_tokens
-			set projects = $3
+			update agent_tokens
+			set scopes = case when $5 then $3::text[] else scopes end,
+			    projects = case when $6 then $4::text[] else projects end
 			where id = $1 and owner = $2
-			returning `+agentTokenColumns, r.PathValue("id"), actor.ID, projects))
+			returning `+agentTokenColumns, id, actor.ID, scopes, projects, updateScopes, updateProjects))
+	}
+	if errors.Is(err, pgx.ErrNoRows) && !updateScopes {
+		err = checkStandingProjects(
+			`select true from agent_read_tokens where id = $1 and owner = $2 for update`,
+			`select projects from agent_read_tokens where id = $1 and owner = $2`)
+		if err == nil {
+			token, err = scanAgentToken(tx.QueryRow(r.Context(), `
+				update agent_read_tokens
+				set projects = $3
+				where id = $1 and owner = $2
+				returning `+agentTokenColumns, id, actor.ID, projects))
+		}
 	} else if errors.Is(err, pgx.ErrNoRows) {
 		// No token of the caller's that writes. One of the caller's read-only tokens is still
 		// refused by name, so the person learns why rather than that it is not there.
 		var readOnly bool
 		if err := tx.QueryRow(r.Context(), `
 			select exists (select 1 from agent_read_tokens where id = $1 and owner = $2)
-		`, r.PathValue("id"), actor.ID).Scan(&readOnly); err != nil {
+		`, id, actor.ID).Scan(&readOnly); err != nil {
 			s.writeHandlerError(w, r, fmt.Errorf("update agent token: %w", err))
 			return
 		}

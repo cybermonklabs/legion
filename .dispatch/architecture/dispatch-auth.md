@@ -22,4 +22,5 @@ A `githubapp` client built with `WithRateCounter` counts its calls to GitHub on 
 A personal token's list of projects applies to what the token reads and writes.
 `personalTokenActor` (`api/agent_tokens.go`) reads `agent_tokens.projects` with the token's row into `Credential.Projects`, and a read-only token's row reads as an empty list.
 So the token's viewer (`access.Resolve`) holds its list as it holds a broker token's: a list names which private projects the token reaches, a limited member's token as a full member's, and the token reaches no project its person does not see.
+A personal token that edits a token, itself included, is held to both of that token's lists: `updateAgentTokenScopesFrom` locks the edited row, reads the list it holds before the update and the list the update leaves, and refuses `400 TOKEN_PROJECTS_INPUT`, naming no project, where either names a project the calling token does not see; a browser's edit, whose viewer sees every project its person sees, takes neither check.
 That lookup and the record of the token's use run on the system store, before the request's viewer is resolved.

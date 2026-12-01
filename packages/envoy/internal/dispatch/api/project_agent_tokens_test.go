@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -102,6 +103,24 @@ func TestMultiProjectAgentTokens(t *testing.T) {
 	}
 	requireAccessTokenStatus(t, patch(oneCaller, one, map[string]any{"projects": []string{rlsHush, rlsVeil}}), http.StatusBadRequest, apicode.TokenProjectsInput.V1Name())
 	requireAccessTokenStatus(t, patch(oneCaller, both, map[string]any{"scopes": []string{model.ScopePerson}}), http.StatusBadRequest, apicode.TokenProjectsInput.V1Name())
+	for _, edit := range []struct {
+		name     string
+		projects []string
+	}{
+		{"replace", []string{rlsHush}},
+		{"clear", []string{}},
+	} {
+		t.Run(edit.name, func(t *testing.T) {
+			res := patch(oneCaller, both, map[string]any{"projects": edit.projects})
+			requireAccessTokenStatus(t, res, http.StatusBadRequest, apicode.TokenProjectsInput.V1Name())
+			body := res.Body.String()
+			if strings.Contains(body, rlsHush) || strings.Contains(body, rlsVeil) {
+				t.Fatalf("refusal names a project: %s", body)
+			}
+		})
+	}
+	checkProjects("both after refused edits", ownList(alice)[both.ID].Projects, []string{rlsHush, rlsVeil})
+	sees(both, rlsHush, rlsVeil)
 	requireAccessTokenStatus(t, patch(alice, one, map[string]any{}), http.StatusBadRequest, apicode.TokenScopesInput.V1Name())
 	requireAccessTokenStatus(t, patch(alice, read, map[string]any{"scopes": []string{model.ScopePerson}}), http.StatusBadRequest, apicode.TokenScopesInput.V1Name())
 	sees(one, rlsHush)
@@ -124,6 +143,8 @@ func TestMultiProjectAgentTokens(t *testing.T) {
 		t.Fatalf("read-only token scopes changed: %v", readAnswer.Scopes)
 	}
 	sees(read, rlsHush, rlsVeil)
+	requireAccessTokenStatus(t, patch(oneCaller, read, map[string]any{"projects": []string{rlsHush}}), http.StatusBadRequest, apicode.TokenProjectsInput.V1Name())
+	requireAccessTokenStatus(t, patch(oneCaller, read, map[string]any{"scopes": []string{model.ScopePerson}}), http.StatusBadRequest, apicode.TokenScopesInput.V1Name())
 	listed := ownList(alice)
 	checkProjects("own list none", listed[none.ID].Projects, []string{})
 	checkProjects("own list one", listed[one.ID].Projects, []string{rlsHush})
