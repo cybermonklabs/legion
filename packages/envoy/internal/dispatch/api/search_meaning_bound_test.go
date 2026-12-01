@@ -549,26 +549,32 @@ func (b *backendStatements) statements() []backendStatement {
 }
 
 // searchBoundSetting is the statement_timeout setting R1 holds the transaction of every search
-// statement to: 15 s in the whole milliseconds store.StatementTimeoutSetting writes.
-// searchClientConnectionCheck, the interval at which Postgres checks, while the statement runs,
-// that its client is still connected, is the other setting unboundedBecause holds every search
-// statement's transaction to.
+// statement to: 15 s in the whole milliseconds store.StatementTimeoutSetting writes. The search
+// statement tests hand it to unboundedBecause with searchClientConnectionCheck, the interval at
+// which Postgres checks, while the statement runs, that its client is still connected: every
+// search statement's transaction holds both.
 var searchBoundSetting = store.StatementTimeoutSetting(15 * time.Second)
 
 // unboundedBecause says why the statement at position at of seen did not run inside a
-// transaction that, after its begin, ran both searchBoundSetting and searchClientConnectionCheck,
-// and is empty when it did. It reads the statements its own backend ran before it, newest first:
-// a commit or a rollback met before any begin is a statement run outside any transaction, and a
-// begin met before both settings is a transaction that did not apply both. A rollback to a
-// savepoint ends no transaction.
+// transaction that, after its begin, ran setting and every one of more, and is empty when it did.
+// setting is a parameter of its own so that every call names at least one: a call naming none
+// would pass any statement that runs inside any transaction. It reads the statements its own
+// backend ran before it, newest first: a commit, rollback, end or abort met before any begin is a
+// statement run outside any transaction, and a begin met before the settings is a transaction
+// that did not apply them. A rollback to a savepoint ends no transaction. The message for a
+// transaction that did not apply them names the `set local` statements it did run between its
+// begin and the statement, oldest first, so that a statement holding another bound shows itself.
 //
-// apart is how beginSearchScan sent the settings. At the present it sends them in one Exec,
-// separated by "; ", and apart is false: the two must be in one statement. At a cut the store
-// refuses a list of statements, so it sends each in an Exec of its own, and apart is true: the
-// two may be in statements of their own between the begin and the statement.
-func unboundedBecause(seen []backendStatement, at int, apart bool) string {
+// apart is how the code under test sent the settings. With apart false they must all be in one
+// `set local` statement, separated by "; ", as beginSearchScan sends its settings at the present
+// in one Exec. With apart true each may be in a statement of its own between the begin and the
+// statement, as beginSearchScan sends them at a cut, where the store refuses a list of
+// statements. With one setting the two are the same.
+func unboundedBecause(seen []backendStatement, at int, apart bool, setting string, more ...string) string {
+	settings := append([]string{setting}, more...)
 	pid := seen[at].pid
-	var bound, check bool
+	missing := slices.Clone(settings)
+	var ran []string // the `set local` statements met after the begin, newest first
 	for earlier := at - 1; earlier >= 0; earlier-- {
 		if seen[earlier].pid != pid {
 			continue
@@ -579,25 +585,24 @@ func unboundedBecause(seen []backendStatement, at int, apart bool) string {
 			return fmt.Sprintf("it ran on backend %d in no transaction: the last one there ended (%s) before it and none began after",
 				pid, text)
 		case text == "begin" || strings.HasPrefix(text, "begin ") || strings.HasPrefix(text, "start transaction"):
-			if !bound || !check {
-				return fmt.Sprintf("it ran on backend %d in a transaction that did not run both %q and %q after its begin (apart: %t)",
-					pid, searchBoundSetting, searchClientConnectionCheck, apart)
+			if len(missing) == 0 {
+				return ""
 			}
-			return ""
+			transactionRan := "the transaction ran no `set local` statement"
+			if len(ran) > 0 {
+				slices.Reverse(ran)
+				transactionRan = fmt.Sprintf("the transaction ran %q", ran)
+			}
+			return fmt.Sprintf("it ran on backend %d in a transaction that did not run %q after its begin (apart: %t); %s",
+				pid, settings, apart, transactionRan)
 		case strings.HasPrefix(text, "set local "):
-			var holdsBound, holdsCheck bool
-			for setting := range strings.SplitSeq(text, "; ") {
-				switch setting {
-				case searchBoundSetting:
-					holdsBound = true
-				case searchClientConnectionCheck:
-					holdsCheck = true
-				}
-			}
+			ran = append(ran, strings.TrimSpace(seen[earlier].sql))
+			held := strings.Split(text, "; ")
+			holds := func(wanted string) bool { return slices.Contains(held, wanted) }
 			if apart {
-				bound, check = bound || holdsBound, check || holdsCheck
-			} else if holdsBound && holdsCheck {
-				bound, check = true, true
+				missing = slices.DeleteFunc(missing, holds)
+			} else if !slices.ContainsFunc(settings, func(wanted string) bool { return !holds(wanted) }) {
+				missing = nil
 			}
 		}
 	}
@@ -821,7 +826,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 					continue
 				}
 				ran[name]++
-				if why := unboundedBecause(seen, at, false); why != "" {
+				if why := unboundedBecause(seen, at, false, searchBoundSetting, searchClientConnectionCheck); why != "" {
 					t.Errorf("%s, run %d of this search: %s", name, ran[name], why)
 				} else {
 					covered[name] = true
@@ -1107,7 +1112,7 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 					continue
 				}
 				ran[name]++
-				if why := unboundedBecause(seen, at, true); why != "" {
+				if why := unboundedBecause(seen, at, true, searchBoundSetting, searchClientConnectionCheck); why != "" {
 					t.Errorf("%s, run %d of this search: %s", name, ran[name], why)
 				} else {
 					covered[name] = true

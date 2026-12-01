@@ -1312,7 +1312,7 @@ func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
 			"actor":          sessionActor(),
 		})
 	}()
-	waitForLockWait(t, database, "%insert into issue_external_links%")
+	waitForLockWait(t, database, "%insert into issue_external_links%", answered)
 	if err := other.Commit(ctx); err != nil {
 		t.Fatalf("commit the other issue's link: %v", err)
 	}
