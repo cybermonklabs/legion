@@ -133,3 +133,17 @@ func TestCompareWithMergeGroup(t *testing.T) {
 		}
 	}
 }
+
+// A step a cancelled CI run never judged (the run superseded by a later push) is not compared,
+// and is listed as not compared, like a step CI's job stopped before.
+func TestCompareParitySkipsWhatACancelledRunNeverJudged(t *testing.T) {
+	local := local(localCheck("lint / lint", "First check", 0, run.StepPassed, "ci"), localCheck("lint / lint", "Second check", 1, run.StepPassed, "ci"))
+	job := ciJob("lint / lint", 1, CIStep{Number: 1, Name: "Set up job", Conclusion: "success"}, CIStep{Number: 2, Name: "First check", Conclusion: "cancelled"}, CIStep{Number: 3, Name: "Second check", Conclusion: "skipped"})
+	job.Conclusion = "cancelled"
+	if got := CompareParity(local, []CIJob{job}, nil); len(got) != 1 || !strings.HasPrefix(got[0], "UNKNOWN: no step") {
+		t.Fatalf("a cancelled run: %v, want only that nothing was compared", got)
+	}
+	if got := StoppedBefore(local, []CIJob{job}); len(got) != 2 {
+		t.Fatalf("the steps the cancelled run never judged are %v, want both", got)
+	}
+}

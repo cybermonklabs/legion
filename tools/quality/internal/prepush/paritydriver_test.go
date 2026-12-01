@@ -121,9 +121,13 @@ func CompareParity(local run.CIResult, pr, full []CIJob) []string {
 	return findings
 }
 
-// stoppedBefore reports whether CI skipped step s of job because a step before it failed: CI
-// stops a job at its first failure, so it never judged s.
+// stoppedBefore reports whether CI never judged step s of job: the run was cancelled before it
+// (superseded by a later push), or CI skipped it because a step before it failed, since CI stops
+// a job at its first failure.
 func stoppedBefore(job CIJob, s CIStep) bool {
+	if s.Conclusion == "cancelled" || (job.Conclusion == "cancelled" && !s.ran()) {
+		return true
+	}
 	if s.Conclusion != "skipped" {
 		return false
 	}
