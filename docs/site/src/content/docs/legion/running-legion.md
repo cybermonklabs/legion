@@ -1751,6 +1751,30 @@ Closing the terminal leaves the project without one, and the daemon logs
   `--json` carries the same reading as `admission.slots`, with the number of P0 holders as `p0`, and each holder's state and the moment it entered it on its slot (`state`, `since`).
   The controller's tick notice carries the reading as `slots`, and the `legion` tool's `read_state` summary prints the line.
 
+  The daemon also holds the definitions of five signals that admission can read below P0, in `packages/daemon/internal/signals`.
+  Admission by signals is off: the daemon gives its admission pass no reading of the signals, so the pass admits below P0 under the cap, and no line of `legion state` prints a signal.
+  Each signal is computed at a moment from what the daemon records, and a signal that has no record at that moment, or no limit, holds no start.
+  Lower is better for each, and a signal holds a start where its value is at or above its limit.
+
+  - `idle`: the share of the slot holders whose state is `idle` and whose idle time began at least d before the moment, where d is one hour by default (`signals.DefaultIdleAfter`).
+    The holders it counts are among the `idle` count of the `slots` line, and `legion state --json` gives each one as a slot whose `state` is `idle`, with its idle time as `since`.
+    With no holder, the share is 0.
+
+  - `queue`: the larger of two waits in the merge queue, in hours: the median wait of the project's pull requests that left the queue in the 6 hours before the moment, and the wait so far of the pull request that has been in the queue longest.
+    A wait runs from the entry of a pull request into the queue to the merge or the removal that ends it, so a removal and a new entry are two waits.
+
+  - `provider`: the share of the project's limit that its uncached input tokens used in the last whole minute before the moment, over the limit in force in that minute.
+    The provider's refusals hold no start.
+
+  - `kills`: the number of the memory guard's kills of the project's issue pods in the hour before the moment.
+
+  - `approvals`: the number of open asks, approval requests among them, that wait on the project's default assignee at the moment.
+    An ask waits on the person it is asked of, else on its issue's assignee, else on the project's default assignee.
+
+  A limit is legal where it is above 0 and at most 1 for `idle`, at most 168 hours for `queue` and at most 10 for `provider`, and where it is a whole number from 1 to 1,000,000 for `kills` and `approvals` (`signals.CheckLimit`).
+  When admission by signals is on, an admission pass that is not the controller tick's starts an issue below P0 while each signal that has a limit is under it and the holders below P0 are fewer than the cap, which is then a ceiling only (`signals.Decide`); the tick's pass starts no issue below P0.
+  A P0 issue starts outside the cap as it does now, and no pass takes a slot from a holder because a signal is over its limit.
+
   The `waiting line` block under it names the issues of `admission.waiting`, in the order the
   daemon promotes them.
   It orders them by the priority Dispatch resolves first: P0, P1, P2, P3, and then issues with no
