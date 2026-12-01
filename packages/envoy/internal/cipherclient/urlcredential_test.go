@@ -78,6 +78,7 @@ func tradeOnce(t *testing.T, address string, httpClient *http.Client) (string, e
 // and neither does the renewal loop's line about it, even where the answer repeats it. Each
 // trade reaches the broker, so none of this passes on a request that was never made.
 func TestATradePrintsNoPartOfTheBrokerURLCredential(t *testing.T) {
+	t.Parallel()
 	// repeated is every marker, as an answer that repeats the credential writes them.
 	repeated := strings.Join(credentialMarkers, " ")
 	for _, answer := range []struct {
@@ -112,7 +113,7 @@ func TestATradePrintsNoPartOfTheBrokerURLCredential(t *testing.T) {
 		for form, address := range credentialed(base) {
 			t.Run(answer.name+" beside "+form, func(t *testing.T) {
 				before := asked.Load()
-				logged, tokenErr := tradeOnce(t, address, HTTPClient())
+				logged, tokenErr := tradeOnce(t, address, ownHTTPClient(t))
 				if asked.Load() == before {
 					t.Fatalf("the trade never reached the broker (Token: %v)", tokenErr)
 				}
@@ -139,9 +140,10 @@ func TestATradePrintsNoPartOfTheBrokerURLCredential(t *testing.T) {
 // refuses the connection, whose error net/http writes with the request's URL in it. The error
 // still reads as the refused connection it is, through errors.Is.
 func TestATradeTheBrokerNeverAnswersPrintsNoPartOfTheBrokerURLCredential(t *testing.T) {
+	t.Parallel()
 	for form, address := range credentialed("http://127.0.0.1:1") {
 		t.Run(form, func(t *testing.T) {
-			logged, tokenErr := tradeOnce(t, address, HTTPClient())
+			logged, tokenErr := tradeOnce(t, address, ownHTTPClient(t))
 			if !errors.Is(tokenErr, syscall.ECONNREFUSED) {
 				t.Fatalf("Token: %v, want the refused connection", tokenErr)
 			}
@@ -159,12 +161,13 @@ func TestATradeTheBrokerNeverAnswersPrintsNoPartOfTheBrokerURLCredential(t *test
 // carries nothing prints whole, in the log line of a trade and in the error of one that fails,
 // and so do the broker's words that error quotes.
 func TestACleanBrokerURLStillPrintsAsWritten(t *testing.T) {
+	t.Parallel()
 	base := newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = w.Write([]byte(`{"error":"temporarily_unavailable"}`))
 	})
-	logged, tokenErr := tradeOnce(t, base, HTTPClient())
+	logged, tokenErr := tradeOnce(t, base, ownHTTPClient(t))
 	want := "the broker at " + base + TokenPath + " answered HTTP 503 temporarily_unavailable"
 	if tokenErr == nil || !strings.Contains(tokenErr.Error(), want) {
 		t.Errorf("Token: %v, want it to read %q", tokenErr, want)
@@ -181,6 +184,7 @@ func TestACleanBrokerURLStillPrintsAsWritten(t *testing.T) {
 // broker receives the trade itself, once, with the client the caller supplies and with
 // net/http's default alike.
 func TestATradeFollowsNoRedirect(t *testing.T) {
+	// Not parallel: its "the default client" rows send on http.DefaultTransport through New's http.DefaultClient, which another test's httptest.Server.Close cuts
 	for _, status := range []int{
 		http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
 		http.StatusTemporaryRedirect, http.StatusPermanentRedirect,
@@ -222,6 +226,7 @@ func TestATradeFollowsNoRedirect(t *testing.T) {
 // the answerer's own text, so the line names it as cipheraddr.WordsNotPrinted. Beside a clean
 // address the same code is what a person acts on, and the line names it as it came.
 func TestARefusedSignInsLogNamesItsCodeOnlyBesideACleanAddress(t *testing.T) {
+	t.Parallel()
 	repeated := strings.Join(credentialMarkers, " ")
 	var asked atomic.Int64
 	base := newRawServer(t, func(w http.ResponseWriter, r *http.Request) {

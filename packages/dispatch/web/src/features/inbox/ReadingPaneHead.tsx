@@ -15,7 +15,6 @@ import { buildIssuePath } from "../refs/page-routes";
 import { buildReferencePath, documentRoute, itemRoute } from "../refs/routes";
 import {
   ApprovalRequestReview,
-  RequestAwaits,
   requestDocumentsApproved,
   useRequestDocuments,
 } from "./ApprovalRequestReview";
@@ -186,21 +185,9 @@ export function ReadingPaneHead({
   // document is confirmed approved at its requested version.
   const requestDocuments = useRequestDocuments(approval, artifact !== undefined);
   const allApproved = requestDocumentsApproved(requestDocuments);
-  // One document keeps its own strip chip. For several, name what waits or show the lead chip
-  // only when all are approved. RequestAwaits draws nothing if no read confirms a wait.
-  const showChip = requestDocuments.length === 1 || allApproved;
 
   return (
-    <PaneHead
-      // The strip mark is drawn only on a phone.
-      mark={
-        artifact === undefined || approval === undefined ? undefined : showChip ? (
-          <ApprovalChip artifact={artifact} size="strip" />
-        ) : (
-          <RequestAwaits documents={requestDocuments} />
-        )
-      }
-    >
+    <PaneHead>
       <InboxOwnerLink ask={ask} rowOwner />
       {page === undefined ? null : (
         <Link className={`text-sm ${linkText} ${linkHoverText}`} to={page}>
