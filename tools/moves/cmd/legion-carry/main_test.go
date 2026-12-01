@@ -219,6 +219,31 @@ func TestLocalCarrySquashedParentExplicitBase(t *testing.T) {
 	if !strings.Contains(a, "edited on main") || !strings.Contains(a, "by the child") || strings.Count(a, "// one") != 1 {
 		t.Fatalf("%s/a.go is not main's edit with the child's:\n%s", newDir, a)
 	}
+	if !strings.Contains(out.stdout, "treated as already in main") || !strings.Contains(out.stdout, "parent work") {
+		t.Fatalf("the report does not list the parent's commits the run treats as already in main:\n%s", out)
+	}
+}
+
+// A --base that holds every commit of the branch's own first-parent history would merge nothing of
+// the branch: refused before anything is written, so the branch's work is never dropped.
+func TestLocalCarryRefusesABaseThatHoldsTheBranch(t *testing.T) {
+	testrepo.Isolate(t)
+	dir := testrepo.Init(t, baseFiles())
+	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+	upstream := testrepo.MoveCommit(t, repoOf(t, dir), base, asksMap())
+	testrepo.Git(t, dir, "checkout", "-q", "-b", "branch")
+	testrepo.Git(t, dir, "update-ref", "refs/heads/main", upstream)
+	head := testrepo.Commit(t, dir, map[string]string{"README.md": "readme, by the branch\n", "api/n.go": "package api\n"}, nil, "branch work")
+	out := legionCarry("-C", dir, "--base", "HEAD", "main")
+	if out.code != 1 || !strings.Contains(out.stderr, "REFUSED [base-holds-branch]") || !strings.Contains(out.stderr, "\nNext: ") {
+		t.Fatalf("want a base-holds-branch refusal:\n%s", out)
+	}
+	if got := testrepo.Git(t, dir, "rev-parse", "HEAD"); got != head {
+		t.Fatalf("HEAD moved from %s to %s", head, got)
+	}
+	if status := testrepo.Git(t, dir, "status", "--porcelain"); status != "" {
+		t.Fatalf("the refusal changed the tree: %s", status)
+	}
 }
 
 // apply makes a move's moved files from its map, and takes main forward as the merge of main into
