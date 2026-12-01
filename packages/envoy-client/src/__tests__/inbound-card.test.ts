@@ -110,7 +110,9 @@ describe("readInboundCard", () => {
     expect(lineOf(text, read?.words?.line)).toBe("The review is done: two findings.");
   });
 
-  test("reads no words from a structured message", () => {
+  // A structured message names no words, and the card hands back the object its sender sent, with
+  // the summary the card writes beside it, for a host that reads a notice's fields.
+  test("reads no words from a structured message, and hands back its object", () => {
     const read = readInboundCard(
       card({ source_session: sender, payload: JSON.stringify({ step: 3, done: false }) })
     );
@@ -121,7 +123,24 @@ describe("readInboundCard", () => {
       from: sender,
       note: undefined,
       words: undefined,
+      structured: { step: 3, done: false },
+      summary: "message",
     });
+  });
+
+  // A sender that gave no summary reads back as the word the card writes for it, `unknown`, so a
+  // host that keys on the summary meets that word, not an empty field.
+  test("reads the summary of a structured message whose sender gave none as unknown", () => {
+    const read = readInboundCard(
+      card({
+        source_session: sender,
+        payload: JSON.stringify({ step: 3 }),
+        payload_summary: undefined,
+      })
+    );
+
+    expect(read?.structured).toEqual({ step: 3 });
+    expect(read?.summary).toBe("unknown");
   });
 
   // An empty `message` is no words: a host that drew it would draw a message with nothing in it.

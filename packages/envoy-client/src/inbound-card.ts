@@ -31,6 +31,16 @@ export interface InboundCard {
   readonly note: string | undefined;
   /** The card's `body_note`: that the event carried its body in part, or not at all. */
   readonly bodyNote: string | undefined;
+  /** An Envoy message's `message` where its sender sent an object, as the card lays it out: the
+   *  payload of a structured message, such as a Legion notice. Undefined on a card whose message
+   *  is text or absent, and on a Dispatch event. Any session can send an object, so a host reads
+   *  it as the daemon's notice only after it checks `from`. */
+  readonly structured?: Readonly<Record<string, unknown>> | undefined;
+  /** The card's `summary`, which `renderInbound` writes on every card that is not a Dispatch
+   *  event: the sender's `payload_summary` (a Legion notice's `<kind> on <issue>`), or `unknown`
+   *  where the sender gave none. A text message's card carries it too, except where it is the
+   *  head of the message's own words. Undefined on a Dispatch event and on such a text card. */
+  readonly summary?: string | undefined;
 }
 
 /** The line every card `renderInbound` writes as TOON opens with. */
@@ -45,15 +55,23 @@ function fieldOf(value: unknown, key: string): unknown {
     : undefined;
 }
 
-/** Whether `words` is JSON text of an object or a list: a structured message, which a session's
- *  card holds in its `message` block as it was sent (`renderInbound`). */
-function structured(words: string): boolean {
+/** `words` read as JSON: the value a session sent as a structured message, which its card holds in
+ *  its `message` block as it was sent (`renderInbound`), or undefined for words that are no JSON
+ *  object or list. */
+function sentValue(words: string): object | undefined {
   try {
     const value: unknown = JSON.parse(words);
-    return typeof value === "object" && value !== null;
+    return typeof value === "object" && value !== null ? value : undefined;
   } catch {
-    return false;
+    return undefined;
   }
+}
+
+/** `value` where it is an object that is no list: a structured message's fields. */
+function objectOf(value: unknown): Readonly<Record<string, unknown>> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Readonly<Record<string, unknown>>)
+    : undefined;
 }
 
 /**
@@ -107,7 +125,11 @@ export function readInboundCard(text: string): InboundCard | undefined {
     }
     return { text: block.text, line, lines: block.text.split("\n").length };
   };
+  const message = dispatch === undefined ? fieldOf(envoy, "message") : undefined;
+  const summary = fieldOf(envoy, "summary");
   let words: InboundCard["words"];
+  // The value of a structured message that a session's card holds in its `message` block.
+  let sentObject: object | undefined;
   if (dispatch !== undefined) {
     const type = fieldOf(dispatch, "type");
     words =
@@ -115,11 +137,11 @@ export function readInboundCard(text: string): InboundCard | undefined {
         ? (blockWords("body") ?? undefined)
         : undefined;
   } else {
-    const message = fieldOf(envoy, "message");
     const sent = message === undefined ? blockWords("message") : null;
+    sentObject = sent?.text === undefined ? undefined : sentValue(sent.text);
     if (message !== undefined) words = wordsAt(1, "message", message);
-    else if (sent === null) words = wordsAt(1, "summary", fieldOf(envoy, "summary"));
-    else words = sent === undefined || structured(sent.text) ? undefined : sent;
+    else if (sent === null) words = wordsAt(1, "summary", summary);
+    else words = sent === undefined || sentObject !== undefined ? undefined : sent;
   }
   const note = fieldOf(envoy, "note");
   const bodyNote = fieldOf(envoy, "body_note");
@@ -129,5 +151,7 @@ export function readInboundCard(text: string): InboundCard | undefined {
     from: typeof from === "string" ? from : undefined,
     note: typeof note === "string" ? note : undefined,
     words,
+    structured: objectOf(message) ?? objectOf(sentObject),
+    summary: typeof summary === "string" ? summary : undefined,
   };
 }
