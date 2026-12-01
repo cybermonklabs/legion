@@ -307,28 +307,48 @@ func TestAnExpiredTakeoverOfAnEmptySubjectFinishesWithoutAPIErrors(t *testing.T)
 
 func TestAFirstExpiredSweepCopiesTheLastForwardWithoutReadingPastIt(t *testing.T) {
 	t.Parallel()
-	_, url := testnats.Start(t)
-	rig := newCrashRigOn(t, url)
-	// A forward resolved before the claim was stored at claim+50m. The first sweep runs
-	// at claim+61m, when the record expired but the copy is still eligible.
-	names := rig.burstRecords("delayed", 1, 1, 50*time.Minute, true)
-	role, previous := names[0], "ses_delayed_0"
-	original := rig.onlyRecord(role, previous)
-	rig.clock.advance(11 * time.Minute)
-	cfg := rig.cfg()
-	cfg.keptScanMax = 1 // The last forward is also the last read allowed in this pass.
-	wire := watchTakeoverWire(t, url)
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	sweepOnce(ctx, cfg)
-	if reads := wire.count(cfg.client); reads.previous != 1 {
-		t.Errorf("the expired sweep read the agent subject from Next %d times, want one for the forward and no read past it", reads.previous)
-	}
-	if copies := rig.kept(role); len(copies) != 1 {
-		t.Errorf("the first sweep at claim+61m stored copies %v, want the forward from claim+50m", copies)
-	}
-	if finished := rig.onlyRecord(role, previous); !finished.Finished || finished.Next <= original.Next {
-		t.Errorf("the record did not finish past the forward at %d: %+v", original.Next, finished)
+	for _, row := range []struct {
+		name    string
+		scanMax int
+	}{
+		{name: "default budget"},
+		{name: "one-read budget", scanMax: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, url := testnats.Start(t)
+			rig := newCrashRigOn(t, url)
+			// A forward resolved before the claim was stored at claim+50m. The first sweep runs
+			// at claim+61m, when the record expired but the copy is still eligible.
+			names := rig.burstRecords("delayed", 1, 1, 50*time.Minute, true)
+			role, previous := names[0], "ses_delayed_0"
+			original := rig.onlyRecord(role, previous)
+			rig.clock.advance(11 * time.Minute)
+			cfg := rig.cfg()
+			cfg.keptScanMax = row.scanMax
+			var writes atomic.Int32
+			setTakeoverFaults(t, cfg, takeoverFaultSet{beforeRecordWrite: func(r, p string, _ uint64, _ bool) {
+				if r == role && p == previous {
+					writes.Add(1)
+				}
+			}})
+			wire := watchTakeoverWire(t, url)
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			sweepOnce(ctx, cfg)
+			if reads := wire.count(cfg.client); reads.previous != 1 {
+				t.Errorf("the expired sweep read the agent subject from Next %d times, want one for the forward and no read past it", reads.previous)
+			}
+			if copies := rig.kept(role); len(copies) != 1 {
+				t.Errorf("the first sweep at claim+61m stored copies %v, want the forward from claim+50m", copies)
+			}
+			if finished := rig.onlyRecord(role, previous); !finished.Finished || finished.Next <= original.Next {
+				t.Errorf("the record did not finish past the forward at %d: %+v", original.Next, finished)
+			}
+			// The sweep can run another takeover pass if the copy's pass leaves the record open.
+			if got := writes.Load(); got != 1 {
+				t.Errorf("the sweep wrote the record %d times, want one terminal write in the pass that copied", got)
+			}
+		})
 	}
 }
 

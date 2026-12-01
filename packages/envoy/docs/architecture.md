@@ -680,9 +680,9 @@ read from a hash of its host name (in Kubernetes, the pod's name), so its first 
 five minutes of its start and two listeners started together do not sweep together. A sweep's
 pass walks the kept copies of every role from where its last completed pass left off. It uses
 filtered stream info and the newest kept copy's sequence to bound the walk. It reads each copy
-through that sequence and the head and cursor of each lane it finds there. An empty kept prefix
-needs no stored-message read. Only the stream's leader answers stored-message reads. Each read
-loads the file-store block that holds its message. Reading the head of every lane across the
+through that sequence and the head and cursor of each lane it finds there. The walk makes no
+stored-message read for an empty kept prefix. Only the stream leader answers these reads. Each
+read loads the file-store block that holds its message. Reading the head of every lane across the
 stream's 72 hours would load about the whole stream into the leader's memory. The next pass
 starts at the oldest copy whose cursor has not passed it or whose lane head the sweep could not
 read. If there is none, the next pass starts after the last copy it walked. A copy waiting inside
@@ -695,9 +695,9 @@ rested on - a copy a pass set the walk start by, or a drain cursor a lane-head r
 found a walked copy finished (one read, near the stream's end unless a lane holds the walk far
 back) - and finds the stream no longer holds it at its sequence with its stored time, as a stream
 restored from an older snapshot under the same identity between two passes does, and as a stream
-does once that message left at its age (the last two at WARN). A pass checks its identity and
-read-back mark before the walk. A restore during the pass can still leave a copy the loop does
-not walk again.
+does once that message left at its age (the last two at WARN). Before the walk, a pass checks the
+stream identity and can read back a prior pass's mark even when the kept prefix is empty. A
+restore during the pass can still leave a copy the loop does not walk again.
 `envoy_role_kept_sweep_walked_total` counts the copies the walks read, and
 `envoy_role_kept_sweep_hold_age_seconds` is the age of the copy the next walk starts at, 0 when none
 holds it back; a pass held at a copy two hours old or older names the role whose lane holds it at
