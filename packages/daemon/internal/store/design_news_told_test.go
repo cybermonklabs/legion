@@ -632,11 +632,11 @@ func TestAConfirmationRaisesOnlyTheRecordOfItsOwnAgent(t *testing.T) {
 // settlement of the opening, owed or not, marks the record above the mark before, and so does a
 // close; a raise and a fill leave the mark as it stands. A fresh agent's record holds the mark of
 // the record it starts from. A standing credit that clears the opening it carried marks the record
-// at the rendering its prompt carried, not at its confirmation: a prompt for the reviewer rendered
-// before the tester's record is settled owed, and confirmed after, leaves the member owed, as the
-// one row of the release before would, and a prompt rendered after that settlement leaves it owing
-// nothing. A take-back gives the record its own mark back, and the credit made final keeps the
-// mark it had.
+// at the mark its delivery drew when its news was first written, not at its confirmation: a prompt
+// for the reviewer first written before the tester's record is settled owed, and confirmed after,
+// leaves the member owed, as the one row of the release before would, and one first written after
+// that settlement leaves it owing nothing. A take-back gives the record its own mark back, and the
+// credit made final keeps the mark it had.
 func TestTheMarkOfARecordsOpeningOrdersItsLastWrite(t *testing.T) {
 	t.Parallel()
 	r := newToldRig(t)
@@ -738,10 +738,10 @@ func TestTheMarkOfARecordsOpeningOrdersItsLastWrite(t *testing.T) {
 			got.OpeningOwed, got.OpeningMark, last)
 	}
 
-	// The reviewer's prompt is rendered, then the tester's record is settled owed, then the
+	// The reviewer's prompt is first written, then the tester's record is settled owed, then the
 	// reviewer's turn confirms the prompt.
 	before := task("outbox:9", "Review the change.")
-	deliver("queue the task rendered before the tester's settlement", before)
+	deliver("write the task before the tester's settlement", before)
 	settle(tester, true)
 	settled := read(tester).OpeningMark
 	confirmed := before
@@ -752,7 +752,7 @@ func TestTheMarkOfARecordsOpeningOrdersItsLastWrite(t *testing.T) {
 			got.OpeningOwed, got.OpeningMark, last, settled)
 	}
 	if got := untold(); got != record.UntoldAdmitted {
-		t.Fatalf("the child under a credit of a prompt rendered before the tester's settlement reads %q, want %q: owed the opening",
+		t.Fatalf("the child under a credit of a prompt first written before the tester's settlement reads %q, want %q: owed the opening",
 			got, record.UntoldAdmitted)
 	}
 	retaken := before
@@ -764,17 +764,17 @@ func TestTheMarkOfARecordsOpeningOrdersItsLastWrite(t *testing.T) {
 	}
 
 	after := task("outbox:10", "Review the change again.")
-	deliver("queue the task rendered after the tester's settlement", after)
+	deliver("write the task after the tester's settlement", after)
 	reconfirmed := after
 	reconfirmed.ConfirmedAt = r.at.Add(2 * time.Minute)
-	deliver("confirm the task rendered after", reconfirmed)
+	deliver("confirm the task written after", reconfirmed)
 	standing := read(reviewer)
 	if standing.OpeningOwed || standing.OpeningMark <= settled {
-		t.Fatalf("the reviewer's record under the credit of a prompt rendered after the tester's settlement owes %t at mark %d, want the opening taken at a mark above %d",
+		t.Fatalf("the reviewer's record under the credit of a prompt first written after the tester's settlement owes %t at mark %d, want the opening taken at a mark above %d",
 			standing.OpeningOwed, standing.OpeningMark, settled)
 	}
 	if got := untold(); got != record.UntoldTaken {
-		t.Fatalf("the child under a credit of a prompt rendered after the tester's settlement reads %q, want %q", got, record.UntoldTaken)
+		t.Fatalf("the child under a credit of a prompt first written after the tester's settlement reads %q, want %q", got, record.UntoldTaken)
 	}
 	final := reconfirmed
 	final.Ran = true

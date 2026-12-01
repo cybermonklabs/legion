@@ -41,20 +41,29 @@
 -- opening_mark is the mark of the last write of a row's opening, a number of the sequence
 -- design_news_opening_marks, so marks are strictly ordered, within one transaction too, and 0 where
 -- no write has set the opening. design_news_opening_settled, the settlement of an opening and of a
--- close, stamps the next number. A delivery stamps the next number on each rendering of its news it
--- writes (pending_task_deliveries.news_mark), and the copy its prompt carried keeps the number of the
--- rendering it copies (carried_mark): the clear a standing credit makes of the opening it carried is
--- read at that number (design_news_told_in), and the row's own mark again once a take-back or a
--- retirement ends the credit, and the fold of the final credit (design_news_opening_told) stamps it.
--- So a prompt rendered before another agent's record was settled ranks below that settlement, and
--- one rendered after it ranks above it. A fresh agent's record copies the mark of the record it
--- starts from (record.Postgres.BaselineAgentTold), each copy of a standing credit it inherits keeps
--- that credit's number, and a write that leaves the opening as it stands stamps nothing. An issue
--- that runs no step owes the opening as the record with the newest mark owes it, or, where records
--- share the newest mark, as any of them owes it (record.OwedNews). Every row and every delivery of
--- the release before holds 0: the rows of an issue are copies of its one row and read as it read,
--- and the clear of a standing credit of the release before ties at 0 with them, so the issue owes
--- the opening where any of its rows owes it, which is more news than that row gave and never less.
+-- close, stamps the next number on the row it settles. A delivery draws the next number for each
+-- rendering of its news when that rendering is first written (pending_task_deliveries.news_mark),
+-- and the copy its prompt carried keeps the number of the rendering it copies (carried_mark): the
+-- clear a standing credit makes of the opening it carried is read at that number
+-- (design_news_told_in), and the row's own mark again once a take-back or a retirement ends the
+-- credit, and the fold of the final credit (design_news_opening_told) stamps it. So a prompt first
+-- written before another agent's record was settled ranks below that settlement, and one first
+-- written after it ranks above it. The render runs in a transaction of its own before that write,
+-- so a settlement can commit between the two, and the prompt then clears nothing: an opening is
+-- settled on another record only where the gate's told standing flips open (workflow's
+-- tellGateMoved), every flip to closed first settles the close on every record (CloseOpenings),
+-- which moves each record's opening number, and so an opening a prompt rendered before that
+-- settlement carried was settled at an earlier flip and no longer matches its record. A fresh
+-- agent's record copies the mark of the record it starts from (record.Postgres.BaselineAgentTold),
+-- each copy of a standing credit it inherits is read at that credit's delivery's number, and a
+-- write that leaves the opening as it stands stamps nothing. Every row the release before wrote
+-- holds 0, and the upgrade then draws a number for the news and for the copy of each pending
+-- delivery, so the clear of a standing credit of the release before ranks above the rows of its
+-- issue, which are copies of that issue's one row, and the issue reads as that row read. So no two
+-- records tie unless they hold one opening: a fresh agent's record and the record it was copied
+-- from, or the rows of the release before. An issue that runs no step owes the opening as the
+-- record with the highest mark owes it, and records tied at it owe it if any of them owes it
+-- (record.OwedNews).
 --
 -- The upgrade gives each holder row to the agent that holds the issue's phase at the release: the
 -- role of the issue's running step at its phase (a phase of Legion's own workers, or a step of a
@@ -94,9 +103,10 @@
 -- read as having taken the other's version, and is never told what it did not take: the
 -- roll-forward gives that row to the agent that holds the issue's phase, and every other agent's
 -- record starts from it or from the approved versions, so the loss is permanent. The way back then
--- drops the key and the three columns, drops each function this migration creates
--- and creates each function it replaced as 20261119203047 wrote it, drops the two marks of a
--- delivery and the sequence they are drawn from, and deletes this migration's
+-- drops the key (issue, audience, agent) and the three columns agent, session and opening_mark of
+-- design_news_told, drops each function this migration creates and creates each function it
+-- replaced as 20261119203047 wrote it, drops pending_task_deliveries.news_mark and carried_mark and
+-- the sequence design_news_opening_marks they are drawn from, and deletes this migration's
 -- row, which the roll-forward needs to run this file again. A delivery's items and openings keep
 -- their `agent`, which the release before does not read, and the roll-forward names each item by its
 -- delivery's claim again, and an architect's by none.
@@ -216,9 +226,9 @@ alter table design_news_told add primary key (issue, audience, agent);
 
 -- design_news_inherited is each copy a fresh agent's record took of a credit that stood on the
 -- record it started from, as the header says: the record that holds it (issue, audience, agent),
--- the confirmation it is bound to (claim_token, confirmed_at), the copy (carried) and the mark of
--- the rendering the credit's prompt carried (mark). The delivery's retirement deletes the copy, and
--- so does a clear of the record.
+-- the confirmation it is bound to (claim_token, confirmed_at) and the copy (carried), which is read
+-- at the mark of that delivery's copy (carried_mark). The delivery's retirement deletes the copy,
+-- and so does a clear of the record.
 create table design_news_inherited (
   issue text not null,
   audience text not null,
@@ -226,7 +236,6 @@ create table design_news_inherited (
   claim_token text not null references pending_task_deliveries (claim_token) on delete cascade,
   confirmed_at timestamptz not null,
   carried jsonb not null,
-  mark bigint not null,
   primary key (issue, audience, agent, claim_token, confirmed_at),
   foreign key (issue, audience, agent) references design_news_told (issue, audience, agent) on delete cascade);
 create index design_news_inherited_confirmation on design_news_inherited (claim_token, confirmed_at);
@@ -331,8 +340,8 @@ create function design_news_openings(carried jsonb)
 $$;
 
 -- design_news_standing is each credit that stands, as its copy (carried, in the shape of
--- carried_news), the confirmation it is bound to (claim_token, confirmed_at) and the mark of the
--- rendering its prompt carried (mark): a confirmed delivery's own while its turn has not run, and
+-- carried_news), the confirmation it is bound to (claim_token, confirmed_at) and the mark of that
+-- delivery's copy (mark, carried_mark): a confirmed delivery's own while its turn has not run, and
 -- each copy a fresh agent's record inherited of one while that confirmation stands and its turn
 -- has not run. It is the one rule of a standing credit: design_news_told_in counts each on the
 -- records its items name, and record.Postgres.BaselineAgentTold copies onto a fresh agent's record
@@ -342,7 +351,7 @@ create function design_news_standing()
   select delivery.claim_token, delivery.confirmed_at, delivery.carried_news, delivery.carried_mark from pending_task_deliveries delivery
   where delivery.confirmed_at is not null and not delivery.carried_ran and delivery.carried_news is not null
   union all
-  select inherited.claim_token, inherited.confirmed_at, inherited.carried, inherited.mark from design_news_inherited inherited
+  select inherited.claim_token, inherited.confirmed_at, inherited.carried, delivery.carried_mark from design_news_inherited inherited
   join pending_task_deliveries delivery on delivery.claim_token = inherited.claim_token
     and delivery.confirmed_at = inherited.confirmed_at
   where not delivery.carried_ran
@@ -380,12 +389,12 @@ create function design_news_told_in(tree text)
         where credit.issue = pair.issue and credit.audience = pair.audience and credit.agent = pair.agent), '[]'::jsonb)),
     coalesce(told.opening_owed, false) and clear.mark is null,
     coalesce(told.opening_seq, 0),
-    case when coalesce(told.opening_owed, false) and clear.mark is not null then clear.mark else coalesce(told.opening_mark, 0) end,
+    coalesce(clear.mark, told.opening_mark, 0),
     told.told_at
   from pair left join design_news_told told on told.issue = pair.issue and told.audience = pair.audience and told.agent = pair.agent
   left join lateral (select max(cleared.mark) as mark from cleared
     where cleared.issue = pair.issue and cleared.audience = pair.audience and cleared.agent = pair.agent
-      and cleared.seq = told.opening_seq) clear on true
+      and cleared.seq = told.opening_seq and told.opening_owed) clear on true
   order by pair.issue, pair.audience, pair.agent
 $$;
 
@@ -498,3 +507,12 @@ from design_news_delivery_agents delivered
 where delivered.claim_token = delivery.claim_token;
 
 drop function pg_temp.design_news_named(jsonb, text);
+
+-- Each pending delivery's news and the copy its prompt carried draw a mark after every row above
+-- is written at 0, so the clear of a credit that stands at the release ranks above the rows of its
+-- issue, as the header says. A copy of the delivery's own news takes that news' mark, as a later
+-- write of the delivery does (store.deliveryMarks).
+update pending_task_deliveries set news_mark = nextval('design_news_opening_marks') where design_news is not null;
+update pending_task_deliveries set carried_mark = case when carried_news = design_news then news_mark
+    else nextval('design_news_opening_marks') end
+  where carried_news is not null;

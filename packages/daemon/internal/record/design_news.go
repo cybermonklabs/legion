@@ -67,11 +67,12 @@ type DesignTold struct {
 	Opening int
 	// OpeningMark orders the last write of the row's opening among every such write, as every reader
 	// reads the row (TreeTold): the number the last settlement of the gate's opening on it drew
-	// (Postgres.SettleOpening, CloseOpenings), or, where a credit cleared the opening it carried, the
-	// number of the rendering of the news that credit's prompt carried, from when the credit stands
-	// until a take-back ends it, and for good once it is final. A fresh agent's record holds the mark
-	// of the record it was copied from (Postgres.BaselineAgentTold). It is 0 where no write has set
-	// the opening, and on every row the release before wrote.
+	// (Postgres.SettleOpening, CloseOpenings), or, where a standing credit cleared the opening it
+	// carried, the number its delivery drew when the news its prompt carried was first written, from
+	// when the credit stands until a take-back or a retirement ends it, and for good once it is final.
+	// A fresh agent's record holds the mark of the record it was copied from
+	// (Postgres.BaselineAgentTold). It is 0 where no write has set the opening, as on every row the
+	// release before wrote.
 	OpeningMark int64
 	// ToldAt is when a write of its versions last touched the row: the baseline or the fill that
 	// wrote it, or the last raise, which sets it whether or not a version rose. A fill of a row
@@ -490,10 +491,9 @@ type newsRecord struct {
 // order, a held step's and an architect's step's among them, so a member held or in accepting is
 // named by the record of the agent of the step it holds; and, for a member that runs no step, every
 // holder record of the issue folded into one (foldedTold), under the issue's own record's agent
-// (""), which says why it is owed nothing (untold). Each credit raised the record of the agent it
-// went to, and each write of the opening reached the record of the agent it was written for, so
-// the issue took the highest version any of its records took, and owes the opening as the record
-// whose opening was written last owes it.
+// (""), which says why it is owed nothing (untold): each credit raised the record of the agent it
+// went to, and each write of the opening reached the record of the agent it was written for, so no
+// one of them holds what the issue took.
 func newsRecords(told []DesignTold, member Issue) []newsRecord {
 	var records []newsRecord
 	for _, step := range member.Running {
@@ -509,14 +509,12 @@ func newsRecords(told []DesignTold, member Issue) []newsRecord {
 
 // foldedTold is every holder record of issue among told folded into one: each step at the highest
 // version any of them took, and a step none of them knows unknown; and the opening of the record
-// whose opening was written last (DesignTold.OpeningMark), since an opening settles only the
-// records of the agents of open steps. Records that share the highest mark hold one opening, a
-// fresh agent's copy of the record it starts from, one close of every record, or the rows of the
-// release before at 0; where they differ, the opening is owed if any of them owes it. An issue with
-// no holder record folds to the zero row, which knows no version and owes no opening.
+// with the highest mark (DesignTold.OpeningMark), since an opening settles only the records of the
+// agents of open steps. Records tied at the highest mark hold one opening, and owe it if any of
+// them owes it. An issue with no holder record folds to the zero row, which knows no version and
+// owes no opening.
 func foldedTold(told []DesignTold, issue string) DesignTold {
 	folded := DesignTold{Issue: issue, Audience: AudienceHolder}
-	marked := false
 	for _, row := range told {
 		if row.Issue != issue || row.Audience != AudienceHolder {
 			continue
@@ -531,8 +529,8 @@ func foldedTold(told []DesignTold, issue string) DesignTold {
 			folded.Versions[step] = version
 		}
 		switch {
-		case !marked || row.OpeningMark > folded.OpeningMark:
-			marked, folded.OpeningMark, folded.OpeningOwed = true, row.OpeningMark, row.OpeningOwed
+		case row.OpeningMark > folded.OpeningMark:
+			folded.OpeningMark, folded.OpeningOwed = row.OpeningMark, row.OpeningOwed
 		case row.OpeningMark == folded.OpeningMark:
 			folded.OpeningOwed = folded.OpeningOwed || row.OpeningOwed
 		}

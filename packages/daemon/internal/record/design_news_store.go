@@ -104,13 +104,13 @@ func (s *Postgres) BaselineTold(ctx context.Context, tx pgx.Tx, issue, root stri
 // The record it starts from is taken as it stands: its versions, the credits it keeps waiting and
 // its opening with the mark of that opening's last write (DesignTold.OpeningMark), as stored, and
 // each credit of a confirmed delivery whose turn has not run that counts on it (TreeTold), copied
-// onto the fresh agent's record, bound to that delivery's confirmation and holding the mark of the
-// rendering its prompt carried (the store table design_news_inherited). The copy counts while the
-// confirmation stands, is made final with the delivery's credit when its turn's result comes, and
-// ends with it where the confirmation is taken back, so the fresh agent is owed again what the
-// take-back leaves the agent before it owed, and is told nothing twice where the credit becomes
-// final. The entry writes no opening of its own: a record written from the gate owes none, at mark
-// 0.
+// onto the fresh agent's record and bound to that delivery's confirmation (the store table
+// design_news_inherited), so it clears the opening at that delivery's mark as the credit does. The
+// copy counts while the confirmation stands, is made final with the delivery's credit when its
+// turn's result comes, and ends with it where the confirmation is taken back, so the fresh agent
+// is owed again what the take-back leaves the agent before it owed, and is told nothing twice where
+// the credit becomes final. The entry writes no opening of its own: a record written from the gate
+// owes none, at mark 0.
 func (s *Postgres) BaselineAgentTold(ctx context.Context, tx pgx.Tx, issue string, agent ToldAgent, root string, at time.Time) error {
 	var session string
 	err := tx.QueryRow(ctx, `select session from design_news_told where issue = $1 and audience = 'holder' and agent = $2 for update`,
@@ -180,12 +180,11 @@ func (s *Postgres) BaselineAgentTold(ctx context.Context, tx pgx.Tx, issue strin
 	}
 	// Each item and opening of a copy the source record inherited names the source record, so the
 	// copy is among them.
-	if _, err := tx.Exec(ctx, `insert into design_news_inherited (issue, audience, agent, claim_token, confirmed_at, carried, mark)
+	if _, err := tx.Exec(ctx, `insert into design_news_inherited (issue, audience, agent, claim_token, confirmed_at, carried)
 		select $1::text, 'holder', $2::text, standing.claim_token, standing.confirmed_at,
 			jsonb_build_object(
 				'items', coalesce(jsonb_agg(said.value || jsonb_build_object('agent', $2::text)) filter (where said.kind = 'items'), '[]'::jsonb),
-				'openings', coalesce(jsonb_agg(said.value || jsonb_build_object('agent', $2::text)) filter (where said.kind = 'openings'), '[]'::jsonb)),
-			standing.mark
+				'openings', coalesce(jsonb_agg(said.value || jsonb_build_object('agent', $2::text)) filter (where said.kind = 'openings'), '[]'::jsonb))
 		from design_news_standing() standing
 		cross join lateral (
 			select 'items' as kind, each.value from jsonb_array_elements(coalesce(standing.carried -> 'items', '[]'::jsonb)) each
@@ -194,7 +193,7 @@ func (s *Postgres) BaselineAgentTold(ctx context.Context, tx pgx.Tx, issue strin
 		where said.value ->> 'issue' = $1::text and said.value ->> 'audience' = 'holder'
 			and design_news_recipient($1::text, 'holder', coalesce(said.value ->> 'agent', '')) = $3::text
 			and design_news_current($1::text, (said.value ->> 'generation')::bigint, (said.value ->> 'tree_generation')::bigint)
-		group by standing.claim_token, standing.confirmed_at, standing.mark`,
+		group by standing.claim_token, standing.confirmed_at`,
 		issue, string(agent.Name), *source); err != nil {
 		return fmt.Errorf("copy the standing credits of %q's record onto the record of %s's fresh agent %s: %w", *source, issue, agent.Name, err)
 	}
@@ -259,7 +258,7 @@ func (s *Postgres) SettleOpening(ctx context.Context, tx pgx.Tx, issue string, a
 // CloseOpenings settles the gate's close on every told row of tree's issues, the record of each
 // agent among them: no audience is owed an opening once the gate has closed, since each holder is
 // told the close and the next opening decides afresh how each is told that one (workflow's
-// openingDelivery). Each row takes its next opening number and the mark of this write, as at
+// openingDelivery). Each row takes its next opening number and its own next mark, as at
 // SettleOpening, through the same function, so a task that carried the opening before the close
 // says closed when it is sent after it, and its credit clears nothing of a reopening that follows.
 func (s *Postgres) CloseOpenings(ctx context.Context, tx pgx.Tx, tree string) error {
