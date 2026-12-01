@@ -217,7 +217,8 @@ export function IssueTitleRow({
     setEditing(false);
   }, [drafts, editing, isClosed]);
 
-  const type = "text-xl leading-[26px] min-[761px]:text-[22px] min-[761px]:leading-[29px]";
+  const type =
+    "text-xl leading-[26px] @min-[761px]/frame:text-[22px] @min-[761px]/frame:leading-[29px]";
   // The box both views share, to the pixel: the font, the wrapping and the rule the editor
   // draws on focus, which the heading keeps transparent and Edit title, laid over the heading's
   // box, draws on hover. The rule and the padding inside it are 5 px on each side and 1 px above
@@ -231,7 +232,7 @@ export function IssueTitleRow({
     <div className="-mx-[5px] mt-px -mb-px grid min-w-0">
       <h1
         aria-hidden={editing ? true : undefined}
-        className={`${box} ${borderTransparent} ${whole ? "" : "min-[761px]:line-clamp-2"} ${
+        className={`${box} ${borderTransparent} ${whole ? "" : "@min-[761px]/frame:line-clamp-2"} ${
           editing ? "invisible" : ""
         }`}
         id={headingId}

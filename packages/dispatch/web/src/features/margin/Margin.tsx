@@ -19,14 +19,9 @@ import { DETAILS_ATTRIBUTE, type MarginDrawer, useMarginDrawer } from "../issue-
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
 import { routeHasMargin } from "../refs/routes";
 import { DIALOG_SCOPE, useKeymap } from "../shell/keymap";
-import {
-  COMPACT_VIEWPORT_QUERY,
-  dialogOpen,
-  PHONE_VIEWPORT_QUERY,
-  useDialog,
-  useMediaQuery,
-} from "../shell/useDialog";
+import { COMPACT_VIEWPORT_QUERY, dialogOpen, useDialog, useMediaQuery } from "../shell/useDialog";
 import { useDetailsFocusKeeper } from "./details-focus-keeper";
+import { DETAILS_SHEET_QUERY } from "./details-sheet-query";
 import { MarginSheet, type MarginSheetModel } from "./MarginSheet";
 import { useMargin } from "./margin-context";
 import {
@@ -34,12 +29,14 @@ import {
   DEFAULT_MARGIN_WIDTH,
   MARGIN_WIDTH_STEP,
   MIN_MARGIN_WIDTH,
+  maxDetailsWidth,
   maxMarginWidth,
 } from "./margin-width";
 import { useMarginSheet } from "./useMarginSheet";
 
 export interface MarginProps {
   collapsed?: boolean;
+  detailsMaxWidth?: number;
   onCollapsedChange?(collapsed: boolean): void;
   onWidthChange?(width: number): void;
   width?: number;
@@ -47,6 +44,7 @@ export interface MarginProps {
 
 export function Margin({
   collapsed = false,
+  detailsMaxWidth,
   onCollapsedChange,
   onWidthChange,
   width,
@@ -60,10 +58,13 @@ export function Margin({
   const resizePointer = useRef<
     { pointerId: number; startWidth: number; startX: number } | undefined
   >(undefined);
-  const marginWidth = clampMarginWidth(width ?? DEFAULT_MARGIN_WIDTH);
-  const maxWidth = maxMarginWidth();
+  const maxWidth =
+    drawer === undefined
+      ? maxMarginWidth()
+      : (detailsMaxWidth ?? maxDetailsWidth(window.innerWidth));
+  const marginWidth = clampMarginWidth(width ?? DEFAULT_MARGIN_WIDTH, maxWidth);
   const setClampedMarginWidth = (nextWidth: number) => {
-    onWidthChange?.(clampMarginWidth(nextWidth));
+    onWidthChange?.(clampMarginWidth(nextWidth, maxWidth));
   };
   const hasMargin = routeHasMargin(pathname, search);
   // Collapsed to its rail, the margin stays mounted under it, hidden: an open composer's unsent
@@ -108,6 +109,7 @@ export function Margin({
     return (
       <DetailsDrawer
         drawer={drawer}
+        maxWidth={maxWidth}
         model={model}
         onWidthChange={setClampedMarginWidth}
         width={marginWidth}
@@ -246,16 +248,18 @@ export const KEEPS_DETAILS_ATTRIBUTE = "data-keeps-details";
  */
 function DetailsDrawer({
   drawer,
+  maxWidth,
   model,
   onWidthChange,
   width,
 }: {
   drawer: MarginDrawer;
+  maxWidth: number;
   model: MarginSheetModel;
   onWidthChange: (width: number) => void;
   width: number;
 }): ReactNode {
-  const isPhoneViewport = useMediaQuery(PHONE_VIEWPORT_QUERY);
+  const isPhoneViewport = useMediaQuery(DETAILS_SHEET_QUERY);
   const closeButton = useRef<HTMLButtonElement>(null);
   const box = useRef<HTMLElement | null>(null);
   const { open, page, setOpen } = drawer;
@@ -375,11 +379,10 @@ function DetailsDrawer({
 
   return (
     <>
-      {open ? (
-        // The prototype's `#scrim`, at its `isNarrow` width alone.
+      {open && isPhoneViewport ? (
         <div
           aria-hidden="true"
-          className={`fixed inset-0 z-40 hidden ${detailsBackdrop25} max-[761px]:block`}
+          className={`fixed inset-0 z-40 ${detailsBackdrop25}`}
           data-testid="details-shade"
           onClick={() => setOpen(false)}
         />
@@ -406,7 +409,7 @@ function DetailsDrawer({
         tabIndex={isPhoneViewport ? -1 : undefined}
       >
         {isPhoneViewport ? null : (
-          <DetailsResizeHandle onWidthChange={onWidthChange} width={width} />
+          <DetailsResizeHandle maxWidth={maxWidth} onWidthChange={onWidthChange} width={width} />
         )}
         {page === undefined ? null : (
           <div
@@ -440,9 +443,11 @@ function DetailsDrawer({
  * page under the drawer is scrolled.
  */
 function DetailsResizeHandle({
+  maxWidth,
   onWidthChange,
   width,
 }: {
+  maxWidth: number;
   onWidthChange: (width: number) => void;
   width: number;
 }): ReactNode {
@@ -454,7 +459,7 @@ function DetailsResizeHandle({
       aria-controls="review-margin"
       aria-label="Resize margin"
       aria-orientation="vertical"
-      aria-valuemax={maxMarginWidth()}
+      aria-valuemax={maxWidth}
       aria-valuemin={MIN_MARGIN_WIDTH}
       aria-valuenow={width}
       className={`fixed top-0 z-50 h-dvh w-2 border-0 border-l cursor-col-resize focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}

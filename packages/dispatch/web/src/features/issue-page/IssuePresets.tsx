@@ -17,9 +17,10 @@ import {
   pageQuietText,
 } from "../../theme/classes";
 import { buildIssuePath } from "../refs/routes";
-import { dialogOpen, useMediaQuery } from "../shell/useDialog";
+import { dialogOpen } from "../shell/useDialog";
 import { FILTER_ROW_ATTRIBUTE, HEADER_SCROLLS_QUERY } from "./identity-block";
 import { presetPath } from "./issue-address";
+import { useFrameQuery } from "./page-frame";
 import { authorText, pageChrome } from "./page-structure";
 import {
   CONTROL_LABELS,
@@ -98,9 +99,9 @@ export function IssuePresets({
   const { pathname } = useLocation();
   const openKeys = useShortcutHelpOpener();
   // The row of seven is drawn exactly where the one control is not.
-  const row = !useMediaQuery(ONE_CONTROL_QUERY);
+  const row = !useFrameQuery(ONE_CONTROL_QUERY);
   // Where the header scrolls away, the row holds the one control and Outline alone.
-  const phone = useMediaQuery(HEADER_SCROLLS_QUERY);
+  const phone = useFrameQuery(HEADER_SCROLLS_QUERY);
   // The page opens at most one menu at a time, so which one is open is one value.
   const [open, setOpen] = useState<OpenMenu>(undefined);
   const wrapper = useRef<HTMLDivElement>(null);
@@ -259,7 +260,7 @@ export function IssuePresets({
         {/* Named by what it draws - "Spec 21" - since the signal is inside this control and
             nothing holds it to a name of its own (WCAG 2.5.3). */}
         <div
-          className="relative flex min-w-0 max-[761px]:flex-1 min-[761px]:shrink"
+          className="relative flex min-w-0 @max-[761px]/frame:flex-1 @min-[761px]/frame:shrink"
           data-testid="issue-presets"
         >
           <button

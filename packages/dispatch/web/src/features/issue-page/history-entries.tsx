@@ -19,6 +19,7 @@ import { ActivityLine } from "../activity/ActivityLine";
 import { activityDescription } from "../activity/activity-model";
 import { type SentencePart, SentenceParts } from "../activity/SentenceParts";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
+import { DETAILS_SHEET_QUERY } from "../margin/details-sheet-query";
 import { KEEPS_DETAILS_ATTRIBUTE } from "../margin/Margin";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
@@ -26,7 +27,7 @@ import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath, buildReferencePath, documentRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
-import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
+import { useMediaQuery } from "../shell/useDialog";
 import { Identifier, Time } from "../steps/StepsTab";
 import type { ShownState, StepRow } from "../steps/steps-model";
 import { type HandoffFold, HistoryHandoff, NoValue } from "./HistoryHandoff";
@@ -616,7 +617,7 @@ function Turn({
 }): ReactNode {
   const writer = useOutlineWriter();
   const drawer = useMarginDrawer();
-  const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
+  const phone = useMediaQuery(DETAILS_SHEET_QUERY);
   const threads = useThreadsOpen();
   return (
     <article

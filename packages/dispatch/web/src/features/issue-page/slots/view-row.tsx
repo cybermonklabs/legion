@@ -5,12 +5,12 @@ import { useLocation } from "react-router-dom";
 import { primarySpec } from "../../../api/issue-cache";
 import { whoAmIQuery } from "../../../api/queries";
 import { pageLineBorder, pagePaperBg } from "../../../theme/classes";
-import { useMediaQuery } from "../../shell/useDialog";
 import { CONTENTS_PANE_QUERY, OutlineSheet, PAGE_INSET } from "../contents-frame";
 import { IssuePresets } from "../IssuePresets";
 import { HEADER_SCROLLS_QUERY } from "../identity-block";
 import { issueAddress } from "../issue-address";
 import { useOutlineReads } from "../outline-reads";
+import { useFrameQuery } from "../page-frame";
 import { filterSignals, type PresetSignal } from "../presets";
 import type { SlotProps } from "../slot-props";
 import { useWaitingCount } from "../threads/ThreadList";
@@ -60,13 +60,13 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
   // The Threads control's count, by Threads' own rule over the reader's unread threads (R1).
   const waiting = useWaitingCount(issue.key, issue.project);
   const threads = threadsSignal(waiting);
-  const paned = useMediaQuery(CONTENTS_PANE_QUERY);
+  const paned = useFrameQuery(CONTENTS_PANE_QUERY);
   const row = useRef<HTMLDivElement | null>(null);
   useViewRowHeight(row);
   useIssueKeymap(issue.key);
   return (
     <div
-      className={`border-b ${PAGE_INSET} ${pageLineBorder} ${pagePaperBg} max-[761px]:sticky max-[761px]:top-0 max-[761px]:z-[19]`}
+      className={`border-b ${PAGE_INSET} ${pageLineBorder} ${pagePaperBg} @max-[761px]/frame:sticky @max-[761px]/frame:top-0 @max-[761px]/frame:z-[19]`}
       ref={row}
     >
       <IssuePresets
@@ -108,12 +108,12 @@ const VIEW_ROW_HEIGHT_PROPERTY = "--issue-view-row-height";
  * where the row starts or stops staying.
  */
 function useViewRowHeight(ref: RefObject<HTMLElement | null>): void {
+  const narrow = useFrameQuery(HEADER_SCROLLS_QUERY);
   useLayoutEffect(() => {
     const row = ref.current;
     if (row === null) return;
-    const narrow = window.matchMedia(HEADER_SCROLLS_QUERY);
     const publish = () => {
-      const stays = getComputedStyle(row).position === "sticky";
+      const stays = narrow || getComputedStyle(row).position === "sticky";
       document.documentElement.style.setProperty(
         VIEW_ROW_HEIGHT_PROPERTY,
         `${stays ? Math.round(row.getBoundingClientRect().height) : 0}px`
@@ -121,12 +121,10 @@ function useViewRowHeight(ref: RefObject<HTMLElement | null>): void {
     };
     const sizes = new ResizeObserver(publish);
     sizes.observe(row);
-    narrow.addEventListener("change", publish);
     publish();
     return () => {
       sizes.disconnect();
-      narrow.removeEventListener("change", publish);
       document.documentElement.style.removeProperty(VIEW_ROW_HEIGHT_PROPERTY);
     };
-  }, [ref]);
+  }, [narrow, ref]);
 }

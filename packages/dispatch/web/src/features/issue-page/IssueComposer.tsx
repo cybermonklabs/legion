@@ -20,7 +20,6 @@ import { type StatementAnchor, sameStatement, saveCommentEdit } from "../convers
 import { AgentName, type AgentStateWords } from "../refs/AgentName";
 import type { RefPickerWords } from "../refs/ref-picker";
 import { EVENT_FRESH } from "../refs/reference-target";
-import { useMediaQuery } from "../shell/useDialog";
 import {
   FOOT_BOX_ATTRIBUTE,
   FOOT_BOX_TEST_ID,
@@ -37,6 +36,7 @@ import {
   statementTargetOf,
   useOutlineWriter,
 } from "./outline-writer";
+import { useFrameQuery } from "./page-frame";
 import { authorText, pageChrome } from "./page-structure";
 import {
   ANSWER_LINES,
@@ -243,7 +243,7 @@ export function IssueComposer({
 }): ReactNode {
   const writer = useOutlineWriter();
   const shown = useComposerShown({ documentOpen, viewOn });
-  const phone = useMediaQuery(HEADER_SCROLLS_QUERY);
+  const phone = useFrameQuery(HEADER_SCROLLS_QUERY);
   const section = useRef<HTMLElement | null>(null);
   // The element that held the focus when the reader came to the box - a row, or a control of
   // Details - while it is still in the document; the view's tab-stop row once it is not.

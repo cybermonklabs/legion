@@ -141,7 +141,7 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
     <NoTooltips>
       <PublishedReferenceNames published={names.published}>
         <div
-          className={`space-y-6 rounded-xl border p-4 md:p-5 ${pageHairBorder} ${pagePaperBg} ${pageInkText}`}
+          className={`space-y-6 rounded-xl border p-4 ${page === "new" ? "@min-[48rem]/frame:p-5" : "md:p-5"} ${pageHairBorder} ${pagePaperBg} ${pageInkText}`}
           ref={walkRoot}
         >
           <PhaseTrack handoffs={handoffs ?? undefined} legion={legion} />
@@ -160,6 +160,7 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
               asks={asks.data}
               coverage={coverage.data}
               issue={issue.data}
+              inFrame={page === "new"}
               results={results.data}
               viewer={viewer.data?.login}
             />

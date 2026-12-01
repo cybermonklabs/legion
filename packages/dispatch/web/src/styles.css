@@ -376,7 +376,7 @@ html:has([data-issue-page]) {
   );
 }
 
-@media (max-width: 760px) {
+@container frame (max-width: 760px) {
   [data-issue-page] [data-issue-header] :is(a[href], button, input, select, textarea, [tabindex]) {
     scroll-margin-top: calc(
       -1 *
@@ -415,9 +415,9 @@ html:has([data-issue-page]) {
     scroll-padding-bottom: 5rem;
   }
   /* The padding keeps what a scroll brings into view clear of the review sheet at the foot of
-     the screen. The new issue page has no such sheet: its panel is Details, which opens over the
-     page (R14), so nothing covers the foot there, and a landing centred on
-     a passage is centred on the screen rather than 80 px above it. */
+     the screen. The new issue page's Details takes room at the right or covers the whole
+     screen. Neither form covers just the foot, so a landing centred on a passage is centred
+     in the viewport without an 80 px offset. */
   html:has([data-issue-page]) {
     scroll-padding-bottom: 0;
   }

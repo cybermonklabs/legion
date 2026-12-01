@@ -130,7 +130,7 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
           `data-issue-body` is the body's own mark, which tells it from a view drawn in its place
           (`StageSlot`): a view draws a tree named as the outline is. */}
       <div
-        className="mx-auto flex w-full max-w-[1000px] min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2.5 max-[761px]:w-auto"
+        className="mx-auto flex w-full max-w-[1000px] min-w-0 flex-col @max-[761px]/frame:-mr-1 @max-[761px]/frame:-ml-2.5 @max-[761px]/frame:w-auto"
         data-issue-body=""
         ref={box}
       >

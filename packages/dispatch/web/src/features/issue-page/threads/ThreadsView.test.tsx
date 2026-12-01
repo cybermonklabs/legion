@@ -8,6 +8,7 @@ import { http } from "msw";
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
 import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
+import { frameAt } from "../frame-width-fixture";
 import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsBareBody from "./fixtures/comments-bare.json";
@@ -39,9 +40,8 @@ const backToList = () => screen.queryByRole("button", { name: THREADS_WORDS.back
 
 describe("the widths (R2)", () => {
   test("at 1440 px the list and the opened record stand side by side", async () => {
-    const window = stubWindow(DESKTOP_WIDTH);
     answerThreads();
-    const drawn = drawThreads(recordPath);
+    const drawn = drawThreads(recordPath, { frame: frameAt(DESKTOP_WIDTH) });
     try {
       await waitFor(() => expect(record(), "no record opened at 1440 px").not.toBeNull());
       expect(record()).toHaveAttribute("data-thread-record", FIRST);
@@ -54,14 +54,12 @@ describe("the widths (R2)", () => {
       expect(backToList(), "the control back to the list stands at 1440 px").toBeNull();
     } finally {
       drawn.done();
-      window.restore();
     }
   });
 
   test("at 390 px with no record the list stands alone", async () => {
-    const window = stubWindow(PHONE_WIDTH);
     answerThreads();
-    const drawn = drawThreads(listPath);
+    const drawn = drawThreads(listPath, { frame: frameAt(PHONE_WIDTH) });
     try {
       await waitFor(() => expect(rows().length, "the list draws no row at 390 px").toBe(20));
       expect(
@@ -74,14 +72,12 @@ describe("the widths (R2)", () => {
       ).toBeNull();
     } finally {
       drawn.done();
-      window.restore();
     }
   });
 
   test("at 390 px an opened record stands alone with the control back to the list, which returns to it", async () => {
-    const window = stubWindow(PHONE_WIDTH);
     answerThreads();
-    const drawn = drawThreads(recordPath);
+    const drawn = drawThreads(recordPath, { frame: frameAt(PHONE_WIDTH) });
     try {
       await waitFor(() => expect(record(), "no record opened at 390 px").not.toBeNull());
       expect(list(), "the list and the record both stand at 390 px").toBeNull();
@@ -93,29 +89,27 @@ describe("the widths (R2)", () => {
       expect(record(), "the record stays open once the list returns").toBeNull();
     } finally {
       drawn.done();
-      window.restore();
     }
   });
 
-  test("a record open at 1440 px stands alone once the window narrows to 390 px, and beside the list once it widens again", async () => {
-    const window = stubWindow(DESKTOP_WIDTH);
+  test("a record open at 1440 px stands alone once the frame narrows to 390 px, and beside the list once it widens again", async () => {
+    const frame = frameAt(DESKTOP_WIDTH);
     answerThreads();
-    const drawn = drawThreads(recordPath);
+    const drawn = drawThreads(recordPath, { frame });
     try {
       await waitFor(() => expect(record(), "no record opened at 1440 px").not.toBeNull());
       expect(list()).not.toBeNull();
-      window.resize(PHONE_WIDTH);
-      expect(record(), "the record leaves as the window narrows").not.toBeNull();
+      frame.resize(PHONE_WIDTH);
+      expect(record(), "the record leaves as the frame narrows").not.toBeNull();
       expect(list(), "the list stands beside the record at 390 px").toBeNull();
       expect(backToList(), "no control back to the list at 390 px").not.toBeNull();
-      window.resize(DESKTOP_WIDTH);
-      expect(record(), "the record leaves as the window widens").not.toBeNull();
+      frame.resize(DESKTOP_WIDTH);
+      expect(record(), "the record leaves as the frame widens").not.toBeNull();
       expect(list(), "the list does not return beside the record at 1440 px").not.toBeNull();
       expect(rows().length).toBe(20);
       expect(backToList(), "the control back to the list stays at 1440 px").toBeNull();
     } finally {
       drawn.done();
-      window.restore();
     }
   });
 });

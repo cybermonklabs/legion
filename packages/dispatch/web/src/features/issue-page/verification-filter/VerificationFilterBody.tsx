@@ -791,28 +791,28 @@ export const CAP = `text-xs leading-4 font-semibold tracking-[0.08em] uppercase 
  *  width less 48 px where that is less, 22 px under it. At every width it stands in the middle of
  *  that element with 120 px under it. */
 const BODY =
-  "mx-auto mt-2.5 mb-[120px] flex w-full min-w-0 max-w-[calc(100%-20px)] flex-col min-[761px]:mt-[22px] min-[761px]:w-[1180px] min-[761px]:max-w-[calc(100%-48px)]";
+  "mx-auto mt-2.5 mb-[120px] flex w-full min-w-0 max-w-[calc(100%-20px)] flex-col @min-[761px]/frame:mt-[22px] @min-[761px]/frame:w-[1180px] @min-[761px]/frame:max-w-[calc(100%-48px)]";
 
 /** The table (the prototype's `.vt`): from 761 px up one frame, 1 px round it with 10 px
  *  corners, its rows bands inside it; at 760 px and below no frame, and each row a card of its
  *  own 8 px from the next (`.vcards`). */
-const TABLE = `flex min-w-0 flex-col gap-2 ${pageLineBorder} min-[761px]:gap-0 min-[761px]:overflow-hidden min-[761px]:rounded-[10px] min-[761px]:border min-[761px]:bg-page-paper`;
+const TABLE = `flex min-w-0 flex-col gap-2 ${pageLineBorder} @min-[761px]/frame:gap-0 @min-[761px]/frame:overflow-hidden @min-[761px]/frame:rounded-[10px] @min-[761px]/frame:border @min-[761px]/frame:bg-page-paper`;
 
 /** One row of the table: from 761 px up a band of the frame with a rule under it but the last;
  *  at 760 px and below a card of its own, 1 px round it with 8 px corners (`.vcard`). */
-const ROW = `rounded-[8px] border ${pageLineBorder} ${pagePaperBg} min-[761px]:rounded-none min-[761px]:border-x-0 min-[761px]:border-t-0 min-[761px]:last:border-b-0`;
+const ROW = `rounded-[8px] border ${pageLineBorder} ${pagePaperBg} @min-[761px]/frame:rounded-none @min-[761px]/frame:border-x-0 @min-[761px]/frame:border-t-0 @min-[761px]/frame:last:border-b-0`;
 
 /** The statement column and the rest, as the prototype's table divides them from 761 px up
  *  (38% and the rest); at 760 px and below one column, where each statement is a card and its
  *  checks stand under its words. It leaves out `grid` itself, since the headings are drawn
  *  only from 761 px up. */
 const STATEMENT_COLUMNS =
-  "min-w-0 grid-cols-[minmax(0,1fr)] min-[761px]:grid-cols-[minmax(0,38%)_minmax(0,62%)]";
+  "min-w-0 grid-cols-[minmax(0,1fr)] @min-[761px]/frame:grid-cols-[minmax(0,38%)_minmax(0,62%)]";
 
 /** The check column and its result, inside the rest (36% and 26% of the whole) from 761 px up;
  *  at 760 px and below the result stands under the check's words. */
 const CHECK_COLUMNS =
-  "grid min-w-0 grid-cols-[minmax(0,1fr)] min-[761px]:grid-cols-[minmax(0,58%)_minmax(0,42%)]";
+  "grid min-w-0 grid-cols-[minmax(0,1fr)] @min-[761px]/frame:grid-cols-[minmax(0,58%)_minmax(0,42%)]";
 
 /** One cell of the table, in the prototype's `.vt td`. */
 const CELL = "min-w-0 px-3 py-[11px]";
@@ -1082,7 +1082,7 @@ function Chips({
 function Headings(): ReactNode {
   return (
     <div
-      className={`hidden border-b ${STATEMENT_COLUMNS} ${pageLineBorder} ${pagePaneBg} min-[761px]:grid`}
+      className={`hidden border-b ${STATEMENT_COLUMNS} ${pageLineBorder} ${pagePaneBg} @min-[761px]/frame:grid`}
       data-verification-head=""
       role="none"
     >
@@ -1462,7 +1462,7 @@ function Check({
       {loose ? (
         // The statement column's cell is left empty, so the check's two cells stand in the
         // columns the headings name.
-        <div className={`${CHECK_COLUMNS} min-[761px]:col-start-2`}>{cells}</div>
+        <div className={`${CHECK_COLUMNS} @min-[761px]/frame:col-start-2`}>{cells}</div>
       ) : (
         cells
       )}

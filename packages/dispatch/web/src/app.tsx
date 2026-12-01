@@ -39,10 +39,16 @@ import {
   type MarginDrawerPage,
   MarginSlotProvider,
 } from "./features/issue-page/margin-slot";
+import { PageFrame } from "./features/issue-page/page-frame";
 import { ShortcutHelpOpener } from "./features/issue-page/shortcut-help-opener";
+import { DETAILS_SHEET_QUERY } from "./features/margin/details-sheet-query";
 import { MarginColumn } from "./features/margin/MarginColumn";
 import { MarginProvider } from "./features/margin/margin-context";
-import { DEFAULT_MARGIN_WIDTH } from "./features/margin/margin-width";
+import {
+  clampMarginWidth,
+  DEFAULT_MARGIN_WIDTH,
+  useDetailsMaxWidth,
+} from "./features/margin/margin-width";
 import { AgentRegistryPoller } from "./features/refs/agent-registry";
 import { TextAskCard } from "./features/refs/markdown-cards";
 import { RefPreviewHost } from "./features/refs/RefPreview";
@@ -248,6 +254,24 @@ function IssuePageFallback(): ReactNode {
   );
 }
 
+function IssueFrameBoundary({
+  children,
+  enabled,
+  detailsWidth,
+}: {
+  children: ReactNode;
+  enabled: boolean;
+  detailsWidth: number | undefined;
+}): ReactNode {
+  return enabled ? (
+    <PageFrame readInitialWidth={() => document.documentElement.clientWidth - (detailsWidth ?? 0)}>
+      {children}
+    </PageFrame>
+  ) : (
+    children
+  );
+}
+
 /**
  * What the new issue page's frame holds while the page's code loads (R10):
  * the header's two lines, the view row's five controls and the first rows, as boxes with no word
@@ -259,7 +283,7 @@ function IssuePageFallback(): ReactNode {
  */
 function IssueFrameFallback(): ReactNode {
   return (
-    <div aria-busy="true" className="px-3.5 pt-2 md:px-7">
+    <div aria-busy="true" className="px-3.5 pt-2 @min-[48rem]/frame:px-7">
       <div className={`h-4 w-16 animate-pulse rounded ${skeletonBg}`} />
       <div className={`mt-2 h-7 w-2/3 animate-pulse rounded ${skeletonBg}`} />
       <div
@@ -613,11 +637,10 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // The new issue page's frame (R1, R14), computed here once: an issue's
   // address, for a reader who chose the new page. In it an icon rail of 56 px stands where the
   // sidebar stands, from Tailwind's `md` up, and below that the page's header draws the control
-  // that opens the navigation (`ShellNavigationContext`); the margin is Details, a drawer over
-  // the page. The rail is drawn by the query that is `md` itself, in `rem`, because the room the
-  // page makes for it is `md:pl-14`: a pixel query draws the rail over the page wherever the two
-  // disagree, which is every width from 768 to 959 px at a 20 px default font. Every other page,
-  // and every other reader's issue page, keeps the shell below exactly as it was.
+  // that opens the navigation (`ShellNavigationContext`). Details takes room at the right
+  // except at the phone's sheet width. Both the rail and its gutter use `md` in rem, so they
+  // agree at any browser default font size.
+  // Every other page and every other reader's issue page keep the standard shell.
   const [issuePageChoice] = useIssuePageChoice();
   const issueFrame =
     issuePageChoice === "outline" &&
@@ -645,6 +668,10 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         : undefined,
     [detailsFor, detailsIssue, drawerPage, issueFrame]
   );
+  const detailsIsSheet = useMediaQuery(DETAILS_SHEET_QUERY);
+  const detailsBeside = detailsDrawer?.open === true && !detailsIsSheet;
+  const detailsMaxWidth = useDetailsMaxWidth(detailsDrawer?.open === true);
+  const detailsWidth = detailsBeside ? clampMarginWidth(marginWidth, detailsMaxWidth) : undefined;
   // The shell reserves a gutter for a rail only where that rail exists. The collapsed-margin
   // rail exists only where the route has a margin, so it is reserved from exactly the answer
   // `features/margin/Margin.tsx` renders from; two answers that disagree leave 80 px of
@@ -1140,17 +1167,16 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             <div className="sticky top-0 flex h-dvh flex-col overflow-y-auto p-5">{navigation}</div>
           </aside>
         )}
-        {/* In the frame `<main>` has no padding of its own: the page's header, its view row, its
-            Contents pane and its column each keep the inset the prototype gives them, the pane
-            against the rail, which `md:pl-14` makes room for. Its references open no card on
-            hover (R6). Outside the frame, on a page that does not fill the screen, `main`
+        {/* PageFrame gives the icon rail room without including that room in the issue page's
+            own box. The shell reserves open Details' width outside the frame. References in
+            the new page open no card on hover (R6). Outside the frame, on a page that does not fill the screen, `main`
             carries `data-document-scroll`, so the foot's end room goes here; in the frame the
             column beside the Contents pane carries it (`IssueOutlinePage.tsx`; `FOOT_LAYERS` in
             `hooks/useFootInset.ts` says why). */}
         <main
           className={
             issueFrame
-              ? `min-h-dvh min-w-0 flex-1 outline-none md:pl-14 ${pagePaperBg}`
+              ? `min-h-dvh min-w-0 flex-1 outline-none ${pagePaperBg}`
               : `min-w-0 flex-1 outline-none xl:order-2 ${mainInset} ${fillsViewport ? "flex min-h-0 flex-col" : ""} ${mainLayoutClass}`
           }
           data-page-column={issueFrame ? undefined : ""}
@@ -1160,45 +1186,48 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           data-testid="main-content"
           id="main-content"
           ref={mainRef}
+          style={detailsWidth === undefined ? undefined : { marginRight: detailsWidth }}
           tabIndex={-1}
         >
-          <ErrorBoundary region="this page" resetKey={location.pathname}>
-            <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
-              <Routes>
-                <Route element={<InboxPage />} path="/" />
-                <Route element={<AnswersPage />} path={ANSWERS_PATH} />
-                {/* The Replies page is the Inbox's Reply rows now; an old link lands on them. */}
-                <Route
-                  element={
-                    <Navigate replace to={buildInboxPath({ filters: { type: ["reply"] } })} />
-                  }
-                  path="/replies"
-                />
-                <Route element={<AgentsPage />} path="/agents" />
-                <Route element={<BroadcastsPage />} path="/agents/broadcasts" />
-                <Route element={<BroadcastPage />} path="/agents/broadcasts/:id" />
-                <Route element={<LiveViewRoute />} path={AGENT_LIVE_PATH} />
-                <Route element={<AgentArtifactPage />} path={AGENT_ARTIFACT_PATH} />
-                <Route element={<MachinesPage />} path="/machines" />
-                <Route element={<MachinePage />} path="/machines/:machine" />
-                <Route element={<IssuePage />} path="/issues/:key/*" />
-                <Route element={<PrioritiesPage />} path="/priorities" />
-                <Route element={<PriorityPage />} path="/priorities/:id" />
-                <Route element={<ProjectPage />} path="/projects/:key" />
-                <Route element={<ProjectPage />} path="/projects/:key/architecture" />
-                <Route element={<ProjectPage />} path="/projects/:key/issues" />
-                <Route element={<ProjectPage />} path="/projects/:key/documents" />
-                <Route element={<DocumentPage />} path="/projects/:key/documents/:slug" />
-                <Route element={<InboxPage />} path="/credentials/*" />
-                <Route element={<MachineLoginRoute />} path="/credentials/machine" />
-                <Route element={<SettingsPage />} path="/settings" />
-                <Route element={<DeliveryPage />} path="/delivery" />
-                <Route element={<PipelinePage />} path="/pipeline" />
-                <Route element={<PersonPage />} path={PERSON_PATH} />
-                <Route element={<NotFoundPage />} path="*" />
-              </Routes>
-            </Suspense>
-          </ErrorBoundary>
+          <IssueFrameBoundary detailsWidth={detailsWidth} enabled={issueFrame}>
+            <ErrorBoundary region="this page" resetKey={location.pathname}>
+              <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
+                <Routes>
+                  <Route element={<InboxPage />} path="/" />
+                  <Route element={<AnswersPage />} path={ANSWERS_PATH} />
+                  {/* The Replies page is the Inbox's Reply rows now; an old link lands on them. */}
+                  <Route
+                    element={
+                      <Navigate replace to={buildInboxPath({ filters: { type: ["reply"] } })} />
+                    }
+                    path="/replies"
+                  />
+                  <Route element={<AgentsPage />} path="/agents" />
+                  <Route element={<BroadcastsPage />} path="/agents/broadcasts" />
+                  <Route element={<BroadcastPage />} path="/agents/broadcasts/:id" />
+                  <Route element={<LiveViewRoute />} path={AGENT_LIVE_PATH} />
+                  <Route element={<AgentArtifactPage />} path={AGENT_ARTIFACT_PATH} />
+                  <Route element={<MachinesPage />} path="/machines" />
+                  <Route element={<MachinePage />} path="/machines/:machine" />
+                  <Route element={<IssuePage />} path="/issues/:key/*" />
+                  <Route element={<PrioritiesPage />} path="/priorities" />
+                  <Route element={<PriorityPage />} path="/priorities/:id" />
+                  <Route element={<ProjectPage />} path="/projects/:key" />
+                  <Route element={<ProjectPage />} path="/projects/:key/architecture" />
+                  <Route element={<ProjectPage />} path="/projects/:key/issues" />
+                  <Route element={<ProjectPage />} path="/projects/:key/documents" />
+                  <Route element={<DocumentPage />} path="/projects/:key/documents/:slug" />
+                  <Route element={<InboxPage />} path="/credentials/*" />
+                  <Route element={<MachineLoginRoute />} path="/credentials/machine" />
+                  <Route element={<SettingsPage />} path="/settings" />
+                  <Route element={<DeliveryPage />} path="/delivery" />
+                  <Route element={<PipelinePage />} path="/pipeline" />
+                  <Route element={<PersonPage />} path={PERSON_PATH} />
+                  <Route element={<NotFoundPage />} path="*" />
+                </Routes>
+              </Suspense>
+            </ErrorBoundary>
+          </IssueFrameBoundary>
           {/* The live views the person has open, inside `<main>` so each takes the layout and
               the iOS keyboard fit the live route already has, and beside the routes rather than
               under them: a view outlives the address that opened it, so neither leaving the
@@ -1209,6 +1238,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         <ErrorBoundary region="the margin" resetKey={location.pathname}>
           <MarginColumn
             collapsed={marginHidden}
+            detailsMaxWidth={detailsMaxWidth}
             onCollapsedChange={setMarginHidden}
             onWidthChange={setMarginWidth}
             width={marginWidth}

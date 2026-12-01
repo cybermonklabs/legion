@@ -1,5 +1,4 @@
 import { ISSUE_TAB_LABELS } from "../web/src/features/issue/issue-tab-list";
-import { HEADER_SCROLLS_QUERY } from "../web/src/features/issue-page/identity-block";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { PRESET_NAMES, PRESET_ORDER, type Preset } from "../web/src/features/issue-page/page-words";
 import {
@@ -770,21 +769,17 @@ test("the controls are toggles with an address each, one line at every width, an
 
 // "760 px and below" starts at 760 px itself, where `HEADER_SCROLLS_QUERY` (`(max-width:
 // 760px)`) matches, the header scrolls away and the view row is the band that stays (decision
-// 72 of the parts). Tailwind builds `max-[760px]:` as `@media not all and (min-width:
-// 760px)`, which is under 760 px alone, so the row's classes are `max-[761px]:`; with
-// `max-[760px]:` the row has no sticky box at 760 px, and this row fails on "the view row has no
-// sticky box at 760 px", and with the one control's `max-[760px]:flex-1` it fails on "the one
-// control does not fill the row at 760 px".
+// 72 of the parts). Tailwind builds `@max-[761px]/frame:` as `@container frame (width < 761px)`.
+// An upper bound of 760 px instead leaves no sticky view row at exactly 760 px and stops
+// the one control from filling its row.
 test("at 760 px the header scrolls away and the view row stays at the top of a scrolled page", async ({
   browser,
 }) => {
   await phase(browser, seedFrame, async (page, { key }) => {
     await page.setViewportSize(viewportAt(760));
     await gotoIssue(page, `/issues/${key}/conversation`);
-    expect(
-      await page.evaluate((query) => window.matchMedia(query).matches, HEADER_SCROLLS_QUERY),
-      `${HEADER_SCROLLS_QUERY} does not match at 760 px`
-    ).toBe(true);
+    const frame = await boxOf(page.locator("[data-page-frame]"), "the page frame");
+    expect(frame.width, "the frame does not measure 760 px").toBe(760);
     // The band whose height `useIdentityBlock` publishes at this width is the row's nearest
     // sticky box (`identity-block.ts`'s `stickyAncestor`), and with none it publishes 0. The
     // hook is mounted by the identity block, which no slot of this part draws, so the row reads

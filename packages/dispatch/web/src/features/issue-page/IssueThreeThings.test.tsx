@@ -1,10 +1,9 @@
-import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useLayoutEffect, useMemo, useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
 import { api } from "../../api/client";
 import { artifactBlocksQuery, issueCoverageQuery, issueResultsQuery } from "../../api/queries";
@@ -23,6 +22,7 @@ import { ReferenceNamesProvider } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
+import { frameAt } from "./frame-width-fixture";
 import { briefCounts, IssueThreeThings } from "./IssueThreeThings";
 import { IssueTree } from "./IssueTree";
 import { presetPath } from "./issue-address";
@@ -1196,32 +1196,6 @@ test("an issue with no spec still draws the two rows", async () => {
   }
 });
 
-/** happy-dom answers every media query against its own 1024 px window. The case below reads
- *  the outline at 1440 px: a `max-width` in px, a `min-width` in rem, and `not all and` either. */
-function setViewport(width: number): void {
-  window.matchMedia = ((query: string) => {
-    const max = /max-width:\s*([\d.]+)px/.exec(query)?.[1];
-    const min = /min-width:\s*([\d.]+)rem/.exec(query)?.[1];
-    const matched =
-      max !== undefined ? width <= Number(max) : min !== undefined && width >= Number(min) * 16;
-    return {
-      addEventListener: () => {},
-      addListener: () => {},
-      dispatchEvent: () => true,
-      matches: query.startsWith("not all and ") ? !matched : matched,
-      media: query,
-      onchange: null,
-      removeEventListener: () => {},
-      removeListener: () => {},
-    } as MediaQueryList;
-  }) as typeof window.matchMedia;
-}
-
-const originalMatchMedia = window.matchMedia;
-afterEach(() => {
-  window.matchMedia = originalMatchMedia;
-});
-
 /** The page's own `issue` scope, which every one of the outline's keys is registered in. */
 function IssueScope(): ReactNode {
   useKeymapScope("issue");
@@ -1240,7 +1214,6 @@ function rowsFor(container: HTMLElement, nodeId: string): HTMLElement[] {
 // while the requirement still draws the gap that does tell it apart: no check serves it. The
 // head is drawn with no `QueryClientProvider` around it, as every case above draws it (R20).
 test("a requirement, a decision and the head of a fully read issue draw no gap their whole kind shares", async () => {
-  setViewport(1440);
   const root = fullyReadIssue();
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -1268,7 +1241,8 @@ test("a requirement, a decision and the head of a fully read issue draw no gap t
           </MarginProvider>
         </KeymapProvider>
       </QueryClientProvider>
-    </MemoryRouter>
+    </MemoryRouter>,
+    frameAt(1440)
   );
   const head = render(
     <MemoryRouter>

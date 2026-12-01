@@ -114,7 +114,7 @@ export function IssuePropertiesRow({
 
   return (
     <div
-      className={`flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b px-3.5 pt-1 pb-2.5 text-sm leading-5 min-[761px]:gap-x-3 min-[761px]:px-7 min-[761px]:pt-0.5 min-[761px]:pb-[7px] ${pageLineBorder} ${pageMutedText}`}
+      className={`flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b px-3.5 pt-1 pb-2.5 text-sm leading-5 @min-[761px]/frame:gap-x-3 @min-[761px]/frame:px-7 @min-[761px]/frame:pt-0.5 @min-[761px]/frame:pb-[7px] ${pageLineBorder} ${pageMutedText}`}
       data-testid="issue-state-actions"
     >
       {/* The prototype's `.pill`: the status's shape and word inside a rule of its colour. The
@@ -291,7 +291,7 @@ function ChildrenProgress({ childIssues }: { childIssues: readonly IssueChild[] 
     // Two items from 761 px up; at 760 px and below one item, the direct count, the bar, then
     // the whole tree's count, so the line wraps around it rather than between the two, and the
     // item wraps inside itself only where a line is narrower than it, as at 320 px.
-    <span className="inline-flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 min-[761px]:contents">
+    <span className="inline-flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 @min-[761px]/frame:contents">
       {/* `role="img"`: a span's own name is not read, and an image's is, in place of what it
           draws, so the count is heard once, whole. */}
       <span
@@ -305,7 +305,10 @@ function ChildrenProgress({ childIssues }: { childIssues: readonly IssueChild[] 
           {CONTROL_LABELS.children} <span {...authorText}>{done}</span> {CONTROL_LABELS.count_of}{" "}
           <span {...authorText}>{childIssues.length}</span>
         </span>
-        <span aria-hidden="true" className="inline-flex w-12 shrink-0 gap-0.5 min-[761px]:w-16">
+        <span
+          aria-hidden="true"
+          className="inline-flex w-12 shrink-0 gap-0.5 @min-[761px]/frame:w-16"
+        >
           {childIssues.length > MOST_SEGMENTS ? (
             <span
               className={`relative block h-2 flex-1 overflow-hidden rounded-sm ${pageSegmentBg}`}

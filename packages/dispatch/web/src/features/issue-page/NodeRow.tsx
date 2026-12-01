@@ -299,7 +299,7 @@ export function NodeRow({
       aria-current={current === "here" ? CURRENT_POINT : undefined}
       aria-expanded={expanded}
       aria-level={level}
-      className="relative min-w-0 pl-[calc(var(--row-depth)*23px)] outline-none max-[761px]:pl-[calc(var(--row-depth)*17px)]"
+      className="relative min-w-0 pl-[calc(var(--row-depth)*23px)] outline-none @max-[761px]/frame:pl-[calc(var(--row-depth)*17px)]"
       data-current-point={current}
       data-editable={editable ? "" : undefined}
       data-folded-count={folded}
@@ -326,7 +326,7 @@ export function NodeRow({
       {Array.from({ length: depth }, (_unused, guide) => (
         <span
           aria-hidden="true"
-          className={`absolute inset-y-0 w-px left-[calc(var(--guide)*23px+9px)] max-[761px]:left-[calc(var(--guide)*17px+8px)] ${pageGuideLineBg}`}
+          className={`absolute inset-y-0 w-px left-[calc(var(--guide)*23px+9px)] @max-[761px]/frame:left-[calc(var(--guide)*17px+8px)] ${pageGuideLineBg}`}
           // biome-ignore lint/suspicious/noArrayIndexKey: a guide is its level and nothing else.
           key={guide}
           style={{ "--guide": guide } as CSSProperties}
@@ -488,28 +488,28 @@ const BULLET_BOX =
  */
 export const NODE_ROW_LAYOUT = {
   /** The bullet's column: 18 px, and 16 px on a phone, its dot at the column's middle. */
-  bullet: `${BULLET_BOX} max-[761px]:w-4`,
+  bullet: `${BULLET_BOX} @max-[761px]/frame:w-4`,
   /** The bullet of a node that holds others, which is its fold control: on a phone 24 px
    *  square, the least target WCAG 2.5.8 allows, reaching 4 px left of the column and 4 px into
    *  the 6 px before the words, as the prototype's does, so it covers none of them, with its dot
    *  kept at the column's middle, where the guide of the level under it hangs. */
-  foldControl: `${BULLET_BOX} cursor-pointer max-[761px]:-ml-1 max-[761px]:w-6 max-[761px]:justify-start max-[761px]:pl-[8.5px]`,
+  foldControl: `${BULLET_BOX} cursor-pointer @max-[761px]/frame:-ml-1 @max-[761px]/frame:w-6 @max-[761px]/frame:justify-start @max-[761px]/frame:pl-[8.5px]`,
   /** The box the row's parts stand in (the prototype's `.card`). Below 768 px the words stand
    *  6 px past the bullet's column, as the prototype's do (the architect's ruling on this part's
    *  pull request). Not named `card`: `text-on-background.test.ts` reads that name as
    *  `classes.ts`'s `card` ground, which a row is not drawn on. */
-  box: "relative grid min-w-0 grid-cols-[18px_minmax(0,1fr)_fit-content(40%)] gap-x-2 rounded-md py-0.5 pr-1.5 max-[768px]:gap-x-1.5 max-[761px]:grid-cols-[16px_minmax(0,1fr)] max-[761px]:pr-1",
+  box: "relative grid min-w-0 grid-cols-[18px_minmax(0,1fr)_fit-content(40%)] gap-x-2 rounded-md py-0.5 pr-1.5 @max-[768px]/frame:gap-x-1.5 @max-[761px]/frame:grid-cols-[16px_minmax(0,1fr)] @max-[761px]/frame:pr-1",
   /** The words' column, and everything the row draws under them. */
   content: "col-start-2 row-start-1 min-w-0",
   /** The column of the tag, the author, the time and the state, and on a phone their line. */
   margin:
-    "col-start-3 row-start-1 min-w-0 self-start text-right text-xs leading-6 max-[761px]:col-start-2 max-[761px]:row-start-2 max-[761px]:text-left max-[761px]:leading-4",
+    "col-start-3 row-start-1 min-w-0 self-start text-right text-xs leading-6 @max-[761px]/frame:col-start-2 @max-[761px]/frame:row-start-2 @max-[761px]/frame:text-left @max-[761px]/frame:leading-4",
   /** Its first line: the tag, then the author and the time. */
   marginLine:
-    "flex flex-wrap items-baseline justify-end gap-x-[7px] max-[761px]:mr-1.5 max-[761px]:inline-flex max-[761px]:justify-start max-[761px]:gap-x-1.5",
+    "flex flex-wrap items-baseline justify-end gap-x-[7px] @max-[761px]/frame:mr-1.5 @max-[761px]/frame:inline-flex @max-[761px]/frame:justify-start @max-[761px]/frame:gap-x-1.5",
   /** Its second, smaller line: the state; on a phone, after the first on the same line. */
   marginState:
-    "flex flex-wrap items-center justify-end gap-x-1.5 leading-4 font-semibold max-[761px]:inline-flex max-[761px]:justify-start",
+    "flex flex-wrap items-center justify-end gap-x-1.5 leading-4 font-semibold @max-[761px]/frame:inline-flex @max-[761px]/frame:justify-start",
 } as const;
 
 /**

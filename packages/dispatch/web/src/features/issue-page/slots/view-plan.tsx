@@ -153,7 +153,7 @@ export function ViewPlanSlot({
       {/* The view's box, the prototype's `.plan`: at most 1300 px, in the middle of the column,
           and at 760 px and below the column less 10 px at each side. That is `max-[761px]:`,
           since Tailwind writes `max-[N]:` as `(width < N)` and 760 px itself is a phone. */}
-      <div className="mx-auto flex w-full max-w-[1300px] min-w-0 flex-col max-[761px]:max-w-[calc(100%-20px)]">
+      <div className="mx-auto flex w-full max-w-[1300px] min-w-0 flex-col @max-[761px]/frame:max-w-[calc(100%-20px)]">
         <PlanFilterBody
           artifacts={artifacts}
           context={view.context}

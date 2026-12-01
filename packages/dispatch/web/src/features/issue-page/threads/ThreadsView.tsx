@@ -10,8 +10,8 @@ import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { buildIssuePath } from "../../refs/routes";
 import { useKeymap } from "../../shell/keymap";
-import { useMediaQuery } from "../../shell/useDialog";
 import { issueAddress } from "../issue-address";
+import { useFrameQuery } from "../page-frame";
 import { pageChrome } from "../page-structure";
 import { ANSWER_LINES, EMPTY_STATE_LINES, PRESET_NAMES, THREADS_WORDS } from "../page-words";
 import type { SlotProps } from "../slot-props";
@@ -65,7 +65,7 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
   const { hash, search, state } = useLocation();
   const navigate = useNavigate();
   const { record } = issueAddress(route, search, hash, primarySpec(issue)?.slug);
-  const wide = useMediaQuery(SIDE_BY_SIDE_QUERY);
+  const wide = useFrameQuery(SIDE_BY_SIDE_QUERY);
   const lists = useThreadLists(issue);
   const [newThread, setNewThread] = useState(false);
   // A record the reader opens takes the main column from New thread. Its choice is decided once

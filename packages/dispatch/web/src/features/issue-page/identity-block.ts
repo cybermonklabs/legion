@@ -1,5 +1,6 @@
 import { type RefObject, useEffect, useLayoutEffect, useState } from "react";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
+import { useFrameQuery } from "./page-frame";
 
 /**
  * How tall the band that stays at the top of the screen is right now, on the document element,
@@ -12,9 +13,8 @@ import { DETAILS_ATTRIBUTE } from "./margin-slot";
  */
 export const IDENTITY_HEIGHT_PROPERTY = "--issue-identity-height";
 
-/** The widths the header scrolls away at and the filter row stays: the prototype's own media
- *  query, which the header's and the filter row's `max-[761px]:` classes repeat, Tailwind's
- *  `max-[761px]:` being a width under 761 px. */
+/** The frame widths where the header scrolls away and the filter row stays.
+ *  Tailwind's `@max-[761px]/frame` classes apply strictly below 761 px. */
 export const HEADER_SCROLLS_QUERY = "(max-width: 760px)";
 
 /** The mark the filter row's own element carries (`IssuePresets.tsx`), by which the band is found
@@ -57,9 +57,8 @@ export const CLEARANCE = 8;
  * scrolls the page for nothing; one under the foot's box is scrolled up until its bottom clears
  * the box where it fits between the two, and to the top band otherwise.
  *
- * Details' drawer (`margin/Margin.tsx`) is a layer over the page, the block included, with a
- * scroll box of its own: a target inside it is brought into that box, and the page under it,
- * which scrolling could not move the target by, stays where the reader had it.
+ * Details' drawer has its own scroll box. A target inside it is brought into that box
+ * without moving the document.
  */
 export function bringOnScreen(element: HTMLElement): void {
   if (element.closest(`aside[${DETAILS_ATTRIBUTE}]`) !== null) {
@@ -108,6 +107,7 @@ export function useIdentityBlock(
   ref: RefObject<HTMLElement | null>,
   restoringTo?: number
 ): { condensed: boolean; scrolled: boolean } {
+  const narrow = useFrameQuery(HEADER_SCROLLS_QUERY);
   const [stuck, setStuck] = useState(false);
   const [scrolled, setScrolled] = useState(false);
 
@@ -118,7 +118,6 @@ export function useIdentityBlock(
   useLayoutEffect(() => {
     const block = ref.current;
     if (block === null) return;
-    const narrow = window.matchMedia(HEADER_SCROLLS_QUERY);
     const sizes = new ResizeObserver(() => publish());
     let watched: Element | null = null;
     const publish = () => {
@@ -128,47 +127,40 @@ export function useIdentityBlock(
         if (row !== null) sizes.observe(row);
         watched = row;
       }
-      const band = narrow.matches ? stickyAncestor(row) : block;
+      const band = narrow ? stickyAncestor(row) : block;
       document.documentElement.style.setProperty(
         IDENTITY_HEIGHT_PROPERTY,
         `${band === null ? 0 : Math.round(band.getBoundingClientRect().height)}px`
       );
     };
     sizes.observe(block);
-    narrow.addEventListener("change", publish);
     publish();
     return () => {
       sizes.disconnect();
-      narrow.removeEventListener("change", publish);
       document.documentElement.style.removeProperty(IDENTITY_HEIGHT_PROPERTY);
     };
-  }, [ref]);
+  }, [narrow, ref]);
 
   useEffect(() => {
     if (ref.current === null) return;
-    const narrow = window.matchMedia(HEADER_SCROLLS_QUERY);
     const measure = () => {
       // How far the page has scrolled under the block: nothing where the block scrolls with it.
-      const under = narrow.matches ? 0 : window.scrollY;
+      const under = narrow ? 0 : window.scrollY;
       setScrolled(under > 0);
       setStuck(under > CONDENSED_AFTER);
     };
     window.addEventListener("scroll", measure, { passive: true });
-    window.addEventListener("resize", measure);
-    narrow.addEventListener("change", measure);
     measure();
     return () => {
       window.removeEventListener("scroll", measure);
-      window.removeEventListener("resize", measure);
-      narrow.removeEventListener("change", measure);
     };
-  }, [ref]);
+  }, [narrow, ref]);
 
   // A page restored past 0 is a page the block draws its line on, and one restored past
   // `CONDENSED_AFTER` its shadow too, at the widths where it stays. The measurement above takes
   // over as soon as the reader scrolls again.
   if (restoringTo === undefined) return { condensed: stuck, scrolled };
-  const under = window.matchMedia(HEADER_SCROLLS_QUERY).matches ? 0 : restoringTo;
+  const under = narrow ? 0 : restoringTo;
   return { condensed: under > CONDENSED_AFTER, scrolled: under > 0 };
 }
 

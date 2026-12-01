@@ -741,7 +741,7 @@ export function SpecFilterBody({
       ))}
       <Legend />
       <div
-        className={`sticky top-[var(--issue-identity-height,0px)] z-[6] grid grid-cols-[280px_minmax(0,1fr)] gap-x-5 border-b pt-2 pb-1.5 max-[901px]:hidden ${pageLineBorder} ${pagePaperBg}`}
+        className={`sticky top-[var(--issue-identity-height,0px)] z-[6] grid grid-cols-[280px_minmax(0,1fr)] gap-x-5 border-b pt-2 pb-1.5 @max-[901px]/frame:hidden ${pageLineBorder} ${pagePaperBg}`}
         data-spec-head=""
       >
         <span className={CAP} {...pageChrome}>
@@ -753,7 +753,7 @@ export function SpecFilterBody({
       </div>
       {/* The issue's three sentences and the two rows under them, the first group, in the
           statements' column, as the prototype's `renderSpec` puts them after the column heads. */}
-      <div className="mt-[18px] ml-[300px] min-w-0 max-[901px]:ml-0">
+      <div className="mt-[18px] ml-[300px] min-w-0 @max-[901px]/frame:ml-0">
         <IssueThreeThings
           counts={counts}
           issueKey={issue.key}
@@ -1059,7 +1059,7 @@ function markWord(mark: SpecMark): string {
 function Legend(): ReactNode {
   return (
     <p
-      className={`mb-1 ml-[300px] flex flex-wrap gap-[14px] text-xs leading-5 max-[901px]:ml-0 ${pageQuietText}`}
+      className={`mb-1 ml-[300px] flex flex-wrap gap-[14px] text-xs leading-5 @max-[901px]/frame:ml-0 ${pageQuietText}`}
       data-spec-legend=""
     >
       {MARK_ORDER.map((mark) => (
@@ -1197,7 +1197,7 @@ function Group({
       {group.parent === undefined ? null : <GroupHeading parent={group.parent} />}
       {group.runs.map((run) => (
         <div
-          className="grid min-w-0 grid-cols-[280px_minmax(0,1fr)] gap-x-5 max-[901px]:grid-cols-[minmax(0,1fr)]"
+          className="grid min-w-0 grid-cols-[280px_minmax(0,1fr)] gap-x-5 @max-[901px]/frame:grid-cols-[minmax(0,1fr)]"
           data-spec-run=""
           key={run.statements[0]?.node.id ?? ""}
           role="presentation"
@@ -1225,7 +1225,7 @@ function Group({
 function GroupHeading({ parent }: { parent: SpecParent }): ReactNode {
   return (
     <div
-      className="mb-1 ml-[300px] flex min-w-0 flex-col pl-[26px] max-[901px]:ml-0 max-[901px]:pl-0"
+      className="mb-1 ml-[300px] flex min-w-0 flex-col pl-[26px] @max-[901px]/frame:ml-0 @max-[901px]/frame:pl-0"
       data-spec-group-heading=""
       role="presentation"
     >
@@ -1295,7 +1295,7 @@ function DecisionCell({
   return (
     <div
       aria-level={1}
-      className={`relative self-stretch rounded-l-[4px] border-r-2 pt-1 pr-3.5 pb-2 pl-0.5 text-xs leading-[18px] max-[901px]:my-1.5 max-[901px]:rounded-none max-[901px]:border-r-0 max-[901px]:border-l-2 max-[901px]:py-0.5 max-[901px]:pr-0 max-[901px]:pl-2.5 ${
+      className={`relative self-stretch rounded-l-[4px] border-r-2 pt-1 pr-3.5 pb-2 pl-0.5 text-xs leading-[18px] @max-[901px]/frame:my-1.5 @max-[901px]/frame:rounded-none @max-[901px]/frame:border-r-0 @max-[901px]/frame:border-l-2 @max-[901px]/frame:py-0.5 @max-[901px]/frame:pr-0 @max-[901px]/frame:pl-2.5 ${
         decision?.said === "agent" ? "border-dashed" : ""
       } ${rule} ${pageMutedText}`}
       data-decision-id={decision?.id}
@@ -1317,14 +1317,14 @@ function DecisionCell({
     >
       <span
         aria-hidden="true"
-        className={`absolute top-0 -right-0.5 h-0.5 w-2 max-[901px]:hidden ${cap}`}
+        className={`absolute top-0 -right-0.5 h-0.5 w-2 @max-[901px]/frame:hidden ${cap}`}
       />
       <span
         aria-hidden="true"
-        className={`absolute -right-0.5 bottom-0 h-0.5 w-2 max-[901px]:hidden ${cap}`}
+        className={`absolute -right-0.5 bottom-0 h-0.5 w-2 @max-[901px]/frame:hidden ${cap}`}
       />
       <div
-        className="sticky top-[calc(var(--issue-identity-height,0px)+44px)] flex min-w-0 flex-col gap-[3px] max-[901px]:static"
+        className="sticky top-[calc(var(--issue-identity-height,0px)+44px)] flex min-w-0 flex-col gap-[3px] @max-[901px]/frame:static"
         // What the reader sees of the cell, which a hold of the cell keeps where it stands
         // (`holdWhereItStands`).
         data-spec-cell-words=""
@@ -1526,7 +1526,7 @@ function Statement({
       aria-level={1}
       className={`grid min-w-0 ${
         toChecks === undefined ? STATEMENT_COLUMNS.plain : STATEMENT_COLUMNS.counted
-      } items-start gap-x-2 rounded-md py-[3px] pr-1.5 outline-none max-[761px]:gap-x-1.5 ${
+      } items-start gap-x-2 rounded-md py-[3px] pr-1.5 outline-none @max-[761px]/frame:gap-x-1.5 ${
         focused ? pageFocusedRow : ""
       }`}
       data-editable={editable ? "" : undefined}
@@ -1549,7 +1549,7 @@ function Statement({
       role="treeitem"
       tabIndex={tabStop ? 0 : -1}
     >
-      <span className="flex h-6 w-[18px] items-center justify-center max-[761px]:w-4">
+      <span className="flex h-6 w-[18px] items-center justify-center @max-[761px]/frame:w-4">
         <i
           aria-hidden="true"
           className={`block size-[7px] rounded-full ${
@@ -1597,8 +1597,9 @@ function Statement({
  *  as wide as its own words, where it draws one, and its mark; each narrower below 761 px. */
 const STATEMENT_COLUMNS = {
   counted:
-    "grid-cols-[18px_minmax(0,1fr)_auto_26px] max-[761px]:grid-cols-[16px_minmax(0,1fr)_auto_22px]",
-  plain: "grid-cols-[18px_minmax(0,1fr)_26px] max-[761px]:grid-cols-[16px_minmax(0,1fr)_22px]",
+    "grid-cols-[18px_minmax(0,1fr)_auto_26px] @max-[761px]/frame:grid-cols-[16px_minmax(0,1fr)_auto_22px]",
+  plain:
+    "grid-cols-[18px_minmax(0,1fr)_26px] @max-[761px]/frame:grid-cols-[16px_minmax(0,1fr)_22px]",
 } as const;
 
 /**
@@ -1658,7 +1659,7 @@ function OtherRow({
   return (
     <div
       aria-level={1}
-      className={`mt-[18px] ml-[300px] min-w-0 rounded-md py-[3px] pr-1.5 pl-[26px] outline-none max-[901px]:ml-0 max-[901px]:pl-0 ${
+      className={`mt-[18px] ml-[300px] min-w-0 rounded-md py-[3px] pr-1.5 pl-[26px] outline-none @max-[901px]/frame:ml-0 @max-[901px]/frame:pl-0 ${
         focused ? pageFocusedRow : ""
       }`}
       data-editable={editable ? "" : undefined}

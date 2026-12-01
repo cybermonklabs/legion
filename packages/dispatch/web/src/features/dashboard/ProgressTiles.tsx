@@ -239,8 +239,8 @@ function Tile({ tile }: { tile: TileView }): ReactNode {
  * done and the open questions whose turn is not the reader's - and a press opens under a tile the
  * list of what its number counts.
  */
-export function Tiles(reads: Parameters<typeof tileViews>[0]): ReactNode {
-  const { asks, coverage, issue, results, viewer } = reads;
+export function Tiles(reads: Parameters<typeof tileViews>[0] & { inFrame?: boolean }): ReactNode {
+  const { asks, coverage, inFrame, issue, results, viewer } = reads;
   const tiles = useMemo(
     () => tileViews({ asks, coverage, issue, results, viewer }),
     [asks, coverage, issue, results, viewer]
@@ -253,7 +253,9 @@ export function Tiles(reads: Parameters<typeof tileViews>[0]): ReactNode {
       >
         {DASHBOARD_WORDS.parts.progress}
       </h2>
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <div
+        className={`grid grid-cols-2 gap-3 ${inFrame ? "@min-[64rem]/frame:grid-cols-4" : "lg:grid-cols-4"}`}
+      >
         {tiles.map((tile) => (
           <Tile key={tile.key} tile={tile} />
         ))}

@@ -22,6 +22,7 @@ import type { PublishedReferences } from "../../refs/reference-names";
 import { parseIssuePath } from "../../refs/routes";
 import { useKeymapScope } from "../../shell/keymap";
 import { issueDetails } from "../decisions-filter/decisions-fixtures";
+import { type FrameFixture, frameAt } from "../frame-width-fixture";
 import { NoTooltips } from "../NoTooltips";
 import { Publisher } from "../projection-fixture";
 import { AppProviders } from "../slots/stage-fixtures";
@@ -131,8 +132,13 @@ export function drawThreads(
   path: string,
   {
     client = signedInAsReader(newQueryClient()),
+    frame = frameAt(1440),
     published,
-  }: { readonly client?: QueryClient; readonly published?: PublishedReferences } = {}
+  }: {
+    readonly client?: QueryClient;
+    readonly frame?: FrameFixture;
+    readonly published?: PublishedReferences;
+  } = {}
 ) {
   const spies = [
     spyOn(api, "whoAmI").mockResolvedValue({ kind: "user", login: "alice" } as never),
@@ -147,7 +153,8 @@ export function drawThreads(
           <AtAddress held={held} />
         </NoTooltips>
       </AppProviders>
-    </MemoryRouter>
+    </MemoryRouter>,
+    frame
   );
   return {
     /** The address the router holds now. */

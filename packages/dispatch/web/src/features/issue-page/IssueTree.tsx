@@ -19,7 +19,6 @@ import { PublishedReferenceNames, type PublishedReferences } from "../refs/refer
 import { EVENT_FRESH } from "../refs/reference-target";
 import { buildIssuePath } from "../refs/routes";
 import { focusOnDocument } from "../shell/roving";
-import { useMediaQuery } from "../shell/useDialog";
 import { pointMarks } from "./current-point";
 import { ChangeDraftsProvider } from "./DecisionActions";
 import { type FocusedNode, useSetFocusedNode } from "./focused-node";
@@ -45,6 +44,7 @@ import {
   useOutlineWriter,
 } from "./outline-writer";
 import { editNote, NoteOwnAct, noteAfterDraw, type OwnAct } from "./own-act";
+import { useFrameQuery } from "./page-frame";
 import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS, nodeStateWord } from "./page-words";
 import { type Press, trackPress, usePressFocus } from "./press-focus";
@@ -268,7 +268,7 @@ export function IssueTree({
   const [report, setReport] = useState<{ readonly line: string; readonly row?: string }>();
   // A filter's rows are drawn whole at every width: they are its own kinds alone, a level or two
   // deep, and the one-node-at-a-time reading is the conversation's.
-  const zoomed = useMediaQuery(ZOOMED_TREE_QUERY) && rootRow;
+  const zoomed = useFrameQuery(ZOOMED_TREE_QUERY) && rootRow;
   const setFocusedNode = useSetFocusedNode();
   const writer = useOutlineWriter();
   const navigate = useNavigate();

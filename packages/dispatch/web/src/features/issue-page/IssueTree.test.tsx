@@ -75,7 +75,8 @@ import {
 } from "./document-admission";
 import { DocumentStage, DocumentStages } from "./document-stage";
 import { type FocusedNode, FocusedNodeProvider, useFocusedNode } from "./focused-node";
-import { IssueTree, ZOOMED_TREE_QUERY } from "./IssueTree";
+import { frameAt } from "./frame-width-fixture";
+import { IssueTree } from "./IssueTree";
 import {
   CLEARANCE,
   FOOT_BOX_ATTRIBUTE,
@@ -191,10 +192,11 @@ function node(partial: Partial<TreeNode> & { id: string; type: NodeType }): Tree
   };
 }
 
-/** happy-dom answers every media query against its own 1024 px window, where the tree draws
- *  three levels (`ZOOMED_TREE_QUERY` is below 1024 px). A test sets the width it reads: a
- *  `max-width` in px, a `min-width` in rem, and `not all and` either. */
+// The tree reads the frame's width. Details still reads the viewport, which these cases size
+// to the same width.
+let frameWidth = 1024;
 function setViewport(width: number): void {
+  frameWidth = width;
   window.matchMedia = ((query: string) => {
     const max = /max-width:\s*([\d.]+)px/.exec(query)?.[1];
     const min = /min-width:\s*([\d.]+)rem/.exec(query)?.[1];
@@ -215,8 +217,20 @@ function setViewport(width: number): void {
 
 const originalMatchMedia = window.matchMedia;
 afterEach(() => {
+  frameWidth = 1024;
   window.matchMedia = originalMatchMedia;
 });
+
+function treeFrame() {
+  const { wrapper: Frame } = frameAt(frameWidth);
+  return function TreeFrame({ children }: { children: ReactNode }) {
+    return (
+      <ReferenceNamesProvider>
+        <Frame>{children}</Frame>
+      </ReferenceNamesProvider>
+    );
+  };
+}
 
 // The rows, their chips and the crumbs draw through the shared engine, which loads lazily, and
 // the rows run in random order, so the file loads the engine before its first row.
@@ -429,7 +443,7 @@ function renderTree(
     </MemoryRouter>
   );
   // Under the names store, as the shell draws every page (`app.tsx`).
-  const view = render(draw(), { wrapper: ReferenceNamesProvider });
+  const view = render(draw(), { wrapper: treeFrame() });
   return {
     address: () => seen.path,
     admit: (artifactId: string, readOnly: boolean) =>
@@ -548,7 +562,7 @@ function renderPageTree(
     </MemoryRouter>
   );
   // Under the names store, as the shell draws every page (`app.tsx`).
-  const view = render(draw(root), { wrapper: ReferenceNamesProvider });
+  const view = render(draw(root), { wrapper: treeFrame() });
   return {
     ask: (id: string | undefined, focusBranch: boolean) =>
       act(async () => held.ask?.(id, focusBranch)),
@@ -6046,7 +6060,6 @@ test("the frame after Escape gives the row back a focus the editor dropped, and 
 
 test("q reaches every open question while the tree is read one node at a time", async () => {
   setViewport(1000);
-  expect(window.matchMedia(ZOOMED_TREE_QUERY).matches).toBe(true);
   const user = userEvent.setup();
   const root = node({
     children: [

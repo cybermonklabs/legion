@@ -276,7 +276,7 @@ export function PlanFilterBody({
   );
   const drawnBody = (
     <div
-      className="mt-3 mb-[120px] flex w-full min-w-0 flex-col max-[761px]:mt-0"
+      className="mt-3 mb-[120px] flex w-full min-w-0 flex-col @max-[761px]/frame:mt-0"
       data-plan-body=""
     >
       {/* Each line, one in the page's words with a Retry that asks its read alone again, over
@@ -504,7 +504,7 @@ function TaskLink({ inChart, task }: { inChart: boolean; task: TreeNode }): Reac
  *  `max-[N]:` as `(width < N)`, so `max-[1241px]:` and `max-[761px]:` take 1240 px and 760 px
  *  themselves, as the header's `(max-width: 760px)` does (`NodeRow.tsx`'s `NODE_ROW_LAYOUT`). */
 const CHART_COLUMNS =
-  "grid min-w-0 grid-cols-[330px_minmax(0,1fr)_320px] max-[1241px]:grid-cols-[260px_minmax(0,1fr)_220px]";
+  "grid min-w-0 grid-cols-[330px_minmax(0,1fr)_320px] @max-[1241px]/frame:grid-cols-[260px_minmax(0,1fr)_220px]";
 
 /** A column heading, in the prototype's `.cap`. */
 const CAP = `text-xs leading-4 font-semibold tracking-[0.08em] uppercase ${pageQuietText}`;
@@ -513,7 +513,7 @@ const CAP = `text-xs leading-4 font-semibold tracking-[0.08em] uppercase ${pageQ
  *  it, and at 760 px and below its card as `.pitem.focused` does: a ring of ink outside a gap of
  *  paper, on the card's own paper, so the mark is not the tint alone. */
 const FOCUSED =
-  "bg-page-step-tint shadow-[inset_3px_0_0_var(--color-page-step)] max-[761px]:bg-page-paper max-[761px]:shadow-[0_0_0_2px_var(--color-page-paper),0_0_0_4px_var(--color-page-ink)]";
+  "bg-page-step-tint shadow-[inset_3px_0_0_var(--color-page-step)] @max-[761px]/frame:bg-page-paper @max-[761px]/frame:shadow-[0_0_0_2px_var(--color-page-paper),0_0_0_4px_var(--color-page-ink)]";
 
 /** Every row of the chart, a step's and a cycle's, in the order it is drawn. */
 const CHART_ROW = "[data-plan-bar-row], [data-plan-cycle-row]";
@@ -872,7 +872,7 @@ function PlanChart({
 
   return (
     <div
-      className={`relative min-w-0 rounded-[10px] border pb-2 max-[761px]:rounded-none max-[761px]:border-0 max-[761px]:pb-0 ${pageLineBorder} ${pagePaperBg}`}
+      className={`relative min-w-0 rounded-[10px] border pb-2 @max-[761px]/frame:rounded-none @max-[761px]/frame:border-0 @max-[761px]/frame:pb-0 ${pageLineBorder} ${pagePaperBg}`}
       data-plan-chart=""
       ref={chart}
     >
@@ -882,7 +882,7 @@ function PlanChart({
           time's column. Drawn straight into the grid, the axis would be no cell of it: "Serves"
           would take the second column and the lines would span the chart. */}
       <div
-        className={`${CHART_COLUMNS} min-h-10 items-center max-[761px]:hidden`}
+        className={`${CHART_COLUMNS} min-h-10 items-center @max-[761px]/frame:hidden`}
         data-plan-head=""
       >
         <span className={`px-3.5 ${CAP}`} {...pageChrome}>
@@ -925,7 +925,7 @@ function PlanChart({
           today's model holds no sizes to find. */}
       <svg
         aria-hidden="true"
-        className="pointer-events-none absolute top-0 left-0 overflow-visible max-[761px]:hidden"
+        className="pointer-events-none absolute top-0 left-0 overflow-visible @max-[761px]/frame:hidden"
         data-plan-links=""
         height={links.height}
         width={links.width}
@@ -976,7 +976,7 @@ function CycleRow({
   return (
     <div
       aria-level={1}
-      className={`border-t px-3.5 pt-2 outline-none max-[761px]:border-0 max-[761px]:px-0 ${pageLineBorder} ${
+      className={`border-t px-3.5 pt-2 outline-none @max-[761px]/frame:border-0 @max-[761px]/frame:px-0 ${pageLineBorder} ${
         focused ? FOCUSED : ""
       }`}
       data-node-id={task.id}
@@ -1003,7 +1003,7 @@ const Units = memo(function Units({ end }: { end: number }): ReactNode {
   return (
     <span
       aria-hidden="true"
-      className="absolute inset-0 block max-[761px]:hidden"
+      className="absolute inset-0 block @max-[761px]/frame:hidden"
       data-plan-axis=""
     >
       {Array.from({ length: end + 1 }, (_unused, tick) => (
@@ -1127,7 +1127,7 @@ function BarRow({
   return (
     <div
       aria-level={1}
-      className={`${CHART_COLUMNS} min-h-[54px] items-center border-t outline-none max-[761px]:my-2 max-[761px]:flex max-[761px]:flex-wrap max-[761px]:gap-x-1.5 max-[761px]:gap-y-[5px] max-[761px]:rounded-lg max-[761px]:border max-[761px]:border-l-4 max-[761px]:border-l-page-step max-[761px]:px-3 max-[761px]:py-2.5 ${pageLineBorder} ${
+      className={`${CHART_COLUMNS} min-h-[54px] items-center border-t outline-none @max-[761px]/frame:my-2 @max-[761px]/frame:flex @max-[761px]/frame:flex-wrap @max-[761px]/frame:gap-x-1.5 @max-[761px]/frame:gap-y-[5px] @max-[761px]/frame:rounded-lg @max-[761px]/frame:border @max-[761px]/frame:border-l-4 @max-[761px]/frame:border-l-page-step @max-[761px]/frame:px-3 @max-[761px]/frame:py-2.5 ${pageLineBorder} ${
         focused ? FOCUSED : ""
       }`}
       data-node-id={task.id}
@@ -1141,9 +1141,9 @@ function BarRow({
       role="treeitem"
       tabIndex={tabStop ? 0 : -1}
     >
-      <div className="min-w-0 px-3.5 py-2 max-[761px]:contents">
+      <div className="min-w-0 px-3.5 py-2 @max-[761px]/frame:contents">
         <p
-          className={`text-[15px] leading-[22px] break-words ${pageInkText} max-[761px]:-order-2 max-[761px]:min-w-0 max-[761px]:basis-full`}
+          className={`text-[15px] leading-[22px] break-words ${pageInkText} @max-[761px]/frame:-order-2 @max-[761px]/frame:min-w-0 @max-[761px]/frame:basis-full`}
           data-node-words=""
           {...line.marks}
         >
@@ -1151,7 +1151,7 @@ function BarRow({
           {line.words}
         </p>
         <p
-          className={`mt-px flex min-w-0 flex-wrap gap-x-1.5 text-xs leading-[18px] ${pageQuietText} max-[761px]:contents`}
+          className={`mt-px flex min-w-0 flex-wrap gap-x-1.5 text-xs leading-[18px] ${pageQuietText} @max-[761px]/frame:contents`}
           data-plan-facts=""
         >
           <span data-plan-no-size="" {...pageChrome}>
@@ -1169,17 +1169,17 @@ function BarRow({
           )}
         </p>
       </div>
-      <div className="relative h-[54px] min-w-0 max-[761px]:-order-1 max-[761px]:my-[3px] max-[761px]:h-2.5 max-[761px]:basis-full max-[761px]:rounded-[5px] max-[761px]:bg-page-mark">
+      <div className="relative h-[54px] min-w-0 @max-[761px]/frame:-order-1 @max-[761px]/frame:my-[3px] @max-[761px]/frame:h-2.5 @max-[761px]/frame:basis-full @max-[761px]/frame:rounded-[5px] @max-[761px]/frame:bg-page-mark">
         <Units end={end} />
         <span
           aria-hidden="true"
-          className="absolute top-4 block h-[22px] rounded-[5px] border-[1.5px] border-dashed border-page-step bg-page-step-tint max-[761px]:top-0 max-[761px]:h-full"
+          className="absolute top-4 block h-[22px] rounded-[5px] border-[1.5px] border-dashed border-page-step bg-page-step-tint @max-[761px]/frame:top-0 @max-[761px]/frame:h-full"
           data-plan-bar={task.id}
           style={{ left: `${bar.start * unit}%`, width: `${unit}%` }}
         />
       </div>
       <div
-        className="flex min-w-0 flex-wrap items-start gap-[5px] px-3.5 py-2 max-[761px]:contents"
+        className="flex min-w-0 flex-wrap items-start gap-[5px] px-3.5 py-2 @max-[761px]/frame:contents"
         data-plan-serves=""
       >
         {serves.map((one) => {

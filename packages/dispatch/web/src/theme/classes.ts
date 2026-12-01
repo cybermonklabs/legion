@@ -841,6 +841,10 @@ export const pagePersonBg = "bg-page-person";
 export const pageIssueBg = "bg-page-issue";
 export const pageWaitingBg = "bg-page-waiting";
 
+/** Compact approval and header controls follow the frame when it contains them. */
+export const pageCompactControlSize =
+  "@min-[48rem]/frame:min-h-0 @min-[48rem]/frame:py-px md:[&:not(:where([data-page-frame]_*))]:min-h-0 md:[&:not(:where([data-page-frame]_*))]:py-px";
+
 /** The header's small bordered control (the prototype's `.hbtn`): Details, the overflow menu and
  *  the phone's `☰`. From `md` up its 20 px line, `md:py-px` and its border make it 24 px tall,
  *  and below `md`, `min-h-6` lifts it to 24 px; but below 1280 px the 44 px floor that
@@ -850,7 +854,7 @@ export const pageWaitingBg = "bg-page-waiting";
  *  390 px because the header there is held to eight lines and 250 px, nine and 280 px while an
  *  approval request waits on the reader, which leaves no room for more (dispatch://INFRA-1196
  *  R13, rulings 3 and 8 of its build-rulings-md). */
-export const pageHeaderControl = `inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center gap-1.5 rounded-[7px] border px-2.5 text-xs leading-5 font-medium md:min-h-0 md:min-w-0 md:py-px border-page-line bg-page-paper text-page-muted ${focusVisibleRing}`;
+export const pageHeaderControl = `inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center gap-1.5 rounded-[7px] border px-2.5 text-xs leading-5 font-medium ${pageCompactControlSize} @min-[48rem]/frame:min-w-0 md:[&:not(:where([data-page-frame]_*))]:min-w-0 border-page-line bg-page-paper text-page-muted ${focusVisibleRing}`;
 /** The filter row's box for words, opened from its control (`IssuePresets.tsx`): the page's
  *  hairline rule, its paper and its ink, the rule in the ink while it holds the caret. */
 export const pageField =
@@ -982,7 +986,7 @@ export const pageComposer = {
   answering:
     "border-page-waiting shadow-[0_0_0_1px_var(--color-page-waiting),0_2px_12px_rgba(28,25,23,0.07)] focus-within:border-page-waiting",
   box: "group flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-page-hair bg-page-paper py-[5px] pr-1.5 pl-3 shadow-[0_2px_12px_rgba(28,25,23,0.07)] focus-within:border-page-ink",
-  chip: "inline-flex items-center gap-1 rounded-full border px-2 text-xs leading-5 font-semibold max-[761px]:hidden max-[761px]:group-focus-within:inline-flex",
+  chip: "inline-flex items-center gap-1 rounded-full border px-2 text-xs leading-5 font-semibold @max-[761px]/frame:hidden @max-[761px]/frame:group-focus-within:inline-flex",
   chipOff: {
     ask: "border-page-question bg-page-paper text-page-question",
     comment: "border-page-ink bg-page-paper text-page-ink",
@@ -998,9 +1002,9 @@ export const pageComposer = {
   // On a phone the field takes the line's whole width once the box holds the caret, and the
   // kinds and Send stand under it (the prototype's `.cbox:focus-within .crow1`).
   field:
-    "block max-h-[150px] min-h-[26px] min-w-0 flex-1 resize-none border-0 bg-transparent py-px text-[15px] leading-6 text-page-ink outline-none placeholder:truncate placeholder:text-page-quiet max-[761px]:group-focus-within:basis-full",
-  foot: "bg-[linear-gradient(transparent,var(--color-page-paper)_8px)] pt-2 pb-2 max-[761px]:pt-2.5",
-  line: "flex min-w-0 items-end gap-2 max-[761px]:group-focus-within:flex-wrap",
+    "block max-h-[150px] min-h-[26px] min-w-0 flex-1 resize-none border-0 bg-transparent py-px text-[15px] leading-6 text-page-ink outline-none placeholder:truncate placeholder:text-page-quiet @max-[761px]/frame:group-focus-within:basis-full",
+  foot: "bg-[linear-gradient(transparent,var(--color-page-paper)_8px)] pt-2 pb-2 @max-[761px]/frame:pt-2.5",
+  line: "flex min-w-0 items-end gap-2 @max-[761px]/frame:group-focus-within:flex-wrap",
   option:
     "inline-flex items-center gap-1 rounded-full border border-page-waiting px-2 text-xs leading-5 font-semibold text-page-waiting-text aria-pressed:bg-page-waiting-tint aria-pressed:text-page-ink",
   target:

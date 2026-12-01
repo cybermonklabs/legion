@@ -21,12 +21,12 @@ import {
   type StatementAnchor,
   sameStatement,
 } from "../conversation/send-request";
+import { DETAILS_SHEET_QUERY } from "../margin/details-sheet-query";
 import { type AgentText, useAgentText } from "../refs/AgentName";
 import { isViewer } from "../refs/actor";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { buildIssuePath, parseNodeReference, sessionOfAddress } from "../refs/routes";
 import { wordsOf } from "../refs/tree-fragment";
-import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import { historyHoldsReply, historyIds, issueAsks } from "./agents-only";
 import { FOOT_BOX } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
@@ -341,7 +341,7 @@ export function OutlineWriterProvider({
           ? historyHoldsReply(under, comments.data, messages.data, everyAsk)
           : heldNow;
       const opensDetails =
-        history && drawer?.open === false && window.matchMedia(PHONE_VIEWPORT_QUERY).matches;
+        history && drawer?.open === false && window.matchMedia(DETAILS_SHEET_QUERY).matches;
       setLanding({
         ...asked,
         in: history ? "history" : "outline",

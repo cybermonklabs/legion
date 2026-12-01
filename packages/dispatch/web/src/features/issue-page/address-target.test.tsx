@@ -11,6 +11,7 @@ import { api } from "../../api/client";
 import type { MessageRead } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/routes";
+import { frameAt } from "./frame-width-fixture";
 import { KEY_REPORTS } from "./page-structure";
 import { PRESET_NAMES, THREADS_WORDS } from "./page-words";
 import { ProvidersSlot } from "./slots/providers";
@@ -20,7 +21,7 @@ import ask404Body from "./threads/fixtures/ask-404.json";
 import comment404Body from "./threads/fixtures/comment-404.json";
 import messagesBareBody from "./threads/fixtures/messages-bare.json";
 import messagesNoneBody from "./threads/fixtures/messages-none.json";
-import { answerThreads, ISSUE, KEY, stubWindow } from "./threads/threads-view-fixture";
+import { answerThreads, ISSUE, KEY } from "./threads/threads-view-fixture";
 
 /**
  * Where `/issues/<KEY>/messages/<id>` opens on the new page (`useAddressFallback`,
@@ -106,7 +107,6 @@ function drawMessage(
   id: string,
   conversation: readonly MessageRead[] = CONVERSATION
 ): DrawnMessage {
-  const window = stubWindow(1440);
   const stubs = [...stubReads(), spyOn(api, "listAgents").mockResolvedValue([])];
   (api.listIssueMessages as Mock<typeof api.listIssueMessages>).mockResolvedValue([
     ...conversation,
@@ -130,14 +130,14 @@ function drawMessage(
       <AppProviders client={client}>
         <Page held={held} />
       </AppProviders>
-    </MemoryRouter>
+    </MemoryRouter>,
+    frameAt(1440)
   );
   return {
     held,
     done(): void {
       view.unmount();
       for (const stub of stubs) stub.mockRestore();
-      window.restore();
     },
   };
 }

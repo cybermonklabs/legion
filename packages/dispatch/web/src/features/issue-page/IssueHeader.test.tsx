@@ -59,8 +59,8 @@ import { ShellNavigationContext } from "../shell/shell-navigation";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { ACTION_WORDS } from "./approval-chip-box";
+import { frameAt } from "./frame-width-fixture";
 import { LABELS_MEASURE } from "./IssuePropertiesRow";
-import { HEADER_SCROLLS_QUERY } from "./identity-block";
 import { CONTROL_LABELS } from "./page-words";
 import { PULL_REQUEST_STATE_WORDS } from "./page-words-n";
 import { HeaderSlot } from "./slots/header";
@@ -275,9 +275,9 @@ function headerTree(path: string, queryClient: QueryClient): ReactNode {
   );
 }
 
-function renderHeader(path = "/issues/CORE-1", queryClient = headerClient()) {
+function renderHeader(path = "/issues/CORE-1", queryClient = headerClient(), frameWidth = 1024) {
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
-  return render(headerTree(path, queryClient));
+  return render(headerTree(path, queryClient), frameAt(frameWidth));
 }
 
 /** Opens the header's one actions control, which is where the pin, close, reopen and the control
@@ -3539,26 +3539,10 @@ test("from the first pixel scrolled it draws its lower line, and past 40 px the 
 
 test("where the header scrolls away it draws neither", async () => {
   const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
-  const originalMatchMedia = window.matchMedia;
-  // happy-dom answers every media query against its own 1024 px window, where the block stays:
-  // here `HEADER_SCROLLS_QUERY` answers as a width of 760 px or less does, and every other query
-  // as happy-dom answers it.
-  const narrow = {
-    addEventListener: () => {},
-    addListener: () => {},
-    dispatchEvent: () => true,
-    matches: true,
-    media: HEADER_SCROLLS_QUERY,
-    onchange: null,
-    removeEventListener: () => {},
-    removeListener: () => {},
-  } as MediaQueryList;
-  window.matchMedia = (query: string) =>
-    query === HEADER_SCROLLS_QUERY ? narrow : originalMatchMedia.call(window, query);
   placePage(0);
   const restore = stubHeader(issue);
   const queryClient = headerClient();
-  const view = renderHeader("/issues/CORE-1/conversation", queryClient);
+  const view = renderHeader("/issues/CORE-1/conversation", queryClient, 760);
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
@@ -3573,7 +3557,6 @@ test("where the header scrolls away it draws neither", async () => {
   } finally {
     view.unmount();
     restore();
-    window.matchMedia = originalMatchMedia;
     restoreScrollY(scrollY);
   }
 });

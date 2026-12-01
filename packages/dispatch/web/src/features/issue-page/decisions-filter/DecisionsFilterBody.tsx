@@ -769,7 +769,7 @@ export function DecisionsFilterBody({
     // and the focus are read over the whole of it.
     <section
       aria-label={PRESET_NAMES.decisions}
-      className="mx-auto mt-3.5 mb-[120px] flex w-full max-w-[960px] min-w-0 flex-col max-[761px]:mt-2.5"
+      className="mx-auto mt-3.5 mb-[120px] flex w-full max-w-[960px] min-w-0 flex-col @max-[761px]/frame:mt-2.5"
       data-decisions-body=""
       onBlur={releaseFocus}
       // A focus on a refused read's Retry is off every row, as one on the foot's control is.
@@ -838,7 +838,7 @@ export function DecisionsFilterBody({
                   it holds. Its name is the group's; a tree holds rows and groups alone, so it
                   is no element with a role of its own. */}
               <div
-                className="mt-[22px] mb-1 flex min-w-0 items-baseline gap-2.5 max-[761px]:mt-[18px]"
+                className="mt-[22px] mb-1 flex min-w-0 items-baseline gap-2.5 @max-[761px]/frame:mt-[18px]"
                 data-decisions-heading=""
               >
                 <span
@@ -871,7 +871,10 @@ export function DecisionsFilterBody({
               focus until the press is over (`press`), and the focus coming here closes the
               open body of the row that held it, so the control would move up from under the
               pointer before the release, and the click would be lost. */}
-          <div className="mt-[22px] mb-1 flex min-w-0 max-[761px]:mt-[18px]" data-decisions-foot="">
+          <div
+            className="mt-[22px] mb-1 flex min-w-0 @max-[761px]/frame:mt-[18px]"
+            data-decisions-foot=""
+          >
             <button
               aria-controls={footShown ? footRows : undefined}
               aria-expanded={footShown}

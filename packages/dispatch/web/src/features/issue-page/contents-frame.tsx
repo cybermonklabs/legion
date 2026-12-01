@@ -12,9 +12,10 @@ import {
   pagePaperBg,
 } from "../../theme/classes";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
-import { useDialog, useMediaQuery } from "../shell/useDialog";
+import { useDialog } from "../shell/useDialog";
 import { ContentsChosen } from "./contents-chosen";
 import { issueAddress } from "./issue-address";
+import { useFrameQuery } from "./page-frame";
 import { pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 import type { SlotProps } from "./slot-props";
@@ -26,7 +27,7 @@ export const CONTENTS_PANE_QUERY = "(min-width: 64rem)";
 
 /** The page's inset from the edges of its column, the prototype's: 28 px from the phone's width
  *  up, 14 px below it. The Contents pane takes none, and stands against the rail. */
-export const PAGE_INSET = "px-3.5 md:px-7";
+export const PAGE_INSET = "px-3.5 @min-[48rem]/frame:px-7";
 
 /**
  * The Contents pane at the left of the issue page (R14, R8, the
@@ -41,7 +42,7 @@ export const PAGE_INSET = "px-3.5 md:px-7";
  * inside itself.
  */
 export function IssueContentsPane(props: SlotProps): ReactNode {
-  const paned = useMediaQuery(CONTENTS_PANE_QUERY);
+  const paned = useFrameQuery(CONTENTS_PANE_QUERY);
   const { hash, search } = useLocation();
   // Only Conversation draws the outline beside it: every filter draws its own view, and the
   // issue's own address opens Dashboard unless it names a node or a words filter.
@@ -50,7 +51,7 @@ export function IssueContentsPane(props: SlotProps): ReactNode {
   return (
     <aside
       aria-label={CONTROL_LABELS.contents}
-      className={`sticky top-[var(--issue-identity-height,0px)] flex h-[calc(100dvh-var(--issue-identity-height,0px))] w-[240px] shrink-0 flex-col overflow-y-auto border-r min-[1241px]:w-[260px] ${pageLineBorder} ${pagePaneBg}`}
+      className={`sticky top-[var(--issue-identity-height,0px)] flex h-[calc(100dvh-var(--issue-identity-height,0px))] w-[240px] shrink-0 flex-col overflow-y-auto border-r @min-[1241px]/frame:w-[260px] ${pageLineBorder} ${pagePaneBg}`}
       data-testid="issue-contents"
     >
       <ContentsSlot {...props} />

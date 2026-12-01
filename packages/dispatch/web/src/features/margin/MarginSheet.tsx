@@ -30,6 +30,7 @@ import {
   MarginComposerSlot,
   MarginKeptDrafts,
 } from "./CommentsTab";
+import { DETAILS_SHEET_QUERY } from "./details-sheet-query";
 import { marginReplySendKey } from "./margin-context";
 import { PinnedTab } from "./PinnedTab";
 import { ThreadCard } from "./ThreadCard";
@@ -224,7 +225,7 @@ export function MarginSheet({
     tab,
   } = model;
   const isCompactViewport = useMediaQuery(COMPACT_VIEWPORT_QUERY);
-  const isPhoneViewport = useMediaQuery(PHONE_VIEWPORT_QUERY);
+  const isPhoneViewport = useMediaQuery(drawer ? DETAILS_SHEET_QUERY : PHONE_VIEWPORT_QUERY);
   // Below `xl` the margin is a sheet at the foot of the screen, except in Details, which is the
   // same box at every width.
   const compactSheet = isCompactViewport && !drawer;

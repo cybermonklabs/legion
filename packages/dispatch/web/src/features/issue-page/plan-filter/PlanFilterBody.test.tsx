@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -26,6 +26,7 @@ import { useKeymapScope } from "../../shell/keymap";
 import { artifact, issueDetails } from "../decisions-filter/decisions-fixtures";
 import { firstLineOf } from "../first-line";
 import { FocusedNodeProvider, useFocusedNode } from "../focused-node";
+import { frameAt } from "../frame-width-fixture";
 import type { IssueTreeReads, NodeChip, ParentLine, TreeNode } from "../issue-tree";
 import { FirstLine } from "../node-line";
 import { NO_FAILED_READS } from "../outline-reads";
@@ -75,32 +76,6 @@ import { PlanFilterBody, type PlanRead, type PlanReads } from "./PlanFilterBody"
 const KEY = "CORE-1";
 const PLAN = "plan-md";
 const SPEC = "spec-md";
-
-/** happy-dom answers every media query against its own window; the tree reads one to tell the
- *  width it is read at (`IssueTree.tsx`'s `ZOOMED_TREE_QUERY`), so a test sets it. */
-function setViewport(width: number): void {
-  window.matchMedia = ((query: string) => {
-    const max = /max-width:\s*([\d.]+)px/.exec(query)?.[1];
-    const min = /min-width:\s*([\d.]+)rem/.exec(query)?.[1];
-    const matched =
-      max !== undefined ? width <= Number(max) : min !== undefined && width >= Number(min) * 16;
-    return {
-      addEventListener: () => {},
-      addListener: () => {},
-      dispatchEvent: () => true,
-      matches: query.startsWith("not all and ") ? !matched : matched,
-      media: query,
-      onchange: null,
-      removeEventListener: () => {},
-      removeListener: () => {},
-    } as MediaQueryList;
-  }) as typeof window.matchMedia;
-}
-
-const originalMatchMedia = window.matchMedia;
-afterEach(() => {
-  window.matchMedia = originalMatchMedia;
-});
 
 // The steps are the outline's rows, whose chips draw nothing until the markdown engine has
 // answered (`NodeRow.tsx`'s `Chip`): loaded once before the tests, as the row's own tests load
@@ -371,10 +346,10 @@ function renderBody(
       </MemoryRouter>
     </ReferenceNamesProvider>
   );
-  const view = render(
-    draw(root, reads, published ?? publishedFor(root)),
-    container === undefined ? {} : { container }
-  );
+  const view = render(draw(root, reads, published ?? publishedFor(root)), {
+    ...frameAt(1440),
+    container,
+  });
   return {
     ...view,
     redraw: (shown, held, names) => view.rerender(draw(shown, held, names ?? publishedFor(shown))),
@@ -412,7 +387,6 @@ async function showSteps(view: RenderResult): Promise<void> {
 // per task, starting after every task it needs has ended, each bar labelled with the task's
 // first line, and a task with no size a short bar marked No size.
 test("the plan opens on the chart: one bar per step, each after every step it needs", () => {
-  setViewport(1440);
   // The plan writes the third task first: the third needs the first, and the second the third.
   const whole = issue([
     task("t3", { needs: ["t1"], parentLine: serves("r2", "The outline draws one body") }),
@@ -549,7 +523,6 @@ test("the plan opens on the chart: one bar per step, each after every step it ne
 // hold markdown by those words as they read, with no syntax of the source. Every other row's
 // tasks have plain words, which read the same either way.
 test("a cycle names a task by its projected line, not its stored marks", async () => {
-  setViewport(1440);
   const view = renderBody(
     issue([
       { ...task("t2", { needs: ["t3"] }), text: "**Draw** the `rows` first" },
@@ -573,7 +546,6 @@ test("a cycle names a task by its projected line, not its stored marks", async (
 // batched read, an issue's key and then its title, and not as its short form, as the line the
 // names store projects beside the task's name reads it (`KnownReferences.lines`).
 test("a step's line reads a reference by its target's name, as the task's folded line does", async () => {
-  setViewport(1440);
   const cited = "dispatch://CORE-2";
   const names = new Map([[cited, "Ship the release"]]);
   const words = `Wait for ${cited} to land.`;
@@ -615,7 +587,6 @@ test("a step's line reads a reference by its target's name, as the task's folded
 // for its statement (`KnownReferences.lines`), so two chips carry the same words where two
 // statements read the same.
 test("a bar draws every serves chip, two with the same words or the same reference included", () => {
-  setViewport(1440);
   // A chip of a statement the task is also under, carrying the reading the tree names the
   // statement by (`alsoUnder`), which the page publishes for it (`publishedPlan`).
   const same = serves("r3", "The same statement");
@@ -659,7 +630,6 @@ test("a bar draws every serves chip, two with the same words or the same referen
 
 // The chart's bars are reached in order with the keyboard, by the outline's keys.
 test("the keys reach the bars in order, and the focused step's facts go to Details", async () => {
-  setViewport(1440);
   const user = userEvent.setup();
   const view = renderBody(
     issue([
@@ -735,7 +705,6 @@ test("the keys reach the bars in order, and the focused step's facts go to Detai
 // An address that names a step lands on it, in the view the filter opens on. The landing focuses
 // the row in the frame after the commit that draws it (`IssueTree.tsx`'s `landOnRow`).
 test("an address naming a step puts the focus on its bar's row", async () => {
-  setViewport(1440);
   const named = task("t2", { needs: ["t1"] });
   const root = issue([task("t1"), named]);
   const view = renderBody(root, { reveal: [root, named] });
@@ -751,7 +720,6 @@ test("an address naming a step puts the focus on its bar's row", async () => {
 // address names and not on the first bar, which the stage gives a focus nobody holds to where the
 // address's row is not the tree's tab stop (`slots/stage.tsx`).
 test("an address opened before the reads answer lands on its step once they answer", async () => {
-  setViewport(1440);
   const named = task("t2", { needs: ["t1"] });
   const root = issue([task("t1"), named]);
   const opened = renderBody(root, { reads: { state: "waiting" }, reveal: [root, named] });
@@ -787,7 +755,6 @@ test("an address opened before the reads answer lands on its step once they answ
 });
 
 test("the control switches to the ordered steps, which are the outline's own rows", async () => {
-  setViewport(1440);
   // The address names the first task's step.
   const named = task("t1", { parentLine: serves("r1", "The page draws the conversation") });
   const root = issue([
@@ -830,7 +797,6 @@ test("the control switches to the ordered steps, which are the outline's own row
 // no markdown pass over the words, so words that open on "1." keep it. A statement the store
 // holds no line for yet is named by nothing, and draws no chip, until it does.
 test("a step's serves chips name each statement by the line the store projects for it, and nothing before", async () => {
-  setViewport(1440);
   const other = `dispatch://${KEY}/spec#b-r2`;
   const root = issue([
     {
@@ -867,7 +833,6 @@ test("a step's serves chips name each statement by the line the store projects f
 // A step's serves chip names it by that word, as the row's needs are named (`chipLine`), the
 // statement its parent is (`parentLine`) as one it is also under, and draws no chip of it short.
 test("a task that serves a statement with no worded block draws a serves chip named by the statement's kind word", async () => {
-  setViewport(1440);
   const view = renderBody(
     issue([
       {
@@ -899,7 +864,6 @@ test("a task that serves a statement with no worded block draws a serves chip na
 // the paragraph after it and no mark the author typed is drawn, cut at a word to a chip's room
 // with an ellipsis (`chipName`). A need is words alone, and a serves chip a link to its statement.
 test("a step's needs and serves chips name each block by its first worded block, cut to a chip's room", async () => {
-  setViewport(1440);
   const root = issue([
     { ...task("t1"), text: "# Stand the **harness** up\n\nThen read the rows." },
     { ...task("t2"), text: "Read every row of the harness and say which one failed." },
@@ -945,7 +909,6 @@ test("a step's needs and serves chips name each block by its first worded block,
 // render, drawn as its author wrote it meanwhile, and is never read by the row; a row that read
 // the store alone read it itself first.
 test("a step's row waits on the page's read for a reference the page asks for", async () => {
-  setViewport(1440);
   const address = "dispatch://CORE-2/spec#b-r1";
   const words = `See ${address} first.`;
   const name = "the queue's drain";
@@ -1068,7 +1031,7 @@ function renderSlot(client: QueryClient, shown: IssueDetails): DrawnSlot {
       </QueryClientProvider>
     </MemoryRouter>
   );
-  const view = render(draw(shown));
+  const view = render(draw(shown), frameAt(1440));
   return { ...view, redraw: (issue) => view.rerender(draw(issue)) };
 }
 
@@ -1077,7 +1040,6 @@ function renderSlot(client: QueryClient, shown: IssueDetails): DrawnSlot {
 // again over the same tasks, still mounted (`slots/view-plan.tsx`): the reader's press of
 // "Steps", the focused row and its mark stay.
 test("the body drawn again over the same tasks keeps Steps pressed and the focused row marked", async () => {
-  setViewport(1440);
   const held = Promise.withResolvers<never>();
   const blocks = spyOn(api, "getArtifactBlocks").mockReturnValue(held.promise as never);
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
@@ -1109,7 +1071,6 @@ test("the body drawn again over the same tasks keeps Steps pressed and the focus
 // The spec's blocks read refused before it first answered: the view says, in the page's words,
 // that it could not load the spec, with a Retry that asks the spec's blocks again.
 test("a refused read of the spec's blocks says so, with a Retry that reads them again", async () => {
-  setViewport(1440);
   const blocks = spyOn(api, "getArtifactBlocks").mockRejectedValue(new Error("refused"));
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   const view = renderSlot(slotClient({ specHeld: false }), issueRead());
@@ -1142,7 +1103,6 @@ test("a refused read of the spec's blocks says so, with a Retry that reads them 
 // press asks nothing and the focus never leaves the line (`slots/view-plan.tsx`'s
 // `standsFailed`, `FailedReadLine`).
 test("a refused read's line stays drawn while its Retry reads again, its Retry busy and focused", async () => {
-  setViewport(1440);
   const again = Promise.withResolvers<never>();
   let specReads = 0;
   const blocks = spyOn(api, "getArtifactBlocks").mockImplementation(((id: string) => {
@@ -1192,7 +1152,6 @@ test("a refused read's line stays drawn while its Retry reads again, its Retry b
 // and keeps its error count. It still stands failed (`refs/reference-target.ts`'s `standsFailed`),
 // so its line stays drawn with its Retry.
 test("a refused read's line stays drawn while its Retry waits for the network", async () => {
-  setViewport(1440);
   const again = Promise.withResolvers<never>();
   let specReads = 0;
   const blocks = spyOn(api, "getArtifactBlocks").mockImplementation(((id: string) => {
@@ -1300,7 +1259,6 @@ async function aFrame(): Promise<void> {
 // switch or the empty line, and the tree itself stays. With the focus on nothing, the first Retry
 // takes it, and Enter on it, once the reads answer, leaves the focus on the chart's first row.
 test("while a read is out the view draws nothing, and a read that failed says so with a Retry that takes the focus", async () => {
-  setViewport(1440);
   const root = issue([task("t1"), task("t2", { needs: ["t1"] })]);
   const asked: PlanRead[] = [];
   const view = renderBody(root, { reads: { state: "waiting" } });
@@ -1355,7 +1313,6 @@ test("while a read is out the view draws nothing, and a read that failed says so
 // task; with both reads refused, the second line's Retry gives it to the first's once its read
 // answers. The stage the view is drawn in moves it (`slots/stage.tsx`).
 test("the focus stays in the view while a retried read is out, and goes on to a Retry or the first row", async () => {
-  setViewport(1440);
   const root = issue([task("t1"), task("t2", { needs: ["t1"] })]);
   /** The plan's read, after its first failure, running again. */
   const planRunsAgain = failedAs([], [{ failure: 1, read: "plan", retrying: true }], true);
@@ -1497,7 +1454,6 @@ test("the focus stays in the view while a retried read is out, and goes on to a 
 // refusal draws the alert anew, so the new failure is said. The line counts by the read's own
 // failures (`failure`), not by the runs it saw end.
 test("a failed line says its failure again only on a new refusal, not when a run stops without one", () => {
-  setViewport(1440);
   const root = issue([task("t1")]);
   const view = renderBody(root, {
     reads: failedAs([], [{ failure: 1, read: "plan", retrying: true }], true),
@@ -1531,7 +1487,6 @@ function retryOf(view: RenderResult, read: PlanRead): HTMLElement {
 // `reachPart`), which holds nothing while the reads have not answered, and the stage hands the
 // focus on to the first Retry, from wherever the reader stood: here a control outside the view.
 test("the view's tree focused with a read refused hands the focus to its Retry", () => {
-  setViewport(1440);
   const control = document.createElement("button");
   document.body.append(control);
   const view = renderBody(issue([task("t1")]), { reads: failed([], "plan") });
@@ -1555,7 +1510,6 @@ test("the view's tree focused with a read refused hands the focus to its Retry",
 // Retry, or a screen reader's cursor, which moves the focus onto what it reads - is the reader's
 // own, and stays on the tree: only a focus from outside the view is handed on to the Retry.
 test("a focus moved onto the view's tree from its Retry stays on the tree", async () => {
-  setViewport(1440);
   const view = renderBody(issue([task("t1")]), { reads: failed([], "plan") });
   try {
     const tree = view.container.querySelector<HTMLElement>(
@@ -1589,7 +1543,6 @@ test("a focus moved onto the view's tree from its Retry stays on the tree", asyn
 // answered yet. Once the spec's answer is in, only the refused read is left, waiting for its
 // Retry, and the tree is not busy.
 test("the view's tree reads busy while a read is out beside a refused one, and not once it answers", async () => {
-  setViewport(1440);
   const spec = Promise.withResolvers<ArtifactBlock[]>();
   const blocks = spyOn(api, "getArtifactBlocks").mockImplementation(((id: string) =>
     id === PLAN_ARTIFACT ? Promise.reject(new Error("refused")) : spec.promise) as never);
@@ -1632,7 +1585,6 @@ test("the view's tree reads busy while a read is out beside a refused one, and n
 // leaves the page once the reads answer with tasks: the focus goes on to the first row, as it
 // does from a failed line that leaves with the focus in it (`slots/stage.tsx`).
 test("the view's tree leaving the page with the focus on it gives the focus to the first row", async () => {
-  setViewport(1440);
   const root = issue([task("t1"), task("t2", { needs: ["t1"] })]);
   const view = renderBody(root, { reads: failed([], "plan") });
   try {
@@ -1664,7 +1616,6 @@ test("the view's tree leaving the page with the focus on it gives the focus to t
 // element (`app.tsx`), which holds the view: nothing holds that focus, so a Retry drawn then
 // takes it, as it takes a focus on the page itself.
 test("a Retry drawn while the element around the view holds the focus takes it", async () => {
-  setViewport(1440);
   const main = document.createElement("div");
   main.tabIndex = -1;
   document.body.append(main);
@@ -1691,7 +1642,6 @@ test("a Retry drawn while the element around the view holds the focus takes it",
 // keeps the row while it is under way, and lets go of it once it has ended, in the task after
 // its release, where its click has landed.
 test("a row lets go of its mark when the focus leaves the chart for another control, at once or once the press has ended", async () => {
-  setViewport(1440);
   const view = renderBody(
     issue([task("t3", { needs: ["t1"] }), task("t1"), task("t2", { needs: ["t3"] })])
   );
@@ -1729,7 +1679,6 @@ test("a row lets go of its mark when the focus leaves the chart for another cont
 // step its tasks need and before the step that waits on one of them, and an address naming one
 // of its tasks lands on a row.
 test("tasks that need each other are one line at their place, and rows at that place as steps", async () => {
-  setViewport(1440);
   const user = userEvent.setup();
   const second = task("t5", { needs: ["t4"] });
   const root = issue([
@@ -1804,7 +1753,6 @@ test("tasks that need each other are one line at their place, and rows at that p
 });
 
 test("a plan whose every task is in a cycle draws the line, and its tasks as steps", async () => {
-  setViewport(1440);
   const view = renderBody(issue([task("t1", { needs: ["t2"] }), task("t2", { needs: ["t1"] })]));
   try {
     expect(view.container.querySelectorAll("[data-plan-bar-row]")).toHaveLength(0);
@@ -1826,7 +1774,6 @@ test("a plan whose every task is in a cycle draws the line, and its tasks as ste
 });
 
 test("a plan with no tasks says so in the one line the page has for it, and draws no control", () => {
-  setViewport(1440);
   const view = renderBody(issue([]));
   try {
     expect(view.container.querySelectorAll("[data-plan-switch]")).toHaveLength(0);
@@ -1849,7 +1796,6 @@ test("a plan with no tasks says so in the one line the page has for it, and draw
 });
 
 test("a task whose needs names a task the plan does not hold keeps the plan's own order", () => {
-  setViewport(1440);
   const view = renderBody(
     issue([
       task("t2", { needs: ["t9"], parentLine: serves("r1", "The page draws the conversation") }),
@@ -1874,7 +1820,6 @@ test("a task whose needs names a task the plan does not hold keeps the plan's ow
 // in, and places the tasks one needs above it, so a task that needs nothing stands just above the
 // first task that needs it, not at the top. Each task is drawn once.
 test("a task stands just above the first task that needs it, not at the top", () => {
-  setViewport(1440);
   // The view hands the third task over first and the first twice, by the statements they serve;
   // the plan writes the three in their numbers' order, and the third needs the first. Nothing
   // needs the second or the third, so the walk starts from the second, then from the third,
@@ -1897,7 +1842,6 @@ test("a task stands just above the first task that needs it, not at the top", ()
 // read of its own: on a client that counts every read stale at once, an enabled observer would
 // fetch them again on mount. The order follows those blocks when the tree's read changes them.
 test("the written order reads the cached blocks and sends no blocks read of its own", async () => {
-  setViewport(1440);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 0 } } });
   const read = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
   const view = renderBody(issue([task("t3", { needs: ["t1"] }), task("t1"), task("t2")]), {
@@ -1928,7 +1872,6 @@ test("the written order reads the cached blocks and sends no blocks read of its 
 // - its own row, the line of a cycle it is in and the needs of a task that waits on it - and
 // never by its id, which is nobody's word.
 test("a task with no words is named by its kind, never by its id", async () => {
-  setViewport(1440);
   const blank = (blockId: string, needs: readonly string[] = []): TreeNode => ({
     ...task(blockId, { needs }),
     text: "",
@@ -1973,7 +1916,6 @@ test("a task with no words is named by its kind, never by its id", async () => {
 // task it points at, and "· needs" only when it draws a need: an empty need after "· needs"
 // names no task at all.
 test("a need the tree has not named draws no empty need and no '· needs' with nothing after it", () => {
-  setViewport(1440);
   // The third task needs the first two, the fourth the first alone; the tree names the second
   // and not the first.
   const root = issue([

@@ -92,7 +92,7 @@ export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotPro
     <NoTooltips>
       {/* The view's measure, the prototype's `.spec`: at most 1080 px, in the middle of the
           column; on a phone 4 px from the left edge and 10 px from the right, as the outline. */}
-      <div className="mx-auto flex w-full max-w-[1080px] min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2.5 max-[761px]:w-auto">
+      <div className="mx-auto flex w-full max-w-[1080px] min-w-0 flex-col @max-[761px]/frame:-mr-1 @max-[761px]/frame:-ml-2.5 @max-[761px]/frame:w-auto">
         <SpecFilterBody
           // The reader's acts since the address was followed, which the stage watches and the
           // body's landing reads: a reader who acted keeps the page as they left it.

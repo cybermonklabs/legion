@@ -33,6 +33,7 @@ import { plannerAgent } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
 import type { Message } from "../../../api/types";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { frameAt } from "../frame-width-fixture";
 import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsInBody from "./fixtures/comments-in.json";
@@ -185,23 +186,22 @@ for (const box of ["foot", "reply", "edit"] as const) {
   });
 }
 
-test(`${HOST} · the window narrows below 1024 px, then widens · typed`, async () => {
-  const window = stubWindow(1440);
+test(`${HOST} · the frame narrows below 1024 px, then widens · typed`, async () => {
+  const frame = frameAt(1440);
   answerThreads();
   const user = userEvent.setup();
-  const drawn = drawThreads(threadsAt(REMARK_ID));
+  const drawn = drawThreads(threadsAt(REMARK_ID), { frame });
   try {
     await opened(REMARK_ID);
     await write(user, field("foot"));
-    window.resize(390);
+    frame.resize(390);
     expect(screen.getByRole("button", { name: THREADS_WORDS.back_to_list })).toBeTruthy();
     expect(field("foot").value).toBe(BODY);
-    window.resize(1440);
+    frame.resize(1440);
     expect(document.querySelector("[data-thread-list]")).not.toBeNull();
     expect(field("foot").value).toBe(BODY);
   } finally {
     drawn.done();
-    window.restore();
   }
 });
 
