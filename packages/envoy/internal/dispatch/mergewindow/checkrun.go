@@ -4,7 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // The copy of the merge-window check run: its titles, and each pull request's line of its
@@ -37,15 +38,12 @@ func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) 
 	}
 	if len(holders) > 0 {
 		slices.Sort(holders)
-		names := make([]string, len(holders))
-		for k, n := range holders {
-			names[k] = fmt.Sprintf("#%d", n)
-		}
-		return clipTitle(heldPrefix, names)
+		return clipTitle(heldPrefix, pullNames(holders, nil))
 	}
 	for _, v := range verdicts {
 		if v.Kind == NotJudged && len(v.Unread) > 0 {
-			return clip(notJudgedPrefix+v.Unread[0], maxTitleBytes)
+			title, _ := text.HeadBytes(notJudgedPrefix+v.Unread[0], maxTitleBytes)
+			return title
 		}
 	}
 	for _, kind := range []VerdictKind{ConflictsWithBase, Free} {
@@ -81,18 +79,20 @@ func clipTitle(prefix string, names []string) string {
 			return title
 		}
 	}
-	return clip(title, maxTitleBytes)
+	title, _ = text.HeadBytes(title, maxTitleBytes)
+	return title
 }
 
-// clip cuts s to at most n bytes, at a character boundary.
-func clip(s string, n int) string {
-	if len(s) <= n {
-		return s
+// pullNames formats pull request numbers, mapping window places to numbers when prs is set.
+func pullNames(numbers []int, prs []PullRequest) []string {
+	names := make([]string, len(numbers))
+	for k, n := range numbers {
+		if prs != nil {
+			n = prs[n].Number
+		}
+		names[k] = fmt.Sprintf("#%d", n)
 	}
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
-	}
-	return s[:n]
+	return names
 }
 
 // summary is the lines of a head's pull requests, one each, within MaxSummaryBytes: the lines
@@ -108,7 +108,8 @@ func summary(verdicts []PullRequestVerdict) string {
 		note := fmt.Sprintf("\n\nThe lines of %d more pull requests at this head are left out: a summary holds %d bytes at most.", left, MaxSummaryBytes)
 		if b.Len()+len(line) > MaxSummaryBytes-len(note) && k < len(verdicts)-1 || b.Len()+len(line) > MaxSummaryBytes {
 			if b.Len() == 0 {
-				return clip(v.Line, MaxSummaryBytes-len(note)) + note
+				head, _ := text.HeadBytes(v.Line, MaxSummaryBytes-len(note))
+				return head + note
 			}
 			b.WriteString(note)
 			return b.String()
@@ -123,15 +124,12 @@ func summary(verdicts []PullRequestVerdict) string {
 // (PullRequest.QueueStay): why the run stays as it was published, then v's lines, the verdict as
 // judged with those queue places unread, within MaxSummaryBytes.
 func queueStaySummary(v HeadVerdict, stays []int) string {
-	names := make([]string, len(stays))
-	for k, n := range stays {
-		names[k] = fmt.Sprintf("#%d", n)
-	}
-	who := strings.Join(names, " and ")
+	who := strings.Join(pullNames(stays, nil), " and ")
 	head := fmt.Sprintf("The merge queue could not be read again, and its last read found %s queued at this commit, with no queue move recorded since. "+
 		"This check keeps the result it was given at this commit until a read of the queue says whether %s is still queued. "+
 		"Judged without that queue place:", who, who)
-	return clip(head+"\n\n"+v.Summary, MaxSummaryBytes)
+	result, _ := text.HeadBytes(head+"\n\n"+v.Summary, MaxSummaryBytes)
+	return result
 }
 
 // rankText is a rank as a line prints it: "P1, ACME-123", "no priority, ACME-9", "no Dispatch
@@ -157,10 +155,7 @@ func (w *window) effectiveRankText(i int) string {
 	if len(lenders) == 0 {
 		return text
 	}
-	names := make([]string, len(lenders))
-	for k, u := range lenders {
-		names[k] = fmt.Sprintf("#%d", w.prs[u].Number)
-	}
+	names := pullNames(lenders, w.prs)
 	return text + ", at the rank of " + strings.Join(names, " and ") + " above it"
 }
 
@@ -183,10 +178,7 @@ func (w *window) line(i int, v PullRequestVerdict, tops []int) string {
 	name := fmt.Sprintf("#%d (%s; %s)", p.Number, w.effectiveRankText(i), basisText(w.readiness[i]))
 	shared := ""
 	if len(tops) > 0 && !slices.Contains(tops, p.Number) && v.Kind != Queued {
-		others := make([]string, len(tops))
-		for k, n := range tops {
-			others[k] = fmt.Sprintf("#%d", n)
-		}
+		others := pullNames(tops, nil)
 		shared = fmt.Sprintf(" It shares its head with %s, so the head is judged at that rank.", strings.Join(others, " and "))
 	}
 	switch v.Kind {

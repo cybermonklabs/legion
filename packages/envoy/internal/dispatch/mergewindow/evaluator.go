@@ -128,7 +128,7 @@ func (e *Evaluator) Pass(ctx context.Context) time.Time {
 func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 	now := e.clock().Now()
 	next := now.Add(PassInterval)
-	reads := publicationReadBudget{remaining: PostsPerMinute}
+	reads := publicationReadBudget{remaining: publicationReadsPerPass}
 	for _, repo := range e.Repos {
 		if due := e.repository(ctx, lease, repo, e.clock().Now(), &reads); !due.IsZero() && due.Before(next) {
 			next = due
@@ -228,9 +228,10 @@ func (e *Evaluator) repository(ctx context.Context, lease *pgxpool.Conn, repo st
 		}
 	}
 	carried := e.carry(workerCtx, repo, fetch, &s, &cost)
-	answers, asked := e.ask(workerCtx, repo, fetch, s, &cost)
+	w := newWindow(s)
+	answers, asked := e.ask(workerCtx, repo, fetch, w, &cost)
 	cancel()
-	verdicts := Evaluate(s, answers)
+	verdicts := w.evaluate(answers)
 	cost.heads = len(verdicts)
 	var posted bool
 	due, posted = e.post(ctx, lease, log, repo, owner, name, token, verdicts, queueStays(s), now, &cost, reads)
@@ -273,6 +274,10 @@ func queueStays(s Snapshot) map[string][]int {
 	return stays
 }
 
+func needsCarry(p PullRequest) bool {
+	return !queuedAndRead(p) && !slices.ContainsFunc(p.Approvals, func(a Approval) bool { return a.Commit == p.Head })
+}
+
 // carry fills CarriedFrom with the worker's answers about forward merges of the base alone.
 // A refused query is an unread approval carry, not unread reviews. With no base read the worker
 // is asked nothing, since it refuses a request with no base: every carry is unread, as a refused
@@ -281,12 +286,12 @@ func queueStays(s Snapshot) map[string][]int {
 func (e *Evaluator) carry(ctx context.Context, repo, token string, s *Snapshot, cost *passCost) bool {
 	var pairs []conflicts.ForwardMergePair
 	for _, p := range s.PullRequests {
-		if p.Queued && !slices.Contains(p.Unread, UnreadQueue) || slices.ContainsFunc(p.Approvals, func(a Approval) bool { return a.Commit == p.Head }) {
+		if !needsCarry(p) {
 			continue
 		}
 		for _, a := range p.Approvals {
 			pair := conflicts.ForwardMergePair{From: a.Commit, To: p.Head}
-			if a.Commit != p.Head && !slices.Contains(pairs, pair) {
+			if !slices.Contains(pairs, pair) {
 				pairs = append(pairs, pair)
 			}
 		}
@@ -316,29 +321,26 @@ func (e *Evaluator) carry(ctx context.Context, repo, token string, s *Snapshot, 
 	memo.carries = carried
 	for i := range s.PullRequests {
 		p := &s.PullRequests[i]
-		if p.Queued && !slices.Contains(p.Unread, UnreadQueue) || slices.ContainsFunc(p.Approvals, func(a Approval) bool { return a.Commit == p.Head }) {
+		if !needsCarry(*p) {
 			continue
 		}
 		standing, unanswered := false, false
 		for _, a := range p.Approvals {
 			pair := conflicts.ForwardMergePair{From: a.Commit, To: p.Head}
 			value, answered := carried[pair]
-			switch {
-			case a.Commit == p.Head:
-				standing = true
-			case answered:
+			if answered {
 				if p.CarriedFrom == nil {
 					p.CarriedFrom = map[string]bool{}
 				}
 				p.CarriedFrom[a.Commit] = value
 				standing = standing || value
-			default:
+			} else {
 				cost.carryFailed++
 				unanswered = true
 			}
 		}
-		// An approval that stands at the head, or carries to it, decides readiness whatever the
-		// unanswered carries would have said.
+		// An approval that carries to the head decides readiness whatever the unanswered
+		// carries would have said.
 		if unanswered && !standing && !slices.Contains(p.Unread, UnreadCarry) {
 			p.Unread = append(slices.Clone(p.Unread), UnreadCarry)
 		}
@@ -351,10 +353,14 @@ func (e *Evaluator) carry(ctx context.Context, repo, token string, s *Snapshot, 
 // repository whose GitHub facts are unread asks nothing: every verdict that needs an answer is
 // Not judged whatever it is. An answer of another method than conflicts.MethodVersion, a worker
 // of another release's, is no answer: it is neither used nor kept, and the pass is not complete.
-func (e *Evaluator) ask(ctx context.Context, repo, token string, s Snapshot, cost *passCost) (Answers, bool) {
-	all := Needed(s)
+func (e *Evaluator) ask(ctx context.Context, repo, token string, w *window, cost *passCost) (Answers, bool) {
 	answers := Answers{}
-	if s.Unread != "" || len(all) == 0 {
+	s := w.s
+	if s.Unread != "" {
+		return answers, true
+	}
+	all := w.needed()
+	if len(all) == 0 {
 		return answers, true
 	}
 	memo := e.memo(repo, s.BaseSHA)
@@ -378,14 +384,11 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, s Snapshot, cos
 		select {
 		case slots <- struct{}{}:
 		case <-ctx.Done():
-			break
 		}
 		if ctx.Err() != nil {
 			break
 		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			defer func() { <-slots }()
 			response, err := e.Worker.Conflicts(ctx, conflicts.Request{Repo: repo, FetchToken: token, Base: s.BaseSHA, Questions: batch})
 			mu.Lock()
@@ -409,13 +412,13 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, s Snapshot, cos
 				e.log().Warn("dispatch: merge window: the conflict worker answered by another method", "repository", repo,
 					"answers", other, "worker_method", method, "method", conflicts.MethodVersion)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	memo.answers = Answers{}
 	cost.failed = len(all)
 	for key, a := range answers {
-		if a.Verdict == conflicts.VerdictConflict || a.Verdict == conflicts.VerdictClean || a.Verdict == conflicts.VerdictChangeConflictsBase || staleStack(a) {
+		if answered(a) || staleStack(a) {
 			memo.answers[key] = a
 			cost.answered++
 			cost.failed--
@@ -448,7 +451,11 @@ func (e *Evaluator) post(ctx context.Context, lease *pgxpool.Conn, log *slog.Log
 		log.Error("dispatch: merge window: read the posted verdicts", "error", err)
 		return time.Time{}, false
 	}
-	unread, observed := e.observePublications(ctx, lease, repo, owner, name, token, verdicts, rows, now, reads)
+	heads := make([]string, len(verdicts))
+	for k, v := range verdicts {
+		heads[k] = v.Head
+	}
+	unread, observed := e.observePublications(ctx, lease, repo, owner, name, token, heads, rows, now, reads)
 	type change struct {
 		verdict HeadVerdict
 		summary string
@@ -526,14 +533,15 @@ func (e *Evaluator) post(ctx context.Context, lease *pgxpool.Conn, log *slog.Log
 			err = e.GitHub.UpdateCheckRunOutput(ctx, token, owner, name, id, c.verdict.Title, c.verdict.Summary)
 		}
 		at := e.clock().Now()
-		if limited, ok := githubapp.AsRateLimit(err); ok && limited.Held {
+		limited, isLimited := githubapp.AsRateLimit(err)
+		if isLimited && limited.Held {
 			if _, releaseErr := e.Pool.Exec(ctx, `delete from merge_window_post_attempts where id = $1`, reservation); releaseErr != nil {
 				log.Error("dispatch: merge window: release an unsent attempt", "error", releaseErr)
 			}
 		}
 		var status *githubapp.StatusError
-		_, limited := githubapp.AsRateLimit(err)
-		refused := limited || (errors.As(err, &status) && status.Status < 500)
+		hasStatus := !isLimited && errors.As(err, &status)
+		refused := isLimited || (hasStatus && status.Status < 500)
 		if err != nil && refused {
 			if restoreErr := refusePublication(ctx, lease, reservation, repo, c.verdict.Head, c.create, c.row.confirmed); restoreErr != nil {
 				log.Error("dispatch: merge window: record a refused check write", "error", restoreErr)
@@ -543,12 +551,10 @@ func (e *Evaluator) post(ctx context.Context, lease *pgxpool.Conn, log *slog.Log
 			cost.refused++
 			all = false
 			log.Error("dispatch: merge window: post the check run", "head", c.verdict.Head, "create", c.create, "error", err)
-			var limited *githubapp.RateLimitError
-			if errors.As(err, &limited) {
+			if isLimited {
 				return at.Add(limited.Wait), false
 			}
-			var status *githubapp.StatusError
-			if errors.As(err, &status) {
+			if hasStatus {
 				if status.Status == 401 {
 					// This attempt reached GitHub and stays charged. Leave the
 					// rest of the batch for a new token after the pass backoff.
@@ -581,10 +587,6 @@ func (e *Evaluator) post(ctx context.Context, lease *pgxpool.Conn, log *slog.Log
 		} else {
 			cost.patched++
 		}
-	}
-	heads := make([]string, len(verdicts))
-	for k, v := range verdicts {
-		heads[k] = v.Head
 	}
 	if _, err := lease.Exec(ctx, `delete from merge_window_verdicts where repo = $1 and not (head_sha = any($2::text[])) and posted_at < $3`,
 		repo, heads, now.Add(-verdictRowLife)); err != nil {

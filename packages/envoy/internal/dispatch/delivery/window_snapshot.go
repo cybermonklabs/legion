@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -42,6 +43,11 @@ func LoadWindowSnapshot(ctx context.Context, q refs.Queryer, repo string, now ti
 		}
 		in.PullRequests = append(in.PullRequests, pr)
 	}
+	if len(keys) == 0 {
+		return mergewindow.BuildSnapshot(in, now), nil
+	}
+	slices.Sort(keys)
+	keys = slices.Compact(keys)
 	rows, err := q.Query(ctx, windowIssuesQuery, keys)
 	if err != nil {
 		return mergewindow.Snapshot{}, err

@@ -7,8 +7,12 @@ package mergewindow
 // names it.
 const CheckRunName = "merge-window"
 
+// MergeWindowChannel wakes the evaluator when a repository's facts or publications change.
+const MergeWindowChannel = "dispatch_merge_window"
+
 // The facts a pull request's Unread can name: each one whose last read failed, until a read or
-// an event carries it again. Dispatch's facts row stores them by these names.
+// an event carries it again. Dispatch stores these names in its facts row except for UnreadCarry,
+// which the evaluator sets only in memory.
 const (
 	UnreadState   = "state"          // the head the facts were read at and its draft flag
 	UnreadReviews = "reviews"        // the reviewers' opinions

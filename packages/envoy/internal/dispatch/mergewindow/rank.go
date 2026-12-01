@@ -1,5 +1,7 @@
 package mergewindow
 
+import "math"
+
 // Order is how one delivery rank stands against another.
 type Order int
 
@@ -42,7 +44,7 @@ func CompareRank(a, b DeliveryRank) Order {
 }
 
 // noPriority is where an issue with no priority sorts: after every priority Dispatch assigns.
-const noPriority = int(^uint(0) >> 1)
+const noPriority = math.MaxInt
 
 func priorityOf(r DeliveryRank) int {
 	if r.Priority == nil {

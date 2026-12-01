@@ -1,7 +1,6 @@
 package mergewindow_test
 
 import (
-	"context"
 	"fmt"
 	"sync"
 	"testing"
@@ -109,19 +108,17 @@ func TestALostPublicationLeaseCannotOverwriteItsSuccessor(t *testing.T) {
 				fault.Before = block
 			}
 			h.GitHub.FaultNextCheckCreate(fault)
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				old.Pass(ctx)
+				old.Pass(t.Context())
 				select {
 				case arrived <- false:
 				default:
 				}
 			}()
 			if !testwait.Receive(t, "the old pass's check create at GitHub", arrived) {
-				t.Fatalf("old pass returned before the required check-create seam: %v", ctx.Err())
+				t.Fatal("old pass returned before the required check-create seam")
 			}
 			var terminated bool
 			err := h.Store.Pool.QueryRow(t.Context(), `select pg_terminate_backend(pid) from pg_locks
@@ -132,9 +129,6 @@ func TestALostPublicationLeaseCannotOverwriteItsSuccessor(t *testing.T) {
 			}
 			// Waiting on the lock itself establishes that termination released it, without polling.
 			publicationSQL(t, h, `select pg_advisory_lock(1280266064,hashtext('merge-window')); select pg_advisory_unlock(1280266064,hashtext('merge-window'))`)
-			if ctx.Err() != nil {
-				t.Fatalf("the caller cancelled the old pass instead of losing its lease: %v", ctx.Err())
-			}
 			h.Evaluator = replica(old)
 			h.Evaluator.GitHub = h.GitHubClient()
 			h.Settle(2, x.q, "ci-ok")

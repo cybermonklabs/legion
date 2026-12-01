@@ -79,27 +79,24 @@ func (e *Evaluator) reservePost(ctx context.Context, installation string, now ti
 	if _, err = tx.Exec(ctx, `delete from merge_window_post_attempts where installation=$1 and attempted_at <= $2 and not unresolved`, installation, now.Add(-time.Hour)); err != nil {
 		return 0, time.Time{}, err
 	}
-	rows, err := tx.Query(ctx, `select attempted_at from merge_window_post_attempts where installation=$1 and attempted_at>$2 order by attempted_at`, installation, now.Add(-time.Hour))
-	if err != nil {
-		return 0, time.Time{}, err
-	}
-	times, err := pgx.CollectRows(rows, pgx.RowTo[time.Time])
+	// Both thresholds use the same snapshot. With a strict lower bound, the nth newest
+	// timestamp is when the window frees a slot, including tied or future-dated attempts.
+	var hour, minute *time.Time
+	err = tx.QueryRow(ctx, `select
+		(select attempted_at from merge_window_post_attempts where installation=$1 and attempted_at>$2
+			order by attempted_at desc offset $4 limit 1),
+		(select attempted_at from merge_window_post_attempts where installation=$1 and attempted_at>$3
+			order by attempted_at desc offset $5 limit 1)`,
+		installation, now.Add(-time.Hour), now.Add(-time.Minute), PostsPerHour-1, PostsPerMinute-1).Scan(&hour, &minute)
 	if err != nil {
 		return 0, time.Time{}, err
 	}
 	var due time.Time
-	if len(times) >= PostsPerHour {
-		due = times[len(times)-PostsPerHour].Add(time.Hour)
+	if hour != nil {
+		due = hour.Add(time.Hour)
 	}
-	minute := 0
-	for _, at := range times {
-		if at.After(now.Add(-time.Minute)) {
-			minute++
-		}
-	}
-	if minute >= PostsPerMinute {
-		frees := times[len(times)-PostsPerMinute].Add(time.Minute)
-		if frees.After(due) {
+	if minute != nil {
+		if frees := minute.Add(time.Minute); frees.After(due) {
 			due = frees
 		}
 	}
@@ -240,11 +237,14 @@ func (e *Evaluator) publicationReceipt(attempt, id int64) {
 	_, err := e.Pool.Exec(ctx, `with receipt as (
 		update merge_window_post_attempts set received_run_id=$2, observe_after=null
 		where id=$1 and unresolved returning repo,head_sha)
-		select pg_notify('dispatch_merge_window', repo || '/' || head_sha) from receipt`, attempt, id)
+		select pg_notify($3, repo || '/' || head_sha) from receipt`, attempt, id, MergeWindowChannel)
 	if err != nil {
 		e.log().Error("dispatch: merge window: record an unconfirmed write's receipt", "attempt", attempt, "error", err)
 	}
 }
+
+// publicationReadsPerPass bounds observation requests and the due heads selected per repository.
+const publicationReadsPerPass = 60
 
 // The request budget is shared across every head and repository of this leased pass. Each
 // latest/history page and the App lookup consumes one slot, including refused requests.
@@ -265,22 +265,14 @@ func (b *publicationReadBudget) take() error {
 // budget and the repository's remaining worker/read deadline bound paging and decoding work.
 // Non-subject intents sleep at infinity; exact subject reentry makes them due before reading.
 // No receipt is forgotten merely because a draft, dismissed approval or closure hid its head.
-func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn, repo, owner, name, token string, verdicts []HeadVerdict, posted map[string]verdictRow, now time.Time, reads *publicationReadBudget) (map[string]bool, bool) {
-	heads := make([]string, len(verdicts))
-	for k, v := range verdicts {
-		heads[k] = v.Head
-	}
+func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn, repo, owner, name, token string, heads []string, posted map[string]verdictRow, now time.Time, reads *publicationReadBudget) (map[string]bool, bool) {
 	if _, err := lease.Exec(ctx, `update merge_window_post_attempts set
 		observe_after=case when head_sha=any($2::text[]) then null::timestamptz else 'infinity'::timestamptz end
 		where repo=$1 and unresolved and (
 			(head_sha=any($2::text[]) and observe_after='infinity'::timestamptz)
 			or (not(head_sha=any($2::text[])) and observe_after is distinct from 'infinity'::timestamptz))`, repo, heads); err != nil {
 		e.log().Error("dispatch: merge window: defer inactive publication intents", "error", err)
-		unread := map[string]bool{}
-		for _, head := range heads {
-			unread[head] = true
-		}
-		return unread, false
+		return allUnread(heads), false
 	}
 	type observation struct {
 		head          string
@@ -293,14 +285,10 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 		from merge_window_post_attempts
 		where repo=$1 and head_sha=any($2::text[]) and unresolved and (observe_after is null or observe_after<=$3)
 		group by head_sha order by min(coalesce(observe_after,'-infinity'::timestamptz)),head_sha limit $4`,
-		repo, heads, now, PostsPerMinute)
+		repo, heads, now, publicationReadsPerPass)
 	if err != nil {
 		e.log().Error("dispatch: merge window: read unresolved publications", "error", err)
-		unread := map[string]bool{}
-		for _, head := range heads {
-			unread[head] = true
-		}
-		return unread, false
+		return allUnread(heads), false
 	}
 	pending, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (observation, error) {
 		var o observation
@@ -309,11 +297,7 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 	})
 	if err != nil {
 		e.log().Error("dispatch: merge window: collect unresolved publications", "error", err)
-		unread := map[string]bool{}
-		for _, head := range heads {
-			unread[head] = true
-		}
-		return unread, false
+		return allUnread(heads), false
 	}
 	// Backoff is not a successful observation. Keep every unresolved subject unread
 	// until this pass actually observes it; otherwise another input wake could mint
@@ -330,10 +314,7 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 	}
 	if err != nil {
 		e.log().Error("dispatch: merge window: identify unread publication intents", "error", err)
-		for _, head := range heads {
-			unread[head] = true
-		}
-		return unread, false
+		return allUnread(heads), false
 	}
 	if len(pending) == 0 {
 		return unread, len(unread) == 0
@@ -409,6 +390,14 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 		}
 	}
 	return unread, all && len(unread) == 0
+}
+
+func allUnread(heads []string) map[string]bool {
+	unread := make(map[string]bool, len(heads))
+	for _, head := range heads {
+		unread[head] = true
+	}
+	return unread
 }
 
 type publicationObservation struct {
@@ -528,7 +517,7 @@ func (e *Evaluator) readPublicationPage(ctx context.Context, token, path string,
 		return nil, err
 	}
 	// Match githubapp's existing 100-run polling bound: output.summary and output.text
-	// can each carry 65,535 characters. The generic 1 MiB read truncates valid pages.
+	// can each carry 65,535 characters. The generic 1 MiB read rejects oversized pages.
 	body, status, _, err := e.GitHub.ReadWithin(ctx, token, path, 16<<20)
 	if err != nil {
 		return nil, err

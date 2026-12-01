@@ -17,7 +17,7 @@ type Snapshot struct {
 	RequiredChecks               []string
 	PullRequests                 []PullRequest
 	MergeGroups                  []string
-	Unread                       string // "" or "GitHub not read since <time>"
+	Unread                       string // "", "GitHub not read yet", or "GitHub not read since <time>"
 }
 
 // ConflictKey names one conflict question at one base: does landing Head, on top of Below landed
@@ -26,6 +26,10 @@ type ConflictKey struct{ Base, Below, Head, Protected string }
 
 // Answers holds the conflict worker's answers by their question.
 type Answers map[ConflictKey]conflicts.Answer
+
+func answered(a conflicts.Answer) bool {
+	return a.Verdict == conflicts.VerdictConflict || a.Verdict == conflicts.VerdictClean || a.Verdict == conflicts.VerdictChangeConflictsBase
+}
 
 // VerdictKind is what the window says of one pull request.
 type VerdictKind int
@@ -74,9 +78,8 @@ type HeadVerdict struct {
 // maxChain is the most layers a landing run may have: a longer chain is broken.
 const maxChain = 30
 
-// window is a snapshot read once for Needed and Evaluate: each pull request by its place, in
-// number order, with what the rule reads of it. Both read the effective ranks below from this one
-// read, so they ask and read the same questions.
+// window holds a snapshot's pull requests in number order, with the facts and effective ranks
+// the rule reads. The evaluator uses one window for both the questions and the verdicts.
 type window struct {
 	s          Snapshot
 	prs        []PullRequest
@@ -248,7 +251,7 @@ func (w *window) subject(i int) bool {
 
 // queued is whether pull request i is in the merge queue by a queue fact that was read.
 func (w *window) queued(i int) bool {
-	return w.prs[i].Queued && !slices.Contains(w.prs[i].Unread, UnreadQueue)
+	return queuedAndRead(w.prs[i])
 }
 
 // holder is whether pull request i holds lower ones: ready, and landing on the default branch.
@@ -370,7 +373,10 @@ func (w *window) addUnreadRanks(f *facts, places []int) {
 // Needed is every conflict question Evaluate reads for s, for holders and unread pull requests
 // alike, each once, at s.BaseSHA.
 func Needed(s Snapshot) []conflicts.Question {
-	w := newWindow(s)
+	return newWindow(s).needed()
+}
+
+func (w *window) needed() []conflicts.Question {
 	seen := map[conflicts.Question]bool{}
 	var needed []conflicts.Question
 	for i := range w.prs {
@@ -434,7 +440,7 @@ func (w *window) judge(i int, a Answers) judgement {
 		x, other := w.prs[q.x], w.prs[q.q]
 		answer, ok := a[q.key]
 		switch {
-		case !ok || answer.Verdict != conflicts.VerdictConflict && answer.Verdict != conflicts.VerdictClean && answer.Verdict != conflicts.VerdictChangeConflictsBase:
+		case !ok || !answered(answer):
 			if staleStack(answer) {
 				unread.add(fmt.Sprintf("the stack of #%d, not up to date", x.Number))
 			} else if w.unread(q.q) {
@@ -490,7 +496,10 @@ func score(k VerdictKind) int {
 // its own verdict, and the head fails when one is Held or Not judged.
 // If a subject is already queued, the shared check stays successful for that stay.
 func Evaluate(s Snapshot, a Answers) []HeadVerdict {
-	w := newWindow(s)
+	return newWindow(s).evaluate(a)
+}
+
+func (w *window) evaluate(a Answers) []HeadVerdict {
 	var heads []string
 	at := map[string][]int{}
 	for i, p := range w.prs {
@@ -502,11 +511,11 @@ func Evaluate(s Snapshot, a Answers) []HeadVerdict {
 		}
 		at[p.Head] = append(at[p.Head], i)
 	}
-	verdicts := make([]HeadVerdict, 0, len(heads)+len(s.MergeGroups))
+	verdicts := make([]HeadVerdict, 0, len(heads)+len(w.s.MergeGroups))
 	for _, head := range heads {
 		verdicts = append(verdicts, w.judgeHead(head, at[head], a))
 	}
-	for _, group := range s.MergeGroups {
+	for _, group := range w.s.MergeGroups {
 		verdicts = append(verdicts, mergeGroupVerdict(group))
 	}
 	slices.SortFunc(verdicts, func(x, y HeadVerdict) int { return cmp.Compare(x.Head, y.Head) })

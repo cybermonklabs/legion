@@ -151,7 +151,7 @@ func TestWindowHoldsOnlyConflictsAboveIt(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			s := window(p, row.other)
 			verdicts := mergewindow.Evaluate(s, answer(s, conflictEdges(headOf(1), headOf(2))...))
-			title := "No ready pull request of higher delivery rank conflicts with #1"
+			title := freeTitle(1)
 			if row.kind == mergewindow.Held {
 				title = "Held by #2"
 			}
@@ -166,7 +166,7 @@ func TestWindowHoldsOnlyConflictsAboveIt(t *testing.T) {
 	t.Run("ranked below everything, it conflicts with nothing", func(t *testing.T) {
 		s := window(pull(1, noIssue), pull(2, issueRank(0, "ACME", "A")), pull(3, issueRank(1, "OTHER", "A")))
 		verdicts := mergewindow.Evaluate(s, answer(s))
-		requireKind(t, verdicts, 1, mergewindow.Free, "No ready pull request of higher delivery rank conflicts with #1")
+		requireKind(t, verdicts, 1, mergewindow.Free, freeTitle(1))
 	})
 }
 
@@ -176,9 +176,9 @@ func TestQueuedPullRequestLands(t *testing.T) {
 	t.Run("a queued pull request keeps its success when a conflicting higher one turns ready", func(t *testing.T) {
 		p := pull(1, issueRank(2, "ACME", "M"), queued)
 		before := window(p, pull(2, issueRank(0, "ACME", "A"), approvedEarlier))
-		requireKind(t, mergewindow.Evaluate(before, answer(before, conflicting...)), 1, mergewindow.Queued, "In the merge queue: #1 lands")
+		requireKind(t, mergewindow.Evaluate(before, answer(before, conflicting...)), 1, mergewindow.Queued, queuedTitle(1))
 		after := window(p, pull(2, issueRank(0, "ACME", "A")))
-		requireKind(t, mergewindow.Evaluate(after, answer(after, conflicting...)), 1, mergewindow.Queued, "In the merge queue: #1 lands")
+		requireKind(t, mergewindow.Evaluate(after, answer(after, conflicting...)), 1, mergewindow.Queued, queuedTitle(1))
 	})
 	t.Run("a queued pull request holds a lower one", func(t *testing.T) {
 		s := window(pull(1, issueRank(2, "ACME", "M")), pull(2, issueRank(1, "ACME", "A"), queued))
@@ -580,9 +580,9 @@ func TestUnreadRankPostsNoSuccess(t *testing.T) {
 		{"an issue Dispatch does not hold", fresh, linked(1, "ACME-404", &read), linked(2, "ACME-1", &read), conflicting, mergewindow.NotJudged, "Not judged: the Dispatch issue of #1"},
 		{"GitHub not read for 16 minutes", now.Add(-16 * time.Minute), linked(1, "ACME-2", &read), linked(2, "ACME-1", &read), nil, mergewindow.NotJudged, "Not judged: GitHub not read since 2026-11-29T11:44:00Z"},
 		{"the holder's checks unread", fresh, linked(1, "ACME-2", &read), linked(2, "ACME-1", &read, func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadChecks} }), conflicting, mergewindow.NotJudged, "Not judged: the state of #2"},
-		{"the holder's checks unread and no conflict", fresh, linked(1, "ACME-2", &read), linked(2, "ACME-1", &read, func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadChecks} }), nil, mergewindow.Free, "No ready pull request of higher delivery rank conflicts with #1"},
+		{"the holder's checks unread and no conflict", fresh, linked(1, "ACME-2", &read), linked(2, "ACME-1", &read, func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadChecks} }), nil, mergewindow.Free, freeTitle(1)},
 		{"its stack unread", fresh, linked(1, "ACME-2", &read, func(p *mergewindow.PullRequest) { p.BaseRef, p.StackKnown = "feature", false }), linked(2, "ACME-1", &read), conflicting, mergewindow.NotJudged, "Not judged: the stack of #1"},
-		{"its stack unread and queued", fresh, linked(1, "ACME-2", &read, queued, func(p *mergewindow.PullRequest) { p.BaseRef, p.StackKnown = "feature", false }), linked(2, "ACME-1", &read), conflicting, mergewindow.Queued, "In the merge queue: #1 lands"},
+		{"its stack unread and queued", fresh, linked(1, "ACME-2", &read, queued, func(p *mergewindow.PullRequest) { p.BaseRef, p.StackKnown = "feature", false }), linked(2, "ACME-1", &read), conflicting, mergewindow.Queued, queuedTitle(1)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s := snapshotOf(row.readAt, now, row.p, row.q)
@@ -608,7 +608,7 @@ func TestUnreadRankPostsNoSuccess(t *testing.T) {
 		requireKind(t, mergewindow.Evaluate(s, nil), 1, mergewindow.NotJudged, "Not judged: the Dispatch issue of #1")
 		s.PullRequests[1].Queued = true
 		h, _ := verdictOf(t, mergewindow.Evaluate(s, nil), 1)
-		if h.Conclusion != "success" || h.Title != "In the merge queue: #2 lands" {
+		if h.Conclusion != "success" || h.Title != queuedTitle(2) {
 			t.Fatalf("already queued alias: conclusion=%s title=%q", h.Conclusion, h.Title)
 		}
 	})
@@ -714,7 +714,7 @@ func TestStatusNamesItsHolderAndItsPullRequest(t *testing.T) {
 		verdicts := mergewindow.Evaluate(s, answer(s, edge{shared, headOf(3)}))
 		head, queued := verdictOf(t, verdicts, 1)
 		_, alias := verdictOf(t, verdicts, 2)
-		if head.Conclusion != "success" || head.Title != "In the merge queue: #1 lands" || queued.Kind != mergewindow.Queued {
+		if head.Conclusion != "success" || head.Title != queuedTitle(1) || queued.Kind != mergewindow.Queued {
 			t.Fatalf("the shared check is %s %q with #1 verdict %d; want queued success", head.Conclusion, head.Title, queued.Kind)
 		}
 		if alias.Kind != mergewindow.Held || !slices.Equal(holders(alias), []int{3}) {
@@ -736,7 +736,7 @@ func TestStatusNamesItsHolderAndItsPullRequest(t *testing.T) {
 	t.Run("a shared head is judged at its top ready pull request's rank", func(t *testing.T) {
 		s := window(pull(2, issueRank(0, "ACME", "A"), atHead(shared)), pull(3, issueRank(1, "ACME", "A")), pull(4, issueRank(2, "ACME", "A"), atHead(shared)))
 		verdicts := mergewindow.Evaluate(s, answer(s, edge{shared, headOf(3)}, edge{headOf(3), shared}))
-		requireKind(t, verdicts, 2, mergewindow.Free, "No ready pull request of higher delivery rank conflicts with #2")
+		requireKind(t, verdicts, 2, mergewindow.Free, freeTitle(2))
 		requireKind(t, verdicts, 4, mergewindow.Free, "")
 		requireKind(t, verdicts, 3, mergewindow.Held, "Held by #2", 2)
 	})
@@ -768,7 +768,7 @@ func TestStatusNamesItsHolderAndItsPullRequest(t *testing.T) {
 		tops := []mergewindow.PullRequest{pull(1, issueRank(1, "ACME", "M"), atHead(shared)), pull(2, issueRank(1, "OTHER", "M"), atHead(shared))}
 		s := window(append(tops, pull(3, issueRank(1, "ACME", "A")))...)
 		verdicts := mergewindow.Evaluate(s, answer(s, edge{shared, headOf(3)}))
-		requireKind(t, verdicts, 1, mergewindow.Free, "No ready pull request of higher delivery rank conflicts with #1")
+		requireKind(t, verdicts, 1, mergewindow.Free, freeTitle(1))
 		requireKind(t, verdicts, 2, mergewindow.Free, "")
 		s = window(append(tops, pull(3, issueRank(0, "ACME", "A")))...)
 		verdicts = mergewindow.Evaluate(s, answer(s, edge{shared, headOf(3)}))
@@ -782,7 +782,7 @@ func TestStaleApprovalStillGetsAVerdict(t *testing.T) {
 	s := window(pull(1, issueRank(2, "ACME", "M"), approvedEarlier), pull(2, issueRank(1, "ACME", "A")), pull(3, issueRank(3, "ACME", "A")))
 	verdicts := mergewindow.Evaluate(s, answer(s, append(conflictEdges(headOf(1), headOf(2)), conflictEdges(headOf(1), headOf(3))...)...))
 	requireKind(t, verdicts, 1, mergewindow.Held, "Held by #2", 2)
-	requireKind(t, verdicts, 3, mergewindow.Free, "No ready pull request of higher delivery rank conflicts with #3")
+	requireKind(t, verdicts, 3, mergewindow.Free, freeTitle(3))
 }
 
 func TestMergeGroupNeedsNoRead(t *testing.T) {
@@ -794,7 +794,7 @@ func TestMergeGroupNeedsNoRead(t *testing.T) {
 			if h.Head != "group" {
 				continue
 			}
-			if h.Conclusion != "success" || h.Title != "Merge group: the queued pull requests land" {
+			if h.Conclusion != "success" || h.Title != mergeGroupTitle {
 				t.Fatalf("the merge group's verdict = %+v, want success", h)
 			}
 			return
@@ -817,7 +817,7 @@ func TestMergeGroupNeedsNoRead(t *testing.T) {
 		for _, p := range x.w.since() {
 			runs[p.Head] = p
 		}
-		if g := runs[group]; g.Conclusion != "success" || g.Title != "Merge group: the queued pull requests land" {
+		if g := runs[group]; g.Conclusion != "success" || g.Title != mergeGroupTitle {
 			t.Fatalf("the merge group's run = %+v, want success", g)
 		}
 		if p := runs[x.p]; p.Conclusion != "failure" || !strings.HasPrefix(p.Title, "Not judged: GitHub not read since ") {

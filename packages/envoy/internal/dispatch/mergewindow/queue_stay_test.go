@@ -19,12 +19,10 @@ const mergeGroupTitle = "Merge group: the queued pull requests land"
 
 // stay is a pair (newPair) with P queued by a read of GitHub's queue and its head given the
 // queued success, and Q approved at its head: Q is ready, ranks above P and conflicts with it, so
-// P judged out of the queue is held by Q. run is P's published run, group the head of P's merge
-// group.
+// P judged out of the queue is held by Q. run is P's published run.
 type stay struct {
 	*pair
-	group string
-	run   mergewindowtest.PostedCheckRun
+	run mergewindowtest.PostedCheckRun
 }
 
 // newStay builds a stay. With alias, pull request #3, of a P3 issue, is opened at P's own head,
@@ -39,10 +37,10 @@ func newStay(t *testing.T, alias bool) *stay {
 		h.Approve(3, x.p)
 		h.Settle(3, x.p)
 	}
-	group := h.Enqueue(1)
+	h.Enqueue(1)
 	h.Approve(2, x.q)
 	h.Pass()
-	s := &stay{pair: x, group: group}
+	s := &stay{pair: x}
 	for _, p := range x.w.since() {
 		if p.Head == x.p && p.Method == http.MethodPost {
 			s.run = p
@@ -109,7 +107,7 @@ func TestAQueuedRequestKeepsItsPublishedSuccessWhileTheQueueIsUnread(t *testing.
 	t.Run("an incomplete queue read", func(t *testing.T) {
 		t.Parallel()
 		s := newStay(t, false)
-		s.h.GitHub.HideQueuePulls(true)
+		s.h.GitHub.HideQueuePulls()
 		s.h.Reconcile()
 		s.h.Pass()
 		s.requireKept(t, "after a read whose entry names no pull request")
@@ -218,7 +216,7 @@ func TestAQueuedRequestKeepsItsPublishedSuccessWhileTheQueueIsUnread(t *testing.
 		x := newPair(t)
 		group := x.h.Enqueue(1)
 		x.h.Approve(2, x.q)
-		s := &stay{pair: x, group: group}
+		s := &stay{pair: x}
 		s.failQueueRead(t)
 		x.h.Pass()
 		x.w.require(t, "the first pass, the queue unread", create(x.q, "success", freeTitle(2)), create(group, "success", mergeGroupTitle))
@@ -237,10 +235,10 @@ func TestAQueuedRequestKeepsItsPublishedSuccessWhileTheQueueIsUnread(t *testing.
 		h.Open(3, "ACME-3", r, "b3", "main")
 		h.Approve(3, r)
 		h.Settle(3, r)
-		group := h.Enqueue(1)
+		h.Enqueue(1)
 		h.Dismiss(1)
 		h.Pass()
-		s := &stay{pair: x, group: group}
+		s := &stay{pair: x}
 		for _, p := range x.w.since() {
 			if p.Head == x.p && p.Method == http.MethodPost {
 				s.run = p

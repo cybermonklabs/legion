@@ -134,8 +134,8 @@ func TestEventsRecomputeTouchedVerdicts(t *testing.T) {
 	// The queue read that answers the move reports Q's merge group too, which gets its own success.
 	group := h.Enqueue(2)
 	h.Pass()
-	w.require(t, "4. Q enqueued", patch(x.p), create(q2, "success", "In the merge queue: #2 lands"),
-		create(group, "success", "Merge group: the queued pull requests land"))
+	w.require(t, "4. Q enqueued", patch(x.p), create(q2, "success", queuedTitle(2)),
+		create(group, "success", mergeGroupTitle))
 
 	h.Dequeue(2)
 	h.Dismiss(2)
@@ -266,8 +266,12 @@ func TestATokenThatCannotWriteChecksPostsNothing(t *testing.T) {
 	x.h.Evaluator.Log = slog.New(slog.NewJSONHandler(&logged, nil))
 	x.h.GitHub.SetChecksPermission("read")
 	x.h.Approve(2, x.q)
+	// Setup reads cached the old grant. The evaluator must start with the read-only grant.
+	x.h.Evaluator.GitHub = x.h.GitHubClient()
 	x.h.Pass()
-	x.w.require(t, "a token that reads checks only")
+	if got := x.h.GitHub.Attempts(); got != 0 {
+		t.Fatalf("a token that reads checks only: %d write attempts, want none", got)
+	}
 	var errorsNamingChecks int
 	for line := range strings.Lines(logged.String()) {
 		var record map[string]any
@@ -345,13 +349,7 @@ func TestPostAttemptsShareInstallationBudget(t *testing.T) {
 	for _, refused := range []bool{false, true} {
 		t.Run(fmt.Sprintf("refused %t", refused), func(t *testing.T) {
 			h := mergewindowtest.NewHarness(t, storetest.Open(t))
-			h.Evaluator.Load = func(_ context.Context, repo string, _ time.Time) (mergewindow.Snapshot, error) {
-				s := mergewindow.Snapshot{Repo: repo}
-				for n := 1; n <= 61; n++ {
-					s.MergeGroups = append(s.MergeGroups, fmt.Sprintf("%040x", n))
-				}
-				return s, nil
-			}
+			h.Evaluator.Load = groupLoad(61)
 			if refused {
 				h.GitHub.RefuseWrites(http.MethodPost, http.StatusForbidden, 60)
 			}

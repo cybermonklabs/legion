@@ -61,9 +61,12 @@ func TestPostAttemptsShareInstallationBudgetRollingHour(t *testing.T) {
 
 func TestPostAttemptsShareInstallationBudgetLocallyHeld(t *testing.T) {
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
-	h.Evaluator.Load = groupLoad(1)
 	limits := ratelimit.New(h.Store.Pool)
 	h.Evaluator.GitHub = h.GitHubClient(githubapp.WithLimits(limits))
+	// Cache the scoped writer without posting, so the hold stops the write, not the mint.
+	h.Evaluator.Load = groupLoad(0)
+	h.Pass()
+	h.Evaluator.Load = groupLoad(1)
 	if err := limits.Record(t.Context(), githubapp.InstallationScope(1), time.Hour); err != nil {
 		t.Fatal(err)
 	}

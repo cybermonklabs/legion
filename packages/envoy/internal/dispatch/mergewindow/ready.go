@@ -5,6 +5,10 @@ import (
 	"slices"
 )
 
+func queuedAndRead(pr PullRequest) bool {
+	return pr.Queued && !slices.Contains(pr.Unread, UnreadQueue)
+}
+
 // Ready applies the spec's rule of a ready pull request with required, the repository's required
 // checks. A queued pull request is ready on the "queued" basis whatever else is known, since queued
 // work lands, but only while its queue place was read: a queue place that was not read is never
@@ -15,15 +19,14 @@ import (
 // older head, or a check still running, does not hold it. A pull request that is not ready by its
 // approval, a draft included, while its queue place was not read answers Unread: it may be queued.
 func Ready(pr PullRequest, required []string) Readiness {
-	queueUnread := slices.Contains(pr.Unread, UnreadQueue)
-	if pr.Queued && !queueUnread {
+	if queuedAndRead(pr) {
 		return Readiness{Ready: true, Basis: "queued"}
 	}
 	var readiness Readiness
 	if !pr.Draft {
 		readiness = approvalReadiness(pr, required)
 	}
-	if queueUnread && !readiness.Ready && readiness.Unread == "" {
+	if !readiness.Ready && readiness.Unread == "" && slices.Contains(pr.Unread, UnreadQueue) {
 		return Readiness{Unread: fmt.Sprintf("the queue of #%d", pr.Number)}
 	}
 	return readiness

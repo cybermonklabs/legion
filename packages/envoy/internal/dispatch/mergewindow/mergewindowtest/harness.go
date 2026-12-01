@@ -8,9 +8,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -115,13 +112,12 @@ func (g *GitHub) FailQueueReads(n int) {
 	g.queueFailures = n
 }
 
-// HideQueuePulls makes every read of the merge queue, while hidden, answer each entry with no
-// pull request, as GitHub answers an entry whose pull request the token cannot see: a read that
-// is incomplete, not refused.
-func (g *GitHub) HideQueuePulls(hidden bool) {
+// HideQueuePulls makes each queue read answer every entry without a pull request, as GitHub
+// does when the token cannot see the pull request: the read is incomplete, not refused.
+func (g *GitHub) HideQueuePulls() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.queuePullsHidden = hidden
+	g.queuePullsHidden = true
 }
 
 // SetPull makes p the pull request the fake answers by p.Number.
@@ -312,8 +308,8 @@ func (g *GitHub) pullAnswer(w http.ResponseWriter, path string) {
 	}
 }
 
-// CIRecords is the harness's fake of the listener's CI record: every head has a record with
-// nothing failed, unless Failed, Absent or Refuse says otherwise.
+// CIRecords is the harness's fake of the listener's CI record. A head has no record until
+// Failed gives it one; Absent and Refuse can override that record.
 type CIRecords struct {
 	mu      sync.Mutex
 	states  map[string]cistore.State
@@ -425,9 +421,7 @@ func NewHarness(t *testing.T, database *store.Store) *Harness {
 		},
 	}
 	h.exec(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{ci-ok}', now())`, Repo, origin.SHA("main"))
-	h.work = filepath.Join(t.TempDir(), "work")
-	h.git(filepath.Dir(h.work), "clone", "--quiet", "--no-checkout", origin.URL()+"/o/r.git", "work")
-	h.git(h.work, "fetch", "--quiet", "origin", "+refs/fixture/*:refs/fixture/*")
+	h.work = origin.Clone(t)
 	return h
 }
 
@@ -438,14 +432,9 @@ func (h *Harness) exec(statement string, args ...any) {
 	}
 }
 
-// Issue writes issue key of project at priority (none for a negative one) and board rank, as a
-// new issue or over the one there.
+// Issue writes issue key of project at priority and board rank, as a new issue or over the one there.
 func (h *Harness) Issue(key, project string, priority int, rank string) {
 	h.t.Helper()
-	var p *int
-	if priority >= 0 {
-		p = &priority
-	}
 	number, err := strconv.Atoi(key[strings.LastIndex(key, "-")+1:])
 	if err != nil {
 		h.t.Fatalf("issue key %q has no number", key)
@@ -454,13 +443,13 @@ func (h *Harness) Issue(key, project string, priority int, rank string) {
 	h.exec(`
 		insert into issues (key, project_key, number, title, status, priority, created_by, rank)
 		values ($1, $2, $3, $1, 'todo', $4, '{"kind":"system","id":"merge-window-test"}', $5)
-		on conflict (key) do update set priority = excluded.priority, rank = excluded.rank`, key, project, number, p, rank)
+		on conflict (key) do update set priority = excluded.priority, rank = excluded.rank`, key, project, number, priority, rank)
 }
 
 // Deliver records one envelope payload of Repo as the intake does: a pr payload first writes the
 // pull request's head row (UpsertPullRequestHead), linked to the issue its harness-only field
-// issue_key names, a read that found none where that is "", or no read at all where
-// issue_unread is "true"; then the payload goes through delivery.RecordWindowEnvelope.
+// issue_key names, a read that found none where that is ""; then the payload goes through
+// delivery.RecordWindowEnvelope.
 func (h *Harness) Deliver(payload map[string]any) {
 	h.t.Helper()
 	ctx := h.t.Context()
@@ -471,15 +460,10 @@ func (h *Harness) Deliver(payload map[string]any) {
 			Repo: Repo, Number: number, HeadSHA: fmt.Sprint(payload["head_sha"]), HeadRef: fmt.Sprint(payload["head_ref"]),
 			BaseRef: fmt.Sprint(payload["base_ref"]), State: "open", Title: fmt.Sprint(payload["title"]),
 		}
-		if payload["action"] == "closed" {
-			head.State = "closed"
-		}
-		if payload["issue_unread"] != "true" {
-			now := time.Now()
-			head.CheckedAt, head.AttributionComplete = &now, true
-			if key, _ := payload["issue_key"].(string); key != "" {
-				head.IssueKey = &key
-			}
+		now := time.Now()
+		head.CheckedAt, head.AttributionComplete = &now, true
+		if key, _ := payload["issue_key"].(string); key != "" {
+			head.IssueKey = &key
 		}
 		if err := delivery.UpsertPullRequestHead(ctx, h.Store.Pool, nil, head); err != nil {
 			h.t.Fatalf("write the head row of #%d: %v", number, err)
@@ -698,30 +682,7 @@ func (h *Harness) MergeGroup(head string) {
 // Commit commits files, each path with its content, on parent in the origin, and answers its SHA.
 func (h *Harness) Commit(parent, message string, files map[string]string) string {
 	h.t.Helper()
-	h.git(h.work, "checkout", "--quiet", "--detach", parent)
-	for name, content := range files {
-		if err := os.WriteFile(filepath.Join(h.work, name), []byte(content), 0o600); err != nil {
-			h.t.Fatal(err)
-		}
-	}
-	h.git(h.work, "add", "-A")
-	h.git(h.work, "commit", "--quiet", "-m", message)
-	sha := h.git(h.work, "rev-parse", "HEAD")
-	h.git(h.work, "push", "--quiet", "origin", sha+":refs/fixture/"+sha)
-	return sha
-}
-
-// git runs git in dir with none of the caller's git settings.
-func (h *Harness) git(dir string, args ...string) string {
-	h.t.Helper()
-	cmd := exec.Command("git", append([]string{"-c", "user.name=CI test", "-c", "user.email=ci-test@example.com"}, args...)...)
-	cmd.Dir = dir
-	cmd.Env = h.Origin.Environment()
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		h.t.Fatalf("git %v: %v\n%s", args, err, out)
-	}
-	return strings.TrimSpace(string(out))
+	return h.Origin.Commit(h.t, h.work, parent, message, files)
 }
 
 // TryReconcile is Reconcile answering the reconcile's error, for a pass a read GitHub refuses
@@ -991,7 +952,6 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *GitHub) encode(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(v); err != nil {
 		g.t.Errorf("encode the fake GitHub's answer: %v", err)
