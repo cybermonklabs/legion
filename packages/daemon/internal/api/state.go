@@ -1069,6 +1069,12 @@ type Issue struct {
 	// every issue of the body the route serves a caller below claimLeftContract (shapeIssue,
 	// withoutClaimLeft).
 	ClaimLeft *ClaimLeftView `json:"claimLeft,omitempty"`
+	// StartWaitsForPod are the roles whose start waits because the issue's pod was built before
+	// the deployment defined them (record.Store.StartsWaitingForPod): such a role has no claim to
+	// show, and only the pod's update round or its release lets it start. Absent where none waits,
+	// and absent from every issue of the body the route serves a caller below
+	// startWaitsForPodContract (shapeIssue, withoutStartWaitsForPod).
+	StartWaitsForPod []string `json:"startWaitsForPod,omitempty"`
 }
 
 // PodHoldView is one pod's standing hold as the state shows it (store.PodHold): Reason, the idle

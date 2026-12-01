@@ -511,6 +511,18 @@ test("every Go-written fixture parses to a value equal to the file", () => {
   }
 });
 
+// The populated state golden holds LEGION-220 with a start of `checker` that waits for its pod,
+// built before the deployment defined the role (the daemon's populatedOutbox), and LEGION-208 with
+// none: the key parses with its roles, and the issue no such start waits on carries no key.
+test("a served issue keeps the roles whose start waits for its pod", () => {
+  const state = fixture("state.json");
+  expect(droppedFromState(state)).toBeUndefined();
+  const issues = LegionStateResponse.parse(state).issues;
+  expect(issues["LEGION-220"]?.startWaitsForPod).toEqual(["checker"]);
+  expect(issues["LEGION-208"]).toBeDefined();
+  expect(issues["LEGION-208"]?.startWaitsForPod).toBeUndefined();
+});
+
 // The drift gate on the bus's side: the payload of every envelope of a message golden parses to a
 // value equal to it through its message schema, so a key the daemon publishes with no line in the
 // schema is named here by its path. The states of the state lane's run are the state's, held the
@@ -3450,15 +3462,17 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   // (`withoutPodHold`); contract 250's, which takes `priority` off each issue and off its
   // `waitingLine`; contract 256's, which takes `lastDeathAt` and `lastStartFailureAt` off each
   // claim view; and contract 275's, which takes `dispatchCredential` off the state. Above them
-  // stand five entries' bands: the gate-basis entry's, which takes every root's `treeRuns` and
+  // stand six entries' bands: the gate-basis entry's, which takes every root's `treeRuns` and
   // the `gatedSteps` of each issue with a step on an ancestor's basis (`api`'s `withoutGateBasis`);
   // the state-seq entry's, entry 20261125174131's (dispatch://INFRA-3931), which takes `stateSeq`,
   // `stateId` and `stateRun` off the daemon block; the P0 start's, entry 20261125181047's, which
   // serves each issue without its `resolvedPriority` and `priorityFrom` and the admission without
   // its `p0Holders` and `p0Bound`; the repository correction's (dispatch://INFRA-3136), entry
   // 20261125181104's, which serves each issue without its `repoBefore`, `repoCorrectedAt`,
-  // `repoChangePending` and `repoChangeReason`; and the claim-left entry's (dispatch://INFRA-3144),
-  // entry 20261127202231's, which serves each issue without its `claimLeft` (`withoutClaimLeft`).
+  // `repoChangePending` and `repoChangeReason`; the claim-left entry's (dispatch://INFRA-3144),
+  // entry 20261127202231's, which serves each issue without its `claimLeft` (`withoutClaimLeft`);
+  // and the start-waits-for-pod entry's (dispatch://INFRA-4333), entry 20261201150105's, which
+  // serves each issue without its `startWaitsForPod` (`withoutStartWaitsForPod`).
   // So the golden's issues, rows, claim views and daemon block are compared without them. One
   // value strip stands above 199 as well: `caches`, the source of the repository-cache-room row,
   // arrived at contract 213, so that row is served here without its `source`, every other field of
@@ -3511,8 +3525,9 @@ test("a reader at contract 152 parses the repositories block served below 202", 
     Object.entries(rest.issues as Record<string, Record<string, unknown>>).map(([key, issue]) => {
       // A caller below the P0 start's contract entry is served each issue without the two keys it
       // added (the daemon's `withoutResolvedPriority`), a caller below the repository correction's
-      // entry without the four it added, and a caller below the claim-left entry without its
-      // `claimLeft` (the daemon's `withoutClaimLeft`).
+      // entry without the four it added, a caller below the claim-left entry without its
+      // `claimLeft` (the daemon's `withoutClaimLeft`), and a caller below the start-waits-for-pod
+      // entry without its `startWaitsForPod` (the daemon's `withoutStartWaitsForPod`).
       const {
         podHold: _podHold,
         priority: _priority,
@@ -3523,6 +3538,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
         repoChangePending: _repoChangePending,
         repoChangeReason: _repoChangeReason,
         claimLeft: _claimLeft,
+        startWaitsForPod: _startWaitsForPod,
         ...kept
       } = issue;
       const narrowed: Record<string, unknown> = { ...kept };
