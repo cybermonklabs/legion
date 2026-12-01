@@ -30,6 +30,7 @@ import (
 // settlement, requires each new ask block's ask, and asks graphcensus.ProjectComplete, which names
 // any row left without a node, with no project, or with another than its row's.
 func TestEveryV2CreateStoresItsNode(t *testing.T) {
+	t.Parallel()
 	rig := newStoreWriterRig(t)
 	ctx := context.Background()
 	fixture := seedEveryKind(t, rig)

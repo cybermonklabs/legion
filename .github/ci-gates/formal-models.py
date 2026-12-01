@@ -56,8 +56,12 @@ GATE = gate("formal_models", job, runs=[
     (".github/scripts/fetch-depth-if-shallow.sh", "`.github/scripts/edited-migrations-base.sh` uses it to fetch the base commit"),
     (f"{DAEMON}/go.mod", f"{at(job, nats_start)} reads the nats-server version"),
     (".github/workflows/formal-models-deep.yaml", "the scheduled caller selects this job's deeper bounds"),
-    (".github/ci-tools.yaml", "`.github/actions/install-model-tools/install.sh#ci_tools_fetch` reads the pinned model tool rows"),
-    (".github/scripts/ci-tools.sh", "`.github/actions/install-model-tools/install.sh#ci_tools_fetch` uses the shared fetch helper"),
+    (".github/ci-tools.yaml",
+     "`.github/actions/install-model-tools/install.sh#ci_tools_fetch` reads the pinned model tool rows; "
+     "`.github/actions/install-elan/install.sh#ci_tools_fetch` reads elan or elan-aarch64"),
+    (".github/scripts/ci-tools.sh",
+     "`.github/actions/install-model-tools/install.sh#ci_tools_fetch` uses the shared fetch helper; "
+     "`.github/actions/install-elan/install.sh#source` sources it to fetch the pinned elan tarball"),
     (f"{ENVOY}/internal/cipher/proxyrules/lean/lean-toolchain",
      f"{at(job, 'elan-cache')}: the cache key hashes the Lean toolchain pin"),
 ) + reads(*(

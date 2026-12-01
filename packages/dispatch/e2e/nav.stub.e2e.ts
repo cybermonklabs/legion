@@ -144,14 +144,15 @@ test("the rail's New issue button opens the create dialog, preselecting the page
 });
 
 // One count, one colour: the Inbox badge means the viewer must act, and a reader who learns it
-// in the drawer must recognise it in the top bar.
+// in the drawer must recognise it in the top bar. On a phone the Inbox page's top bar is its own
+// one bar, which draws the count as a badge after the page's name.
 badgeTest(
   "the Inbox count is the same badge in the phone top bar and the drawer @phone @phone-only @pr",
   async ({ page, scene }) => {
     await page.goto("/");
     const fill = (locator: ReturnType<Page["getByText"]>) =>
       locator.evaluate((element) => getComputedStyle(element).backgroundColor);
-    const topBar = page.locator("header").first().getByText(`Inbox ${scene.asks}`, { exact: true });
+    const topBar = page.locator("header").first().getByText(String(scene.asks), { exact: true });
     await expect(topBar).toBeVisible();
     const topBarFill = await fill(topBar);
     await page.getByRole("button", { name: "Open navigation" }).click();

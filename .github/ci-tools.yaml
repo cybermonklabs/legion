@@ -8,15 +8,11 @@
 # the same literal, and a refusal names the source that served the bytes.
 #
 # Each row's `version` agrees with the pin that decides which version a job installs:
-# the crane, changie, gotestsum, elan, pulumi-cli, quint, quint-evaluator, apalache and
-# temurin-jre rows are their own pins. Their installs read the row and hold no version of their own.
-# Quint 0.35.0 itself fixes evaluator v0.8.0 (`QUINT_EVALUATOR_VERSION` in its
-# `dist/src/rust/binaryManager.js`) and Apalache 0.62.4 (`DEFAULT_APALACHE_VERSION_TAG` in its
-# `dist/src/apalache.js`). If the quint-evaluator row differs from Quint's own version, Quint
-# fetches its evaluator and the models command reports NORESULT. The command passes the apalache
-# row's version to every `quint verify --apalache-version`.
+# the crane, changie, gotestsum, elan, pulumi-cli and temurin-jre rows are their own pins.
+# Their installers read the row and hold no version of their own.
 #
 # The other rows read their pins from these files:
+# .github/actions/install-model-tools/quint_bundles.py for Quint, its evaluator and Apalache,
 # `packages/daemon/docker/worker.Dockerfile#ARG MISE_VERSION` for mise,
 # `packages/daemon/docker/worker.Dockerfile#ARG JJ_TOOL` for jj,
 # `packages/daemon/docker/worker.Dockerfile#ARG UV_VERSION` for uv, whose `primary_digest` is
@@ -649,7 +645,7 @@ no_second_source:
   # so the gate holds this digest to its value exactly, and a bump of .omp-pin moves the ARG and
   # this digest in one commit.
   - url: https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz
-    digest: e17f13c83beb6ccc86820fb9517e4be2011d045739900fa23830aef1b466c830
+    digest: cddc5893c06c7e4cd5e9ac80e073d1e828fa9f2d2f88c225257ea9536422518f
     pinned_in: packages/daemon/docker/worker.Dockerfile
     pinned_as: ARG OMP_SHA256
     why: >-
