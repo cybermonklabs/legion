@@ -22,12 +22,12 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The one-hop fixture is the graph of INFRA-1098's shape that the references read is held to
+// The one-hop fixture is the graph of a real issue's shape that the references read is held to
 // (newOneHopFixture), and planCounts is what TestTheReferencesReadReadsOnlyTheIssuesOwnLinks reads
 // of the plans of the statements the read sends over it.
 
-// oneHopLayers is the number of documents at each depth of INFRA-1098's closure on 2026-11-20 at
-// 01:32Z, depth 1 first: the closure the walk this read replaces held the database with.
+// oneHopLayers is the number of documents at each depth of a real issue's closure, depth 1 first:
+// the closure the walk this read replaces held the database with.
 var oneHopLayers = []int{25, 97, 112, 391, 1307, 2108, 1808, 1264}
 
 // oneHopMinimumRows is the fewest rows each table a recorded statement reads holds, so that the
@@ -141,7 +141,7 @@ func relatedSummary(kind, id, name string, kinds []string, via model.ReferenceVi
 	return fmt.Sprintf("%s %s %q [%s] via %s %s", kind, id, name, strings.Join(kinds, ","), via.Kind, via.ID)
 }
 
-// oneHopFixture is the graph of INFRA-1098's shape that the references read is held to.
+// oneHopFixture is the graph of a real issue's shape that the references read is held to.
 type oneHopFixture struct {
 	database *store.Store
 	issue    string
@@ -160,8 +160,7 @@ type oneHopFixture struct {
 	namedKinds int
 }
 
-// newOneHopFixture writes in bulk (loadFixture) the graph of INFRA-1098's closure on 2026-11-20
-// at 01:32Z.
+// newOneHopFixture writes in bulk (loadFixture) the graph of a real issue's closure.
 //
 // Its out side is eight layers of documents of the sizes of oneHopLayers. Document j of layer k+1
 // is cited by document (j mod the size of layer k) of layer k, and every document cites three
@@ -170,20 +169,19 @@ type oneHopFixture struct {
 // issue's own content cites the 25 documents of the first layer: a comment no block index has
 // reached, a block of a comment, a message no block index has reached, a block of a message, an
 // ask's question, an option part of the ask and the issue's two documents, and a check block of
-// the issue's spec points with serves at the parent's requirement block. The comment also cites
-// an issue of another project and its ask, the issue itself and the issue's spec.
+// the issue's spec points with serves at the parent's requirement block, which the spec's text
+// mentions too, as a document's text holds every link of its blocks (docLink). The comment also
+// cites an issue of another project and its ask, the issue itself and the issue's spec.
 //
-// whole adds the rest of c-one-hop's fixture. The in side: 400 sources outside the issue, which
-// write 600 links into the issue node and every kind of its own content; 30 of them are check
-// blocks of the issue's children's documents pointing serves at its requirement blocks, and 200
-// others write two links each. The outside graph: 10,000 issues of another project with their
-// events, 3,000 of their documents citing the targets the issue's spec cites and each other,
-// 10,000 asks, comments and messages, each with a block citing a document of the first layer or
-// another of its kind, and 10,000 components with their facts, so that every table a recorded
-// statement reads holds oneHopMinimumRows or more. Without whole, the check block's link is a
-// plain mention of the requirement block from the spec's first block, since a fixture main's
-// statement is compared on holds no typed pointer.
-func newOneHopFixture(t *testing.T, whole bool) oneHopFixture {
+// The rest of c-one-hop's fixture is the in side and the outside graph. The in side: 400 sources
+// outside the issue, which write 600 links into the issue node and every kind of its own content;
+// 30 of them are check blocks of the issue's children's documents pointing serves at its
+// requirement blocks, and 200 others write two links each. The outside graph: 10,000 issues of
+// another project with their events, 3,000 of their documents citing the targets the issue's spec
+// cites and each other, 10,000 asks, comments and messages, each with a block citing a document of
+// the first layer or another of its kind, and 10,000 components with their facts, so that every
+// table a recorded statement reads holds oneHopMinimumRows or more.
+func newOneHopFixture(t *testing.T) oneHopFixture {
 	t.Helper()
 	database := storetest.Open(t)
 	built := time.Now()
@@ -209,9 +207,7 @@ func newOneHopFixture(t *testing.T, whole bool) oneHopFixture {
 	names := map[[2]string]string{}
 	issue := func(key, project string, number int, title, parent string) {
 		add("issues", key, project, number, title, edgesFixtureActor, fmt.Sprintf("%s%08d", project, number), nullable(parent))
-		if whole {
-			add("events", key, 1, "issue.created", edgesFixtureActor, "{}", "false", at)
-		}
+		add("events", key, 1, "issue.created", edgesFixtureActor, "{}", "false", at)
 		names[[2]string{"issue", key}] = title
 	}
 	documents := map[string]fixtureDocument{}
@@ -286,26 +282,18 @@ func newOneHopFixture(t *testing.T, whole bool) oneHopFixture {
 	add("projects", "OPS", "OPS project", "alice")
 	issue("CORE-1", "CORE", 1, "The parent", "")
 	issue("CORE-2", "CORE", 2, "The issue", "CORE-1")
-	others := 1
-	if whole {
-		for number := 3; number <= 32; number++ {
-			issue("CORE-"+strconv.Itoa(number), "CORE", number, "Child "+strconv.Itoa(number), "CORE-2")
-		}
-		others = oneHopMinimumRows
+	for number := 3; number <= 32; number++ {
+		issue("CORE-"+strconv.Itoa(number), "CORE", number, "Child "+strconv.Itoa(number), "CORE-2")
 	}
-	for number := 1; number <= others; number++ {
+	for number := 1; number <= oneHopMinimumRows; number++ {
 		issue("OPS-"+strconv.Itoa(number), "OPS", number, "Other issue "+strconv.Itoa(number), "")
 	}
 
-	// The layers. Without whole, only the first layer's blocks are written: the links read
-	// through a block are the issue's own content's, which reach the first layer alone.
+	// The layers.
 	layers := make([][]fixtureDocument, len(oneHopLayers))
 	for k, size := range oneHopLayers {
 		for j := range size {
-			var blocks []fixtureBlock
-			if whole || k == 0 {
-				blocks = []fixtureBlock{{"b1", "paragraph"}}
-			}
+			blocks := []fixtureBlock{{"b1", "paragraph"}}
 			owner := ""
 			if k == 0 && j == 0 {
 				owner = "CORE-1"
@@ -374,13 +362,8 @@ func newOneHopFixture(t *testing.T, whole bool) oneHopFixture {
 	}
 	docLink(spec, "b1", "mentions", "block", first[24].refKey+"#b1", nil)
 	out(specVia, "mentions", "block", first[24].refKey+"#b1")
-	if whole {
-		docLink(spec, "chk", "serves", "block", parentRequirement, new("{requirement}"))
-		out(specVia, "serves", "block", parentRequirement)
-	} else {
-		docLink(spec, "b1", "mentions", "block", parentRequirement, nil)
-		out(specVia, "mentions", "block", parentRequirement)
-	}
+	docLink(spec, "chk", "serves", "block", parentRequirement, new("{requirement}"))
+	out(specVia, "serves", "block", parentRequirement)
 	docLink(notes, "b1", "mentions", "artifact", first[3].refKey, nil)
 	out(model.ReferenceVia{Kind: "artifact", ID: notes.id.String()}, "mentions", "artifact", first[3].refKey)
 	itemLinks := func(kind ItemKind, id uuid.UUID, block string, js ...int) {
@@ -401,135 +384,133 @@ func newOneHopFixture(t *testing.T, whole bool) oneHopFixture {
 		out(commentVia, "mentions", target[0], target[1])
 	}
 
+	// The in side: every target a link into the issue's content can end at, with the via a row of
+	// linked_from names for it.
 	linkedFrom := relatedRows{}
-	if whole {
-		// The in side: every target a link into the issue's content can end at, with the via a
-		// row of linked_from names for it.
-		artifactVia := func(doc fixtureDocument) model.ReferenceVia {
-			return model.ReferenceVia{Kind: "artifact", ID: doc.refKey}
+	artifactVia := func(doc fixtureDocument) model.ReferenceVia {
+		return model.ReferenceVia{Kind: "artifact", ID: doc.refKey}
+	}
+	itemVia := func(kind ItemKind, id uuid.UUID) model.ReferenceVia {
+		return model.ReferenceVia{Kind: string(kind), ID: id.String()}
+	}
+	type ownTarget struct {
+		kind, id string
+		via      model.ReferenceVia
+	}
+	targets := []ownTarget{
+		{"issue", "CORE-2", model.ReferenceVia{Kind: "issue", ID: "CORE-2"}},
+		{"artifact", spec.refKey, artifactVia(spec)},
+		{"artifact", notes.refKey, artifactVia(notes)},
+		{"block", spec.refKey + "#b1", artifactVia(spec)},
+		{"block", spec.refKey + "#r1", artifactVia(spec)},
+		{"block", spec.refKey + "#r2", artifactVia(spec)},
+		{"block", spec.refKey + "#chk", artifactVia(spec)},
+		{"block", notes.refKey + "#b1", artifactVia(notes)},
+		{"ask", question.String(), itemVia(ItemAsk, question)},
+		{"ask", second.String(), itemVia(ItemAsk, second)},
+		{"ask_block", itemBlockNodeID(ItemAsk, question.String(), "b1"), itemVia(ItemAsk, question)},
+		{"ask_block", itemBlockNodeID(ItemAsk, question.String(), "b2"), itemVia(ItemAsk, question)},
+		{"ask_block", itemBlockNodeID(ItemAsk, second.String(), "b1"), itemVia(ItemAsk, second)},
+		{"comment", unindexed.String(), itemVia(ItemComment, unindexed)},
+		{"comment", indexed.String(), itemVia(ItemComment, indexed)},
+		{"comment_block", itemBlockNodeID(ItemComment, indexed.String(), "b1"), itemVia(ItemComment, indexed)},
+		{"comment_block", itemBlockNodeID(ItemComment, indexed.String(), "b2"), itemVia(ItemComment, indexed)},
+		{"message", plain.String(), itemVia(ItemMessage, plain)},
+		{"message", blocked.String(), itemVia(ItemMessage, blocked)},
+		{"message_block", itemBlockNodeID(ItemMessage, blocked.String(), "b1"), itemVia(ItemMessage, blocked)},
+		{"message_block", itemBlockNodeID(ItemMessage, blocked.String(), "b2"), itemVia(ItemMessage, blocked)},
+	}
+	for source := range 400 {
+		count := 1
+		if source >= 30 && source < 230 {
+			count = 2
 		}
-		itemVia := func(kind ItemKind, id uuid.UUID) model.ReferenceVia {
-			return model.ReferenceVia{Kind: string(kind), ID: id.String()}
-		}
-		type ownTarget struct {
-			kind, id string
-			via      model.ReferenceVia
-		}
-		targets := []ownTarget{
-			{"issue", "CORE-2", model.ReferenceVia{Kind: "issue", ID: "CORE-2"}},
-			{"artifact", spec.refKey, artifactVia(spec)},
-			{"artifact", notes.refKey, artifactVia(notes)},
-			{"block", spec.refKey + "#b1", artifactVia(spec)},
-			{"block", spec.refKey + "#r1", artifactVia(spec)},
-			{"block", spec.refKey + "#r2", artifactVia(spec)},
-			{"block", spec.refKey + "#chk", artifactVia(spec)},
-			{"block", notes.refKey + "#b1", artifactVia(notes)},
-			{"ask", question.String(), itemVia(ItemAsk, question)},
-			{"ask", second.String(), itemVia(ItemAsk, second)},
-			{"ask_block", itemBlockNodeID(ItemAsk, question.String(), "b1"), itemVia(ItemAsk, question)},
-			{"ask_block", itemBlockNodeID(ItemAsk, question.String(), "b2"), itemVia(ItemAsk, question)},
-			{"ask_block", itemBlockNodeID(ItemAsk, second.String(), "b1"), itemVia(ItemAsk, second)},
-			{"comment", unindexed.String(), itemVia(ItemComment, unindexed)},
-			{"comment", indexed.String(), itemVia(ItemComment, indexed)},
-			{"comment_block", itemBlockNodeID(ItemComment, indexed.String(), "b1"), itemVia(ItemComment, indexed)},
-			{"comment_block", itemBlockNodeID(ItemComment, indexed.String(), "b2"), itemVia(ItemComment, indexed)},
-			{"message", plain.String(), itemVia(ItemMessage, plain)},
-			{"message", blocked.String(), itemVia(ItemMessage, blocked)},
-			{"message_block", itemBlockNodeID(ItemMessage, blocked.String(), "b1"), itemVia(ItemMessage, blocked)},
-			{"message_block", itemBlockNodeID(ItemMessage, blocked.String(), "b2"), itemVia(ItemMessage, blocked)},
-		}
-		for source := range 400 {
-			count := 1
-			if source >= 30 && source < 230 {
-				count = 2
+		picks := []ownTarget{targets[source*5%len(targets)], targets[(source*5+11)%len(targets)]}[:count]
+		owner := "OPS-" + strconv.Itoa(source+2)
+		switch {
+		case source < 30:
+			child := "CORE-" + strconv.Itoa(source+3)
+			doc := document(child, "CORE", "checks", "Checks of "+child, fixtureBlock{"k1", "check"})
+			requirement := []string{"r1", "r2"}[source%2]
+			docLink(doc, "k1", "serves", "block", spec.refKey+"#"+requirement, new("{requirement}"))
+			linkedFrom.add("artifact", doc.id.String(), doc.name, "serves", artifactVia(spec))
+		case source < 150:
+			doc := document(owner, "OPS", "cites", "The document of "+owner+" that cites the issue", fixtureBlock{"b1", "paragraph"})
+			for _, pick := range picks {
+				docLink(doc, "b1", "mentions", pick.kind, pick.id, nil)
+				linkedFrom.add("artifact", doc.id.String(), doc.name, "mentions", pick.via)
 			}
-			picks := []ownTarget{targets[source*5%len(targets)], targets[(source*5+11)%len(targets)]}[:count]
-			owner := "OPS-" + strconv.Itoa(source+2)
-			switch {
-			case source < 30:
-				child := "CORE-" + strconv.Itoa(source+3)
-				doc := document(child, "CORE", "checks", "Checks of "+child, fixtureBlock{"k1", "check"})
-				requirement := []string{"r1", "r2"}[source%2]
-				docLink(doc, "k1", "serves", "block", spec.refKey+"#"+requirement, new("{requirement}"))
-				linkedFrom.add("artifact", doc.id.String(), doc.name, "serves", artifactVia(spec))
-			case source < 150:
-				doc := document(owner, "OPS", "cites", "The document of "+owner+" that cites the issue", fixtureBlock{"b1", "paragraph"})
-				for _, pick := range picks {
-					docLink(doc, "b1", "mentions", pick.kind, pick.id, nil)
-					linkedFrom.add("artifact", doc.id.String(), doc.name, "mentions", pick.via)
-				}
-			case source < 220:
-				words := "The ask of " + owner + " that cites the issue"
-				id := item(ItemAsk, owner, words, AskQuestionPart, AskOptionPart)
-				for index, pick := range picks {
-					itemLink(ItemAsk, id, "b"+strconv.Itoa(index+1), pick.kind, pick.id)
-					linkedFrom.add("ask", id.String(), words, "mentions", pick.via)
-				}
-			default:
-				kind := ItemComment
-				if source >= 310 {
-					kind = ItemMessage
-				}
-				words := "The " + string(kind) + " of " + owner + " that cites the issue"
-				id := item(kind, owner, words, "paragraph")
-				for _, pick := range picks {
-					itemLink(kind, id, "b1", pick.kind, pick.id)
-					linkedFrom.add(string(kind), id.String(), words, "mentions", pick.via)
-				}
+		case source < 220:
+			words := "The ask of " + owner + " that cites the issue"
+			id := item(ItemAsk, owner, words, AskQuestionPart, AskOptionPart)
+			for index, pick := range picks {
+				itemLink(ItemAsk, id, "b"+strconv.Itoa(index+1), pick.kind, pick.id)
+				linkedFrom.add("ask", id.String(), words, "mentions", pick.via)
+			}
+		default:
+			kind := ItemComment
+			if source >= 310 {
+				kind = ItemMessage
+			}
+			words := "The " + string(kind) + " of " + owner + " that cites the issue"
+			id := item(kind, owner, words, "paragraph")
+			for _, pick := range picks {
+				itemLink(kind, id, "b1", pick.kind, pick.id)
+				linkedFrom.add(string(kind), id.String(), words, "mentions", pick.via)
 			}
 		}
+	}
 
-		// The outside graph. Its documents cite the targets the issue's spec cites, so that a
-		// read of block_refs or refs by target alone meets them, and each other.
-		outside := make([]fixtureDocument, 3000)
-		for index := range outside {
-			owner := "OPS-" + strconv.Itoa(index+1)
-			outside[index] = document(owner, "OPS", "d"+strconv.Itoa(index), "Outside document "+strconv.Itoa(index), fixtureBlock{"b1", "paragraph"})
+	// The outside graph. Its documents cite the targets the issue's spec cites, so that a read of
+	// block_refs or refs by target alone meets them, and each other.
+	outside := make([]fixtureDocument, 3000)
+	for index := range outside {
+		owner := "OPS-" + strconv.Itoa(index+1)
+		outside[index] = document(owner, "OPS", "d"+strconv.Itoa(index), "Outside document "+strconv.Itoa(index), fixtureBlock{"b1", "paragraph"})
+	}
+	for index, doc := range outside {
+		docLink(doc, "b1", "mentions", "artifact", first[20+index%5].refKey, nil)
+		docLink(doc, "b1", "mentions", "block", []string{first[24].refKey + "#b1", parentRequirement, first[8].refKey + "#b1"}[index%3], nil)
+		docLink(doc, "b1", "mentions", "artifact", earlier[random.IntN(len(earlier))].refKey, nil)
+		docLink(doc, "b1", "mentions", "artifact", outside[(index+1)%len(outside)].refKey, nil)
+	}
+	// Asks, comments and messages of the other project, each with a block that cites a document of
+	// the first layer or another item of its kind.
+	for _, kind := range []ItemKind{ItemAsk, ItemComment, ItemMessage} {
+		part := "paragraph"
+		if kind == ItemAsk {
+			part = AskQuestionPart
 		}
-		for index, doc := range outside {
-			docLink(doc, "b1", "mentions", "artifact", first[20+index%5].refKey, nil)
-			docLink(doc, "b1", "mentions", "block", []string{first[24].refKey + "#b1", parentRequirement, first[8].refKey + "#b1"}[index%3], nil)
-			docLink(doc, "b1", "mentions", "artifact", earlier[random.IntN(len(earlier))].refKey, nil)
-			docLink(doc, "b1", "mentions", "artifact", outside[(index+1)%len(outside)].refKey, nil)
+		ids := make([]uuid.UUID, oneHopMinimumRows)
+		for index := range ids {
+			ids[index] = item(kind, "OPS-"+strconv.Itoa(index+1), "Outside "+string(kind)+" "+strconv.Itoa(index), part)
 		}
-		// Asks, comments and messages of the other project, each with a block that cites a
-		// document of the first layer or another item of its kind.
-		for _, kind := range []ItemKind{ItemAsk, ItemComment, ItemMessage} {
-			part := "paragraph"
-			if kind == ItemAsk {
-				part = AskQuestionPart
-			}
-			ids := make([]uuid.UUID, oneHopMinimumRows)
-			for index := range ids {
-				ids[index] = item(kind, "OPS-"+strconv.Itoa(index+1), "Outside "+string(kind)+" "+strconv.Itoa(index), part)
-			}
-			for index, id := range ids {
-				next := ids[(index+1)%len(ids)]
-				switch index % 3 {
-				case 0:
-					itemLink(kind, id, "b1", "artifact", first[index%len(first)].refKey)
-				case 1:
-					itemLink(kind, id, "b1", kind.BlockKind(), itemBlockNodeID(kind, next.String(), "b1"))
-				default:
-					itemLink(kind, id, "b1", string(kind), next.String())
-				}
+		for index, id := range ids {
+			next := ids[(index+1)%len(ids)]
+			switch index % 3 {
+			case 0:
+				itemLink(kind, id, "b1", "artifact", first[index%len(first)].refKey)
+			case 1:
+				itemLink(kind, id, "b1", kind.BlockKind(), itemBlockNodeID(kind, next.String(), "b1"))
+			default:
+				itemLink(kind, id, "b1", string(kind), next.String())
 			}
 		}
-		add("architecture_sources", "OPS", 1, "ops/architecture", "main", 1, edgesFixtureActor)
-		add("architecture_snapshots", 1, "OPS", "c0ffee", "{}")
-		for index := range oneHopMinimumRows {
-			id := "c" + strconv.Itoa(index)
-			parent := ""
-			if index > 0 {
-				parent = "c" + strconv.Itoa(index/2)
-			}
-			add("components", "OPS", id, "Component "+strconv.Itoa(index), "prose", nullable(parent), 1, 1)
-			add("component_facts", "OPS", id, at, at)
-			// Each component a node of the store, everyone in the project's to read, so that
-			// graph_nodes, which every visibility predicate of the read reads (VisibleKind), holds
-			// oneHopMinimumRows too.
-			add("graph_nodes", "component", "OPS/"+id, "component", graphstore.VisibilityProject, graphstore.StateLive, at, edgesFixtureActor, int(graphstore.NoEvent))
+	}
+	add("architecture_sources", "OPS", 1, "ops/architecture", "main", 1, edgesFixtureActor)
+	add("architecture_snapshots", 1, "OPS", "c0ffee", "{}")
+	for index := range oneHopMinimumRows {
+		id := "c" + strconv.Itoa(index)
+		parent := ""
+		if index > 0 {
+			parent = "c" + strconv.Itoa(index/2)
 		}
+		add("components", "OPS", id, "Component "+strconv.Itoa(index), "prose", nullable(parent), 1, 1)
+		add("component_facts", "OPS", id, at, at)
+		// Each component a node of the store, everyone in the project's to read, so that
+		// graph_nodes, which every visibility predicate of the read reads (VisibleKind), holds
+		// oneHopMinimumRows too.
+		add("graph_nodes", "component", "OPS/"+id, "component", graphstore.VisibilityProject, graphstore.StateLive, at, edgesFixtureActor, int(graphstore.NoEvent))
 	}
 
 	loadFixture(t, database.Pool, oneHopTables, rows)
