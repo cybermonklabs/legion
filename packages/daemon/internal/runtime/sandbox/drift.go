@@ -520,13 +520,18 @@ func (r *Runtime) drift(name, podUID string, roles []claim.Role, of string) (run
 			drifted = drifted.Union(runtime.DriftReason{Kind: facet.kind, Text: facet.moved.String()})
 		}
 	}
-	if slices.Contains(roles, claim.RoleReviewer) {
+	// A reviewer's own facet: the verified reader only the configured worker image is known to
+	// carry (reviewerImageDrift), read where the roles read include the reviewer, so a pod that no
+	// reviewer works in is not replaced for it. A pod below the floor gives the floor's reason in its
+	// place, as a reviewer's launch into it is refused for the floor first (reviewerAwaitsFloor).
+	floor, below := r.floorDrift(annotations)
+	if !below && slices.Contains(roles, claim.RoleReviewer) {
 		if reason := r.reviewerImageDrift(pod); reason.Kind != "" {
 			drifted = append(drifted, reason)
 		}
 	}
-	if reason, below := r.floorDrift(annotations); below {
-		drifted = append(drifted, reason)
+	if below {
+		drifted = append(drifted, floor)
 	}
 	return drifted, nil
 }
@@ -554,7 +559,9 @@ func (r *Runtime) floorDrift(annotations map[string]string) (runtime.DriftReason
 
 // PodContract is the contract a pod's template records its maker at (contractAnnotation): Pod is
 // the pod's uid, where the reading names one; Recorded is the value as the template holds it, and
-// Present whether the template holds one at all.
+// Present whether the template holds one at all. ReviewImage is the reviewer's reason to wait for
+// the pod's replacement because its image is not the configured one (reviewerImageDrift), empty
+// where the pod runs the configured image.
 type PodContract struct {
 	Pod         string
 	Recorded    string

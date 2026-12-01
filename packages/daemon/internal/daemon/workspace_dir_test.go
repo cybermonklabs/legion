@@ -3,7 +3,6 @@ package daemon
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -56,11 +55,8 @@ func TestEachTaskNamesTheDirectoryItsRuntimeStartsTheAgentIn(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			cfg := engineConfig(tc.cfg, "", nil)
 			dir := cfg.WorkspaceDir
-			if got := dir(issue.Key, repo, claim.RoleImplementer); got != tc.want || got == "" {
+			if got := dir(issue.Key, repo); got != tc.want || got == "" {
 				t.Fatalf("the engine's workspace of %s = %q, want the runtime's %q", issue.Key, got, tc.want)
-			}
-			if got := dir(issue.Key, repo, claim.RoleReviewer); got != tc.want {
-				t.Fatalf("the reviewer starts in %q, want the issue workspace %q", got, tc.want)
 			}
 			if got, want := workflow.WorkingCopy(issue, dir).String(), "Working copy: branch legion/LEGION-208, directory "+tc.want+"."; got != want {
 				t.Fatalf("the working copy line = %q, want %q", got, want)
@@ -82,11 +78,11 @@ func TestEachTaskNamesTheDirectoryItsRuntimeStartsTheAgentIn(t *testing.T) {
 			}
 			const rest = "\nContinue root. Issue: LEGION-208. Phase: implementing."
 			engine := workflow.New(nil, cfg, quietLogger())
-			if got, want := engine.WorkingCopyAtSend(branchAlone+rest, issue.Key, ghrepo.Repository{}, claim.RoleImplementer), tc.unnamed+rest; got != want {
+			if got, want := engine.WorkingCopyAtSend(branchAlone+rest, issue.Key, ghrepo.Repository{}), tc.unnamed+rest; got != want {
 				t.Fatalf("the task sent to a process whose launch named no repository = %q, want %q", got, want)
 			}
 			implementers := "Working copy: branch legion/LEGION-208, directory " + tc.want + "." + rest
-			if got := engine.WorkingCopyAtSend(implementers, issue.Key, repo, claim.RoleReviewer); got != implementers {
+			if got := engine.WorkingCopyAtSend(implementers, issue.Key, repo); got != implementers {
 				t.Fatalf("the reviewer was sent %q, want %q", got, implementers)
 			}
 		})

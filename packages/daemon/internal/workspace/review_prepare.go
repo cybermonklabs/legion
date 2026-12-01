@@ -14,29 +14,31 @@ import (
 const ReviewBaseEnv = "LEGION_REVIEW_BASE"
 const ReviewGitExecEnv = "LEGION_REVIEW_GIT"
 
-// PrepareReviewObjects fills missing launch commits in the existing object store.
-// The fetch owns all of its other Git metadata and never updates a shared ref.
+// PrepareReviewObjects fills missing launch commits in the existing object store. Every Git
+// command it starts, the fetch's among them, runs through run. The fetch owns all of its other Git
+// metadata and never updates a shared ref.
 func PrepareReviewObjects(ctx context.Context, run Runner, git, dir, base, head string, origin ReviewOrigin) error {
-	store, err := openReviewObjectStore(ctx, git, dir, "")
+	store, err := openReviewObjectStore(ctx, run, git, dir, reviewStagingRoot)
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(store.metadata)
-	return store.prepare(ctx, run, base, head, origin)
+	defer store.close()
+	return store.prepare(ctx, base, head, origin)
 }
 
-// PreparePodReviewObjects uses the pod's existing GitHub helper for the
-// repository in the workspace layout, never a URL from the workspace config.
+// PreparePodReviewObjects uses the pod's existing GitHub helper for the repository in the
+// workspace layout, never a URL from the workspace config. Every Git command it starts runs through
+// run, and its Git metadata is made under tempDir (newReviewStaging).
 func PreparePodReviewObjects(ctx context.Context, run Runner, git, dir, base, head, tempDir string) error {
-	store, err := openReviewObjectStore(ctx, git, dir, tempDir)
+	store, err := openReviewObjectStore(ctx, run, git, dir, tempDir)
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(store.metadata)
-	return store.prepare(ctx, run, base, head, OriginWithHelper(GitHubURL(store.repo)))
+	defer store.close()
+	return store.prepare(ctx, base, head, OriginWithHelper(GitHubURL(store.repo)))
 }
 
-func (store reviewObjectStore) prepare(ctx context.Context, run Runner, base, head string, origin ReviewOrigin) error {
+func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, origin ReviewOrigin) error {
 	if !reviewround.IsHead(base) || !reviewround.IsHead(head) {
 		return fmt.Errorf("review needs full base and head commit IDs, got %q and %q", base, head)
 	}
@@ -50,7 +52,11 @@ func (store reviewObjectStore) prepare(ctx context.Context, run Runner, base, he
 	var have string
 	n := 0
 	for _, id := range tips {
-		if err := store.objectCommand(ctx, "cat-file", "-e", id).Run(); err != nil {
+		result, err := store.gitRun(ctx, store.objects, "", "cat-file", "-e", id)
+		if err != nil {
+			return err
+		}
+		if result.ExitCode != 0 {
 			missing[n] = id
 			n++
 		} else {
@@ -66,19 +72,25 @@ func (store reviewObjectStore) prepare(ctx context.Context, run Runner, base, he
 		}
 		// A complete local endpoint can reduce the transfer. Negotiation
 		// does not establish evidence for the review.
-		if have != "" && store.objectCommand(ctx, "rev-list", "--quiet", "--objects", have, "--").Run() != nil {
-			have = ""
-			if havePinned {
-				targets, refetch = tips, true
+		if have != "" {
+			result, err := store.gitRun(ctx, store.objects, "", "rev-list", "--quiet", "--objects", have, "--")
+			if err != nil {
+				return err
+			}
+			if result.ExitCode != 0 {
+				have = ""
+				if havePinned {
+					targets, refetch = tips, true
+				}
 			}
 		}
-		if err := store.fetchCommits(ctx, run, origin, targets, have, refetch); err != nil {
+		if err := store.fetchCommits(ctx, origin, targets, have, refetch); err != nil {
 			return err
 		}
 	}
 	_, err := store.mergeBase(ctx, base, head)
 	if n == 0 && errors.Is(err, errIncompleteReviewWalk) && ctx.Err() == nil {
-		if err := store.fetchCommits(ctx, run, origin, tips, "", true); err != nil {
+		if err := store.fetchCommits(ctx, origin, tips, "", true); err != nil {
 			return err
 		}
 		_, err = store.mergeBase(ctx, base, head)
@@ -86,8 +98,8 @@ func (store reviewObjectStore) prepare(ctx context.Context, run Runner, base, he
 	return err
 }
 
-func (store reviewObjectStore) fetchCommits(ctx context.Context, run Runner, origin ReviewOrigin, ids []string, have string, refetch bool) error {
-	if run == nil || origin.IsZero() {
+func (store *reviewObjectStore) fetchCommits(ctx context.Context, origin ReviewOrigin, ids []string, have string, refetch bool) error {
+	if origin.IsZero() {
 		return fmt.Errorf("review commits %s are missing and no fetch is configured", strings.Join(ids, ", "))
 	}
 	protocol := "https"
@@ -120,7 +132,7 @@ func (store reviewObjectStore) fetchCommits(ctx context.Context, run Runner, ori
 		"GIT_OBJECT_DIRECTORY=" + store.objects, "GIT_NO_REPLACE_OBJECTS=1",
 		"GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=" + protocol,
 	}
-	result, err := runCommandTimeout(ctx, run, args, append(env, cred.env...), store.metadata, CloneTimeout)
+	result, err := runCommandTimeout(ctx, store.run, args, append(env, cred.env...), store.metadata, CloneTimeout)
 	result.Stderr = cred.scrub(result.Stderr)
 	if _, err := checkedResult(args, result, err); err != nil {
 		return fmt.Errorf("fetch pinned review commits: %s", cred.scrub(err.Error()))

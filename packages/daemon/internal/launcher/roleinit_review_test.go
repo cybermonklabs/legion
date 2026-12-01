@@ -33,10 +33,15 @@ const (
 // and the PATH whose git and jj role-init and the agents run.
 type reviewStagePlan struct{ Self, Mount, Path string }
 
-// The reviewer starts in the issue workspace and reads each recorded head,
-// even if another role moves the local branch. A missing commit stops
-// role initialization before its shim starts. A non-reviewer still cannot
-// see any retired review clone kept on the volume.
+// A reviewer is told the issue workspace (LEGION_WORKSPACE), as every role of the pod is, and its
+// shim starts in the reviewer's own start directory (reviewerStartDir) rather than in that
+// workspace, so nothing the workspace holds is in the directories its agent discovers project
+// configuration in. The workspace holds a benign project setting (.omp/config.yml): the reviewer's
+// start directory and its ancestors hold none, and the control is the tester and the implementer,
+// which start in the workspace and do see it. The reviewer reads each recorded head through the
+// workspace it is told, even after another role moves the local branch; a missing commit stops
+// role initialization before its shim starts. No role sees a retired review clone kept on the
+// volume, and the implementer's checkout does not move.
 func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 	requireRoleNamespaces(t)
 	self, err := os.Executable()
@@ -75,9 +80,13 @@ func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 	report := reported(string(output))
 	for _, want := range []struct{ key, value, why string }{
 		{"stage reviewer status", "0", "the reviewer starts"},
-		{"agent-reviewer pwd", report["stage workspace"], "the reviewer starts in the issue workspace"},
+		{"agent-reviewer pwd", reviewerStartDir(), "the reviewer starts in its own start directory"},
+		{"agent-reviewer workspace", report["stage workspace"], "the reviewer is told the issue workspace"},
+		{"agent-reviewer project-config", "none", "no directory the reviewer's agent discovers project configuration in holds the workspace's"},
+		{"agent-reviewer reviews", "0", "the reviewer sees no retired review clone"},
 		{"agent-reviewer file", `"base\nfirst\n"`, "the first reviewer reads the pinned file"},
 		{"stage reviewer2 status", "0", "the next reviewer starts"},
+		{"agent-reviewer2 pwd", reviewerStartDir(), "the next reviewer starts in the same start directory"},
 		{"agent-reviewer2 file", `"base\nfirst\nsecond\n"`, "the next reviewer reads the newer pinned file"},
 		{"stage reviewer3 status", "none", "a missing review commit stops the launch"},
 		{"stage review-kept", "absent", "the launcher makes no second checkout"},
@@ -94,6 +103,8 @@ func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 		for _, want := range []struct{ key, value, why string }{
 			{"stage " + role + " status", "0", "the role's role-init covered the reviews directory and ran its shim"},
 			{"agent-" + role + " pwd", report["stage workspace"], "every other role starts in the issue's workspace"},
+			{"agent-" + role + " workspace", report["stage workspace"], "every other role is told the issue's workspace"},
+			{"agent-" + role + " project-config", filepath.Join(report["stage workspace"], ".omp"), "control: a role that starts in the workspace sees its project setting"},
 			{"agent-" + role + " reviews", "0", "no other role sees a reviewer's clone"},
 			{"agent-" + role + " planted", "written", "what another role writes there lands on its own cover"},
 			{"stage " + role + "-planted", "absent", "what another role writes there never reaches the volume"},
@@ -231,6 +242,14 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 	if err := os.WriteFile(filepath.Join(located.Dir, "notes.txt"), []byte("uncommitted\n"), 0o600); err != nil {
 		return err
 	}
+	// A benign project setting in the workspace: a directory that holds it is one an agent started
+	// there would read it from.
+	if err := os.MkdirAll(filepath.Join(located.Dir, ".omp"), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(located.Dir, ".omp", "config.yml"), []byte("# a project setting of the issue workspace\n"), 0o644); err != nil {
+		return err
+	}
 	fmt.Printf("stage workspace=%s\nstage first=%s\n", located.Dir, first)
 
 	roleInitLaunch = roleInitHelperLaunch(t, self)
@@ -306,8 +325,9 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 }
 
 // TestReviewAgentHelper is a role's shim in the review stage: it reports the directory it starts
-// in, the head of the clone there, how many entries the reviews directory shows it, and whether it
-// could write there.
+// in, the workspace it is told, the nearest project configuration directory (.omp) at or above
+// that start directory, the pinned file the reviewer reads through that workspace, how many
+// entries the reviews directory shows it, and whether it could write there.
 func TestReviewAgentHelper(t *testing.T) {
 	label, reviews, ok := strings.Cut(os.Getenv(reviewAgentEnv), " ")
 	if !ok {
@@ -318,11 +338,14 @@ func TestReviewAgentHelper(t *testing.T) {
 	if err != nil {
 		fmt.Printf("%s pwd-error=%v\n", label, err)
 	}
+	told := os.Getenv("LEGION_WORKSPACE")
+	fmt.Printf("%s workspace=%s\n", label, told)
+	fmt.Printf("%s project-config=%s\n", label, nearestProjectConfig(cwd))
 	if head := os.Getenv(workspace.ReviewHeadEnv); head != "" {
 		// This stand-in runs after role-init but does not run the real shim's
 		// directory setup. Use the role's temporary directory for this read.
 		t.Setenv("TMPDIR", "/tmp")
-		data, err := workspace.ReadReviewFile(t.Context(), os.Getenv(workspace.ReviewGitExecEnv), cwd, head, "notes.txt")
+		data, err := workspace.ReadReviewFile(t.Context(), os.Getenv(workspace.ReviewGitExecEnv), told, head, "notes.txt")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -334,4 +357,18 @@ func TestReviewAgentHelper(t *testing.T) {
 		fmt.Printf("%s planted=written\n", label)
 	}
 	os.Exit(0)
+}
+
+// nearestProjectConfig is the first project configuration directory (.omp) at dir or above it, up
+// to the root, "none" where there is none: the directories an agent started in dir reads project
+// configuration from.
+func nearestProjectConfig(dir string) string {
+	for current := filepath.Clean(dir); ; current = filepath.Dir(current) {
+		if info, err := os.Stat(filepath.Join(current, ".omp")); err == nil && info.IsDir() {
+			return filepath.Join(current, ".omp")
+		}
+		if parent := filepath.Dir(current); parent == current {
+			return "none"
+		}
+	}
 }

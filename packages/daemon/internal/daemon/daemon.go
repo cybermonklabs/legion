@@ -1345,7 +1345,9 @@ type plan struct {
 	// missing, not checked out, or still carrying a checkout marker (workflowRuntime.ensureWorkspace);
 	// nil without a workflow.
 	ensureWorkspace func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
-	prepareReview   func(ctx context.Context, issue string, repo ghrepo.Repository, base, head string) (string, error)
+	// prepareReview fills an issue workspace's shared object store with a tmux reviewer launch's
+	// two commits (workflowRuntime.ensureReviewObjects); nil without a workflow.
+	prepareReview func(ctx context.Context, issue string, repo ghrepo.Repository, base, head string) error
 	// reviewHead fences delivery and held messages to the head in the store.
 	reviewHead    func(ctx context.Context, issue string) (string, error)
 	reviewCommits func(ctx context.Context, issue string) (head, base string, err error)
@@ -2419,7 +2421,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			runtimeName: cfg.Runtime.Name, plugins: p.plugins,
 			commitIssueTrailerRepos: cfg.Projects[cfg.Project].CommitIssueTrailerRepos, same: p.repositories.same,
 			backend: cfg.BackendFor, hostWorkspaces: !rt.ProvisionsWorkspaces(), ensureWorkspace: p.ensureWorkspace,
-			prepareReview: p.prepareReview, reviewCommits: p.reviewCommits,
+			prepareReview: p.prepareReview, reviewGit: p.tools["git"], reviewCommits: p.reviewCommits,
 			variants: launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir),
 		},
 		Identity:                  adoptIdentity(p.identity, p.repository),

@@ -64,13 +64,12 @@ func newReviewerHarness(t *testing.T, head string) (*harness, *recordedHead) {
 	return h, recorded
 }
 
-// A reviewer works only in a clone of its own made at the head its launch read (the daemon's
-// spawn spec, runtime.SpawnSpec.ReviewHead: the daemon's host makes the clone there on tmux, and
-// the pod's role-init does in a pod), and nothing moves that clone while its process runs. So a
-// task the reviewer is handed once the head its record holds has moved is not sent to that
-// process: the process is replaced first (a relaunch of the same session), and the task goes to
-// the process launched at the record's head once it is ready. A task at the head the process was
-// launched at is sent at once, with no relaunch.
+// A reviewer's process reads only the head its launch read (the daemon's spawn spec,
+// runtime.SpawnSpec.ReviewHead, which reaches it as LEGION_REVIEW_HEAD), and nothing moves that
+// head while the process runs. So a task the reviewer is handed once the head its record holds has
+// moved is not sent to that process: the process is replaced first (a relaunch of the same
+// session), and the task goes to the process launched at the record's head once it is ready. A
+// task at the head the process was launched at is sent at once, with no relaunch.
 func TestAReviewersTaskAtAnotherHeadGoesToAProcessLaunchedAtIt(t *testing.T) {
 	h, recorded := newReviewerHarness(t, "head-1")
 	h.reach(StateIdle)
@@ -348,5 +347,84 @@ func TestAMessageHeldForAReviewerHoldsOnlyAtTheHeadItsProcessWasLaunchedAt(t *te
 	h.m.Wait()
 	if holds, err := h.m.ReviewHeadHolds(h.ctx); err != nil || !holds {
 		t.Fatalf("ReviewHeadHolds once the reviewer runs at head-2 = %t, %v; want it to hold", holds, err)
+	}
+}
+
+// A merger's or an architect's request reaches a reviewer's session through Envoy, not through a
+// send of the daemon's, so it starts a turn in the process the reviewer has, which reads only the
+// head its launch gave it. Once the record holds another head, the end of that turn starts the
+// process again at the record's head, on the same session, and the next process is told why and
+// named the head, though the turn left nothing running. Nothing is sent to the old process.
+func TestARequestOverEnvoyAtAMovedHeadGoesOnInAProcessAtTheRecordedHead(t *testing.T) {
+	const launched, merged = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+	h, recorded := newReviewerHarness(t, launched)
+	h.reach(StateIdle)
+	h.wantPrompts(1)
+
+	// The merge forward lands, and the merger's request starts a turn of the agent's own.
+	recorded.set(merged)
+	h.specs.setReviewHead(merged)
+	h.must(StreamTurnStart{Claim: h.token})
+	h.reportActivity()
+	h.wantCalls("Resume", 0)
+	h.must(StreamTurnEnd{Claim: h.token})
+	h.m.Wait()
+	resumes := h.wantCalls("Resume", 1)
+	if got := resumes[0].Spec.ReviewHead; got != merged {
+		t.Fatalf("the relaunch gave the reviewer head %q, want %s", got, merged)
+	}
+	if file := resumes[0].Spec.ResumeSessionFile; file == "" || file != h.claim().SessionFile {
+		t.Fatalf("the relaunch resumed session file %q, want the reviewer's own %q", file, h.claim().SessionFile)
+	}
+	h.wantPrompts(1)
+
+	h.relaunched()
+	h.m.Wait()
+	prompts := h.wantPrompts(2)
+	if said := prompts[1].Message; !strings.Contains(said, endReviewTurn) || !strings.HasSuffix(said, "Recorded review head: "+merged+".") {
+		t.Fatalf("the relaunched reviewer was sent %q, want why it was started again and the recorded head %s", said, merged)
+	}
+	if c := h.claim(); c.ReviewLaunchHead != merged || c.ReviewLaunchGeneration != c.Generation {
+		t.Fatalf("the claim records launch head %q at generation %d, want %s at %d", c.ReviewLaunchHead, c.ReviewLaunchGeneration, merged, c.Generation)
+	}
+	h.wantCalls("Resume", 1)
+}
+
+// The same turn at the head the process was launched at asks the record and relaunches nothing.
+func TestAReviewersOwnTurnAtItsLaunchHeadRelaunchesNothing(t *testing.T) {
+	const launched = "1111111111111111111111111111111111111111"
+	h, recorded := newReviewerHarness(t, launched)
+	h.reach(StateIdle)
+	reads := recorded.reads()
+	h.must(StreamTurnStart{Claim: h.token})
+	h.reportActivity()
+	h.must(StreamTurnEnd{Claim: h.token})
+	h.m.Wait()
+	if recorded.reads() == reads {
+		t.Fatal("the end of the reviewer's turn read no head, so it could not have found one moved")
+	}
+	h.wantCalls("Resume", 0)
+	h.wantPrompts(1)
+	h.wantState(StateIdle)
+}
+
+// The end of another role's turn reads no head and relaunches nothing, however the record moved.
+func TestAnotherRolesTurnEndReadsNoReviewHead(t *testing.T) {
+	h := newBareHarness(t)
+	recorded := &recordedHead{head: "head-1"}
+	h.deps.ReviewHead = recorded.answer
+	c := queuedClaim()
+	if err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	h.reach(StateIdle)
+	recorded.set("head-2")
+	h.must(StreamTurnStart{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
+	h.m.Wait()
+	h.wantCalls("Resume", 0)
+	if n := recorded.reads(); n != 0 {
+		t.Fatalf("the implementer's turns read the head %d times, want none", n)
 	}
 }

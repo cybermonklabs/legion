@@ -9,8 +9,7 @@ package api
 // moved back, gets no floor kind. The rule for raising it is the floor rule in this file's header
 // below.
 //
-// The floor stays at the historical reviewer-own-clone contract. The build
-// numbers that entry. The shared reviewer workspace does not raise this floor.
+// The floor is the number of the reviewer-own-clone entry.
 func DaemonAPIFloor() int { return entryNumber(reviewerOwnCloneContract) }
 
 // DaemonAPIFirstFloor is the first floor, the contract of the change that began the record

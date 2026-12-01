@@ -395,14 +395,9 @@ type launch struct {
 	// of the kind its labels name (podKindOf).
 	roles []claim.Role
 	// workspace is the launchers' working directory (podKind.prepare): an issue pod's workspace,
-	// which workspace-init provisions on the issue's volume (WorkspaceDir), or the root of
-	// the controller's own volume, TreeRoot.
+	// which workspace-init provisions on the issue's volume (WorkspaceDir) and which every role of
+	// the pod is told as LEGION_WORKSPACE, or the root of the controller's own volume, TreeRoot.
 	workspace string
-	// roleWorkspace is the workspace the launch's role is told it works in (LEGION_WORKSPACE): the
-	// issue's workspace, and for the reviewer the reviewer's own clone of the issue on the same
-	// volume (workspace.ReviewLocation under TreeRoot), which its role-init makes. Empty for the
-	// controller, whose pod has no workspace.
-	roleWorkspace string
 	// secrets are the claim's launch credentials, each reaching the agent as a `<NAME>_FILE`
 	// pointer into its generation's private directory: the boot token, the spec's but the providers
 	// Secret's own (Options.ProvidersSecrets, which the runtime points at the providers mount

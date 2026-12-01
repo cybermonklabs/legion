@@ -1,12 +1,12 @@
 package workspace
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
@@ -19,42 +19,93 @@ const (
 	reviewVisited
 )
 
-var errIncompleteReviewWalk = errors.New("incomplete review ancestry")
+const (
+	// reviewWalkFirst is the most commits the first ancestry walk lists; each walk that ends
+	// short of an answer lists sixteen times more, up to reviewLimits.readObjects.
+	reviewWalkFirst = 4096
+	// reviewWalkWindow is the commits the walk reads and verifies at a time.
+	reviewWalkWindow = 1024
+)
 
-// mergeBase uses Git only to order the walk. Only verified commit headers add
-// edges. Parents of a common commit cannot themselves be a best common commit.
-func (store reviewObjectStore) mergeBase(ctx context.Context, left, right string) (string, error) {
-	if !reviewround.IsHead(left) || !reviewround.IsHead(right) {
-		return "", fmt.Errorf("review needs full commit IDs, got %q and %q", left, right)
-	}
-	cmd := store.objectCommand(ctx, "rev-list", "--topo-order", left, right, "--")
-	out, err := cmd.StdoutPipe()
+var (
+	errIncompleteReviewWalk = errors.New("incomplete review ancestry")
+	errReviewWalkDone       = errors.New("review walk done")
+)
+
+// mergeBase is the verified merge base of left and right.
+func (store *reviewObjectStore) mergeBase(ctx context.Context, left, right string) (string, error) {
+	common, err := store.bestCommonAncestors(ctx, left, right)
 	if err != nil {
 		return "", err
 	}
-	if err := cmd.Start(); err != nil {
-		return "", err
+	switch len(common) {
+	case 0:
+		return "", fmt.Errorf("no verified common ancestor of %s and %s", left, right)
+	case 1:
+		return common[0], nil
 	}
-	defer func() {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-	}()
+	// Git's single-base choice is valid only if it is among the verified best bases.
+	result, err := store.gitOK(ctx, store.objects, "", "merge-base", left, right)
+	chosen := strings.TrimSpace(result.Stdout)
+	if err != nil || !slices.Contains(common, chosen) {
+		return "", fmt.Errorf("cannot select a verified merge base of %s and %s", left, right)
+	}
+	return chosen, nil
+}
+
+// isAncestor is whether ancestor is head or one of head's verified ancestors: then, and only then,
+// ancestor is the one best common ancestor of the two.
+func (store *reviewObjectStore) isAncestor(ctx context.Context, ancestor, head string) (bool, error) {
+	common, err := store.bestCommonAncestors(ctx, ancestor, head)
+	if err != nil {
+		return false, err
+	}
+	return len(common) == 1 && common[0] == ancestor, nil
+}
+
+// bestCommonAncestors answers the best common ancestors of left and right, none for unrelated
+// histories. Git only orders the walk; only verified commit headers add edges. Parents of a common
+// commit cannot themselves be a best common commit. A walk that lists too few commits to answer is
+// listed again with more, so the usual walk lists few.
+func (store *reviewObjectStore) bestCommonAncestors(ctx context.Context, left, right string) ([]string, error) {
+	if !reviewround.IsHead(left) || !reviewround.IsHead(right) {
+		return nil, fmt.Errorf("review needs full commit IDs, got %q and %q", left, right)
+	}
+	for limit := min(reviewWalkFirst, reviewLimits.readObjects); ; limit = min(limit*16, reviewLimits.readObjects) {
+		common, listed, err := store.walk(ctx, left, right, limit)
+		if err != nil || !listed {
+			return common, err
+		}
+		if limit == reviewLimits.readObjects {
+			return nil, reviewTooLarge(fmt.Sprintf("the commits of the ancestry of %s and %s", left, right), int64(limit), "commits")
+		}
+	}
+}
+
+// walk is one ancestry walk over at most limit commits in Git's topological order. listed is
+// whether Git listed limit commits and the walk needs more to answer.
+func (store *reviewObjectStore) walk(ctx context.Context, left, right string, limit int) (common []string, listed bool, err error) {
+	result, err := store.gitRun(ctx, store.objects, "", "rev-list", "--topo-order", "--max-count="+strconv.Itoa(limit), left, right, "--")
+	if err != nil {
+		return nil, false, err
+	}
+	var order []string
+	if out := strings.TrimSuffix(result.Stdout, "\n"); out != "" {
+		order = strings.Split(out, "\n")
+	}
 
 	marks := make(map[string]uint8)
 	marks[left] |= reviewLeft
 	marks[right] |= reviewRight
 	remaining := len(marks)
-	var common []string
-	lines := bufio.NewScanner(out)
-	for remaining > 0 && lines.Scan() {
-		oid := lines.Text()
-		if !reviewround.IsHead(oid) || marks[oid]&reviewVisited != 0 {
-			return "", fmt.Errorf("invalid review commit walk entry %q", oid)
+	visit := func(oid string, body []byte) error {
+		if marks[oid]&reviewVisited != 0 {
+			return fmt.Errorf("invalid review commit walk entry %q", oid)
 		}
 		mark := marks[oid]
 		marks[oid] = mark | reviewVisited
 		if mark == 0 {
-			continue
+			return nil
 		}
 		if mark&reviewDominated == 0 {
 			remaining--
@@ -63,24 +114,20 @@ func (store reviewObjectStore) mergeBase(ctx context.Context, left, right string
 				mark |= reviewDominated
 			}
 		}
-		body, err := store.read(ctx, oid, "commit")
-		if err != nil {
-			return "", err
-		}
 		for len(body) > 0 {
 			line, rest, _ := bytes.Cut(body, []byte{'\n'})
 			if len(line) == 0 {
 				break
 			}
 			body = rest
-			parent, ok := bytes.CutPrefix(line, []byte("parent "))
+			found, ok := bytes.CutPrefix(line, []byte("parent "))
 			if !ok {
 				continue
 			}
-			id := string(parent)
-			prior := marks[id]
-			if !reviewround.IsHead(id) || prior&reviewVisited != 0 {
-				return "", fmt.Errorf("review commit %s has an invalid or out-of-order parent %q", oid, id)
+			parent := string(found)
+			prior := marks[parent]
+			if !reviewround.IsHead(parent) || prior&reviewVisited != 0 {
+				return fmt.Errorf("review commit %s has an invalid or out-of-order parent %q", oid, parent)
 			}
 			next := prior | mark
 			if prior == 0 && next&reviewDominated == 0 {
@@ -88,25 +135,28 @@ func (store reviewObjectStore) mergeBase(ctx context.Context, left, right string
 			} else if prior != 0 && prior&reviewDominated == 0 && next&reviewDominated != 0 {
 				remaining--
 			}
-			marks[id] = next
+			marks[parent] = next
+		}
+		if remaining == 0 {
+			return errReviewWalkDone
+		}
+		return nil
+	}
+	for start := 0; remaining > 0 && start < len(order); start += reviewWalkWindow {
+		window := order[start:min(start+reviewWalkWindow, len(order))]
+		err := store.readEach(ctx, "commit", window, func(i int, body []byte) error { return visit(window[i], body) })
+		if errors.Is(err, errReviewWalkDone) {
+			break
+		}
+		if err != nil {
+			return nil, false, err
 		}
 	}
-	if err := lines.Err(); err != nil {
-		return "", err
+	switch {
+	case remaining == 0:
+		return common, false, nil
+	case result.ExitCode == 0 && len(order) == limit:
+		return nil, true, nil
 	}
-	if remaining != 0 {
-		return "", fmt.Errorf("%w for %s and %s", errIncompleteReviewWalk, left, right)
-	}
-	if len(common) == 0 {
-		return "", fmt.Errorf("no verified common ancestor of %s and %s", left, right)
-	}
-	if len(common) == 1 {
-		return common[0], nil
-	}
-	// Git's single-base choice is valid only if it is among the verified best bases.
-	chosen, err := store.objectCommand(ctx, "merge-base", left, right).Output()
-	if err != nil || !slices.Contains(common, strings.TrimSpace(string(chosen))) {
-		return "", fmt.Errorf("cannot select a verified merge base of %s and %s", left, right)
-	}
-	return strings.TrimSpace(string(chosen)), nil
+	return nil, false, fmt.Errorf("%w for %s and %s: %s", errIncompleteReviewWalk, left, right, strings.TrimSpace(result.Stderr))
 }

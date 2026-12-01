@@ -1188,12 +1188,12 @@ var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 // with no locator, one whose pod is not the recorded one, and one with no connection are each a
 // refusal rather than an answer of no work.
 //
-// The reviewer is the one role whose shim does not work in the issue workspace: its
-// LEGION_WORKSPACE is its own clone of the issue (workspace.ReviewLocation), which holds none of
-// the other roles' working copy or local commits. A read through the reviewer — the idle
-// release's and a left pod's close in reviewing, whose phase worker it is, and a pod round's
-// through its process — is made by the launcher of the pod its process runs in, which reads the
-// issue workspace (launcherWorkspaceWork), and the answer names that pod.
+// The reviewer's shim runs no jj in the issue workspace: jj there reads the workspace's own
+// configuration and runs what it names, and the reviewer's process runs no program the
+// repository supplies. A read through the reviewer — the idle release's and a left pod's close in
+// reviewing, whose phase worker it is, and a pod round's through its process — is made by the
+// launcher of the pod its process runs in, in a namespace of its own (launcherWorkspaceWork), and
+// the answer names that pod.
 func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, role claim.Role) (runtime.WorkspaceWork, error) {
 	conn, loc, err := r.runningRoleConn(ctx, issue, role)
 	if err != nil {

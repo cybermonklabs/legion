@@ -6,28 +6,29 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io/fs"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
-// ReadReviewFile returns the verified blob at name in the recorded review head.
+// ReadReviewFile returns the verified blob at name in the recorded review head, read from the
+// shared object store of the workspace dir with the Git executable git.
 func ReadReviewFile(ctx context.Context, git, dir, head, name string) ([]byte, error) {
 	if !reviewround.IsHead(head) {
 		return nil, fmt.Errorf("review requires a full recorded commit ID, got %q", head)
 	}
 	if name == "." || !fs.ValidPath(name) || strings.ContainsRune(name, 0) {
-		return nil, fmt.Errorf("invalid review file path %q", name)
+		return nil, fmt.Errorf("invalid review file path %q: name a file by its slash-separated path from the repository root, with no empty, \".\" or \"..\" element", name)
 	}
-	store, err := openReviewObjectStore(ctx, git, dir, "")
+	run, err := reviewReaderRunner(git)
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(store.metadata)
+	store, err := openReviewObjectStore(ctx, run, git, dir, reviewStagingRoot)
+	if err != nil {
+		return nil, err
+	}
+	defer store.close()
 
 	tree, err := store.rootTree(ctx, head)
 	if err != nil {
@@ -58,69 +59,7 @@ func ReadReviewFile(ctx context.Context, git, dir, head, name string) ([]byte, e
 	}
 }
 
-type reviewObjectStore struct {
-	git, metadata, objects string
-	repo                   ghrepo.Repository
-}
-
-func openReviewObjectStore(ctx context.Context, git, dir, tempDir string) (reviewObjectStore, error) {
-	if !filepath.IsAbs(git) {
-		return reviewObjectStore{}, fmt.Errorf("review needs an absolute Git executable")
-	}
-	workspace, err := layoutWorkspace(dir)
-	if err != nil {
-		return reviewObjectStore{}, err
-	}
-	if _, err := guardWorkspace(workspace.Dir, workspace.Clone, false); err != nil {
-		return reviewObjectStore{}, err
-	}
-	gitDir := filepath.Join(workspace.Clone, ".git")
-	objects := filepath.Join(gitDir, "objects")
-	for _, path := range []string{gitDir, objects} {
-		info, err := os.Lstat(path)
-		if err != nil {
-			return reviewObjectStore{}, err
-		}
-		if !info.IsDir() {
-			return reviewObjectStore{}, fmt.Errorf("review object store path %q is not a directory", path)
-		}
-	}
-	metadata, err := os.MkdirTemp(tempDir, "legion-review-read-")
-	if err != nil {
-		return reviewObjectStore{}, err
-	}
-	cmd := reviewGitCommand(ctx, git, metadata, "init", "--quiet", "--bare", "--template=", "--object-format=sha1", metadata)
-	if err := cmd.Run(); err != nil {
-		os.RemoveAll(metadata)
-		return reviewObjectStore{}, fmt.Errorf("initialize review Git metadata: %w", err)
-	}
-	return reviewObjectStore{git: git, metadata: metadata, objects: objects, repo: workspace.Repo}, nil
-}
-
-func (store reviewObjectStore) objectCommand(ctx context.Context, args ...string) *exec.Cmd {
-	argv := make([]string, 1, len(args)+1)
-	argv[0] = "--git-dir=" + store.metadata
-	cmd := reviewGitCommand(ctx, store.git, store.metadata, append(argv, args...)...)
-	cmd.Env = append(cmd.Env, "GIT_OBJECT_DIRECTORY="+store.objects)
-	return cmd
-}
-
-func (store reviewObjectStore) read(ctx context.Context, oid, kind string) ([]byte, error) {
-	if !reviewround.IsHead(oid) {
-		return nil, fmt.Errorf("invalid review %s object ID %q", kind, oid)
-	}
-	cmd := store.objectCommand(ctx, "cat-file", kind, oid)
-	data, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("read review %s %s: %w", kind, oid, err)
-	}
-	if err := verifyReviewObject(ctx, store.git, store.metadata, oid, kind, data); err != nil {
-		return nil, err
-	}
-	return data, nil
-}
-
-func (store reviewObjectStore) rootTree(ctx context.Context, head string) (string, error) {
+func (store *reviewObjectStore) rootTree(ctx context.Context, head string) (string, error) {
 	commit, err := store.read(ctx, head, "commit")
 	if err != nil {
 		return "", err

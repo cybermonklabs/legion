@@ -301,8 +301,8 @@ func TestTheLauncherReadsTheWorkspaceItRunsIn(t *testing.T) {
 // configuration jj loads between them, so a program that configuration names runs wherever the
 // read's jj runs. Here that program is the jj itself, a stand-in first on PATH, which runs exactly
 // where the read's jj runs, with its environment: it tries to read a role's launcher token, which
-// the launcher holds and no role may read, to write under the volume's reviews directory, where
-// the reviewer's own clone is, to unmount the cover over the roles directory, and to read the token
+// the launcher holds and no role may read, to write under the volume's reviews directory, where an
+// earlier build kept the reviewer's own clone, to unmount the cover over the roles directory, and to read the token
 // again, and writes what it managed. The read in its own namespace reaches none of it: the roles
 // directory and the reviews directory are covered, so what it writes there never reaches the
 // volume, and the stand-in, in the role's own user namespace nested in the read's, can unmount no

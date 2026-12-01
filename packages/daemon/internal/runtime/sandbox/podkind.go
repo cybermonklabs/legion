@@ -179,7 +179,7 @@ func (issuePod) prepare(l *launch) error {
 	if err != nil {
 		return err
 	}
-	l.workspace, l.roleWorkspace = dir, dir
+	l.workspace = dir
 	return nil
 }
 
@@ -439,7 +439,9 @@ func roleHomesVolumes() []corev1.Volume {
 	return []corev1.Volume{{Name: roleHomesVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
 }
 
-// agentEnv supplies the issue workspace and, only to the reviewer, the pinned commits.
+// agentEnv supplies the issue workspace every role is told, and, only to the reviewer, the pinned
+// commits. The reviewer's role-init starts its shim outside that workspace (internal/launcher's
+// roleWorkspace).
 func (issuePod) agentEnv(l launch) []corev1.EnvVar {
 	var trailer, review []corev1.EnvVar
 	if l.spec.IssueTrailer != "" {
@@ -457,7 +459,7 @@ func (issuePod) agentEnv(l launch) []corev1.EnvVar {
 			{Name: "LEGION_ISSUE", Value: l.spec.Issue},
 		},
 		trailer,
-		[]corev1.EnvVar{{Name: "LEGION_WORKSPACE", Value: l.roleWorkspace}},
+		[]corev1.EnvVar{{Name: "LEGION_WORKSPACE", Value: l.workspace}},
 		review,
 		ghAgentEnv(l),
 		[]corev1.EnvVar{

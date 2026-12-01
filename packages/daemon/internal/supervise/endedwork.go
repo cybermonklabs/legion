@@ -141,6 +141,7 @@ const (
 	endRepointed   = "its address changed"
 	endStopped     = "its claim was stopped"
 	endReviewHead  = "the head it reviews moved, and it was started again at the recorded head"
+	endReviewTurn  = "its last turn ran while the pull request stood at a head other than the one it reads, and it was started again at the recorded head"
 )
 
 // endDied is a death's cause, with the runtime's own account of it (Claim.LastDeathCause), quoted.
@@ -201,8 +202,11 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // and none had run in this process, which can have started no background work; a process that
 // ran a turn and left no report of it is recorded as unreported rather than as having ended
 // nothing. A take-back always leaves a record of its let-go, since the task it took is sent again
-// behind that record's sentence (Delivery.message). A record still untold is replaced as the
-// union of the two (joined).
+// behind that record's sentence (Delivery.message). So does a reviewer's relaunch after a turn its
+// process ran at a head the record had left (endReviewTurn): that turn may have been a request the
+// process could not read, and the record's sentence is what prompts the next process to do it at
+// the recorded head (queueRelaunch). A record still untold is replaced as the union of the two
+// (joined).
 //
 // A claim stored working is in a turn, except where it is working for nothing that runs
 // (endState): while a compaction runs with no turn started under it, since compactStart puts the
@@ -262,7 +266,7 @@ func (m *Machine) recordEnd(ctx context.Context, cause string) {
 	// lists who dates it). A daemon restarted under a working claim reads the one the daemon before
 	// it stored.
 	ended.Reported = reported && !(ranTurn && report.At.Before(m.claim.LastTurnStart))
-	if !ended.Turn && !ended.TaskTurn && !ended.Background && (ended.Reported || !ranTurn) {
+	if cause != endReviewTurn && !ended.Turn && !ended.TaskTurn && !ended.Background && (ended.Reported || !ranTurn) {
 		return
 	}
 	ended.At = m.deps.Clock.Now()

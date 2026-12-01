@@ -5412,7 +5412,7 @@ A release that raises no floor reaches each running issue pod at its idle releas
 The controller's pod is outside the floor: no round covers it, and its next launch that installs no plugin replaces it on another image ("Pinning a release that drops what a running pod still uses" above).
 
 The contract floor remains the `reviewer-own-clone` entry (id 20261130013039).
-On the shared-workspace build, the reviewer starts in the issue workspace and does not move its checkout.
+The reviewer's agent starts outside the issue workspace. `LEGION_WORKSPACE` names that workspace, and reads leave its checkout unchanged.
 Role initialization fills missing pull request commits in the existing object store and refuses an unverifiable launch head or base.
 For evidence, `legion review-read file` and `legion review-read diff` verify the objects they use without loading the workspace's Git configuration.
 Before sending a task or merge-forward message after the recorded head moves, the daemon starts another reviewer generation in the same session.

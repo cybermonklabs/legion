@@ -155,12 +155,11 @@ func validateSpawnSpec(spec runtime.SpawnSpec, providerKeys []string, operatorEn
 	return nil
 }
 
-// workspaceDir is where spec's agent works, under the daemon's state directory: the issue's jj
-// workspace the daemon provisioned (WorkspaceDir), or, for the reviewer, the reviewer's own clone
-// of the issue the daemon made at `<state_dir>/reviews/<owner>/<repo>/<issue>`
-// (workspace.ReviewLocation), which no other role's pane works in (workspace/reviewgit.go), each
-// of which must exist; for a configuration with no repository, `<state_dir>/workspaces/<issue>`,
-// made here; and for the controller, which works no checkout, `<state_dir>/controller`, made here.
+// workspaceDir is the workspace spec's agent works, under the daemon's state directory, which its
+// pane is told as LEGION_WORKSPACE: the issue's jj workspace the daemon provisioned
+// (WorkspaceDir), which must exist; for a configuration with no repository,
+// `<state_dir>/workspaces/<issue>`, made here; and for the controller, which works no checkout,
+// `<state_dir>/controller`, made here. Every pane but the reviewer's starts in it (startDir).
 func (r *Runtime) workspaceDir(spec runtime.SpawnSpec) (string, error) {
 	if spec.Role == claim.RoleController {
 		dir := filepath.Join(r.stateDir, controllerWindow)
@@ -192,8 +191,50 @@ func (r *Runtime) workspaceDir(spec runtime.SpawnSpec) (string, error) {
 	return dir, nil
 }
 
-// WorkspaceDir is the directory a pane of issue's role starts in under the state directory
-// stateDir (workspaceDir, whose `cd` is the pane's first command): the issue's jj workspace of
+// startDir is the directory spec's pane starts its agent in: workspace, the directory
+// workspaceDir gave, for every role but the reviewer, and for the reviewer its own directory
+// under the state directory (reviewerStartDir), made here, mode 0700. That directory holds no
+// repository, so the reviewer's Oh My Pi or Claude Code loads no project configuration,
+// extension, hook, command or MCP server of the issue workspace; the pane is still told the
+// workspace as LEGION_WORKSPACE, which its verified reader and its tools read by that path. A
+// link or a file at that path is refused rather than followed: the pane would start wherever it
+// names.
+func (r *Runtime) startDir(spec runtime.SpawnSpec, workspace string) (string, error) {
+	if spec.Role != claim.RoleReviewer {
+		return workspace, nil
+	}
+	dir, err := reviewerStartDir(r.stateDir, spec.Issue)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+		return "", fmt.Errorf("the reviewer's start directory: %w", err)
+	}
+	switch info, err := os.Lstat(dir); {
+	case errors.Is(err, fs.ErrNotExist):
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			return "", fmt.Errorf("the reviewer's start directory: %w", err)
+		}
+	case err != nil:
+		return "", fmt.Errorf("the reviewer's start directory: %w", err)
+	case !info.IsDir():
+		return "", fmt.Errorf("the reviewer's start directory %s is not a directory", dir)
+	}
+	return dir, nil
+}
+
+// reviewerStartDir is the directory a reviewer's pane of issue starts in under the state directory
+// stateDir: `<state_dir>/reviewer/<issue>`. It reads and makes nothing.
+func reviewerStartDir(stateDir, issue string) (string, error) {
+	if issue == "" || issue != filepath.Base(issue) || issue == "." || issue == ".." {
+		return "", fmt.Errorf("the reviewer's start directory: issue %q is not one path element", issue)
+	}
+	return filepath.Join(stateDir, "reviewer", issue), nil
+}
+
+// WorkspaceDir is the issue workspace under the state directory stateDir that every pane of
+// issue's roles is told as LEGION_WORKSPACE, and that each pane but the reviewer's starts in
+// (workspaceDir, startDir): the issue's jj workspace of
 // repository at `<state_dir>/workspaces/<owner>/<repo>/<issue>` (workspace.Location), and
 // `<state_dir>/workspaces/<issue>` for a configuration with no repository. It reads and makes
 // nothing. The workflow engine names it in every task it composes (workflow.Config.WorkspaceDir,
@@ -579,11 +620,15 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
+	startDir, err := r.startDir(spec, workDir)
+	if err != nil {
+		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+	}
 	harness := runtime.Backends[backend].Name
 	paneSessions := func() (string, error) {
 		env := maps.Clone(r.paneEnv)
 		maps.Copy(env, r.operatorEnv)
-		dir, err := launcher.SessionsDir(spec, Host{StateDir: r.stateDir, Legion: r.legion}, env, workDir)
+		dir, err := launcher.SessionsDir(spec, Host{StateDir: r.stateDir, Legion: r.legion}, env, startDir)
 		if err != nil {
 			return "", fmt.Errorf("the pane's %s sessions directory: %w", harness, err)
 		}
@@ -666,7 +711,7 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	if err != nil {
 		return runtime.Locator{}, err
 	}
-	command := shimShellCommand(r.socket, path, workDir, r.legion, r.streamAddress, files[0].Path, r.providerEnvDir, inner)
+	command := shimShellCommand(r.socket, path, startDir, r.legion, r.streamAddress, files[0].Path, r.providerEnvDir, inner)
 	// The check is resolved here, once per launch, in the daemon's own environment, because a
 	// pane can resolve none of the three places itself (resolveLeakCheck). A machine that carries
 	// none is no launch failure. A broken setup on this machine — a check named and not there, a

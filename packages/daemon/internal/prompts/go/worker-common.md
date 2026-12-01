@@ -37,12 +37,13 @@ If the daemon asks you to merge the base, merge it in the issue workspace and pu
 Do not record a handoff or complete your phase for the merge itself.
 If the daemon tells you to stop writing while a merge runs, do not write or complete at that head.
 Your turn, tool calls, jobs and session continue.
-The reviewer's session also continues, but the daemon replaces its process before it sends a task for the new head.
-That replacement ends the old reviewer's turn and its jobs.
+The reviewer's session also continues, but its process reads only its recorded head.
+The daemon starts that process again at the new head, on the same session, before it tells the reviewer that head, and after a reviewer turn that ends while the pull request stands at another head.
+That replacement ends the old reviewer process and its jobs.
 When the daemon reports the new head, read what changed and continue at that head.
 For a merge of the base, reviewers use `legion review-read diff` and `legion review-read diff <old-head>`.
 Other roles use `git show --remerge-diff <merge>` for the resolution and `git diff --stat <merge>^1 <merge>` for the files the base brought in.
-Rerun each check that the merge can affect and any check the merge was needed to run.
+Other roles rerun each check that the merge can affect and any check the merge was needed to run.
 A completion at the replaced head, or one with no head once the merge lands, is refused with `HANDOFF_HEAD_MERGED_FORWARD`.
 Write the handoff again with the new head and complete there.
 A forward merge after approval requires no new review from Legion.

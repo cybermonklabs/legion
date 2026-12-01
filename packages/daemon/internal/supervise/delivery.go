@@ -402,8 +402,13 @@ type sentences struct{ abandoned, ended bool }
 // delivery the release before this one stored, whose text can end with words of the same shape
 // that no review recorded, or a task an operator wrote. Its reviewer reads the whole change and
 // keeps the entry of its round. It is the fact and never the task's text that tells the two
-// apart, since two such texts can be the same word for word. The relaunch's record is no task, and
-// is sent as it is.
+// apart, since two such texts can be the same word for word. The relaunch's record is no task,
+// and gets no such sentences.
+//
+// Each prompt to a reviewer names the head its process reads (Claim.ReviewLaunchHead, the one
+// commit `legion review-read` reads), where that is a full commit ID: a task names it just before
+// its two closing sentences, which reviewround.Split finds, and the relaunch's record after its
+// sentence, so the process a head move started knows the head it reviews.
 //
 // One case still sends a stale note: the previous release's upsert carries no out_of_memory
 // column, so if an image rollback takes a marked task back again for another end, the row keeps
@@ -414,13 +419,17 @@ func (d Delivery) message(c Claim) (string, sentences) {
 	if relaunch && c.EndedWork.Tells() {
 		text, carried.ended = RelaunchSentence(c.EndedWork), true
 	}
-	if !relaunch && c.Role == claim.RoleReviewer {
-		if !d.RoundNamed {
+	if c.Role == claim.RoleReviewer {
+		if !relaunch && !d.RoundNamed {
 			text += reviewround.Sentences("", 0)
 		}
-		if reviewround.IsHead(c.ReviewLaunchHead) {
+		switch recorded := "\n\nRecorded review head: " + c.ReviewLaunchHead + "."; {
+		case !reviewround.IsHead(c.ReviewLaunchHead):
+		case relaunch:
+			text += recorded
+		default:
 			body, footer, _ := reviewround.Split(text)
-			text = body + "\n\nRecorded review head: " + c.ReviewLaunchHead + "." + footer
+			text = body + recorded + footer
 		}
 	}
 	var prefix string
@@ -978,12 +987,11 @@ func (m *Machine) sendPending(ctx context.Context) error {
 		return nil
 	}
 	// Nor is a reviewer handed anything by a process launched at another head than the one its
-	// record holds now: its clone stands where that launch made it, and a reviewer would read the
-	// old head's files and fetch the new head's history lazily (reviewHeadHolds). The task waits,
-	// unsent and charged nothing, while the process is replaced at the record's head, and goes to
-	// the process that replacement starts once it is ready. A record that does not answer holds the
-	// task too, and the next decision asks again.
-	if holds, err := m.reviewHeadHolds(ctx); err != nil {
+	// record holds now: that process reads only the head its launch gave it (reviewHeadHolds). The
+	// task waits, unsent and charged nothing, while the process is replaced at the record's head,
+	// and goes to the process that replacement starts once it is ready. A record that does not
+	// answer holds the task too, and the next decision asks again.
+	if holds, err := m.reviewHeadHolds(ctx, false); err != nil {
 		m.log.Warn("supervise: the record did not answer which head the reviewer's task is for; the task waits", "delivery", p.ID, "error", err)
 		return nil
 	} else if !holds {

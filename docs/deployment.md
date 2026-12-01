@@ -1283,8 +1283,8 @@ then `jj -R <clone> --ignore-working-copy config set --repo git.abandon-unreacha
 A directory there without `.jj` is removed and cloned again; one without `.git` is not a store.
 Boot rewrites every store's credential helper to `legion git-credential`.
 
-The reviewer's pane starts in the existing issue workspace.
-It does not make a second clone or move the workspace's checkout.
+The reviewer starts outside the issue workspace so its agent does not load project startup files.
+`LEGION_WORKSPACE` points to the existing workspace. The reader uses its object store without making another clone or moving the checkout.
 The daemon takes the pull request's base tip from the same GitHub response that confirms its recorded head.
 Before it starts the reviewer, the daemon fills missing commits in the issue's object store with the existing read credential.
 The fetch does not change shared refs, the index or the working tree.

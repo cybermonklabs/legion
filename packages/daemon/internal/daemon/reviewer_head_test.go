@@ -74,12 +74,13 @@ func TestAReviewersNextRoundWaitsForAProcessAtTheNewHead(t *testing.T) {
 			head, err := recorded.read(ctx, issue)
 			return head, "", err
 		},
-		prepareReview: func(_ context.Context, _ string, _ ghrepo.Repository, _, at string) (string, error) {
+		prepareReview: func(_ context.Context, _ string, _ ghrepo.Repository, _, at string) error {
 			mu.Lock()
 			defer mu.Unlock()
 			clones = append(clones, at)
-			return "/usr/bin/git", nil
+			return nil
 		},
+		reviewGit: "/usr/bin/git",
 	}
 
 	ctx := context.Background()

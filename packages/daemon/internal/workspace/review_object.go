@@ -1,50 +1,374 @@
 package workspace
 
 import (
-	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
 
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
-// verifyReviewObject hashes the exact bytes returned to a reviewer, independent of workspace configuration.
-func verifyReviewObject(ctx context.Context, git, scratch, id, kind string, body []byte) error {
-	if !filepath.IsAbs(git) || !filepath.IsAbs(scratch) || !reviewround.IsHead(id) {
-		return fmt.Errorf("invalid Git executable, scratch directory or review object ID %q", id)
+// reviewStagingRoot is where a review read makes its own Git directory: the configuration and
+// attributes its Git reads, the files each object is hashed from, and the objects a diff renders
+// from. It is a fixed path, never TMPDIR. In an issue pod /tmp is the reviewer's own directory,
+// which role-init mounts for that role alone, while TMPDIR names scratch that every role writes. In
+// tmux every role runs as one user, so this directory keeps workspace Git configuration and drivers
+// out of the read; it does not keep one role's processes from another's.
+var reviewStagingRoot = "/tmp"
+
+// reviewBounds is what one review read may hold or do before it refuses. Each command's output is
+// held whole by the Runner, so the reader asks Git for an object's size before it asks for the
+// object, and reads at most chunkBytes of objects through one command. A sibling role that rewrites
+// the shared store between those two commands makes the read fail; it cannot change what the read
+// verifies.
+type reviewBounds struct {
+	objectBytes int64 // the largest object, and the most object bytes one command reads
+	readBytes   int64 // the object bytes one read verifies, in all
+	readObjects int   // the objects one read verifies, and the commits one ancestry walk lists
+	treeEntries int   // the tree entries one diff compares
+	patchBytes  int64 // the rendered diff
+	textBytes   int64 // a larger file diffs as binary
+}
+
+var reviewLimits = reviewBounds{
+	objectBytes: 64 << 20,
+	readBytes:   512 << 20,
+	readObjects: 500_000,
+	treeEntries: 500_000,
+	patchBytes:  64 << 20,
+	textBytes:   16 << 20,
+}
+
+// reviewChunkObjects is the most objects one cat-file or hash-object command takes.
+const reviewChunkObjects = 1024
+
+var (
+	// errReviewTooLarge marks a read refused at one of its bounds (reviewLimits).
+	errReviewTooLarge = errors.New("the review reader's bound")
+	// errReviewObjectMissing marks an object the shared store does not hold and reported no error
+	// reading: Git reports a corrupt loose object as missing too, and says so on stderr.
+	errReviewObjectMissing = errors.New("missing from the workspace's object store")
+)
+
+func reviewTooLarge(what string, limit int64, unit string) error {
+	return fmt.Errorf("%s exceed %w of %d %s", what, errReviewTooLarge, limit, unit)
+}
+
+// reviewObjectError is the refusal of one object of a batch.
+type reviewObjectError struct {
+	kind, oid string
+	err       error
+}
+
+func (e *reviewObjectError) Error() string {
+	return fmt.Sprintf("review %s %s: %v", e.kind, e.oid, e.err)
+}
+
+func (e *reviewObjectError) Unwrap() error { return e.err }
+
+// reviewObjectStore reads the workspace's shared object store through Git metadata of its own,
+// with every Git command started by run. Every object it hands a caller has bytes Git hashed to the
+// object's ID; Git's hash detects a SHA-1 collision attack, which a hash computed here would not.
+type reviewObjectStore struct {
+	run      Runner
+	metadata string // the read's own bare Git directory, under a trusted staging root
+	objects  string // the workspace's shared object directory
+	repo     ghrepo.Repository
+
+	verified    map[string]bool
+	readBytes   int64
+	readObjects int
+	entries     int
+}
+
+// reviewReaderRunner runs the reader's Git with none of the reviewer's environment: the variables
+// each command sets (reviewObjectStore.env) and the runner's own pins are all it gets.
+func reviewReaderRunner(git string) (Runner, error) {
+	if !filepath.IsAbs(git) {
+		return nil, fmt.Errorf("review needs an absolute Git executable, got %q", git)
 	}
-	switch kind {
-	case "blob", "tree", "commit":
-	default:
-		return fmt.Errorf("unsupported Git object type %q for review object %s", kind, id)
+	return NewRunnerIn([]string{"LC_ALL=C"}, CommandTimeout, map[string]string{"git": git}), nil
+}
+
+// openReviewObjectStore is a store over the shared object store of the workspace dir, whose Git
+// metadata is made under root (newReviewStaging).
+func openReviewObjectStore(ctx context.Context, run Runner, git, dir, root string) (*reviewObjectStore, error) {
+	if !filepath.IsAbs(git) {
+		return nil, fmt.Errorf("review needs an absolute Git executable, got %q", git)
 	}
-	cmd := reviewGitCommand(ctx, git, scratch, "hash-object", "--no-filters", "-t", kind, "--stdin")
-	cmd.Stdin = bytes.NewReader(body)
-	out, err := cmd.Output()
+	workspace, err := layoutWorkspace(dir)
 	if err != nil {
-		return fmt.Errorf("verify review %s %s: %w", kind, id, err)
+		return nil, err
 	}
-	if string(bytes.TrimSpace(out)) != id {
-		return fmt.Errorf("review %s %s does not match its requested object ID", kind, id)
+	if _, err := guardWorkspace(workspace.Dir, workspace.Clone, false); err != nil {
+		return nil, err
+	}
+	gitDir := filepath.Join(workspace.Clone, ".git")
+	objects := filepath.Join(gitDir, "objects")
+	for _, path := range []string{gitDir, objects} {
+		info, err := os.Lstat(path)
+		if err != nil {
+			return nil, err
+		}
+		if !info.IsDir() {
+			return nil, fmt.Errorf("review object store path %q is not a directory", path)
+		}
+	}
+	store, err := newReviewStore(ctx, run, root)
+	if err != nil {
+		return nil, err
+	}
+	store.objects, store.repo = objects, workspace.Repo
+	return store, nil
+}
+
+// newReviewStore makes the read's own bare Git directory under root, with Git started by run.
+func newReviewStore(ctx context.Context, run Runner, root string) (*reviewObjectStore, error) {
+	if run == nil {
+		return nil, errors.New("review needs a Git runner")
+	}
+	metadata, err := newReviewStaging(root)
+	if err != nil {
+		return nil, err
+	}
+	store := &reviewObjectStore{run: run, metadata: metadata, verified: make(map[string]bool)}
+	if _, err := store.gitOK(ctx, store.own(), "", "init", "--quiet", "--bare", "--template=", "--object-format=sha1", metadata); err != nil {
+		store.close()
+		return nil, fmt.Errorf("initialize review Git metadata: %w", err)
+	}
+	return store, nil
+}
+
+// newReviewStaging makes the read's own directory under root. Git reads that directory's
+// configuration and attributes and hashes the files written there, so root must be a directory
+// no other user can put an entry of: owned by this user or by root, and writable by no one else
+// unless, as /tmp is, only an entry's owner may replace that entry. The path goes to Git one per
+// line (verifyChunk), so it may hold no newline.
+func newReviewStaging(root string) (string, error) {
+	if !filepath.IsAbs(root) || strings.ContainsRune(root, '\n') {
+		return "", fmt.Errorf("review staging directory %q is no absolute path", root)
+	}
+	info, err := os.Stat(root)
+	if err != nil {
+		return "", fmt.Errorf("review staging directory: %w", err)
+	}
+	owner, ok := info.Sys().(*syscall.Stat_t)
+	switch {
+	case !info.IsDir():
+		return "", fmt.Errorf("review staging directory %s is no directory", root)
+	case !ok || owner.Uid != 0 && int(owner.Uid) != os.Geteuid():
+		return "", fmt.Errorf("review staging directory %s belongs to another user", root)
+	case info.Mode().Perm()&0o022 != 0 && info.Mode()&fs.ModeSticky == 0:
+		return "", fmt.Errorf("review staging directory %s lets other users replace its entries", root)
+	}
+	return os.MkdirTemp(root, "legion-review-read-")
+}
+
+func (store *reviewObjectStore) close() {
+	_ = os.RemoveAll(store.metadata)
+}
+
+// own is the read's own object directory, which holds only objects Git wrote as it hashed them
+// (verifyChunk).
+func (store *reviewObjectStore) own() string {
+	return filepath.Join(store.metadata, "objects")
+}
+
+// env is the Git environment of each command the store runs, over whatever the runner's own
+// environment holds: no system, global or workspace configuration or attributes, the read's own
+// Git directory as both its own and its common directory, and objects from objects alone.
+func (store *reviewObjectStore) env(objects string) []string {
+	return []string{
+		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_ATTR_NOSYSTEM=1",
+		"HOME=" + store.metadata, "XDG_CONFIG_HOME=" + store.metadata,
+		"GIT_DIR=" + store.metadata, "GIT_COMMON_DIR=" + store.metadata,
+		"GIT_CEILING_DIRECTORIES=" + store.metadata, "GIT_DEFAULT_HASH=sha1",
+		"GIT_OBJECT_DIRECTORY=" + objects, "GIT_ALTERNATE_OBJECT_DIRECTORIES=",
+		"GIT_NO_REPLACE_OBJECTS=1", "GIT_NO_LAZY_FETCH=1",
+	}
+}
+
+// gitRun runs one Git command through the store's runner, reading objects from objects, and
+// answers its result whatever its exit status; err is a command that answered no status.
+func (store *reviewObjectStore) gitRun(ctx context.Context, objects, stdin string, args ...string) (Result, error) {
+	argv := append(isolatedGit, args...)
+	result, err := store.run.Run(ctx, Command{Argv: argv, Env: store.env(objects), Dir: store.metadata, Stdin: stdin, Timeout: store.run.Timeout()})
+	return result, answered(argv, result, err)
+}
+
+// gitOK is gitRun for a command that must exit 0.
+func (store *reviewObjectStore) gitOK(ctx context.Context, objects, stdin string, args ...string) (Result, error) {
+	result, err := store.gitRun(ctx, objects, stdin, args...)
+	if err == nil && result.ExitCode != 0 {
+		err = commandFailure(append(isolatedGit, args...), result)
+	}
+	return result, err
+}
+
+// read answers the verified object oid of type kind.
+func (store *reviewObjectStore) read(ctx context.Context, oid, kind string) ([]byte, error) {
+	var data []byte
+	err := store.readEach(ctx, kind, []string{oid}, func(_ int, body []byte) error {
+		data = body
+		return nil
+	})
+	return data, err
+}
+
+// readEach reads the objects oids, each of type kind, from the shared store and hands each to each,
+// in order, once Git hashed its bytes to its ID. Trees and blobs are written into the read's own
+// object store as they are hashed, for the diff to render from (render).
+func (store *reviewObjectStore) readEach(ctx context.Context, kind string, oids []string, each func(i int, data []byte) error) error {
+	if len(oids) == 0 {
+		return nil
+	}
+	for _, oid := range oids {
+		if !reviewround.IsHead(oid) {
+			return fmt.Errorf("invalid review %s object ID %q", kind, oid)
+		}
+	}
+	sizes, err := store.sizes(ctx, kind, oids)
+	if err != nil {
+		return err
+	}
+	for start := 0; start < len(oids); {
+		end, bytes := start, int64(0)
+		for end < len(oids) && end-start < reviewChunkObjects && (end == start || bytes+sizes[end] <= reviewLimits.objectBytes) {
+			bytes += sizes[end]
+			end++
+		}
+		bodies, err := store.readChunk(ctx, kind, oids[start:end], sizes[start:end])
+		if err != nil {
+			return err
+		}
+		if err := store.verifyChunk(ctx, kind, oids[start:end], bodies); err != nil {
+			return err
+		}
+		for i, body := range bodies {
+			store.verified[oids[start+i]] = true
+			if err := each(start+i, body); err != nil {
+				return err
+			}
+		}
+		start = end
 	}
 	return nil
 }
 
-func reviewGitCommand(ctx context.Context, git, scratch string, args ...string) *exec.Cmd {
-	argv := make([]string, 0, len(isolatedGit)-1+len(args))
-	argv = append(argv, isolatedGit[1:]...)
-	cmd := exec.CommandContext(ctx, git, append(argv, args...)...)
-	cmd.Dir = scratch
-	cmd.Env = []string{
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_CONFIG_GLOBAL=" + os.DevNull,
-		"GIT_CEILING_DIRECTORIES=" + scratch,
-		"GIT_DEFAULT_HASH=sha1",
-		"GIT_NO_REPLACE_OBJECTS=1",
-		"GIT_NO_LAZY_FETCH=1",
+// sizes asks Git each object's type and size before any byte of it is read, and refuses the batch
+// at any bound it would cross.
+func (store *reviewObjectStore) sizes(ctx context.Context, kind string, oids []string) ([]int64, error) {
+	result, err := store.gitOK(ctx, store.objects, strings.Join(oids, "\n")+"\n", "cat-file", "--batch-check")
+	if err != nil {
+		return nil, fmt.Errorf("read review %s objects: %w", kind, err)
 	}
-	return cmd
+	stderr := strings.TrimSpace(result.Stderr)
+	lines := strings.Split(strings.TrimSuffix(result.Stdout, "\n"), "\n")
+	if len(lines) != len(oids) {
+		return nil, fmt.Errorf("read review %s objects: Git answered %d of %d: %s", kind, len(lines), len(oids), stderr)
+	}
+	sizes := make([]int64, len(oids))
+	var total int64
+	for i, line := range lines {
+		oid := oids[i]
+		fields := strings.Fields(line)
+		switch {
+		case len(fields) == 2 && fields[0] == oid && fields[1] == "missing" && stderr == "":
+			return nil, &reviewObjectError{kind, oid, errReviewObjectMissing}
+		case len(fields) == 2 && fields[0] == oid && fields[1] == "missing":
+			return nil, &reviewObjectError{kind, oid, fmt.Errorf("unreadable: %s", stderr)}
+		case len(fields) != 3 || fields[0] != oid:
+			return nil, &reviewObjectError{kind, oid, fmt.Errorf("unexpected object header %q", line)}
+		case fields[1] != kind:
+			return nil, &reviewObjectError{kind, oid, fmt.Errorf("it is a %s", fields[1])}
+		}
+		size, err := strconv.ParseInt(fields[2], 10, 64)
+		if err != nil || size < 0 {
+			return nil, &reviewObjectError{kind, oid, fmt.Errorf("unexpected object size %q", fields[2])}
+		}
+		if size > reviewLimits.objectBytes {
+			return nil, &reviewObjectError{kind, oid, reviewTooLarge(fmt.Sprintf("its %d bytes", size), reviewLimits.objectBytes, "bytes")}
+		}
+		sizes[i] = size
+		total += size
+	}
+	if store.readObjects+len(oids) > reviewLimits.readObjects {
+		return nil, reviewTooLarge("the objects this read verifies", int64(reviewLimits.readObjects), "objects")
+	}
+	if store.readBytes+total > reviewLimits.readBytes {
+		return nil, reviewTooLarge("the object bytes this read verifies", reviewLimits.readBytes, "bytes")
+	}
+	store.readObjects += len(oids)
+	store.readBytes += total
+	return sizes, nil
+}
+
+// readChunk reads the objects oids, whose sizes Git reported, through one cat-file command.
+func (store *reviewObjectStore) readChunk(ctx context.Context, kind string, oids []string, sizes []int64) ([][]byte, error) {
+	result, err := store.gitOK(ctx, store.objects, strings.Join(oids, "\n")+"\n", "cat-file", "--batch")
+	if err != nil {
+		return nil, fmt.Errorf("read review %s objects: %w", kind, err)
+	}
+	out := result.Stdout
+	bodies := make([][]byte, len(oids))
+	for i, oid := range oids {
+		header, rest, _ := strings.Cut(out, "\n")
+		size := sizes[i]
+		if header != fmt.Sprintf("%s %s %d", oid, kind, size) || int64(len(rest)) <= size || rest[size] != '\n' {
+			return nil, &reviewObjectError{kind, oid, fmt.Errorf("changed or became unreadable while it was read (%q): %s", header, strings.TrimSpace(result.Stderr))}
+		}
+		bodies[i] = []byte(rest[:size])
+		out = rest[size+1:]
+	}
+	if out != "" {
+		return nil, fmt.Errorf("read review %s objects: Git answered more than was asked", kind)
+	}
+	return bodies, nil
+}
+
+// verifyChunk writes each body into the read's own directory and has one hash-object command hash
+// them all as objects of type kind, refusing any whose hash is not its ID. A file changed between
+// its write and Git's read hashes to another ID and is refused the same way.
+func (store *reviewObjectStore) verifyChunk(ctx context.Context, kind string, oids []string, bodies [][]byte) error {
+	switch kind {
+	case "blob", "tree", "commit":
+	default:
+		return fmt.Errorf("unsupported Git object type %q", kind)
+	}
+	dir := filepath.Join(store.metadata, "verify")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	paths := make([]string, len(bodies))
+	for i, body := range bodies {
+		paths[i] = filepath.Join(dir, strconv.Itoa(i))
+		if err := os.WriteFile(paths[i], body, 0o600); err != nil {
+			return fmt.Errorf("stage review %s %s: %w", kind, oids[i], err)
+		}
+	}
+	args := []string{"hash-object", "--no-filters", "-t", kind, "--stdin-paths"}
+	if kind != "commit" {
+		args = append(args, "-w")
+	}
+	result, err := store.gitOK(ctx, store.own(), strings.Join(paths, "\n")+"\n", args...)
+	if err != nil {
+		return fmt.Errorf("verify review %s objects: %w", kind, err)
+	}
+	hashes := strings.Split(strings.TrimSuffix(result.Stdout, "\n"), "\n")
+	if len(hashes) != len(oids) {
+		return fmt.Errorf("verify review %s objects: Git hashed %d of %d", kind, len(hashes), len(oids))
+	}
+	for i, oid := range oids {
+		if hashes[i] != oid {
+			return &reviewObjectError{kind, oid, errors.New("its bytes do not match its object ID")}
+		}
+	}
+	return nil
 }

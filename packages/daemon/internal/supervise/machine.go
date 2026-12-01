@@ -599,12 +599,12 @@ type Claim struct {
 	// claims.agent_resume_generation.
 	AgentResumeGeneration uint64
 	// ReviewLaunchHead is the head a reviewer's launch gave it (runtime.SpawnSpec.ReviewHead, ""
-	// for a launch given none), and ReviewLaunchGeneration that launch's generation: where the
-	// clone the reviewer's process works in stands, since the launch makes or moves that clone and
-	// nothing moves it while the process runs. spawnSpec sets both for a reviewer, and they reach
-	// the store with the write that records the process the launch started (launchNow), so a
-	// daemon that restarts and re-adopts a live reviewer knows where its clone stands
-	// (reviewHeadHolds). A generation other than the claim's own — 0 on a row whose columns hold
+	// for a launch given none), and ReviewLaunchGeneration that launch's generation: the one
+	// commit the reviewer's process reads (LEGION_REVIEW_HEAD), which nothing changes while the
+	// process runs. spawnSpec sets both for a reviewer, and they reach the store with the write
+	// that records the process the launch started (launchNow), so a daemon that restarts and
+	// re-adopts a live reviewer knows which head its process reads (reviewHeadHolds). A
+	// generation other than the claim's own — 0 on a row whose columns hold
 	// null, as a release before this one leaves them, which the store reads as "" and 0 — says
 	// nothing of the process the claim records, whose next task waits for a launch at the record's
 	// head. Every other role leaves both empty. The store keeps them in the nullable
@@ -1254,11 +1254,12 @@ type Deps struct {
 	DeliveryWaits func(c Claim) error
 	// ReviewHead is the head of issue's pull request as the daemon's record holds it now, ""
 	// where it records none (internal/daemon's workflowRuntime.reviewHead): the head a reviewer's
-	// task is for. A reviewer works only in a clone of its own made at the head its launch's spec
-	// gave it (runtime.SpawnSpec.ReviewHead), which nothing moves while its process runs, so a
-	// reviewer's task, and a message the daemon holds for it (ReviewHeadHolds), goes only to a
-	// process launched at the head this answers, and a process launched at another is replaced
-	// first, on its session (reviewHeadHolds, ReviewHeadMoved). It is asked only of a reviewer.
+	// task is for. A reviewer's process reads only the head its launch's spec gave it
+	// (runtime.SpawnSpec.ReviewHead), so a reviewer's task, and a message the daemon holds for it
+	// (ReviewHeadHolds), goes only to a process launched at the head this answers, and a process
+	// launched at another is replaced first, on its session (reviewHeadHolds, ReviewHeadMoved), as
+	// is one that ran a turn while this answered another head (reviewTurnEnded). It is asked only
+	// of a reviewer.
 	// nil asks nothing and holds nothing back.
 	ReviewHead func(ctx context.Context, issue string) (string, error)
 	// IssueBackgroundWork names a live claim holding adoption. nil holds no delivery. A hold that
@@ -1883,8 +1884,8 @@ type Machine struct {
 	// the record's head the last relaunch was raised for, at the generation it was raised over,
 	// so a launch since that still gave another head raises none again (reviewHeadHolds), and
 	// reviewRefused the head that refusal was last logged for. All three are memory only: a
-	// machine a restart rebuilt raises again at most once. Where the reviewer's clone stands is
-	// the claim's own record (Claim.ReviewLaunchHead), which a restart reads back.
+	// machine a restart rebuilt raises again at most once. The head the reviewer's process reads
+	// is the claim's own record (Claim.ReviewLaunchHead), which a restart reads back.
 	reviewRaising   bool
 	reviewRaisedFor reviewAt
 	reviewRefused   string
@@ -4040,6 +4041,18 @@ type launchTry struct {
 	charged, exempt, requested, waiting bool
 }
 
+// ErrLaunchWaits is a launch whose spec builder (Deps.Specs) read an input that has not caught up
+// yet or a service that did not answer: a reviewer's launch whose GitHub read of the pull request
+// got no answer, an outage or a rate limit, or a head the store has not recorded yet. It says
+// nothing about the claim, so launchTries charges nothing for it and tries the same launch again
+// at the probe interval (relaunchAtProbe). A builder wraps it only for such a wait: a refusal the
+// next try would meet again is an error of its own, which the launch budget charges.
+var ErrLaunchWaits = wait.New("the launch waits for what its spec reads to catch up")
+
+// launchWaitsLine is the line a launch that waits for its spec's reads logs at each try
+// (ErrLaunchWaits).
+const launchWaitsLine = "supervise: the launch waits for what its spec reads; trying it again at the probe interval, charging nothing"
+
 // podGrant is a try the pod's gate granted after it parked (podStartDue): the boot token its
 // claim was written with, and the hold of the pod it was granted.
 type podGrant struct {
@@ -4145,6 +4158,16 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			return errors.Join(err, m.persist(starting))
 		}
 		m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
+		if errors.Is(err, ErrLaunchWaits) {
+			// The spec read something that has not caught up yet (ErrLaunchWaits): nothing
+			// started, nothing about the claim refused it, so nothing is charged, and the same
+			// launch is tried again at the probe interval. The failure stays on the claim, so an
+			// operator reading a claim that waits sees what it waits for.
+			err = errors.Join(err, m.stopPrevious(starting))
+			m.logFarSideError(ctx, slog.LevelWarn, launchWaitsLine, err, "generation", m.claim.Generation)
+			m.relaunchAtProbe(l)
+			return errors.Join(err, m.persist(starting))
+		}
 		if errors.Is(err, runtime.ErrSessionStore) {
 			return m.startWaitsForStore(starting, err, l.charged, l.exempt)
 		}
@@ -4267,9 +4290,10 @@ func (m *Machine) writeTry(starting context.Context, l launchTry) (token string,
 // relaunchAtProbe leaves the launch launchTries was making to be tried again at the probe
 // interval (relaunchLater), raised anew from the top (launchFromTop) and recorded under the kind
 // that launch waits under (pluginIntent.waitsUnder), so a retry of a launch of the stale-plugin
-// lane keeps the refresh credit that launch was admitted on. It is the retry of the two tries
+// lane keeps the refresh credit that launch was admitted on. It is the retry of the three tries
 // that started nothing and were refused by nothing about the claim: a write the store did not
-// take, and a hold of the session the store did not answer (launchTries).
+// take, a hold of the session the store did not answer, and a spec that waits for what it reads
+// (ErrLaunchWaits, launchTries).
 func (m *Machine) relaunchAtProbe(l launchTry) {
 	m.relaunchLater(m.deps.Timeouts.Probe, l.intent.waitsUnder(), m.launchFromTop(l))
 }

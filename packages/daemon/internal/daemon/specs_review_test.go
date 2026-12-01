@@ -52,10 +52,11 @@ func TestHostReviewerPreparesObjectsInTheExistingWorkspace(t *testing.T) {
 			headsRead = append(headsRead, issue)
 			return head, base, refuseHead
 		},
-		prepareReview: func(_ context.Context, issue string, repo ghrepo.Repository, base, at string) (string, error) {
+		prepareReview: func(_ context.Context, issue string, repo ghrepo.Repository, base, at string) error {
 			ensured = append(ensured, "review objects "+issue+" "+repo.String()+" "+base+".."+at)
-			return "/usr/bin/git", refuse
+			return refuse
 		},
+		reviewGit: "/usr/bin/git",
 	}
 	launch := func(role claim.Role) (runtime.SpawnSpec, error) {
 		t.Helper()
@@ -84,6 +85,9 @@ func TestHostReviewerPreparesObjectsInTheExistingWorkspace(t *testing.T) {
 		t.Errorf("the reviewer's git shim at %s is no executable file: %v", filepath.Join(bin, "git"), err)
 	}
 	pairs := slices.Concat(sandbox.GitConfigPairs(), [][2]string{{"core.fsmonitor", "false"}, {"core.hooksPath", "/dev/null"}})
+	if got := spec.Env[workspace.ReviewGitExecEnv]; got != "/usr/bin/git" {
+		t.Errorf("the reviewer's %s = %q, want the git that prepared its objects", workspace.ReviewGitExecEnv, got)
+	}
 	want := map[string]string{"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_COUNT": strconv.Itoa(len(pairs))}
 	for i, pair := range pairs {
 		want["GIT_CONFIG_KEY_"+strconv.Itoa(i)], want["GIT_CONFIG_VALUE_"+strconv.Itoa(i)] = pair[0], pair[1]
@@ -155,8 +159,8 @@ func TestAReviewersHeadIsThePullRequestHeadTheStoreRecords(t *testing.T) {
 	if head, err := w.reviewHead(context.Background(), "CAPTURE-1"); err != nil || head != "" {
 		t.Fatalf("the head of an issue with no pull request recorded = %q, %v; want none", head, err)
 	}
-	if head, base, err := w.reviewCommits(t.Context(), "CAPTURE-1"); err == nil || head != "" || base != "" {
-		t.Fatalf("review launch without a pull request = %q..%q, %v; want refusal", base, head, err)
+	if head, base, err := w.reviewCommits(t.Context(), "CAPTURE-1"); err == nil || errors.Is(err, supervise.ErrLaunchWaits) || head != "" || base != "" {
+		t.Fatalf("review launch without a pull request = %q..%q, %v; want a refusal that is no wait", base, head, err)
 	}
 	seedCapture(t, pool, phase.Reviewing, "in_progress")
 	if head, err := w.reviewHead(context.Background(), "CAPTURE-1"); err != nil || head != "code" {
@@ -164,16 +168,25 @@ func TestAReviewersHeadIsThePullRequestHeadTheStoreRecords(t *testing.T) {
 	}
 }
 
+// The base comes from the same answer as the head, and only where that answer names the recorded
+// head. An answer at another head, and GitHub's trouble, are waits the launch is tried again for,
+// charged nothing (supervise.ErrLaunchWaits); an answer with no full base, a refusal GitHub would
+// give again and a record whose head is no full commit ID are refusals.
 func TestReviewerUsesTheBaseFromTheMatchingPullRequest(t *testing.T) {
 	t.Parallel()
 	const head = "0123456789abcdef0123456789abcdef01234567"
 	const base = "1123456789abcdef0123456789abcdef01234567"
 	for _, tc := range []struct {
-		name, remoteHead, remoteBase, want string
+		name, recorded, remoteHead, remoteBase, want string
+		status                                       int
+		waits                                        bool
 	}{
-		{"matched", head, base, base},
-		{"moved", base, head, ""},
-		{"missing base", head, "", ""},
+		{name: "matched", recorded: head, remoteHead: head, remoteBase: base, want: base},
+		{name: "moved", recorded: head, remoteHead: base, remoteBase: head, waits: true},
+		{name: "GitHub's outage", recorded: head, status: http.StatusBadGateway, waits: true},
+		{name: "missing base", recorded: head, remoteHead: head},
+		{name: "GitHub's refusal", recorded: head, status: http.StatusNotFound},
+		{name: "a recorded head that is no commit ID", recorded: "code", remoteHead: "code", remoteBase: base},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -181,14 +194,21 @@ func TestReviewerUsesTheBaseFromTheMatchingPullRequest(t *testing.T) {
 					http.NotFound(w, r)
 					return
 				}
+				if tc.status != 0 {
+					http.Error(w, `{"message":"no"}`, tc.status)
+					return
+				}
 				fmt.Fprintf(w, `{"number":42,"head":{"sha":%q},"base":{"sha":%q}}`, tc.remoteHead, tc.remoteBase)
 			}))
 			t.Cleanup(github.Close)
 			w := readRuntime(nil, github.URL, quietLogger())
-			pr := record.PullRequest{Issue: "LEGION-1", Repo: "acme/widgets", Number: 42, HeadSHA: head}
+			pr := record.PullRequest{Issue: "LEGION-1", Repo: "acme/widgets", Number: 42, HeadSHA: tc.recorded}
 			got, err := w.readReviewBase(t.Context(), pr)
 			if got != tc.want || (err != nil) != (tc.want == "") {
 				t.Fatalf("review base = %q, %v; want %q, refusal=%v", got, err, tc.want, tc.want == "")
+			}
+			if waits := errors.Is(err, supervise.ErrLaunchWaits); waits != tc.waits {
+				t.Fatalf("review base read %v waits = %t, want %t", err, waits, tc.waits)
 			}
 		})
 	}

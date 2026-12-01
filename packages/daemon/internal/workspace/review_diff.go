@@ -1,69 +1,210 @@
 package workspace
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
-// ReadReviewPullDiff compares the recorded head with its verified merge base.
-// Use an incremental diff only when the previous head is a verified ancestor.
-func ReadReviewPullDiff(ctx context.Context, git, dir, base, head, previous string) ([]byte, error) {
-	store, err := openReviewObjectStore(ctx, git, dir, "")
+// ReviewDiff is a verified diff of the recorded head and the commit it starts from.
+type ReviewDiff struct {
+	Patch []byte
+	// From is the verified commit the diff starts from: the previous head for an incremental
+	// diff, else the merge base of the base tip and the head.
+	From string
+	// Full is why the diff is the full pull request diff, "" for an incremental one.
+	Full string
+}
+
+// Decision says which diff Patch is, and why when it is the full one.
+func (d ReviewDiff) Decision() string {
+	if d.Full == "" {
+		return "incremental diff from the previous head " + d.From
+	}
+	return fmt.Sprintf("full pull request diff from the merge base %s: %s", d.From, d.Full)
+}
+
+// ReadReviewPullDiff diffs the recorded head against previous when previous is a verified ancestor
+// of head, else against the verified merge base of base and head. No previous head, one the shared
+// store does not hold, or one verified not to be an ancestor gives the full diff and says why
+// (ReviewDiff.Full). A previous head whose object or ancestry cannot be read refuses the read.
+func ReadReviewPullDiff(ctx context.Context, git, dir, base, head, previous string) (ReviewDiff, error) {
+	if !reviewround.IsHead(base) || !reviewround.IsHead(head) {
+		return ReviewDiff{}, fmt.Errorf("review needs full base and head commit IDs, got %q and %q", base, head)
+	}
+	if previous != "" && !reviewround.IsHead(previous) {
+		return ReviewDiff{}, fmt.Errorf("review needs a full previous commit ID, got %q", previous)
+	}
+	run, err := reviewReaderRunner(git)
 	if err != nil {
-		return nil, err
+		return ReviewDiff{}, err
 	}
-	defer os.RemoveAll(store.metadata)
-	var origin string
-	if previous != "" {
-		if !reviewround.IsHead(previous) {
-			return nil, fmt.Errorf("review needs a full previous commit ID, got %q", previous)
-		}
-		if ancestor, err := store.mergeBase(ctx, previous, head); err == nil && ancestor == previous {
-			origin = ancestor
-		}
-	}
-	if origin == "" {
-		origin, err = store.mergeBase(ctx, base, head)
-		if err != nil {
-			return nil, err
-		}
-	}
-	before, err := store.rootTree(ctx, origin)
+	store, err := openReviewObjectStore(ctx, run, git, dir, reviewStagingRoot)
 	if err != nil {
-		return nil, err
+		return ReviewDiff{}, err
+	}
+	defer store.close()
+	diff, err := store.pullDiff(ctx, base, head, previous)
+	if errors.Is(err, errReviewTooLarge) {
+		return ReviewDiff{}, fmt.Errorf("%w; read the files it changes one at a time", err)
+	}
+	return diff, err
+}
+
+func (store *reviewObjectStore) pullDiff(ctx context.Context, base, head, previous string) (ReviewDiff, error) {
+	full, err := store.fullDiffReason(ctx, head, previous)
+	if err != nil {
+		return ReviewDiff{}, err
+	}
+	diff := ReviewDiff{From: previous, Full: full}
+	if full != "" {
+		if diff.From, err = store.mergeBase(ctx, base, head); err != nil {
+			return ReviewDiff{}, err
+		}
+	}
+	before, err := store.rootTree(ctx, diff.From)
+	if err != nil {
+		return ReviewDiff{}, err
 	}
 	after, err := store.rootTree(ctx, head)
 	if err != nil {
-		return nil, err
+		return ReviewDiff{}, err
 	}
-	var patch bytes.Buffer
-	if err := store.diffTrees(ctx, &patch, "", before, after); err != nil {
-		return nil, err
+	if err := store.importChanges(ctx, before, after); err != nil {
+		return ReviewDiff{}, err
 	}
-	return patch.Bytes(), nil
+	diff.Patch, err = store.render(ctx, before, after)
+	return diff, err
 }
 
-func (store reviewObjectStore) treeEntries(ctx context.Context, oid string) (map[string]reviewEntry, error) {
-	entries := make(map[string]reviewEntry)
-	if oid == "" {
-		return entries, nil
+// fullDiffReason is "" when previous is a verified ancestor of head, else why the diff is the
+// full pull request diff. An object or an ancestry it cannot read is an error, never a full diff.
+func (store *reviewObjectStore) fullDiffReason(ctx context.Context, head, previous string) (string, error) {
+	if previous == "" {
+		return "no previous head was given", nil
 	}
-	tree, err := store.read(ctx, oid, "tree")
+	switch _, err := store.read(ctx, previous, "commit"); {
+	case errors.Is(err, errReviewObjectMissing):
+		return fmt.Sprintf("the previous head %s is not in the workspace's object store", previous), nil
+	case err != nil:
+		return "", fmt.Errorf("read the previous head: %w; ask for the full diff without a previous head", err)
+	}
+	ancestor, err := store.isAncestor(ctx, previous, head)
 	if err != nil {
-		return nil, err
+		return "", fmt.Errorf("verify whether the previous head %s is an ancestor of %s: %w; ask for the full diff without a previous head", previous, head, err)
 	}
+	if !ancestor {
+		return fmt.Sprintf("the previous head %s is not an ancestor of %s", previous, head), nil
+	}
+	return "", nil
+}
+
+// reviewPair is two trees a diff compares at path.
+type reviewPair struct {
+	before, after, path string
+}
+
+// importChanges verifies, into the read's own object store, every object Git's diff of the trees
+// before and after reads: both trees of each pair that differ, a level at a time, and both
+// versions of each file whose entry changed. A pair is walked once wherever it repeats, so a tree
+// that a commit holds many times costs one walk; the rendered diff still prints every path.
+func (store *reviewObjectStore) importChanges(ctx context.Context, before, after string) error {
+	if before == after {
+		return nil
+	}
+	level := []reviewPair{{before, after, ""}}
+	walked := map[[2]string]bool{{before, after}: true}
+	for len(level) != 0 {
+		var trees []string
+		parsed := make(map[string]map[string]reviewEntry)
+		for _, pair := range level {
+			for _, tree := range []string{pair.before, pair.after} {
+				if _, listed := parsed[tree]; tree != "" && !listed {
+					parsed[tree] = nil
+					trees = append(trees, tree)
+				}
+			}
+		}
+		if err := store.readEach(ctx, "tree", trees, func(i int, data []byte) error {
+			entries, err := store.parseTree(trees[i], data)
+			parsed[trees[i]] = entries
+			return err
+		}); err != nil {
+			return err
+		}
+		var next []reviewPair
+		var blobs []string
+		paths := make(map[string]string)
+		changed := func(path string, a, b reviewEntry) error {
+			if a == b {
+				return nil
+			}
+			var oldTree, newTree string
+			if a.mode == "40000" {
+				oldTree, a = a.oid, reviewEntry{}
+			}
+			if b.mode == "40000" {
+				newTree, b = b.oid, reviewEntry{}
+			}
+			if key := [2]string{oldTree, newTree}; oldTree != newTree && !walked[key] {
+				walked[key] = true
+				next = append(next, reviewPair{oldTree, newTree, path + "/"})
+			}
+			for _, file := range [2]reviewEntry{a, b} {
+				switch file.mode {
+				case "", "160000":
+					// No file, or a submodule commit, which Git prints by its ID.
+				case "100644", "100755", "120000":
+					if _, queued := paths[file.oid]; !queued && !store.verified[file.oid] {
+						paths[file.oid] = path
+						blobs = append(blobs, file.oid)
+					}
+				default:
+					return fmt.Errorf("review path %q has unsupported Git file mode %q", path, file.mode)
+				}
+			}
+			return nil
+		}
+		for _, pair := range level {
+			older, newer := parsed[pair.before], parsed[pair.after]
+			for name, a := range older {
+				if err := changed(pair.path+name, a, newer[name]); err != nil {
+					return err
+				}
+			}
+			for name, b := range newer {
+				if _, ok := older[name]; !ok {
+					if err := changed(pair.path+name, reviewEntry{}, b); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		err := store.readEach(ctx, "blob", blobs, func(int, []byte) error { return nil })
+		var refused *reviewObjectError
+		if errors.As(err, &refused) && paths[refused.oid] != "" {
+			return fmt.Errorf("review path %q: %w", paths[refused.oid], err)
+		}
+		if err != nil {
+			return err
+		}
+		level = next
+	}
+	return nil
+}
+
+// parseTree is the entries of the verified tree oid, counted against the diff's bound.
+func (store *reviewObjectStore) parseTree(oid string, tree []byte) (map[string]reviewEntry, error) {
+	entries := make(map[string]reviewEntry)
 	for len(tree) != 0 {
+		if store.entries++; store.entries > reviewLimits.treeEntries {
+			return nil, reviewTooLarge("the tree entries this diff compares", int64(reviewLimits.treeEntries), "entries")
+		}
 		name, entry, rest, err := nextReviewEntry(tree)
 		if err != nil {
 			return nil, fmt.Errorf("review tree %s: %w", oid, err)
@@ -77,111 +218,26 @@ func (store reviewObjectStore) treeEntries(ctx context.Context, oid string) (map
 	return entries, nil
 }
 
-func (store reviewObjectStore) diffTrees(ctx context.Context, patch *bytes.Buffer, prefix, before, after string) error {
+// render has Git write the diff of the trees before and after from the read's own object store,
+// which holds only the objects importChanges verified, into the read's own directory. Git reads no
+// workspace configuration or attributes there, runs no external diff or text conversion, detects
+// no renames, and prints a file larger than reviewLimits.textBytes as binary. A patch larger than
+// reviewLimits.patchBytes is refused before it is read.
+func (store *reviewObjectStore) render(ctx context.Context, before, after string) ([]byte, error) {
 	if before == after {
-		return nil
+		return nil, nil
 	}
-	old, err := store.treeEntries(ctx, before)
+	patch := filepath.Join(store.metadata, "patch")
+	if _, err := store.gitOK(ctx, store.own(), "", "-c", "core.bigFileThreshold="+strconv.FormatInt(reviewLimits.textBytes, 10),
+		"diff-tree", "-r", "-p", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--output="+patch, before, after, "--"); err != nil {
+		return nil, fmt.Errorf("render the verified diff: %w", err)
+	}
+	info, err := os.Stat(patch)
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("render the verified diff: %w", err)
 	}
-	new, err := store.treeEntries(ctx, after)
-	if err != nil {
-		return err
+	if info.Size() > reviewLimits.patchBytes {
+		return nil, reviewTooLarge(fmt.Sprintf("the rendered diff's %d bytes", info.Size()), reviewLimits.patchBytes, "bytes")
 	}
-	for name := range old {
-		if _, ok := new[name]; !ok {
-			new[name] = reviewEntry{}
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(new)) {
-		a, b := old[name], new[name]
-		if a == b {
-			continue
-		}
-		var oldTree, newTree string
-		if a.mode == "40000" {
-			oldTree, a = a.oid, reviewEntry{}
-		}
-		if b.mode == "40000" {
-			newTree, b = b.oid, reviewEntry{}
-		}
-		path := prefix + name
-		if err := store.diffTrees(ctx, patch, path+"/", oldTree, newTree); err != nil {
-			return err
-		}
-		if a != b {
-			if err := store.diffFile(ctx, patch, path, a, b); err != nil {
-				return fmt.Errorf("diff review path %q: %w", path, err)
-			}
-		}
-	}
-	return nil
-}
-
-func (store reviewObjectStore) diffFile(ctx context.Context, patch *bytes.Buffer, path string, before, after reviewEntry) error {
-	a, b := reviewPatchPath("a/"+path), reviewPatchPath("b/"+path)
-	fmt.Fprintf(patch, "diff --git %s %s\n", a, b)
-	switch {
-	case before.mode == "":
-		fmt.Fprintf(patch, "new file mode %s\n", after.mode)
-		a = os.DevNull
-	case after.mode == "":
-		fmt.Fprintf(patch, "deleted file mode %s\n", before.mode)
-		b = os.DevNull
-	case before.mode != after.mode:
-		fmt.Fprintf(patch, "old mode %s\nnew mode %s\n", before.mode, after.mode)
-	}
-	if before.oid == after.oid {
-		return nil
-	}
-	left, err := store.diffInput(ctx, "diff-before", before)
-	if err != nil {
-		return err
-	}
-	right, err := store.diffInput(ctx, "diff-after", after)
-	if err != nil {
-		return err
-	}
-	cmd := reviewGitCommand(ctx, store.git, store.metadata, "--no-pager", "diff", "--no-index", "--no-ext-diff", "--no-textconv", "--no-color", "--", left, right)
-	out, err := cmd.Output()
-	var exited *exec.ExitError
-	if err != nil && (!errors.As(err, &exited) || exited.ExitCode() != 1 || len(exited.Stderr) != 0) {
-		return fmt.Errorf("render verified file change: %w", err)
-	}
-	if at := bytes.Index(out, []byte("\n@@ ")); at >= 0 {
-		fmt.Fprintf(patch, "--- %s\n+++ %s\n", a, b)
-		patch.Write(out[at+1:])
-	} else if bytes.Contains(out, []byte("\nBinary files ")) {
-		fmt.Fprintf(patch, "Binary files %s and %s differ\n", a, b)
-	} else if before.mode != "" && after.mode != "" && before.mode == after.mode {
-		return fmt.Errorf("Git returned no change for distinct objects %s and %s", before.oid, after.oid)
-	}
-	return nil
-}
-
-func (store reviewObjectStore) diffInput(ctx context.Context, name string, entry reviewEntry) (string, error) {
-	var data []byte
-	switch entry.mode {
-	case "":
-		return os.DevNull, nil
-	case "160000":
-		data = []byte("Subproject commit " + entry.oid + "\n")
-	case "100644", "100755", "120000":
-		blob, err := store.read(ctx, entry.oid, "blob")
-		if err != nil {
-			return "", err
-		}
-		data = blob
-	default:
-		return "", fmt.Errorf("unsupported Git file mode %q", entry.mode)
-	}
-	return name, os.WriteFile(filepath.Join(store.metadata, name), data, 0o600)
-}
-
-func reviewPatchPath(path string) string {
-	if strings.IndexFunc(path, func(r rune) bool { return r <= ' ' || r >= 127 || r == '"' || r == '\\' }) >= 0 {
-		return strconv.QuoteToASCII(path)
-	}
-	return path
+	return os.ReadFile(patch)
 }

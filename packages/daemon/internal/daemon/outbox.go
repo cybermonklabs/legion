@@ -185,8 +185,10 @@ type outbox struct {
 	// checkedOut is whether a workspace on the daemon's host finished its checkout
 	// (workspace.CheckedOut): a launch provisions one that did not, and one that did but still
 	// carries a checkout marker (unprovisioned, ensureWorkspace).
-	checkedOut    func(context.Context, workspace.Workspace) (bool, error)
-	prepareReview func(context.Context, string, string, string, workspace.ReviewOrigin) (string, error)
+	checkedOut func(context.Context, workspace.Workspace) (bool, error)
+	// tools are the git and jj boot resolved on the host (plan.tools), which the object
+	// preparation of a tmux reviewer's launch runs (ensureReviewObjects).
+	tools map[string]string
 	// provisions orders the workspace provisions and removals (provisionLocks): up to
 	// provisionConcurrency checkouts at once, one at a time per issue, and one command at a time
 	// on each repository's shared clone but for the checkouts — the clone's `jj git fetch`, its
@@ -321,7 +323,7 @@ func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, p
 	return &outbox{
 		pool: pool, records: records, dispatch: client, notices: publisher, supervisor: supervisor, trees: trees, tokens: tokens,
 		handlers: handlers, gatedSteps: gatedSteps, controllerLaunched: controllerLaunched,
-		project: project, dispatchProject: dispatchProject, stateDir: stateDir, githubAPI: githubAPI, repositories: repositories,
+		project: project, dispatchProject: dispatchProject, stateDir: stateDir, githubAPI: githubAPI, repositories: repositories, tools: tools,
 		log: log, now: time.Now, clock: supervise.RealClock{},
 		// WarmCodegraphIndexInBackground runs here, never in provisionWorkspace: every outbox
 		// test injects its own `provision`, so only this production closure starts codegraph.
@@ -338,11 +340,6 @@ func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, p
 		},
 		checkedOut: func(ctx context.Context, working workspace.Workspace) (bool, error) {
 			return workspace.CheckedOut(ctx, workspace.NewRunner(workspace.CommandTimeout, tools), working)
-		},
-		prepareReview: func(ctx context.Context, dir, base, head string, origin workspace.ReviewOrigin) (string, error) {
-			git := tools["git"]
-			err := workspace.PrepareReviewObjects(ctx, workspace.NewRunner(workspace.CommandTimeout, tools), git, dir, base, head, origin)
-			return git, err
 		},
 	}
 }
@@ -4862,15 +4859,19 @@ func (r *outbox) ensureWorkspace(ctx context.Context, key string, repo ghrepo.Re
 	return r.provisionIn(ctx, key, repo, defaultBranch, true)
 }
 
-// ensureReviewObjects takes the usual issue and repository turns on the host.
-// The reviewer reads the shared object store without changing the checkout.
-func (r *outbox) ensureReviewObjects(ctx context.Context, key string, repo ghrepo.Repository, base, head string) (string, error) {
+// ensureReviewObjects fills key's workspace's shared object store with the two commits a tmux
+// reviewer's launch reads, base and head, where it lacks them (workspace.PrepareReviewObjects),
+// with the git boot resolved on the host, under the issue's turn and the repository's store lock,
+// as a provision of the issue's workspace takes them. The reviewer reads that store without
+// changing the checkout. Under a runtime whose pods provision their own workspaces it does
+// nothing: the reviewer's role-init prepares the objects there.
+func (r *outbox) ensureReviewObjects(ctx context.Context, key string, repo ghrepo.Repository, base, head string) error {
 	if r.podsProvision() {
-		return "", nil
+		return nil
 	}
 	located, err := workspace.Location(r.stateDir, repo, key)
 	if err != nil {
-		return "", err
+		return err
 	}
 	served := r.repositories.serving(repo)
 	readToken := func() (string, error) {
@@ -4892,7 +4893,7 @@ func (r *outbox) ensureReviewObjects(ctx context.Context, key string, repo ghrep
 	store.Lock()
 	defer store.Unlock()
 	origin := workspace.OriginWithToken(workspace.GitHubURL(served), readToken, r.stateDir)
-	return r.prepareReview(ctx, located.Dir, base, head, origin)
+	return workspace.PrepareReviewObjects(ctx, workspace.NewRunner(workspace.CommandTimeout, r.tools), r.tools["git"], located.Dir, base, head, origin)
 }
 
 // unprovisioned is why key's workspace, working, needs a provision before a launch works in it, or

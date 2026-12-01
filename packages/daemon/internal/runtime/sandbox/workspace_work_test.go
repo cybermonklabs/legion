@@ -74,19 +74,17 @@ func TestWorkspaceWorkAsksTheRoleOfTheRunningPod(t *testing.T) {
 	}
 }
 
-// The reviewer works in a clone of its own (workspace.ReviewLocation), and a role's shim reads the
-// workspace its LEGION_WORKSPACE names, so the reviewer's shim cannot see the working copy or the
-// local commits of the issue workspace that every other role shares. A read of that workspace
-// through the reviewer — the idle release's and a left pod's close in reviewing, whose phase
-// worker is the reviewer, and a pod round's through a reviewer's process — is made by the launcher
-// of the pod the reviewer's process runs in, which reads the issue workspace
-// (launcherWorkspaceWork). Here the tester left a change in the issue's working copy and the
-// reviewer's own clone is clean: the read through the reviewer finds the change and names the
-// reviewer's pod, so a release that reads it declines, and the reviewer's shim is asked nothing.
-// The control is the read through the tester, which the tester's own shim makes.
+// The reviewer's shim runs no jj in the issue workspace, since jj there reads the workspace's own
+// configuration and runs what it names. A read of that workspace through the reviewer — the idle
+// release's and a left pod's close in reviewing, whose phase worker is the reviewer, and a pod
+// round's through a reviewer's process — is made by the launcher of the pod the reviewer's process
+// runs in (launcherWorkspaceWork). Here the tester left a change in the issue's working copy, and
+// the reviewer's shim would answer a clean read: the read through the reviewer finds the change and
+// names the reviewer's pod, so a release that reads it declines, and the reviewer's shim is asked
+// nothing. The control is the read through the tester, which the tester's own shim makes.
 func TestAReadThroughTheReviewerIsItsPodLauncherReadOfTheIssueWorkspace(t *testing.T) {
 	t.Parallel()
-	issueHead, cloneHead := strings.Repeat("a", 40), strings.Repeat("c", 40)
+	issueHead, shimHead := strings.Repeat("a", 40), strings.Repeat("c", 40)
 	g := newRig(t, nil, withWorkspaceRead(shimwire.WorkspaceWorkResult{OK: true, Head: issueHead, Changed: true}))
 	tester := g.spawn(workerSpec(t))
 	reviewer := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
@@ -99,10 +97,10 @@ func TestAReadThroughTheReviewerIsItsPodLauncherReadOfTheIssueWorkspace(t *testi
 		{Token: otherToken, Project: testProject, Tree: testTree, Issue: testTree, Role: claim.RoleReviewer, Locator: &reviewer},
 	}
 	g.store.mu.Unlock()
-	clone, shared := fake.NewConn(), fake.NewConn()
-	clone.SetWorkspaceWork(runtime.WorkspaceWork{Head: cloneHead})
+	reviewerShim, shared := fake.NewConn(), fake.NewConn()
+	reviewerShim.SetWorkspaceWork(runtime.WorkspaceWork{Head: shimHead})
 	shared.SetWorkspaceWork(runtime.WorkspaceWork{Head: issueHead, Changed: true})
-	g.conns.Register(otherToken, clone)
+	g.conns.Register(otherToken, reviewerShim)
 	g.conns.Register(workerToken, shared)
 
 	work, err := g.r.WorkspaceWork(g.ctx, testTree, claim.RoleReviewer)
@@ -113,8 +111,8 @@ func TestAReadThroughTheReviewerIsItsPodLauncherReadOfTheIssueWorkspace(t *testi
 		t.Fatalf("the read through the reviewer = %+v, want the tester's change in the issue workspace at %s, read in pod %s",
 			work, issueHead, reviewer.Sandbox.PodUID)
 	}
-	if reads := clone.WorkspaceWorkReads(); len(reads) != 0 {
-		t.Fatalf("the reviewer's shim, which reads only its own clone, was asked %+v", reads)
+	if reads := reviewerShim.WorkspaceWorkReads(); len(reads) != 0 {
+		t.Fatalf("the reviewer's shim, which runs no jj in the issue workspace, was asked %+v", reads)
 	}
 
 	work, err = g.r.WorkspaceWork(g.ctx, testTree, claim.RoleTester)

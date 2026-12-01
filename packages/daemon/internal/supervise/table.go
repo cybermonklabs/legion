@@ -317,18 +317,20 @@ type StallBackstop struct {
 }
 
 // ReviewHeadMoved is a reviewer's process found working at another head than the one its record
-// holds for the issue's pull request now (Deps.ReviewHead): the clone a reviewer works in is made
-// at the head its launch's spec gave it (runtime.SpawnSpec.ReviewHead), on the daemon's host on
-// tmux and by its role-init in a pod, and nothing moves that clone while the process runs. The
-// machine posts it to itself (raiseReviewRelaunch) where a send to the reviewer, or a message the
-// daemon holds for it (ReviewHeadHolds), finds the two heads apart, and the row replaces the
-// process at that head as a stale plugin's is replaced, on the same session: the launch's spec is
-// built again, reading the record's head, and the clone is brought there before the new process
-// starts. Generation is the launch it was raised over, and Head the record's head it read.
+// holds for the issue's pull request now (Deps.ReviewHead): the process reads only the head its
+// launch's spec gave it (runtime.SpawnSpec.ReviewHead), and nothing moves that head while the
+// process runs. The machine posts it to itself (raiseReviewRelaunch) where a send to the reviewer,
+// a message the daemon holds for it (ReviewHeadHolds) or the end of its turn (reviewTurnEnded)
+// finds the two heads apart, and the row replaces the process at that head as a stale plugin's is
+// replaced, on the same session: the launch's spec is built again, reading the record's head.
+// Generation is the launch it was raised over, Head the record's head it read, and Turn whether it
+// was raised at the end of a turn that process ran, whose next process is told of it whatever that
+// turn left running (endReviewTurn).
 type ReviewHeadMoved struct {
 	Claim      claim.Token
 	Generation uint64
 	Head       string
+	Turn       bool
 }
 
 // TurnPastBound is the controller keeper's word that the project controller's turn has been open
@@ -1488,9 +1490,9 @@ func fillTable(t *builder) {
 	t.ignore(onStallBackstop, noProcess, gone...)
 
 	// A reviewer's process found working at another head than its record's (ReviewHeadMoved).
-	t.row(onReviewHead, "the reviewer's clone stands at another head than its record's: start its process again at the record's head", relaunchAtReviewHead,
+	t.row(onReviewHead, "the reviewer's process reads another head than its record's: start it again at the record's head", relaunchAtReviewHead,
 		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, prompted...)
-	t.ignore(onReviewHead, "the claim is in a turn; the send after that turn asks again", StateWorking)
+	t.ignore(onReviewHead, "the claim is in a turn; the end of that turn asks again", StateWorking)
 	t.ignore(onReviewHead, "a launch is under way or none is made, and the launch that starts its process reads the record's head itself", unready...)
 	t.ignore(onReviewHead, noProcess, gone...)
 
@@ -2717,6 +2719,10 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 // lane is held to, against the hours a lane with no gate costs every other wake of the daemon.
 // The mark is not re-armed for that: it waits for a turn, and this turn has ended. The pending
 // send does not wait on the answer either: it runs whichever way the gate answered.
+//
+// A reviewer whose process reads another head than its record holds by the end of the turn is
+// started again at the record's head before anything is sent (reviewTurnEnded): the turn may have
+// been a request for that head, which reached the session through Envoy.
 func (m *Machine) afterTurn(ctx context.Context) error {
 	if held := m.staleRelaunch; held != nil {
 		m.staleRelaunch = nil
@@ -2724,6 +2730,7 @@ func (m *Machine) afterTurn(ctx context.Context) error {
 			return err
 		}
 	}
+	m.reviewTurnEnded(ctx)
 	return m.sendPending(ctx)
 }
 
@@ -2731,7 +2738,9 @@ func (m *Machine) afterTurn(ctx context.Context) error {
 // so no delivery of its own was in flight, and what the end tells it is that the agent's own turn
 // is over. A task it holds that no agent has read goes now (sendPending, which holds it back from
 // a turn in flight on this claim or another of its issue, so R6's fence stands); a task already
-// read, or no task at all, leaves nothing to do, as this event did before.
+// read, or no task at all, leaves nothing to do, as this event did before, but for a reviewer
+// whose process reads another head than its record's, which is started again at the record's
+// head first (reviewTurnEnded), as at the end of a turn the daemon saw begin.
 //
 // Neither a busy answer nor the agent's streaming answer asked before a phase task's adoption
 // leaves a claim here holding its task: each records the claim working (recordAgentTurn), so the
@@ -2741,6 +2750,7 @@ func (m *Machine) afterTurn(ctx context.Context) error {
 // claim's turn on the issue, one lost on the way — and this end is the first word that the agent
 // can take it.
 func blindTurnEnded(m *Machine, ctx context.Context, _ Event) error {
+	m.reviewTurnEnded(ctx)
 	p := m.claim.Pending
 	if p == nil || !p.ConfirmedAt.IsZero() || !p.DeliveredAt.IsZero() {
 		return nil

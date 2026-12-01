@@ -149,7 +149,13 @@ type specs struct {
 	// workflow, whose launches work no repository.
 	hostWorkspaces  bool
 	ensureWorkspace func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
-	prepareReview   func(ctx context.Context, issue string, repo ghrepo.Repository, base, head string) (string, error)
+	// prepareReview fills the issue workspace's shared object store with the two commits a tmux
+	// reviewer's launch reads, base and head, where it lacks them (outbox.ensureReviewObjects,
+	// through the workflow); nil for a daemon with no workflow. reviewGit is the git it runs, the
+	// one boot resolved on the host (plan.tools), which the reviewer's reads run too
+	// (LEGION_REVIEW_GIT).
+	prepareReview func(ctx context.Context, issue string, repo ghrepo.Repository, base, head string) error
+	reviewGit     string
 	// reviewCommits binds the recorded head and the forge's base tip to one launch.
 	reviewCommits func(ctx context.Context, issue string) (head, base string, err error)
 }
@@ -345,11 +351,10 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 func (s specs) reviewerEnvironment(ctx context.Context, c supervise.Claim, spec runtime.SpawnSpec) (map[string]string, error) {
 	var executable string
 	if s.prepareReview != nil && spec.ReviewHead != "" {
-		git, err := s.prepareReview(ctx, c.Issue, spec.Repository, spec.ReviewBase, spec.ReviewHead)
-		if err != nil {
+		if err := s.prepareReview(ctx, c.Issue, spec.Repository, spec.ReviewBase, spec.ReviewHead); err != nil {
 			return nil, fmt.Errorf("prepare review of %s: %w", c.Token, err)
 		}
-		executable = git
+		executable = s.reviewGit
 	}
 	git, err := workspace.InstallReviewGit(workspace.ReviewGitDir(s.stateDir))
 	if err != nil {

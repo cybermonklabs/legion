@@ -37,12 +37,17 @@ Use `legion review-read file <path>` for files and `legion review-read diff` for
 Use `legion review-read diff <sha>` for changes since the last reviewed commit.
 The reader uses that commit only if it verifies its ancestry.
 Review the full diff as well after a base merge, including the conflict resolution.
-Rerun the checks the merge or its resolution can affect.
+After a base merge, require results at the recorded head for the checks the merge or its resolution can affect.
 Do not carry a pass for the check the merge was needed to run.
 Check all prior findings against the new head.
-The working copy and CodeGraph provide context, not evidence.
+The working copy and CodeGraph provide context, not evidence: the working copy can hold another commit, so a check you run there proves nothing about the recorded head.
 If a verified read fails, tell the architect why and end the round without a verdict.
 Do not substitute an ordinary Git read.
+
+Your process reads only your recorded review head.
+If the pull request stands at another head, end the round with no review, no handoff and no completion.
+The daemon then starts your process again at the pull request's head, on this session.
+When the daemon says it started your process again at the recorded head, do there what your earlier turn ended with no review.
 
 The daemon's last two task sentences are `Last reviewed commit: <sha>.` or `Last reviewed commit: none.`, then `Review entry: <n>.` or `Review entry: none.`.
 With no previous commit, read the full change.

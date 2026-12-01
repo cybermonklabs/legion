@@ -28,7 +28,8 @@ func innerCommand(prefix []string, invocation, resumeSessionFile, promptFile str
 	return omplaunch.WithPrefix(prefix, invocation) + " --model @default" + resume + " --mode rpc " + omplaunch.SystemPromptArgument(promptFile)
 }
 
-// shimShellCommand is the pane's shell command: PATH exported first, then the workspace, then
+// shimShellCommand is the pane's shell command: PATH exported first, then a `cd` into start, the
+// directory the pane starts its agent in (Runtime.startDir), then
 // `legion worker-shim` dialing the daemon's stream listener with the pane's boot token file, around
 // the inner command (runtime-tmux.ts:589-601). With provider keys, the shim is also pointed at the
 // daemon-held directory whose files it exports into OMP's environment alone
@@ -43,7 +44,7 @@ func innerCommand(prefix []string, invocation, resumeSessionFile, promptFile str
 // shell, which word-splits them, so the shim receives OMP's argv, not one string. The pane
 // marks its own window before it starts the shim: a crash after new-window created the pane but
 // before the daemon received its report leaves an ownership marker the next daemon can reap.
-func shimShellCommand(socket, path, workspace, legion, streamAddress, bootTokenFile, providerEnvDir, inner string) string {
+func shimShellCommand(socket, path, start, legion, streamAddress, bootTokenFile, providerEnvDir, inner string) string {
 	marker := "tmux set-option -w -t \"$TMUX_PANE\" @legion_owner " + shellprefix.Word(socket) + " && "
 	export := ""
 	if path != "" {
@@ -53,7 +54,7 @@ func shimShellCommand(socket, path, workspace, legion, streamAddress, bootTokenF
 	if providerEnvDir != "" {
 		providerEnv = " --provider-env-dir " + shellprefix.Word(providerEnvDir)
 	}
-	return marker + export + "cd " + shellprefix.Word(workspace) + " && " + shellprefix.Word(legion) +
+	return marker + export + "cd " + shellprefix.Word(start) + " && " + shellprefix.Word(legion) +
 		" worker-shim --connect " + shellprefix.Word(streamAddress) +
 		" --boot-token-file " + shellprefix.Word(bootTokenFile) + providerEnv +
 		" -- " + inner
