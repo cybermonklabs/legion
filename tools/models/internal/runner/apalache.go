@@ -31,11 +31,11 @@ import (
 // Server is the run's Apalache server as the runner sees it.
 type Server interface {
 	Pid() int
-	Exited() bool        // Whether the process has exited.
-	Exit() string        // How it exited, once it has.
-	Tail() string        // Its last line of output.
-	Accepts() bool       // Whether a connection to its port succeeds now.
-	Stop() time.Duration // Ends it and returns its CPU time.
+	Exited() bool         // Whether the process has exited.
+	Exit() string         // How it exited, once it has.
+	Tail() string         // Its last line of output.
+	Accepts() bool        // Whether a connection to its port succeeds now.
+	Stop() *time.Duration // Ends it and returns its CPU time, or nil where that is unknown.
 }
 
 // StartServer starts command, an Apalache server on localhost:port, and returns it once it
@@ -199,7 +199,11 @@ func (a *apalacheServer) gone(port int, proc Server) string {
 // discard stops the run's server, says what it served, and frees its port.
 func (a *apalacheServer) discard() {
 	cpu := a.proc.Stop()
-	logf(a.log, "models: %s served %d transpiles with %.1fs of CPU\n", serverName(a.port, a.proc), a.served, cpu.Seconds())
+	used := "; its CPU is unknown: " + a.proc.Exit() // The wait for it failed.
+	if cpu != nil {
+		used = fmt.Sprintf(" with %.1fs of CPU", cpu.Seconds())
+	}
+	logf(a.log, "models: %s served %d transpiles%s\n", serverName(a.port, a.proc), a.served, used)
 	a.release()
 	a.proc, a.release = nil, nil
 }

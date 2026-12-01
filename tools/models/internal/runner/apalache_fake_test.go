@@ -57,13 +57,13 @@ func (f *fakeServer) kill() {
 	}
 }
 
-func (f *fakeServer) Stop() time.Duration {
+func (f *fakeServer) Stop() *time.Duration {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.exit == "" {
 		f.exit, f.stopped = "signal: killed", true
 	}
-	return time.Second
+	return new(time.Second)
 }
 
 func (f *fakeServer) wasStopped() bool {
