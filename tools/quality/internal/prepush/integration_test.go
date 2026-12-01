@@ -362,9 +362,13 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 	}
 	t.Logf("run %d (head %s into %s %s): %d checks compared, %d findings", id, head, base, target, countCompared(res), len(findings))
 
-	// The secret mode's controls, each run whole: the broker's list with one more term the tree
-	// holds in a few files (termTheTreeHolds) must fail a step CI passed, a verdict and not an
-	// UNKNOWN, and a broker that refuses the secret must leave each step incomplete, never passed.
+	// The secret mode's controls, each run whole, for the family once and not for every run
+	// (QUALITY_PARITY_SECRET_CONTROLS=1): the broker's list with one more term the tree holds in a
+	// few files (termTheTreeHolds) must fail a step CI passed, a verdict and not an UNKNOWN, and a
+	// broker that refuses the secret must leave each step incomplete, never passed.
+	if secretName != "" && os.Getenv("QUALITY_PARITY_SECRET_CONTROLS") != "1" {
+		return
+	}
 	if secretName != "" {
 		real, err := exec.LookPath("agent-secrets")
 		if err != nil {
