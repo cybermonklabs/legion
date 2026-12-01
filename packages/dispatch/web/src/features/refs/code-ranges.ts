@@ -1,6 +1,6 @@
 /**
  * Where a text writes code, read from the text itself: the browser's twin of the server's
- * `codeRanges` (`packages/envoy/internal/dispatch/text/code.go`), which the two readers of a
+ * `CodeRanges` (`packages/envoy/internal/dispatch/text/code.go`), which the two readers of a
  * party reference are held together by. The rendered body masks code by what the markdown engine
  * built - a text node under `A`, `CODE` or `PRE` is left alone (`RefLink.tsx`) - and neither a
  * draft sitting in a textarea nor the one reader of what a text cites (`text-references.ts`) has
@@ -88,7 +88,7 @@
  */
 
 /** A half-open range of a text, `[start, end)`, and whether it is a fenced or an indented code
- *  block rather than a code span, as the server's `codeRange` marks it where it places the
+ *  block rather than a code span, as the server's `CodeRange` marks it where it places the
  *  range, so a reader that wants one of the two tells them apart without working it out again. */
 export interface CodeRange {
   readonly start: number;

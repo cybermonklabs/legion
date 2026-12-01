@@ -88,7 +88,7 @@ func Mentions(body, serverURL string, r Resolver) ([]Located, error) {
 				resolved = append(resolved, Located{
 					Ref:    Ref{Kind: "issue", IssueKey: item.key, ID: item.key},
 					Offset: item.offset,
-					InCode: inCode(code, item.offset),
+					InCode: InCode(code, item.offset),
 				})
 			}
 			continue
@@ -97,7 +97,7 @@ func Mentions(body, serverURL string, r Resolver) ([]Located, error) {
 			resolved = append(resolved, Located{
 				Ref:    ref,
 				Offset: item.offset,
-				InCode: inCode(code, item.offset),
+				InCode: InCode(code, item.offset),
 			})
 		}
 	}

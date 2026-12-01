@@ -45,66 +45,45 @@ func TestMentionsMarksBareCandidatesInCode(t *testing.T) {
 // order so a reference's offset can be looked up in them.
 func TestCodeRangesAreOrderedAndDisjoint(t *testing.T) {
 	body := "`a` and `b`\n\n```\nfenced `x`\n```\n\n    indented `y`\n\nlast `z`"
-	ranges := codeRanges(body)
+	ranges := CodeRanges(body)
 	if len(ranges) != 5 {
-		t.Fatalf("codeRanges(%q) = %#v, want five", body, ranges)
+		t.Fatalf("CodeRanges(%q) = %#v, want five", body, ranges)
 	}
 	for index, candidate := range ranges {
-		if candidate.start >= candidate.end {
+		if candidate.Start >= candidate.End {
 			t.Errorf("range %d is empty: %#v", index, candidate)
 		}
-		if index > 0 && ranges[index-1].end > candidate.start {
+		if index > 0 && ranges[index-1].End > candidate.Start {
 			t.Errorf("range %d starts inside range %d: %#v", index, index-1, ranges)
 		}
 	}
 	// The fenced block's own backticks open no span: the block took them.
-	if got := body[ranges[2].start:ranges[2].end]; got != "```\nfenced `x`\n```\n" {
+	if got := body[ranges[2].Start:ranges[2].End]; got != "```\nfenced `x`\n```\n" {
 		t.Errorf("the fenced range is %q", got)
 	}
-	if got := body[ranges[3].start:ranges[3].end]; !strings.HasPrefix(got, "    indented") {
+	if got := body[ranges[3].Start:ranges[3].End]; !strings.HasPrefix(got, "    indented") {
 		t.Errorf("the indented range is %q", got)
 	}
 }
 
-// CodeRanges answers the ranges codeRanges reads, each a block exactly where codeBlocks read one:
-// the fenced and the indented block, and none of the three spans around them.
+// CodeRanges marks a range a block exactly where codeBlocks read one: the fenced and the indented
+// block, and none of the three spans around them.
 func TestCodeRangesTellABlockFromASpan(t *testing.T) {
 	body := "`a` and `b`\n\n```\nfenced `x`\n```\n\n    indented `y`\n\nlast `z`"
 	blocks, _ := codeBlocks(body)
-	ranges := codeRanges(body)
-	exported := CodeRanges(body)
-	if len(exported) != len(ranges) || len(ranges) != 5 {
-		t.Fatalf("CodeRanges(%q) = %#v, want the five codeRanges reads", body, exported)
+	ranges := CodeRanges(body)
+	if len(ranges) != 5 {
+		t.Fatalf("CodeRanges(%q) = %#v, want five", body, ranges)
 	}
 	for index, candidate := range ranges {
-		block := slices.ContainsFunc(blocks, func(block codeRange) bool {
-			return block.start == candidate.start && block.end == candidate.end
+		block := slices.ContainsFunc(blocks, func(block CodeRange) bool {
+			return block.Start == candidate.Start && block.End == candidate.End
 		})
-		if want := (CodeRange{Start: candidate.start, End: candidate.end, Block: block}); exported[index] != want {
-			t.Errorf("CodeRanges(%q)[%d] = %#v, want %#v", body, index, exported[index], want)
+		if candidate.Block != block {
+			t.Errorf("CodeRanges(%q)[%d] = %#v, want Block %t as codeBlocks reads it", body, index, candidate, block)
 		}
 	}
-	if got := []bool{exported[0].Block, exported[1].Block, exported[2].Block, exported[3].Block, exported[4].Block}; !reflect.DeepEqual(got, []bool{false, false, true, true, false}) {
+	if got := []bool{ranges[0].Block, ranges[1].Block, ranges[2].Block, ranges[3].Block, ranges[4].Block}; !reflect.DeepEqual(got, []bool{false, false, true, true, false}) {
 		t.Errorf("CodeRanges(%q) tells blocks %v, want the fenced and the indented block alone", body, got)
-	}
-}
-
-// InCode places every byte of a body where inCode places it, over the ranges CodeRanges answers:
-// inside each span and block, and outside them, their ends included.
-func TestInCodeAnswersAsInCode(t *testing.T) {
-	body := "`a` and `b`\n\n```\nfenced `x`\n```\n\n    indented `y`\n\nlast `z`"
-	ranges, exported := codeRanges(body), CodeRanges(body)
-	inside := 0
-	for offset := 0; offset <= len(body); offset++ {
-		want := inCode(ranges, offset)
-		if got := InCode(exported, offset); got != want {
-			t.Errorf("InCode(CodeRanges(%q), %d) = %t, want %t as inCode answers", body, offset, got, want)
-		}
-		if want {
-			inside++
-		}
-	}
-	if inside == 0 || inside == len(body)+1 {
-		t.Errorf("inCode places %d of the %d offsets of %q in code, want some in and some out", inside, len(body)+1, body)
 	}
 }

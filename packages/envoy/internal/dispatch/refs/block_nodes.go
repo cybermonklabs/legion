@@ -969,7 +969,10 @@ type authoredSources struct {
 func authoredSourcesOf(markdown string, nodes []model.ArtifactBlock, located []text.Located, pointers []Pointer) authoredSources {
 	var sources authoredSources
 	var types map[string]string
+	// The code ranges are read at the first requirement, once: a body with no code has none, so
+	// codeRead, and not a nil code, says they were read.
 	var code []text.CodeRange
+	codeRead := false
 	for _, block := range nodes {
 		if !authoredType(block.Type) {
 			continue
@@ -981,8 +984,9 @@ func authoredSourcesOf(markdown string, nodes []model.ArtifactBlock, located []t
 		if block.Type != requirementType {
 			continue
 		}
-		if code == nil {
+		if !codeRead {
 			code = text.CodeRanges(markdown)
+			codeRead = true
 		}
 		start, end, written := requirementFromLine(markdown, block.From, block.To, code)
 		if !written {

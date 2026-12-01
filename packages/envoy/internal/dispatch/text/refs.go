@@ -122,7 +122,7 @@ type Located struct {
 	Ref
 	Offset int
 	// InCode says the reference sits in a code context - a fenced code block, an indented code
-	// block or a code span, the three codeRanges reads - where it names nobody: a party
+	// block or a code span, the three CodeRanges reads - where it names nobody: a party
 	// reference there is delivered to no one and joins no party set
 	// (api.commentPartiesOf), while the reference itself is read and indexed as every other
 	// one is.
@@ -180,12 +180,12 @@ func extractAt(body, serverURL string, bounded bool) []Located {
 
 // extractSpans is extractAt over spans, body's reference spans (referencePattern) already found,
 // so a reader that walks the gaps between them as well - Mentions, reading what a text writes
-// bare - scans body for them once. It reads body's code contexts once here too (codeRanges),
+// bare - scans body for them once. It reads body's code contexts once here too (CodeRanges),
 // marking each reference that sits in one, and hands them back for that same reader to mark what
 // it finds in the gaps: no consumer reads them a second time.
-func extractSpans(body, serverURL string, spans [][]int, bounded bool) ([]Located, []codeRange) {
+func extractSpans(body, serverURL string, spans [][]int, bounded bool) ([]Located, []CodeRange) {
 	refs := []Located{}
-	code := codeRanges(body)
+	code := CodeRanges(body)
 	var base *url.URL
 	baseParsed := false
 	baseOf := func() *url.URL {
@@ -201,7 +201,7 @@ func extractSpans(body, serverURL string, spans [][]int, bounded bool) ([]Locate
 			continue
 		}
 		if ref, ok := locateSpan(raw, baseOf, bounded); ok {
-			refs = append(refs, Located{Ref: ref, Offset: span[0], InCode: inCode(code, span[0])})
+			refs = append(refs, Located{Ref: ref, Offset: span[0], InCode: InCode(code, span[0])})
 		}
 	}
 	return refs, code

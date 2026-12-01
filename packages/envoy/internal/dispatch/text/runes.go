@@ -151,7 +151,7 @@ func headOf(window string, truncated bool, cut, floor int, ellipsis, serverURL s
 // reference written and every code span in spans that crosses it, and past every reference the
 // head with the ellipsis after it reads otherwise than the text does, less the whitespace before
 // it but the one a reference ends at. Each move is back, so it ends; at 0 it leaves nothing.
-func headEnd(window string, written []cutReference, spans []codeRange, cut int, ellipsis, serverURL string) int {
+func headEnd(window string, written []cutReference, spans []CodeRange, cut int, ellipsis, serverURL string) int {
 	head := cut
 	for head > 0 {
 		back := head
@@ -161,8 +161,8 @@ func headEnd(window string, written []cutReference, spans []codeRange, cut int, 
 			}
 		}
 		for _, span := range spans {
-			if span.start < head && head < span.end {
-				back = min(back, span.start)
+			if span.Start < head && head < span.End {
+				back = min(back, span.Start)
 			}
 		}
 		read := cutReferences(window[:head]+ellipsis, serverURL)
@@ -198,12 +198,12 @@ func headEnd(window string, written []cutReference, spans []codeRange, cut int, 
 // what it holds as the text does: the inline link or picture around a reference the cut is in
 // (closeLink), or else the code span it is in (closeSpan). Where it is in neither, or in a link it
 // cannot close and in no span, it is window[:cut].
-func closeCut(window string, written []cutReference, spans []codeRange, cut, floor int, serverURL string) string {
+func closeCut(window string, written []cutReference, spans []CodeRange, cut, floor int, serverURL string) string {
 	if head, closed := closeLink(window, written, cut, floor, serverURL); closed {
 		return head
 	}
 	for _, span := range spans {
-		if floor <= span.start && span.start < cut && cut < span.end {
+		if floor <= span.Start && span.Start < cut && cut < span.End {
 			return closeSpan(window, span, cut)
 		}
 	}
@@ -260,9 +260,9 @@ func closeLink(window string, written []cutReference, cut, floor int, serverURL 
 // it. Where no character of the content fits with that run, the head is the span's opening
 // backticks alone, so what the span holds reads nowhere: cut by length, even a `#q` of `#q12`
 // would read as a live reference.
-func closeSpan(window string, span codeRange, cut int) string {
-	content := backtickRunEnd(window, span.start, len(window))
-	opener := window[span.start:content]
+func closeSpan(window string, span CodeRange, cut int) string {
+	content := backtickRunEnd(window, span.Start, len(window))
+	opener := window[span.Start:content]
 	end := cut
 	for range len(opener) {
 		_, size := utf8.DecodeLastRuneInString(window[:end])
@@ -288,7 +288,7 @@ func closeSpan(window string, span codeRange, cut int) string {
 // Either crosses every cut after its start. A span the window opens in an earlier paragraph is
 // closed by none, and one the window opens after such a span is inside it, so the line closes
 // neither.
-func windowSpans(window string, truncated bool) []codeRange {
+func windowSpans(window string, truncated bool) []CodeRange {
 	if !strings.Contains(window, "`") {
 		return nil
 	}
@@ -296,8 +296,8 @@ func windowSpans(window string, truncated bool) []codeRange {
 	if truncated {
 		read += closingLine(window)
 	}
-	return slices.DeleteFunc(codeRanges(read), func(code codeRange) bool {
-		return code.block || code.start >= len(window)
+	return slices.DeleteFunc(CodeRanges(read), func(code CodeRange) bool {
+		return code.Block || code.Start >= len(window)
 	})
 }
 
