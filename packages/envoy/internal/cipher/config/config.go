@@ -729,11 +729,11 @@ type Config struct {
 	// pod services its entries list, in the order given. Refused at start, naming the entry: one
 	// not of that form, an E that no BROKER_SERVICE_LOGINS entry logs in as, and an S that no
 	// BROKER_SERVICES entry binds an account to. E is read from the logins and not from
-	// BROKER_SERVICES, since a launcher's service need own no pod account: Legion's worker split
-	// binds its workers' accounts to legion-worker and no account to legion-daemon, the service its
+	// BROKER_SERVICES, since a launcher's service need own no pod account: a deployment may bind
+	// its workers' accounts to legion-worker and no account to legion-daemon, the service its
 	// daemon logs in as. An entry given twice is one pair. A person's pod login
 	// (BROKER_POD_OPERATORS) enrols its own pod alone, whatever this lists. Unset or empty, each
-	// login enrols and ends only the pods of its own service.
+	// login enrols and ends, beside its own pod, only the pods of its own service.
 	ServiceEnrollers map[string][]string
 	// BROKER_POD_REGISTRARS: who may register which pods at POST /v1/oauth/exchange/pod-sessions,
 	// whitespace-separated <registrar account>=<pod account> entries, such as

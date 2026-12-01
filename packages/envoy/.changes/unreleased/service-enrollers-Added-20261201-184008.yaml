@@ -6,8 +6,8 @@ body: |-
   `BROKER_SERVICES` binds to `legion-worker`, and such a pod asks for secrets as `legion-worker`,
   never as `legion-daemon`. The broker refuses to start, naming the entry, on an entry not of that
   form, an enroller that no `BROKER_SERVICE_LOGINS` entry logs in as, and a pod service that no
-  `BROKER_SERVICES` entry binds an account to. Unset, each login enrols only the pods of its own
-  service, as before.
+  `BROKER_SERVICES` entry binds an account to. Unset or empty, every login enrols and every pod
+  asks as before.
 time: 2026-12-01T18:40:08Z
 custom:
     Issue: service-enrollers

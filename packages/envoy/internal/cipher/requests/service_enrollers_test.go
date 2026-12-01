@@ -14,12 +14,13 @@ import (
 // Two shared agent-tier secrets list one service each, so a pod a list names is granted at once:
 // WORKER_KEY lists legion-worker alone and DAEMON_KEY legion-daemon alone. The policy registers
 // both services, since a requesters entry names a registered service. With
-// legion-daemon=legion-worker listed, the pod asks as legion-worker: WORKER_KEY is granted and
-// its request.created audit row names the service legion-worker, while DAEMON_KEY is denied
-// requester-not-listed. With the setting unset, the pod asks as no service, as before, and
-// WORKER_KEY is denied requester-not-listed. The two negative controls it catches: a requester
-// that keeps the rule from before the setting (WORKER_KEY is refused with the setting listed),
-// and one that gives such a pod the service of the login that enrolled it (DAEMON_KEY is served).
+// legion-daemon=legion-worker listed, the pod asks as legion-worker: DAEMON_KEY is denied
+// requester-not-listed, while WORKER_KEY is granted and its request.created audit row names the
+// service legion-worker. With the setting unset, the pod asks as no service, as before, and
+// WORKER_KEY is denied requester-not-listed. The two negative controls it catches, each at the
+// request it names, since DAEMON_KEY is asked for first: a requester that gives such a pod the
+// service of the login that enrolled it (DAEMON_KEY is served), and one that keeps the rule from
+// before the setting (WORKER_KEY is refused with the setting listed).
 func TestADaemonEnrolledWorkerPodAsksAsItsService(t *testing.T) {
 	t.Parallel()
 	const (
@@ -39,13 +40,6 @@ func TestADaemonEnrolledWorkerPodAsksAsItsService(t *testing.T) {
 	t.Run("legion-daemon=legion-worker listed", func(t *testing.T) {
 		m.ServiceEnrollers = map[string][]string{daemonService: {workerService}}
 		pod, podKey := newServiceEnrollment(t, m.Store, daemonService, workerAccount, "pod-listed-"+t.Name())
-		granted, err := m.Create(ctx, pod, signRequestFor(t, m, podKey, anHour, workerKey), "")
-		if err != nil || granted.State != "granted" || granted.GrantID == nil {
-			t.Fatalf("Create(%s, the setting listing legion-daemon=legion-worker) = %+v, %v; want it granted at once to the pod that asks as legion-worker", workerKey, granted, err)
-		}
-		if state, person, service := createdAudit(t, m, granted.ID); state != "granted" || person != "" || service != workerService {
-			t.Fatalf("request.created audit = state %q person %q service %q; want granted to no person, service %q", state, person, service, workerService)
-		}
 		const want = daemonKey + ": " + policy.ReasonRequesterNotListed
 		denied, err := m.Create(ctx, pod, signRequestFor(t, m, podKey, anHour, daemonKey), "")
 		if err != nil || denied.State != "denied" || denied.GrantID != nil {
@@ -53,6 +47,13 @@ func TestADaemonEnrolledWorkerPodAsksAsItsService(t *testing.T) {
 		}
 		if denied.Detail == nil || *denied.Detail != want {
 			t.Fatalf("the denied request's detail = %v, want %q", denied.Detail, want)
+		}
+		granted, err := m.Create(ctx, pod, signRequestFor(t, m, podKey, anHour, workerKey), "")
+		if err != nil || granted.State != "granted" || granted.GrantID == nil {
+			t.Fatalf("Create(%s, the setting listing legion-daemon=legion-worker) = %+v, %v; want it granted at once to the pod that asks as legion-worker", workerKey, granted, err)
+		}
+		if state, person, service := createdAudit(t, m, granted.ID); state != "granted" || person != "" || service != workerService {
+			t.Fatalf("request.created audit = state %q person %q service %q; want granted to no person, service %q", state, person, service, workerService)
 		}
 	})
 

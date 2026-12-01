@@ -2,8 +2,6 @@ package main
 
 import (
 	"net/http"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/podclient"
@@ -38,13 +36,9 @@ func TestADaemonLoginEnrolsAWorkerPodThatAsksAsItsService(t *testing.T) {
 		cacheAccount  = "system:serviceaccount:legion:legion-cache"
 		secretName    = "WORKER_KEY"
 	)
-	memorySecretsFile := filepath.Join(t.TempDir(), "memory-secrets.json")
-	memorySecrets := `{"secrets": [
-		{"name": "` + testSecretsPrefix + `worker-key", "tags": {"owner": "` + workerService + `", "tier": "agent"}, "value": "worker-value"}
-	]}`
-	if err := os.WriteFile(memorySecretsFile, []byte(memorySecrets), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	memorySecretsFile := writeTempFile(t, "memory-secrets.json", []byte(`{"secrets": [
+		{"name": "`+testSecretsPrefix+`worker-key", "tags": {"owner": "`+workerService+`", "tier": "agent"}, "value": "worker-value"}
+	]}`))
 
 	process := startBroker(t, brokerOptions{Env: []string{
 		"BROKER_DATABASE_URL=" + databaseURL,
