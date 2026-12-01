@@ -186,7 +186,7 @@ func DisplaySnippetJSON(markdown, start, stop string) json.RawMessage {
 	if markdown == "" {
 		return nil
 	}
-	tree := ReadForDisplay(markdown, DisplayLatest)
+	tree := ReadForDisplay(markdown, searchSnippetMode)
 	highlightSnippet(tree, start, stop, false)
 	encoded, err := json.Marshal(tree.toDisplayJSON())
 	if err != nil {

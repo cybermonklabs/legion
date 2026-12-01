@@ -105,12 +105,41 @@ const (
 // U+0000 is neither punctuation nor a symbol and U+FFFD is both, so the replacement ends a
 // directive's name where the raw character would have stood inside it (displayDirectiveName).
 func ReadForDisplay(markdown string, mode DisplayMode) *Node {
-	doc := displayDocument(nulAsReplacement(LineFeeds(markdown)))
+	return readForDisplay(markdown, mode, unvisitedDisplay{})
+}
+
+// readForDisplay is ReadForDisplay's read of markdown in mode, handing visit where what it draws
+// stands in the text it reads (displayVisitor). It is the display read's one driver: the read of
+// where a text draws code (readDisplayPlaces) goes through it too, in the mode of the tree its
+// reader is shown, so that read is of the trees ReadForDisplay draws.
+func readForDisplay(markdown string, mode DisplayMode, visit displayVisitor) *Node {
+	doc := displayDocument(nulAsReplacement(LineFeeds(markdown)), visit)
 	if mode == DisplayLatest {
 		StripServerOwnedAttrs(doc)
 	}
 	return doc
 }
+
+// displayVisitor is handed, by the display read (displayDocument), where what it draws stands in
+// the text it reads, which is the text as ReadForDisplay writes it (LineFeeds, nulAsReplacement).
+type displayVisitor interface {
+	// spans is where the body starts in the text, past the front matter, and the body's top-level
+	// blocks, each a span of the body (displaySpans), handed before any tree is drawn.
+	spans(body int, spans []textRange)
+	// drawn is a tree displayChildren drew and took, root, read from body, which starts at offset
+	// in the body: the whole body, or one of its spans read on its own (displayBlockByBlock).
+	drawn(root ast.Node, body []byte, offset int)
+	// literal is a read that left no tree, a panic or a refusal of the whole document, which shows
+	// the text as nothing but its own characters (literalDocument).
+	literal()
+}
+
+// unvisitedDisplay is the visitor of a display read whose places nothing reads.
+type unvisitedDisplay struct{}
+
+func (unvisitedDisplay) spans(int, []textRange)      {}
+func (unvisitedDisplay) drawn(ast.Node, []byte, int) {}
+func (unvisitedDisplay) literal()                    {}
 
 // displayReader is blockReader with the two directive readings the browser's read-only engine
 // has. Its typed-block parser opens every `:::name[label]{attributes}` container the browser's
@@ -136,13 +165,15 @@ var displayReader = markdownReader{display: true, md: goldmark.New(
 )}
 
 // displayDocument is markdown's display tree, with the fallbacks that keep the read from refusing
-// (ReadForDisplay). A panic anywhere in it is logged and answered with the document's literal
-// text, as recoverPanic answers one for a caller that may be refused.
-func displayDocument(markdown string) (doc *Node) {
+// (ReadForDisplay), handing visit each step that places what it draws in markdown. A panic
+// anywhere in it is logged and answered with the document's literal text, as recoverPanic answers
+// one for a caller that may be refused.
+func displayDocument(markdown string, visit displayVisitor) (doc *Node) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			slog.Error("pmdoc: the display read panicked", "panic", recovered, "stack", string(debug.Stack()))
 			doc = literalDocument(markdown)
+			visit.literal()
 		}
 	}()
 	source := []byte(markdown)
@@ -150,12 +181,16 @@ func displayDocument(markdown string) (doc *Node) {
 	body := source[rest:]
 	root, context, err := displayRoot(body, unclosedFrontmatter, NewWriteBudget())
 	if err != nil {
+		visit.literal()
 		return literalDocument(markdown)
 	}
 	spans := displaySpans(body, root)
+	visit.spans(rest, spans)
 	children, err := displayChildren(body, root, context)
-	if err != nil {
-		children = displayBlockByBlock(body, spans)
+	if err == nil {
+		visit.drawn(root, body, 0)
+	} else {
+		children = displayBlockByBlock(body, spans, visit)
 	}
 	if front != nil {
 		children = append([]*Node{front}, children...)
@@ -220,16 +255,18 @@ func displayChildren(body []byte, root ast.Node, context parser.Context) ([]*Nod
 // document's level, which sends that block to be read on its own (displayBlockByBlock).
 var errUnreadableForDisplay = fmt.Errorf("%w: the display read cannot hold this block at a document's level", ErrSchema)
 
-// displaySpan is where one of a document's top-level blocks starts and stops in the body read.
-type displaySpan struct{ start, stop int }
+// textRange is the bytes [start, stop) of a text: where one of a document's top-level blocks
+// starts and stops in the body read (displaySpans), or a place of a text's display read
+// (displayPlaces).
+type textRange struct{ start, stop int }
 
 // displaySpans is where each top-level block of root stands in body, every byte of body in
 // exactly one span: a block starts where goldmark records it opening (sourceStart) and runs to
 // where the next one starts, so the blank lines after a block are its own, and the first span
 // opens at the body's first byte. It is read before the drawing, which replaces nodes, and a
 // block goldmark records no position for is left to the span before it.
-func displaySpans(body []byte, root ast.Node) []displaySpan {
-	var spans []displaySpan
+func displaySpans(body []byte, root ast.Node) []textRange {
+	var spans []textRange
 	for block := root.FirstChild(); block != nil; block = block.NextSibling() {
 		start := sourceStart(block)
 		if start < 0 || (len(spans) > 0 && start <= spans[len(spans)-1].start) {
@@ -238,10 +275,10 @@ func displaySpans(body []byte, root ast.Node) []displaySpan {
 		if len(spans) > 0 {
 			spans[len(spans)-1].stop = start
 		}
-		spans = append(spans, displaySpan{start: start, stop: len(body)})
+		spans = append(spans, textRange{start: start, stop: len(body)})
 	}
 	if len(spans) == 0 {
-		return []displaySpan{{start: 0, stop: len(body)}}
+		return []textRange{{start: 0, stop: len(body)}}
 	}
 	spans[0].start = 0
 	return spans
@@ -251,23 +288,26 @@ func displaySpans(body []byte, root ast.Node) []displaySpan {
 // blocks the whole read refused: each span is read on its own, and one that still refuses is the
 // paragraph of its literal text that answers a refusal named for one block (ReadForDisplay). The
 // spans share one budget, so the whole document still makes at most MaxDocumentElements elements
-// and its tables at most one write's padding cells, as the whole read would have.
-func displayBlockByBlock(body []byte, spans []displaySpan) []*Node {
+// and its tables at most one write's padding cells, as the whole read would have. visit is handed
+// each span's tree that is drawn.
+func displayBlockByBlock(body []byte, spans []textRange, visit displayVisitor) []*Node {
 	budget := NewWriteBudget()
 	children := make([]*Node, 0, len(spans))
 	for _, span := range spans {
-		children = append(children, displaySpanNodes(body[span.start:span.stop], budget)...)
+		children = append(children, displaySpanNodes(body[span.start:span.stop], span.start, budget, visit)...)
 	}
 	return children
 }
 
 // displaySpanNodes is one span's blocks, or the one paragraph of literal text a span the display
-// read still refuses is shown as. A span is read with no front matter: a `---` line opens front
-// matter only where the document does, and the document's own front matter was read before the
-// body (displayDocument).
-func displaySpanNodes(part []byte, budget *WriteBudget) []*Node {
+// read still refuses is shown as; the span starts at offset in the body, and visit is handed its
+// tree where it is drawn. A span is read with no front matter: a `---` line opens front matter
+// only where the document does, and the document's own front matter was read before the body
+// (displayDocument).
+func displaySpanNodes(part []byte, offset int, budget *WriteBudget, visit displayVisitor) []*Node {
 	if root, context, err := displayRoot(part, false, budget); err == nil {
 		if children, err := displayChildren(part, root, context); err == nil {
+			visit.drawn(root, part, offset)
 			return children
 		}
 	}

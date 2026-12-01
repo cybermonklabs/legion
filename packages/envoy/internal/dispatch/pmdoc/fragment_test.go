@@ -13,26 +13,26 @@ import (
 // come back as. They come from ts_headline with search.go's options (MaxWords=24, MinWords=12,
 // MaxFragments=1) run on a real Postgres.
 
-// balanced checks that BalanceCutMarkdown balances fragment as want, and that the pieces it
+// balanced checks that balanceCutMarkdown balances fragment as want, and that the pieces it
 // answers are the bytes of fragment it kept: in order in both texts, each the fragment's own
 // bytes, and together the whole balanced text.
 func balanced(t *testing.T, fragment, want string) {
 	t.Helper()
-	got, kept := BalanceCutMarkdown(fragment)
+	got, kept := balanceCutMarkdown(fragment)
 	if got != want {
-		t.Errorf("BalanceCutMarkdown(%q) = %q, want %q", fragment, got, want)
+		t.Errorf("balanceCutMarkdown(%q) = %q, want %q", fragment, got, want)
 	}
 	written, read := 0, 0
 	for _, piece := range kept {
 		stop := piece.at + piece.to - piece.from
 		if piece.from != written || piece.to > len(got) || piece.at < read || stop > len(fragment) ||
 			got[piece.from:piece.to] != fragment[piece.at:stop] {
-			t.Fatalf("BalanceCutMarkdown(%q) = %q keeps the pieces %+v, which are not the bytes it kept", fragment, got, kept)
+			t.Fatalf("balanceCutMarkdown(%q) = %q keeps the pieces %+v, which are not the bytes it kept", fragment, got, kept)
 		}
 		written, read = piece.to, stop
 	}
 	if written != len(got) {
-		t.Errorf("BalanceCutMarkdown(%q) = %q keeps the pieces %+v, which leave out its bytes from %d on", fragment, got, kept, written)
+		t.Errorf("balanceCutMarkdown(%q) = %q keeps the pieces %+v, which leave out its bytes from %d on", fragment, got, kept, written)
 	}
 }
 
@@ -551,6 +551,96 @@ func TestASearchSnippetWhoseBalancingWouldDrawCodeIsTheRunOfBlocksThatHoldsTheCu
 	}
 }
 
+// A search snippet draws as code only the bytes its source draws as code there, which are not
+// every byte between a code span's backticks or every byte of a code block's lines: the display
+// read leaves bytes out of a code text, and a fence's opening line draws no text. Where the cut
+// alone draws such a byte as code, the snippet is the run of the source's top-level blocks that
+// holds the cut. In the first the table's cell draws the code span `a|b`, without the backslash
+// that escapes its pipe, which the cut alone draws. In the second the list item draws the code span
+// `first\nsecond`, its second line without the item's indentation, which the cut alone draws. In
+// the third the list item's fenced block draws `body`, and its opening line draws no code, where
+// the cut alone, its line indented four columns, draws that line as an indented code block. In the
+// fourth the source draws the table as the text of a fenced code block, backslash and all, which
+// text.CodeRanges does not read under the block of HTML above it, and the cut alone draws the
+// table's code span `a|b` without the backslash the source draws between its bytes. Each headline
+// is a window of its source's words with the match marked.
+func TestASearchSnippetDrawsAsCodeOnlyTheBytesItsSourceDrawsAsCode(t *testing.T) {
+	t.Parallel()
+	marked := snippetStart + "zqai" + snippetStop
+	var words strings.Builder
+	for index := 1; index <= 25; index++ {
+		fmt.Fprintf(&words, " w%d", index)
+	}
+	for _, test := range []struct{ name, source, headline, want string }{
+		{
+			name:     "a code span in a table cell that escapes a pipe",
+			source:   "Before" + words.String() + "\n\n| col |\n| --- |\n| `a\\|b` zqai" + words.String() + " |\n\nAfter.",
+			headline: "`a\\|b` " + marked + words.String(),
+			want:     "| col |\n| --- |\n| `a\\|b` " + marked + words.String() + " |",
+		},
+		{
+			name:     "a code span over two lines of a list item",
+			source:   "Before" + words.String() + "\n\n- `first\n  second` zqai" + words.String() + "\n\nAfter.",
+			headline: "`first\n  second` " + marked + words.String(),
+			want:     "- `first\n  second` " + marked + words.String(),
+		},
+		{
+			name:     "the opening line of a fenced block in a list item",
+			source:   "Before" + words.String() + "\n\n10. a\n\n    ```python zqai" + words.String() + "\n    body\n    ```\n\nAfter.",
+			headline: "python " + marked + words.String(),
+			want:     "10. a\n\n    ```python " + marked + words.String() + "\n    body\n    ```",
+		},
+		{
+			name: "a table that a fenced block under a block of HTML holds",
+			source: "<!-- a note\n\n```--> closes it\n\n```\n\n| col |\n| --- |\n| `a\\|b` zqai" + words.String() +
+				" |\n\n```",
+			headline: "| col |\n| --- |\n| `a\\|b` " + marked + words.String() + " |",
+			want:     "```\n\n| col |\n| --- |\n| `a\\|b` " + marked + words.String() + " |\n\n```",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := SearchSnippet(test.headline, test.source, snippetStart, snippetStop); got != test.want {
+				t.Errorf("SearchSnippet(%q, %q) = %q, want %q", test.headline, test.source, got, test.want)
+			}
+		})
+	}
+}
+
+// The run of blocks a search snippet falls back to ends its lines where the display read ends
+// them, at a CR LF, a line feed or a lone carriage return (LineFeeds). In the first the run ends
+// before the CR LF that ends its block's line, and holds no carriage return. In the second the
+// lines end in lone carriage returns, and the run is the block of HTML that holds the cut, from
+// the line `<details>` to the line `</details>`, not the whole source. In both the code span is
+// the text of a block of HTML in the source, and code in the cut alone.
+func TestASearchSnippetsRunOfBlocksEndsItsLinesAsTheDisplayReadDoes(t *testing.T) {
+	t.Parallel()
+	marked := snippetStart + "zqai" + snippetStop
+	var words strings.Builder
+	for index := 1; index <= 25; index++ {
+		fmt.Fprintf(&words, " w%d", index)
+	}
+	for _, test := range []struct{ name, source, headline, want string }{
+		{
+			name:     "CR LF line endings",
+			source:   "Before.\r\n\r\n<!--x--> `y-z` zqai" + words.String() + " rest\r\n\r\nAfter.",
+			headline: "`y-z` " + marked + words.String(),
+			want:     "<!--x--> `y-z` " + marked + words.String() + " rest",
+		},
+		{
+			name:     "lone carriage returns",
+			source:   "Before" + words.String() + "\r\r<details>\r`y-z` zqai" + words.String() + "\r</details>\r\rAfter.",
+			headline: "`y-z` " + marked + words.String(),
+			want:     "<details>\r`y-z` " + marked + words.String() + "\r</details>",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := SearchSnippet(test.headline, test.source, snippetStart, snippetStop); got != test.want {
+				t.Errorf("SearchSnippet(%q, %q) = %q, want %q", test.headline, test.source, got, test.want)
+			}
+		})
+	}
+}
+
 // A search snippet draws code only at a place its source draws code: a code text the source
 // draws elsewhere is no place of its own. In the first source the fence line stands inside a
 // block of HTML, so the display read draws no code in those lines, while text.CodeRanges reads a
@@ -646,7 +736,7 @@ func TestASearchSnippetReadsAHitThreeTimesAtMost(t *testing.T) {
 			reads := 0
 			got := searchSnippet(test.headline, test.source, snippetStart, snippetStop, func(markdown string) displayPlaces {
 				reads++
-				return readDisplayPlaces(markdown)
+				return readDisplayPlaces(markdown, searchSnippetMode)
 			})
 			if want := SearchSnippet(test.headline, test.source, snippetStart, snippetStop); got != want {
 				t.Fatalf("searchSnippet answered %q where SearchSnippet answers %q", got, want)
