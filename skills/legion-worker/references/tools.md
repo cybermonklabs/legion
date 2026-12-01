@@ -1,6 +1,6 @@
 # Getting the tool your work needs
 
-Read it before you run a build or tests in your pod, read a shared database, reach for a tool the image may not carry, or measure Oh My Pi's binary, and when a test fails in your pod.
+Read it before you run a build or tests in your pod, reach for a tool the image may not carry, or measure Oh My Pi's binary, and when a test fails in your pod.
 
 ## What runs in your pod, and what runs on the pull request
 
@@ -22,10 +22,6 @@ Read it before you run a build or tests in your pod, read a shared database, rea
 - Empty a database by dropping your own schemas and objects, never `public`, which takes `vector` with it.
 - Connection refused: the launcher runs `legion-testpg ensure` every 15 seconds, so wait and retry, and never start a second server. Still refused: report the error, the port and `tail -n 200 "$LEGION_TEST_PG_LOG"` as a fault of the pod. A connect with no `connection received` log line never reached the server: open fewer connections at once.
 - `LEGION_TEST_PG_DSN` unset, with `legion-testpg` on `PATH`: `export LEGION_TESTPG_DIR=$XDG_DATA_HOME/testpg LEGION_TEST_PG_DSN='postgres://legion_test@127.0.0.1:5433/legion_test?sslmode=disable'`, then `legion-testpg ensure`.
-
-## Reading a shared database
-
-Read a database outside your pod only through the read-only route that your deployment's instructions name, with the command they give. Never read it through the session URL that the file `OMP_SESSION_SQL_DSN_FILE` names. Put no credential on a command line, which any process of the pod can read. Keep the read in one read-only transaction with no `COMMIT`: a session-wide setting stays on the pooled backend and fails the next client's writes. If your deployment's instructions name no read-only route, report it as a fault of the deployment.
 
 ## What the image carries
 
