@@ -162,10 +162,7 @@ func TestARevokeAndAPageDecisionOfTheReplacedAccountNeverLeaveADecisionAfterIt(t
 	ctx := context.Background()
 	enrollmentID, key := r.benSession(t, "ben-box")
 	const rounds = 136
-	// lifetime is the grant each round asks for. It moves on after every round, so no ask is handed
-	// the live grant an approved round left, and a round that decided nothing cancels its request,
-	// because requests.Machine.Create refuses a second pending request of the name with another
-	// lifetime (ErrRequestPending); so every round asks on a request of its own.
+	// lifetime is the grant each round asks for.
 	lifetime := 600
 	var decidedFirst, refused int
 	for i := range rounds {
@@ -254,8 +251,7 @@ func headStart(i int) int {
 // decisionHeadStart holds back the revoke of a round by ms milliseconds, the decision's head start.
 // The decision reads its form and checks its token before its transaction starts, so a revoke
 // started with it nearly always takes the person's lock first; a head start lets the decision take
-// the lock first in some rounds, so the order of the two is not the same in every round. The test
-// runs its rounds in eight groups of 17: 14 at head start 0 ms, then one each at 1, 2 and 3 ms.
+// the lock first in some rounds, so the order of the two is not the same in every round.
 func decisionHeadStart(ms int) {
 	testwait.Pause(time.Duration(ms) * time.Millisecond)
 }
