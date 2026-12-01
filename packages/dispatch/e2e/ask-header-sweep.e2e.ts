@@ -25,6 +25,7 @@ import {
   createProject,
   declineAsk,
   getAsk,
+  mintAgentToken,
   patchIssue,
   resolveAsk,
 } from "./api";
@@ -38,6 +39,7 @@ import {
   hostWidth,
   NARROWEST,
   readAtHostWidth,
+  STEP,
   WIDEST,
 } from "./ask-header-reader";
 import {
@@ -48,6 +50,7 @@ import {
   CARD_HEADER,
   containerWidth,
   DEFAULT_FONT,
+  planner,
   resetToPlanner,
   seedAnsweredBlock,
 } from "./ask-header-rows";
@@ -121,8 +124,8 @@ test.beforeEach(resetToPlanner);
 /** The widths a layout switches at, at a root whose `rem` is `rem` px, just under each and at
  *  it: the ask body's widths under which who asked and when stand on a line of their own under
  *  the kind where they do not fit beside it whole (`ASK_BODY_STACKED`) and from which its first
- *  line's end stands beside the words (`ASK_BODY_BESIDE`), and the decision block header's
- *  container size. */
+ *  line's end takes its layout beside the words (`ASK_BODY_BESIDE`), and the decision block
+ *  header's container size. */
 function switchWidths(rem: number): number[] {
   return [
     (ASK_BODY_STACKED / DEFAULT_FONT) * rem,
@@ -288,6 +291,177 @@ test("the Inbox card's header holds its layout from 216 px to its widest, whoeve
       CARD_HEADER,
       "the Inbox card, answered, while the answer changes"
     );
+  } finally {
+    await alice.close();
+  }
+});
+
+/** A question of several sentences, so its words fill every line the card gives them. */
+const LONG_QUESTION =
+  "The mirror replays the ledger on every cold start, and the replay takes about forty minutes on the largest shard. The budget holds until the window closes, but a second replay inside the same window would overrun it. Should the mirror skip the replay when the ledger has not changed since its last snapshot, or replay it anyway and move the window?";
+
+/** Every body width a sweep reads a header at: from `NARROWEST` to `WIDEST`, `STEP` px apart. */
+const SWEPT_WIDTHS = Array.from(
+  { length: (WIDEST - NARROWEST) / STEP + 1 },
+  (_, index) => NARROWEST + index * STEP
+);
+
+/** What an ask card's first line gives its question's words (`wordsFailures`): each width where
+ *  they take neither at least 20rem and half the row beside the end nor the whole row over it
+ *  (`failures`), and each width the end has to share their first line at where it does not
+ *  (`apart`). */
+interface WordsReading {
+  readonly apart: readonly string[];
+  readonly failures: readonly string[];
+}
+
+/**
+ * Reads, in the page, what an ask card's first line (`node`, its `[data-ask-card-row]`) gives the
+ * question's words at each body width of `widths`, and again at each of `besideAt`, sizing the
+ * ask body as a sweep does (`ask-header-reader.ts`'s `readHeader`) and putting the body's own
+ * `style` back afterwards. At each width of `widths` the words either share their first line
+ * with the line's end - the end's top above the words' foot - and take at least 20rem and half
+ * the row, or take the row's whole width with the end under them. At each width of `besideAt`
+ * the end is the one that shares their first line, with the words at least 20rem and half the
+ * row: an end that fits beside them stays there. The row is the body less the bullet's column
+ * beside the words, and is what the words' `50%` basis is read against.
+ */
+function wordsFailures(
+  node: Element,
+  { besideAt, widths }: { besideAt: readonly number[]; widths: readonly number[] }
+): WordsReading {
+  const row = node as HTMLElement;
+  const body = row.closest<HTMLElement>("[data-ask-body]");
+  const words = row.querySelector(":scope > [data-ask-card-words]");
+  const end = row.querySelector(":scope > [data-ask-card-end]");
+  if (!row.matches("[data-ask-card-row]") || body === null || words === null || end === null) {
+    throw new Error("the card's first line draws no row, body, words or end");
+  }
+  const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+  // What the first line draws with the body `width` px wide, the words' and the row's widths
+  // whole px, and how far the end's top stands under the words' foot.
+  const lineAt = (width: number) => {
+    body.style.width = `${width}px`;
+    body.style.maxWidth = "none";
+    body.style.minWidth = "0px";
+    body.style.flex = "none";
+    const line = row.getBoundingClientRect().width;
+    const taken = words.getBoundingClientRect();
+    const under = end.getBoundingClientRect().top - taken.bottom;
+    const least = Math.max(20 * rem, line / 2);
+    return {
+      beside: under < -1,
+      least: Math.round(least),
+      line: Math.round(line),
+      taken: Math.round(taken.width),
+      under: Math.round(under),
+      whole: Math.abs(taken.width - line) <= 1,
+      wide: taken.width >= least - 1,
+    };
+  };
+  // Run in the page by `evaluate`: the body's own style, kept so the sweep can put it back.
+  const style = body.getAttribute("style");
+  try {
+    const failures = widths.flatMap((width) => {
+      const at = lineAt(width);
+      if (at.beside) {
+        return at.wide
+          ? []
+          : [
+              `${width} px: beside the end the words take ${at.taken} px, under the ${at.least} px of 20rem and half the ${at.line} px row`,
+            ];
+      }
+      return at.whole
+        ? []
+        : [
+            `${width} px: over the end's line the words take ${at.taken} px of the ${at.line} px row`,
+          ];
+    });
+    const apart = besideAt.flatMap((width) => {
+      const at = lineAt(width);
+      return at.beside && at.wide
+        ? []
+        : [
+            `${width} px: the end's top stands ${at.under} px under the words' foot, the words ${at.taken} px of the ${at.line} px row, where 20rem and half the row is ${at.least} px`,
+          ];
+    });
+    return { apart, failures };
+  } finally {
+    if (style === null) body.removeAttribute("style");
+    else body.setAttribute("style", style);
+  }
+}
+
+/**
+ * The Inbox card's header for an agent that acts for a person, at every width a sweep reads it
+ * at: under 260 px of body up to 3 lines, and from there 1 to 2, as every card's (`CARD_HEADER`).
+ * With the " (for alice)" suffix, the asker's name, the suffix and the live link take a line of
+ * their own under the kind, the name wrapping onto a second line before it is cut, and the time
+ * takes the line under them. The sweeps measured those 3 lines at 216-220 px of body with the
+ * desktop's boxes and at 216-256 px with a phone's.
+ */
+const OWNED_CARD: Drawn = {
+  ...CARD_HEADER,
+  lines: [
+    [260, 1, 2],
+    [0, 1, 3],
+  ],
+};
+
+/**
+ * The Inbox card's first line for a long question, at each width a sweep reads, asked twice: by
+ * an agent session whose end is long - the long-titled session's role control (˅), whom it acts
+ * for (" (for alice)", its write made through alice's personal token), its live link, the time
+ * and the label - and by a person, bob, whose end is short: his name, the time and the label.
+ * From 32rem of body the words take at least 20rem and half the row, and where the end does not
+ * fit beside that it stands on the line under them, the words across the row's whole width;
+ * under 32rem the end stands under the words at every width. The short end fits beside the words
+ * at `WIDEST`, and stands there. The row is the body less the bullet's column beside the words,
+ * and the words' "full width" and "half" are read against it, as their `50%` basis is. Each
+ * card's header holds the sweep's rules at the same widths (`OWNED_CARD`, `PERSON_CARD`).
+ */
+// SLOW(>=2s): two asks seeded, one through a personal token, the Inbox loaded once, and each
+// first line read at 187 widths twice: the question's words beside the end, then the sweep's rules.
+test("the Inbox card's question keeps at least 20rem and half its body beside a long header end, or takes the body's full width with the end under it, from 216 px to its widest @phone", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Long header end" });
+  const token = await mintAgentToken("ask-header-sweep", "alice");
+  const owned = await createAsk(issue.key, { question: LONG_QUESTION }, { ...asker, token });
+  const person = await createAsk(issue.key, { question: LONG_QUESTION }, { login: "bob" });
+  const { alice, page } = await alicePage(browser);
+  try {
+    await page.goto("/");
+    const ownedHeader = (await askCard(page, owned.id)).locator("[data-ask-header]").first();
+    const asked = ownedHeader.locator("[data-ask-card-asked]");
+    await expect(asked.locator("button[aria-expanded]")).toBeVisible();
+    await expect(asked).toContainText(`${planner.title} (for alice)`);
+    await expect(asked.locator('a[aria-label^="Open live conversation"]')).toBeVisible();
+    const long = await ownedHeader.evaluate(wordsFailures, { besideAt: [], widths: SWEPT_WIDTHS });
+    expect.soft(long.failures, "the Inbox card's question beside its long end").toEqual([]);
+    await holds(
+      ownedHeader,
+      OWNED_CARD,
+      "the Inbox card, a long question asked by a long-named agent"
+    );
+
+    const personHeader = (await askCard(page, person.id)).locator("[data-ask-header]").first();
+    await expect(personHeader.locator("[data-ask-asker-name]")).toHaveText("bob");
+    const short = await personHeader.evaluate(wordsFailures, {
+      besideAt: [WIDEST],
+      widths: SWEPT_WIDTHS,
+    });
+    expect
+      .soft(short.failures, "the Inbox card's question beside a person's short end")
+      .toEqual([]);
+    expect
+      .soft(
+        short.apart,
+        `the Inbox card's question at ${WIDEST} px, with a person's short end beside it`
+      )
+      .toEqual([]);
+    await holds(personHeader, PERSON_CARD, "the Inbox card, a long question asked by a person");
   } finally {
     await alice.close();
   }
@@ -494,8 +668,8 @@ test("the margin card's header from its width at a 1280 px window up, for an age
 });
 
 /** The widest column the narrowed margin's row widens the margin to with its handle: past the
- *  column whose ask body is 32rem (`ASK_BODY_BESIDE`), where the line's end stands beside the
- *  question's words, at a 1280 px window. */
+ *  column whose ask body is 32rem (`ASK_BODY_BESIDE`), where the line's end takes its layout
+ *  beside the question's words, at a 1280 px window. */
 const WIDENED_MARGIN = 616;
 
 /** The gap the label and the copy control keep from what they follow on the first line, in px:

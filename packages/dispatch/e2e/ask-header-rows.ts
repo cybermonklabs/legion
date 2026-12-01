@@ -57,8 +57,10 @@ export function containerWidth(name: string, rem = DEFAULT_FONT): number {
  *  (`--container-ask-block-line`, 36rem). */
 const ASK_BLOCK_LINE = containerWidth("ask-block-line");
 /** From this width of the ask body the end of its first line - the kind, who asked and when,
- *  the state label and the copy control - stands beside the question's words, on one line; below
- *  it, under them (`@container/ask-body` and `@max-[32rem]/ask-body` in
+ *  the state label and the copy control - keeps the layout it takes beside the question's words:
+ *  beside them where it fits beside their 20rem and half the row, and on the line under them
+ *  where it does not. Below it the end stands under the words in its narrow layouts
+ *  (`@container/ask-body` and `@max-[32rem]/ask-body` in
  *  `web/src/features/ask-body/AskHeader.tsx`). */
 export const ASK_BODY_BESIDE = 32 * DEFAULT_FONT;
 /** Under this width of the ask body, where something leads the end of its first line (the kind),

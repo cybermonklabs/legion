@@ -167,11 +167,12 @@ export interface AskBodyProps {
  * An open ask is root R34's row, as the new issue page draws a question's (`NodeRow.tsx`): a
  * bullet in the question's colour, then the question's words, with the kind, who asked and when,
  * the state label and the copy control at the right end of their first line, or under the words
- * in a body narrower than 32rem (`AskHeader`, the one header every place draws an ask's fields
- * through), and under the words everything else the body draws. In a document's ask block the
- * block's frame draws the question and its kind, so the body draws neither, and no bullet; its
- * first line keeps who asked and when. The answer box always stands in place under the options,
- * in the ask's one answer area (`AskAnswerArea`).
+ * in a body narrower than 32rem and wherever they do not fit beside the words' 20rem and half
+ * the row (`AskHeader`, the one header every place draws an ask's fields through), and under the
+ * words everything else the body draws. In a document's ask block the block's frame draws the
+ * question and its kind, so the body draws neither, and no bullet; its first line keeps who asked
+ * and when. The answer box always stands in place under the options, in the ask's one answer area
+ * (`AskAnswerArea`).
  *
  * It sends no request of its own: it draws from the ask its caller hands it and the form
  * (`useAskAnswerForm`), and a control reads only when the reader presses it or reaches for it
@@ -577,7 +578,9 @@ export function AskBody({
       {/* The one header every place draws an ask's fields through, on the first line of the ask's
           row, as the new issue page draws a question's (`NodeRow.tsx`): the question's words, and
           at the right end of their first line the kind, who asked and when, the state label and
-          the copy control. */}
+          the copy control. From 32rem of body the words take at least 20rem and half the row
+          (`basis-[max(20rem,50%)]`) and grow into the room the end leaves them; where the end does
+          not fit beside that, it stands on the line under them (`CardAskHeader`). */}
       <AskHeader
         agentNames={agentNames}
         ask={displayedAsk}
@@ -589,7 +592,8 @@ export function AskBody({
       >
         {inBlock ? null : (
           <div
-            className={`min-w-0 flex-1 text-[15px] leading-relaxed font-medium @max-[32rem]/ask-body:basis-full ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`}
+            className={`min-w-0 grow basis-[max(20rem,50%)] text-[15px] leading-relaxed font-medium @max-[32rem]/ask-body:basis-full ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`}
+            data-ask-card-words=""
           >
             {renderText({
               markdown: displayedAsk.question,

@@ -22,6 +22,7 @@ import {
   listComments,
   listMyAnswers,
 } from "./api";
+import { DEFAULT_FONT } from "./ask-header-rows";
 import {
   ASK_TODAY,
   type AskTodayDecision,
@@ -289,8 +290,10 @@ async function readFirstLine(
 }
 
 /** An open ask's first line: the kind, the asker and the time, in that order, after the words. A
- *  wide body draws them beside the words' first line; a narrow one (`Surface.stacked`) under the
- *  words, from the words' left edge, with the asker and the time on one line. */
+ *  wide body draws them beside the words' first line where they fit beside the words' 20rem and
+ *  half the row, and on the line under the words, the words across the whole row, where they do
+ *  not; a narrow one (`Surface.stacked`) under the words, from the words' left edge, with the
+ *  asker and the time on one line. */
 async function expectRow(
   body: Locator,
   question: string,
@@ -301,22 +304,56 @@ async function expectRow(
   const kind = body.getByText(KIND).first();
   const author = body.getByText(authorName, { exact: true }).first();
   const time = body.locator("time").first();
+  // The words' own column, and the row it shares with the line's end (`CardAskHeader`).
+  const column = body.locator("[data-ask-card-words]").first();
+  const row = body.locator("[data-ask-card-row]").first();
   for (const part of [words, kind, author, time]) await expect(part).toBeVisible();
   // One read of one layout: the visibility waits above say each part is drawn, not that the rows
-  // above the ask will not move before a later read.
-  const { first, parts: boxes, words: wordsBox } = await readFirstLine(words, [kind, author, time]);
+  // above the ask will not move before a later read, and that one layout says whether the line's
+  // end stands beside the words or under them.
+  const {
+    first,
+    parts,
+    words: wordsBox,
+  } = await readFirstLine(words, [kind, author, time, column, row]);
+  const boxes = parts.slice(0, 3);
+  const [, , , columnBox, rowBox] = parts;
   if (!stacked) {
-    let right = first.right;
-    for (const box of boxes) {
-      expect(box.y, "first-line metadata sits under the words").toBeLessThan(first.bottom);
-      expect(box.y + box.height, "first-line metadata sits above the words").toBeGreaterThan(
-        first.top
-      );
+    // From 32rem of body the words take at least 20rem and half the row (`AskBody.tsx`'s
+    // `basis-[max(20rem,50%)]`): the line's end stands beside their first line where it fits
+    // beside that, and on the line under them, the words across the whole row, where it does not.
+    const beside = boxes.every((box) => box.y < first.bottom && box.y + box.height > first.top);
+    if (beside) {
       expect(
-        box.x,
-        "first-line metadata sits left of the words or out of order"
-      ).toBeGreaterThanOrEqual(right - 1);
-      right = box.x + box.width;
+        columnBox.width,
+        "the words beside the line's end take at least 20rem and half the row"
+      ).toBeGreaterThanOrEqual(Math.max(20 * DEFAULT_FONT, rowBox.width / 2) - 1);
+      let right = first.right;
+      for (const box of boxes) {
+        expect(
+          box.x,
+          "first-line metadata sits left of the words or out of order"
+        ).toBeGreaterThanOrEqual(right - 1);
+        right = box.x + box.width;
+      }
+      return;
+    }
+    expect(
+      Math.abs(columnBox.width - rowBox.width),
+      "the words over the line's end take the whole row"
+    ).toBeLessThanOrEqual(1);
+    for (const [index, box] of boxes.entries()) {
+      expect(
+        box.y,
+        "first-line metadata under the words starts above their foot"
+      ).toBeGreaterThanOrEqual(columnBox.y + columnBox.height - 1);
+      const previous = boxes[index - 1];
+      if (previous === undefined) continue;
+      const sameLine = box.y < previous.y + previous.height && previous.y < box.y + box.height;
+      const inOrder = sameLine
+        ? box.x >= previous.x + previous.width - 1
+        : box.y >= previous.y + previous.height - 1;
+      expect(inOrder, "first-line metadata under the words runs out of order").toBe(true);
     }
     return;
   }

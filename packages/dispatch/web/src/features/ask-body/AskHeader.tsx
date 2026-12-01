@@ -195,12 +195,13 @@ interface AskHeaderAsker {
  * Each place keeps its own layout. The ask body's first line is drawn as the new issue page draws
  * a question's row (`NodeRow.tsx`): the question's words, which the host passes as
  * `children`, and at the right end of their first line the kind, who asked and when, then the
- * state label and the copy control; in a body narrower than 32rem that end stands under the
- * words. A record draws its anchor and the host's parts (`children`) above its one line,
- * "Asked … · Answered by …", which the label opens and the copy control ends. A block has no
- * content of its own, and its header is all it draws. The parts that are one place's alone - the
- * first line's kind, the records' own sentences, the block's `Decision`, "Answered by" and
- * `Copied from` - come in through `leading` and `trailing`.
+ * state label and the copy control; in a body narrower than 32rem, and wherever it does not fit
+ * beside the words' 20rem and half the row, that end stands under the words. A record draws its
+ * anchor and the host's parts (`children`) above its one line, "Asked … · Answered by …", which
+ * the label opens and the copy control ends. A block has no content of its own, and its header is
+ * all it draws. The parts that are one place's alone - the first line's kind, the records' own
+ * sentences, the block's `Decision`, "Answered by" and `Copied from` - come in through `leading`
+ * and `trailing`.
  *
  * The state label is drawn at every place, as text, and its words are one function of where the
  * ask stands (`askStateLabel`): `Open`, `Answered`, and for a resolved ask the word naming how it
@@ -557,8 +558,10 @@ const NARROW = {
  * own comment below says. The rule reads the body's own box (`@container/ask-body` on the ask
  * body's root), never the window's: at 1440 px the margin's body is about 320 px wide, and beside
  * the words there the end left them some 90 px, which broke a word such as "troubleshooting"
- * over two lines, and the asker's name a few letters. Beside the words the end takes up to three
- * quarters of the row, so a body of 32rem still leaves the words a column of some 270 px. Who
+ * over two lines, and the asker's name a few letters. From 32rem the words take at least 20rem
+ * and half the row, and the end, at most three quarters of the row, stands beside them where it
+ * fits beside that and on the line under them where it does not: beside them, a long end would
+ * leave a 640 px body's words a column of some 150 px, one to three words a line. Who
  * asked and when are one part, narrow and wide (`data-ask-card-asked`): the time never stands
  * apart from who asked. Outside `NoTooltips` the time is held whole and the asker's name gives up
  * the width the time needs, down to its floor, before the time moves under it; inside, the time
@@ -571,12 +574,12 @@ const NARROW = {
  * copy control stand on a line that tall, who asked and when take it as their own line's height,
  * and the kind leaves above its words half of what it leaves of that height. So the kind, who
  * asked, the time and the label stand on one baseline beside the box: a 24 px line beside a
- * 32 px box put the label's words 4 px under the name's, 10 px beside a 44 px box. Beside the
- * question's words (from 32rem) the row stands its two parts on their first baseline
- * (`items-baseline`): the question's first line moves down to the end's words, 3 px beside a
- * 32 px box and 9 px beside a 44 px one, rather than the end's words standing that far under
- * it. Each dot between two parts belongs to the part after it (`SEPARATOR`), so a part that
- * moves to a line of its own never leaves a bare dot behind it or starts its line with one.
+ * 32 px box put the label's words 4 px under the name's, 10 px beside a 44 px box. Where the
+ * question's words and the end share a line (from 32rem) the row stands them on their first
+ * baseline (`items-baseline`): the question's first line moves down to the end's words, 3 px
+ * beside a 32 px box and 9 px beside a 44 px one, rather than the end's words standing that far
+ * under it. Each dot between two parts belongs to the part after it (`SEPARATOR`), so a part
+ * that moves to a line of its own never leaves a bare dot behind it or starts its line with one.
  */
 function CardAskHeader({
   agentNames = "live",
@@ -674,13 +677,13 @@ function CardAskHeader({
   const labelled = label !== null || facts.provenance;
   // The copy control, which an ask with no route of its own does not draw (`itemRoute`): the
   // room under 32rem keeps a box for it only where it is drawn. A failed copy's words take a
-  // line of their own under the row's first line: the row wraps while they show, and the
-  // words beside the end take no room of their own (`flex-1`, a zero basis), so its first line
-  // is the one it draws without them.
+  // line of their own under the row's other lines (`basis-full`): the row wraps at every width,
+  // and the line is out of the layout while it is empty, so the row's other lines are the ones it
+  // draws without them.
   const { copy, failureLine } = useCopyControl(facts, "shrink-0", "mt-1 basis-full");
   return (
     <div
-      className="flex items-baseline justify-end gap-x-3 has-[>[data-ask-copy-failure]:not(:empty)]:flex-wrap @max-[32rem]/ask-body:flex-wrap @max-[32rem]/ask-body:justify-start"
+      className="flex flex-wrap items-baseline justify-end gap-x-3 @max-[32rem]/ask-body:justify-start"
       data-ask-card-row=""
       {...facts.attributes}
     >
@@ -692,15 +695,20 @@ function CardAskHeader({
           padding 4 px, so a margin card's 297 px holds the whole line with any time its short
           form says in its first year ("45m ago", "23h ago", "1d ago", "1mo ago").
 
-          From 32rem of body, beside the words, the two parts stand side by side, who asked and
-          when laid out from the least they take (`basis-[min-content]`) and grown to what they
-          hold (`max-w-max`): the asker's name gives up width first, down to its floor, and only
-          then does the time move under the name. The asker's part has no `min-w-0`: it never
+          From 32rem of body the row wraps by what it holds: the words take at least 20rem and
+          half the row (`basis-[max(20rem,50%)]`, `AskBody.tsx`) and grow into the room the end
+          leaves them, and where the end does not fit beside that it moves to the line under
+          them, where the words take the row's whole width. The end keeps one layout on either
+          line: as wide as what it holds, at most three quarters of the row (`max-w-[75%]`), at
+          the row's right (`justify-end`). Its two parts stand side by side, who asked and when
+          laid out from the least they take (`basis-[min-content]`) and grown to what they hold
+          (`max-w-max`): the asker's name gives up width first, down to its floor, and only then
+          does the time move under the name. The asker's part has no `min-w-0`: it never
           shrinks below what its name's floor, its control and its live link take, so none of
           them is drawn over another. Where nothing leads (a decision block's card, whose frame
-          draws the kind) that is the layout at every width: who asked holds the copy control's
-          line, and under 32rem the label follows them where they fit beside it
-          (`justify-start`).
+          draws the kind, and no words) that is the layout at every width: who asked holds the
+          copy control's line, from 32rem the end stands alone at the row's right, and under
+          32rem the label follows who asked and when where they fit beside it (`justify-start`).
 
           Under 32rem, where something leads, the label and the copy control are drawn over an
           empty box at the right of the first line, as wide as they are (`aria-hidden`, its words
