@@ -1852,8 +1852,10 @@ func restartStampedBackwardWindow(t *testing.T) Window {
 }
 
 // restartStampedBackwardRecord is the record of restartStampedBackwardWindow, unbuilt, for a window
-// that adds to it.
-func restartStampedBackwardRecord(t *testing.T) *windowBuilder {
+// that adds to it. Each of inLag writes more of the record between the restart's todo and the
+// daemon's leave of ACME-1, which Dispatch stamps while the record's daemon reads its stream behind
+// it.
+func restartStampedBackwardRecord(t *testing.T, inLag ...func(b *windowBuilder)) *windowBuilder {
 	b := newWindowBuilder(t, clock(9, 0), clock(11, 0))
 	b.reaches(3 * time.Hour)
 	b.capped(1)
@@ -1863,6 +1865,9 @@ func restartStampedBackwardRecord(t *testing.T) *windowBuilder {
 	written := clock(10, 0).Add(200 * time.Microsecond)
 	b.daemonWrites(written, "ACME-1", "backlog")
 	b.daemonWritesStamped(written, clock(10, 0).Add(100*time.Microsecond), "ACME-1", "todo")
+	for _, write := range inLag {
+		write(b)
+	}
 	b.leaves(restartLeft, "ACME-1", "backlog")
 	b.issue("ACME-1").generation++
 	b.rootPromoted(restartLeft, "ACME-2")
@@ -1926,6 +1931,84 @@ func TestARestartedRootsNextSlotIsTheFirstStartOfItsNewRun(t *testing.T) {
 	}
 }
 
+// A todo that waits for its issue's leave waits on through a later issue event that leaves the
+// issue todo (traceBuilder.maybeEnter): the record's daemon, reading Dispatch's stream behind it,
+// can write the leave the restart's backlog caused after Dispatch stamped a person's edit of the
+// issue, and it applies the todo, and the edit after it, only once it has applied that leave. The
+// test reads the trace of restartStampedBackwardWindow with a person's new title of ACME-1 at
+// 10:00:00.25, ACME-1 still todo, between the restart's todo and the daemon's leave at 10:00:00.3:
+// ACME-1's entry at 10:03 is its next one, at its leave, at generation 2, and its first start in
+// the window is its slot of 10:03, as without the edit. It fails where the edit ends the todo's
+// wait, for which ACME-1 enters no run after its leave.
+func TestARestartedRootEntersAgainThroughAnEditBeforeItsLeave(t *testing.T) {
+	t.Parallel()
+	window := restartStampedBackwardRecord(t, func(b *windowBuilder) {
+		b.edit(clock(10, 0).Add(250*time.Millisecond), "ACME-1", func(issue *builtIssue) { issue.Title = "Export the widget list by shelf" })
+	}).build()
+	trace, err := BuildTrace(window)
+	if err != nil {
+		t.Fatalf("build the trace: %v", err)
+	}
+	iss := trace.Issues["ACME-1"]
+	if entry := iss.entryAt(clock(10, 3)); entry == nil || !entry.At.Equal(restartLeft) || entry.Generation != 2 {
+		t.Errorf("the trace reads ACME-1's entry at 10:03 as %+v, want its entry at its leave at %s, at generation 2", entry, stamp(restartLeft))
+	}
+	if start, began := firstStartIn(iss, window.From); !began || !start.Equal(clock(10, 3)) {
+		t.Errorf("the trace reads ACME-1's first start in the window as %s (%t), want 10:03, the first slot of the run its restart begins",
+			stamp(start), began)
+	}
+}
+
+// setBackThenUnlabelledWindow is a window from 09:00 to 11:00 recorded under main, its inputs
+// reaching back to the daemon's boot at 08:00, in which a todo the daemon writes back is followed
+// by an edit that leaves the issue todo, and then by a leave at todo. ACME-1, a root promoted at
+// 08:05, stands at admitted with its architect at work. At 10:10 its architect closes it done,
+// which the record's daemon sets back (workflow's sessionStatusWrite): no leave follows, and its
+// session writes todo again 0.33 s later. At 10:12 a person takes the legion label off, ACME-1
+// still todo, and the record's daemon takes ACME-1 out of the workflow at that status at
+// 10:12:00.25. Nothing of ACME-1 follows.
+func setBackThenUnlabelledWindow(t *testing.T) Window {
+	b := newWindowBuilder(t, clock(9, 0), clock(11, 0))
+	b.reaches(time.Hour)
+	b.boot(clock(8, 0))
+	promotedRoot(b, clock(8, 5), "ACME-1", "a1")
+	b.changed(clock(10, 10), "ACME-1", b.session("ACME-1", claim.RoleArchitect), setStatus(record.DoneStatus))
+	b.daemonWrites(clock(10, 10).Add(330*time.Millisecond), "ACME-1", "todo")
+	b.edit(clock(10, 12), "ACME-1", func(issue *builtIssue) { issue.Labels = nil })
+	b.leaves(unlabelledLeft, "ACME-1", "todo")
+	return b.build()
+}
+
+// unlabelledLeft is the moment the record's daemon writes ACME-1's leave in
+// setBackThenUnlabelledWindow, at todo, after the person took its label off at 10:12.
+var unlabelledLeft = clock(10, 12).Add(250 * time.Millisecond)
+
+// A todo that waits for its issue's leave enters the issue at a leave only where that leave is at
+// the status of the issue event before the todo, the event whose leave the todo waits for
+// (traceBuilder.left): the daemon's leave of an issue an issue event took out of the workflow
+// names that event's status. The test reads setBackThenUnlabelledWindow's trace: the todo the
+// daemon wrote back after the architect's done waits on through the person's edit, which leaves
+// ACME-1 todo, but the leave at 10:12:00.25 is at todo, not at the done, and makes no entry, so
+// ACME-1 stands in no phase from then on. It fails where the todo enters at any leave, for which
+// that leave enters ACME-1 again, at admitted, to the window's end.
+func TestASetBackTodoEntersNothingAtALeaveOfAnotherStatus(t *testing.T) {
+	t.Parallel()
+	trace, err := BuildTrace(setBackThenUnlabelledWindow(t))
+	if err != nil {
+		t.Fatalf("build the trace: %v", err)
+	}
+	iss := trace.Issues["ACME-1"]
+	if leaves := iss.Leaves; len(leaves) != 1 || !leaves[0].At.Equal(unlabelledLeft) {
+		t.Fatalf("the trace reads ACME-1's leaves as %+v, want one at %s", leaves, stamp(unlabelledLeft))
+	}
+	if i := slices.IndexFunc(iss.Entries, func(entry Entry) bool { return !entry.At.Before(unlabelledLeft) }); i >= 0 {
+		t.Errorf("the trace enters ACME-1 at %s, after its leave at %s, want no entry after it", stamp(iss.Entries[i].At), stamp(unlabelledLeft))
+	}
+	if visit := iss.openVisit(); visit != nil || iss.visitAt(clock(10, 30)) != nil {
+		t.Errorf("the trace holds ACME-1 in %+v after its leave at %s, want it in no phase", visit, stamp(unlabelledLeft))
+	}
+}
+
 // setBackThenShelvedWindow is a window from 09:00 to 11:00 recorded under main, its inputs reaching
 // back to the daemon's boot at 08:00, in which a todo the daemon writes back is followed by another
 // issue event before the issue's leave. ACME-2, a root promoted at 08:05, plans from 08:20 through
@@ -1952,9 +2035,10 @@ func setBackThenShelvedWindow(t *testing.T) Window {
 // the leave its session's backlog at 10:15 causes.
 var shelvedLeft = clock(10, 15).Add(250 * time.Millisecond)
 
-// The leave of an issue belongs to the issue's last issue event before it, and a todo enters the
-// issue after that leave only where it is that event (traceBuilder.maybeEnter): a later issue event
-// of the issue before the leave ends the todo's wait for a leave, whatever it is. The test reads
+// The leave of an issue belongs to the issue's last issue event before it that took it out of
+// todo, and a todo enters the issue after that leave only where no such event follows it
+// (traceBuilder.maybeEnter): a later issue event of the issue before the leave that takes it out of
+// todo ends the todo's wait for a leave. The test reads
 // setBackThenShelvedWindow's trace: the todo the daemon wrote back after the architect's done is
 // followed by the backlog, whose leave at 10:15:00.25 makes no entry, and ACME-1 stands in no
 // phase from then on. It fails where the todo waits on through the backlog, read right after an

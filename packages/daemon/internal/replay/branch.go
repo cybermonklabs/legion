@@ -16,9 +16,9 @@ type Branch struct {
 	// Name is "main" or "main+<knob>=<value>", the main branch with one knob changed, or with
 	// several, each "+<knob>=<value>" in turn (BranchNamed).
 	Name string `json:"name"`
-	// Timing is when a link removal, a child moved out, a gate closing and an outside blocker's
-	// close happen in the replay: "wall", at their recorded time, or "offset", at their recorded
-	// offset from the start of the wait they end (assumption 4).
+	// Timing is when a link removal, a child moved out and an outside blocker's close happen in
+	// the replay: "wall", at their recorded time, or "offset", at their recorded offset from the
+	// start of the wait they end (assumption 4).
 	Timing string `json:"timing"`
 	// Answer is when a person answers: "wall" or "offset", as Timing (assumption 5).
 	Answer string `json:"answer"`

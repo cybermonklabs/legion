@@ -2275,7 +2275,7 @@ A result that rests on a knob runs under each value of that knob, so that you re
 
 | Knob | Values, the main branch's first | What it decides | Assumption |
 | --- | --- | --- | --- |
-| `timing` | `offset`, `wall` | When a link's removal, a child's move out, a gate's closing and an outside blocker's close happen, at their recorded offset from the start of the wait that they end, or at their recorded time. | 4 |
+| `timing` | `offset`, `wall` | When a link's removal, a child's move out and an outside blocker's close happen, at their recorded offset from the start of the wait that they end, or at their recorded time. | 4 |
 | `answer` | `offset`, `wall` | When a person answers an ask or reviews a spec version, at the recorded offset from the question, or at the recorded time. | 5 |
 | `afterSendBack` | `recorded`, `less-slot-wait` | How long the first work after a send-back takes, its recorded length, or that length less its recorded wait for a slot. | 13 |
 | `firstStarts` | `recorded`, `rank` | The order of first starts, the order in which the record started the issues in the window, or the board's rank. | 36 |
@@ -2645,7 +2645,7 @@ For each phase, the share of the stretches that span a boot and end in a conflic
 For each release part and each day, the share of the merging stretches that end in a conflict, in a window of the same releases, tests the piece terms.
 The number of recorded loops that a run passes over and the number that it adds, over the seeds, show how far the draws move the record's loops.
 
-### Assumption 4: A link removal, a child moved out, a gate closing and an outside blocker's close happen at their recorded time, or at their recorded offset from the wait's start
+### Assumption 4: A link removal, a child moved out and an outside blocker's close happen at their recorded time, or at their recorded offset from the wait's start
 
 Doubtful, and the direction is unknown.
 The tool runs both as branches.
@@ -2653,7 +2653,9 @@ The tool runs both as branches.
 The start of the wait is the replay's own start of the same wait.
 A link wait starts at the latest of the waiting issue's first slot in its run, the link's addition and what began the wait in the record, each where the replay applies or makes it: a blocker's reopen, the link's addition while the issue was started, or the issue's move into a phase where a wait on another issue counts from one where none does, such as a send-back from accepting, which is the replay's move in the same place among such moves of the issue's run.
 A children wait starts where the replay's admission pass judges the parent waiting for its children, the wait in the same place among the children waits of the parent's run: the first, and each that begins again in the same visit with no line of its own.
+An event that ends a wait that began before the window's start enters at its recorded time, and an event before the start that a later wait began on, a link added then, counts at its recorded time, since the replay's course before the start is the record's.
 An event whose wait the replay never begins enters at its recorded time where the waiting issue never starts, and otherwise takes no place, which `run.json` counts in `divergence.unanchored`.
+A gate's closing is no such event: the new version of the spec that closes it enters as every other event of its writer does.
 Under the rule that made the record, both give the record's times.
 
 **Evidence in a recorded window.** _The events that end each wait, and who made them._

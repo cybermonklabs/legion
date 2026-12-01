@@ -48,6 +48,7 @@ This file gives the conventions every window is written and worked by, once: the
 | `blocker-reopens-after-start` | a link wait that a blocker's reopen begins after its waiting issue started ends at its recorded offset from the reopen | `main` |
 | `child-moved-back-under` | a children wait that begins again in the same visit, with no line, ends at its recorded offset from its own start | `main` |
 | `link-wait-begun-by-a-send-back` | a link wait that a send-back into implementing begins, on a link added in accepting, ends at its recorded offset from the send-back | `main` |
+| `link-from-before-the-window` | a link wait that begins inside the window on a link added before its start ends at its recorded offset from the wait's start | `main` |
 
 The three windows of R10, the start of a P0 issue outside the cap, run it under `main`, which starts a P0 issue outside the cap since cybermonklabs/legion#5488.
 They and the five windows of the priority Dispatch resolves below also ran it under `p0-at-once`, the candidate that started a P0 issue outside the cap before that change; once `main` was that rule in every choice but its name, the repository kept `p0-at-once` no more, and its rows went from each `expect.json`, each the same as the row under `main` but for the rule's name.
@@ -113,7 +114,7 @@ The two may differ by the reconstruction error the tool reports; these windows h
 
 - Every window is one day, 2001-03-05 (`clock-far-from-now` too), a few hours long, with an admission cap of 1 to 3 (43 in `forty-two-more-in-flight`), so each value is a sum of a few whole minutes.
   Most windows start at the daemon's boot, with an empty start state.
-  The conflict windows in accepting and retro and the signal window with a crossing start after boot and seed the state from the earlier record.
+  The conflict windows in accepting and retro, the signal window with a crossing and `link-from-before-the-window` start after boot and seed the state from the earlier record.
 
 - Issue keys are `ACME-<n>`.
   `ACMEAUX-<n>` are synthetic issues of a different project: a blocker in `signal-crosses-with-no-event`, and the Dispatch parents of roots handed to Legion in the four windows of spec v36's R10.
@@ -189,14 +190,16 @@ The two may differ by the reconstruction error the tool reports; these windows h
 
 "The branches" of `replay.md` names each knob and its values; these windows run them so:
 
-- `Timing` (assumption 4) places a link's removal, a child moved out, a gate's closing and the close of an outside blocker (an issue Legion does not work, of this project or another).
+- `Timing` (assumption 4) places a link's removal, a child moved out and the close of an outside blocker (an issue Legion does not work, of this project or another).
   Under `wall` each happens at its recorded time.
   Under `offset` each happens at the replay's start of the wait it ends plus its recorded offset from the record's start of that wait.
   The wait's start is its anchor, the replay's own start of the same wait.
   A link wait, which a link's removal or an outside blocker's close ends, starts at the latest of the waiting issue's first slot of its run, the link's addition and what began the wait in the record, each at the replay's moment of it: a blocker's reopen (`blocker-reopens-after-start`), the link's addition while the issue was started, or the issue's move into a phase where a wait on another issue counts from one where none does, such as a send-back from accepting (`link-wait-begun-by-a-send-back`), which is the replay's move of the same place among such moves of the issue's run.
   A children wait, which a child moved out ends, starts where the replay's pass judged the parent waiting for its children, the wait of the same place among the children waits of the parent's run: the first at its line, the later of the gate's opening and the child's filing, and each that begins again in the same visit, with no line, at the pass that began it (`child-moved-back-under`).
-  An event that ends no wait in the record happens at its recorded time, and so does one that ends a link wait of an issue the replay never starts; one whose wait the replay never begins otherwise takes no place, and the run counts it in `divergence.unanchored`.
+  An event that ends no wait in the record, or a wait that began before the window's start, happens at its recorded time, and so does one that ends a link wait of an issue the replay never starts; one whose wait the replay never begins otherwise takes no place, and the run counts it in `divergence.unanchored`.
+  What a wait began on before the window's start, a link added then, counts at its recorded time, since the replay's course before the start is the record's (`link-from-before-the-window`).
   A Legion blocker's own `done` is no timed event: it is the replay's own merge of that blocker.
+  Nor is a gate's closing: the new version of the spec that closes it enters as every other event of its writer does.
 
 - `Answer` (assumption 5) places a person's answer to an ask and a person's review of a spec version.
   Under `wall` it happens at its recorded time;

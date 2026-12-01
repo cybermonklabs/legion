@@ -52,7 +52,7 @@ var Assumptions = []Assumption{
 		Text:      "Send-backs keep their count, cause and length except where a conflict branch changes them. Main keeps recorded conflicts. The git branch uses stored verdicts when it can, and the drawn branch uses the generator.",
 		Direction: "A missed conflict favours the rule that caused it. The generator draws once per live stretch, using its phase, boot, release part and touching merges. With git input, a stretch without a touching merge draws no conflict. Repositories without git input keep the fit and count of all merges inside the stretch."},
 	{Number: 4,
-		Text:      "A link removal, a child moved out, a gate closing and an outside blocker's close happen at their recorded time, or at their recorded offset from the wait's start.",
+		Text:      "A link removal, a child moved out and an outside blocker's close happen at their recorded time, or at their recorded offset from the wait's start.",
 		Direction: "Doubtful, and the direction is unknown. The tool runs both as branches."},
 	{Number: 5,
 		Text:      "A person answers at the recorded time, or at the recorded offset.",

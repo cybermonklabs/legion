@@ -756,7 +756,7 @@ func readTrace(w Window) (Trace, []LogLine, []readEvent, error) {
 		treeEntered:   map[string]bool{},
 		named:         map[entryRef]bool{},
 		parked:        map[string]uint64{},
-		awaitingLeave: map[string]DispatchEvent{},
+		awaitingLeave: map[string]awaitedLeave{},
 		reentering:    map[string]reentry{},
 		sessions:      map[string][]RecordedSession{},
 		posts:         map[string][]time.Time{},
@@ -860,10 +860,10 @@ type traceBuilder struct {
 	parked map[string]uint64
 	// awaitingLeave is, by issue, a todo read while the issue stood in a visit, right after an
 	// issue event of it that took it out of the workflow, which waits for the daemon's leave of it
-	// while it is the issue's last issue event (maybeEnter); reentering is, by issue, such a todo
-	// whose leave the trace has read, which enters the issue once the leave's lines are read
-	// (reenter).
-	awaitingLeave map[string]DispatchEvent
+	// at that event's status while no later issue event of it takes it out of todo and its phase
+	// makes no move (maybeEnter); reentering is, by issue, such a todo whose leave the trace has
+	// read, which enters the issue once the leave's lines are read (reenter).
+	awaitingLeave map[string]awaitedLeave
 	reentering    map[string]reentry
 	// sessions is each session the events show running a claim, by the claim's issue, in the order
 	// of their first events (sessionSeen); finish gives each issue of the trace its own.
@@ -1198,39 +1198,53 @@ func (b *traceBuilder) childFiled(iss *IssueTrace, event DispatchEvent) {
 // waits for the daemon's leave of it (awaitingLeave): Dispatch stamped both, as it stamps the
 // backlog and the todo of the controller's restart of a root, before the daemon's line of the leave
 // the first caused, and the daemon applied the todo only once it had applied that leave, so the
-// todo enters the issue after that leave (reenter). A leave belongs to the issue's last issue event
-// before it, so the todo waits only while it is that event: any later issue event of the issue ends
-// its wait, and a move of its phase does too (moved), since the issue's run went on. So a todo the
-// daemon wrote back over an architect's done, which brought no leave, enters nothing at the leave
-// a later backlog causes.
+// todo enters the issue after that leave (reenter). The daemon reads Dispatch's stream behind it,
+// so Dispatch can stamp more events of the issue before that leave's line, and the daemon applies
+// each after the todo: the todo waits on through a later issue event that leaves the issue todo, an
+// edit of its title or rank. It enters at a leave only where that leave names the status of the
+// issue event before the todo (awaitedLeave, left): the leave that event caused. A later issue
+// event that takes the issue out of todo ends its wait, since the leave it waits for is then that
+// event's, and a move of its phase does too (moved), since the issue's run went on. So a todo the
+// daemon wrote back over an architect's done, which brought no leave, enters nothing at the leave a
+// later backlog causes, nor at a leave at another status after an edit that left the issue todo.
 func (b *traceBuilder) maybeEnter(iss *IssueTrace, event DispatchEvent) {
 	if iss.Project != b.t.Project {
 		return
 	}
-	delete(b.awaitingLeave, iss.Key)
 	switch {
 	case event.Issue.Status != "todo":
+		delete(b.awaitingLeave, iss.Key)
 	case iss.openVisit() == nil:
 		b.enter(iss, event, event.At)
-	case takenOutBefore(iss):
-		b.awaitingLeave[iss.Key] = event
+	default:
+		if status, out := takenOutBefore(iss); out {
+			b.awaitingLeave[iss.Key] = awaitedLeave{todo: event, status: status}
+		}
 	}
 }
 
-// takenOutBefore says whether the issue event of iss before its last one shows a status out of the
-// workflow.
-func takenOutBefore(iss *IssueTrace) bool {
+// takenOutBefore is the status of the issue event of iss before its last one, and whether that
+// status is out of the workflow.
+func takenOutBefore(iss *IssueTrace) (string, bool) {
 	seen := false
 	for _, event := range slices.Backward(iss.Dispatch) {
 		if event.Issue == nil {
 			continue
 		}
 		if seen {
-			return record.OutOfWorkflow(event.Issue.Status)
+			return event.Issue.Status, record.OutOfWorkflow(event.Issue.Status)
 		}
 		seen = true
 	}
-	return false
+	return "", false
+}
+
+// awaitedLeave is a todo that waits for the daemon's leave of its issue (maybeEnter), and the
+// status of the issue event before it, which took the issue out of the workflow: the status the
+// daemon's leave of the issue at that event names (workflow's leave of a fact, at its status).
+type awaitedLeave struct {
+	todo   DispatchEvent
+	status string
 }
 
 // enter enters iss into the workflow at at by event, a todo: as a child of the tree of a parent
@@ -1884,8 +1898,8 @@ func (b *traceBuilder) freshRetried(iss *IssueTrace, at time.Time, in phase.Phas
 // every turn of its claims. Its waits on a person and on other issues end there too, once every
 // event is read (finish), since an answer read later may have ended one sooner. A todo that waits
 // to enter the issue after an earlier leave's lines enters it first (reenter), and a todo that
-// waited for this leave (awaitingLeave) waits for this leave's lines (reentering), from this line
-// on.
+// waited for a leave (awaitingLeave) waits for this leave's lines (reentering), from this line on,
+// where this leave is at the status it waited for, and enters nothing otherwise.
 func (b *traceBuilder) left(iss *IssueTrace, at time.Time, status string) {
 	b.reenter(iss)
 	iss.Leaves = append(iss.Leaves, Leave{At: at, Status: status})
@@ -1903,9 +1917,11 @@ func (b *traceBuilder) left(iss *IssueTrace, at time.Time, status string) {
 			b.turnEnds(iss.Turns[open.index].Claim, at, TurnEndLeft, false)
 		}
 	}
-	if event, waits := b.awaitingLeave[iss.Key]; waits {
+	if waiting, waits := b.awaitingLeave[iss.Key]; waits {
 		delete(b.awaitingLeave, iss.Key)
-		b.reentering[iss.Key] = reentry{event: event, after: at}
+		if waiting.status == status {
+			b.reentering[iss.Key] = reentry{event: waiting.todo, after: at}
+		}
 	}
 }
 

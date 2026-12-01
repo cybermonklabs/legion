@@ -1,0 +1,50 @@
+{
+  "format": 1,
+  "project": "ACME",
+  "from": "2001-03-05T09:50:00Z",
+  "to": "2001-03-05T15:00:00Z",
+  "before": "50m0s",
+  "caps": [
+    {
+      "at": "2001-03-05T09:00:00Z",
+      "cap": 1
+    }
+  ],
+  "parts": [
+    {
+      "from": "2001-03-05T09:00:00Z",
+      "to": "2001-03-05T15:00:00Z",
+      "release": "fixture",
+      "commit": "0d3786da536722f2eb26a793ab1b9827b6e90f47",
+      "rule": "main"
+    }
+  ],
+  "tickInterval": "1h0m0s",
+  "gateSteps": [],
+  "linger": "2h0m0s",
+  "reviewRoundCap": 3,
+  "stalledTreeNotice": "6h0m0s",
+  "workerSilence": "4h0m0s",
+  "workerBackground": "4h0m0s",
+  "experiments": [],
+  "lines": [
+    "admission gives a slot back to an issue whose wait ended",
+    "admission: slot released",
+    "admission: slot taken",
+    "daemon: opening the store; a connection error that the next attempt can clear is tried again",
+    "supervise: a turn ended",
+    "supervise: a turn started",
+    "supervise: launched",
+    "workflow: design gate registered",
+    "workflow: issue left the workflow",
+    "workflow: phase changed",
+    "workflow: the root of this tree takes its slot and starts its own first phase",
+    "workflow: tree lingers"
+  ],
+  "collector": "0d3786da536722f2eb26a793ab1b9827b6e90f47",
+  "files": {
+    "events/ACME-1.jsonl": "2dc20baf0c65059315151bbcaf5861368944a31736af6e2e97bc0c1b9fa6ab8f",
+    "events/ACME-2.jsonl": "0e77efc736b581fa615f1fba78f95fefb2c63f799439ff8b7655932d859739ec",
+    "log.jsonl": "adfbf3c18d15dbbcdfbefa28da5f988d3b462e983cccc29a5b9503038688b96e"
+  }
+}

@@ -336,16 +336,15 @@ type waitAnchor struct {
 	issue string
 	kind  WaitKind
 	start time.Time
-	// added is the event that added the link a link wait stands on, and blocker the issue it
-	// names. began is the event at the wait's start that began it: a blocker's reopen, or the
-	// waiting issue's own addition of the link; -1 where no event began it. move is the place of
-	// the waiting issue's move that began it among the moves of its run, from the window's start
-	// on, into a phase where a wait on another issue counts from one where none does
-	// (movesIntoWait), counting from 1; 0 where no move began it.
-	added   int
-	blocker string
-	began   int
-	move    int
+	// added is the event that added the link a link wait stands on, and began the event at the
+	// wait's start that began it: a blocker's reopen, or the waiting issue's own addition of the
+	// link; -1 where no event began it. move is the place of the waiting issue's move that began it
+	// among the moves of its run, from the window's start on, into a phase where a wait on another
+	// issue counts from one where none does (movesIntoWait), counting from 1; 0 where no move began
+	// it.
+	added int
+	began int
+	move  int
 	// nth is, for a children wait, how many children waits of the waiting issue's run began
 	// before it, from the window's start on.
 	nth int
@@ -994,9 +993,7 @@ func (s *script) waitEnders(t Trace, own map[string][]int) map[int]waitAnchor {
 						continue
 					}
 					if i := find(blocker, wait.End); i >= 0 {
-						anchor := s.linkAnchor(t.From, own, iss, wait)
-						anchor.blocker = blocker
-						ended[i] = anchor
+						ended[i] = s.linkAnchor(t.From, own, iss, wait)
 					}
 				}
 			case wait.Kind == WaitChildren && wait.EndedBy == WaitChildMovedOut:

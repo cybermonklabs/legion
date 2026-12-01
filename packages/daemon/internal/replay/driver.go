@@ -1490,23 +1490,38 @@ func (d *driver) placeUnbegun(i int) {
 	if _, started := d.started[event.wait.issue]; started {
 		return
 	}
-	now := d.clock.Instant()
 	for _, j := range [...]int{event.wait.added, event.wait.began} {
-		if at, placed := d.placed[j]; j >= 0 && (!placed || at.After(now)) {
+		if j < 0 {
+			continue
+		}
+		if _, came := d.reached(j); !came {
 			return
 		}
 	}
-	d.placeEvent(i, now)
+	d.placeEvent(i, d.clock.Instant())
+}
+
+// reached is the replay's moment of the recorded event events[i], and whether the replay has come
+// to it by the clock's instant: where the replay placed it, or, for an event before the window's
+// start, which the replay's copy of Dispatch holds from the start as the record did and which takes
+// no place in the replay (run), its recorded time.
+func (d *driver) reached(i int) (time.Time, bool) {
+	if at := d.script.events[i].at; at.Before(d.window.From) {
+		return at, true
+	}
+	at, placed := d.placed[i]
+	return at, placed && !at.After(d.clock.Instant())
 }
 
 // waitStart is the replay's start of the wait an anchor names, and whether the replay has reached
 // it. A link wait starts at the latest of the waiting issue's first slot of its run and what the
 // record's wait began on, each where the replay has come to it: the event that added the link and
 // the event that began the wait (a blocker's reopen, or that addition), each at the replay's moment
-// of it, and the move that began the wait, the waiting issue's move of its run in the same place
-// among its moves into a phase where a wait on another issue counts (moves). A children wait
-// starts where the replay's pass began the children wait of the parent's run in the same place
-// (readChildWaits): the first, or one that began again in the same visit.
+// of it, an event before the window's start at its recorded time (reached), and the move that
+// began the wait, the waiting issue's move of its run in the same place among its moves into a
+// phase where a wait on another issue counts (moves). A children wait starts where the replay's
+// pass began the children wait of the parent's run in the same place (readChildWaits): the first,
+// or one that began again in the same visit.
 func (d *driver) waitStart(wait waitAnchor) (time.Time, bool) {
 	switch wait.kind {
 	case WaitLink:
@@ -1514,13 +1529,12 @@ func (d *driver) waitStart(wait waitAnchor) (time.Time, bool) {
 		if !ok {
 			return time.Time{}, false
 		}
-		now := d.clock.Instant()
 		for _, i := range [...]int{wait.added, wait.began} {
 			if i < 0 {
 				continue
 			}
-			at, placed := d.placed[i]
-			if !placed || at.After(now) {
+			at, came := d.reached(i)
+			if !came {
 				return time.Time{}, false
 			}
 			start = maxTime(start, at)
