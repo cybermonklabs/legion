@@ -712,13 +712,15 @@ type server struct {
 	// http.Server.Shutdown finishes the requests in flight. A send bound to lifetime instead
 	// was cut off by SIGTERM, which cancels that context before the HTTP drain even begins.
 	detached backgroundWork
-	// requestKeyRenewal and requestKeyRunLimit replace how often a running handler renews its key's
-	// lease (keyedLeaseRenewal) and how long a handler runs (keyedHandlerLimit); zero, which every
-	// server the deployment builds leaves them, keeps those. Both timers run on the server's clock
+	// requestKeyLease, requestKeyRenewal and requestKeyRunLimit replace a keyed request's lease
+	// (IdempotencyLease, a minute), how often a running handler renews it (keyedLeaseRenewal) and
+	// how long a handler runs (keyedHandlerLimit); zero, which every server the deployment builds
+	// leaves them, keeps those. The renewal and the run bound run on the server's clock
 	// (Deps.Clock), so a test that needs a renewal or the bound moves that clock. Only a test sets
 	// these: one that ages a lease in the database itself sets the renewal past the run, so no
-	// renewal lands between its aging and the read it makes.
-	requestKeyRenewal, requestKeyRunLimit time.Duration
+	// renewal lands between its aging and the read it makes, and one whose key must stay inside its
+	// lease however long the machine takes sets the lease to the run's time left or past it.
+	requestKeyLease, requestKeyRenewal, requestKeyRunLimit time.Duration
 	// messageClaimLapse replaces the lapse of a sender's claim on a targeted message's delivery
 	// attempt (model.DeliveryClaimLapse, a minute), which every read of a message_deliveries claim
 	// in this package judges it by (messageClaimFreeSQL) and the delivery sweep waits an attempt

@@ -278,18 +278,20 @@ func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 // them has arrived there: one makes the message and every other is told the first is in flight or,
 // once it has answered, given its answer. The session is handed the message once.
 //
-// The key's lease is the minute production leases a key for (keyLease,
-// contracts.IdempotencyLease), which no server overrides, and its renewal (renewRequestKeyLease)
-// ticks on the server's clock, which is held here, so the renewal never moves the lease: a request
-// that read the key more than that minute after the first request's insert, while the first had
-// stored no answer, would take the key over and make a second message. The held clock also keeps
-// the listener client's window on the one send open however late the stand-in's answer is read:
-// the stand-in answers every call at once and nothing in the send tries again, so no step of the
-// run waits on a timer of the server's.
+// The server holds a key's lease past the run (requestKeyLease = pastTheRun), so the first
+// request's lease is still live when every other request reads the key however long the machine
+// takes between the two, and only the key's own state decides each answer: under the minute
+// production leases a key for (contracts.IdempotencyLease), a loaded machine could let it lapse and
+// a second request take the key over and make a second message. The lease's renewal
+// (renewRequestKeyLease) ticks on the server's clock, which is held here, so it never runs. The
+// held clock also keeps the listener client's window on the one send open however late the
+// stand-in's answer is read: the stand-in answers every call at once and nothing in the send tries
+// again, so no step of the run waits on a timer of the server's.
 func TestConcurrentSendsUnderOneKeyMakeOneMessage(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, agentSessions)
-	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
+	served.requestKeyLease = pastTheRun
 	ctx := context.Background()
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -415,15 +417,15 @@ func TestAClientAbortMidSendStillDeliversOnce(t *testing.T) {
 // message's own mode, rather than making the message again, and a later repeat finds it on its way
 // and sends nothing more.
 //
-// The key's lease is keyLease, the minute production leases a key for
-// (contracts.IdempotencyLease), from the database's now() at the commit just before the first
-// retry, so that retry reads the key inside its lease unless more than that minute passes between
-// the two, and the lease is over once the test back-dates it by more than that minute.
+// The server leases a key for what is left of the run (requestKeyLease = runLeft), so the key,
+// leased at the database's now(), is inside its lease when the first retry reads it however late
+// in the run that comes, and the lease is over once the test back-dates it by more than that.
 func TestARetryOfAMessageCommittedWithoutAnAnswerDeliversIt(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, agentSessions)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
-	lease := served.keyLease()
+	lease := runLeft(t)
+	served.requestKeyLease = lease
 	id := commitKeyedMessage(t, database, "undelivered", "Still there?", "aside", 0, nil)
 	retry := func() *httptest.ResponseRecorder {
 		t.Helper()
