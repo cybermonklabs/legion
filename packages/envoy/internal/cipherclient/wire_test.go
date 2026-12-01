@@ -120,6 +120,7 @@ func readCorpus(t *testing.T) corpus {
 // TestTheWireCorpusHoldsThisClient drives this client through every exchange the corpus names and
 // asserts the request it made and the answer it took, whole.
 func TestTheWireCorpusHoldsThisClient(t *testing.T) {
+	// Not parallel: t.Setenv of GCE_METADATA_HOST through metadataSource
 	read := readCorpus(t)
 	for _, exchange := range read.Exchanges {
 		t.Run(exchange.Name, func(t *testing.T) {
@@ -417,6 +418,7 @@ func asRefused(err error, target **RefusedError) bool {
 // without a stub broker: every field corpusFields answers is named in the corpus, so neither
 // client can read a member of an answer that the other knows nothing about.
 func TestTheCorpusNamesEveryFieldAClientReads(t *testing.T) {
+	t.Parallel()
 	read := readCorpus(t)
 	named := map[string]bool{}
 	for _, exchange := range read.Exchanges {

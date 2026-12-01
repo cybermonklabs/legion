@@ -11,6 +11,7 @@ import { HANDOFF_BODIES_MAX_IDS, type LegionRole, roleToken } from "@legion/cont
 import type { DispatchEvent, IssueAskThreadRow } from "../web/src/api/types";
 import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
 import { ENTRY_CONTROLS } from "../web/src/features/issue-page/details-leaves";
+import { referencedByControlName } from "../web/src/features/issue-page/details-names";
 import { KEY_REPORTS, PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import {
   ANSWER_LINES,
@@ -5431,10 +5432,11 @@ test("the address of a short reply under a long agents' turn keeps the reply in 
 
 // Each turn of the history is drawn whole, and a node's words keep a wide block - a table of
 // many columns, a long line of code - scrolling sideways inside itself (`styles.css`, the rule on
-// `[data-node-words] .dispatch-markdown table` and `pre`), so Details' own box never scrolls
-// sideways. Found by the tester on a running build with a copy of a large real issue: an agent's
-// turn holding a table 565 px wide made Details' box 605 px wide in a box of 368 px at 1440 px
-// and of 389 px at 390 px, so the whole of Details, its headings included, moved sideways.
+// `.dispatch-markdown table` and `[data-node-words] .dispatch-markdown pre`), so Details' own box
+// never scrolls sideways. Found by the tester on a running build with a copy of a large real
+// issue: an agent's turn holding a table 565 px wide made Details' box 605 px wide in a box of
+// 368 px at 1440 px and of 389 px at 390 px, so the whole of Details, its headings included,
+// moved sideways.
 test("a wide table or a long line of code in a history turn scrolls inside itself, and Details never scrolls sideways", async ({
   browser,
 }) => {
@@ -9135,6 +9137,66 @@ test("a reference in an excerpt of Details' Referenced by is drawn in the words'
       await openDetails(page);
       const { panel } = await openReferencedBy(page);
       await expectLinkInWordsInk(excerptLinkTo(panel, seeded.key), "Referenced by");
+    }
+  );
+});
+
+// The issue read's count of the issue's backlinks, `referenced_by_count`, reaches the new page in
+// one place: Details' References row, which uses it only to tell zero from nonzero
+// (`IssueMargin.tsx`). An issue another issue's comment cites draws a Referenced by button, named
+// from the list's own rows once they are read; a count of zero draws no button and the row's
+// text, "Referenced by (0)", in its place. Every issue the API makes holds its spec, which the
+// count holds (the issue's `attached_to` arm), so no issue it makes answers 0: the zero case is the
+// same issue's read answered with a count of 0. It carries `@phone`: at 390 px Details covers the
+// page and draws the row in its own layout, from the same answer.
+// SLOW(>=2s): two issues and a citing comment written, a sign-in, and two loads at each width.
+test("the new page's margin draws Referenced by as a button for a nonzero count and as text for zero @phone", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    async () => ({ key: await seedCitedIssue() }),
+    async (page, seeded) => {
+      const read = (url: URL) => url.pathname === `/api/v1/issues/${seeded.key}`;
+      const desktopProject = test.info().project.name !== "iphone";
+      for (const width of desktopProject ? [1440, 390] : [390]) {
+        await page.setViewportSize(viewportAt(width));
+        const references = marginSection(page, "references");
+        const control = references.getByRole("button", {
+          name: new RegExp(`^${PROPERTY_LABELS.referenced_by}`, "u"),
+        });
+        const zero = references.getByText(referencedByControlName(0), { exact: true });
+
+        await gotoIssue(page, `/issues/${seeded.key}`);
+        await openDetails(page);
+        await expect(
+          control,
+          `at ${width} px a cited issue draws no Referenced by button`
+        ).toBeVisible();
+        await expect(zero, `at ${width} px a cited issue draws the zero count`).toHaveCount(0);
+
+        await page.route(read, async (route) => {
+          const response = await route.fetch();
+          await route.fulfill({
+            json: { ...(await response.json()), referenced_by_count: 0 },
+            response,
+          });
+        });
+        try {
+          await gotoIssue(page, `/issues/${seeded.key}`);
+          await openDetails(page);
+          await expect(
+            zero,
+            `at ${width} px a count of 0 draws no Referenced by (0)`
+          ).toBeVisible();
+          await expect(
+            control,
+            `at ${width} px a count of 0 draws a Referenced by button`
+          ).toHaveCount(0);
+        } finally {
+          await page.unroute(read);
+        }
+      }
     }
   );
 });

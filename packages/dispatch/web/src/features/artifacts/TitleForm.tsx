@@ -2,7 +2,7 @@ import { type FormEvent, type ReactNode, useEffect, useRef } from "react";
 
 import { RefusableButton } from "../../components/RefusableButton";
 import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
-import { dangerText, inputClasses, linkHoverText, linkText } from "../../theme/classes";
+import { dangerText, inputClasses, linkHoverText, linkText } from "../../theme/shell-classes";
 
 /**
  * The strip one title control holds, in both its states: closed it shows `idle`, the single
