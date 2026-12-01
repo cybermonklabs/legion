@@ -62,8 +62,8 @@ func requireStalledWriteDeadline(t *testing.T, conn *natsgo.Conn) {
 // holder's connection unless it has closed, and takes a barrier of its watch before it reads the
 // events.
 func TestALostHoldSeversAPendingHandBackBehindAConnectedRead(t *testing.T) {
-	testnats.RequireSocketQueues(t)
 	t.Parallel()
+	testnats.RequireSocketQueues(t)
 	// The hand-backs are what must bring the messages to the standby, so the server's own redelivery
 	// at the ack wait never comes inside the run (ackWaitPastTheRun).
 	ackWaitPastTheRun(t)
@@ -181,8 +181,8 @@ func TestALostHoldSeversAPendingHandBackBehindAConnectedRead(t *testing.T) {
 // finalizer make on the frozen link waits out nats.go's own span (intakeFlushWait, a wall-clock
 // timeout inside bus.Client.ConfirmMarked that no clock of this module reaches).
 func TestALostHoldSeversAnUnconfirmedHandBackWhileTheFinalizersFlushWaits(t *testing.T) {
-	testnats.RequireSocketQueues(t)
 	t.Parallel()
+	testnats.RequireSocketQueues(t)
 	logs := captureIntakeLogs(t)
 	// The hand-back is what must bring the message to the standby, so the server's own redelivery
 	// at the ack wait never comes inside the run (ackWaitPastTheRun).

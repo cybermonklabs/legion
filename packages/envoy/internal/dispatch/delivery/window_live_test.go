@@ -28,6 +28,8 @@ import (
 // fixture's; no App private key is read. Set DISPATCH_WINDOW_LIVE=1 to run it, and
 // DISPATCH_WINDOW_LIVE_REPOS to read other repositories than cybermonklabs/legion.
 func TestWindowReconcileLive(t *testing.T) {
+	// Not parallel: its 4-minute verdict reads a complete pass's wall-clock time against real
+	// GitHub (testwait.Now), which the package's other tests running beside it would slow.
 	if os.Getenv("DISPATCH_WINDOW_LIVE") != "1" {
 		t.Skip("set DISPATCH_WINDOW_LIVE=1 to measure complete reads against GitHub")
 	}
