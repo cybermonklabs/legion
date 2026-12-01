@@ -3696,7 +3696,7 @@ step runs in legs by area, beside a job of the other steps
 
 Leg 6 runs `modelreplay`, which checks that a Go counter agrees with traces from the pinned Quint and its Rust evaluator.
 The install step runs only in leg 6 and does not install Java.
-Leg 6 holds it, not leg 5 as on `main` before INFRA-5794's legs: legs 4 and 5 each run one group of `internal/dispatch/legion`'s tests, and go_legs.py gives such a group a leg of its own.
+Leg 6 holds it: legs 4 and 5 each run one group of `internal/dispatch/legion`'s tests, and go_legs.py gives such a group a leg of its own.
 If the package moves to another leg without the install step, the test fails when it cannot find Quint.
 
 ## Why envoy's Go tests run in legs
@@ -3882,8 +3882,8 @@ pinned by its SHA-256 in audited_scripts.AUDITED_SCRIPTS, as envoy-infra-build's
 and go-test-step-expansion.py, check-ci-filters.sh's TAG_RUNS rule and the test-reach search read
 the step through that one reading. The gcp natslive tests pull no image: they install helm,
 nats-server, the config reloader and the exporter with go install, at the versions the clustered
-hub runs, and render the bundled chart from the path in the hub's registration. The per-target
-compile runs in the notices step of lint's go-notices job.
+hub runs, and render the bundled chart from the path in the hub's registration.
+The per-target compile runs in the notices step of lint's go-notices job.
 
 ## The checks whose subject is text: each module's internal/textcheck package, the Dispatch
 

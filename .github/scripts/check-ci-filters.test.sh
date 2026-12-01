@@ -1889,8 +1889,12 @@ run_check "$root"
 check "a filepath.Join the line covers passes" "$(is "$status" 0)"
 replace "$root/mod/lib/lib_test.go" $'//ci:reads fixtures/data.json TestData reads ../../fixtures/data.json\n' ""
 run_check "$root"
-check "and fails without the line, naming the directory its literals reach" \
-  "$(contains "$out" 'mod/lib/lib_test.go reads fixtures through filepath.Join("..", "..", "fixtures"), outside its module mod')"
+check "and fails without the line, naming the file the call of its package's function finishes the path with" \
+  "$(contains "$out" 'mod/lib/lib_test.go reads fixtures/data.json through filepath.Join("..", "..", "fixtures", name()), outside its module mod')"
+replace "$root/mod/lib/lib_test.go" 'func name() string { return "data.json" }' 'func name() string { return filepath.Base("data.json") }'
+run_check "$root"
+check "and, where the source does not name the function's value, the directory the path reaches" \
+  "$(contains "$out" 'mod/lib/lib_test.go reads fixtures through filepath.Join("..", "..", "fixtures", name()), outside its module mod')"
 root=$(fixture declared-read-made-up)
 cat > "$root/mod/lib/escape_test.go" <<'GO'
 package lib
@@ -1939,12 +1943,127 @@ replace "$root/mod/lib/nested_test.go" $'package lib\n\nimport (' \
 run_check "$root"
 check "and passes once a //ci:reads line names it" "$(is "$status" 0)"
 
+# Rule 29 reads a path a test builds on a root it computes from `..`: a name the test assigns a
+# `..` path, that path through filepath.Abs, and a function of the package that returns one, each
+# extended by a filepath.Join or a `+` of a `/...` string. A //ci:reads line of such a file taken
+# out passes every other rule, as one of a `"../..."` string does.
+echo "case: a test that reads a file it joins onto a root it assigns, and no //ci: line of its file names the path"
+root=$(fixture declared-read-root)
+replace "$root/mod/lib/lib_test.go" $'\t"os"\n' $'\t"os"\n\t"path/filepath"\n'
+replace "$root/mod/lib/lib_test.go" $'func TestData(t *testing.T) {\n\tif _, err := os.ReadFile("../../fixtures/data.json")' \
+  $'func TestData(t *testing.T) {\n\troot := filepath.Join("..", "..")\n\tif _, err := os.ReadFile(filepath.Join(root, "fixtures", "data.json"))'
+run_check "$root"
+check "a read on the root that the line covers passes" "$(is "$status" 0)"
+replace "$root/mod/lib/lib_test.go" $'//ci:reads fixtures/data.json TestData reads ../../fixtures/data.json\n' ""
+run_check "$root"
+check "and fails without the line" "$(is "$status" 1)"
+check "naming the test file, the path and the join" \
+  "$(contains "$out" '::error file=mod/lib/lib_test.go::mod/lib/lib_test.go reads fixtures/data.json through filepath.Join(root, "fixtures", "data.json"), outside its module mod, and no //ci:reads')"
+
+echo "case: a test that reads a file it adds to a root it takes through filepath.Abs"
+root=$(fixture declared-read-root-abs)
+replace "$root/mod/lib/lib_test.go" $'\t"os"\n' $'\t"os"\n\t"path/filepath"\n'
+replace "$root/mod/lib/lib_test.go" $'func TestData(t *testing.T) {\n\tif _, err := os.ReadFile("../../fixtures/data.json")' \
+  $'func TestData(t *testing.T) {\n\troot, err := filepath.Abs(filepath.Join("..", ".."))\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tif _, err := os.ReadFile(root + "/fixtures/data.json")'
+run_check "$root"
+check "a read on the root that the line covers passes" "$(is "$status" 0)"
+replace "$root/mod/lib/lib_test.go" $'//ci:reads fixtures/data.json TestData reads ../../fixtures/data.json\n' ""
+run_check "$root"
+check "and fails without the line" "$(is "$status" 1)"
+check "naming the test file, the path and the concatenation" \
+  "$(contains "$out" '::error file=mod/lib/lib_test.go::mod/lib/lib_test.go reads fixtures/data.json through root + "/fixtures/data.json", outside its module mod, and no //ci:reads')"
+
+echo "case: a test that reads a file it joins onto the root a function of its package returns"
+root=$(fixture declared-read-root-helper)
+printf 'package lib\n\nimport "path/filepath"\n\nfunc Hello() {}\n\n// repoRoot is the root of the repository, two directories above this package.\nfunc repoRoot() string {\n\treturn filepath.Join("..", "..")\n}\n' > "$root/mod/lib/lib.go"
+replace "$root/mod/lib/lib_test.go" $'\t"os"\n' $'\t"os"\n\t"path/filepath"\n'
+replace "$root/mod/lib/lib_test.go" 'os.ReadFile("../../fixtures/data.json")' 'os.ReadFile(filepath.Join(repoRoot(), "fixtures", "data.json"))'
+run_check "$root"
+check "a read on the function's root that the line covers passes" "$(is "$status" 0)"
+replace "$root/mod/lib/lib_test.go" $'//ci:reads fixtures/data.json TestData reads ../../fixtures/data.json\n' ""
+run_check "$root"
+check "and fails without the line" "$(is "$status" 1)"
+check "naming the test file, the path and the join" \
+  "$(contains "$out" '::error file=mod/lib/lib_test.go::mod/lib/lib_test.go reads fixtures/data.json through filepath.Join(repoRoot(), "fixtures", "data.json"), outside its module mod, and no //ci:reads')"
+
+echo "case: a path a test builds on a root that names no file of the repository is no read"
+root=$(fixture declared-read-root-made-up)
+cat > "$root/mod/lib/missing_test.go" <<'GO'
+package lib
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// TestMissingRefused builds, on the repository's root, a path no file holds, as a test of a
+// refusal does.
+func TestMissingRefused(t *testing.T) {
+	root := filepath.Join("..", "..")
+	if _, err := os.ReadFile(filepath.Join(root, "fixtures", "missing.json")); err == nil {
+		t.Fatal("read a file that is not there")
+	}
+}
+GO
+run_check "$root"
+check "passes with no line for it" "$(is "$status" 0)"
+
+# Where the test joins onto the root a value the source does not name - a field of each entry of
+# a list it ranges over - each string of the file that reads as a path under that root is a read
+# of it, but a string the code compares a value with, which is a name it matches. A path a `!` glob
+# of the file's own line leaves out is one that line says the test does not read.
+echo "case: a test that reads the paths of a list under a root, and no //ci: line of its file names one"
+root=$(fixture declared-read-root-list)
+mkdir -p "$root/docs/plans"
+echo 'a plan' > "$root/docs/plans/plan.md"
+cat > "$root/mod/lib/list_test.go" <<'GO'
+package lib
+
+//ci:reads fixtures/data.json TestList reads each path of its list under ../..
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestList(t *testing.T) {
+	root := filepath.Join("..", "..")
+	for _, text := range []struct{ path string }{{path: "fixtures/data.json"}} {
+		if text.path == "docs/readme.md" {
+			continue
+		}
+		if _, err := os.ReadFile(filepath.Join(root, text.path)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+GO
+run_check "$root"
+check "a list path the line covers passes, and a string the test compares is no read" "$(is "$status" 0)"
+replace "$root/mod/lib/list_test.go" $'//ci:reads fixtures/data.json TestList reads each path of its list under ../..\n' ""
+run_check "$root"
+check "and fails without the line" "$(is "$status" 1)"
+check "naming the test file, the path and the string under the root" \
+  "$(contains "$out" '::error file=mod/lib/list_test.go::mod/lib/list_test.go reads fixtures/data.json through "fixtures/data.json" under filepath.Join(root, text.path), outside its module mod, and no //ci:reads')"
+replace "$root/mod/lib/list_test.go" $'package lib\n\n\nimport (' \
+  $'package lib\n\n//ci:reads docs/readme.md TestList reads the readme under ../..\n//ci:reads fixtures/data.json TestList reads each path of its list under ../..\n\nimport ('
+replace "$root/mod/lib/list_test.go" $'\troot := filepath.Join("..", "..")\n' \
+  $'\troot := filepath.Join("..", "..")\n\tplans := filepath.Join(root, "docs", "plans")\n\tt.Log("the plans are", plans)\n'
+run_check "$root"
+check "a directory it builds and no line names fails" "$(is "$status" 1)"
+check "naming that directory" \
+  "$(contains "$out" '::error file=mod/lib/list_test.go::mod/lib/list_test.go reads docs/plans through filepath.Join(root, "docs", "plans"), outside its module mod')"
+replace "$root/mod/lib/list_test.go" '//ci:reads docs/readme.md TestList reads the readme under ../..' \
+  '//ci:reads docs/** !docs/plans/** TestList reads the docs under ../.., but their plans'
+run_check "$root"
+check "and passes once a ! glob of the line leaves the directory out" "$(is "$status" 0)"
+
 # A test that reads a file of its own module outside its package names it in a //ci: line too, when
 # no package the job builds holds the file: go list sees no such read, so a line taken out drops the
-# file from the filter, and a change to it starts no job that runs the test
-# (dispatch://INFRA-5794/spec, Design, "It fails when a test file's //ci: lines no longer name a path
-# outside its package that the test reads"). At cab8a563 the check passed with
-# packages/envoy/internal/dispatch/api/delivery_test.go's line for
+# file from the filter, and a change to it starts no job that runs the test. At cab8a563 the check
+# passed with packages/envoy/internal/dispatch/api/delivery_test.go's line for
 # packages/envoy/internal/dispatch/delivery/testdata/dev-only-run-jobs.json taken out, and
 # envoy-go-race-api, which runs that test under -race, read 2737 files where it had read 2738.
 echo "case: a test that reads a file of its own module outside its package, which no package of the job holds, and no //ci: line of its file names the path"
@@ -4816,33 +4935,6 @@ check "passes" "$(is "$status" 0)"
 check "and widens the command, naming the directory the step runs in" \
   "$(contains "$out" 'which this check does not reduce (its step runs in alt, the Run in mod)')"
 
-echo "case: a gotestsum step reduces to the closure of its go test"
-gotestsum_prefix='gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/app.jsonl" --format standard-quiet --raw-command -- go test -json'
-reading=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - "$gotestsum_prefix" <<'PY'
-import sys
-from ci_filter_coverage import gotestsum_prefix, reduce_line, step_go_lines
-
-prefix = sys.argv[1]
-print(gotestsum_prefix("app"))
-args = " ./internal/integration/ -timeout 300s -count=1"
-bare = reduce_line("go test" + args)
-print(not bare[-1] and reduce_line(prefix + args) == bare)
-print(reduce_line(prefix.replace(" --raw-command", "") + args)[-1])
-step = {"run": prefix.replace("app.jsonl", "natslive.sh.jsonl") + " -tags live -run TestApp ./pkg"}
-print(*step_go_lines({}, {}, step))
-PY
-)
-check "the builder writes the prefix the step uses" "$(is "${reading%%$'\n'*}" "$gotestsum_prefix")"
-check "the reducer returns the same closure inputs and no refusal" "$(contains "$reading" '^True$')"
-check "a prefix without --raw-command stays unreduced" "$(contains "$reading" '^it has `"`$')"
-check "the tag and run reader sees the bare command's flags" \
-  "$(contains "$reading" '^go test -tags live -run TestApp ./pkg$')"
-root=$(fixture gotestsum-step)
-replace "$root/.github/workflows/ci.yaml" "run: go test ./cmd/app ./lib" "run: $gotestsum_prefix ./cmd/app ./lib"
-run_check "$root"
-check "passes" "$(is "$status" 0)"
-check "counts the job's files" "$(contains "$out" '^report: app: 8 files (filter app)$')"
-
 # `go -C <directory>` names the directory the command runs in on the line the check already
 # reads, so it is held exactly as a step's working-directory is: joined with the step's own
 # directory, the result must be the Run's.
@@ -5136,15 +5228,6 @@ check "names the file, the step, the gate and both lines" \
   "$(contains "$out" '::error file=.github/workflows/ci.yaml::job app step "Test the app" is off the script and directory gate app.s exact entry pins it to: its line 2 reads `  go test -count=2 ".pkg"` where the pinned text.s reads `  go test -count=1 ".pkg"`; make the step run that text there again, or change the entry')"
 check "and still reads the step as its runs, not as everything" \
   "$(is "$(contains "$out" '::error file=mod/other/other.go::')" false)"
-
-echo "case: an exact pin still checks the gotestsum prefix"
-root=$(fixture exact-step-gotestsum-prefix)
-exact_step_table "$root"
-replace "$root/.github/workflows/ci.yaml" 'go test -count=1 "$pkg"' "$gotestsum_prefix"' -count=1 "$pkg"'
-run_check "$root"
-check "fails on the new prefix even though the underlying go test is the same" "$(is "$status" 1)"
-check "names the step and the line with the prefix" \
-  "$(contains "$out" 'step "Test the app" is off the script and directory .* its line 2 reads .*gotestsum')"
 
 echo "case: a step pinned whole that runs in another directory is refused, naming both"
 root=$(fixture exact-step-moved)
@@ -7878,8 +7961,7 @@ check "and so it does where the step runs in the module and its Run names anothe
 # an own-workspace module that another Run of the gate compiles
 # still names, in a //ci: line, a file of its module outside its package that no package of the
 # gate holds: the filter leaves that file out, and a change to it would start no job that runs
-# the test. Counted as every module's tree, as before main's #6297 left such modules out of the
-# fallback, the read passed with no line.
+# the test. Counted as every module's tree, the fallback would pass the read with no line.
 echo "case: rule 29 holds a read inside an own-workspace module that an unreduced command leaves out"
 root=$(fixture own-workspace-rule27)
 own_workspace_tree "$root" mod

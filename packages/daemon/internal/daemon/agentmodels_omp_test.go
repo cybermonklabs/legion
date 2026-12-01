@@ -1,5 +1,7 @@
 package daemon
 
+//ci:reads packages/pi-legion/agents/** TestTheAgentModelCheckOnTheRealOhMyPi's shippedPromptPlugin copies the package's agents/ under ../../../.. into the plugin it lays out
+
 import (
 	"bytes"
 	"context"
