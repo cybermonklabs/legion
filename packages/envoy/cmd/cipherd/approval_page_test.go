@@ -528,8 +528,8 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 		public.route(t, sessionBroker)
 		defer public.route(t, broker)
 
-		// One sign-in on that broker. The callback stamps the session's expiry as its own clock
-		// plus the lifetime (approval/signin.go), between the test's two readings around it.
+		// The callback stamps the session's expiry as its own clock plus the lifetime
+		// (approval/signin.go), between the test's two readings around it.
 		b := newBrowser(t)
 		path := "/approve/" + recordB
 		start := b.StartSignIn(t, path)
@@ -570,7 +570,6 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 			t.Fatalf("stored session expires_at = %s, want within [%s, %s]", expires, earliest, latest)
 		}
 
-		// The page read in this live session offers the decision form.
 		form := ciphertest.DecisionForm(t, b.Page(t, recordB).Body, recordB)
 		if form == nil {
 			t.Fatalf("ada's page for %s offers no decision", recordB)
@@ -590,14 +589,13 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 		// The session ends in the database at the test's clock, which the broker shares and judges
 		// a session's expiry by (approval.Page.Authenticate, store.BrowserSession), so its next
 		// request meets an ended session at any load, and a broker that keeps a grace window after
-		// an end answers the replays below as signed in and fails the row.
+		// an end, longer than the replays below take to arrive, answers them as signed in and fails
+		// the row.
 		tag, err := db.Exec(t.Context(), `update browser_sessions set expires_at = $2 where secret_hash = $1`, hash[:], time.Now())
 		if err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("expire the browser session = %v, %v; want its one row updated", tag, err)
 		}
 
-		// The ended session's cookie decides nothing: its POST answers "Not signed in" linking the
-		// record, its page read sends the browser to sign in again, and the request stays pending.
 		replay := newBrowser(t)
 		res = replay.Post(t, "/approve", ciphertest.Decision(form, "approve"), map[string]string{"Origin": base}, cookie)
 		if res.Status != http.StatusOK || !strings.Contains(ciphertest.PageText(t, res.Body), "Not signed in") ||

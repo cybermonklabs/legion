@@ -156,11 +156,13 @@ func fakeSecret(path, owner, value string) string {
 // exchange took. The library stamps the request's requestedAt as it starts on the request, and the
 // expiry at issue as its clock then plus the lifetime (authelia.com/provider/oauth2
 // handler/rfc8693/access_token_type_handler.go:174), before it answers. So the stored expiry is at
-// least requestedAt plus the lifetime, which fails a shorter stamp, and at most answered plus the
-// lifetime, since the broker runs on the test's clock, which fails a longer stamp, a second longer
-// included. It answers expires_in after it stored the token, as the whole seconds from its clock then
-// to that expiry (access_token_type_handler.go:208 and :246-252, access_response.go:33-35), so the
-// answer is at most the lifetime. Each failure prints the lifetime the broker stamped.
+// least requestedAt plus the lifetime, which fails a stamp shorter by more than the time from
+// requestedAt to issue, and at most answered plus the lifetime, since the broker runs on the test's
+// clock, which fails a stamp longer by more than the time from issue to the answer. It answers
+// expires_in after it stored the token, as the whole seconds from its clock then to that expiry
+// (access_token_type_handler.go:208 and :246-252, access_response.go:33-35), so the answer is at
+// most the lifetime. Each failure after the row is read prints the expiry's distance from
+// requestedAt.
 func requireStampedLifetime(t *testing.T, db *pgx.Conn, token string, answer map[string]any, lifetime time.Duration, answered time.Time) {
 	t.Helper()
 	_, signature, ok := strings.Cut(token, ".")
@@ -191,11 +193,11 @@ func requireStampedLifetime(t *testing.T, db *pgx.Conn, token string, answer map
 
 // endAccessTokens ends the access tokens that condition, with arg as its $1, names, as a lapse
 // ends them: in each row and in its stored session's access-token expiry, which introspection
-// reads, as exchangeFixture.expire in internal/cipher/oauth does. It ends them at, the test's
-// clock, which the broker shares and judges the stored expiry by (authelia.com/provider/oauth2
+// reads, as exchangeFixture.expire in internal/cipher/oauth does. It sets each end to at, the
+// test's clock, which the broker shares and judges the stored expiry by (authelia.com/provider/oauth2
 // handler/oauth2/strategy_hmac.go:136), so the broker's next request meets an ended token at any
-// load, and a broker that keeps a grace window after an end answers it live and fails the row. It
-// answers how many rows it updated, for each caller to check.
+// load, and a broker that keeps a grace window after an end, longer than its next request takes to
+// arrive, answers that request live and fails the row.
 func endAccessTokens(t *testing.T, conn *pgx.Conn, condition string, arg any, at time.Time) int64 {
 	t.Helper()
 	tag, err := conn.Exec(t.Context(), `update oauth_access_tokens set expires_at = $2,
