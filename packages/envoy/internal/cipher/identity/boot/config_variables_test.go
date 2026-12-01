@@ -552,9 +552,23 @@ func fleetListed(env map[string]string) map[string]string {
 	return env
 }
 
-// TestEveryRefusalPathOfAnAccountSettingReadsAsConfigDid walks every refusal a setting the
-// providers own can reach, and holds each to the whole sentence the broker has always given for
-// it. Two classes: what a setting that names an account refuses — the
+func TestLoadRefusesAMalformedNATSServiceAccount(t *testing.T) {
+	env := withNATS(t, cluster(map[string]string{
+		"BROKER_NATS_K8S_AUDIENCE": varNATSK8sAud,
+		"BROKER_NATS_SERVICES":     "daemon/-/*=" + varAccount,
+	}))
+	if _, err := loadWith(t, env); err != nil {
+		t.Fatalf("valid service configuration was refused: %v", err)
+	}
+	env["BROKER_NATS_SERVICES"] = "daemon/-/*=not-a-service-account"
+	if _, err := loadWith(t, env); err == nil {
+		t.Fatal("broker accepted a NATS service configuration with a malformed account")
+	}
+}
+
+// TestEveryRefusalPathOfAnAccountSettingReadsAsConfigDid compares the recorded refusals for
+// provider-owned settings. For a malformed NATS account, the load test above checks the refusal.
+// Two classes of recorded refusals: what a setting that names an account refuses — the
 // entry grammar of each, an account of no form, a namespace's default account, a Google address
 // in capitals, a project's default account, a Google-managed service agent, an account that is
 // not user-managed, an account or a pair named twice, a pair of one account with itself, an

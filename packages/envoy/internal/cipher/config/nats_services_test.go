@@ -219,19 +219,19 @@ func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t 
 // it.
 func TestParseNATSServicesReadsTheStepDownKind(t *testing.T) {
 	const (
-		worker        = "system:serviceaccount:example-ns:example-stepdown"
-		other         = "system:serviceaccount:example-other-ns:example-stepdown"
-		googleAccount = "example-stepdown@example-project.iam.gserviceaccount.com"
+		worker = "system:serviceaccount:example-ns:example-stepdown"
+		other  = "system:serviceaccount:example-other-ns:example-stepdown"
+		vm     = "example-stepdown@example-project.iam.gserviceaccount.com"
 	)
-	first, second, third := "stepdown/-/*="+worker, "stepdown/-/*="+other, "stepdown/-/*=google:"+googleAccount
+	first, second, third := "stepdown/-/*="+worker, "stepdown/-/*="+other, "stepdown/-/*=google:"+vm
 	services, err := ParseNATSServices(first + " " + second + " " + third)
 	require.NoError(t, err)
 	require.Equal(t, []NATSService{
-		{Kind: NATSStepDown, Account: identity.Account{Kind: kubernetes.Kind, Address: worker}, AllProjects: true, Text: first},
-		{Kind: NATSStepDown, Account: identity.Account{Kind: kubernetes.Kind, Address: other}, AllProjects: true, Text: second},
-		{Kind: NATSStepDown, Account: identity.Account{Kind: google.Kind, Address: googleAccount}, AllProjects: true, Text: third},
+		{Kind: NATSStepDown, Account: inCluster(worker), AllProjects: true, Text: first},
+		{Kind: NATSStepDown, Account: inCluster(other), AllProjects: true, Text: second},
+		{Kind: NATSStepDown, Account: googleAccount(t, vm), AllProjects: true, Text: third},
 	}, services)
-	for index, account := range []string{worker, other, googleAccount} {
+	for index, account := range []string{worker, other, vm} {
 		require.Equal(t, "stepdown/"+account, services[index].Name())
 	}
 }
@@ -262,7 +262,7 @@ func TestParseNATSServicesRefusesAStepDownEntryWithAMachineIDOrANarrowerScope(t 
 func TestParseNATSServicesTakesOneAccountInAJSReadAndAStepDownEntry(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-legion"
 	jsread, stepdown := "jsread/-/*="+account, "stepdown/-/*="+account
-	clusterAccount := identity.Account{Kind: kubernetes.Kind, Address: account}
+	clusterAccount := inCluster(account)
 	jsreadEntry := NATSService{Kind: NATSJSRead, Account: clusterAccount, AllProjects: true, Text: jsread}
 	stepdownEntry := NATSService{Kind: NATSStepDown, Account: clusterAccount, AllProjects: true, Text: stepdown}
 	for raw, want := range map[string][]NATSService{
