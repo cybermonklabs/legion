@@ -313,7 +313,8 @@ func (st *searchStages) exhaustiveStage(ctx context.Context, c *session) error {
 			if err := interruptErr(ctx); err != nil {
 				return err
 			}
-			if p.Temporal {
+			// A property bound to a stage the run's --stage leaves out is not part of the run.
+			if p.Temporal && (p.Stage == "" || slices.Contains(st.model.Stages, p.Stage)) {
 				v := verdict.Verdict{Status: verdict.NotRun, Detail: "temporal properties require exhaustive"}
 				if detail := limitDetail(ctx, ""); detail != "" {
 					v = noResult(detail)
