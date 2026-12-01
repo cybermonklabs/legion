@@ -554,25 +554,43 @@ const contractAnnotation = "legion.dev/daemon-api-version"
 type Contracts struct{ Daemon, Floor, FirstFloor int }
 
 // floorDrift is the floor's reason for a pod whose template's annotations are annotations, and
-// whether the pod was made below the floor. A pod that records no contract counts as made at the
-// first floor, so the move onto the release that began the record replaces no pod, and a later
-// floor above the first replaces such a pod. A pod recorded above this daemon's own contract,
-// after a pin moved back, is above the floor and gets no reason: a newer daemon's pod is no pod
-// this one has declared it cannot serve. A record this daemon cannot read as a number is read as
-// below the floor, since nothing shows the pod's maker is one this daemon can serve.
+// whether the pod was made below the floor, by the floor rule (Contracts.Below) under this
+// runtime's contracts.
 func (r *Runtime) floorDrift(annotations map[string]string) (runtime.DriftReason, bool) {
-	floor := r.contracts.Floor
 	raw, recorded := annotations[contractAnnotation]
-	if !recorded {
-		if r.contracts.FirstFloor >= floor {
+	return r.contracts.Below(PodContract{Recorded: raw, Present: recorded})
+}
+
+// PodContract is the contract a pod's template records its maker at (contractAnnotation): Pod is
+// the pod's uid, where the reading names one; Recorded is the value as the template holds it, and
+// Present whether the template holds one at all.
+type PodContract struct {
+	Pod      string
+	Recorded string
+	Present  bool
+}
+
+// Below is the floor's reason for pod, whose template records its maker's contract, and whether
+// the pod was made below c's floor: the one floor rule, which the drift read (floorDrift), a
+// reviewer's launch (reviewerAwaitsFloor) and the daemon's reviewer rule (internal/daemon's
+// reviewerPods) each read. A pod that records no contract counts as made at the first floor, so
+// the move onto the release that began the record replaces no pod, and a later floor above the
+// first replaces such a pod. A pod recorded above this daemon's own contract, after a pin moved
+// back, is above the floor and gets no reason: a newer daemon's pod is no pod this one has
+// declared it cannot serve. A record this daemon cannot read as a number is read as below the
+// floor, since nothing shows the pod's maker is one this daemon can serve.
+func (c Contracts) Below(pod PodContract) (runtime.DriftReason, bool) {
+	floor := c.Floor
+	if !pod.Present {
+		if c.FirstFloor >= floor {
 			return runtime.DriftReason{}, false
 		}
 		return floorReason(fmt.Sprintf("contract (no record, read as the first floor %d), below the floor %d",
-			r.contracts.FirstFloor, floor)), true
+			c.FirstFloor, floor)), true
 	}
-	made, err := strconv.Atoi(raw)
+	made, err := strconv.Atoi(pod.Recorded)
 	if err != nil {
-		return floorReason(fmt.Sprintf("contract %q (cannot be read), below the floor %d", raw, floor)), true
+		return floorReason(fmt.Sprintf("contract %q (cannot be read), below the floor %d", pod.Recorded, floor)), true
 	}
 	if made >= floor {
 		return runtime.DriftReason{}, false

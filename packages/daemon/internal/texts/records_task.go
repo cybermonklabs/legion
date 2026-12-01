@@ -148,8 +148,10 @@ type PhaseAssignmentRecord struct {
 // Standing is where a phase worker's work stands, which its phase assignment and its resume task
 // both name (workflow's standingPart), since a worker resumed in a fresh session has no earlier
 // task to read it from. Every start names its working copy: the issue's branch, which its
-// workspace's bookmark names (claim.IssueBranch), and the directory the runtime gives the
-// workspace, where it gives one. An issue with plan rows also names its one task (the plan task's
+// workspace's bookmark names (claim.IssueBranch), and the directory the runtime starts the worker
+// in, where it gives one: the issue's workspace, and for the reviewer its own clone of the issue
+// (workflow's WorkingCopy, given the role of the issue's phase). An issue with plan rows also
+// names its one task (the plan task's
 // id) and the task's steps, each as its plan writes it, in the order they run, each at its place
 // from 1; Legion runs its retro and its merge after them. A step's worker names its place in the
 // task (Step, of len(Steps)) and each step before it whose role's completion named a handoff

@@ -224,7 +224,7 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	clock := s.roundClockAt(now, holds[issue])
 	// The controller's reasons name no item of the pod, so the round records none, and its ask and
 	// notice name the reasons' text (roundDrift).
-	step := s.openPodUpdateUnderLimits(ctx, &sweep, issue, told, pod, requestedPodUpdateReasons, nil, built, clock)
+	step := s.openPodUpdateUnderLimits(ctx, &sweep, issue, told, pod, requestedPodUpdateReasons, nil, built, clock, false)
 	if step.pauseHeld {
 		return refusePodUpdate(api.PodUpdatePauseHeld,
 			"a project's pause holds the pod %s of %s: the pause kept the pod and the work on its disk for the roles it stopped, and no update round opens over it until the hold ends. The hold ends when the project is resumed with a role of the pod running, or when a role of the pod is ready again. Nothing was opened; ask again then", pod, issue)

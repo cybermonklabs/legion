@@ -136,6 +136,7 @@ func claimWithEveryFieldSet(t *testing.T) supervise.Claim {
 		},
 		RegisteredPods: supervise.RegisteredPods{Pods: []string{podUID}, Unknown: true},
 		PluginContract: DaemonAPIVersion(), PluginRelaunchFor: DaemonAPIVersion() - 1, AgentResumeGeneration: 3,
+		ReviewLaunchHead: "7d3f9a1c2b4e6d8f0a1b3c5d7e9f1a2b4c6d8e0f", ReviewLaunchGeneration: 3,
 		UpdateRound: "pod:" + podUID, UpdateReasons: "the pod template changed: the image moved",
 		UpdateDrift:      []runtime.DriftItem{{Key: string(runtime.DriftImage), Image: "ghcr.io/cybermonklabs/legion-worker@sha256:4c1b8e2a6f9d"}},
 		UpdateRepository: ghrepo.MustParse("acme/widgets"),

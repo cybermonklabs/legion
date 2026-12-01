@@ -14924,7 +14924,7 @@
       "kind": "merge-forward-hold",
       "variant": "hold",
       "sample": 2,
-      "reader": "reviewer",
+      "reader": "planner",
       "form": "role-message",
       "urgency": "med",
       "issue": "BRAVO-2260",
@@ -14935,7 +14935,7 @@
         "pull_request": "bravo-labs/bravo-yard#1402",
         "head": "2ea6b3169417aed84e417bc26ccf66948dc2b587",
         "conflicts_with": "main-esxue",
-        "phase": "reviewing",
+        "phase": "planning",
         "why": "base-requires-current",
         "asked": "implementer"
       }
@@ -14978,6 +14978,50 @@
         "phase": "merging",
         "why": "base-requires-current",
         "asked": "implementer"
+      }
+    },
+    {
+      "kind": "merge-forward-hold",
+      "variant": "hold-reviewer",
+      "sample": 1,
+      "reader": "reviewer",
+      "form": "role-message",
+      "urgency": "med",
+      "issue": "ALPHA-1260",
+      "summary": "merge-forward-hold on ALPHA-1260",
+      "payload": {
+        "kind": "merge-forward-hold",
+        "issue": "ALPHA-1260",
+        "pull_request": "alpha-works/alpha-tower#1401",
+        "head": "454bcc3badb4b52ee18c24294633649dbdaa8fe2",
+        "conflicts_with": "main-knboh",
+        "phase": "reviewing",
+        "why": "required-check-not-green",
+        "asked": "implementer",
+        "workspace": "own_clone",
+        "relaunch": "at_new_head"
+      }
+    },
+    {
+      "kind": "merge-forward-hold",
+      "variant": "hold-reviewer",
+      "sample": 2,
+      "reader": "reviewer",
+      "form": "role-message",
+      "urgency": "med",
+      "issue": "BRAVO-2260",
+      "summary": "merge-forward-hold on BRAVO-2260",
+      "payload": {
+        "kind": "merge-forward-hold",
+        "issue": "BRAVO-2260",
+        "pull_request": "bravo-labs/bravo-yard#1402",
+        "head": "2ea6b3169417aed84e417bc26ccf66948dc2b587",
+        "conflicts_with": "main-esxue",
+        "phase": "reviewing",
+        "why": "base-requires-current",
+        "asked": "implementer",
+        "workspace": "own_clone",
+        "relaunch": "at_new_head"
       }
     },
     {

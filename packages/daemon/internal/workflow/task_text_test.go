@@ -26,7 +26,7 @@ import (
 // (Config.WorkspaceDir).
 func textEngine() *Engine {
 	engine := stepEngine(nil)
-	engine.cfg.WorkspaceDir = func(key string, _ ghrepo.Repository) string { return "/work/" + key }
+	engine.cfg.WorkspaceDir = func(key string, _ ghrepo.Repository, _ claim.Role) string { return "/work/" + key }
 	return engine
 }
 
@@ -337,7 +337,7 @@ func TestRetroAndMergeStandAtTheTaskWithoutRunningAStep(t *testing.T) {
 	for p, text := range map[phase.Phase]*texts.Words{phase.Retro: owners, phase.Merging: nil} {
 		after := issue
 		after.Phase = p
-		at, err := standingText(after, func(string, ghrepo.Repository) string { return "/work" }, w, rows)
+		at, err := standingText(after, func(string, ghrepo.Repository, claim.Role) string { return "/work" }, w, rows)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -368,7 +368,7 @@ func TestAStepsTaskPlacesTheOwnersTextLastInsideAFence(t *testing.T) {
 	w := Walk{Stored: true, Task: "a", Text: text, Steps: steps, Line: []phase.Phase{phase.Implementing, phase.Reviewing, phase.Retro, phase.Merging},
 		Version: record.PlanVersion{Source: record.PlanSourceOwner, GivenBy: giver, GivenAt: stepClock}}
 	rows := []record.PhaseRow{{Role: claim.RoleImplementer, HandoffRecord: "implement-1", HandoffVersion: 1}}
-	at, err := standingText(issue, func(string, ghrepo.Repository) string { return "/work" }, w, rows)
+	at, err := standingText(issue, func(string, ghrepo.Repository, claim.Role) string { return "/work" }, w, rows)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -421,7 +421,7 @@ func TestAStoredTaskTakesALaterTextInPlaceOfItsOwnersPart(t *testing.T) {
 	const now = "Build the widget, and its manual."
 	const giver = "legion-legion-legion-208-architect"
 	version := record.PlanVersion{Source: record.PlanSourceOwner, GivenBy: giver, GivenAt: stepClock}
-	dir := func(string, ghrepo.Repository) string { return "/work" }
+	dir := func(string, ghrepo.Repository, claim.Role) string { return "/work" }
 	steps := []record.PlanStep{{Task: "a", Position: 1, Role: "implementer"}, {Task: "a", Position: 2, Role: "reviewer"}}
 	walk := func(text string) Walk {
 		return Walk{Stored: true, Task: "a", Text: text, Steps: steps, Line: []phase.Phase{phase.Implementing, phase.Reviewing, phase.Retro, phase.Merging},

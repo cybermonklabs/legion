@@ -181,6 +181,15 @@ const ChecksOnHeadNone = "none"
 // implementer that has not landed (workflow's holdMerger). Main's hold said "The implementer is
 // asked to merge %s forward", and the merger's prompt says that such a message says the
 // implementer is asked (roles/merger.md, #4979), so it is a field.
+//
+// The reviewer shares no workspace with the implementer: it reads from a clone of its own, which
+// the merge does not change, and the daemon starts its process again in a clone at the new head
+// before it tells it that head (supervise's ReviewHeadHolds). Main's hold to the reviewer said so,
+// that it was to stop its review where every other worker was to stop writing the workspace, and
+// that its session was kept while the relaunch ended its process and the jobs of its turn, so the
+// reviewer's hold alone carries the two fields that say it: Workspace
+// (HoldWorkspaceOwnClone) and Relaunch (HoldRelaunchAtNewHead), as R8 of dispatch://INFRA-3686
+// keeps a fact the text gives as a field. Every other worker's hold has neither.
 type MergeForwardHoldRecord struct {
 	RoleHead
 	PullRequest   string      `json:"pull_request"`
@@ -189,7 +198,20 @@ type MergeForwardHoldRecord struct {
 	Phase         phase.Phase `json:"phase"`
 	Why           string      `json:"why"`
 	Asked         claim.Role  `json:"asked"`
+	Workspace     string      `json:"workspace,omitempty"`
+	Relaunch      string      `json:"relaunch,omitempty"`
 }
+
+// HoldWorkspaceOwnClone is what a merge-forward hold's workspace says (MergeForwardHoldRecord): the
+// reviewer's $LEGION_WORKSPACE is its own clone of the issue, not the issue workspace the
+// implementer merges in, and the merge does not change it.
+const HoldWorkspaceOwnClone = "own_clone"
+
+// HoldRelaunchAtNewHead is what a merge-forward hold's relaunch says (MergeForwardHoldRecord): the
+// daemon starts the reviewer's process again, in a clone at the new head, before it tells the
+// reviewer that head. The relaunch keeps the reviewer's session and ends its process and the jobs
+// of its turn.
+const HoldRelaunchAtNewHead = "at_new_head"
 
 // MergeForwardLandedRecord is the message to that same worker that the merge forward landed
 // (record.MergeForwardMessage, its landed): the pull request, the head the merge replaced, the

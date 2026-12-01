@@ -3234,19 +3234,27 @@ func (p MergeForwardMessage) Kind() texts.Kind {
 // it say. The hold names the role asked, the implementer on every hold: before merging the
 // implementer is the role asked, and the merger is held only behind an ask of the implementer that
 // has not landed (workflow's holdMerger), as main's hold said that the implementer is asked. The
-// landed names the head the merge left (Landed), and the review, a row an earlier daemon stored
+// reviewer shares no workspace with the role asked: its $LEGION_WORKSPACE is its own clone of the
+// issue, which the merge does not change, and the daemon starts it again in a clone at the new
+// head before it tells it that head (supervise's ReviewHeadHolds). So the hold of a reviewer alone
+// says so, in the two fields main's reviewer hold said it by
+// (texts.HoldWorkspaceOwnClone, texts.HoldRelaunchAtNewHead); every other worker's hold has
+// neither, and its workspace is the one it shares with the implementer. The landed names the head
+// the merge left (Landed), and the review, a row an earlier daemon stored
 // (MergeForwardReview), which nothing writes now, names the review it asks for
 // (texts.MergeForwardReviewAsked), which R1 has it ask.
 // What each reader does with its message - the merge in the issue workspace and the push with no
-// handoff and no completion, the stop of every write and of a completion at the old head, the read
+// handoff and no completion, the stop of every write and of a completion at the old head (the
+// reviewer's stop of its review, and what the relaunch at the new head ends and keeps), the read
 // of what the merge changed (for a merge of the base its remerge diff and the files the base
 // brought in, for any other new head the diff from the old head), the merger's merge of the new
 // head, which needs no new review and waits for the checks the repository requires, and the roles
 // the reviewer tells (the architect in every phase and, beside it, the worker of the phase the
 // issue stands in: the planner in planning, the tester in testing, the implementer in retro, the
 // merger in merging) - is its prompt's (internal/prompts/go/worker-common.md and the prompt of
-// each role). So is what the merger's ask told the merger beside the implementer's: that the merge
-// and its conflict are its own to resolve, and that,
+// each role). So is which roles share the issue workspace the merge is made in (every role of the
+// issue but the reviewer), which main's ask said, and what the merger's ask told the merger beside
+// the implementer's: that the merge and its conflict are its own to resolve, and that,
 // once its merge lands, the new head needs no new review and the merger merges it once the checks
 // the repository requires pass (internal/prompts/roles/merger.md).
 //
@@ -3268,8 +3276,12 @@ func (p MergeForwardMessage) Record(issue, repo string) any {
 		}
 		return ask
 	case MergeForwardHold:
-		return texts.MergeForwardHoldRecord{RoleHead: head, PullRequest: pull, Head: p.Head, ConflictsWith: p.Base, Phase: p.Phase, Why: string(p.Why),
+		hold := texts.MergeForwardHoldRecord{RoleHead: head, PullRequest: pull, Head: p.Head, ConflictsWith: p.Base, Phase: p.Phase, Why: string(p.Why),
 			Asked: claim.RoleImplementer}
+		if p.Role == claim.RoleReviewer {
+			hold.Workspace, hold.Relaunch = texts.HoldWorkspaceOwnClone, texts.HoldRelaunchAtNewHead
+		}
+		return hold
 	case MergeForwardLanded:
 		return texts.MergeForwardLandedRecord{RoleHead: head, PullRequest: pull, Head: p.Head, Landed: p.Landed, ConflictsWith: p.Base, Phase: p.Phase}
 	case MergeForwardWithdrawn:

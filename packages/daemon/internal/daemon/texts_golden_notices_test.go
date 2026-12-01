@@ -1049,11 +1049,21 @@ func (b *goldenBuild) roleMessages(r goldenRendering) {
 			goldenWant("issue", issue, "pull_request", ref, "head", head, "conflicts_with", base, "phase", phase.Merging, "why", record.ConflictMergeNext,
 				"conflict_reads", texts.ConflictReadsConfirmed))
 		worker := phase.RoleFor(at)
-		hold := queuedPayload(b.t, issue, record.MergeForwardMessage{Role: worker, Step: record.MergeForwardHold, Head: head, Base: base,
-			Phase: at, PullRequest: number, Why: why})
-		b.published(r, texts.MergeForwardHold, "hold", worker, issue, hold.Record(issue, pull),
-			texts.UrgencyOf(texts.MergeForwardHold, worker, texts.Variant{Phase: at}),
-			goldenWant("issue", issue, "pull_request", ref, "head", head, "conflicts_with", base, "phase", at, "why", why))
+		// The hold of a worker that shares the issue workspace, and the hold of the reviewer, which
+		// reads from a clone of its own and carries the two fields that say so (workspace, relaunch).
+		held := []phase.Phase{phase.Testing, phase.Planning}[r.n-1]
+		holder := phase.RoleFor(held)
+		hold := queuedPayload(b.t, issue, record.MergeForwardMessage{Role: holder, Step: record.MergeForwardHold, Head: head, Base: base,
+			Phase: held, PullRequest: number, Why: why})
+		b.published(r, texts.MergeForwardHold, "hold", holder, issue, hold.Record(issue, pull),
+			texts.UrgencyOf(texts.MergeForwardHold, holder, texts.Variant{Phase: held}),
+			goldenWant("issue", issue, "pull_request", ref, "head", head, "conflicts_with", base, "phase", held, "why", why))
+		reviewerHold := queuedPayload(b.t, issue, record.MergeForwardMessage{Role: claim.RoleReviewer, Step: record.MergeForwardHold, Head: head, Base: base,
+			Phase: phase.Reviewing, PullRequest: number, Why: why})
+		b.published(r, texts.MergeForwardHold, "hold-reviewer", claim.RoleReviewer, issue, reviewerHold.Record(issue, pull),
+			texts.UrgencyOf(texts.MergeForwardHold, claim.RoleReviewer, texts.Variant{Phase: phase.Reviewing}),
+			goldenWant("issue", issue, "pull_request", ref, "head", head, "conflicts_with", base, "phase", phase.Reviewing, "why", why,
+				"asked", claim.RoleImplementer))
 		mergerHold := queuedPayload(b.t, issue, record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardHold, Head: head, Base: base,
 			Phase: phase.Merging, PullRequest: number, Why: why})
 		b.published(r, texts.MergeForwardHold, "hold-merger", claim.RoleMerger, issue, mergerHold.Record(issue, pull),

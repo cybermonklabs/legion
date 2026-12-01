@@ -763,6 +763,12 @@ var goldenKept = []goldenKeptOf{
 		values: func(want map[string]string) map[string]string {
 			return map[string]string{"head_conflicts_with_base": "true", "push_to": claim.IssueBranch(want["issue"])}
 		}},
+	{kind: texts.MergeForwardHold, variants: []string{"hold-reviewer"}, what: "that the reviewer's $LEGION_WORKSPACE is its own clone of the issue, which the merge does not change, and that the daemon starts its process again in a clone at the new head before it tells it that head, as main's hold to the reviewer said",
+		keptBy: "dispatch://INFRA-3686's R8 (a fact that it has the text give stays as a field) and the reviewer's own clone of cybermonklabs/legion#6377",
+		keys:   []string{"workspace", "relaunch"},
+		values: func(map[string]string) map[string]string {
+			return map[string]string{"workspace": texts.HoldWorkspaceOwnClone, "relaunch": texts.HoldRelaunchAtNewHead}
+		}},
 	{kind: texts.MemoryKill, what: "where heavy work runs: where the deployment's instructions say, not in the pod, as main's note said after every cause",
 		keptBy: "dispatch://INFRA-3686's R8 (a fact that it has the text give stays as a field) and dispatch://INFRA-3557's W4",
 		keys:   []string{"heavy_work_runs"},

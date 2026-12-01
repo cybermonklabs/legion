@@ -85,6 +85,49 @@ func TestTheMergersAskSaysTheMergeIsItsOwn(t *testing.T) {
 	}
 }
 
+// The hold tells the worker of the phase the issue stays in that the implementer merges the base
+// forward. Every worker but the reviewer works the issue workspace the merge is made in, so its
+// hold has no field that says otherwise. The reviewer works in a clone of its own, which the merge
+// does not change, and the daemon starts it again in a clone at the new head before it tells it
+// that head, so its hold alone carries workspace: own_clone and relaunch: at_new_head, and what it
+// does with them (stop its review, keep its session, lose its process and its turn's jobs to the
+// relaunch) is its prompt's. The control is the tester's hold, which carries neither.
+func TestTheReviewersHoldNamesItsOwnClone(t *testing.T) {
+	reviewer := MergeForwardMessage{Role: claim.RoleReviewer, Step: MergeForwardHold, Head: "c0de", Base: "main", Phase: phase.Reviewing,
+		PullRequest: 42, Why: ConflictCheckNotGreen}
+	want := texts.MergeForwardHoldRecord{RoleHead: texts.RoleHead{Kind: texts.MergeForwardHold, Issue: "LEGION-208"}, PullRequest: "sjawhar/legion#42",
+		Head: "c0de", ConflictsWith: "main", Phase: phase.Reviewing, Why: string(ConflictCheckNotGreen), Asked: claim.RoleImplementer,
+		Workspace: texts.HoldWorkspaceOwnClone, Relaunch: texts.HoldRelaunchAtNewHead}
+	got := reviewer.Record("LEGION-208", "sjawhar/legion")
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("the reviewer's hold is %+v, want %+v", got, want)
+	}
+	encoded, err := json.Marshal(got)
+	if err != nil {
+		t.Fatalf("encode the reviewer's hold: %v", err)
+	}
+	for _, field := range []string{`"workspace":"own_clone"`, `"relaunch":"at_new_head"`, `"asked":"implementer"`} {
+		if !strings.Contains(string(encoded), field) {
+			t.Errorf("the reviewer's hold %s lacks %s", encoded, field)
+		}
+	}
+	tester := reviewer
+	tester.Role, tester.Phase = claim.RoleTester, phase.Testing
+	want.Phase, want.Workspace, want.Relaunch = phase.Testing, "", ""
+	got = tester.Record("LEGION-208", "sjawhar/legion")
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("control: the tester's hold is %+v, want %+v, with none of the reviewer's fields", got, want)
+	}
+	if encoded, err = json.Marshal(got); err != nil {
+		t.Fatalf("encode the tester's hold: %v", err)
+	}
+	for _, field := range []string{"workspace", "relaunch"} {
+		if strings.Contains(string(encoded), `"`+field+`"`) {
+			t.Errorf("control: the tester's hold %s carries %s, a field of the reviewer's hold alone", encoded, field)
+		}
+	}
+}
+
 // A landed merge forward stored with the key reviewAsked, which no code writes or reads, still
 // decodes, with the head it landed at, since scanPullRequest decodes pull_requests.merge_forward
 // with no refusal of an unknown key.
