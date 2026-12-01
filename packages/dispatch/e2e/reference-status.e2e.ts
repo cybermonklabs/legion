@@ -350,6 +350,16 @@ test("a reference's peek shows the title and the status on hover and keyboard fo
     const surfaces = await openSurfaces(page, rows, seeded);
 
     const reference = await expectBare(surfaces.comment, cited, "in_progress");
+    // Two things still move the comment's references, and a hover whose peek has not opened yet
+    // is abandoned when its anchor leaves the pointer (`RefPreview`), so both are waited out
+    // before the first hover. The Conversation marks the turn read a second after it is on
+    // screen, which drops the turn's `New` label and moves the card about 24 px up. The other
+    // issue's reference stands before the worded link in the comment's words, and widens by its
+    // mark when its own summary answers.
+    await expect(
+      page.getByRole("list", { name: "Conversation turns" }).getByText("New", { exact: true })
+    ).toHaveCount(0);
+    await expectBare(surfaces.comment, seeded.other, "todo");
     await reference.hover();
     await expect(peek(page)).toBeVisible();
     await expect(peek(page)).toContainText(cited.title);

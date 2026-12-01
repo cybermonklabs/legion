@@ -247,7 +247,7 @@ const NOT_ARCHITECTURAL_REASON =
   "An issue's reason for touching no component is no record of the reference graph: it is none of the four kinds a `TextSource` names (an artifact, an ask, a comment, a message), and the components write stores it as an attribute of the issue's attachment and indexes nothing from it - so a `#id` in it declares nothing and names nothing.";
 
 const PLAIN_WORDS_REASON =
-  "The place holds no markup, so it draws the text's plain-text projection (`PlainText`, `usePlainHeadline`): its words with the formatting gone and each reference read as its target's name, never the text's source.";
+  "The place holds no markup, so it draws the text's plain-text projection (`PlainText`, `usePlainHeadline`): its words with the formatting gone and each reference read as its target's name - an issue's as its key alone - never the text's source.";
 
 /** What a place that draws the projection shows before the reader's engine has answered, where
  *  a blank there would leave a link with no words or a control with no name. */
@@ -675,7 +675,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     files: ["packages/dispatch/web/src/features/issue-page/history-entries.tsx"],
     proof: {
       file: "packages/dispatch/web/src/features/issue-page/IssueHistory.test.tsx",
-      test: "a block's line in the history reads a reference as its target's name",
+      test: "a block's line in the history reads a reference to an issue as its key",
     },
     reach:
       "/issues/<ISSUE>/activity with the new issue page on, the line of a repaired or refused block in Details' History",
@@ -1204,7 +1204,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     proof: [
       {
         file: "packages/dispatch/web/src/features/priorities/PrioritiesPage.test.tsx",
-        test: "a closed row runs a description's paragraphs together, a reference read as its target's name",
+        test: "a closed row runs a description's paragraphs together, a reference read as its key",
       },
       {
         file: "packages/dispatch/web/src/features/priorities/PrioritiesPage.test.tsx",
