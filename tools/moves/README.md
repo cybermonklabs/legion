@@ -70,11 +70,12 @@ In a partial clone a blob it needs is fetched with the repository's own configur
 
 A `file_split` splits one shared file into one file per entry and a skeleton that the shared file keeps.
 
-- `sources` names the shared file, and only it; `destinations` names the directories the entries go to.
+- `sources` names the shared file, and only it.
+- `destinations` names the directories the entries go to, which hold the entries alone: a tree whose destinations already hold a file the split does not write is refused.
 - `splitter` is the command that splits the file.
   It runs from a copy of the map's registry directory as `main` holds it, never as the branch holds it, so the registry directory holds the splitter's source beside `manifest.json`.
   It runs with `GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off GOWORK=off` and `-trimpath` added to `GOFLAGS`, so a Go splitter builds from what the machine already has and downloads nothing.
-- `writes` names the shared file and every entry's path.
+- `writes` names the shared file and the entries' directories, not each entry: an entry a branch adds is then in `writes` too.
 - `settle` may list the rules below.
 
 The splitter reads the shared file on standard input.
@@ -83,14 +84,20 @@ It is deterministic, and the skeleton split again gives the skeleton alone.
 `tools/moves/internal/splittest/testdata/split.go` is one: it splits a file at the lines a regular expression matches, each with the `#` comment lines right above it.
 
 The carry runs the splitter on the merge base's copy and on the branch's copy of the shared file.
-It refuses, before it writes anything, a splitter that fails (`splitter-failed`, with every line the splitter wrote on standard error), output that is not the protocol's (`malformed-split`), an entry outside `writes` (`split-outside-writes`), and an entry where the branch already holds other bytes (`occupied-destination`).
+It refuses, before it writes anything, a splitter that fails (`splitter-failed`, with every line the splitter wrote on standard error), output that is not the protocol's (`malformed-split`), an entry outside `writes` (`split-outside-writes`), and an entry where the branch already holds other bytes, or a file of its own under the destinations (`occupied-destination`).
 Each refusal lists every offending line or path at once.
+A map that is not a file split the carry can run (more than one shared file, no splitter, an unknown settle rule) is refused as `bad-move-map`, and a splitter that cannot start at all stops the carry with a `FAILED` line naming its command.
 
 After the merge, each rule a split declares settles one overlap on an entry file that git leaves in conflict:
 
-- `removed`: one side removed the entry, and the other changed only its comment lines. The entry is removed.
-- `reason`: both sides added the entry with the same lines other than comments, and only one wrote comment lines. That copy is kept.
-- `appended`: one side only added comment lines, and in each copy the comment lines come before the others. The other side's copy is kept, with the added lines after its own comment lines.
+- `removed`: one side removed the entry, and the other changed only its comment lines.
+  The entry is removed.
+- `reason`: both sides added the entry with the same lines other than comments, and only one wrote comment lines.
+  That copy is kept.
+- `appended`: one side only added comment lines, and in each copy the comment lines come before the others.
+  The other side's copy is kept, with the added lines after its own comment lines.
+
+Empty lines at the end of an entry are not compared: an entry in the middle of the shared file ends with the blank line before the next one.
 
 A comment line is a line whose first byte is `#`.
 Declare no rule for entries whose `#` lines are not comments, such as Markdown headings.
@@ -172,6 +179,7 @@ With no map in B..U it makes an ordinary merge, so it serves every forward merge
 | 3 | Failed after writing began | Run the commands the `Next:` line names to undo what was written. |
 
 Each refusal prints `legion-carry: REFUSED [<kind>]: <subject>: <reason>`, then `Next: <command or edit>`: a dirty tree, a merge, rebase, cherry-pick or revert in progress, a criss-cross history with several merge bases, and a branch that already holds a file where the move puts one (`occupied-destination`) among them.
+A file split adds `splitter-failed`, `malformed-split`, `split-outside-writes` and `bad-move-map` ("A file split", above).
 
 Under jj the carry makes its commits with `git commit-tree` and shows them to jj through refs under `refs/heads/legion-carry/`, which it removes again (as jj bookmarks, then `jj git export`) on every way out.
 It never deletes such a ref with git and then imports: jj would abandon every commit only that ref reached.
