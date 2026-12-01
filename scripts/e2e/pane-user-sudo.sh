@@ -375,7 +375,8 @@ the_daemon_found_it() {
 }
 
 # the_go_row PACKAGE NAME runs one Go row that needs a real second Unix user and a real sudo, and
-# holds it to its own `--- PASS` line.
+# holds it to its own `--- PASS` line. A row that has none is named in go_rows_failed and its
+# status returned, so the caller runs every row before it judges them and one run shows them all.
 the_go_row() {
   local package=$1 name=$2 status=0 log=$evidence/logs/go-$2.log
   GOTMPDIR=$work/gotmp \
@@ -385,8 +386,11 @@ the_go_row() {
     LEGION_TEST_PG_DSN=$LEGION_E2E_PG_DSN \
     go -C "$root/packages/daemon" test -v -count=1 -run "^($name)\$" \
     -exec "$work/open-to-the-pane-user" "./$package/" >"$log" 2>&1 || status=$?
-  grep -q -- "--- PASS: $name" "$log" ||
-    fail "go test -v -count=1 -run '^($name)\$' ./$package/ exited $status and printed no --- PASS line for it; see $log"
+  if ! grep -q -- "--- PASS: $name" "$log"; then
+    note "go test -v -count=1 -run '^($name)\$' ./$package/ exited $status and printed no --- PASS line for it; see $log"
+    go_rows_failed+=("$name")
+    return 1
+  fi
   observed "$(grep -m1 -- "--- PASS: $name" "$log") (go test -v -count=1 -run '^($name)\$' ./$package/)"
 }
 
@@ -502,9 +506,12 @@ done
 exec "\$@"
 EOF
   chmod 0755 "$work/open-to-the-pane-user"
-  the_go_row internal/runtime/tmux TestRealTmuxAPaneUnderThePaneUser
-  the_go_row internal/daemon TestRealBootProbeThroughTheSudoRule
-  the_go_row cmd/legion TestTheRealSwitchRoundTripsEachOpWithTheHost
+  go_rows_failed=()
+  the_go_row internal/runtime/tmux TestRealTmuxAPaneUnderThePaneUser || true
+  the_go_row internal/daemon TestRealBootProbeThroughTheSudoRule || true
+  the_go_row cmd/legion TestTheRealSwitchRoundTripsEachOpWithTheHost || true
+  [ "${#go_rows_failed[@]}" -eq 0 ] ||
+    fail "${#go_rows_failed[@]} of the three Go rows printed no --- PASS line: ${go_rows_failed[*]}; see each one's log under $evidence/logs"
   pass
 }
 

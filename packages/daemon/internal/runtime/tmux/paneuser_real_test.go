@@ -102,8 +102,11 @@ func TestRealTmuxAPaneUnderThePaneUser(t *testing.T) {
 	if err := modes.Apply(filepath.Join(r.dir, "stream.sock"), modes.Socket()); err != nil {
 		t.Fatalf("give the worker stream socket to the pane user's group: %v", err)
 	}
+	// The rig's directory, the legion the rule admits and the Oh My Pi stand-in the shim runs as
+	// the pane user, which the rig builds into a directory of the test user's own (standins).
 	openTheWayDown(t, r.dir)
 	openTheWayDown(t, filepath.Dir(legion))
+	openTheWayDown(t, filepath.Dir(r.omp))
 
 	spec := r.spec("LEGION-8", "LEGION-8", claim.RoleTester)
 	loc, err := r.rt.Spawn(testwait.Context(t), spec)
