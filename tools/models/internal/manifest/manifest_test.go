@@ -139,6 +139,34 @@ func (f *fixture) declareTemporal() {
 
 func TestFixtureNeedsNoGoTests(t *testing.T) { newFixture(t).valid(1) }
 
+func TestSimLimitIsOptionalAndMustBePositive(t *testing.T) {
+	f := newFixture(t)
+	f.valid(1)
+	depths := f.model["depths"].(fields)
+	depths["sim"] = fields{"limit": "2s"}
+	if got := f.load().Models()[0].Depths["sim"].Limit; got != "2s" {
+		t.Fatalf("sim limit = %q", got)
+	}
+	depths["sim"] = fields{"limit": "0s"}
+	f.refused("depths.sim.limit", "expected a positive Go duration")
+}
+
+func TestGoTestPostgresRequiresTrue(t *testing.T) {
+	f := newFixture(t)
+	test := f.addGo(f.model, "replay")
+	addComparison(f.model, "agrees", "replay")
+	for _, value := range []any{false, "true", 1, nil, []any{}, fields{}} {
+		t.Run(fmt.Sprintf("%T-%v", value, value), func(t *testing.T) {
+			test["postgres"] = value
+			f.refused("go_tests[0].postgres", "expected true")
+		})
+	}
+	test["postgres"] = true
+	if got := f.load().Models()[0].GoTests[0].Postgres; !got {
+		t.Fatal("postgres true missing from runner settings")
+	}
+}
+
 func TestQuintMainAcceptsUniversalNewlines(t *testing.T) {
 	f := newFixture(t)
 	// The line comment ends at the lone CR, before the invariant.

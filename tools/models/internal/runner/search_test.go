@@ -22,6 +22,28 @@ const tlcOK = "Model checking completed. No error has been found.\n9 states gene
 const tlcBad = "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\n[violation] Found an issue (40ms).\n"
 const tlcWitness = "Error: Invariant q_noObservation0 is violated.\n[observed] Observed reached (1ms).\n"
 
+func TestExhaustiveWithoutJavaPrintsBuildJobForBaselineAndFault(t *testing.T) {
+	s, m := searchFixture(t)
+	s.java = false
+	m.Faults = []manifest.Fault{{Name: "no-guard", Violates: "mutex"}}
+	s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+		t.Fatalf("started an exhaustive checker without Java: %v", c.Args)
+		return checker.Output{}
+	}
+	s.model(t.Context(), selected(*m, "exhaustive"), nil)
+	if len(s.results.Rows) != 2 || s.results.ExitCode() != 3 {
+		t.Fatal(s.results.Rows)
+	}
+	for _, row := range s.results.Rows {
+		line := row.Line()
+		if row.Verdict.Status != verdict.NotRun || !strings.Contains(line, "go -C tools run ./models/cmd/models job fixture --depth ci --stage exhaustive --image ") ||
+			!strings.Contains(line, " | kubectl -n <the build namespace> create -f -") ||
+			!strings.Contains(line, `"Build Jobs" in tests/models/README.md`) || !strings.HasSuffix(line, "completed=no]") || strings.Contains(line, "; time=") {
+			t.Fatal(line)
+		}
+	}
+}
+
 func searchFixture(t *testing.T) (*session, *manifest.Model) {
 	t.Helper()
 	s, selected := quintFixture(t)

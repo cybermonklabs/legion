@@ -26,6 +26,15 @@ func main() {
 
 type usageError struct{ error }
 
+func usageArgs(check cobra.PositionalArgs) cobra.PositionalArgs {
+	return func(cmd *cobra.Command, args []string) error {
+		if err := check(cmd, args); err != nil {
+			return usageError{err}
+		}
+		return nil
+	}
+}
+
 func execute(dir string, args []string, stdout, stderr io.Writer) int {
 	return executeContext(context.Background(), dir, args, stdout, stderr)
 }
@@ -69,14 +78,21 @@ func repoRoot(dir string) (string, error) {
 	return manifest.Root(".")
 }
 
+func loadCatalog(ctx context.Context, dir string) (string, manifest.Manifest, error) {
+	root, err := repoRoot(dir)
+	if err != nil {
+		return "", manifest.Manifest{}, err
+	}
+	catalog, err := manifest.Load(ctx, root)
+	if ctx.Err() != nil {
+		return "", manifest.Manifest{}, ctx.Err()
+	}
+	return root, catalog, err
+}
+
 func newRoot(dir string, stdout, stderr io.Writer) *cobra.Command {
 	root := &cobra.Command{Use: "models", Short: "Check the repository's formal models with pinned tools", SilenceUsage: true, SilenceErrors: true,
-		Args: func(cmd *cobra.Command, args []string) error {
-			if err := cobra.NoArgs(cmd, args); err != nil {
-				return usageError{err}
-			}
-			return nil
-		},
+		Args: usageArgs(cobra.NoArgs),
 		RunE: func(_ *cobra.Command, _ []string) error {
 			return usageError{errors.New("the following arguments are required: command")}
 		},
@@ -87,7 +103,7 @@ func newRoot(dir string, stdout, stderr io.Writer) *cobra.Command {
 	root.CompletionOptions.DisableDefaultCmd = true
 	var asJSON, java bool
 	command := func(name, description string, run func(*cobra.Command, string) error) *cobra.Command {
-		return &cobra.Command{Use: name, Short: description, Args: root.Args, RunE: func(cmd *cobra.Command, _ []string) error {
+		return &cobra.Command{Use: name, Short: description, Args: usageArgs(cobra.NoArgs), RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := cmd.Context().Err(); err != nil {
 				return err
 			}
@@ -134,6 +150,6 @@ func newRoot(dir string, stdout, stderr io.Writer) *cobra.Command {
 		_, err = io.WriteString(stdout, data)
 		return err
 	})
-	root.AddCommand(validate, list, tools, reads, newRun(dir, stdout, stderr))
+	root.AddCommand(validate, list, tools, reads, newRun(dir, stdout, stderr), newSelect(dir, stdout, stderr), newJob(dir, stdout))
 	return root
 }

@@ -71,9 +71,16 @@ func (env Env) LookPath(name string) (string, error) {
 	return "", &exec.Error{Name: name, Err: exec.ErrNotFound}
 }
 
+func stopReason(ctx context.Context) string {
+	if ctx.Err() == context.DeadlineExceeded {
+		return context.Cause(ctx).Error()
+	}
+	return "interrupted"
+}
+
 func Capture(ctx context.Context, command Command) Output {
 	if ctx.Err() != nil {
-		return Output{Code: -1, Problem: "interrupted"}
+		return Output{Code: -1, Problem: stopReason(ctx)}
 	}
 	// Files, not pipes: a descendant holding an output descriptor cannot delay Wait.
 	stdout, err := outputFile()
@@ -119,7 +126,7 @@ func Capture(ctx context.Context, command Command) Output {
 			return os.ErrProcessDone
 		}
 		if ctx.Err() != nil {
-			problem <- "interrupted"
+			problem <- stopReason(ctx)
 		} else {
 			problem <- fmt.Sprintf("timed out after %gs", timeout.Seconds())
 		}
@@ -127,6 +134,9 @@ func Capture(ctx context.Context, command Command) Output {
 	}
 	started := time.Now()
 	if err := cmd.Start(); err != nil {
+		if ctx.Err() != nil {
+			return Output{Code: -1, Problem: stopReason(ctx)}
+		}
 		return Output{Code: -1, Problem: err.Error()}
 	}
 	err = cmd.Wait()
@@ -145,7 +155,10 @@ func Capture(ctx context.Context, command Command) Output {
 		out.Stderr, err = readOutput(stderr)
 	}
 	if err != nil {
-		out.Text, out.Stderr, out.Problem = "", "", err.Error()
+		out.Text, out.Stderr = "", ""
+		if out.Problem == "" {
+			out.Problem = err.Error()
+		}
 	}
 	return out
 }

@@ -24,13 +24,9 @@ var (
 	literalRun = regexp.MustCompile(`^\^(?:(` + manifest.Ident + `)|\((` + manifest.Ident + `(?:\|` + manifest.Ident + `)*)\))\$$`)
 )
 
-func fuzzApplies(test manifest.GoTest, duration string) bool {
-	return duration != "" && test.Fuzz != ""
-}
-
 func (s *session) goTests(ctx context.Context, m manifest.Model, exe, warm string, depth manifest.Depth, fuzz bool, tasks faultTasks) error {
 	for _, test := range m.GoTests {
-		if fuzz && !fuzzApplies(test, depth.Fuzz) || !slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.GoTest == test.Name }) {
+		if fuzz && !selection.FuzzApplies(test, depth.Fuzz) || !slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.GoTest == test.Name }) {
 			continue
 		}
 		row, err := s.checkGo(ctx, m, test, exe, depth, fuzz)
@@ -81,13 +77,24 @@ func (s *session) checkGo(ctx context.Context, m manifest.Model, test manifest.G
 	if found := goVersion.FindSubmatch(module); found != nil {
 		row.Backend = "Go " + string(found[1])
 	}
+	if detail := limitDetail(ctx, ""); detail != "" {
+		row.Verdict = noResult(detail)
+		return row, nil
+	}
+	if test.Postgres && s.env["LEGION_TEST_PG_DSN"] == "" && s.env["DISPATCH_TEST_DATABASE_URL"] == "" {
+		row.Verdict = noResult("PostgreSQL test requires LEGION_TEST_PG_DSN")
+		return row, nil
+	}
 	if m.Kind == "lean" && exe == "" {
 		row.Verdict = noResult("Lean build did not pass")
 		return row, nil
 	}
 	tree, err := s.tree(ctx, m, treeOptions{test: &test})
 	if err != nil {
-		row.Verdict = noResult(manifest.OneLine(err.Error()))
+		if ctx.Err() != nil && limitDetail(ctx, "") == "" {
+			return report.Row{}, ctx.Err()
+		}
+		row.Verdict = noResult(limitDetail(ctx, manifest.OneLine(err.Error())))
 		return row, nil
 	}
 	defer os.RemoveAll(tree)
@@ -120,7 +127,7 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 	}
 	var outputs []checker.Output
 	capture := func(args []string, timeout time.Duration, split bool) checker.Output {
-		out := s.Capture(ctx, checker.Command{Args: args, Dir: mod, Env: env, Timeout: timeout, SplitStderr: split})
+		out := s.capture(ctx, checker.Command{Args: args, Dir: mod, Env: env, Timeout: timeout, SplitStderr: split})
 		outputs = append(outputs, out)
 		return out
 	}

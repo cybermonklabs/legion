@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"os"
 	"path/filepath"
@@ -40,7 +41,7 @@ func (s *session) runFaults(ctx context.Context, m manifest.Model, tasks faultTa
 	var next atomic.Int64
 	for range parallel {
 		pool.Go(func() {
-			for ctx.Err() == nil {
+			for ctx.Err() == nil || limitDetail(ctx, "") != "" {
 				i := int(next.Add(1) - 1)
 				if i >= len(ordered) {
 					return
@@ -69,6 +70,9 @@ func (s *session) runFaults(ctx context.Context, m manifest.Model, tasks faultTa
 }
 
 func (s *session) faultTree(ctx context.Context, m manifest.Model, f manifest.Fault, opts treeOptions) (string, error) {
+	if ctx.Err() != nil {
+		return "", context.Cause(ctx)
+	}
 	if opts.patched == nil {
 		var err error
 		opts.patched, err = manifest.PatchPaths(filepath.Join(s.Root, f.Patch))
@@ -85,6 +89,13 @@ func faultError(row report.Row, detail string) []report.Row {
 	return []report.Row{row}
 }
 
+func faultTreeError(ctx context.Context, row report.Row, err error) []report.Row {
+	if ctx.Err() != nil {
+		return faultError(row, limitDetail(ctx, "interrupted"))
+	}
+	return faultError(row, err.Error())
+}
+
 const unpatched = "unpatched property did not pass"
 
 type faultSearch struct {
@@ -94,18 +105,25 @@ type faultSearch struct {
 
 func (s *session) quintFault(ctx context.Context, m manifest.Model, p manifest.Property, f manifest.Fault, searches []faultSearch, backed bool) []report.Row {
 	if len(searches) == 0 {
+		v := verdict.Verdict{Status: verdict.NotRun, Detail: "fault requires exhaustive"}
+		if detail := limitDetail(ctx, ""); detail != "" {
+			v = noResult(detail)
+		}
 		return []report.Row{{Model: m.ID, Property: p.Name, Fault: f.Name, Stage: "exhaustive", Backend: report.Pipeline,
-			Verdict: verdict.Verdict{Status: verdict.NotRun, Detail: "fault requires exhaustive"}}}
+			Verdict: v}}
 	}
 	var tree string
 	for _, q := range searches {
-		if !q.unavailable() && q.base.Status == verdict.Pass {
+		if !q.unavailable() && q.base.Status == verdict.Pass && limitDetail(ctx, "") == "" {
 			var err error
 			tree, err = s.faultTree(ctx, m, f, treeOptions{})
 			if err != nil {
+				if limitDetail(ctx, "") != "" {
+					break // Emit every unfinished stage below.
+				}
 				row := q.row(p.Name, "fault", verdict.Verdict{})
 				row.Fault = f.Name
-				return faultError(row, err.Error())
+				return faultTreeError(ctx, row, err)
 			}
 			defer os.RemoveAll(tree)
 			break
@@ -116,6 +134,9 @@ func (s *session) quintFault(ctx context.Context, m manifest.Model, p manifest.P
 	for _, q := range searches {
 		var row report.Row
 		switch {
+		case limitDetail(ctx, "") != "":
+			row = q.row(p.Name, "fault", noResult(limitDetail(ctx, "")))
+			row.Fault = f.Name
 		case q.unavailable() || q.base.Status == verdict.Pass:
 			row = q.one(ctx, tree, p, "fault", f.Name)
 		case !q.tlc() && follows && q.base.Status == verdict.Deferred:
@@ -137,12 +158,12 @@ func (s *session) quintFault(ctx context.Context, m manifest.Model, p manifest.P
 
 func (s *session) leanFault(ctx context.Context, m manifest.Model, p manifest.Property, f manifest.Fault, warm, backend string, passed bool) []report.Row {
 	row := report.Row{Model: m.ID, Property: p.Name, Fault: f.Name, Stage: "axioms", Backend: backend, Bounds: "none"}
-	if !passed {
-		return faultError(row, unpatched)
+	if !passed || limitDetail(ctx, "") != "" {
+		return faultError(row, limitDetail(ctx, unpatched))
 	}
 	tree, err := s.faultTree(ctx, m, f, treeOptions{lean: true, axioms: true, warm: warm})
 	if err != nil {
-		return faultError(row, err.Error())
+		return faultTreeError(ctx, row, err)
 	}
 	defer os.RemoveAll(tree)
 	dir := filepath.Join(tree, m.Dir)
@@ -162,8 +183,8 @@ func (s *session) leanFault(ctx context.Context, m manifest.Model, p manifest.Pr
 
 func (s *session) goFault(ctx context.Context, m manifest.Model, f manifest.Fault, test manifest.GoTest, exe, warm string, depth manifest.Depth, row report.Row) []report.Row {
 	row.Fault, row.Elapsed = f.Name, nil
-	if row.Verdict.Status != verdict.Pass {
-		return faultError(row, unpatched)
+	if row.Verdict.Status != verdict.Pass || limitDetail(ctx, "") != "" {
+		return faultError(row, limitDetail(ctx, unpatched))
 	}
 	patched, err := manifest.PatchPaths(filepath.Join(s.Root, f.Patch))
 	if err != nil {
@@ -183,7 +204,7 @@ func (s *session) goFault(ctx context.Context, m manifest.Model, f manifest.Faul
 	}
 	tree, err := s.faultTree(ctx, m, f, treeOptions{test: &test, warm: warm, patched: patched})
 	if err != nil {
-		return faultError(row, err.Error())
+		return faultTreeError(ctx, row, err)
 	}
 	defer os.RemoveAll(tree)
 	var buildOut checker.Output
@@ -194,7 +215,7 @@ func (s *session) goFault(ctx context.Context, m manifest.Model, f manifest.Faul
 			return faultError(row, err.Error())
 		}
 		if build.Status != verdict.Pass {
-			row.Verdict, row.Elapsed = verdict.Verdict{Status: verdict.NoResult, Detail: "faulted Lean build did not pass", Trace: build.Trace}, buildOut.Elapsed
+			row.Verdict, row.Elapsed = verdict.Verdict{Status: verdict.NoResult, Detail: cmp.Or(buildOut.Problem, "faulted Lean build did not pass"), Trace: build.Trace}, buildOut.Elapsed
 			return []report.Row{row}
 		}
 	}

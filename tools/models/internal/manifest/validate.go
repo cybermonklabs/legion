@@ -445,7 +445,7 @@ func (v validator) goTests(m object, kind string) (set, int, error) {
 	}
 	for i, item := range tests {
 		field := fmt.Sprintf("go_tests[%d]", i)
-		test, err := v.fields(item, field, "name module package run", "fuzz tags")
+		test, err := v.fields(item, field, "name module package run", "fuzz tags postgres")
 		if err != nil {
 			return nil, 0, err
 		}
@@ -469,6 +469,9 @@ func (v validator) goTests(m object, kind string) (set, int, error) {
 		}
 		if !nonempty(test.get("run")) {
 			return nil, 0, v.error(field+".run", "expected a non-empty string")
+		}
+		if test.has("postgres") && test.get("postgres") != true {
+			return nil, 0, v.error(field+".postgres", "expected true")
 		}
 		if test.has("fuzz") {
 			if kind != "lean" {

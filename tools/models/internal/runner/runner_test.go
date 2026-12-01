@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -95,13 +94,77 @@ func TestCheckTreeKeepsOnlyItsInputs(t *testing.T) {
 
 func TestGoTestCannotStart(t *testing.T) {
 	s, m, _ := fixture(t)
-	s.Packages = func(context.Context, manifest.GoTest) (map[string][]string, error) {
-		return nil, errors.New("go not found")
+	s.Capture = func(context.Context, checker.Command) checker.Output {
+		return checker.Output{Code: -1, Problem: "go not found"}
 	}
+	s.Packages = (&selection.Packages{Root: s.Root, Run: s.Capture}).List
 	s.model(t.Context(), selection.Model{Model: m, Stages: []string{"go-tests"}}, nil)
 	rows := s.results.Rows
 	if len(rows) != 1 || rows[0].Property != "agrees" || rows[0].Stage != "go-tests" || rows[0].Verdict.Status != verdict.NoResult || !strings.Contains(rows[0].Verdict.Detail, "go not found") || rows[0].Elapsed != nil {
 		t.Fatalf("%+v", rows)
+	}
+}
+
+func TestInterruptDuringGoScratchTreeSetup(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		cancelOnList int
+	}{
+		{"baseline tree", 1},
+		{"fault tree", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m, stdout := fixture(t)
+			m.GoTests[0].Run = "^TestComparison$"
+			f := faultPatch(t, s, "break-agreement", "source/logic.go", "baseline", "faulty")
+			f.Violates = "agrees"
+			m.Faults = []manifest.Fault{f}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			list := s.Packages
+			var listings int
+			s.Packages = func(ctx context.Context, test manifest.GoTest) (map[string][]string, error) {
+				listings++
+				if listings == tc.cancelOnList {
+					cancel()
+				}
+				return list(ctx, test)
+			}
+			s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				if ctx.Err() != nil {
+					t.Errorf("started a command after cancellation: %v", c.Args)
+					return checker.Output{Code: 1}
+				}
+				switch c.Args[1] {
+				case "list":
+					return checker.Output{Text: goPackage + "\n"}
+				case "test":
+					return checker.Output{Text: goEvents("TestComparison", "pass")}
+				default:
+					t.Errorf("unexpected command %v", c.Args)
+					return checker.Output{Code: 1}
+				}
+			}
+			s.model(ctx, selected(m, "go-tests"), nil)
+			rows := s.results.Rows
+			if listings != tc.cancelOnList || len(rows) == 0 || strings.Contains(stdout.String(), "context canceled") {
+				t.Fatalf("package listings: %d, output:\n%s", listings, stdout)
+			}
+			last := rows[len(rows)-1]
+			if last.Stage != "selection" || last.Verdict.Status != verdict.NoResult || last.Verdict.Detail != "interrupted" {
+				t.Fatalf("missing final interrupted selection row: %v", rows)
+			}
+			if tc.cancelOnList == 1 {
+				if len(rows) != 1 {
+					t.Fatalf("expected only the selection row: %v", rows)
+				}
+				return
+			}
+			if len(rows) != 3 || rows[0].Verdict.Status != verdict.Pass || rows[1].Fault != f.Name ||
+				rows[1].Verdict.Status != verdict.NoResult || rows[1].Verdict.Detail != "interrupted" {
+				t.Fatalf("expected baseline PASS and interrupted fault before selection row: %v", rows)
+			}
+		})
 	}
 }
 
@@ -119,7 +182,7 @@ func TestMissingDecidingRowCountsAsNoResult(t *testing.T) {
 func TestFaultRowDoesNotHideMissingDecidingRow(t *testing.T) {
 	s, m, _ := fixture(t)
 	s.results.Rows = []report.Row{{Model: m.ID, Property: "agrees", Stage: "go-tests", Fault: "break-agreement"}}
-	s.recordMissing(selection.Model{Model: m, Stages: []string{"go-tests"}}, 0, "")
+	s.recordMissing(selection.Model{Model: m, Stages: []string{"go-tests"}}, 0, "", "")
 	rows := s.results.Rows
 	if len(rows) != 2 || rows[1].Property != "agrees" || rows[1].Stage != "go-tests" || rows[1].Fault != "" ||
 		rows[1].Verdict.Status != verdict.NoResult || rows[1].Verdict.Detail != "selected check did not produce a result" {
@@ -222,7 +285,7 @@ func TestGoTagsReachListingAndTest(t *testing.T) {
 		var out checker.Output
 		base = append(base, "list", "-tags", "linux_model,lean")
 		if calls == 1 {
-			if !slices.Equal(c.Args[:5], append(base, "-deps")) {
+			if !slices.Equal(c.Args[:5], append(base, "-deps")) || c.Timeout != 5*time.Minute || !c.SplitStderr {
 				t.Fatalf("deps: %v", c.Args)
 			}
 			return checker.Output{Text: filepath.Join(s.Root, "mod/checks") + "\n" + filepath.Join(s.Root, "mod/library") + "\n"}

@@ -30,7 +30,7 @@ func (s *session) quintStatic(ctx context.Context, selected selection.Model, dep
 }
 
 func (s *session) typecheck(ctx context.Context, m manifest.Model, depth manifest.Depth) error {
-	tree, err := s.tree(ctx, m, treeOptions{})
+	tree, err := s.quintTree(ctx, m, treeOptions{})
 	if err != nil {
 		return err
 	}
@@ -48,10 +48,12 @@ func (s *session) typecheck(ctx context.Context, m manifest.Model, depth manifes
 	result := filepath.Join(tree, "typecheck.json")
 	backend := "quint " + s.env["QUINT_VERSION"]
 	for _, file := range files {
-		if err := os.Remove(result); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+		if tree != "" && ctx.Err() == nil {
+			if err := os.Remove(result); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
 		}
-		out := s.Capture(ctx, checker.Command{Args: []string{s.env["QUINT"], "typecheck", filepath.Join(dir, file), "--out", result}, Dir: dir, Env: s.env})
+		out := s.capture(ctx, checker.Command{Args: []string{s.env["QUINT"], "typecheck", filepath.Join(dir, file), "--out", result}, Dir: dir, Env: s.env})
 		bounds := "main=" + file
 		s.results.Time(m.ID, "typecheck", bounds, out.Elapsed)
 		s.record(report.Row{Model: m.ID, Stage: "typecheck", Verdict: verdict.Typecheck(out, result), Backend: backend, Bounds: bounds, Elapsed: out.Elapsed})
@@ -71,7 +73,7 @@ func (s *session) quintTest(ctx context.Context, m manifest.Model, depth manifes
 	if len(files) == 0 {
 		return nil
 	}
-	tree, err := s.tree(ctx, m, treeOptions{extra: inputs})
+	tree, err := s.quintTree(ctx, m, treeOptions{extra: inputs})
 	if err != nil {
 		return err
 	}
@@ -92,7 +94,7 @@ func (s *session) quintTest(ctx context.Context, m manifest.Model, depth manifes
 		if file == filepath.Join(m.Dir, m.Quint.Main) {
 			args = append(args, "--main", m.Quint.Module)
 		}
-		out := s.Capture(ctx, checker.Command{Args: args, Dir: filepath.Join(tree, m.Dir), Env: s.env})
+		out := s.capture(ctx, checker.Command{Args: args, Dir: filepath.Join(tree, m.Dir), Env: s.env})
 		bounds := "file=" + file + " samples=" + samples
 		s.results.Time(m.ID, "test", bounds, out.Elapsed)
 		s.record(report.Row{Model: m.ID, Stage: "test", Verdict: verdict.QuintTest(out), Backend: backend, Bounds: bounds, Seed: seed, Elapsed: out.Elapsed})

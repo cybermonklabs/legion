@@ -33,7 +33,19 @@ func (s *session) inputs(model manifest.Model, use string) []string {
 	return paths
 }
 
+// Quint callers can still enumerate their verdict rows without a tree when the limit ends.
+func (s *session) quintTree(ctx context.Context, model manifest.Model, opts treeOptions) (string, error) {
+	tree, err := s.tree(ctx, model, opts)
+	if err != nil && limitDetail(ctx, "") != "" {
+		return "", nil
+	}
+	return tree, err
+}
+
 func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptions) (string, error) {
+	if ctx.Err() != nil {
+		return "", context.Cause(ctx)
+	}
 	paths := append([]string{model.Dir}, opts.extra...)
 	copyCode := opts.lean || opts.test != nil
 	for path := range opts.patched {
@@ -51,6 +63,9 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 		paths = append(paths, filepath.Join(test.Module, "go.mod"), filepath.Join(test.Module, "go.sum"), filepath.Join(test.Module, test.Package, "testdata"))
 		paths = append(paths, s.inputs(model, "go-test-data")...)
 		packages, err := s.Packages(ctx, test)
+		if ctx.Err() != nil {
+			return "", context.Cause(ctx)
+		}
 		if err != nil {
 			return "", err
 		}
@@ -85,7 +100,7 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 }
 
 func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeOptions, tree string, paths []string) error {
-	if err := copyPaths(s.Root, tree, paths); err != nil {
+	if err := copyPaths(ctx, s.Root, tree, paths); err != nil {
 		return err
 	}
 	if opts.warm != "" {
@@ -97,7 +112,7 @@ func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeO
 				return err
 			}
 			defer root.Close()
-			if err := copyPath(root, lake, filepath.Join(tree, lake), info, nil, true); err != nil {
+			if err := copyPath(ctx, root, lake, filepath.Join(tree, lake), info, nil, true); err != nil {
 				return err
 			}
 		} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -105,7 +120,7 @@ func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeO
 		}
 	}
 	if opts.fault != "" {
-		out := s.Capture(ctx, checker.Command{Args: []string{"git", "apply", "-p1", filepath.Join(s.Root, opts.fault)}, Dir: tree, Env: s.env})
+		out := s.capture(ctx, checker.Command{Args: []string{"git", "apply", "-p1", filepath.Join(s.Root, opts.fault)}, Dir: tree, Env: s.env})
 		if out.Problem != "" {
 			return errors.New(out.Problem)
 		}
@@ -116,7 +131,7 @@ func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeO
 	return nil
 }
 
-func copyPaths(source, target string, paths []string) error {
+func copyPaths(ctx context.Context, source, target string, paths []string) error {
 	paths = slices.Clone(paths)
 	for i, p := range paths {
 		paths[i] = filepath.Clean(p)
@@ -141,7 +156,7 @@ func copyPaths(source, target string, paths []string) error {
 		if err != nil {
 			return err
 		}
-		if err := copyPath(root, p, filepath.Join(target, p), info, nil, false); err != nil {
+		if err := copyPath(ctx, root, p, filepath.Join(target, p), info, nil, false); err != nil {
 			return err
 		}
 		if info.IsDir() {
@@ -151,7 +166,10 @@ func copyPaths(source, target string, paths []string) error {
 	return nil
 }
 
-func copyPath(root *os.Root, source, target string, info fs.FileInfo, parents []fs.FileInfo, verbatim bool) error {
+func copyPath(ctx context.Context, root *os.Root, source, target string, info fs.FileInfo, parents []fs.FileInfo, verbatim bool) error {
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
 	if info.IsDir() {
 		for _, parent := range parents {
 			if os.SameFile(parent, info) {
@@ -186,7 +204,7 @@ func copyPath(root *os.Root, source, target string, info fs.FileInfo, parents []
 			if err != nil {
 				return err
 			}
-			if err := copyPath(root, p, filepath.Join(target, name), child, parents, verbatim); err != nil {
+			if err := copyPath(ctx, root, p, filepath.Join(target, name), child, parents, verbatim); err != nil {
 				return err
 			}
 		}

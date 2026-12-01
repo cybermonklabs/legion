@@ -229,7 +229,9 @@ func TestFuzzStageDecidesItsGoProperty(t *testing.T) {
 			r, m, stdout := leanFixture(t)
 			fuzzFixture(r, &m, t)
 			m.GoTests[0].Tags = []string{"integration", "lean"}
-			m.Depths["ci"] = manifest.Depth{Fuzz: "3s", Seeds: []string{"1", "42"}, Cases: "7"}
+			m.GoTests[0].Postgres = true
+			t.Setenv("LEGION_TEST_PG_DSN", "test-dsn")
+			m.Depths["ci"] = manifest.Depth{Limit: "1m", Fuzz: "3s", Seeds: []string{"1", "42"}, Cases: "7"}
 			m.Inputs = []manifest.Input{{Use: "go-test-data", Depth: "ci", Path: "lean/input"}}
 			file(t, r.Root, "lean/input", "")
 			cache := t.TempDir()
@@ -238,12 +240,18 @@ func TestFuzzStageDecidesItsGoProperty(t *testing.T) {
 			const pattern = "^FuzzComparison$"
 			text := goEvents("FuzzComparison", test.action)
 			var calls [][]string
-			r.Capture = func(_ context.Context, c checker.Command) checker.Output {
+			var checkDeadline time.Time
+			r.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+				deadline, ok := ctx.Deadline()
+				if !ok || !checkDeadline.IsZero() && !checkDeadline.Equal(deadline) {
+					t.Fatalf("check %v did not share the model deadline: %v", c.Args, deadline)
+				}
+				checkDeadline = deadline
 				calls = append(calls, c.Args)
 				if c.Args[0] == "lake" {
 					return lakeOutput(t, c)
 				}
-				if !manifest.RegularFile(c.Env["MODEL_EXE"]) || c.Env["LEGION_MODEL_INPUTS"] != filepath.Join(c.Dir, "input") || c.Env["LEGION_MODEL_SEEDS"] != "1,42" || c.Env["LEGION_MODEL_CASES"] != "7" {
+				if c.Env["LEGION_TEST_PG_DSN"] != "test-dsn" || !manifest.RegularFile(c.Env["MODEL_EXE"]) || c.Env["LEGION_MODEL_INPUTS"] != filepath.Join(c.Dir, "input") || c.Env["LEGION_MODEL_SEEDS"] != "1,42" || c.Env["LEGION_MODEL_CASES"] != "7" {
 					t.Fatalf("env: %+v", c.Env)
 				}
 				switch c.Args[1] {
@@ -297,6 +305,28 @@ func TestFuzzStageDecidesItsGoProperty(t *testing.T) {
 				t.Fatalf("terminal events %v", end)
 			}
 		})
+	}
+}
+
+func TestPostgresFuzzWithoutDSNDoesNotStartGo(t *testing.T) {
+	r, m, stdout := leanFixture(t)
+	fuzzFixture(r, &m, t)
+	m.GoTests[0].Postgres = true
+	t.Setenv("LEGION_TEST_PG_DSN", "")
+	t.Setenv("DISPATCH_TEST_DATABASE_URL", "")
+	r.Packages = func(context.Context, manifest.GoTest) (map[string][]string, error) {
+		t.Fatal("listed Go dependencies without a DSN")
+		return nil, nil
+	}
+	var calls [][]string
+	r.Capture = func(_ context.Context, c checker.Command) checker.Output {
+		calls = append(calls, c.Args)
+		return lakeOutput(t, c)
+	}
+	run(t, r, []selection.Model{m}, Options{Depth: "ci"}, 1)
+	if len(calls) != 1 || !slices.Equal(calls[0], []string{"lake", "build"}) ||
+		!strings.Contains(stdout.String(), "NORESULT airlock agrees fuzz: PostgreSQL test requires LEGION_TEST_PG_DSN") {
+		t.Fatalf("calls %v:\n%s", calls, stdout)
 	}
 }
 

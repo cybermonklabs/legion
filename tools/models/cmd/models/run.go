@@ -93,20 +93,13 @@ func selectRun(ctx context.Context, dir string, filters selection.Options, packa
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := selection.CheckDepth(filters.Depth); err != nil {
+	if err := selection.CheckDepth("run", filters.Depth); err != nil {
 		return nil, err
 	}
-	root, err := repoRoot(dir)
+	root, catalog, err := loadCatalog(ctx, dir)
 	if err != nil {
 		return nil, err
 	}
 	packages.Root = root
-	catalog, err := manifest.Load(ctx, root)
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	if err != nil {
-		return nil, err
-	}
 	return selection.Select(ctx, root, catalog.Models(), filters, packages, stderr)
 }

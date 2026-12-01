@@ -14,24 +14,30 @@ import (
 )
 
 var globalPaths = []string{manifest.Path, "tools/models", "tools/go.mod", "tools/go.sum", manifest.ToolRows, ".github/scripts/ci-tools.sh",
-	".github/actions/install-model-tools", ".github/actions/install-elan", ".github/actions/go-test-events-upload", ".github/workflows/ci.yaml"}
+	".github/actions/install-model-tools", ".github/actions/install-elan", ".github/actions/go-test-events-upload",
+	".github/workflows/ci.yaml", ".github/workflows/ci-job-formal-models.yaml"}
+
+// Git runs git at the repository root and returns its stdout.
+func Git(ctx context.Context, root string, args ...string) (string, error) {
+	out := checker.Capture(ctx, checker.Command{Args: append([]string{"git"}, args...), Dir: root, Timeout: 30 * time.Second, SplitStderr: true})
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if out.Incomplete() {
+		return "", fmt.Errorf("git: %s", out.Problem)
+	}
+	if out.Code != 0 {
+		return "", &Error{"git: " + manifest.OneLine(out.Stderr)}
+	}
+	return out.Text, nil
+}
 
 func ChangedPaths(ctx context.Context, root, rev string) ([]string, error) {
-	git := func(args ...string) (string, error) {
-		out := checker.Capture(ctx, checker.Command{Args: append([]string{"git"}, args...), Dir: root, Timeout: 30 * time.Second, SplitStderr: true})
-		if out.Incomplete() {
-			return "", fmt.Errorf("git: %s", out.Problem)
-		}
-		if out.Code != 0 {
-			return "", &Error{"git: " + manifest.OneLine(out.Stderr)}
-		}
-		return out.Text, nil
-	}
-	base, err := git("rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
+	base, err := Git(ctx, root, "rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
 	if err != nil {
 		return nil, err
 	}
-	diff, err := git("diff", "--name-only", "-z", "--no-renames", strings.TrimSpace(base), "HEAD", "--")
+	diff, err := Git(ctx, root, "diff", "--name-only", "-z", "--no-renames", strings.TrimSpace(base), "HEAD", "--")
 	if err != nil || diff == "" {
 		return nil, err
 	}
@@ -74,6 +80,9 @@ func Changed(ctx context.Context, models []Model, changed []string, list ListPac
 		}
 		for _, test := range model.GoTests {
 			keys = append(keys, filepath.Join(test.Module, "go.mod"), filepath.Join(test.Module, "go.sum"), filepath.Join(test.Module, test.Package))
+			if test.Postgres {
+				keys = append(keys, ".github/scripts/postgres-service-settings.sh")
+			}
 		}
 		matched := slices.ContainsFunc(changed, func(p string) bool {
 			return slices.ContainsFunc(keys, func(key string) bool { return manifest.Within(key, p) || manifest.Within(p, key) })
