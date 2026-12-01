@@ -7,7 +7,8 @@
 // is in the Yjs document before the last batch, another person's change to a built block is in the
 // editor in the task it arrives in, and the end of the build is three tasks - the last batch, the
 // binding's adoption, and the host's continuation (which runs when `createProofEditor`
-// resolves) - rather than the one task of 1,370 ms the three were on a phone at 4x CPU throttling.
+// resolves) - rather than one, which holds the thread for 1,370 ms on a phone at 4x CPU
+// throttling.
 // What the host has of the build beside those blocks - its own node views, the thread each batch
 // hands back, and the hold it may put there in that hand-back's place - is
 // `progressive-build-host.test.ts`'s.
@@ -28,8 +29,10 @@ import {
   type Batch,
   BLOCKS,
   blocksBuilt,
+  everyBlockText,
   paragraph,
   paragraphs,
+  textOf,
 } from "./progressive-build-fixture";
 
 /** A document of `BLOCKS` top-level blocks whose first is `opening` - a list, a quote, a table:
@@ -172,19 +175,6 @@ function caretIn(view: EditorView, index: number, offset: number): void {
   view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at)));
 }
 
-/** The characters `node` holds, read off Yjs: a text's own inserts, and what everything under
- *  an element or a fragment holds. Stripping tags out of a `toString()` answers with text that
- *  is not the text, since the serialization spells a block's own `<script>` the way it spells
- *  the block, and a row would then pass on a document it never read. */
-function textOf(node: Y.XmlFragment | Y.XmlText | Y.XmlHook): string {
-  if (node instanceof Y.XmlText) {
-    const delta = node.toDelta() as { insert?: unknown }[];
-    return delta.map(({ insert }) => (typeof insert === "string" ? insert : "")).join("");
-  }
-  // A `Y.XmlElement` is a `Y.XmlFragment`, so this arm is both.
-  return node instanceof Y.XmlFragment ? node.toArray().map(textOf).join("") : "";
-}
-
 /** The shape `node` holds, as Yjs holds it: each element's own name around the names of its
  *  children, with the text at the leaves. A block another person edits inside has to come out
  *  of the build the one block it went in as, and its text alone cannot say so - a list item
@@ -203,11 +193,6 @@ function shapeOf(node: Y.XmlFragment | Y.XmlText | Y.XmlHook): string {
 function blockText(fragment: Y.XmlFragment, index: number): string {
   const block = fragment.get(index);
   return block === undefined ? "" : textOf(block);
-}
-
-/** The text of every top-level block of the Yjs document. */
-function everyBlockText(fragment: Y.XmlFragment): string[] {
-  return fragment.toArray().map((_, index) => blockText(fragment, index));
 }
 
 /** Every top-level block of the Yjs document, by the id it carries and the text it holds: what
@@ -368,10 +353,10 @@ describe("a document built in batches", () => {
   });
 
   // The last batch, the binding's adoption and the host's continuation (which runs when
-  // `createProofEditor` resolves) were one task, and on a phone at 4x CPU throttling that task
-  // was 1,370 ms - a freeze a reader sees. They are three tasks now, so the look between them
-  // runs twice with the whole document built and the editor not yet handed over: once while the
-  // adoption is still owed, and once before the handle resolves.
+  // `createProofEditor` resolves) are three tasks, so the look between them runs twice with the
+  // whole document built and the editor not yet handed over: once while the adoption is still
+  // owed, and once before the handle resolves. Made in one task, the three hold the thread for
+  // 1,370 ms on a phone at 4x CPU throttling - a freeze a reader sees.
   test("ends in three tasks: the last batch, the binding's adoption and the host's continuation", async () => {
     const built = await build(paragraphs(BLOCKS));
 
@@ -383,9 +368,10 @@ describe("a document built in batches", () => {
     ).toBeGreaterThanOrEqual(2);
   });
 
-  // The reader waited eight to thirteen seconds for a document whose first batch was ready in
-  // half of one. The root is hidden until that first batch and shown in the task it lands in, so
-  // what a reader has from then on is the editor's own blocks, growing.
+  // The root is hidden until the first batch and shown in the task it lands in, so what a reader
+  // has from then on is the editor's own blocks, growing. A root shown only once the last batch
+  // lands keeps the reader waiting eight to thirteen seconds for a document whose first batch is
+  // ready in half of one.
   test("shows the reader the editor with part of the document in it", async () => {
     const built = await build(paragraphs(BLOCKS));
 
@@ -426,15 +412,15 @@ describe("a document built in batches", () => {
   });
 
   // Nobody edited this document, so the build has to leave it block for block as it found it.
-  // It did not: Milkdown's `syncHeadingIdPlugin` dispatches an `id` for each heading a batch
-  // brought, inside the very `view.dispatch` that batch is placed with, and the write path
-  // reads that as a reader's edit and writes the editor's blocks through a window as many
-  // blocks wide as the frontier says. The frontier used to move after that dispatch, so the
-  // window was a batch short of the editor and `updateYFragment` wrote the difference into the
-  // Yjs document - the batch's blocks a second time - and then, a batch later, with the
-  // frontier counting that batch twice, deleted blocks the batches had still to reach. What
-  // the reader was left with was a document missing blocks of its own, and blocks under ids
-  // nothing had indexed.
+  // Milkdown's `syncHeadingIdPlugin` dispatches an `id` for each heading a batch brought, inside
+  // the very `view.dispatch` that batch is placed with, and the write path reads that as a
+  // reader's edit and writes the editor's blocks through a window as many blocks wide as the
+  // frontier says. The frontier moves before that dispatch, so the window is the editor's own
+  // run of blocks. A frontier that moved after it would leave the window a batch short of the
+  // editor: `updateYFragment` would write the difference into the Yjs document - the batch's
+  // blocks a second time - and then, a batch later, with the frontier counting that batch
+  // twice, delete blocks the batches had still to reach. The reader would be left with a
+  // document missing blocks of its own, and blocks under ids nothing had indexed.
   test("leaves the Yjs document's blocks as it found them, under the ids it was given", async () => {
     const built = await build(sections(BLOCKS / 2));
 
@@ -524,8 +510,9 @@ describe("an editor constructed before its document arrives", () => {
   // A host that holds the editor's own edits by a plugin - a row of an issue's outline does, in
   // Dispatch - can put it on the construction's view before the binding, so the plugin stands
   // from the first batch. Milkdown's collab service draws the view's plugins from its own
-  // context as the binding connects, which dropped the host's: the editor took the edits it
-  // refuses from then.
+  // context as the binding connects, and the binding carries the host's into that context
+  // first: a plugin left out of it would go with the adoption, and the editor would take the
+  // edits it refuses from then on.
   test("keeps a plugin its host put on the view before the binding, through the adoption", async () => {
     await withDomWindow(async (window) => {
       const { construction, view } = await construct(window, paragraphs(BLOCKS));
@@ -571,9 +558,9 @@ describe("an editor constructed before its document arrives", () => {
   // A host's effect that re-runs while a construction is still standing hands the same element
   // to a second construction, which finds it hidden: the first hid it, and nothing but this
   // module writes that root's `display`. An editor that remembered the value it found would
-  // remember `none`, and its `reveal` would put the root back to hidden - which is how a
-  // version deep link came to draw its quote into an editor the reader could not see, and no
-  // host can prevent it, since tearing a construction down is itself a promise away.
+  // remember `none`, and its `reveal` would put the root back to hidden: a version deep link
+  // would draw its quote into an editor the reader cannot see, and no host can prevent it, since
+  // tearing a construction down is itself a promise away.
   test("is shown when it was built into a root a construction before it had hidden", async () => {
     await withDomWindow(async (window) => {
       const first = await construct(window, paragraphs(8));
@@ -837,9 +824,11 @@ describe("another person's change while the batches run", () => {
 
   // The loop ends when the frontier reaches the fragment's length, and the adoption is a task
   // of its own after it. A block another person appends in that gap - a peer pressing Enter at
-  // the end of the document - reaches `restructure` at the frontier, where the batch loop used
-  // to be left to draw it and no batch ran again: the editor never held it, and the binding's
-  // first write of the editor's document over the fragment deleted it from the Yjs document.
+  // the end of the document - reaches `restructure` at the frontier, which leaves it to the
+  // batch that reaches it, and the adoption's task draws it as a batch of its own before it
+  // adopts. With no batch drawn there, the editor would never hold the block, and the binding's
+  // first write of the editor's document over the fragment would delete it from the Yjs
+  // document.
   test("keeps a block they append in the gap between the last batch and the adoption", async () => {
     let afterwards: string[] = [];
     const built = await build(paragraphs(BLOCKS), () => {}, {
@@ -870,8 +859,9 @@ describe("another person's change while the batches run", () => {
   // deletes such a block from the Yjs document as it refuses it, inside a transaction of
   // y-prosemirror's own origin that never comes back to the observer here, so what the
   // conversion made - not what the batch or the insert held - is what the frontier moves by:
-  // counting the refused block left the window one block wider than the editor, and the first
-  // block the batches had not reached was read and then deleted from the Yjs document.
+  // counting the refused block would leave the window one block wider than the editor, and the
+  // first block the batches have not reached would be read and then deleted from the Yjs
+  // document.
   test("loses no block of its own to one of theirs the schema refuses", async () => {
     let afterwards: string[] = [];
     const built = await build(
@@ -955,8 +945,9 @@ describe("another person's change while the batches run", () => {
 
   // The same refusal reached through `redraw`: their edit makes a block the batches have
   // already built one the schema cannot hold, so the whole block is refused and deleted from
-  // the Yjs document. The editor used to keep the block that is no longer there, and the
-  // frontier to count it, which took the window past the editor for every block after it.
+  // the Yjs document. `redraw` takes the block out of the editor, and the frontier down by one
+  // with it. An editor that kept the block, and a frontier still counting it, would leave the
+  // window one block wider than the editor for every block after it.
   test("takes a built block out of the editor when their edit makes the schema refuse it", async () => {
     let afterwards: string[] = [];
     const built = await build(
@@ -964,8 +955,8 @@ describe("another person's change while the batches run", () => {
       ({ ydoc }) => {
         const peer = peerOf(ydoc);
         const first = peer.getXmlFragment("prosemirror").get(0) as Y.XmlElement;
-        // A paragraph inside a paragraph: the block's content no longer fits its own node
-        // type, so `createNodeFromYElement` refuses the block whole.
+        // A paragraph inside a paragraph: content the block's own node type does not allow, so
+        // `createNodeFromYElement` refuses the block whole.
         first.insert(1, [paragraphBlock("nested-while-building", "Quokka.")]);
         sendToTheEditor(peer, ydoc);
       },
@@ -990,10 +981,12 @@ describe("another person's change while the batches run", () => {
 
   // Milkdown's `syncHeadingIdPlugin` gives a heading its `id` in a dispatch of its own, inside
   // the dispatch that puts their change in the editor and before the frontier has moved to match
-  // it. The write path read that as the reader's edit and wrote the editor's blocks through a
-  // window as wide as the stale frontier: a heading they added put a paragraph into the Yjs
-  // document twice, a heading they removed took out a paragraph the batches had still to reach,
-  // and a paragraph they made a heading went back in beside the heading.
+  // it. That dispatch is the editor's own, not the reader's edit, and the next diff of the
+  // editor's blocks against the fragment carries it. Read as the reader's edit, it would write
+  // the editor's blocks through a window as wide as the stale frontier: a heading they added
+  // would put a paragraph into the Yjs document twice, a heading they removed would take out a
+  // paragraph the batches had still to reach, and a paragraph they made a heading would go back
+  // in beside the heading.
 
   /** The top-level block texts of the Yjs document once the build is done, read before anything
    *  else writes to it, and the room's - the peer's copy - after `change` was made on that copy
@@ -1064,13 +1057,14 @@ describe("another person's change while the batches run", () => {
 });
 
 // A block whose own content is blocks - a list item, a quote, a table cell, a typed block
-// holding paragraphs - is where another person's edit used to split the document. The smallest
-// range of the block that differs is read at the depth it differs at, and the drawn block was
-// cut at those two positions with `Fragment.cut`, which keeps every ancestor of a cut that ends
-// inside a child: `list_item(paragraph("X"))` put at a position inside the reader's own
-// paragraph, which ProseMirror fits by splitting the paragraph and the item around it. One list
-// item became three, all three under the one `blockId`, and the binding's first write after the
-// adoption carried that into the Yjs document.
+// holding paragraphs - differs from its drawn copy at a position inside one of its own
+// children. `redraw` puts the smallest range that differs in as an open `Slice` of the drawn
+// block, which carries the depths it is open to, so the range goes in as the characters it is.
+// Cut out with `Fragment.cut`, which keeps every ancestor of a cut that ends inside a child, the
+// same range would be `list_item(paragraph("X"))` put at a position inside the reader's own
+// paragraph, which ProseMirror fits by splitting the paragraph and the item around it: one list
+// item would become three, all three under the one `blockId`, and the binding's first write
+// after the adoption would carry that into the Yjs document.
 describe("another person's edit inside a nested block", () => {
   /** The Yjs shape of the document's first block, after another person typed `X` two characters
    *  into the text at `path` inside it while the batches ran, and the reader typed a character

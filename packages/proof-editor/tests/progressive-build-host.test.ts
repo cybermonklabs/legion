@@ -19,7 +19,13 @@ import {
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { endOfTask } from "../src/progressive-build";
 import { withDomWindow } from "./dom-window";
-import { type Batch, BLOCKS, blocksBuilt, paragraphs } from "./progressive-build-fixture";
+import {
+  type Batch,
+  BLOCKS,
+  blocksBuilt,
+  everyBlockText,
+  paragraphs,
+} from "./progressive-build-fixture";
 
 // A host's node views have to be on the view before the build, not after it: `view.setProps`
 // with a new `nodeViews` map re-runs ProseMirror's view update over the whole document, which
@@ -123,13 +129,20 @@ function thePageSetsATimer(order: string[]): void {
   setTimeout(() => order.push("the page's own timer"), 0);
 }
 
+/** Waits out twenty of the page's tasks, one `endOfTask` each, or fewer where `until` holds
+ *  before them. */
+async function twentyTasks(until: () => boolean = () => false): Promise<void> {
+  for (let task = 0; task < 20 && !until(); task += 1) await endOfTask();
+}
+
 // How the thread goes back between batches is the whole of whether anything else on the page
-// runs while a build lasts. `scheduler.yield()` stood here, and the browser serves its
-// continuation ahead of every posted task: for as long as a build lasted - about 35 s over one
-// screenful of the 406,319-character document and minutes over a whole drawn one - no socket
-// message, no fetch callback and no timer ran. `scheduler.postTask()` at its default priority
-// left the socket message served in 7 ms and a timer waiting 19,945 ms, because Chromium runs
-// a web-scheduling task of that priority ahead of a timer.
+// runs while a build lasts. The build hands it back with a 0 ms timer (`endOfTask`). The
+// browser serves a `scheduler.yield()` continuation ahead of every posted task: with it, for as
+// long as a build lasted - about 35 s over one screenful of the 406,319-character document and
+// minutes over a whole drawn one - no socket message, no fetch callback and no timer ran. With
+// `scheduler.postTask()` at its default priority the socket message was served in 7 ms and a
+// timer waited 19,945 ms, because Chromium runs a web-scheduling task of that priority ahead of
+// a timer.
 describe("the thread a batch hands back", () => {
   test("is handed back behind a task the page is already waiting on", async () => {
     const order: string[] = [];
@@ -243,7 +256,7 @@ function startTheBuild(
 
 // A host may hold the build between two batches (`betweenBatches`), to put a write between two
 // batches it names rather than wherever the machine's speed leaves it. A host that passes no
-// hold leaves the build handing the thread back exactly as it did before there was a hold to pass.
+// hold leaves the build handing the thread back between batches with `endOfTask`.
 describe("a hold between two batches", () => {
   test("is the build's own hand-back where the host passes none", async () => {
     const update = await theDocumentAsAnUpdate();
@@ -301,7 +314,7 @@ describe("a hold between two batches", () => {
       expect(done.length).toBeLessThan(BLOCKS);
       expect(idsBuilt(root)).toEqual(done);
       // Twenty tasks, in any one of which a build nothing held would have placed its next batch.
-      for (let task = 0; task < 20; task += 1) await endOfTask();
+      await twentyTasks();
       expect(asked.length, "the build placed a batch while it was held").toBe(heldAt);
       expect(idsBuilt(root)).toEqual(done);
 
@@ -342,10 +355,10 @@ describe("a hold between two batches", () => {
 });
 
 // A change of the editor's plugin set - the binding's adoption, then its peer cursors - makes
-// every plugin's view again. Milkdown's own container plugin took the editable out of its box as
-// its view went and wrapped it in a new box as the next one came: the editable left the page,
-// the browser blurred it, and a key the reader pressed as the peer cursors went in was lost
-// (`src/view-container.ts`).
+// every plugin's view again. Milkdown's own container plugin takes the editable out of its box
+// as its view goes and wraps it in a new box as the next one comes: the editable leaves the
+// page, the browser blurs it, and a key the reader presses as the peer cursors go in is lost.
+// `src/view-container.ts` keeps the editable in one box of its own in that plugin's place.
 describe("a reader in the editor as its plugins change", () => {
   test("keeps the focus, in the one box the editable stands in until the editor goes", async () => {
     const update = await theDocumentAsAnUpdate();
@@ -730,24 +743,6 @@ function holds(view: EditorView, key: typeof ySyncPluginKey): boolean {
   return view.state.plugins.some((plugin) => plugin.spec.key === key);
 }
 
-/** The text of every top-level block of the Yjs fragment, read off Yjs. */
-function textsOf(fragment: Y.XmlFragment): string[] {
-  return fragment.toArray().map((block) =>
-    block instanceof Y.XmlElement
-      ? block
-          .toArray()
-          .map((child) =>
-            child instanceof Y.XmlText
-              ? (child.toDelta() as { insert?: unknown }[])
-                  .map(({ insert }) => (typeof insert === "string" ? insert : ""))
-                  .join("")
-              : ""
-          )
-          .join("")
-      : ""
-  );
-}
-
 /**
  * Finds `typed` where the reader put it, as it would be with no write between: in the first
  * block of the editor's document and of the Yjs fragment at the reader's click, with the caret
@@ -766,7 +761,9 @@ function expectTypedWhereTheReaderTyped(reader: Reader, typed: string): void {
   expect(inTheEditor[0], "the editor's first block does not hold what the reader typed").toBe(
     `${words.slice(0, CLICKED_AT)}${typed}${words.slice(CLICKED_AT)}`
   );
-  expect(textsOf(fragment), "the Yjs document's blocks are not the editor's").toEqual(inTheEditor);
+  expect(everyBlockText(fragment), "the Yjs document's blocks are not the editor's").toEqual(
+    inTheEditor
+  );
   const kept = fragment.toArray().slice(0, blocks.length);
   expect(
     blocks.filter((block, index) => kept[index] !== block).length,
@@ -852,7 +849,7 @@ describe("an act of the reader the browser has not reported, at each write of th
         }
       );
       // Twenty tasks, in any one of which a build that did not wait would have placed a batch.
-      for (let task = 0; task < 20; task += 1) await endOfTask();
+      await twentyTasks();
       expect(reader.view.composing, "the composition ended with no compositionend").toBe(true);
       expect(blocksBuilt(reader.root), "a batch was placed while the reader composed").toBe(
         builtAtTheKey
@@ -869,11 +866,15 @@ describe("an act of the reader the browser has not reported, at each write of th
     });
   });
 
-  // The adoption writes nothing to the page today: the plugins `collabService.connect()` adds -
-  // the sync plugin, given the batches' mapping and so drawing nothing, its undo plugin and its
-  // keymap - bring no node view and no decoration, so ProseMirror's `updateState` neither redraws
-  // the editor nor writes its selection (`updateStateInner`). These two rows hold with or without
-  // the adoption's read of the page, and fail only once an adoption that redraws loses that read.
+  // The adoption writes nothing to the page: the plugins `collabService.connect()` adds - the
+  // sync plugin, its undo plugin and its keymap - bring no node view and no decoration, and the
+  // sync plugin, given the batches' mapping, draws nothing. Given no mapping, it rerenders the
+  // editor from the fragment, and the document it makes equals the editor's, with the selection
+  // kept. Either way ProseMirror's `updateState` neither redraws the editor nor writes its
+  // selection (`updateStateInner`), so these two rows pass with or without the adoption's read
+  // of the page. An adoption that changes what the editor draws - a plugin among those
+  // `connect()` adds that puts a node decoration on the first block - redraws the editor and
+  // writes its selection to the page: these two rows fail without that read, and pass with it.
   test("keeps a caret move the browser has not yet reported when the binding adopts", async () => {
     const update = await theDocumentAsAnUpdate();
     await withAPage(async (window) => {
@@ -956,7 +957,7 @@ describe("an act of the reader the browser has not reported, at each write of th
       );
       await reader.acted;
       // Twenty tasks, in the first of which a build that did not wait would have adopted.
-      for (let task = 0; task < 20; task += 1) await endOfTask();
+      await twentyTasks();
       expect(reader.view.composing, "the composition ended with no compositionend").toBe(true);
       expect(blocksBuilt(reader.root)).toBe(BLOCKS);
       expect(
@@ -1068,7 +1069,7 @@ describe("an act of the reader the browser has not reported, at each write of th
       try {
         await reader.acted;
         // Twenty tasks, by the first of which an install that did not wait would have gone in.
-        for (let task = 0; task < 20; task += 1) await endOfTask();
+        await twentyTasks();
         expect(reader.view.composing, "the composition ended with no compositionend").toBe(true);
         expect(
           holds(reader.view, yCursorPluginKey),
@@ -1076,9 +1077,7 @@ describe("an act of the reader the browser has not reported, at each write of th
         ).toBe(false);
 
         theCompositionEnds(window, reader.view);
-        for (let task = 0; task < 20 && !holds(reader.view, yCursorPluginKey); task += 1) {
-          await endOfTask();
-        }
+        await twentyTasks(() => holds(reader.view, yCursorPluginKey));
         expect(
           holds(reader.view, yCursorPluginKey),
           "the peer cursors did not go in once the composition ended"
