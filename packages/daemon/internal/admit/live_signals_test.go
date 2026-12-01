@@ -629,3 +629,53 @@ func TestProviderHeadroomNamesTheRequestsOfNoTokenCount(t *testing.T) {
 		})
 	}
 }
+
+// A pass under admission by signals whose read of the slot holders' claims fails leaves the idle
+// share unrecorded and goes on, as the tick's slots reading does (tickRead): the read fails with a
+// real SQL error on the pass's own transaction (unreadHolderClaims), which aborts that
+// transaction, and idleHolders rolls back the savepoint it read the claims under. With a limit on
+// the kills, under it, the event's pass still starts the root waiting for the free slot, by the
+// other signals and the cap, and its fact commits. The record of changes the pass writes holds the
+// idle share as a value the daemon cannot compute, with the failed read as its reason, and such a
+// value holds no start.
+func TestAPassWhoseHolderClaimsReadFailsLeavesTheIdleShareUnrecordedAndStarts(t *testing.T) {
+	pool := migratedPool(t)
+	ctx := context.Background()
+	lt := newLiveTest(t, 2, nil, on(map[string]float64{signals.Kills: 3}))
+	lt.boot(t, pool, fixedNow.Add(-7*time.Hour), "acme-owner@example.invalid")
+	holderAt(t, pool, gateHolder, fixedNow.Add(-3*time.Hour), fixedNow.Add(-2*time.Hour), false)
+	acmeQueuedRoot(t, pool, gateQueued, "y")
+	unread := &unreadHolderClaims{Store: lt.admission.store}
+	lt.admission.store = unread
+
+	lt.resume(t, pool, "resume")
+	if unread.reads == 0 {
+		t.Fatalf("the pass read the slot holders' claims %d times, want the read that fails", unread.reads)
+	}
+	var marked int
+	if err := pool.QueryRow(ctx, `select count(*) from processed_events where source = 'pause' and event_id = 'resume'`).Scan(&marked); err != nil {
+		t.Fatalf("read the event's mark: %v", err)
+	}
+	if marked != 1 {
+		t.Fatalf("the event's fact is marked %d times, want 1: its fact commits", marked)
+	}
+	if got, want := openedWord(t, pool, gateQueued), "the trees open of [ACME-301] are [ACME-301]"; got != want {
+		t.Errorf("after the event's pass: %s, want %s: the kills under their limit and the cap let the waiting root start", got, want)
+	}
+	var newest map[string]store.SeriesEntries
+	inTx(t, pool, func(tx pgx.Tx) {
+		var err error
+		if newest, err = store.NewestSeriesEntriesTx(ctx, tx, acmeProject); err != nil {
+			t.Fatalf("read the newest entries of the record of changes: %v", err)
+		}
+	})
+	idle := newest[signals.Idle].Value
+	if idle == nil || !idle.At.Equal(fixedNow) || idle.Value != nil || idle.Absent == nil ||
+		!strings.Contains(*idle.Absent, "slot holders' claims") || !strings.Contains(*idle.Absent, "division by zero") {
+		t.Fatalf("the idle share's newest value entry = %+v, want the event's pass at %s writing it unrecorded, "+
+			"its reason the failed read of the slot holders' claims", idle, fixedNow)
+	}
+	if holds := newest[signals.Idle].Holds; holds != nil && holds.Value != nil && *holds.Value == 1 {
+		t.Errorf("the idle share's newest hold entry = %+v, want none that holds: a value the daemon cannot compute holds no start", holds)
+	}
+}

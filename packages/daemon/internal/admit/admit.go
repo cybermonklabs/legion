@@ -1084,7 +1084,9 @@ func (a *Admission) tickRead(ctx context.Context, tx pgx.Tx, final func() (*pass
 // stands stopped, the daemon's own judgement of which nothing will wake (workflow.Stranded), so a
 // holder reads `stopped` for a stranded claim here as it does in `legion state`. The released wakes
 // that judgement reads a released claim by are the daemon's (UseReleasedWakes); an admission given
-// none judges no released claim stranded. The idle signal reads the holders (idleHolders).
+// none judges no released claim stranded. The idle signal reads the holders (idleHolders). Each
+// caller reads it under a savepoint of its own transaction (tickRead, idleHolders), so a failed
+// read rolls that savepoint back and the pass that made it goes on without the reading.
 func (a *Admission) slotHolders(ctx context.Context, tx pgx.Tx, in blockers.SlotsInputs) (record.SlotsReading, map[string]record.SlotHolder, error) {
 	project, err := claim.ProjectToken(a.project)
 	if err != nil {

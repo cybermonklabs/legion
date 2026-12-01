@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -229,11 +230,16 @@ func (l *LiveSignals) readUnder(ctx context.Context, tx pgx.Tx, settings SignalS
 }
 
 // idle is the idle share of the slots at at (signals.IdleAt), over the holders and their states
-// (idleHolders), and its next crossing of limit where it has one (signals.IdleNext).
+// (idleHolders), and its next crossing of limit where it has one (signals.IdleNext). Where the read
+// of the holders' claims failed (idleHolders' unread) the idle share is a signal the daemon cannot
+// compute, with that failure as its reason and no crossing, so it holds no start.
 func (l *LiveSignals) idle(ctx context.Context, tx pgx.Tx, at time.Time, limit *float64) (SeriesReading, error) {
-	holders, idleSince, err := l.admission.idleHolders(ctx, tx, at)
+	holders, idleSince, unread, err := l.admission.idleHolders(ctx, tx, at)
 	if err != nil {
 		return SeriesReading{}, err
+	}
+	if unread != nil {
+		return SeriesReading{Name: signals.Idle, Absent: fmt.Sprintf("the daemon's read of the slot holders' claims failed: %v", unread)}, nil
 	}
 	idle := SeriesReading{Name: signals.Idle, Value: signals.IdleAt(signals.Coverage{}, holders, idleSince, at, signals.DefaultIdleAfter)}
 	if limit != nil {
@@ -374,25 +380,42 @@ func providerUnheld(minutes record.ProviderMinutes, before time.Time) string {
 // state is idle entered it, the holders' states read as the slots reading reads them
 // (blockers.SlotsReading, record.HolderStateOf): one judgement of the line over this
 // transaction's reads, and the holders' claims.
-func (a *Admission) idleHolders(ctx context.Context, tx pgx.Tx, at time.Time) (int, []time.Time, error) {
+//
+// The holders' claims are read under a savepoint of tx (tx.Begin), released once they are read,
+// as tickRead reads the tick's slots reading. A failed statement aborts the transaction it runs
+// in, so where that read fails the savepoint is rolled back, which leaves tx as the pass left it,
+// and idleHolders answers no holders and that read's error in unread: the pass that reads the idle
+// share then goes on, admitting by the other signals and the cap. A savepoint that does not open,
+// roll back or release leaves tx in a state idleHolders cannot tell, so that error is its own and
+// the fact rolls back, as tickRead's is.
+func (a *Admission) idleHolders(ctx context.Context, tx pgx.Tx, at time.Time) (holders int, idleSince []time.Time, unread, err error) {
 	issues, slots, facts, err := a.reread(ctx, tx)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
 	own := record.OwnSlots(issues, slots)
 	rows, facts, line, _, err := blockers.JudgeLine(ctx, tx, a.store, a.project, issues, own, facts, nil, at)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
-	_, holders, err := a.slotHolders(ctx, tx, blockers.SlotsInputs{Cap: a.cap, Issues: issues, Slots: own, Rows: rows, Facts: facts, Line: line})
+	savepoint, err := tx.Begin(ctx)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, nil, fmt.Errorf("open the savepoint the slot holders' claims are read under: %w", err)
 	}
-	var idle []time.Time
-	for _, holder := range holders {
+	_, held, err := a.slotHolders(ctx, savepoint, blockers.SlotsInputs{Cap: a.cap, Issues: issues, Slots: own, Rows: rows, Facts: facts, Line: line})
+	if err != nil {
+		if ended := savepoint.Rollback(ctx); ended != nil {
+			return 0, nil, nil, errors.Join(err, fmt.Errorf("roll back the savepoint of the slot holders' claims whose read failed: %w", ended))
+		}
+		return 0, nil, err, nil
+	}
+	if err := savepoint.Commit(ctx); err != nil {
+		return 0, nil, nil, fmt.Errorf("release the savepoint of the slot holders' claims: %w", err)
+	}
+	for _, holder := range held {
 		if holder.State == record.HolderIdle && holder.Since != nil {
-			idle = append(idle, *holder.Since)
+			idleSince = append(idleSince, *holder.Since)
 		}
 	}
-	return len(holders), idle, nil
+	return len(held), idleSince, nil, nil
 }
