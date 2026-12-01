@@ -47,13 +47,6 @@ on:
           run the tools module's integration tests below run when `quality_tools` is in it.
         type: string
         required: true
-    secrets:
-      PRIVATE_NAME_TERMS:
-        description: >-
-          The deployment's own private names, one a line, which the private-names job below
-          checks for (.github/scripts/check-private-names.sh's fifth rule, whose header says what
-          an unset list does on each event).
-        required: false
 
 # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
@@ -451,10 +444,10 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The repository's private-name check, in a job of its own: it reads the deployment's term list
-  # (PRIVATE_NAME_TERMS), and no job that runs dependency code holds that list, as the lint job
-  # above does (bun install, Biome, go). This one checks the repository out and runs that shell
-  # script alone.
+  # The repository's private-name check, in a job of its own, which runs that shell script alone:
+  # this file is a pull request's own, so the job holds no secret and runs the rules the script
+  # spells (PRIVATE_NAME_PUBLIC_ONLY). .github/workflows/private-names.yaml checks the head with the
+  # deployment's term list, from main's copy of the script.
   private-names:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -465,10 +458,9 @@ jobs:
         with:
           persist-credentials: false
 
-      # By the checkout's own path, the form every job that holds the list runs the check by.
-      - name: Check no file names the private deployment repository, company, internal host, tailnet host, or a term of the deployment's own list
+      - name: Check no file names the private deployment repository, company, internal host or tailnet host
         env:
-          PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+          PRIVATE_NAME_PUBLIC_ONLY: 'yes'
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh"
 

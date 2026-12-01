@@ -20,12 +20,6 @@ on:
           (.github/actions/ci-ok-report), as every job of ci.yaml ends.
         type: string
         required: true
-    secrets:
-      PRIVATE_NAME_TERMS:
-        description: >-
-          The deployment's own private names, one a line, which the private-names job below
-          checks the packed plugin for (.github/scripts/check-private-names.sh's fifth rule).
-        required: false
 
 jobs:
   claude-envoy:
@@ -128,11 +122,11 @@ jobs:
   # The packed plugin's dist/ and legion/ name nothing private: the private-name check that
   # packages/claude-envoy/scripts/verify-build.sh leaves out, over the very bytes it tarred, which
   # the job above put into the package (release-push.sh extract-built) and packed. A job of its
-  # own, because the check reads the deployment's term list (PRIVATE_NAME_TERMS) and no job that
-  # runs dependency code holds it: this one checks out the .github cone and runs
-  # .github/actions/private-names-packed-plugin, which downloads the tarball, lays its two
-  # directories out and runs the check, and nothing else. release.yaml's claude_envoy_names runs
-  # the same action over the tarball the release publishes.
+  # own, which checks out the .github cone and runs .github/actions/private-names-packed-plugin,
+  # which downloads the tarball, lays its two directories out and runs the check, and nothing
+  # else. This file is a pull request's own, so the check holds no secret and runs public-only;
+  # release.yaml's claude_envoy_names runs the same action, with the deployment's term list from
+  # the release Environment, over the tarball the release publishes.
   private-names:
     needs: claude-envoy
     runs-on: ubuntu-24.04
@@ -147,7 +141,7 @@ jobs:
       - uses: ./.github/actions/private-names-packed-plugin
         with:
           artifact: claude-envoy-pr
-          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
+          public-only: 'yes'
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

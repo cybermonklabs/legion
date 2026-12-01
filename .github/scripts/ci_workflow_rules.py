@@ -61,7 +61,7 @@ from ci_filter_coverage import (
     step_workdir,
     where_if,
 )
-from workflow_paths import REQUIRED_CHECKS, events
+from workflow_paths import MERGE_GROUP_CHECKS, REQUIRED_CHECKS, events
 
 
 # ---------------------------------------------------------------- the conditions ci.yaml cannot hold
@@ -175,6 +175,9 @@ def check_push_conditions(documents: dict, problems: list) -> None:
 # runs on every attempt and refuses an attempt above the first in a step, which fails and makes
 # the check a failure; .github/ci-notes/ci.md#why-pr-title-refuses-a-re-run-attempt-in-a-step-of-its-own
 # and .github/ci-notes/ci.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step say so.
+# A MERGE_GROUP_CHECKS job is the exception, held as a merge-group-only job is: its name is an
+# expression whose condition is its `if:`, so a skip posts that expression's text and no check of
+# the required name, and a re-run attempt leaves the first attempt's check standing.
 RERUN_GUARD = ("(github.event_name != 'merge_group' || github.run_attempt == '1')",
                re.compile(r"\(\s*github\.event_name\s*!=\s*'merge_group'\s*\|\|"
                           r"\s*github\.run_attempt\s*==\s*'1'\s*\)"))
@@ -197,7 +200,7 @@ def check_rerun_guard(document: dict, problems: list) -> None:
     wanted, found = RERUN_GUARD
     for job_id, job in (document.get("jobs") or {}).items():
         condition = str((job or {}).get("if", ""))
-        if job_id in REQUIRED_CHECKS:
+        if job_id in REQUIRED_CHECKS and job_id not in MERGE_GROUP_CHECKS:
             if found.search(condition) or ATTEMPT_ONE.search(condition):
                 problems.append(error(WORKFLOW, f"job {job_id} is named for a check main's ruleset "
                                                 f"requires and its if: holds a term that skips it on a re-run attempt of a "
