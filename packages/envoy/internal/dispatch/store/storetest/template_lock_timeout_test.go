@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -89,8 +90,13 @@ func TestATemplateBuildWaitsOutALockHolderPastTheRunnersAttempts(t *testing.T) {
 		giveUp := time.Now().Add(pgmigrate.LockTimeout + pgmigrate.LockTimeoutRetryPause)
 		c, lockTimeout := templateClock(giveUp, true), testdb.LockTimeoutUntil(giveUp, true)
 		err := migrateTemplate(ctx, database, c, lockTimeout)
-		if returned := time.Now(); returned.Before(giveUp) || !returned.Before(giveUp.Add(pgmigrate.LockTimeoutRetryPause)) {
-			t.Errorf("template build returned %v after the give-up; want once its one wait ended there, before a retry's %v pause", returned.Sub(giveUp), pgmigrate.LockTimeoutRetryPause)
+		// Postgres's lock_timeout holds the build until the give-up; the runner's own error says
+		// that no retry ran after it.
+		if returned := time.Now(); returned.Before(giveUp) {
+			t.Errorf("template build returned %v before the give-up; want once its one wait ended there", giveUp.Sub(returned))
+		}
+		if err == nil || !strings.Contains(err.Error(), "after 1 attempts:") {
+			t.Errorf("template build with asks still locked returned %v; want its error after one attempt", err)
 		}
 		var timeout *pgmigrate.LockTimeoutError
 		if !errors.As(err, &timeout) {
@@ -102,6 +108,11 @@ func TestATemplateBuildWaitsOutALockHolderPastTheRunnersAttempts(t *testing.T) {
 		if timeout.Wait == nil || timeout.Wait.Mode != "AccessExclusiveLock" || timeout.Wait.Object != "asks" ||
 			!slices.ContainsFunc(timeout.Wait.Holders, func(holder pgmigrate.Session) bool { return holder.PID == pid }) {
 			t.Errorf("template build error does not report the AccessExclusiveLock wait on asks behind pid %d: %v", pid, err)
+		}
+		// The diagnosis runs past the give-up, on the duration the runner asks (templateClock).
+		named := fmt.Sprintf("diagnosis of pid %d", pid)
+		if !slices.ContainsFunc(timeout.Diagnoses, func(d string) bool { return strings.HasPrefix(d, named) && !strings.Contains(d, "not collected") }) {
+			t.Errorf("template build error holds no diagnosis of pid %d: %q", pid, timeout.Diagnoses)
 		}
 	})
 }
