@@ -64,7 +64,7 @@ func newObservedRig(t *testing.T) *observedRig {
 	t.Cleanup(r.claims.Close)
 	r.scoped = projectRecords{Store: r.records, project: cfg.Project}
 	// No design-gate step and no admission cap, as internal/projection's
-	// TestEveryIssueInTheWorkflowHasAPlace projects the fixture this seed records: the fourteen
+	// TestEveryIssueInTheWorkflowHasAPlace projects the fixture this seed records: the sixteen
 	// words of the ladder read the same over these records with nothing promoted.
 	r.src = &source{store: r.claims, records: r.records, project: cfg.Project, projectToken: "legion", runtime: cfg.Runtime.Name,
 		startedAt: observedAt.Add(-time.Hour), now: func() time.Time { return observedAt }, settings: api.SettingsOf(cfg),
@@ -99,7 +99,7 @@ func observedClaim(t *testing.T, issue, tree string, role claim.Role, state supe
 }
 
 // seedObserved records the rig's store. Its first part is internal/projection's
-// TestEveryIssueInTheWorkflowHasAPlace over the real store, one issue for each of the fourteen
+// TestEveryIssueInTheWorkflowHasAPlace over the real store, one issue for each of the sixteen
 // words of admission.held: a member of a closed tree (LEGION-101) and of a parked tree
 // (LEGION-111), a root whose label is off (LEGION-120), a root whose Dispatch chain reaches another
 // live root (LEGION-140), a member of a tree whose root waits on a person (LEGION-151), a member
@@ -108,10 +108,13 @@ func observedClaim(t *testing.T, issue, tree string, role claim.Role, state supe
 // an issue none of the others is true of (LEGION-174), a parent whose own children are still open
 // (LEGION-181), a sub-parent in awaiting_children on its open child (LEGION-186 over LEGION-187,
 // awaiting_children), a parent held before its retro for the child at work beneath it
-// (LEGION-195 over LEGION-196, children_before_retro) and a root whose task was stopped in its
-// merge (LEGION-197, task_stopped). Its second part is a running tree, LEGION-300, whose members
-// stand in the phases the first part leaves out — planning, testing, reviewing, accepting, retro
-// and held — and its third the phases rows, pull requests and claims both views of the state
+// (LEGION-195 over LEGION-196, children_before_retro), a root whose task was stopped in its
+// merge (LEGION-197, task_stopped), and two roots whose task's last step passed, held before their
+// retro, as seedDaemonController holds them: LEGION-198 while a fix of its task reads its failed job
+// (fix_running), and LEGION-199 until each check a CI job runs passes at the head of its open pull
+// request (ci_at_head). Its second part is a running tree, LEGION-300, whose members stand in the
+// phases the first part leaves out — planning, testing, reviewing, accepting, retro and held — and
+// its third the phases rows, pull requests and claims both views of the state
 // read: rows of several roles whose claims stand, a row whose claim is gone, claims no row names,
 // an architect, claims on issues the workflow does not record, and the daemon's own controller's
 // claim.
@@ -119,6 +122,8 @@ func (r *observedRig) seedObserved(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
 	opened, answeredAt, releasedAt := observedAt.Add(-time.Hour), observedAt.Add(-30*time.Minute), observedAt.Add(-45*time.Minute)
+	// heldHead is the head LEGION-198's fix failed at and LEGION-199's pull request stands at.
+	const heldHead = "c0de0000000000000000000000000000000000ff"
 
 	unlabelled := observedIssue("LEGION-120", "LEGION-120", "", "todo", phase.Admitted)
 	unlabelled.HandedOver = false
@@ -135,6 +140,10 @@ func (r *observedRig) seedObserved(t *testing.T) {
 	heldParent.Hold = &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
 	stoppedTask := observedIssue("LEGION-197", "LEGION-197", "", "needs_review", phase.Held)
 	stoppedTask.Hold = &record.Hold{From: phase.Merging, Reason: record.HoldTaskStopped}
+	fixHeld := observedIssue("LEGION-198", "LEGION-198", "", "needs_review", phase.Held)
+	fixHeld.Hold = &record.Hold{From: phase.Retro, Reason: record.HoldForFix}
+	ciHeld := observedIssue("LEGION-199", "LEGION-199", "", "needs_review", phase.Held)
+	ciHeld.Hold = &record.Hold{From: phase.Retro, Reason: record.HoldForCI}
 	// The sub-parent holds the start of implementing while its child LEGION-187, which Dispatch
 	// shows at todo under it, is open: it stands in awaiting_children with the held start the
 	// phase requires (issues_children_wait_shape), holding no slot.
@@ -165,6 +174,8 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		heldParent,
 		observedIssue("LEGION-196", "LEGION-195", "LEGION-195", "in_progress", phase.Implementing),
 		stoppedTask,
+		fixHeld,
+		ciHeld,
 		observedIssue("LEGION-185", "LEGION-185", "", "todo", phase.Admitted),
 		waitingParent,
 		observedIssue("LEGION-300", "LEGION-300", "", "in_progress", phase.Implementing),
@@ -226,7 +237,8 @@ func (r *observedRig) seedObserved(t *testing.T) {
 				return err
 			}
 		}
-		for _, tree := range []string{"LEGION-150", "LEGION-160", "LEGION-170", "LEGION-180", "LEGION-185", "LEGION-190", "LEGION-195", "LEGION-197", "LEGION-300"} {
+		for _, tree := range []string{"LEGION-150", "LEGION-160", "LEGION-170", "LEGION-180", "LEGION-185", "LEGION-190", "LEGION-195", "LEGION-197",
+			"LEGION-198", "LEGION-199", "LEGION-300"} {
 			if _, err := records.OpenTreeLifecycle(ctx, tx, "legion", tree, treelifecycle.AuthorityWorkflow); err != nil {
 				return err
 			}
@@ -234,7 +246,8 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		shut := record.DesignGate{Issue: "LEGION-160", Step: record.DesignStepSpec, ArtifactID: "artifact-LEGION-160", LatestVersion: 2,
 			ApprovedVersion: &approved, EverOpened: true}
 		for _, gate := range []record.DesignGate{openGate("LEGION-150"), shut, openGate("LEGION-170"), openGate("LEGION-180"),
-			openGate("LEGION-185"), openGate("LEGION-195"), openGate("LEGION-197"), openGate("LEGION-300")} {
+			openGate("LEGION-185"), openGate("LEGION-195"), openGate("LEGION-197"), openGate("LEGION-198"), openGate("LEGION-199"),
+			openGate("LEGION-300")} {
 			if err := records.PutGate(ctx, tx, gate); err != nil {
 				return err
 			}
@@ -261,8 +274,33 @@ func (r *observedRig) seedObserved(t *testing.T) {
 				State: record.PullRequestMerged, Failing: []string{}},
 			{Issue: "LEGION-175", Repo: "acme/widgets", Number: 175, Branch: "legion/LEGION-175", HeadSHA: "head-175", HeadUpdatedAt: opened,
 				State: record.PullRequestOpen, Failing: []string{"lint"}},
+			{Issue: "LEGION-199", Repo: "acme/widgets", Number: 199, Branch: "legion/LEGION-199", HeadSHA: heldHead, HeadUpdatedAt: opened,
+				Generation: 1, State: record.PullRequestOpen, Failing: []string{}},
 		} {
 			if err := records.PutPullRequest(ctx, tx, pr); err != nil {
+				return err
+			}
+		}
+		// LEGION-198's task and the fix of it that reads its failed job, and the states the daemon
+		// holds of LEGION-199's checks at its head, each at sequence 1, the lowest the store takes:
+		// what the held list names beside each (record.EndHoldsOf).
+		if err := records.PutPlan(ctx, tx, record.PlanVersion{Issue: "LEGION-198", Generation: 1, Source: record.PlanSourceDefault,
+			GivenAt: opened}, []record.PlanTask{{Issue: "LEGION-198", Generation: 1, Task: "a", State: record.TaskRunning}}, nil); err != nil {
+			return err
+		}
+		if err := records.PutFix(ctx, tx, record.TaskFix{Issue: "LEGION-198", Generation: 1, Task: "a", Fix: 1, State: record.FixReading,
+			Check: "ci / test", Head: heldHead, Place: 1}); err != nil {
+			return err
+		}
+		if _, err := records.PutCheckSet(ctx, tx, "LEGION-199", "acme/widgets", heldHead, []string{"ci / lint", "ci / test"}, 1); err != nil {
+			return err
+		}
+		for _, state := range []record.CheckState{
+			{Check: "ci / lint", State: record.StateYes, CICase: "success"},
+			{Check: "ci / test", State: "no", Reason: "fail", CICase: "failure"},
+		} {
+			state.Issue, state.Repo, state.Head, state.Seq = "LEGION-199", "acme/widgets", heldHead, 1
+			if _, err := records.PutCheckState(ctx, tx, state); err != nil {
 				return err
 			}
 		}
@@ -413,8 +451,8 @@ func TestTheBulkReadsAnswerEachIssueWhatItsOwnReadAnswers(t *testing.T) {
 				t.Errorf("AllPhases lists rows of %s, which no issue of the seed is", key)
 			}
 		}
-		if withRows < 6 || withPullRequests != 3 || withGates != 8 {
-			t.Fatalf("the seed compared %d issues with phases rows, %d with a pull request and %d with gates, want 6 or more, 3 and 8", withRows, withPullRequests, withGates)
+		if withRows < 6 || withPullRequests != 4 || withGates != 10 {
+			t.Fatalf("the seed compared %d issues with phases rows, %d with a pull request and %d with gates, want 6 or more, 4 and 10", withRows, withPullRequests, withGates)
 		}
 	})
 }

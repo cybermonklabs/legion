@@ -216,8 +216,8 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 }
 
 // noticeListener is the Envoy listener's publish route as the outbox uses it: it takes every
-// publish, but for the first refusals of one message on a topic (refuseFirstOf), which it answers
-// 500 as a stream outage does
+// publish, but for the first refusals of one message on a topic (refuseFirstOf), or of every
+// message on a topic (refuseFirst), which it answers 500 as a stream outage does
 // (packages/envoy/cmd/listener/api.go publishHandler). A publish it takes on the role topic
 // (notify.RoleTopicPrefix) of a role a test gave a live holder (holds) names that session as the
 // holder it stored the message for, as the listener's 200 does (listenerwire.PublishResponse's
@@ -239,7 +239,8 @@ type noticeListener struct {
 	refuse  map[string]int
 	holders map[string]string
 	// refuseOnly is the message the refusals of a topic are kept for (refuseFirstOf): a publish
-	// to the topic with another message is taken.
+	// to the topic with another message is taken. A topic with no entry here refuses every
+	// message while its refusals last (refuseFirst).
 	refuseOnly   map[string]string
 	refuseUnheld bool
 	accepted     []listenerPublish
@@ -300,7 +301,7 @@ func (l *noticeListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	published := request.listenerPublish
-	if l.refuse[published.Topic] > 0 && l.refuseOnly[published.Topic] == published.Message {
+	if only, kept := l.refuseOnly[published.Topic]; l.refuse[published.Topic] > 0 && (!kept || only == published.Message) {
 		l.refuse[published.Topic]--
 		l.refused = append(l.refused, published)
 		w.WriteHeader(http.StatusInternalServerError)
@@ -335,6 +336,15 @@ func (l *noticeListener) refuseFirstOf(topic, message string, n int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.refuse[topic], l.refuseOnly[topic] = n, message
+}
+
+// refuseFirst makes the listener refuse the next n publishes to topic, whatever message each
+// carries.
+func (l *noticeListener) refuseFirst(topic string, n int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.refuse[topic] = n
+	delete(l.refuseOnly, topic)
 }
 
 func (l *noticeListener) acceptedOn(topic string) []listenerPublish {
