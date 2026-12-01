@@ -170,6 +170,7 @@ const refusalWait = 2 * time.Second
 // is refused ("replicas > clusters size"), named with the setting that asked for them
 // (refusedSettings).
 func TestARefusedCreateFailsAtOnceRatherThanWaitingOutTheDeadline(t *testing.T) {
+	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	conn, js := memberJetStream(t, cluster, 0)
 	start := time.Now()
@@ -362,6 +363,7 @@ func TestARaiseWhoseCopiesNeverCatchUpFailsTheStart(t *testing.T) {
 // so the guard passes in the wait for the copies, and the error that names them is held with the
 // real guard by the held-election run of the issue's verification.
 func TestARaiseThatNeverSettlesEndsAtTheHangGuard(t *testing.T) {
+	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	conn, js := memberJetStream(t, cluster, 0)
 	if _, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
@@ -382,6 +384,7 @@ func TestARaiseThatNeverSettlesEndsAtTheHangGuard(t *testing.T) {
 // A member that never applies a create is waited for until the caller's context ends, and the
 // error carries both that end and the member's own answer, "bucket not found".
 func TestAMemberThatNeverAppliesACreateEndsAtTheCallersContext(t *testing.T) {
+	t.Parallel()
 	// A window, not a wait: the member never applies the create, and the context must end for the
 	// wait to answer context.DeadlineExceeded with the member's own answer.
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)

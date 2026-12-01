@@ -229,7 +229,8 @@ type listenerDeliveryHandlerConfig struct {
 	// on it (clocktest.Fake.AwaitArmedAt) and moves the fake past it, rather than waiting it out
 	// on the machine's clock. Every other bound, pause and loop on this list then waits on that
 	// fake too, and ends only where the test moves it. A copy's age is measured on now, not on
-	// this clock.
+	// this clock. The one attempt (wakeReportAttempt) of the agent delivery's wake report
+	// (storeAgentWake) runs on it too.
 	clock clock.Clock
 	// keptScanMax is how many copies one walk of a role's kept lane reads (walkKeptRole), one
 	// takeover pass reads from the previous holder's agent subject (runTakeoverPass), and the

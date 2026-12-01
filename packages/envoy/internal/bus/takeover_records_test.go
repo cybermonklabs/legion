@@ -132,6 +132,7 @@ func TestAFinishedTakeoverRecordIsReadOnceUntilItsSubjectChanges(t *testing.T) {
 // A record stored in a private project's form (private.<P>.<record subject>) is read for the
 // role as the public form is, and its handover subject reads back the same way.
 func TestAHandoverRecordNamesItsRoleAndSessionsInItsSubjectAlone(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	client, err := ConnectOwningStream([]string{uri}, WithReplicas(1))
 	if err != nil {
@@ -223,6 +224,7 @@ func TestAHandoverRecordNamesItsRoleAndSessionsInItsSubjectAlone(t *testing.T) {
 // names (private.<P>.<record subject>). A session id no record can be written under answers
 // none.
 func TestHandoverSuccessorsAreTheSessionsTheHandoverRecordsOfASessionName(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	client, err := ConnectOwningStream([]string{uri}, WithReplicas(1))
 	if err != nil {

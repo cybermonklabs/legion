@@ -92,6 +92,7 @@ const silentServers = 6
 // about 25 s after the first, and then still returns context.DeadlineExceeded from its later
 // checks; so the deadline's error alone cannot tell it from a bounded one.
 func TestConnectWithContextBoundsMultipleUnresponsiveServers(t *testing.T) {
+	t.Parallel()
 	accepted := make(chan net.Conn, 4*silentServers)
 	var reached atomic.Int32
 	urls := make([]string, 0, silentServers)
@@ -289,6 +290,7 @@ func TestEnsureStreamWithConfigPurgesRoleMessagesPublishedDuringMigration(t *tes
 }
 
 func TestConnectOwningStreamPurgesLegacyRoleMessagesBeforeDurableConsumerRestart(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	legacyConn := testnats.Connect(t, uri)
 	legacyJS, err := legacyConn.JetStream()

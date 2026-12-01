@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -154,7 +155,7 @@ func publishWakeReport(lifetime context.Context, client *bus.Client, logger *log
 	ctx, cancel := context.WithTimeout(lifetime, wakeReportBudget)
 	defer cancel()
 	for attempt, wait := 1, wakeReportRetry; ; attempt++ {
-		if err := publishWithinBudget(ctx, client, subject, item); err == nil {
+		if err := publishWithinBudget(ctx, clock.Real(), client, subject, item); err == nil {
 			logger.Info("legion wake report published", slog.String("kind", report.Kind),
 				slog.String("role", report.Role), slog.String("session", report.Session), slog.Int("attempts", attempt))
 			return
@@ -180,29 +181,30 @@ func publishWakeReport(lifetime context.Context, client *bus.Client, logger *log
 }
 
 // storeAgentWake publishes one agent wake report for sessionID on bus.LegionWakeTopic and waits
-// for the stream to store it, for at most wakeReportAttempt. It is the agent delivery's report
-// (reportNoRecordWake, reached through decideNoRecordAgentMessage from noRecordAgentDelivery and
-// from unreadAgentDelivery once no daemon took the message), made inside the delivery and under no
-// lifetime but its own bound: the delivery acknowledges its message only once this answers nil,
-// and a report the stream did not store sends the message back, so the next delivery tries again.
-// It makes one attempt, and each attempt is a report with an event id of its own: the daemon takes
-// the first wake of a released role and no second one (TakePodWake). A report wakeReportEnvelope
-// cannot build answers an error, as one the stream did not store does. An agent wake names a
-// session and no project, so it is stored in the public form whatever the message's form.
-func storeAgentWake(client *bus.Client, logger *logging.Logger, sessionID string) error {
+// for the stream to store it, for at most wakeReportAttempt on clk. It is the agent
+// delivery's report (reportNoRecordWake, reached through decideNoRecordAgentMessage from
+// noRecordAgentDelivery and from unreadAgentDelivery once no daemon took the message), made inside
+// the delivery and under no lifetime but its own bound: the delivery acknowledges its message only
+// once this answers nil, and a report the stream did not store sends the message back, so the next
+// delivery tries again. It makes one attempt, and each attempt is a report with an event id of its
+// own: the daemon takes the first wake of a released role and no second one (TakePodWake). A
+// report wakeReportEnvelope cannot build answers an error, as one the stream did not store does.
+// An agent wake names a session and no project, so it is stored in the public form whatever the
+// message's form.
+func storeAgentWake(clk clock.Clock, client *bus.Client, logger *logging.Logger, sessionID string) error {
 	eventID := id.New()
 	report := wakeReport{Kind: wakeKindAgent, Session: sessionID, At: contracts.NowMillis()}
 	item, ok := wakeReportEnvelope(logger, report, eventID, "legion.wake."+eventID)
 	if !ok {
 		return errors.New("the agent wake report of session " + sessionID + " could not be built")
 	}
-	return publishWithinBudget(context.Background(), client, bus.LegionWakeTopic, item)
+	return publishWithinBudget(context.Background(), clk, client, bus.LegionWakeTopic, item)
 }
 
 // publishWithinBudget makes one publish attempt of item on subject (publishOn), bounded by
-// wakeReportAttempt and by what is left of the report's whole budget.
-func publishWithinBudget(budget context.Context, client *bus.Client, subject string, item contracts.Envelope) error {
-	ctx, cancel := context.WithTimeout(budget, wakeReportAttempt)
+// wakeReportAttempt on clk and by what is left of the report's whole budget.
+func publishWithinBudget(budget context.Context, clk clock.Clock, client *bus.Client, subject string, item contracts.Envelope) error {
+	ctx, cancel := clk.WithTimeout(budget, wakeReportAttempt)
 	defer cancel()
 	_, err := publishOn(ctx, client, subject, item)
 	return err

@@ -41,6 +41,8 @@ func serverConnectionNames(t *testing.T, srv *testnats.Server) []string {
 // Dial's. legacy-subjects-gate.sh's fact (a2) reads each connection's build from the end of the name
 // the hub's census of connections lists.
 func TestTheConnectionNameTheServerSeesEndsWithTheBuild(t *testing.T) {
+	// Not parallel: it swaps connectionBuild, the package variable every connection's name is
+	// built from.
 	const build = "legion@0123456789abcdef0123456789abcdef01234567"
 	previous := connectionBuild
 	connectionBuild = func() string { return build }
@@ -74,6 +76,8 @@ func TestTheConnectionNameTheServerSeesEndsWithTheBuild(t *testing.T) {
 // TestAConnectionOfABuildThatHoldsNoCommitNamesNoBuild holds a binary with no build to name (a test
 // binary, a build from a changed checkout) to its name alone, never a made-up build.
 func TestAConnectionOfABuildThatHoldsNoCommitNamesNoBuild(t *testing.T) {
+	// Not parallel: it swaps connectionBuild, the package variable every connection's name is
+	// built from.
 	previous := connectionBuild
 	connectionBuild = func() string { return "" }
 	t.Cleanup(func() { connectionBuild = previous })

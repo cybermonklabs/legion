@@ -218,6 +218,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_artifact_visible":          definer("a row that belongs to a document: reads the document by id as the owner and asks dispatch_artifact_row_visible, the rule artifacts' own policy asks"),
 	"dispatch_issue_or_document_visible": definer("the one rule of a row that belongs to an issue, else to a document, which asks', comments' and comment watermarks' policies ask, and dispatch_comment_visible and dispatch_ask_visible ask for the rows that belong to them"),
 	"dispatch_issue_or_repo_visible":     definer("the one rule of a pull request, which pull_request_heads' and delivery_pull_requests' policies and the owner lookups of pull_request_heads ask: one with an issue by dispatch_issue_visible, one with none by dispatch_repo_visible, each of which reads as the owner"),
+	"dispatch_pull_request_visible":      definer("the rule of a pull request for a row that holds no issue column, which pull_request_texts' and pull_request_reads_owed's policies ask: it reads the pull request's stored head row by its primary key as the owner and answers that row's own rule (dispatch_issue_or_repo_visible), or the repository rule where no head row is stored, so no policy reads pull_request_heads under row security"),
 	"dispatch_comment_visible":           definer("a row that belongs to a comment: reads the comment by id as the owner and asks dispatch_issue_or_document_visible, the rule comments' own policy asks"),
 	"dispatch_ask_visible":               definer("a row that belongs to an ask: reads the ask by id as the owner and asks dispatch_issue_or_document_visible, the rule asks' own policy asks"),
 	"dispatch_message_row_visible":       definer("the one rule of a message, messages' policy: a message on an issue by dispatch_issue_visible, one on no issue by dispatch_message_visible"),
@@ -441,6 +442,38 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"user_threads_comment":                      invoker,
 	"user_threads_login":                        invoker,
 	"user_threads_message":                      invoker,
+
+	// GitHub's reads of a pull request (main's #6482, 20261130131122 to 20261130131134), each run
+	// as its invoker.
+	//
+	// attribution_database_refusal reads pg_database alone (the migration's guard and its census
+	// call it), attribution_keys is a function of its arguments alone, and attribution_reading
+	// reads pg_proc alone: none reads a table of schema public, so none reads what its caller
+	// cannot.
+	"attribution_database_refusal": invoker,
+	"attribution_keys":             invoker,
+	"attribution_reading":          invoker,
+	// pull_request_texts' row trigger: it sets the key columns and the reading of the row its
+	// statement writes, from that row's own texts (attribution_keys, attribution_reading), and
+	// writes no other row.
+	"pull_request_texts_keys": invoker,
+	// pull_request_heads' two row triggers (before update): each owes a read of GitHub, one row of
+	// pull_request_reads_owed, for the pull request its statement updates. The request role
+	// writes pull_request_heads on the results path (delivery.Attributor.ReadThroughCommitPulls
+	// on the request store), so that insert meets pull_request_reads_owed's policy, which is the
+	// rule of the pull request's stored head row (dispatch_pull_request_visible), the row that
+	// passed pull_request_heads' policy for the statement. The owed row stays within the pull
+	// request the request wrote, and no write the head's policy admits is refused for it (api's
+	// TestDispatchRLSReadsWritesAndSearch/a_head_write_the_viewer_reads_by_its_issue_owes_its_read_under_the_request_role).
+	"pull_request_heads_older_read":   invoker,
+	"pull_request_heads_unread_write": invoker,
+
+	// The live-socket retirement trigger on server_processes deletes (main's #6421,
+	// 20261130115613): only processes.Registration.Deregister (on its own one-connection pool
+	// opened from the system pool's configuration, processes.Register refuses a request pool) and
+	// processes.RunPrune (on the system pool) delete server_processes rows, so dispatch_app never
+	// fires it. Both server_processes and dashboard_builds are RowSecurityNone machinery.
+	"dashboard_builds_last_live": invoker,
 }
 
 // heldFunction is one function of schema public as the catalog holds it.
