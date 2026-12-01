@@ -2,6 +2,7 @@ import type { Issue, StatusChangeEntry, StatusChangeInput } from "../web/src/api
 import { WAY_OUT_LABELS } from "../web/src/features/issue/parent-status/ParentStatusDialog";
 import type { ParentStatusOption } from "../web/src/features/issue/parent-status/useParentStatusMove";
 import { statusText } from "../web/src/features/project/board-model";
+import { placeNotKeptMessage } from "../web/src/features/project/board-moves";
 import { STOPPED_WRITE_WORDS } from "../web/src/features/writes/write-words";
 import {
   changeIssueStatus,
@@ -1016,6 +1017,63 @@ test("parent-status-choice: a card let go where it stands while its closed quest
     await expect(
       p0Backlog.getByRole("article", { name: `${parent} ${tree.parent.title}` })
     ).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+// A write of another writer's that lands between the drop and the late place leaves the card
+// standing otherwise than the drop's press read it, so that place - the drop's rank, and its
+// lane's priority - is written whole or not at all: nothing of it goes, the write stays as the
+// other writer left it, and the board says the place was not kept. Here the reader drops the
+// parent's card into the P0 lane's Backlog, chooses Move them with it and closes the question
+// while that change is held; another writer sets the card's priority through the API; then the
+// change lands. The rank assertion fails where the late place leaves out only the field written
+// since: the card keeps the API's priority, takes the drop's rank all the same, and nothing is
+// said.
+// SLOW(>=2s): a seeded tree of four issues on the board's lanes, a whole-card drag, the
+// question's dry runs, the held change's landing and a quiet window of two seconds for the late
+// place.
+test("parent-status-choice: a write that lands through the API between the drop and the late place is left in place, and the board says the place was not kept", async ({
+  browser,
+}) => {
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const { change, patches, quiet, tree } = await laneDropLeftOut(page, "Between");
+    const parent = tree.parent.key;
+    const dropped = await getIssue(parent);
+
+    // Another writer sets the card's priority while the chosen change is still held.
+    await patchIssue(parent, { priority: 2 });
+    change.land();
+    await expect.poll(async () => (await getIssue(parent)).status).toBe("backlog");
+
+    // The card's late place goes within a moment of the landing: a quiet window of two seconds
+    // with no PATCH of the card out covers it.
+    await quiet();
+    const standsAt = await getIssue(parent);
+    expect(
+      standsAt.priority,
+      "the late place wrote the dropped lane's priority over the one the API set"
+    ).toBe(2);
+    expect(
+      standsAt.rank,
+      "the late place wrote the drop's rank over a card that had changed since the drop"
+    ).toBe(dropped.rank);
+    expect(
+      patches
+        .map(({ input }) => input)
+        .filter(
+          (input) =>
+            typeof input === "object" && input !== null && ("rank" in input || "priority" in input)
+        ),
+      "a PATCH of the card's place went out for a card that had changed since the drop"
+    ).toEqual([]);
+    await expect(
+      page.getByRole("region", { name: "Project board" }).getByRole("alert"),
+      "the board said nothing of the place it did not keep"
+    ).toHaveText(placeNotKeptMessage(parent, "changed"));
   } finally {
     await context.close();
   }

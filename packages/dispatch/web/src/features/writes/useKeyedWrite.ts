@@ -84,7 +84,11 @@ export type KeyedWriteMade<TData, TVariables> =
       /** The method of the request `write` makes, or, where a press's variables decide it, the
        *  method of that press's. */
       readonly method: WriteMethod | ((variables: TVariables) => WriteMethod);
-      readonly target?: undefined;
+      /** The target an attempt-made write takes its turn on, for a kind a reload makes again
+       *  from its record (`WriteKind.resume`): its attempt runs at that turn, so what it reads
+       *  there holds every write of the target pressed before it. Left out, it is on no line and
+       *  starts at once. */
+      readonly target?: (variables: TVariables) => string | undefined;
       readonly request?: undefined;
     }
   | {
@@ -403,6 +407,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
           : writes.run({
               ...spec,
               method: methodOf(variables),
+              target: target?.(variables),
               write: (bounds) => write(variables, bounds),
             })
       ).then(

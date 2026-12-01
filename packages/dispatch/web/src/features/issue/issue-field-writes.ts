@@ -195,9 +195,8 @@ function fieldIn(body: unknown, issueKey: string, field: IssueField): IssueField
  *  (`issue:<KEY>`) whose request carries one, as every write of an issue's fields is: a pick, a
  *  board move, a status change, a key of the issue page, a List action. Undefined for a write on
  *  another line, or one with no body. A reader of an issue's line reads each write's change from
- *  it: the fields a pick shows (`pickIn`), and what a board move's drop watch counts as set after
- *  its press (`board-drop.ts`). */
-export function issueWriteBody(writes: Writes, write: Write, issueKey: string): object | undefined {
+ *  it: the fields a pick shows (`pickIn`). */
+function issueWriteBody(writes: Writes, write: Write, issueKey: string): object | undefined {
   if (write.target !== `issue:${issueKey}`) return undefined;
   const body = writes.requestOf(write.id)?.body;
   return typeof body === "object" && body !== null ? body : undefined;

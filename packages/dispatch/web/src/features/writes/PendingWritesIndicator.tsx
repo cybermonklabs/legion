@@ -21,15 +21,19 @@ import {
 } from "../../theme/classes";
 import { focusOnDocument } from "../shell/roving";
 import { conflictWords } from "./conflicts";
-import { retryNote, SendInterruptedError, SendStoppedError } from "./keyed-write";
+import { retryNote, SendInterruptedError, SendStoppedError, WriteRefusedHere } from "./keyed-write";
 import { StopTrying } from "./StopTrying";
 import { useWriteSelection, useWrites, type Write, writeDraft } from "./write-store";
 
-/** Why `refusal` left a write unsaved, in the reader's words. One that ended without Dispatch's
- *  verdict - stopped, its key run out, or interrupted by a reload - may have landed, and what its
- *  Retry does is `retryNote`'s, by whether the write goes under its key (`keyed`, `Write.keyed`):
- *  a `PUT` or a `DELETE` sends none, so no Retry of one asks under a key. */
+/** Why `refusal` left a write unsaved, in the reader's words. One the page refused itself carries
+ *  those words (`WriteRefusedHere`). One that ended without Dispatch's verdict - stopped, its key
+ *  run out, or interrupted by a reload - may have landed, and what its Retry does is `retryNote`'s,
+ *  by whether the write goes under its key (`keyed`, `Write.keyed`): a `PUT` or a `DELETE` sends
+ *  none, so no Retry of one asks under a key. */
 function refusalReason(keyed: boolean, refusal: Error): string {
+  if (refusal instanceof WriteRefusedHere) {
+    return refusal.message;
+  }
   if (!(refusal instanceof SendStoppedError)) {
     return apiErrorMessage(refusal, NETWORK_ERROR_MESSAGE);
   }

@@ -153,6 +153,16 @@ export class WriteDiscardedError extends Error {
   }
 }
 
+/** A write the page refused itself, before any attempt of it went out: its message is the page's
+ *  own words for why, which the surface and the shell's line both say (`refusalReason`). Nothing
+ *  of such a write reached Dispatch, and a Retry of it asks the page again. */
+export class WriteRefusedHere extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "WriteRefusedHere";
+  }
+}
+
 /**
  * Whether a Retry of a write `refusal` ended goes under the write's own key. A refusal Dispatch
  * gave - any 4xx it answered - is its verdict on that key, which it would replay to the same key
