@@ -226,12 +226,6 @@ type Deps struct {
 	// contracts.LiveSocketMaxAge), so the sockets a deploy opened together do not all end
 	// together; a test returns a fixed age.
 	LiveSocketAge func() time.Duration
-	// Now is the clock the server dates a Define use (recordDefineUse) and a Rewrite request's
-	// writing_check_events row (recordWritingCheck) with, whose UTC day a reader of those records
-	// counts them on. Nil reads time.Now, as every deployment does; a test returns a fixed time, so
-	// the day it reads is the one it set rather than the wall clock's, which a run across a UTC
-	// midnight moves under it.
-	Now func() time.Time
 	// LiveSocketClock is what a GET /ws/live socket's read deadlines run on: the pong deadline, two
 	// heartbeats after the page's last pong, the wait for the page's close frame once the socket
 	// sent its own (liveSocketCloseWait), and the drain's wait for the rest of a frame past the read
@@ -297,9 +291,11 @@ type Deps struct {
 	// agent-state cutoff - a Clear, a read mark or a dismissal mark: the agent-state write and an
 	// agent mark under /api/v2, the Inbox's read and dismissal, a thread's read mark, and the
 	// /api/v2 thread and Inbox marks - judges it against Clock's now plus agentStateCutoffSkew
-	// (parseAgentStateCutoff). Nil, which every deployment leaves it, is clock.Real(), for a
-	// server Register builds and for one built directly alike (server.clock); a test passes a
-	// clocktest.Fake and moves it.
+	// (parseAgentStateCutoff). A Define use (recordDefineUse) and a Rewrite request's
+	// writing_check_events row (recordWritingCheck) are dated at Clock's now, whose UTC day a
+	// reader of those records counts them on. Nil, which every deployment leaves it, is
+	// clock.Real(), for a server Register builds and for one built directly alike
+	// (server.clock); a test passes a clocktest.Fake and moves it.
 	Clock clock.Clock
 	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE: while it is on, a write that would leave
 	// a parent's status out of line with its children's (R24) is refused 409
@@ -2725,14 +2721,6 @@ func (s *server) clock() clock.Clock {
 		return s.deps.Clock
 	}
 	return clock.Real()
-}
-
-// now is the server's clock of record (Deps.Now), time.Now where none is set.
-func (s *server) now() time.Time {
-	if s.deps.Now != nil {
-		return s.deps.Now()
-	}
-	return time.Now()
 }
 
 func (s *server) begin(ctx context.Context) (pgx.Tx, error) {

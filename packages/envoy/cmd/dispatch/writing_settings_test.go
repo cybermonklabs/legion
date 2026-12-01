@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 const (
@@ -485,8 +486,27 @@ func writingSettingCases() map[string]func(t *testing.T) {
 				t.Errorf("TestModelURL = %q", got)
 			}
 			refusedWith(t, map[string]string{"DISPATCH_TEST_MODEL_URL": "http://127.0.0.1:9040"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_MODEL_URL")
-			for _, bad := range []string{"127.0.0.1:9040", "ftp://127.0.0.1:9040", "http://127.0.0.1:9040/?x=1", "http:///v1"} {
-				refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_MODEL_URL": bad}, "DISPATCH_TEST_MODEL_URL="+`"`+bad+`"`)
+			// A value that is no absolute http or https URL with a host is named through
+			// redact.URL, which prints none of a value that is no plain http(s) URL.
+			for _, bad := range []string{"127.0.0.1:9040", "ftp://127.0.0.1:9040", "http:///v1"} {
+				refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_MODEL_URL": bad}, "DISPATCH_TEST_MODEL_URL="+strconv.Quote(redact.URL(bad)))
+			}
+			// A value that can carry a credential is refused by the setting alone, and the
+			// refusal holds no part of it (credentialURLRefusal). A made-up token stands in each.
+			const token = "madeUpStandInToken0123"
+			at := "@"
+			for value, refusal := range map[string]string{
+				"http://dispatch:" + token + at + "127.0.0.1:9040": "it holds a user name or a password",
+				"http://" + token + at + "127.0.0.1:9040":          "it holds a user name or a password",
+				"http://127.0.0.1:9040/?key=" + token:              "it holds a query or a fragment",
+				"http://127.0.0.1:9040/#" + token:                  "it holds a query or a fragment",
+			} {
+				_, err := resolveBootConfig(bootEnvironment(map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_MODEL_URL": value}))
+				if err == nil || !strings.HasPrefix(err.Error(), "DISPATCH_TEST_MODEL_URL cannot be read: "+refusal) {
+					t.Errorf("a stand-in URL holding a credential: err = %v, want a refusal by DISPATCH_TEST_MODEL_URL: %s", err, refusal)
+				} else if strings.Contains(err.Error(), token[:10]) {
+					t.Errorf("the refusal %q holds part of the token", err)
+				}
 			}
 		},
 		"DISPATCH_TEST_MODELS": func(t *testing.T) {

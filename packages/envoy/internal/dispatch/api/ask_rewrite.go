@@ -111,23 +111,38 @@ func (s *server) rewriteAsk(w http.ResponseWriter, r *http.Request) {
 // startAskRewrite starts a run of person's Rewrite of the ask id with chosen, or answers the run
 // that holds it: an open question alone is rewritten, an approval request never, and none at all
 // where no model group for Rewrite and Define is set, which an ask that does not exist answers 404
-// before. It answers the ask's project and whether the ask exists, for the request's record.
+// before. It decides on the ask as it stands under its owner's lock, so an answer, a decline or an
+// agent's edit that committed while the request waited for that lock is what it reads, and the
+// wording it keeps as the run's original is the ask's then. It answers the ask's project and
+// whether the ask exists, for the request's record.
 func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id string, chosen reviewer.Model) (askRewriteAnswer, string, bool, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return askRewriteAnswer{}, "", false, err
 	}
 	defer tx.Rollback(ctx)
-	ask, err := s.loadAsk(ctx, tx, id)
+	unlocked, err := s.loadAsk(ctx, tx, id)
 	if err != nil {
 		return askRewriteAnswer{}, "", false, err
 	}
 	// The owner first, as every write of an ask takes it, so the run's row and its event never
-	// wait on a writer that holds the owner and waits on the ask.
-	if _, _, err := ownerStatus(ctx, ownerOf(ask.IssueKey, ask.ArtifactID), lockedOwnerRead(tx)); err != nil {
+	// wait on a writer that holds the owner and waits on the ask. The ask is read again under it,
+	// as applyAskRewrite reads it: the read above ran before the lock.
+	if _, _, err := ownerStatus(ctx, ownerOf(unlocked.IssueKey, unlocked.ArtifactID), lockedOwnerRead(tx)); err != nil {
 		return askRewriteAnswer{}, "", false, err
 	}
-	project := s.askProject(ctx, tx, ask)
+	ask, err := s.readAskForTransition(ctx, tx, id)
+	if err != nil {
+		return askRewriteAnswer{}, "", false, err
+	}
+	var owned *string
+	if err := tx.QueryRow(ctx, askProjectRead, id).Scan(&owned); err != nil {
+		return askRewriteAnswer{}, "", false, err
+	}
+	project := ""
+	if owned != nil {
+		project = *owned
+	}
 	switch {
 	case s.deps.RewriteDefine == nil:
 		return askRewriteAnswer{}, project, true, errorf(apicode.RewriteNoModel,
@@ -157,7 +172,7 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id str
 		values ($1, $2, 'rewriting', $3, $4)
 		on conflict (ask_id) do update
 		set run = excluded.run, state = 'rewriting', asked_by = excluded.asked_by, original = excluded.original,
-			question_message = null, reason = null, started_at = now(), finished_at = null
+			question_message = null, reason = null, calls = '[]', started_at = now(), finished_at = null
 		where ask_rewrites.state <> 'rewriting' or ask_rewrites.started_at <= now() - $5::interval
 		returning started_at`,
 		ask.ID, run.run, encodedPerson, encodedOriginal, intervalOf(askRewriteBound())).Scan(&startedAt)
@@ -208,28 +223,17 @@ func (s *server) recordRewriteRequest(person model.Actor, project string) {
 }
 
 // recordWritingCheck inserts one writing_check_events row, on the pool and outside any transaction
-// of the request, dated by the server's clock (server.now). A failure is logged: the row is a
+// of the request, dated by the server's clock (server.clock). A failure is logged: the row is a
 // record of the request, and no request fails for it.
 func (s *server) recordWritingCheck(ctx context.Context, event store.WritingCheckEvent) {
 	if s.deps.Store == nil {
 		return
 	}
-	event.At = s.now()
+	event.At = s.clock().Now()
 	if err := s.deps.Store.InsertWritingCheckEvent(ctx, event); err != nil {
 		slog.Warn("dispatch: record a writing check event", "route", event.Method+" "+event.Route,
 			"outcome", event.Outcome, "error", err)
 	}
-}
-
-// askProject is the project of the ask's issue or document, "" where the read fails.
-func (s *server) askProject(ctx context.Context, q queryer, ask model.Ask) string {
-	var project string
-	if err := q.QueryRow(ctx, `
-		select coalesce((select project_key from issues where key = $1), (select project_key from artifacts where id = $2::uuid), '')`,
-		ask.IssueKey, ask.ArtifactID).Scan(&project); err != nil {
-		slog.Warn("dispatch: read the project of an ask", "ask", ask.ID, "error", err)
-	}
-	return project
 }
 
 // runningAskRewrite is the rewrite the ask's running run carries, as a second request is answered.
@@ -555,7 +559,7 @@ func sameAskWording(ask model.Ask, read reviewer.Text) bool {
 // read the block's question as the document holds it, in markdown (reviewer.BuildRecord), so its
 // question is written back as markdown, its pictures, links and marks with it, while the row takes
 // the plain text the block parses back to; a rewrite that would drop a picture or a link the block
-// holds is refused, as *docs.ErrAskBlockUnrepresentable, which rewriteRefusal gives as the reason
+// holds is refused, as *docs.ErrAskBlockUnrepresentable, which askRewriteRefusal gives as the reason
 // it was not applied. ctx is the document context of tx's ledger (docs.API.Join), whose writes
 // the rewrite queues on ledger, and the caller has taken the ask's owner's lock and read the ask
 // under it; it publishes the event once its Commit has run the write phase.
@@ -608,22 +612,15 @@ func (s *server) handlerRefusalOf(err error) handlerRefusal {
 	return handlerRefusal{status: answer.status, code: body.Code, message: body.Error}
 }
 
-// refusalRetried reports whether refusal is one a later write could clear: a 429
-// (EDIT_QUEUE_FULL, a document's queue of conditional edits full for now), DOC_NEWER_CONTENT (a
-// newer build wrote the document while two builds serve one database) and DOCUMENT_UNLOADABLE (a
-// history that does not load, the state a rebuild repairs).
-func refusalRetried(refusal handlerRefusal) bool {
-	return refusal.status == http.StatusTooManyRequests || refusal.code == apicode.DocNewerContent.V1Name() ||
-		refusal.code == apicode.DocumentUnloadable.V1Name()
-}
-
-// rewriteRefusal is why the edit path refused to write a rewrite into a decision block or an ask,
-// as the reason the rewrite was not applied; "" for an error that is no such refusal. A decision
-// block that cannot hold the rewrite says so; any other refusal the edit route would answer below
+// askRewriteRefusal is why the edit path refused to write a person's Rewrite into a decision block
+// or an ask, as the failed rewrite's reason; "" for an error that is no such refusal. A decision
+// block that cannot hold the rewrite says so. Any other refusal the edit route would answer below
 // 500 (handlerRefusalOf), a document's refusal as much as the handler's own, is refused with the
-// message that route would answer, but for one a later write could clear (refusalRetried), which
-// is no reason the rewrite cannot be written.
-func (s *server) rewriteRefusal(err error) string {
+// message that route would answer, one a later write could clear among them (a full queue of
+// conditional edits, a document a newer build wrote, a history that does not load): no later write
+// takes a person's Rewrite up again, so the person reads why it was not written rather than
+// Dispatch's own failure.
+func (s *server) askRewriteRefusal(err error) string {
 	if err == nil {
 		return ""
 	}
@@ -637,26 +634,10 @@ func (s *server) rewriteRefusal(err error) string {
 	case errors.As(err, &invalid):
 		return "the decision block cannot hold the rewrite: " + invalid.Error()
 	}
-	if refusal := s.handlerRefusalOf(err); refusal.status < http.StatusInternalServerError && !refusalRetried(refusal) {
+	if refusal := s.handlerRefusalOf(err); refusal.status < http.StatusInternalServerError {
 		return refusal.message
 	}
 	return ""
-}
-
-// askRewriteRefusal is why the edit path refused to write a person's Rewrite into the ask, as the
-// failed rewrite's reason; "" for an error that is no such refusal. It is rewriteRefusal's reason,
-// and for a refusal a later write could clear (refusalRetried: a full queue of conditional edits,
-// a document a newer build wrote, a history that does not load) that refusal's own message too: no
-// later write takes a person's Rewrite up again, so the person reads why it was not written rather
-// than Dispatch's own failure.
-func (s *server) askRewriteRefusal(err error) string {
-	if err == nil {
-		return ""
-	}
-	if refusal := s.handlerRefusalOf(err); refusal.status < http.StatusInternalServerError && refusalRetried(refusal) {
-		return refusal.message
-	}
-	return s.rewriteRefusal(err)
 }
 
 // failAskRewrite ends the run as failed with reason, which the card shows as the failed rewrite's

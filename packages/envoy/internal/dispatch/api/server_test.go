@@ -220,9 +220,10 @@ type testServerOptions struct {
 	// can cancel itself. It must end by the test's end, so derive it from t.Context().
 	lifetime context.Context
 	// clock is the server's Deps.Clock, which its timers and the listener client's window run
-	// on, and which the deploy routes and every agent-state cutoff read their now from: nil is
-	// clock.Real(), and a test that drives a timer, or sets the moment a route judges against,
-	// passes a clocktest.Fake.
+	// on, which the deploy routes and every agent-state cutoff read their now from, and which
+	// dates a Define use and a Rewrite request's row: nil is clock.Real(), and a test that drives
+	// a timer, or sets the moment a route judges against or a row is dated at, passes a
+	// clocktest.Fake.
 	clock clock.Clock
 	// streamHeartbeat replaces the sockets' fifteen-second heartbeat.
 	streamHeartbeat time.Duration
@@ -257,11 +258,6 @@ type testServerOptions struct {
 	// testModels are the models a request may name in its Dispatch-Test-Model header
 	// (Deps.TestModels), which a server with testHooks reads.
 	testModels map[string]reviewer.Model
-	// now is the server's clock of record (Deps.Now), which dates a Define use and a Rewrite
-	// request's row; nil is time.Now. A test that reads a day passes a fixed one (fixedClock), so
-	// a run across a UTC midnight reads the day the test set. It is not clock, the server's
-	// timers' clock.
-	now func() time.Time
 	// buildCommit is the commit the server says it was built from (Deps.BuildCommit), which its
 	// list validators name; empty is a build nothing stamped, as every `go test` binary is.
 	buildCommit string
@@ -506,7 +502,7 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
 	}
-	deps.LiveSocketAge, deps.Now = options.liveSocketAge, options.now
+	deps.LiveSocketAge = options.liveSocketAge
 	deps.LiveSocketClock = options.liveSocketClock
 	mux := http.NewServeMux()
 	served := register(mux, lifetime, deps)

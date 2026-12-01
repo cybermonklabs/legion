@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -27,14 +28,16 @@ import (
 // /api/v2 by one declaration.
 //
 //   - POST /definitions answers at once with the definition read from Dispatch's record (the
-//     component's Define, one model call). Words in an ask, a decision block's included, also
-//     send the session that asked it one side question, what it means by those words, when Envoy
-//     reads that session live and its host advertises btw: a listener frame from Dispatch whose
-//     message id is the definition's own id, with no stored message and no event. The session's
-//     answer comes to POST /api/v1/messages/{id}/reply under that id (answerDefinitionFrame),
-//     which keeps it with the definition, writes no message row and no event, and takes it for
-//     the side question's wait from the definition's time. Words in a document of an issue or a
-//     project get the record's definition alone.
+//     component's Define, one model call), of selections the ask's or the document's text holds
+//     (heldWords). Words in an ask, a decision block's included, also send the session that asked
+//     it one side question, what it means by those words, when Envoy reads that session live and
+//     its host advertises btw: a listener frame from Dispatch whose message id is the definition's
+//     own id, with no stored message and no event. The session's answer comes to POST
+//     /api/v1/messages/{id}/reply under that id (answerDefinitionFrame), which keeps it with the
+//     definition, writes no message row and no event, and takes it for the side question's wait
+//     from the definition's time; a keyed repeat of that reply is answered as its key kept it
+//     (replayDefinitionAnswer). Words in a document of an issue or a project get the record's
+//     definition alone.
 //   - GET /definitions/{id} reads one of the caller's own definitions, the agent's answer with it
 //     once it came; GET /me/definitions lists the caller's own, one page of them. No person reads
 //     another's: a definition is kept for the person who asked for it.
@@ -180,6 +183,10 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if err := heldWords(where, record, words); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	defined, err := reviewer.Define(ctx, chosen, rd.config.Rules, record, words, reviewer.Answer{})
 	failure := ""
 	var failed *reviewer.ModelError
@@ -197,7 +204,7 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	id := uuid.NewString()
 	writer, question := "", ""
 	if where.askID != nil && s.sideQuestionSession(ctx, where.subject.Writer, true) {
-		if question, err = reviewer.DefineQuestion(s.askAddress(ctx, *where.askID), where.subject.Text.Kind, words); err != nil {
+		if question, err = reviewer.DefineQuestion(s.askAddress(ctx, *where.askID), where.subject.Text.Kind, oneLineWords(words)); err != nil {
 			slog.Warn("dispatch: write a definition's side question", "ask", *where.askID, "error", err)
 			question = ""
 		} else {
@@ -251,7 +258,7 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := s.sendSystemFrame(ctx, frame); err != nil {
 			slog.Warn("dispatch: send a definition's side question", "definition", id, "session", writer, "error", err)
-			if err := s.recordSideQuestionNotSent(ctx, id); err != nil {
+			if err := s.recordSideQuestionNotSent(id); err != nil {
 				slog.Warn("dispatch: record a side question not sent", "definition", id, "error", err)
 			}
 		}
@@ -265,17 +272,21 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 }
 
 // recordSideQuestionNotSent records that the definition id sent no side question after all: the
-// frame did not reach the session. It is the request's own write, so it commits in a transaction
-// of the shared pool, whose commit step marks the request's key with it, as the definition's
-// insert did.
-func (s *server) recordSideQuestionNotSent(ctx context.Context, id string) error {
+// send of its frame reported an error. It runs on the server's lifetime (postContext), not the
+// request's, so a client that leaves once the definition committed leaves it recorded all the
+// same. It writes nothing once the definition keeps an answer: a send that reports an error after
+// its frame reached the session, a receipt that timed out, can find the answer landed first, and
+// that answer keeps its question. It commits in a transaction of the shared pool, as the
+// definition's insert did.
+func (s *server) recordSideQuestionNotSent(id string) error {
+	ctx := s.postContext()
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
 	if _, err := tx.Exec(ctx, `
-		update definitions set writer = null, agent_question = null where id = $1`, id); err != nil {
+		update definitions set writer = null, agent_question = null where id = $1 and agent_answer is null`, id); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -340,6 +351,71 @@ func defineWords(selected []string) ([]string, error) {
 		return nil, errorf(apicode.DefinitionInput, "words names at most %d selections", defineSelectionsMax)
 	}
 	return words, nil
+}
+
+// heldWords refuses 400 DEFINITION_INPUT a selection that the text where names does not hold
+// (definedText), each run of white space in the selection read as one space: a Define defines
+// words of Dispatch's record, and its side question carries them to the asking session as
+// Dispatch's own.
+func heldWords(where defineSubject, record reviewer.Record, words []string) error {
+	text, place := definedText(where, record), "document"
+	if where.askID != nil {
+		place = "ask"
+	}
+	for _, word := range words {
+		if !strings.Contains(text, collapsedSpace(word)) {
+			return errorf(apicode.DefinitionInput, "words names %q, which the %s does not hold: each selection is words of its text", word, place)
+		}
+	}
+	return nil
+}
+
+// definedText is the text a Define's selections are words of, each run of white space one space:
+// an ask's question and its options' labels and descriptions, each as the ask keeps it and as it is
+// shown (shownText), and its issue's title, which the record shows; a document's version as it is
+// shown, and never its markdown.
+func definedText(where defineSubject, record reviewer.Record) string {
+	text := where.subject.Text
+	if where.askID == nil {
+		return collapsedSpace(shownText(text.Body))
+	}
+	parts := []string{record.IssueTitle, text.Body, shownText(text.Body)}
+	for _, option := range text.Options {
+		parts = append(parts, option.Label, shownText(option.Label), option.Description, shownText(option.Description))
+	}
+	return collapsedSpace(strings.Join(parts, "\n"))
+}
+
+// shownText is the plain text markdown is shown as (pmdoc.ReadForDisplay): its text runs in their
+// order, with a line break where a block or an inline node that is no text stands.
+func shownText(markdown string) string {
+	var text strings.Builder
+	pmdoc.Walk(pmdoc.ReadForDisplay(markdown, pmdoc.DisplayLatest), func(node *pmdoc.Node) bool {
+		if node.Type == "text" {
+			text.WriteString(node.Text)
+		} else {
+			text.WriteByte('\n')
+		}
+		return true
+	})
+	return text.String()
+}
+
+// oneLineWords is words as a definition's side question lists them, each with its runs of white
+// space, line breaks included, one space, so each selection is one line of the question's list
+// whatever lines the text held it on. Define's own model call reads each as it was selected.
+func oneLineWords(words []string) []string {
+	lines := make([]string, len(words))
+	for i, word := range words {
+		lines[i] = collapsedSpace(word)
+	}
+	return lines
+}
+
+// collapsedSpace is text with each run of white space, line breaks included, one space, and none
+// at either end.
+func collapsedSpace(text string) string {
+	return strings.Join(strings.Fields(text), " ")
 }
 
 // defineSubject reads where input's words are: an ask, whose record a rewrite reads too
@@ -447,7 +523,7 @@ func recordInputs(record reviewer.Record) []string {
 
 // recordDefineUse records the Define use as person's question about words, in tx, the
 // definition's own transaction: one word_questions row with source define, the model that served
-// it named, dated by the server's clock (server.now), whose UTC day its record is on.
+// it named, dated by the server's clock (server.clock), whose UTC day its record is on.
 func (s *server) recordDefineUse(ctx context.Context, tx pgx.Tx, id, person string, where defineSubject, words []string, calls []reviewer.Call) error {
 	served := ""
 	for _, call := range calls {
@@ -460,7 +536,7 @@ func (s *server) recordDefineUse(ctx context.Context, tx pgx.Tx, id, person stri
 	}
 	return s.deps.Store.RecordDefineUse(ctx, tx, store.DefineUse{
 		DefinitionID: id, Person: person, Project: where.project, Words: words, Answers: where.answers, Model: served,
-		At: s.now(),
+		At: s.clock().Now(),
 	})
 }
 
@@ -651,5 +727,31 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 		return true
 	}
 	WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: definitionAgentAnswered, Body: kept})
+	return true
+}
+
+// replayDefinitionAnswer answers a keyed repeat of a reply to a definition's side question, whose
+// kept answer names the definition id where a reply's kept answer names the reply
+// (rereadMessageReply): no message row has that id, so the repeat is answered the first answer as
+// the key kept it, {id, state, body} under its status, as a repeat is. It reports whether id is a
+// definition's, having answered the request.
+func (s *server) replayDefinitionAnswer(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) bool {
+	if _, err := uuid.Parse(id); err != nil {
+		return false
+	}
+	var defined bool
+	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select exists (select from definitions where id = $1::uuid)`, id).Scan(&defined); err != nil {
+		s.writeHandlerError(w, r, err)
+		return true
+	}
+	if !defined {
+		return false
+	}
+	var kept definitionAnswerRead
+	if err := json.Unmarshal(stored, &kept); err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("read the kept answer to definition %s's side question: %w", id, err))
+		return true
+	}
+	WriteJSON(w, status, kept)
 	return true
 }

@@ -12,8 +12,10 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: "Define words a person selected (INFRA-3231's Decision 24) {ask_id?, document?, words}: the words are in " +
 			"the ask ask_id names, a decision block's included, or in the document document names, of an issue or a project, " +
 			"read at its latest version; name one of the two (400 DEFINITION_INPUT for neither, both, a file or an image or " +
-			"an agent conversation's upload, or words that name no words; at most 20 selections of 500 characters each). An " +
-			"ask_id no ask has is 404 NOT_FOUND, and a document no document is 404 ARTIFACT_NOT_FOUND. Answers 201 at once " +
+			"an agent conversation's upload, words that name no words, or a selection the text does not hold: the ask's " +
+			"question, options and issue title, or the document as it is shown, each run of white space read as one space; " +
+			"at most 20 selections of 500 characters each). An ask_id no ask has is 404 NOT_FOUND, and a document no " +
+			"document is 404 ARTIFACT_NOT_FOUND. Answers 201 at once " +
 			"with the definition read from Dispatch's record: {id, person, ask_id, artifact_id, version, words, inputs, " +
 			"definitions, failure?, agent, calls, created_at}, definitions each {words, meaning, links} and failure why the " +
 			"model gave none. Words in an ask also send the session that asked it one side question, what it means by those " +

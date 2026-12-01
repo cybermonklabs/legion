@@ -96,7 +96,7 @@ func (rig *testModelRig) modelsSince(from int) []string {
 func TestTheTestModelHeaderNamesTheModelUnderTheTestHooks(t *testing.T) {
 	t.Parallel()
 	rig := newTestModelRig(t, true)
-	define := map[string]any{"ask_id": rig.ask, "words": []string{"store"}}
+	define := map[string]any{"ask_id": rig.ask, "words": []string{"node"}}
 	group := wantModels(t, rig, 0, func() *httptest.ResponseRecorder {
 		return dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/definitions", define, "alice")
 	}, http.StatusCreated, "chat reviewer")
@@ -148,7 +148,7 @@ func TestTheTestModelHeaderNamesTheModelUnderTheTestHooks(t *testing.T) {
 func TestTheTestModelHeaderIsRefusedWithoutTheTestHooks(t *testing.T) {
 	t.Parallel()
 	rig := newTestModelRig(t, false)
-	define := map[string]any{"ask_id": rig.ask, "words": []string{"store"}}
+	define := map[string]any{"ask_id": rig.ask, "words": []string{"node"}}
 	for _, route := range []struct {
 		target string
 		body   any

@@ -3176,7 +3176,9 @@ func testHookDuration(env settingValues, name string, testHooksEnabled bool, tar
 // testHookURL reads the test-only URL setting name into target, leaving target as it is when the
 // setting is unset. Such a setting is refused without DISPATCH_TEST_HOOKS=1, and so is any value
 // that is not an absolute http or https URL with a host and no query or fragment: a test process
-// reaches its stand-ins over plain HTTP, which only the hooks allow.
+// reaches its stand-ins over plain HTTP, which only the hooks allow. A value that can carry a
+// credential is refused by the setting alone (credentialURLRefusal), and the shape refusal names
+// the value through redact.URL, as a model group's endpoint is named (resolveModelGroup).
 func testHookURL(env settingValues, name string, testHooksEnabled bool, target *string) error {
 	raw := strings.TrimSpace(env.get(name))
 	if raw == "" {
@@ -3185,9 +3187,12 @@ func testHookURL(env settingValues, name string, testHooksEnabled bool, target *
 	if !testHooksEnabled {
 		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
 	}
+	if err := credentialURLRefusal(name, "a stand-in's URL", raw); err != nil {
+		return err
+	}
 	parsed, err := url.Parse(raw)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || strings.ContainsAny(raw, "?#") {
-		return fmt.Errorf("%s=%q (expected an absolute http or https URL with a host and no query or fragment)", name, raw)
+		return fmt.Errorf("%s=%q (expected an absolute http or https URL with a host and no query or fragment)", name, redact.URL(raw))
 	}
 	*target = raw
 	return nil
