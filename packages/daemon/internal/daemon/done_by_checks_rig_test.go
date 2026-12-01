@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"slices"
@@ -1336,36 +1337,53 @@ func TestTheDoneByChecksRigDrivesAnIssueToItsMerge(t *testing.T) {
 	r.standIn.logRequests()
 }
 
-// doneByChecksGitHub is GitHub's REST API as the rig's Dispatch and daemon read it, for acme/widgets
-// alone: Dispatch's App, its installation and its token, the repository with default branch main,
-// each pull request with its commits and the pull requests of a commit, each commit and the compare
-// of two, and the refs of main and of each issue's branch. Every other request is answered 404,
-// and the test's log names it. Every request is logged with who sent it: the daemon's App token is
-// workflowAppToken's, and every other is Dispatch's.
+// doneByChecksGitHub serves the rigs' GitHub App, commit graph, and pull requests for liveRepo.
+// It can also serve the live count's check runs and pull request timeline. Requests it does
+// not serve are logged and answered 404.
 type doneByChecksGitHub struct {
 	*rigGitHubCore
+	options doneByChecksGitHubOptions
 	// pulls is each pull request GitHub holds, by its number, and opened their numbers in the
 	// order they opened.
 	pulls  map[int]*doneByChecksPullRequest
 	opened []int
+	runs   map[string][]map[string]any // check runs by head SHA
+}
+
+type doneByChecksGitHubOptions struct {
+	base, pullTitle, repositoryID string
+	pullLabels                    []any
+	pullAge                       time.Duration
+	checkRunsAndTimeline          bool
 }
 
 // doneByChecksPullRequest is one pull request as GitHub holds it.
 type doneByChecksPullRequest struct {
 	rigGitHubPull
+	removals []rigGitHubRemoval
 }
 
-// answer is the pull request as GitHub's REST API answers it, the list form of a commit's pull
-// requests included: open and clean until it merges, closed and merged as merge from then on.
-func (p doneByChecksPullRequest) answer() map[string]any {
-	return p.rigGitHubPull.answer(doneByChecksTitle, []any{map[string]any{"name": "non-task"}})
+type rigGitHubRemoval struct {
+	at   time.Time
+	head string
 }
 
 // newDoneByChecksGitHub starts the stand-in with main at doneByChecksBaseCommit and no pull request.
 func newDoneByChecksGitHub(t *testing.T) *doneByChecksGitHub {
 	t.Helper()
-	g := &doneByChecksGitHub{rigGitHubCore: newRigGitHubCore(t, doneByChecksBaseCommit), pulls: map[int]*doneByChecksPullRequest{}}
-	g.requests = &rigGitHubRequests{}
+	return newDoneByChecksGitHubWith(t, doneByChecksGitHubOptions{
+		base: doneByChecksBaseCommit, pullTitle: doneByChecksTitle, repositoryID: doneByChecksRepoNodeID,
+		pullLabels: []any{map[string]any{"name": "non-task"}},
+	})
+}
+
+func newDoneByChecksGitHubWith(t *testing.T, options doneByChecksGitHubOptions) *doneByChecksGitHub {
+	t.Helper()
+	g := &doneByChecksGitHub{
+		rigGitHubCore: newRigGitHubCore(t, options.base),
+		options:       options,
+		pulls:         map[int]*doneByChecksPullRequest{},
+	}
 	repo := "/repos/" + liveRepo
 	routes := http.NewServeMux()
 	g.registerRoutes(routes, repo)
@@ -1375,12 +1393,21 @@ func newDoneByChecksGitHub(t *testing.T) *doneByChecksGitHub {
 	routes.HandleFunc("GET "+repo+"/pulls/{number}/commits", g.pullCommits)
 	routes.HandleFunc("GET "+repo+"/pulls/{number}/reviews", g.reviews)
 	routes.HandleFunc("GET "+repo+"/commits/{sha}/pulls", g.commitPulls)
-	routes.HandleFunc("POST /graphql", g.graphql)
-	g.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		answered := &doneByChecksStatus{ResponseWriter: w, status: http.StatusOK}
-		routes.ServeHTTP(answered, r)
-		t.Logf("github stand-in: %s %s %s answered %d", standInCaller(r), r.Method, r.URL.RequestURI(), answered.status)
-	}})
+	handle := routes.ServeHTTP
+	if options.checkRunsAndTimeline {
+		g.runs = map[string][]map[string]any{}
+		routes.HandleFunc("GET "+repo+"/commits/{sha}/check-runs", g.checkRuns)
+		routes.HandleFunc("POST /graphql", g.timeline)
+	} else {
+		routes.HandleFunc("POST /graphql", g.graphql)
+		g.requests = &rigGitHubRequests{}
+		handle = func(w http.ResponseWriter, r *http.Request) {
+			answered := &doneByChecksStatus{ResponseWriter: w, status: http.StatusOK}
+			routes.ServeHTTP(answered, r)
+			t.Logf("github stand-in: %s %s %s answered %d", standInCaller(r), r.Method, r.URL.RequestURI(), answered.status)
+		}
+	}
+	g.url = githubtest.Server(t, githubtest.Spec{Handle: handle})
 	return g
 }
 
@@ -1411,7 +1438,11 @@ func (g *doneByChecksGitHub) logRequests() {
 // repository is GET /repos/{repo}: its name, its default branch, and its node id, which the move
 // of a branch names the repository by (ghbranch's moveFrom).
 func (g *doneByChecksGitHub) repository(w http.ResponseWriter, _ *http.Request) {
-	g.write(w, http.StatusOK, map[string]any{"full_name": liveRepo, "default_branch": "main", "private": false, "node_id": doneByChecksRepoNodeID})
+	answer := map[string]any{"full_name": liveRepo, "default_branch": "main", "private": false}
+	if g.options.repositoryID != "" {
+		answer["node_id"] = g.options.repositoryID
+	}
+	g.write(w, http.StatusOK, answer)
 }
 
 // open is openOn with the repository's default branch as the base.
@@ -1424,7 +1455,7 @@ func (g *doneByChecksGitHub) open(number int, branch, head string) {
 func (g *doneByChecksGitHub) openOn(number int, branch, head, base string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	now := time.Now()
+	now := time.Now().Add(-g.options.pullAge)
 	if _, held := g.refs[base]; !held {
 		g.refs[base] = g.refs["main"]
 	}
@@ -1525,7 +1556,7 @@ func (g *doneByChecksGitHub) pullsRoute(w http.ResponseWriter, r *http.Request) 
 		if state == "open" && pull.merged || state == "closed" && !pull.merged || named && pull.branch != branch {
 			continue
 		}
-		listed = append(listed, pull.answer())
+		listed = append(listed, pull.answer(g.options.pullTitle, g.options.pullLabels))
 	}
 	g.mu.Unlock()
 	g.write(w, http.StatusOK, listed)
@@ -1537,7 +1568,7 @@ func (g *doneByChecksGitHub) pullRequestRoute(w http.ResponseWriter, r *http.Req
 		g.write(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
 		return
 	}
-	g.write(w, http.StatusOK, pull.answer())
+	g.write(w, http.StatusOK, pull.answer(g.options.pullTitle, g.options.pullLabels))
 }
 
 // pullCommits is the pull request's one commit, its head, written when it opened.
@@ -1549,7 +1580,7 @@ func (g *doneByChecksGitHub) pullCommits(w http.ResponseWriter, r *http.Request)
 	}
 	at := pull.openedAt.UTC().Format(time.RFC3339)
 	g.write(w, http.StatusOK, []any{map[string]any{"sha": pull.head, "commit": map[string]any{
-		"message": doneByChecksTitle, "author": map[string]any{"date": at}, "committer": map[string]any{"date": at},
+		"message": g.options.pullTitle, "author": map[string]any{"date": at}, "committer": map[string]any{"date": at},
 	}}})
 }
 
@@ -1574,11 +1605,90 @@ func (g *doneByChecksGitHub) commitPulls(w http.ResponseWriter, r *http.Request)
 	listed := []any{}
 	for _, number := range g.opened {
 		if pull := g.pulls[number]; sha == pull.head || pull.merged && sha == pull.merge {
-			listed = append(listed, pull.answer())
+			listed = append(listed, pull.answer(g.options.pullTitle, g.options.pullLabels))
 		}
 	}
 	g.mu.Unlock()
 	g.write(w, http.StatusOK, listed)
+}
+
+// setCheckRun gives the head one completed check run of name, passed or failed.
+func (g *doneByChecksGitHub) setCheckRun(head, name string, passed bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	conclusion := "failure"
+	if passed {
+		conclusion = "success"
+	}
+	g.runs[head] = []map[string]any{{
+		"id": 9001, "name": name, "status": "completed", "conclusion": conclusion,
+		"completed_at": time.Now().UTC().Format(time.RFC3339),
+		"html_url":     "https://github.com/" + liveRepo + "/runs/9001",
+		"output":       map[string]any{"title": nil, "summary": nil},
+		"app":          map[string]any{"slug": "github-actions"},
+	}}
+}
+
+func (g *doneByChecksGitHub) checkRuns(w http.ResponseWriter, r *http.Request) {
+	g.mu.Lock()
+	runs := g.runs[r.PathValue("sha")]
+	g.mu.Unlock()
+	g.write(w, http.StatusOK, map[string]any{"total_count": len(runs), "check_runs": runs})
+}
+
+// addRemoval puts a removal from the merge queue on a pull request's timeline.
+func (g *doneByChecksGitHub) addRemoval(number int, head string, at time.Time) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	pull, held := g.pulls[number]
+	if !held {
+		g.t.Fatalf("GitHub holds no pull request #%d for the merge queue removal", number)
+	}
+	pull.removals = append(pull.removals, rigGitHubRemoval{at: at, head: head})
+}
+
+// timeline answers the count's timelineItems query with one page of removals.
+// Other queries get a null pull request so the daemon falls back to REST.
+func (g *doneByChecksGitHub) timeline(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		g.write(w, http.StatusBadRequest, map[string]string{"message": "cannot read the query"})
+		return
+	}
+	var asked struct {
+		Query     string         `json:"query"`
+		Variables map[string]any `json:"variables"`
+	}
+	if err := json.Unmarshal(body, &asked); err != nil || !strings.Contains(asked.Query, "timelineItems") {
+		g.writeGraphQLPull(w, nil)
+		return
+	}
+	number := 0
+	switch asked := asked.Variables["number"].(type) {
+	case float64:
+		number = int(asked)
+	case string:
+		number, _ = strconv.Atoi(asked)
+	}
+	pull, held := g.pullRequest(number)
+	if !held {
+		g.writeGraphQLPull(w, nil)
+		return
+	}
+	nodes := make([]any, 0, len(pull.removals))
+	for _, removal := range pull.removals {
+		nodes = append(nodes, map[string]any{
+			"__typename": "RemovedFromMergeQueueEvent", "createdAt": removal.at.UTC().Format(time.RFC3339),
+			"beforeCommit": map[string]any{"oid": removal.head},
+		})
+	}
+	g.writeGraphQLPull(w, map[string]any{"timelineItems": map[string]any{
+		"nodes": nodes, "pageInfo": map[string]any{"hasPreviousPage": false, "startCursor": nil},
+	}})
+}
+
+func (g *doneByChecksGitHub) writeGraphQLPull(w http.ResponseWriter, pull any) {
+	g.write(w, http.StatusOK, map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": pull}}})
 }
 
 // graphql is the daemon's GraphQL root: the move of a branch for a next change (updateRefs,
@@ -1604,10 +1714,10 @@ func (g *doneByChecksGitHub) graphql(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !strings.Contains(sent.Query, "updateRefs") {
-		g.write(w, http.StatusOK, map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": nil}}})
+		g.writeGraphQLPull(w, nil)
 		return
 	}
-	if sent.Variables.RepositoryID != doneByChecksRepoNodeID {
+	if sent.Variables.RepositoryID != g.options.repositoryID {
 		g.write(w, http.StatusOK, map[string]any{"errors": []any{map[string]any{"message": "Could not resolve to a Repository with the id " + sent.Variables.RepositoryID}}})
 		return
 	}

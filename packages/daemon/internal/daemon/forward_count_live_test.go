@@ -15,7 +15,7 @@
 // each role over the worker stream and the daemon's own routes, a person's review on the broker,
 // and the architect's sign-off through its own route.
 //
-// What is stood in for lies outside the records: GitHub (forwardCountGitHub, which Dispatch's App,
+// What is stood in for lies outside the records: GitHub (doneByChecksGitHub, which Dispatch's App,
 // the daemons and the count program all read), the Apps' tokens, Envoy's listener, and the panes,
 // which the package's fake runtime launches and the driver plays. The DECOY mergers' transcripts
 // are written as files in the form the transcript store imports, and the count reads them with
@@ -32,12 +32,10 @@ package daemon
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -46,14 +44,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
 const (
-	forwardCountACME  = "ACME"
-	forwardCountDECOY = "DECOY"
-	forwardCountCLEAR = "CLEAR"
+	forwardCountACME      = "ACME"
+	forwardCountDECOY     = "DECOY"
+	forwardCountCLEAR     = "CLEAR"
+	forwardCountPullTitle = "The change"
 	// forwardCountBase is main's head when the run starts; every pull request stands at
 	// stepRecordsHead, the head each rig's completions name.
 	forwardCountBase = "ba5e110000000000000000000000000000000000"
@@ -86,7 +84,7 @@ type forwardCountLive struct {
 	root        string
 	evidence    string
 	natsURL     string
-	standIn     *forwardCountGitHub
+	standIn     *doneByChecksGitHub
 	dispatch    *scratchDispatch
 	transcripts string
 	// number is the next pull request number the run opens.
@@ -110,7 +108,10 @@ func newForwardCountLive(t *testing.T) *forwardCountLive {
 	t.Helper()
 	fixtureenv.Live(t)
 	natsURL := workflowNATS(t)
-	standIn := newForwardCountGitHub(t)
+	standIn := newDoneByChecksGitHubWith(t, doneByChecksGitHubOptions{
+		base: forwardCountBase, pullTitle: forwardCountPullTitle, pullLabels: []any{},
+		pullAge: time.Hour, checkRunsAndTimeline: true,
+	})
 	// The driver runs from the directory the script ran in, not the package's, so the scratch
 	// Dispatch is told the checkout it builds and serves from, as handoff-records.sh's driver
 	// tells it (startHandoffDispatch).
@@ -385,7 +386,10 @@ func (l *forwardCountLive) project(key string, issues []forwardCountIssue) *owne
 	for _, issue := range r.issues {
 		r.on(issue.key)
 		r.worker(claim.RoleArchitect)
-		pull := l.standIn.pull(issue.number)
+		pull, held := l.standIn.pullRequest(issue.number)
+		if !held {
+			t.Fatalf("the run opened no pull request #%d", issue.number)
+		}
 		publishRigPull(&r.liveProof, pull.rigGitHubPull, forwardCountPullTitle, "opened", fmt.Sprintf("pr-%d-opened", issue.number))
 	}
 	r.on(r.issues[0].key)
@@ -446,7 +450,7 @@ func (l *forwardCountLive) mergeOnGitHub(r *ownerStepsRig) {
 	t := l.t
 	t.Helper()
 	r.awaitLaunch(r.token(claim.RoleMerger))
-	l.standIn.merge(r.number)
+	l.standIn.merge(r.number, fmt.Sprintf("%040x", r.number))
 	r.waitProcessed(r.publishMergeOf(r.number, r.key, stepRecordsHead, "main"))
 	r.waitStepsOf(r.key, "the passed merge record of "+r.key, func(read stepRecordsRead) error {
 		var last string
@@ -524,251 +528,4 @@ func (l *forwardCountLive) writeTranscript(issue, session string, number int) {
 	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
 		t.Fatalf("write %s: %v", path, err)
 	}
-}
-
-// ---------------------------------------------------------------------------
-// The GitHub stand-in
-// ---------------------------------------------------------------------------
-
-// forwardCountGitHub is GitHub as this run's Dispatch, its daemons and the count program read it:
-// the App and its token, the repository, each issue's pull request with its commits, reviews and
-// timeline, the commits of main, the check runs of a head, and a GraphQL root that answers the
-// timeline query the count makes and nothing else. Every other request is answered 404 and logged.
-type forwardCountGitHub struct {
-	*rigGitHubCore
-	pulls map[int]*forwardCountPull
-	// runs is the check runs of a head, by its commit.
-	runs map[string][]map[string]any
-}
-
-// forwardCountPull is one pull request of the run.
-type forwardCountPull struct {
-	rigGitHubPull
-	// removals is each removal from the merge queue of this pull request's timeline.
-	removals []forwardCountRemoval
-}
-
-// forwardCountRemoval is one removal from the merge queue, as GitHub's timeline answers it.
-type forwardCountRemoval struct {
-	at   time.Time
-	head string
-}
-
-// answer is the pull request as GitHub's REST API answers it.
-func (p forwardCountPull) answer() map[string]any {
-	return p.rigGitHubPull.answer(forwardCountPullTitle, []any{})
-}
-
-const forwardCountPullTitle = "The change"
-
-func newForwardCountGitHub(t *testing.T) *forwardCountGitHub {
-	t.Helper()
-	g := &forwardCountGitHub{
-		rigGitHubCore: newRigGitHubCore(t, forwardCountBase),
-		pulls:         map[int]*forwardCountPull{}, runs: map[string][]map[string]any{},
-	}
-	repo := "/repos/" + liveRepo
-	routes := http.NewServeMux()
-	g.registerRoutes(routes, repo)
-	routes.HandleFunc("GET "+repo, g.repository)
-	routes.HandleFunc("GET "+repo+"/pulls", g.list)
-	routes.HandleFunc("GET "+repo+"/pulls/{number}", g.one)
-	routes.HandleFunc("GET "+repo+"/pulls/{number}/commits", g.commitsOf)
-	routes.HandleFunc("GET "+repo+"/pulls/{number}/reviews", g.reviews)
-	routes.HandleFunc("GET "+repo+"/commits/{sha}/check-runs", g.checkRuns)
-	routes.HandleFunc("GET "+repo+"/commits/{sha}/pulls", g.commitPulls)
-	routes.HandleFunc("POST /graphql", g.graphql)
-	g.url = githubtest.Server(t, githubtest.Spec{Handle: routes.ServeHTTP})
-	return g
-}
-
-// open is GitHub's pull request number from branch at head, a commit after main's head.
-func (g *forwardCountGitHub) open(number int, branch, head string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	now := time.Now().Add(-time.Hour)
-	g.parents[head] = []string{g.refs["main"]}
-	g.refs[branch] = head
-	g.pulls[number] = &forwardCountPull{rigGitHubPull: rigGitHubPull{number: number, branch: branch, head: head, base: "main", openedAt: now, updatedAt: now}}
-}
-
-// merge is GitHub's merge of pull request number onto main.
-func (g *forwardCountGitHub) merge(number int) string {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	pull, held := g.pulls[number]
-	if !held {
-		g.t.Fatalf("GitHub merged pull request #%d, which the run never opened", number)
-	}
-	commit := fmt.Sprintf("%040x", number)
-	now := time.Now()
-	g.parents[commit] = []string{g.refs["main"], pull.head}
-	g.refs["main"] = commit
-	pull.merged, pull.merge, pull.mergedAt, pull.updatedAt = true, commit, now, now
-	return commit
-}
-
-// pull is the pull request number as GitHub holds it now.
-func (g *forwardCountGitHub) pull(number int) forwardCountPull {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	pull, held := g.pulls[number]
-	if !held {
-		g.t.Fatalf("the run opened no pull request #%d", number)
-	}
-	return *pull
-}
-
-// setCheckRun gives the head one check run of name, passed or failed.
-func (g *forwardCountGitHub) setCheckRun(head, name string, passed bool) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	conclusion := "failure"
-	if passed {
-		conclusion = "success"
-	}
-	g.runs[head] = []map[string]any{{
-		"id": 9001, "name": name, "status": "completed", "conclusion": conclusion,
-		"completed_at": time.Now().UTC().Format(time.RFC3339),
-		"html_url":     "https://github.com/" + liveRepo + "/runs/9001",
-		"output":       map[string]any{"title": nil, "summary": nil},
-		"app":          map[string]any{"slug": "github-actions"},
-	}}
-}
-
-// addRemoval puts a removal from the merge queue on a pull request's timeline.
-func (g *forwardCountGitHub) addRemoval(number int, head string, at time.Time) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	pull, held := g.pulls[number]
-	if !held {
-		g.t.Fatalf("the run opened no pull request #%d", number)
-	}
-	pull.removals = append(pull.removals, forwardCountRemoval{at: at, head: head})
-}
-
-func (g *forwardCountGitHub) repository(w http.ResponseWriter, _ *http.Request) {
-	g.write(w, http.StatusOK, map[string]any{"full_name": liveRepo, "default_branch": "main", "private": false})
-}
-
-func (g *forwardCountGitHub) list(w http.ResponseWriter, _ *http.Request) {
-	g.mu.Lock()
-	answers := make([]any, 0, len(g.pulls))
-	for _, pull := range g.pulls {
-		answers = append(answers, pull.answer())
-	}
-	g.mu.Unlock()
-	g.write(w, http.StatusOK, answers)
-}
-
-// find is the pull request r names, and whether GitHub holds it.
-func (g *forwardCountGitHub) find(r *http.Request) (forwardCountPull, bool) {
-	number, err := strconv.Atoi(r.PathValue("number"))
-	if err != nil {
-		return forwardCountPull{}, false
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	pull, held := g.pulls[number]
-	if !held {
-		return forwardCountPull{}, false
-	}
-	return *pull, true
-}
-
-func (g *forwardCountGitHub) one(w http.ResponseWriter, r *http.Request) {
-	pull, held := g.find(r)
-	if !held {
-		g.write(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
-		return
-	}
-	g.write(w, http.StatusOK, pull.answer())
-}
-
-// commitsOf is the pull request's one commit, its head, written when it opened.
-func (g *forwardCountGitHub) commitsOf(w http.ResponseWriter, r *http.Request) {
-	pull, held := g.find(r)
-	if !held {
-		g.write(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
-		return
-	}
-	at := pull.openedAt.UTC().Format(time.RFC3339)
-	g.write(w, http.StatusOK, []any{map[string]any{"sha": pull.head, "commit": map[string]any{
-		"message": forwardCountPullTitle, "author": map[string]any{"date": at}, "committer": map[string]any{"date": at},
-	}}})
-}
-
-func (g *forwardCountGitHub) reviews(w http.ResponseWriter, r *http.Request) {
-	if _, held := g.find(r); !held {
-		g.write(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
-		return
-	}
-	g.write(w, http.StatusOK, []any{})
-}
-
-// checkRuns is GET /repos/{repo}/commits/{sha}/check-runs, which Dispatch reads for a check CI
-// proves.
-func (g *forwardCountGitHub) checkRuns(w http.ResponseWriter, r *http.Request) {
-	g.mu.Lock()
-	runs := g.runs[r.PathValue("sha")]
-	g.mu.Unlock()
-	g.write(w, http.StatusOK, map[string]any{"total_count": len(runs), "check_runs": runs})
-}
-
-func (g *forwardCountGitHub) commitPulls(w http.ResponseWriter, r *http.Request) {
-	sha := r.PathValue("sha")
-	g.mu.Lock()
-	answers := []any{}
-	for _, pull := range g.pulls {
-		if sha == pull.head || (pull.merged && sha == pull.merge) {
-			answers = append(answers, pull.answer())
-		}
-	}
-	g.mu.Unlock()
-	g.write(w, http.StatusOK, answers)
-}
-
-// graphql answers the count's timeline query for the pull request it names, and the daemon's own
-// query with no pull request, as the package's other stand-ins do.
-func (g *forwardCountGitHub) graphql(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-	if err != nil {
-		g.write(w, http.StatusBadRequest, map[string]string{"message": "cannot read the query"})
-		return
-	}
-	var asked struct {
-		Query     string         `json:"query"`
-		Variables map[string]any `json:"variables"`
-	}
-	if err := json.Unmarshal(body, &asked); err != nil || !strings.Contains(asked.Query, "timelineItems") {
-		g.write(w, http.StatusOK, map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": nil}}})
-		return
-	}
-	number := 0
-	switch asked := asked.Variables["number"].(type) {
-	case float64:
-		number = int(asked)
-	case string:
-		number, _ = strconv.Atoi(asked)
-	}
-	g.mu.Lock()
-	pull, held := g.pulls[number]
-	nodes := []any{}
-	if held {
-		for _, removal := range pull.removals {
-			nodes = append(nodes, map[string]any{
-				"__typename": "RemovedFromMergeQueueEvent", "createdAt": removal.at.UTC().Format(time.RFC3339),
-				"beforeCommit": map[string]any{"oid": removal.head},
-			})
-		}
-	}
-	g.mu.Unlock()
-	if !held {
-		g.write(w, http.StatusOK, map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": nil}}})
-		return
-	}
-	g.write(w, http.StatusOK, map[string]any{"data": map[string]any{"repository": map[string]any{
-		"pullRequest": map[string]any{"timelineItems": map[string]any{"nodes": nodes,
-			"pageInfo": map[string]any{"hasPreviousPage": false, "startCursor": nil}}},
-	}}})
 }
