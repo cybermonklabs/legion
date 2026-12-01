@@ -3597,9 +3597,10 @@ func (r *outbox) stateEvents(ctx context.Context, head record.OutboxRow, payload
 // the issue's architect decided the start (record.SuperviseRequest.Decided: the held phase's retry
 // and the start of a promoted root's architect). Every other start of such a claim is one the
 // daemon makes by itself, which the machine refuses for a claim held for OpenAI's cyber-policy
-// refusal (supervise.ErrHeldForCyberPolicy, heldStartRefused).
-func startRetry(token claim.Token, payload record.SuperviseRequest) supervise.RequestRetry {
-	return supervise.RequestRetry{Claim: token, FreshSession: payload.FreshSession, Decided: payload.Decided}
+// refusal (supervise.ErrHeldForCyberPolicy, heldStartRefused). The retry carries the phase and run
+// the row was queued for (work, supervise.StartWork), which the machine judges again under its lock.
+func startRetry(token claim.Token, payload record.SuperviseRequest, work supervise.StartWork) supervise.RequestRetry {
+	return supervise.RequestRetry{Claim: token, FreshSession: payload.FreshSession, Decided: payload.Decided, Start: work}
 }
 
 // retryRefused is a start row's answer to the machine's refusal of its retry (startRetry): the
@@ -3726,7 +3727,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if payload.Op == "retire_task" {
 			return r.retireStoppedTask(ctx, row, payload, issue)
 		}
-		if payload.Phase != "" && payload.Phase != issue.Phase {
+		// A start names the phase it was queued for, and one of a phase the issue has left is not
+		// its work (record.Issue.HoldsStart, which is record.PhaseHolds with the run left to the
+		// fence above). The supervisor asks record.PhaseHolds again under the machine's lock, with
+		// the run as well (supervise.StartWork, the machine's own judge below).
+		if payload.Phase != "" && !issue.HoldsStart(payload) {
 			r.log.Info("outbox start serves a phase the issue has left; finished without acting", "row", row.ID, "issue", issue.Key,
 				"phase", payload.Phase, "current", issue.Phase, "role", payload.Role)
 			return nil
@@ -4037,10 +4042,18 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// and told its work here, in that order, and nothing of the start waits on another row.
 		// Whether the row waited for the issue's admission slot before the lane took it is
 		// settled by then (workflow.StartOrOwe); by here it is a start like any other.
+		//
+		// The phase and run this row was queued for travel with the request that brings the claim
+		// back (supervise.StartWork): the fences above read the issue in a transaction of their
+		// own, which the workflow's move of the issue does not wait on, so the machine judges the
+		// same rule again under its own lock before it starts a process, and a start the issue has
+		// left since starts none and is finished without acting here (supervise.ErrStartLeft).
+		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation}
+		var brought error
 		switch state {
 		case supervise.StateQueued:
-			if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token}); err != nil {
-				return fmt.Errorf("start claim %s: %w", token, err)
+			if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Start: work}); err != nil {
+				brought = fmt.Errorf("start claim %s: %w", token, err)
 			}
 		case supervise.StateSuspended:
 			// The role owns the issue's phase this start is for: the rule resumes it, unless the
@@ -4059,8 +4072,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			case payload.RetroWake:
 				reason = fmt.Sprintf("start row %d of %s (a finding of a retro after a close in its tree)", row.ID, issue.Key)
 			}
-			if err := machine.Handle(ctx, supervise.RequestRuleResume{Claim: token, Reason: reason}); err != nil {
-				return fmt.Errorf("resume claim %s: %w", token, err)
+			if err := machine.Handle(ctx, supervise.RequestRuleResume{Claim: token, Reason: reason, Start: work}); err != nil {
+				brought = fmt.Errorf("resume claim %s: %w", token, err)
 			}
 		case supervise.StateFailed:
 			// A boot rule-resume that spent its launch budget is terminal for this row: retrying it
@@ -4083,10 +4096,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			// (supervise.RequestRetry.OneAttemptLeft). A check start never asks for a new session
 			// (workflow's startLook); the resets a person or the controller makes, which give the
 			// whole budget, are the API's retry and fresh session (supervise.RequestAskedRetry).
-			again := startRetry(token, payload)
+			again := startRetry(token, payload, work)
 			again.OneAttemptLeft = payload.CheckLook > 0
 			if err := machine.Handle(ctx, again); err != nil {
-				return r.retryRefused(ctx, row, issue, payload, machine, err, "retry claim")
+				if !errors.Is(err, supervise.ErrStartLeft) {
+					return r.retryRefused(ctx, row, issue, payload, machine, err, "retry claim")
+				}
+				brought = fmt.Errorf("retry claim %s: %w", token, err)
 			}
 		case supervise.StateRetired:
 			// A retired claim was closed with its issue (a child closed as done) or with its tree
@@ -4098,15 +4114,26 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			// the role their record names, in a tree past its linger in the lifecycle reopened
 			// above. A claim the retry is held from (supervise.Claim.RetryHeld) has no agent
 			// launched, so nothing is provisioned for it, and the machine's refusal finishes the row.
-			retry := startRetry(token, payload)
+			retry := startRetry(token, payload, work)
 			if !machine.Claim().RetryHeld(retry) {
 				if err := r.provisionWorkspace(ctx, issue); err != nil {
 					return err
 				}
 			}
 			if err := machine.Handle(ctx, retry); err != nil {
-				return r.retryRefused(ctx, row, issue, payload, machine, err, "launch again the agent of retired claim")
+				if !errors.Is(err, supervise.ErrStartLeft) {
+					return r.retryRefused(ctx, row, issue, payload, machine, err, "launch again the agent of retired claim")
+				}
+				brought = fmt.Errorf("relaunch retired claim %s: %w", token, err)
 			}
+		}
+		if errors.Is(brought, supervise.ErrStartLeft) {
+			r.log.Info("outbox start serves a phase or a run the issue left before its claim was brought back; finished without acting", "row", row.ID,
+				"issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "error", brought)
+			return nil
+		}
+		if brought != nil {
+			return brought
 		}
 		// A claim that, once brought back above, still holds a task of this row's phase and run that
 		// it will work is given that task: one not yet confirmed (a claim whose process is gone keeps

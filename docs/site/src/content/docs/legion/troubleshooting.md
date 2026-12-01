@@ -972,13 +972,19 @@ stands:
   it kept, or on a new one once supervise's `forgetSession` has dropped that, with fresh budgets,
   and the tree carries on at the generation and phase it stands at.
 - **Its root is parked or lingers, or the controller restarted the tree** (`backlog`, then `todo`
-  in the same turn): leave the claim as it is. The tree's re-admission retries it at a new
-  generation; a retry by hand would run it outside the admission cap, and it would be sent no
-  catch-up. To restart the tree by hand, write the same pair:
+  once the root's claims have stopped, in that turn or at a later walk of the parked roots, as
+  `skills/legion-controller/references/session.md`, "Restarting a root", says): leave the claim as
+  it is. The tree's re-admission retries it at a new generation; a retry by hand would run it
+  outside the admission cap, and it would be sent no catch-up. To restart the tree by hand, write
+  the same pair, each at the `last_seq` of a reading made right before it: the `backlog` write
+  moves the root's `last_seq`, and so do the tree's roles as they stop, so read it again before the
+  `todo`, once `legion state` shows the root's claims stopped.
 
   ```sh
-  legion issue status <KEY> backlog --config legion.yaml --operator-token-file operator-token
-  legion issue status <KEY> todo    --config legion.yaml --operator-token-file operator-token
+  dispatch api --path /api/v1/issues/<KEY> | jq .last_seq
+  legion issue status <KEY> backlog --sequence <last_seq> --config legion.yaml --operator-token-file operator-token
+  dispatch api --path /api/v1/issues/<KEY> | jq .last_seq
+  legion issue status <KEY> todo    --sequence <last_seq> --config legion.yaml --operator-token-file operator-token
   ```
 
 `legion claims retry --claim <token>` relaunches a failed architect on its session with fresh
@@ -999,9 +1005,11 @@ prints each one it retried, and exits 1 naming each it refused: run it once the 
 failed launches is gone (a host moved onto tmux, a broken key replaced). It passes over a stopped
 claim, which is retired rather than failed, so name that one with `--claim`.
 
-A held issue has one more release, and it costs nothing. `legion issue status <KEY> todo` on the
-tree's own root releases the hold: the issue returns to the phase `heldFrom` names, that phase's
-worker starts with its task, and the generation, the review rounds, the pod and the issue's place in
+A held issue has one more release, and it costs nothing.
+`legion issue status <KEY> todo --sequence <last_seq>` on the tree's own root, with the root's
+`last_seq` from `dispatch api --path /api/v1/issues/<KEY>` read right before it, releases the
+hold: the issue returns to the phase `heldFrom` names, that phase's worker starts with its task,
+and the generation, the review rounds, the pod and the issue's place in
 the admission line stay as they were. A person's move of the root to `todo` in the Dispatch
 dashboard and the controller's own `set_status` do the same, since all three write the one status
 the daemon reads. It reaches a root alone: a held child set to `todo` comes back at a new generation

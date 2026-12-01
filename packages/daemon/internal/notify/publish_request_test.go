@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,11 +20,11 @@ import (
 // publishCaptured publishes, through Publish, the topic, message, payload, urgency and dedupe key
 // of the request fixture saved (sent, its bytes as publishfixture.Read gives them), to a stand-in
 // listener that answers with the answer fixture captured: its status, its headers but
-// Content-Length, and its body. It answers what Publish answered. The payload is the notice as the
-// request carried it, a JSON document in a string, handed to Publish as that document
-// (json.RawMessage), whose encoding is its own bytes. A request saved with no urgency is published
-// with none, which the listener reads as med.
-func publishCaptured(t *testing.T, fixture publishfixture.Fixture, sent []byte) (string, error) {
+// Content-Length, and its body. It answers what Publish answered and the body of the one request
+// the stand-in took. The payload is the notice as the request carried it, a JSON document in a
+// string, handed to Publish as that document (json.RawMessage), whose encoding is its own bytes.
+// A request saved with no urgency is published with none, which the listener reads as med.
+func publishCaptured(t *testing.T, fixture publishfixture.Fixture, sent []byte) (string, []byte, error) {
 	t.Helper()
 	var request struct {
 		Topic     string `json:"topic"`
@@ -36,14 +37,15 @@ func publishCaptured(t *testing.T, fixture publishfixture.Fixture, sent []byte) 
 		t.Fatalf("decode the request %s saved: %v", fixture.Answer, err)
 	}
 	var mu sync.Mutex
-	var requests int
+	var bodies [][]byte
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, err := io.ReadAll(r.Body); err != nil || r.Method != http.MethodPost || r.URL.Path != "/v1/messages/publish" {
+		body, err := io.ReadAll(r.Body)
+		if err != nil || r.Method != http.MethodPost || r.URL.Path != "/v1/messages/publish" {
 			http.Error(w, "the stand-in takes a publish alone", http.StatusTeapot)
 			return
 		}
 		mu.Lock()
-		requests++
+		bodies = append(bodies, body)
 		mu.Unlock()
 		for name, value := range fixture.Response.Headers {
 			if name != "Content-Length" {
@@ -59,10 +61,56 @@ func publishCaptured(t *testing.T, fixture publishfixture.Fixture, sent []byte) 
 		json.RawMessage(request.Payload), texts.Urgency(request.Urgency), request.DedupeKey)
 	mu.Lock()
 	defer mu.Unlock()
-	if requests != 1 {
-		t.Fatalf("Publish of %s sent %d requests, want one", fixture.Answer, requests)
+	if len(bodies) != 1 {
+		t.Fatalf("Publish of %s sent %d requests, want one", fixture.Answer, len(bodies))
 	}
-	return holder, err
+	return holder, bodies[0], err
+}
+
+// For each captured fixture, the request Publish sends with that fixture's topic, message, payload
+// and dedupe key holds every key of the request body saved with the fixture, each with the same
+// bytes, and no other key: the request each fixture saved is the role publish request Publish
+// sends for those four, "handoff": false among its keys (testdata/publish/README.md).
+//
+// The control: publish with a request that leaves "handoff" out sends a body without that key,
+// which the saved request holds.
+func TestPublishSendsTheCapturedRequest(t *testing.T) {
+	t.Parallel()
+	for _, id := range slices.Sorted(maps.Keys(capturedAnswerRules)) {
+		t.Run(id, func(t *testing.T) {
+			t.Parallel()
+			fixture, saved, err := publishfixture.Read(capturedAnswersDir, id)
+			if err != nil {
+				t.Fatalf("read the fixture %s: %v", id, err)
+			}
+			_, sent, _ := publishCaptured(t, fixture, saved)
+			var want, got map[string]json.RawMessage
+			if err := json.Unmarshal(saved, &want); err != nil {
+				t.Fatalf("decode the request %s saved: %v", id, err)
+			}
+			if err := json.Unmarshal(sent, &got); err != nil {
+				t.Fatalf("decode the request Publish sent: %v", err)
+			}
+			for key, value := range want {
+				if sentValue, ok := got[key]; !ok || !bytes.Equal(sentValue, value) {
+					t.Errorf("Publish sent %s %s (present %t), where the captured request holds %s", key, excerptOf(sentValue), ok, excerptOf(value))
+				}
+			}
+			for key, value := range got {
+				if _, ok := want[key]; !ok {
+					t.Errorf("Publish sent %s %s, which the captured request does not hold", key, excerptOf(value))
+				}
+			}
+		})
+	}
+}
+
+// excerptOf is value as a failure names it: its first 120 bytes.
+func excerptOf(value json.RawMessage) string {
+	if len(value) > 120 {
+		return string(value[:120]) + "…"
+	}
+	return string(value)
 }
 
 // capturedReading is how Publish reads an answer of the publish route, and so what a role-notice
@@ -129,7 +177,7 @@ func TestPublishAnswersTheHolderTheListenerForwardedTo(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read the fixture %s: %v", id, err)
 			}
-			holder, err := publishCaptured(t, fixture, saved)
+			holder, _, err := publishCaptured(t, fixture, saved)
 			var answer struct {
 				Holder string `json:"holder"`
 				Reason string `json:"reason"`

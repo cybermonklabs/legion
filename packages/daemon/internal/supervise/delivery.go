@@ -1034,45 +1034,16 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// question armed and asks none. Each drop ends with the claim given the delivery of its
 	// record of the last let-go when that record still tells (relaunchAfterDrop).
 	//
-	// holds is whether the delivery is still the claim's to send. An older daemon's ask of an
-	// update round never is, whichever round it names, and its issue's phase is not asked about.
-	// Nor is the daemon's own delivery of a relaunch's record whose record no longer tells
-	// (spent), whose sentence is all it carries; it names no phase either. says is whether a task
-	// that still holds has anything to say: a task queued for news of the approved design alone
-	// can have nothing left once the record is read again (currentNews), which is asked only of a
-	// task that holds, so a task its phase has left is dropped without a read of its news.
-	round, asks := updateRoundOf(p.ID)
-	spent := p.Relaunch() && !m.claim.EndedWork.Tells()
-	holds, says, woken, open := !asks && !spent, true, true, true
-	if holds {
-		var err error
-		if holds, err = m.phaseHolds(ctx, *p); err != nil {
-			return err
-		}
+	// Which drop applies, if any, is pendingDrop's. says is whether a task it keeps has anything to
+	// say: a task queued for news of the approved design alone can have nothing left once the record
+	// is read again (currentNews), which is asked only of a task no drop takes, so a task its phase
+	// has left is dropped without a read of its news.
+	drop, err := m.pendingDrop(ctx, *p)
+	if err != nil {
+		return err
 	}
-	lookEnded := false
-	if holds {
-		var err error
-		if holds, err = m.lookHolds(ctx, *p); err != nil {
-			return err
-		}
-		lookEnded = !holds
-	}
-	if holds && p.RetroWake() {
-		var err error
-		if woken, err = m.retroWakeHolds(ctx); err != nil {
-			return err
-		}
-		holds = woken
-	}
-	if holds && p.RetroRun > 0 {
-		var err error
-		if open, err = m.retroAfterCloseHolds(ctx, *p); err != nil {
-			return err
-		}
-		holds = open
-	}
-	if holds {
+	says := true
+	if drop == keepsTask {
 		next, err := m.currentTaskText(ctx)
 		if err != nil {
 			return err
@@ -1081,24 +1052,25 @@ func (m *Machine) sendPending(ctx context.Context) error {
 			return err
 		}
 	}
-	if !holds || !says {
-		switch {
-		case asks:
+	if drop != keepsTask || !says {
+		switch drop {
+		case dropUpdateAsk:
+			round, _ := updateRoundOf(p.ID)
 			m.log.Info("supervise: this task is an ask an older daemon queued for an update round; it is dropped and never sent",
 				"delivery", p.ID, "asked", round, "round", m.claim.UpdateRound, "left", m.claim.UpdateLeftRound)
-		case spent:
+		case dropSpentRelaunch:
 			m.log.Info("supervise: the daemon's own delivery of a relaunch's record has nothing to say, since that record no longer tells; it is dropped rather than sent",
 				"delivery", p.ID, "cause", m.claim.EndedWork.Cause, "ended", m.claim.EndedWork.Generation, "toldBy", m.claim.EndedWork.ToldBy)
-		case lookEnded:
+		case dropLookEnded:
 			m.log.Info("supervise: the production check look this task was queued for no longer holds; it is dropped rather than sent",
 				"delivery", p.ID, "issue", m.claim.Issue, "look", p.CheckLook.Look)
-		case !woken:
+		case dropRetroWakeTaken:
 			m.log.Info("supervise: this task is a retro's wake of the tree root's architect, and its tree takes that wake no more (it runs again, or the hour after its last retro after a close ended has passed); it is dropped rather than sent",
 				"delivery", p.ID, "issue", m.claim.Issue)
-		case !open:
+		case dropRetroClosed:
 			m.log.Info("supervise: this task is the retro after the issue's close, and that retro is no longer open (a todo took the issue into a new run, or its report or its bound ended it); it is dropped rather than sent",
 				"delivery", p.ID, "issue", m.claim.Issue, "run", p.RetroRun)
-		case !holds:
+		case dropPhaseLeft:
 			m.log.Info("supervise: the issue has left the phase this task was queued for; it is dropped rather than sent",
 				"delivery", p.ID, "issue", m.claim.Issue, "queuedFor", p.Phase)
 		default:
@@ -1234,6 +1206,76 @@ func (m *Machine) sendPending(ctx context.Context) error {
 		}
 	}
 	return m.startSend(ctx, conn)
+}
+
+// taskDrop is which of sendPending's drops takes a pending task rather than send it, of those
+// that read nothing of the task's text, or keepsTask for none (pendingDrop).
+type taskDrop int
+
+const (
+	keepsTask taskDrop = iota
+	// dropUpdateAsk is an older daemon's ask of an update round, whichever round it names, which
+	// is never the claim's to send; its issue's phase is not asked about.
+	dropUpdateAsk
+	// dropSpentRelaunch is the daemon's own delivery of a relaunch's record whose record no longer
+	// tells (EndedWork.Tells), whose sentence is all it carries; it names no phase either.
+	dropSpentRelaunch
+	// dropPhaseLeft is a task of a phase or a run its issue has left (phaseHolds).
+	dropPhaseLeft
+	// dropLookEnded is the task of a production check look that no longer holds (lookHolds).
+	dropLookEnded
+	// dropRetroWakeTaken is the task of a retro's wake its tree takes no more (retroWakeHolds).
+	dropRetroWakeTaken
+	// dropRetroClosed is the task of a retro after a close that is no longer open
+	// (retroAfterCloseHolds).
+	dropRetroClosed
+)
+
+// pendingDrop is which of sendPending's drops applies to p, the claim's pending task, asked in
+// the order sendPending asks them, so that the first that applies is the one it names: the two
+// that read nothing (dropUpdateAsk, dropSpentRelaunch), then the four fences that read the
+// issue's record, each asked only of a task the ones before it keep. keepsTask is a task no drop
+// takes, which sendPending still renders and may retire for news that no longer stands
+// (currentNews), a rewrite of the task that only a task of news alone can end in nothing. The
+// error is a fence's read, with no drop decided. It is the one statement of these drops: the
+// launch that goes on for a held task over a start its issue left asks it too (pendingWorkHolds).
+func (m *Machine) pendingDrop(ctx context.Context, p Delivery) (taskDrop, error) {
+	if _, asks := updateRoundOf(p.ID); asks {
+		return dropUpdateAsk, nil
+	}
+	if p.Relaunch() && !m.claim.EndedWork.Tells() {
+		return dropSpentRelaunch, nil
+	}
+	holds, err := m.phaseHolds(ctx, p)
+	if err != nil {
+		return keepsTask, err
+	}
+	if !holds {
+		return dropPhaseLeft, nil
+	}
+	if holds, err = m.lookHolds(ctx, p); err != nil {
+		return keepsTask, err
+	}
+	if !holds {
+		return dropLookEnded, nil
+	}
+	if p.RetroWake() {
+		if holds, err = m.retroWakeHolds(ctx); err != nil {
+			return keepsTask, err
+		}
+		if !holds {
+			return dropRetroWakeTaken, nil
+		}
+	}
+	if p.RetroRun > 0 {
+		if holds, err = m.retroAfterCloseHolds(ctx, p); err != nil {
+			return keepsTask, err
+		}
+		if !holds {
+			return dropRetroClosed, nil
+		}
+	}
+	return keepsTask, nil
 }
 
 // asksRoot says whether a delivery's send waits on whether the root of this claim's tree has an
@@ -1768,7 +1810,7 @@ func (m *Machine) phaseHolds(ctx context.Context, d Delivery) (bool, error) {
 	if m.deps.PhaseHolds == nil || d.Phase == "" {
 		return true, nil
 	}
-	holds, err := m.deps.PhaseHolds(ctx, m.claim.Issue, d.Phase, d.Generation)
+	holds, err := m.deps.PhaseHolds(ctx, m.claim, d)
 	if err != nil {
 		return false, fmt.Errorf("read the phase of %s: %w", m.claim.Token, err)
 	}
@@ -2814,14 +2856,14 @@ func (m *Machine) takeBackPending(ctx context.Context, read bool) error {
 	m.answeredBusy = ""
 	p := m.claim.Pending
 	id, kept := rotateTaskID(p.ID), m.awaitsResult()
-	var moved, handshakeMoved bool
+	var moved, cleared, handshakeMoved bool
 	if kept {
 		moved = m.moveTelling(p.ID, id)
 	} else {
 		// No prompt of the task is left whose turn can start, so no copy of the news a prompt
 		// carried stands either (Delivery.Carried); a confirmation it clears ends its credit with
 		// the write.
-		handshakeMoved = m.takeBackConfirmation(p)
+		cleared, handshakeMoved = m.takeBackConfirmation(p)
 		if !read {
 			m.clearReadMark(p)
 		}
@@ -2839,6 +2881,7 @@ func (m *Machine) takeBackPending(ctx context.Context, read bool) error {
 		err = m.putDelivery(ctx, next)
 	}
 	if m.saved(m.writeFailed(method, err)) != nil {
+		m.carryTakeBack(cleared)
 		if kept && moved {
 			// The confirmation stays under the id the write could not move it from.
 			m.moveTelling(id, p.ID)
@@ -2850,8 +2893,9 @@ func (m *Machine) takeBackPending(ctx context.Context, read bool) error {
 }
 
 // takeBackConfirmation clears the pending delivery p's confirmation, and the claim's handshake's
-// with it where that confirmation was p's own (EntryHandshake.unconfirmed). It answers whether the
-// handshake changed, which is whether the write that records the take-back must carry the claim.
+// with it where that confirmation was p's own (EntryHandshake.unconfirmed). It answers whether it
+// cleared a confirmation p held, which each caller hands carryTakeBack, and whether the handshake
+// changed, which is whether the write that records the take-back must carry the claim.
 // A let-go's take-back of the task (interrupted) does not come here, since its task becomes the
 // claim's only once its write lands: it gives the handshake's confirmation back by the same
 // reading where the confirmation is in doubt (confirmationInDoubt), and keeps it where a turn of
@@ -2863,15 +2907,29 @@ func (m *Machine) takeBackPending(ctx context.Context, read bool) error {
 // any more, and the copy of that news goes with the confirmation (Delivery.Carried, copyTurnNews,
 // which writes none with no prompt outstanding): the write that records the take-back ends the
 // credit the copy held, and no other (the claim store's design_news_told_in).
-func (m *Machine) takeBackConfirmation(p *Delivery) bool {
-	handshake, moved := m.claim.Handshake.unconfirmed(*p)
+func (m *Machine) takeBackConfirmation(p *Delivery) (cleared, handshakeMoved bool) {
+	cleared = !p.ConfirmedAt.IsZero()
+	handshake, handshakeMoved := m.claim.Handshake.unconfirmed(*p)
 	p.ConfirmedAt = time.Time{}
 	m.copyTurnNews(p)
-	if !moved {
-		return false
+	if handshakeMoved {
+		m.claim.Handshake = handshake
 	}
-	m.claim.Handshake = handshake
-	return true
+	return cleared, handshakeMoved
+}
+
+// carryTakeBack marks that memory took back a confirmation the store's row still holds: every
+// claim write carries the pending delivery until a write of both lands (carriesPending). A claim
+// write that landed alone could store the claim's turn over beside the delivery still confirmed,
+// which a restart retires as served (settle, retirePending). A take-back of a task found
+// unconfirmed adds no obligation, since its stored row holds no confirmation for a restart to
+// retire, so its claim's writes stay free of the delivery's (putClaim); an obligation an earlier
+// take-back set stands until a write of both lands (wroteCarried). A refused write's rebuild drops
+// the obligation with the rest of memory (build).
+func (m *Machine) carryTakeBack(cleared bool) {
+	if cleared {
+		m.carryPending = true
+	}
 }
 
 // moveTelling hands what the confirmation of delivery from told (confirmCarrying) to to, the id
