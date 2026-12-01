@@ -10,9 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -151,6 +151,8 @@ type windowPace struct {
 	steps chan windowPaceStep
 	// ended is closed once the row has ended, so a step nobody takes any more is dropped.
 	ended <-chan struct{}
+	// returned is set once run's call has returned, before its step is sent; each run clears it.
+	returned atomic.Bool
 }
 
 // windowPaceStep is one step of a paced call: a query the fake GitHub began to answer, or, with
@@ -188,8 +190,12 @@ func (p *windowPace) run(t *testing.T, call func() error) ([]time.Duration, time
 	t.Helper()
 	start := p.clock.Now()
 	deadline := start.Add(windowPassTimeout)
+	p.returned.Store(false)
 	go func() {
 		err := call()
+		// A move to the fake's present, under its lock, signals every wait on what is armed.
+		p.returned.Store(true)
+		p.clock.SetWhen(func(now time.Time, _ []time.Time) (time.Time, bool) { return now, true })
 		select {
 		case p.steps <- windowPaceStep{returned: true, err: err}:
 		case <-p.ended:
@@ -202,16 +208,17 @@ func (p *windowPace) run(t *testing.T, call func() error) ([]time.Duration, time
 			return waits, p.clock.Now().Sub(start), step.err
 		}
 		// The wait and the deadline, or a change of the fake that comes before them only on a
-		// defect, each made before its step is sent: the call's return stops the deadline's timer
-		// (its cancel), and a query that begins moves the fake (query).
+		// defect: a returning call marks its return on the fake before its step is sent, and a
+		// query that begins moves the fake (query), so the wait wakes on the fake's own change in
+		// both.
 		now := p.clock.Now()
-		changed := func(armed []time.Time) bool {
-			return !slices.ContainsFunc(armed, deadline.Equal) || !p.clock.Now().Equal(now)
+		changed := func() bool {
+			return p.returned.Load() || !p.clock.Now().Equal(now)
 		}
 		armed := p.clock.AwaitArmedWhere(t, "the pace's wait after a query, beside the call's own deadline (at least 2 timers armed on the fake clock)", func(armed []time.Time) bool {
-			return len(armed) >= 2 || changed(armed)
+			return len(armed) >= 2 || changed()
 		})
-		if len(armed) < 2 || changed(armed) {
+		if changed() || len(armed) < 2 {
 			next := testwait.Receive(t, "the paced call's step that came before the pace's wait", p.steps)
 			if next.returned {
 				t.Fatalf("the paced call returned %v after a query without arming that query's wait (armed on the fake: %v, the fake at %v)", next.err, p.clock.Armed(), p.clock.Now())
