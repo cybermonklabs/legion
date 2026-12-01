@@ -1,7 +1,14 @@
 import { type ReactNode, useContext, useId, useState } from "react";
 
 import type { DeclineAskInput, WriteBounds } from "../../api/client";
-import type { AnswerAskInput, Ask, AskRead, Comment, CreateCommentInput } from "../../api/types";
+import type {
+  AnswerAskInput,
+  Ask,
+  AskRead,
+  Comment,
+  CreateCommentInput,
+  OpenAskOwner,
+} from "../../api/types";
 import { useTooltips } from "../../components/tooltips";
 import { compareTimestamps } from "../../lib/timestamps";
 import { dsCardFrame } from "../../theme/classes";
@@ -86,6 +93,9 @@ export interface AskCardProps {
   /** The reply a deep link named: the Conversation marks that reply and opens the card's
    *  collapsed thread over it. No other surface lands on a reply. */
   currentReplyId?: string;
+  /** What the ask's thread is on, which each reply's head names (`ThreadOn`): passed only by the
+   *  Inbox's thread body, which draws the thread inline. Every other surface names nothing. */
+  threadOn?: OpenAskOwner | null;
   /** The approval's state, which stands under the question and over the approval it follows
    *  (the design's Part 2, 9.6 row 2): the Inbox's reading column draws it for an approval
    *  request, and no other host draws one. */
@@ -150,6 +160,7 @@ export function AskCard({
   markRead = false,
   unread,
   currentReplyId,
+  threadOn,
   approvalState,
   approvalAwaits,
   documentPanel,
@@ -292,6 +303,7 @@ export function AskCard({
         pinAnswer={documentPanel !== undefined}
         recipients={recipients}
         thread={threadQuery}
+        threadOn={threadOn}
         unread={unreadReplies}
         uploadOwner={uploadOwner}
       />

@@ -16,8 +16,12 @@ export const ReadingViewSlotsContext = createContext<ReadingViewSlots | null>(nu
 
 /**
  * One of the open item's marks, drawn in the phone reading view's strip, before its title: a
- * question's kind with its word (`AskCard`), an approval's state (`PaneHead`'s `mark`). The strip
- * keeps them in the order they are drawn. Nothing anywhere else, nor before the strip is drawn.
+ * question's kind with its word (`AskCard`), an approval's state (`PaneHead`'s `mark`). Each is
+ * a word short enough for the strip's one line, which never wraps: the request's state is drawn
+ * here by `RequestAwaits`, which names the one document that awaits the reader and no more
+ * (INFRA-5200 took the request's whole chip out of the strip, which was cut there; the card
+ * draws that chip in full under the question, `ApprovalState`). The strip keeps the marks in the
+ * order they are drawn. Nothing anywhere else, nor before the strip is drawn.
  */
 export function StripMark({ children }: { children: ReactNode }): ReactNode {
   const slots = useContext(ReadingViewSlotsContext);
@@ -28,8 +32,8 @@ export function StripMark({ children }: { children: ReactNode }): ReactNode {
 /**
  * The open item's head (`ReadingPaneHead`, `ThreadPaneHead`): its controls, on one line that
  * wraps. Inside a phone's reading view the controls go into the view's More panel, and `mark` (an
- * approval's state) into its strip (`StripMark`), so the item's own words start under the strip.
- * Everywhere else the head stands where the pane draws it, and `mark` is not drawn: the
+ * approval's short state) into its strip (`StripMark`), so the item's own words start under the
+ * strip. Everywhere else the head stands where the pane draws it, and `mark` is not drawn: the
  * controls carry the same state.
  */
 export function PaneHead({ children, mark }: { children: ReactNode; mark?: ReactNode }): ReactNode {

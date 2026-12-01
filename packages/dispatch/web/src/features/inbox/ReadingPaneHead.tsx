@@ -193,7 +193,9 @@ export function ReadingPaneHead({
     <PaneHead
       // A phone's strip: while a document of the request waits on the reader, which one
       // (`RequestAwaits`), never the first document's chip alone, which read "Approved v1" for a
-      // request whose Verification document waits.
+      // request whose Verification document waits, and never the whole chip, which the strip's
+      // one line cut (INFRA-5200): the chip itself stands under the question, in the card
+      // (`ReadingPane.tsx`'s `ApprovalState`), where it wraps.
       mark={
         artifact === undefined || approval === undefined ? undefined : approveDrawn ? (
           <RequestAwaits documents={requestDocuments} />

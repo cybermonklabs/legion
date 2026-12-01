@@ -107,6 +107,18 @@ function wideLayout(page: Page): boolean {
   return (page.viewportSize()?.width ?? 0) >= WIDE_LAYOUT_MIN_PX;
 }
 
+/** An opened approval request drawn in the Inbox: its document's text under the request's
+ *  question (`ApprovalBody`, `web/src/features/inbox/ReadingPane.tsx`). The document's read
+ *  brings the request's state with it, in the column's head from 768 px and in the item below
+ *  it, and the text is drawn after both. */
+export function inboxApprovalDrawn(page: Page): Locator {
+  return page
+    .getByTestId("inbox-pane")
+    .filter({ has: page.getByTestId("pane-approval-question") })
+    .getByRole("article", { exact: true, name: "Document" })
+    .filter({ hasText: /\S/ });
+}
+
 export const reviewRoutes: readonly ReviewRoute[] = [
   {
     kind: "reviewed",
@@ -121,13 +133,18 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     // alone caught the head without that control in one run of the drift probe and with it in
     // the next. The column shows from the split width and nowhere narrower (`hasReadingPane`,
     // `INBOX_PHONE_VIEWPORT_QUERY` in `web/src/features/shell/useDialog.ts`): below it the Inbox
-    // draws its phone layout and opens no row by itself, so the phone row has nothing there to wait
-    // for. A phone's heading is its one bar's name, with the Inbox count after it, and a phone
-    // draws no heading over a row the reader opened, where the view's Back stands.
+    // draws its phone layout and opens no row by itself, so the phone row has nothing there to
+    // wait for. A phone's heading is its one bar's name, with the Inbox count after it, and a
+    // phone draws no heading over a row the reader opened, where the view's Back stands. An
+    // approval request the reader opens in the column offers no Skip to the answer; it has
+    // settled once it is drawn (`inboxApprovalDrawn`).
     ready: (page) => {
       const heading = page.getByRole("heading", { level: 1, name: /^Inbox( \d+)?$/ });
       return hasReadingPane(page)
-        ? [heading, page.getByRole("button", { name: "Skip to the answer" })]
+        ? [
+            heading,
+            page.getByRole("button", { name: "Skip to the answer" }).or(inboxApprovalDrawn(page)),
+          ]
         : [
             heading
               .or(page.getByRole("button", { exact: true, name: "Back to the Inbox list" }))

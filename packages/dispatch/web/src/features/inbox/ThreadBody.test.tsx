@@ -18,6 +18,8 @@ import type {
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { OrderPicker } from "../threads/order-picker-fixture";
 import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
+import { AskCard } from "./AskCard";
+import { answeredAsk, thread as askRead } from "./ask-card-fixture";
 import { ThreadBody } from "./ThreadBody";
 import { ThreadRowCard } from "./ThreadRowCard";
 
@@ -314,6 +316,171 @@ test("a comment thread's card draws the quote it is anchored to and the thread w
   const turns = [...body.querySelectorAll("[data-inbox-thread-turn]")];
   expect(turns[0]?.hasAttribute("data-inbox-thread-unread")).toBe(false);
   expect(turns[1]?.hasAttribute("data-inbox-thread-unread")).toBe(true);
+});
+
+/** What each turn of `body`'s thread reads in its head: the author, what the thread is on, and
+ *  the time, on one line. */
+function turnHeads(body: HTMLElement): string[] {
+  return [...body.querySelectorAll("[data-inbox-thread-turn]")].map(
+    (turn) => turn.querySelector("p > span")?.textContent ?? ""
+  );
+}
+
+// A session's title can start with another issue's key, so each turn names the issue its thread
+// is on, as a link named by the issue's key and then its title, which shows its title on hover.
+test("a comment thread on an issue heads each turn with the author, on, the issue's key and the time", async () => {
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  spy("listComments", [
+    comment("comment-1", "The retry budget is too small."),
+    comment("comment-2", "Agreed.", {
+      author: { id: "bob", kind: "user" },
+      created_at: "2026-10-12T01:00:00Z",
+      reply_to: "comment-1",
+    }),
+  ]);
+  renderCard(commentRow());
+
+  const body = await screen.findByTestId("inbox-thread-comment");
+  await waitFor(() => expect(turnHeads(body)).toHaveLength(2));
+  expect(turnHeads(body)).toEqual([
+    expect.stringMatching(/^alice on CORE-1 · \S/),
+    expect.stringMatching(/^bob on CORE-1 · \S/),
+  ]);
+  for (const turn of body.querySelectorAll<HTMLElement>("[data-inbox-thread-turn]")) {
+    const key = within(turn).getByRole("link", { name: "CORE-1 Fix the thing" });
+    expect([key.textContent, key.getAttribute("href"), key.getAttribute("title")]).toEqual([
+      "CORE-1",
+      "/issues/CORE-1",
+      "Fix the thing",
+    ]);
+  }
+});
+
+test("a comment thread on a project document heads each turn with the document's name", async () => {
+  spy("listArtifactComments", [
+    comment("comment-1", "The replay window is too short.", {
+      artifact_id: "artifact-1",
+      issue_key: null,
+    }),
+    comment("comment-2", "Agreed.", {
+      artifact_id: "artifact-1",
+      author: { id: "bob", kind: "user" },
+      created_at: "2026-10-12T01:00:00Z",
+      issue_key: null,
+      reply_to: "comment-1",
+    }),
+  ]);
+  renderCard(
+    commentRow({
+      anchor: {
+        artifact_id: "artifact-1",
+        block_id: "b-1",
+        mark_id: "mark-1",
+        orphaned: false,
+        quote: "replay window",
+        version: 1,
+      },
+      document: { name: "Mirror runbook", project: "CORE", slug: "mirror-runbook" },
+      issue: undefined,
+      ref: "/projects/CORE/documents/mirror-runbook?comment=comment-1",
+    })
+  );
+
+  const body = await screen.findByTestId("inbox-thread-comment");
+  await waitFor(() => expect(turnHeads(body)).toHaveLength(2));
+  expect(turnHeads(body)).toEqual([
+    expect.stringMatching(/^alice on Mirror runbook · \S/),
+    expect.stringMatching(/^bob on Mirror runbook · \S/),
+  ]);
+  for (const turn of body.querySelectorAll<HTMLElement>("[data-inbox-thread-turn]")) {
+    expect(within(turn).getByRole("link", { name: "Mirror runbook" }).getAttribute("href")).toBe(
+      "/projects/CORE/documents/mirror-runbook"
+    );
+  }
+});
+
+test("an Agent thread heads each turn with the author and the time, and names nothing it is on", async () => {
+  spy("listAgents", [session]);
+  spy("listAgentMessages", [
+    {
+      message: message("message-1", "Have a look at the build"),
+      replies: [
+        message("reply-1", "Looked at it.", {
+          author: { id: "planner", kind: "session" },
+          created_at: "2026-10-12T01:00:00Z",
+          in_reply_to: "message-1",
+        }),
+      ],
+    } satisfies MessageRead,
+  ]);
+  renderCard(plannerAgentRow());
+
+  const body = await screen.findByTestId("inbox-thread-agent");
+  await waitFor(() => expect(turnHeads(body)).toHaveLength(2));
+  expect(turnHeads(body)).toEqual([
+    expect.stringMatching(/^alice · \S/),
+    expect.stringMatching(/^Planner · \S/),
+  ]);
+});
+
+/** The answered ask on CORE-1 an Inbox thread is on, with bob's reply in its thread. */
+function askWithReply() {
+  const ask = answeredAsk({ issue_key: "CORE-1" });
+  const reply = comment("reply-1", "Shipping it tonight.", {
+    ask_id: ask.id,
+    author: { id: "bob", kind: "user" },
+    created_at: "2026-10-12T01:00:00Z",
+  });
+  return { ask, read: { ...askRead(ask), replies: [reply] } };
+}
+
+/** The head of the one reply `container`'s ask thread draws: its first line, over the body (the
+ *  design's Part 2, 9.2 row 8), whose words - the author, what the thread is on and the time -
+ *  stand in one span after the author's avatar and the unread mark. */
+async function replyHead(container: HTMLElement): Promise<HTMLElement> {
+  return await waitFor(() => {
+    const head = container.querySelector<HTMLElement>("[data-reply] > p > span:last-of-type");
+    if (head === null) throw new Error("the thread drew no reply");
+    return head;
+  });
+}
+
+test("an ask's reply in an Inbox thread heads its line with the author, on, the issue's key and the time", async () => {
+  const { ask, read } = askWithReply();
+  spy("getAsk", read);
+  // This part's card draws the issue as one unit in its head (`AskFrameHead`), which reads it.
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  spy("getIssueSubscribers", []);
+  renderCard(commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id }));
+
+  const head = await replyHead(await screen.findByTestId("inbox-thread-ask"));
+  expect(head.textContent).toMatch(/^bob on CORE-1 · \S/);
+  const key = within(head).getByRole("link", { name: "CORE-1 Fix the thing" });
+  expect([key.textContent, key.getAttribute("href"), key.getAttribute("title")]).toEqual([
+    "CORE-1",
+    "/issues/CORE-1",
+    "Fix the thing",
+  ]);
+});
+
+// Only the Inbox's thread body says what the thread is on: the issue page, the margin and every
+// other surface draw the same card with the reply's head as it was.
+test("the same ask card drawn without what its thread is on names no issue in its reply's head", async () => {
+  const { ask, read } = askWithReply();
+  spy("getIssueSubscribers", []);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <AskCard ask={ask} initialThread={read} thread="inline" variant="full" />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+
+  const head = await replyHead(view.container);
+  expect(head.textContent).toMatch(/^bob · \S/);
+  expect(within(head).queryAllByRole("link", { name: "CORE-1 Fix the thing" })).toHaveLength(0);
 });
 
 // Only a message on an issue takes an edit or a delete (409 NOT_AN_ISSUE_MESSAGE), so the thread

@@ -19,7 +19,12 @@ import { userPreferenceStorageKey } from "../web/src/features/shell/userPreferen
 import { openIssueDetails } from "./issue-details";
 import { withIssuePage } from "./issue-page-option";
 import { hasReadingPane } from "./reading-pane";
-import { type ReviewedRoute, type ReviewSeed, reviewRoutes } from "./review-routes";
+import {
+  inboxApprovalDrawn,
+  type ReviewedRoute,
+  type ReviewSeed,
+  reviewRoutes,
+} from "./review-routes";
 import type { WalkRoutePath } from "./two-builds-routes";
 
 /** The ids the stress layer (`e2e/layout-seed.ts`) adds to the review corpus's. */
@@ -28,6 +33,9 @@ export interface LayoutSeed extends ReviewSeed {
   readonly agentSession: string;
   /** The picture uploaded to that session's conversation. */
   readonly agentArtifactSlug: string;
+  /** The open approval request over a spec and its Verification document that the Inbox's
+   *  `approval-opened` state opens: its ask, which is its Inbox row's id. */
+  readonly inboxApproval: string;
   /** When the stress layer finished writing, ISO 8601. The rows pin their page clock a minute
    *  after it, so every relative time a page draws ("2 minutes ago") reads the same gap on every
    *  run, and a replay of an old recording does not widen it to "3 weeks ago". */
@@ -116,11 +124,12 @@ export async function openCappedGroups(
 }
 
 /** What the page draws once the reader has acted on it: a drawer open, rows selected, a group
- *  expanded. `act` runs on the settled page and returns once what it opened is drawn. */
+ *  expanded. `act` runs on the settled page, with the seed the row read it from, and returns once
+ *  what it opened is drawn. */
 export interface LayoutState {
   /** The state's own name, which a failing reading names it by. */
   readonly name: string;
-  readonly act: (page: Page) => Promise<void>;
+  readonly act: (page: Page, seed: LayoutSeed) => Promise<void>;
   /** The `data-layout-group` names the page must mark in this state beyond its route's own: a
    *  state draws on the page its route loads, so a state reading requires the route's groups
    *  (`LayoutRoute.requiredGroups`) and these (`requiredGroupsOf` in `e2e/layout-check.ts`). */
@@ -241,8 +250,8 @@ const sessionGroupsEdited: LayoutState = {
 
 /** That editor with every group's sessions opened by its "+N". */
 const sessionGroupsOpened: LayoutState = {
-  act: async (page) => {
-    await sessionGroupsEdited.act(page);
+  act: async (page, seed) => {
+    await sessionGroupsEdited.act(page, seed);
     await openCappedGroups(page.getByRole("dialog", { name: "Session groups" }), {
       atLeast: 1,
       group: "group-sessions",
@@ -278,28 +287,46 @@ const allAgentsSelected: LayoutState = {
   requiredGroups: ["chosen-agents"],
 };
 
-/** The first row of the Inbox opened, the way the pointer opens it: below the split width its
- *  reading view stands in place of the list, from it up the reading column shows it beside the
- *  list. */
+/** The Inbox row `id` opened, the way the pointer opens it: below the split width its reading
+ *  view stands in place of the list, from it up the reading column shows it beside the list. */
+async function openInboxRow(page: Page, id: string): Promise<void> {
+  await page.locator(`[data-inbox-row="${id}"]`).first().locator("time").first().click();
+  await (hasReadingPane(page)
+    ? page.locator(`[data-inbox-row="${id}"][data-inbox-selected="true"]`)
+    : page.locator(`[data-inbox-reading-row="${id}"]`)
+  ).waitFor();
+}
+
+/** The first row of the Inbox opened. */
 const inboxItemOpened: LayoutState = {
   act: async (page) => {
-    const row = page.locator("[data-inbox-row]").first();
-    const id = await row.getAttribute("data-inbox-row");
-    await row.locator("time").first().click();
-    await (hasReadingPane(page)
-      ? page.locator(`[data-inbox-row="${id}"][data-inbox-selected="true"]`)
-      : page.locator(`[data-inbox-reading-row="${id}"]`)
-    ).waitFor();
+    // The list has settled before a state acts, and a row carries its id from its first frame.
+    const id = await page.locator("[data-inbox-row]").first().getAttribute("data-inbox-row");
+    if (id === null) throw new Error("the Inbox's first row carries no data-inbox-row id");
+    await openInboxRow(page, id);
   },
   name: "item-opened",
+};
+
+/** The stress layer's open approval over a spec and its Verification document opened by its own
+ *  row, which the fresh seed lists under No priority, a band that opens unfolded, so the reading
+ *  does not depend on what the Inbox lists first. The page is read once the approval is drawn
+ *  (`inboxApprovalDrawn`): until its document's read lands, the item holds no line of the
+ *  request's state to measure. */
+const inboxApprovalOpened: LayoutState = {
+  act: async (page, seed) => {
+    await openInboxRow(page, seed.inboxApproval);
+    await inboxApprovalDrawn(page).first().waitFor();
+  },
+  name: "approval-opened",
 };
 
 /** That row opened and left again by the reading view's own Inbox control, which brings the
  *  list back at the row: below the wide layout alone, where the list gave way to the view; from
  *  it up the list never left, so this reads the opened row beside it. */
 const inboxBackToList: LayoutState = {
-  act: async (page) => {
-    await inboxItemOpened.act(page);
+  act: async (page, seed) => {
+    await inboxItemOpened.act(page, seed);
     if (hasReadingPane(page)) return;
     await page
       .getByTestId("inbox-reading-view")
@@ -424,7 +451,7 @@ const additions: Readonly<
   },
   // Dashboard's tiles draw their lists only once pressed, beside the states of every issue tab.
   "issue-dashboard": { states: [...ISSUE_STATES, dashboardTilesOpen] },
-  inbox: { states: [inboxItemOpened, inboxBackToList] },
+  inbox: { states: [inboxItemOpened, inboxBackToList, inboxApprovalOpened] },
   machine: { minElements: shortPage(46) },
   machines: { minElements: shortPage(15) },
   "not-found": { minElements: shortPage(4) },

@@ -5,7 +5,14 @@ import { type FormEvent, type ReactNode, useCallback, useId, useState } from "re
 import { createPortal } from "react-dom";
 
 import { type ArtifactOwner, api, type WriteBounds } from "../../api/client";
-import type { Ask, AskRead, Comment, CommentWithTrees, CreateCommentInput } from "../../api/types";
+import type {
+  Ask,
+  AskRead,
+  Comment,
+  CommentWithTrees,
+  CreateCommentInput,
+  OpenAskOwner,
+} from "../../api/types";
 import { dsGhostControl, OrderIcon } from "../../components/design-controls";
 import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
@@ -48,6 +55,7 @@ import type { AskPress } from "./outstanding-answers";
 import { askArtifactId } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { clearReplyDraft, setReplyDraft, useReplyDraft } from "./reply-drafts";
+import { ThreadOn } from "./ThreadOn";
 import { UnsentText } from "./UnsentText";
 
 export type CreateReply = (
@@ -63,11 +71,14 @@ function AskReply({
   comment,
   current = false,
   markRef,
+  threadOn,
   unread = false,
 }: {
   comment: CommentWithTrees;
   current?: boolean;
   markRef?: DwellRef;
+  /** What the thread is on, which this reply's head names after its author (`ThreadOn`). */
+  threadOn?: OpenAskOwner | null;
   /** Whether the reader has not read this reply, which its byline marks with the blue dot (the
    *  design's Part 2, 9.2 row 8; CR-4). */
   unread?: boolean;
@@ -97,6 +108,7 @@ function AskReply({
         ) : null}
         <span className="min-w-0">
           <AgentName actor={comment.author} inline />
+          <ThreadOn owner={threadOn} />
           <span className="whitespace-nowrap"> · </span>
           <Timestamp at={comment.created_at} />
           <EditedMark at={comment.edited_at} deleted={postDeletion(comment)} />
@@ -392,6 +404,8 @@ export interface AskThreadProps {
   /** The ids of the replies the reader has not read (`unreadWrites` in
    *  `threads/thread-layout.ts`): an unread reply is never folded away. */
   unread?: ReadonlySet<string>;
+  /** What the thread is on, which each reply's head names (`ThreadOn`): the Inbox's alone. */
+  threadOn?: OpenAskOwner | null;
 }
 
 /**
@@ -420,6 +434,7 @@ export function AskThread({
   order,
   onOrderChange,
   unread,
+  threadOn,
 }: AskThreadProps): ReactNode {
   const replies = thread.data?.replies ?? [];
   const [showAllReplies, setShowAllReplies] = useState<boolean>();
@@ -444,6 +459,7 @@ export function AskThread({
             current={comment.id === currentReplyId}
             key={comment.id}
             markRef={comment === newestReply ? markNewest : undefined}
+            threadOn={threadOn}
             unread={unread?.has(comment.id) ?? false}
           />
         ))}
@@ -463,6 +479,7 @@ export function AskThread({
               comment={comment}
               current={comment.id === currentReplyId}
               key={comment.id}
+              threadOn={threadOn}
               unread={unread?.has(comment.id) ?? false}
             />
           ))}

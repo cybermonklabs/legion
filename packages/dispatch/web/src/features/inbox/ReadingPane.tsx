@@ -190,6 +190,86 @@ function useMarkedBlocks(content: RefObject<HTMLDivElement | null>): number {
   return marked;
 }
 
+/**
+ * The box under an approval's question, held to the tallest it has drawn, so nothing above a
+ * reader's place in the column moves while a read of what it draws is out (point 6 of "Layout",
+ * `web/src/AGENTS.md`). The box draws its loading skeleton, then the document's own loading line,
+ * then the document, and each is shorter than another on some document: a reader at the foot of
+ * a long question was pulled up at every step. The card holds the box between the question and
+ * the thread (`AskCard`'s `documentPanel`), which is where this part's design draws the request's
+ * document (the design's Part 2, 9.6 row 3).
+ *
+ * The box holds one block, what it draws. The observer watches that block, whose height is what
+ * the box draws without its floor, so no floor is cleared to be measured. A floor raised to what
+ * the block draws changes no size, since the box already stands that tall, so it is written at
+ * once, inside the notification: nothing can lay out a shorter box, nor clamp the column's scroll
+ * to one, before it lands. A floor lowered - only after a width the reader set - shrinks the box,
+ * which can take the column's scrollbar away and widen the watched block; written inside the
+ * notification, that change can end the browser's observer loop with an error on the window, so
+ * it is written on the next frame, and a newer reading of the block replaces it. The floor is
+ * measured rather than named, so no height is written down twice. It holds at one width: a width
+ * the reader sets reflows the block freely, and the floor starts again from what the block draws
+ * there. It holds for one request (`per`), and the next request starts afresh: a later version of
+ * the same document that draws shorter than the one before it leaves blank space under it until
+ * the reader opens another request, which is the cost of never pulling a reader up while a read
+ * they cannot see is out.
+ *
+ * The observer starts when the box mounts and stops when it unmounts or `per` changes, through
+ * the box's own ref, so a box that mounts late - after a document read that failed is read again
+ * - is held as one that mounted first is.
+ */
+function FloorHeld({ children, per }: { children: ReactNode; per: string }): ReactNode {
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `per` is what starts the floor afresh, and the ref reads nothing of it.
+  const hold = useCallback(
+    (box: HTMLDivElement | null) => {
+      const drawn = box?.firstElementChild;
+      if (box === null || drawn === null || drawn === undefined) {
+        return;
+      }
+      /** The tallest the block has drawn at its present width. */
+      let held = 0;
+      /** The floor written on the box. */
+      let written = 0;
+      let width = 0;
+      let lowering = 0;
+      const write = (floor: number) => {
+        written = floor;
+        box.style.minHeight = `${floor}px`;
+      };
+      const watching = new ResizeObserver(() => {
+        const size = drawn.getBoundingClientRect();
+        if (size.width !== width) {
+          width = size.width;
+          held = 0;
+        }
+        held = Math.max(held, size.height);
+        cancelAnimationFrame(lowering);
+        if (held >= written) {
+          write(held);
+        } else {
+          const floor = held;
+          lowering = requestAnimationFrame(() => write(floor));
+        }
+      });
+      watching.observe(drawn);
+      return () => {
+        cancelAnimationFrame(lowering);
+        watching.disconnect();
+        box.style.minHeight = "";
+      };
+    },
+    [per]
+  );
+  return (
+    // The box carries its own name: this part's card draws it inside the frame, under the
+    // question and the request's state, so the rows that hold its floor find it by this mark
+    // rather than as the question's next element (INFRA-5200's own rows).
+    <div className="min-w-0" data-testid="approval-floor" ref={hold}>
+      <div>{children}</div>
+    </div>
+  );
+}
+
 /** The approval a shown document is marked against: its version, and who approved it where the
  *  request names them. */
 type MarkedAgainst = { by?: NonNullable<AskApproval["approved"]>["by"]; version: number };
@@ -648,13 +728,18 @@ function ApprovalBody({
         approvalState={<ApprovalState artifact={artifact} ask={ask} />}
         ask={ask}
         documentPanel={
-          <ApprovalDocument
-            approval={approval}
-            ask={ask}
-            firstArtifactId={firstArtifactId}
-            marked={marked}
-            onOpened={onOpened}
-          />
+          // The document's box never grows shorter while its reads land (`FloorHeld`,
+          // INFRA-5200): the card holds it under the question, so a reader who has scrolled
+          // into the request is not pulled up as the skeleton gives way to the document.
+          <FloorHeld per={ask.id}>
+            <ApprovalDocument
+              approval={approval}
+              ask={ask}
+              firstArtifactId={firstArtifactId}
+              marked={marked}
+              onOpened={onOpened}
+            />
+          </FloorHeld>
         }
         head={{
           issueLine: true,
