@@ -404,8 +404,9 @@ func requireNoMessage(t *testing.T, pull *SessionPull, window time.Duration) {
 // message at 5045-5061). So anything a row says must not come by then -- a message the stream
 // held before the consumer's start, a second delivery of a message the pull already took, a
 // message the consumer should not filter -- would be handed over ahead of the marker. A delivery
-// again that only the consumer's ack wait schedules (SessionConsumerAckWait, 60 s, or longer where
-// a row sets it) comes after any marker; no row here runs that long.
+// again that only the consumer's ack wait schedules cannot come while the row runs: the helpers
+// give the consumers an ack wait past the test binary's deadline (pastTheDeadline), and a row that
+// shortens it is a row that waits for that delivery.
 func requireMarkerNext(t *testing.T, owner *Client, pull *SessionPull, subject string) SessionMessage {
 	t.Helper()
 	marker := publishStored(t, owner, subject, "marker")
@@ -842,8 +843,8 @@ func TestAMessageWhoseAckWaitPassedStillAwaitsAnAck(t *testing.T) {
 		t.Fatalf("ensure: %v", err)
 	}
 	// The redelivery the row reads below as the ack wait's own comes an ack wait after the
-	// delivery only on the ack wait the row set; on the default it would come a minute later,
-	// which that read, bounded only by the test's deadline, would take as this one.
+	// delivery only on the ack wait the row set; on the helpers' default, past the test binary's
+	// deadline, it would never come, and that read, bounded only by the test's deadline, would fail.
 	requireAckWait(t, consumers, session, consumers.ackWait)
 	unanswered := publishStored(t, owner, agent, "never answered")
 	pull := pullSession(t, consumers, session)
@@ -1329,14 +1330,14 @@ func TestEnsureAddsAFilterAtTheConsumersPosition(t *testing.T) {
 // own, through the shared wait. And the shared wait's give-up names each attempt that decided
 // nothing, and why (untilAnAttemptDecides).
 //
-// The consumer must carry the shortened ack wait the row sets (requireAckWait): on the default
-// SessionConsumerAckWait, the redelivery after InProgress stops would come a minute later, which
-// the attempt's last read, bounded only by the test's deadline, would take as this one. And each
-// pull's request waits at the server past the test binary's deadline (pastTheDeadline, as the
-// consumers' pullExpires), so an attempt's pull has its one request waiting at every delivery, for
-// sessionPullBatch messages, far more than an attempt is handed: with no request waiting, the
-// server puts a message it was about to deliver again back at the end of the queue
-// (loopAndGatherMsgs, 5519 and 5532-5548), behind the control.
+// The consumer must carry the shortened ack wait the row sets (requireAckWait): on the helpers'
+// default, past the test binary's deadline, the redelivery after InProgress stops would never come
+// while the row runs, and the attempt's last read, bounded only by the test's deadline, would end
+// at the give-up. And each pull's request waits at the server past the test binary's deadline
+// (pastTheDeadline, as the consumers' pullExpires), so an attempt's pull has its one request
+// waiting at every delivery, for sessionPullBatch messages, far more than an attempt is handed:
+// with no request waiting, the server puts a message it was about to deliver again back at the end
+// of the queue (loopAndGatherMsgs, 5519 and 5532-5548), behind the control.
 func TestInProgressExtendsTheAckWait(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)

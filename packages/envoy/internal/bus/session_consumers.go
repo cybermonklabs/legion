@@ -163,9 +163,9 @@ func sessionConsumerNameOf(sessionID string) (string, error) {
 // answer (cmd/listener sessionDelivery.refused), not as a consumer it could not make.
 type SessionConsumers struct {
 	client *Client
-	// ackWait is SessionConsumerAckWait. A test that waits out a redelivery shortens it, and one
-	// that requires a message back by its own cause -- a nak, a Release -- sets it past the test
-	// binary's deadline, so the ack wait delivers nothing again while the test runs.
+	// ackWait is SessionConsumerAckWait. The tests' helpers set it past the test binary's deadline,
+	// so the ack wait delivers nothing again while a test runs, and a test that waits out a
+	// redelivery shortens it.
 	ackWait time.Duration
 	// inactiveThreshold is the threshold the connection was opened with
 	// (ConnectSessionConsumers), SessionConsumerInactiveThreshold where that was zero or negative,
