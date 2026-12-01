@@ -1962,9 +1962,13 @@ With `--read-candidates` the command does more than count the record: after it p
 It writes neither the record nor an outbox row, and its reads take the database's one merge read slot, so they stand one at a time with every other reader of it.
 It reads each issue's links and results from Dispatch and each candidate pull request from GitHub, through the file's `dispatch_url`, `dispatch_token_file` and `github_apps`.
 `--progress` names the private file (`0600`) the reads save their progress in and resume from, and is required with `--read-candidates`.
-`--max-gets` bounds how many GETs one run sends, at most one pass's eight, which is also the default; a run that stops short resumes from the progress file at its next run.
-`--github-api` is GitHub's REST root the reads ask, `https://api.github.com` by default.
+The file holds a header of the project, the database the `postgres_dsn` names (its host, port and database name, and no credential) and the repository selection, and a resume refuses a file whose header differs, naming each field that differs and both values, as a file read against another database, project or selection would.
+`--max-gets` bounds how many of the candidate reads' GETs one run sends, at most one pass's eight, which is also the default; a run that stops short resumes from the progress file at its next run.
+The token mint's own requests to GitHub are not among them: they are counted apart, as `token_requests`.
+`--github-api` is GitHub's REST root the reads ask, `https://api.github.com` by default; a root whose scheme is not `https` is refused, except on a loopback host, so the App's tokens never cross a plain-HTTP hop.
 The candidate reads print, for `PARTIAL`, `NONE` and their total, the `candidates`, those `answering`, those completed and `unread`, and those `unfinished` (`unfinished_active` where their automatic retries go on, `unfinished_wait` where they stopped), and a `read_cost` line of the `gets`, `retries`, `uncertain` attempts, `passes` and their `passes_lower_bound`, `token_requests`, and `dispatch_downstream`, Dispatch's downstream work the daemon cannot see, which is always `UNKNOWN`.
+The `read_cost` line's `gets`, `retries`, `uncertain`, `passes` and `token_requests` are the running totals of every run that wrote the progress file, not this run's alone, while the `candidates` counts cover only this run's selection.
+The command prints these candidate lines only after it has read the counts, so a `config`, `connect`, `read` or `empty` failure prints the counts' `unknown` line and no `read_*` line.
 A run that could not read prints each candidate count `UNKNOWN` and exits 1.
 
 ### Daemon migration identifiers and release order

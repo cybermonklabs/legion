@@ -69,8 +69,8 @@ func ReadMergeCandidates(ctx context.Context, read CensusRead, issues []CensusIs
 		progress.Issues = map[string]record.MergeReadProgress{}
 	}
 	limit := read.MaxGets
-	if limit <= 0 || limit > mergeReadPassGETs {
-		limit = mergeReadPassGETs
+	if limit <= 0 || limit > MergeReadPassGETs {
+		limit = MergeReadPassGETs
 	}
 	progress.Passes++
 	reader := mergeReader{dispatch: read.Dispatch, github: func(ctx context.Context, repository ghrepo.Repository) (githubrest.Client, error) {
@@ -79,6 +79,7 @@ func ReadMergeCandidates(ctx context.Context, read CensusRead, issues []CensusIs
 	}}
 	sent := 0
 	var runErr error
+	outcomes := make(map[string]CensusOutcome, len(issues))
 	for _, issue := range issues {
 		if runErr != nil {
 			break
@@ -96,8 +97,10 @@ func ReadMergeCandidates(ctx context.Context, read CensusRead, issues []CensusIs
 			}
 		}
 		for {
-			request, _, done := nextMergeRequest(issue.Key, recorded, issue.Evidence, &state)
+			request, merge, done := nextMergeRequest(issue.Key, recorded, issue.Evidence, &state)
 			progress.Issues[issue.Key] = state
+			outcomes[issue.Key] = CensusOutcome{Answering: done && merge.Merged(), Unread: state.State == mergeStateUnread,
+				Stopped: state.State == mergeStateStopped}
 			if done || !state.RetryAt.IsZero() && state.RetryAt.After(read.Now().UTC()) {
 				break
 			}
@@ -140,14 +143,6 @@ func ReadMergeCandidates(ctx context.Context, read CensusRead, issues []CensusIs
 	}
 	if err := read.Save(progress); err != nil {
 		return progress, nil, err
-	}
-	outcomes := make(map[string]CensusOutcome, len(issues))
-	for _, issue := range issues {
-		state := progress.Issues[issue.Key]
-		recorded, _ := ghrepo.Parse("the issue's repository", issue.Repo)
-		_, merge, done := nextMergeRequest(issue.Key, recorded, issue.Evidence, &state)
-		outcomes[issue.Key] = CensusOutcome{Answering: done && merge.Merged(), Unread: state.State == mergeStateUnread,
-			Stopped: state.State == mergeStateStopped}
 	}
 	return progress, outcomes, runErr
 }

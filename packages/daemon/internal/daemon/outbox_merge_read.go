@@ -18,9 +18,10 @@ import (
 
 // The bounds of the merge read: one bounded pass of GETs, resumed where it stopped.
 const (
-	// mergeReadPassGETs is the GET attempts one pass spends: a page, a deferred redirect's GET and
-	// a retry each spend one.
-	mergeReadPassGETs = 8
+	// MergeReadPassGETs is the GET attempts one pass spends: a page, a deferred redirect's GET and
+	// a retry each spend one. The census's report divides its GETs by it for the lower bound of the
+	// passes they took (ceil(gets/MergeReadPassGETs)).
+	MergeReadPassGETs = 8
 	// mergeReadSlotWait is when a read that found the database-wide slot held tries again. The wait
 	// spends no GET and no attempt.
 	mergeReadSlotWait = time.Second
@@ -277,18 +278,19 @@ func (m mergeReader) send(ctx context.Context, issue string, progress record.Mer
 }
 
 // applyMergeAnswer is progress once request's GET answered with answer: the stage's answer kept and
-// the read moved to what comes next. The links add each pull request they name in the issue's own
-// repository as a candidate (linkOfIssue); the results add each merge commit a check is compared
-// with as a base, and each merged pull request basis as a candidate; a page adds each pull request
-// it lists and saves where the next page is; a pull request's read is that candidate's answer.
+// the read moved to what comes next. The links keep the repository Dispatch resolves the issue to
+// and add each pull request they name in the issue's own repository as a candidate (linkOfIssue);
+// the results add only the bases and candidates in that same repository, each merge commit a check
+// is compared with as a base and each merged pull-request basis as a candidate; a page adds each
+// pull request it lists and saves where the next page is; a pull request's read is that candidate's
+// answer.
 func applyMergeAnswer(issue string, recorded ghrepo.Repository, progress record.MergeReadProgress, request mergeRequest, answer mergeReadAnswer) record.MergeReadProgress {
 	progress.Failures, progress.Cause, progress.RetryAt = 0, "", time.Time{}
 	switch request.stage {
 	case mergeStageLinks:
-		progress.Links = nil
+		progress.Resolved = answer.resolved
 		for _, link := range answer.links {
-			progress.Links = append(progress.Links, link.URL)
-			if repo, number, ok := pullRequestOfLink(link.URL); ok && linkOfIssue(repo, recorded, answer.resolved) {
+			if repo, number, ok := pullRequestOfLink(link.URL); ok && linkOfIssue(repo, recorded, progress.Resolved) {
 				addMergeCandidate(&progress, repo, number, mergeSourceLink)
 			}
 		}
@@ -299,6 +301,9 @@ func applyMergeAnswer(issue string, recorded ghrepo.Repository, progress record.
 				repo := basis.Repo
 				if repo == "" {
 					repo = recorded.String()
+				}
+				if !linkOfIssue(repo, recorded, progress.Resolved) {
+					continue
 				}
 				addMergeBase(&progress, repo, basis.MergeCommit, mergeSourceResults)
 				if basis.Kind == dispatch.CheckBasisPullRequest && basis.Merged && basis.PullRequest != nil {
@@ -363,10 +368,12 @@ func pullRequestOfLink(link string) (string, int, bool) {
 	return repository.String(), number, true
 }
 
-// linkOfIssue says whether a pull request a link on the issue names in repo may be the issue's
-// merge: repo is the repository the record holds the issue on, or the one Dispatch resolves the
-// issue to (resolved). Whoever can edit the issue's links can name any pull request, and one of
-// another repository names no merge of this issue, so the read never asks GitHub for it.
+// linkOfIssue says whether repo may hold the issue's merge, the one rule both the links and the
+// results stages add by: repo is the repository the record holds the issue on (recorded), or the
+// one Dispatch resolves the issue to (resolved). A link, a results basis or its merge commit in any
+// other repository names no merge of this issue, because each change of the issue is one more pull
+// request of the same issue on the same branch, so the read never asks GitHub for it, whichever
+// stage named it.
 func linkOfIssue(repo string, recorded ghrepo.Repository, resolved string) bool {
 	return strings.EqualFold(repo, recorded.String()) || resolved != "" && strings.EqualFold(repo, resolved)
 }

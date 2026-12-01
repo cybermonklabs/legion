@@ -2262,18 +2262,20 @@ const MergeReadMaxFailures = 3
 // MergeReadProgress is the saved stage of one merge read, which a later turn resumes from. Each
 // field is optional and its zero value is a read not started. Stage is the stage the read stands
 // at, State whether it reads, ended unread or stopped. Cursor is the next page, or the deferred
-// redirect, of the current base's commits/{sha}/pulls listing, empty for its first page. Links are
-// the external links the last links read found. Bases are the merge commits whose pull requests the
-// read lists, and Candidates the pull requests it reads. Attempts counts every GET attempt
-// reserved, retries and redirects included, and Failures the failed attempts of the current stage,
-// with Cause the last failure's text and RetryAt the stage's next attempt after it. Reserved is an
-// attempt reserved whose answer is not saved yet, and Uncertain counts such attempts a crash left.
-// No token or credential is kept here.
+// redirect, of the current base's commits/{sha}/pulls listing, empty for its first page. Resolved
+// is the repository Dispatch resolves the issue to, read at the links stage and kept so the results
+// stage filters its bases and candidates by the links' own rule (linkOfIssue), empty where Dispatch
+// names none. Bases are the merge commits whose pull requests the read lists, and Candidates the
+// pull requests it reads. Attempts counts every GET attempt reserved, retries and redirects
+// included, and Failures the failed attempts of the current stage, with Cause the last failure's
+// text and RetryAt the stage's next attempt after it. Reserved is an attempt reserved whose answer
+// is not saved yet, and Uncertain counts such attempts a crash left. No token or credential is kept
+// here.
 type MergeReadProgress struct {
 	Stage      string               `json:"stage,omitempty"`
 	State      string               `json:"state,omitempty"`
 	Cursor     string               `json:"cursor,omitempty"`
-	Links      []string             `json:"links,omitempty"`
+	Resolved   string               `json:"resolved,omitempty"`
 	Bases      []MergeReadBase      `json:"bases,omitempty"`
 	Candidates []MergeReadCandidate `json:"candidates,omitempty"`
 	Attempts   int                  `json:"attempts,omitempty"`

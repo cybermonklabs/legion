@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
@@ -24,13 +26,14 @@ type censusStandIns struct {
 	mu       sync.Mutex
 	gets     map[string]int
 	failing  map[string]int
+	results  map[string]map[string]any
 	dispatch *httptest.Server
 	github   *httptest.Server
 }
 
 func newCensusStandIns(t *testing.T) *censusStandIns {
 	t.Helper()
-	s := &censusStandIns{gets: map[string]int{}, failing: map[string]int{}}
+	s := &censusStandIns{gets: map[string]int{}, failing: map[string]int{}, results: map[string]map[string]any{}}
 	count := func(r *http.Request) bool {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -42,11 +45,19 @@ func newCensusStandIns(t *testing.T) *censusStandIns {
 		return false
 	}
 	s.dispatch = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		count(r)
+		if count(r) {
+			http.Error(w, `{"message":"Server Error"}`, http.StatusBadGateway)
+			return
+		}
 		key := strings.TrimPrefix(r.URL.Path, "/api/v1/issues/")
 		switch {
 		case strings.HasSuffix(key, "/results"):
-			_ = json.NewEncoder(w).Encode(map[string]any{"issue": strings.TrimSuffix(key, "/results"), "checks": []any{}})
+			issue := strings.TrimSuffix(key, "/results")
+			if results, ok := s.results[issue]; ok {
+				_ = json.NewEncoder(w).Encode(results)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"issue": issue, "checks": []any{}})
 		default:
 			_ = json.NewEncoder(w).Encode(map[string]any{"key": key, "project": "ACME", "title": key, "status": "done", "parent": nil, "rank": "A",
 				"labels": []string{}, "last_seq": 9, "resolved_repo": "acme/widgets", "blocked_by": []string{}, "claim": nil, "children": []any{},
@@ -58,6 +69,7 @@ func newCensusStandIns(t *testing.T) *censusStandIns {
 		"/repos/acme/widgets/pulls/14":     {"number": 14, "merged": true, "merge_commit_sha": strings.Repeat("e", 40), "merged_at": "2026-11-20T10:00:00Z", "head": map[string]string{"ref": "legion/ACME-4", "sha": strings.Repeat("d", 40)}, "base": map[string]string{"ref": "main"}},
 		"/repos/acme/old-widgets/pulls/51": {"number": 51, "merged": false, "head": map[string]string{"ref": "legion/ACME-5", "sha": "h51"}, "base": map[string]string{"ref": "main"}},
 		"/repos/acme/widgets/pulls/52":     {"number": 52, "merged": false, "head": map[string]string{"ref": "legion/ACME-5", "sha": "h52"}, "base": map[string]string{"ref": "main"}},
+		"/repos/other/repo/pulls/7":        {"number": 7, "merged": true, "merge_commit_sha": strings.Repeat("f", 40), "merged_at": "2026-11-21T10:00:00Z", "head": map[string]string{"ref": "legion/ACME-10", "sha": "h7"}, "base": map[string]string{"ref": "main"}},
 	}
 	s.github = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if count(r) {
@@ -102,15 +114,25 @@ func (s *censusStandIns) count(path string) int {
 // dispatchURL, with a Dispatch token file and both GitHub Apps on a token command that releases
 // one installation token of acme.
 func candidateConfig(t *testing.T, dsn, dispatchURL string) string {
+	return candidateConfigOwners(t, dsn, dispatchURL, "acme")
+}
+
+// candidateConfigOwners is candidateConfig whose token command releases one installation token of
+// each owner, so a read of a repository of any of them mints a token.
+func candidateConfigOwners(t *testing.T, dsn, dispatchURL string, owners ...string) string {
 	t.Helper()
 	dir := t.TempDir()
 	token := filepath.Join(dir, "dispatch-token")
 	if err := os.WriteFile(token, []byte("census-token\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	expires := time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339)
+	installs := make([]string, 0, len(owners))
+	for i, owner := range owners {
+		installs = append(installs, fmt.Sprintf("%q:{\"installation_id\":%d,\"token\":\"ghs_census_%s\",\"expires_at\":%q}", owner, 7+i, owner, expires))
+	}
 	release := filepath.Join(dir, "release")
-	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s' '{\"installations\":{\"acme\":{\"installation_id\":7,\"token\":\"ghs_census\",\"expires_at\":\"%s\"}}}'\n",
-		time.Now().Add(2*time.Hour).UTC().Format(time.RFC3339))
+	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s' '{\"installations\":{%s}}'\n", strings.Join(installs, ","))
 	if err := testexec.WriteFile(release, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -133,6 +155,25 @@ github_apps:
 	return path
 }
 
+// censusClock is a clock a census test pins and advances by hand (mergeHistoryNow), so a retry's
+// due time does not turn on the machine's speed.
+type censusClock struct {
+	mu sync.Mutex
+	at time.Time
+}
+
+func (c *censusClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.at
+}
+
+func (c *censusClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.at = c.at.Add(d)
+}
+
 // read is the values of the census's line label, by name.
 func (c census) read(label string) map[string]string {
 	fields := c.lines[label]
@@ -153,7 +194,10 @@ func (c census) read(label string) map[string]string {
 // GET, observe two passes, where the lower bound for two GETs is one, and the second replays no
 // first read.
 func TestMergeHistoryCensusResumesWithoutApplyingIt(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it pins the package clock mergeHistoryNow so a retry's due time is the test's to set.
+	clock := &censusClock{at: time.Now().UTC()}
+	mergeHistoryNow = clock.now
+	t.Cleanup(func() { mergeHistoryNow = time.Now })
 	dsn, st := mergeHistoryDatabase(t, false)
 	const old, renamed = "acme/old-widgets", "acme/widgets"
 	execAll(t, st,
@@ -246,5 +290,190 @@ func TestMergeHistoryCensusResumesWithoutApplyingIt(t *testing.T) {
 	info, err := os.Stat(progressFile)
 	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("the progress file = %v, %v; want it private (0600)", info, err)
+	}
+
+	t.Run("the clock moves past the retry wait and reads #52", func(t *testing.T) {
+		clock.advance(2 * time.Minute)
+		var after census
+		for spent := full.read("read_cost")["gets"]; ; {
+			after = run("")
+			if got := after.read("read_cost")["gets"]; got == spent {
+				break
+			} else {
+				spent = got
+			}
+		}
+		if got51, got52 := standIns.count("/repos/acme/old-widgets/pulls/51"), standIns.count("/repos/acme/widgets/pulls/52"); got51 != 2 || got52 != 1 {
+			t.Fatalf("after the clock moved past the retry wait, the census read 51 %d times and 52 %d times, want 51 twice (its retry fell due) and 52 once:\n%s",
+				got51, got52, after.stdout)
+		}
+		want := map[string]map[string]string{
+			"read_PARTIAL": {"candidates": "3", "answering": "1", "unread": "2", "unfinished": "0", "unfinished_active": "0", "unfinished_wait": "0"},
+			"read_total":   {"candidates": "4", "answering": "1", "unread": "3", "unfinished": "0", "unfinished_active": "0", "unfinished_wait": "0"},
+		}
+		for label, values := range want {
+			if got := after.read(label); !reflect.DeepEqual(got, values) {
+				t.Fatalf("after the retry fell due, %s = %v, want %v:\n%s", label, got, values, after.stdout)
+			}
+		}
+	})
+}
+
+// The results stage adds only the bases and candidates in the issue's own repository: a merged
+// pull-request basis, and its merge commit, that Dispatch names in another repository is dropped by
+// the one rule the links stage drops a cross-repository link by (linkOfIssue). The census asks
+// GitHub for neither that pull request nor that commit's pull requests, and the issue ends unread,
+// the outcome it would have with no such basis.
+func TestMergeHistoryCensusDropsACrossRepositoryResultsBasis(t *testing.T) {
+	t.Parallel()
+	dsn, st := mergeHistoryDatabase(t, false)
+	execAll(t, st, historyIssue("ACME-10", "ACME", "acme/widgets", "done", "todo"))
+	standIns := newCensusStandIns(t)
+	standIns.results["ACME-10"] = map[string]any{
+		"issue": "ACME-10",
+		"checks": []any{map[string]any{
+			"block_id": "b1", "artifact_id": "a1", "when": "before_merge", "pass_stands": map[string]any{},
+			"compared_with": []any{map[string]any{
+				"kind": "pull_request", "repo": "other/repo", "merge_commit": strings.Repeat("g", 40), "pull_request": 7, "merged": true,
+			}},
+		}},
+	}
+	config := candidateConfigOwners(t, dsn, standIns.dispatch.URL, "acme", "other")
+	progressFile := filepath.Join(t.TempDir(), "census-progress.json")
+
+	read := runCensus(t, "--config", config, "--project", "ACME", "--repo", "acme/widgets", "--read-candidates",
+		"--progress", progressFile, "--github-api", standIns.github.URL)
+	if read.code != 0 {
+		t.Fatalf("the census exited %d, want 0:\n%s", read.code, read.stdout)
+	}
+	if n := standIns.count("/api/v1/issues/ACME-10/results"); n != 1 {
+		t.Fatalf("the census read ACME-10's results %d times, want once", n)
+	}
+	for _, path := range []string{"/repos/other/repo/pulls/7", "/repos/other/repo/commits/" + strings.Repeat("g", 40) + "/pulls"} {
+		if n := standIns.count(path); n != 0 {
+			t.Fatalf("the census asked %s %d times, want never: a basis in another repository names no merge of the issue", path, n)
+		}
+	}
+	if got := read.read("read_NONE"); got["candidates"] != "1" || got["answering"] != "0" || got["unread"] != "1" {
+		t.Fatalf("ACME-10 came to %v, want one unread candidate, its outcome with no cross-repository basis:\n%s", got, read.stdout)
+	}
+}
+
+// A progress file carries a header of what it was read against, and a resume refuses a file of
+// another project, database or selection, naming each field that differs, before it asks Dispatch
+// or GitHub anything.
+func TestMergeHistoryCensusRefusesAProgressFileOfAnotherRun(t *testing.T) {
+	t.Parallel()
+	dsn, st := mergeHistoryDatabase(t, false)
+	execAll(t, st, historyIssue("ACME-1", "ACME", "acme/widgets", "done", "todo"))
+	standIns := newCensusStandIns(t)
+	config := candidateConfig(t, dsn, standIns.dispatch.URL)
+	runHeader, err := censusHeaderOf(dsn, "ACME", []string{"acme/widgets"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name, field string
+		mutate      func(censusHeader) censusHeader
+	}{
+		{"another project", "project", func(h censusHeader) censusHeader { h.Project = "OTHER"; return h }},
+		{"another database name", "database name", func(h censusHeader) censusHeader { h.DBName += "-staging"; return h }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			progressFile := filepath.Join(t.TempDir(), "census-progress.json")
+			data, err := json.Marshal(censusProgressFile{Header: tc.mutate(runHeader)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(progressFile, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			code, stdout, stderr := legionRun(t, "merge-history-report", "--config", config, "--project", "ACME", "--repo", "acme/widgets",
+				"--read-candidates", "--progress", progressFile, "--github-api", standIns.github.URL)
+			if code != 1 {
+				t.Fatalf("the census of a progress file read against %s exited %d, want 1:\n%s\n%s", tc.name, code, stdout, stderr)
+			}
+			if !strings.Contains(stderr, tc.field) || !strings.Contains(stderr, "progress file") {
+				t.Fatalf("the refusal of a progress file read against %s did not name %q: %s", tc.name, tc.field, stderr)
+			}
+			if n := standIns.count("/api/v1/issues/ACME-1"); n != 0 {
+				t.Fatalf("the census read Dispatch %d times, want never: a mismatched progress file is refused before any read", n)
+			}
+		})
+	}
+}
+
+// `--github-api` is refused a root that is not https, except on a loopback host, so the App's
+// tokens never cross a plain-HTTP hop: the refusal names the flag and the scheme, and the reads
+// never run.
+func TestMergeHistoryCensusRefusesAnInsecureGitHubAPI(t *testing.T) {
+	t.Parallel()
+	dsn, st := mergeHistoryDatabase(t, false)
+	execAll(t, st, historyIssue("ACME-1", "ACME", "acme/widgets", "done", "todo"))
+	standIns := newCensusStandIns(t)
+	config := candidateConfig(t, dsn, standIns.dispatch.URL)
+	progressFile := filepath.Join(t.TempDir(), "census-progress.json")
+	code, stdout, stderr := legionRun(t, "merge-history-report", "--config", config, "--project", "ACME", "--read-candidates",
+		"--progress", progressFile, "--github-api", "http://github.example.com")
+	if code != 1 {
+		t.Fatalf("the census of an http --github-api exited %d, want 1:\n%s\n%s", code, stdout, stderr)
+	}
+	if !strings.Contains(stderr, "--github-api") || !strings.Contains(stderr, "http") {
+		t.Fatalf("the refusal did not name the flag and the scheme: %s", stderr)
+	}
+	if n := standIns.count("/api/v1/issues/ACME-1"); n != 0 {
+		t.Fatalf("the census read Dispatch %d times, want never: an insecure --github-api is refused before any read", n)
+	}
+}
+
+// The census takes the database's one merge read slot before each GET: while a second pool holds
+// the slot, it sends no GET, and once that holder gives the slot back it runs to the end.
+func TestMergeHistoryCensusWaitsForTheSlot(t *testing.T) {
+	// Not parallel: it runs the census in a goroutine while a second pool holds the slot.
+	dsn, st := mergeHistoryDatabase(t, false)
+	execAll(t, st, historyIssue("ACME-1", "ACME", "acme/widgets", "done", "todo"))
+	standIns := newCensusStandIns(t)
+	config := candidateConfig(t, dsn, standIns.dispatch.URL)
+	progressFile := filepath.Join(t.TempDir(), "census-progress.json")
+
+	holder, err := store.Open(context.Background(), dsn)
+	if err != nil {
+		t.Fatalf("open a second pool: %v", err)
+	}
+	t.Cleanup(holder.Close)
+	slot, taken, err := holder.Pool().TakeMergeReadSlot(context.Background())
+	if err != nil || !taken {
+		t.Fatalf("hold the merge read slot from a second pool: taken=%v err=%v", taken, err)
+	}
+
+	type result struct {
+		code   int
+		stdout string
+	}
+	done := make(chan result, 1)
+	go func() {
+		code, stdout, _ := legionRun(t, "merge-history-report", "--config", config, "--project", "ACME", "--read-candidates",
+			"--progress", progressFile, "--github-api", standIns.github.URL)
+		done <- result{code, stdout}
+	}()
+
+	time.Sleep(2 * time.Second)
+	if n := standIns.count("/api/v1/issues/ACME-1"); n != 0 {
+		slot.Release(context.Background())
+		t.Fatalf("the census sent %d GETs while the slot was held, want none: it waits for the slot", n)
+	}
+
+	slot.Release(context.Background())
+	select {
+	case r := <-done:
+		if r.code != 0 {
+			t.Fatalf("the census exited %d after the slot was freed, want 0:\n%s", r.code, r.stdout)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the census did not finish within 30s after the slot was freed")
+	}
+	if n := standIns.count("/api/v1/issues/ACME-1"); n == 0 {
+		t.Fatal("the census sent no GET even after the slot was freed")
 	}
 }
