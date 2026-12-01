@@ -43,7 +43,8 @@
 # right reaches nothing but a backend's signal (start). It is granted pg_monitor too: diagnosing a
 # refused or slow connect needs the detail of other Postgres roles' backends and of background
 # processes, and settings only a superuser reads, which pg_monitor shows; it reads no file and runs
-# no program (start).
+# no program (start). It is granted SET on session_replication_role too, so a test that writes
+# with triggers off runs as it does in CI; it reaches that one setting (start).
 set -eu
 
 name=legion-testpg
@@ -68,7 +69,7 @@ superuser=$(id -un)
 # script leaves superuser_reserved_connections at its default. A shell script cannot read the Go
 # constant, so it holds the sum, and packages/envoy/internal/dispatch/testlimits/testlimits_test.go
 # fails when the two differ.
-max_connections=991
+max_connections=999
 
 die() {
 	echo "$name: $*" >&2
@@ -284,6 +285,13 @@ start() {
 		# this cluster will never have. Measured on 18: a database grown to 985 MB, updated
 		# across a third of its rows, VACUUM FULLed and dropped left the data directory at
 		# 1.1 GB with the defaults and at 425 MB with these.
+		# max_prepared_transactions=10 is what CI's Postgres service runs with
+		# (.github/scripts/postgres-service-settings.sh), which sets it for one test:
+		# TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead in
+		# packages/envoy/internal/dispatch/events prepares a transaction and skips on a server
+		# that allows none, which is Postgres's default, so without the setting that test runs
+		# in CI and skips in the pod. One test prepares one transaction at a time, so 10 is room
+		# enough.
 		# log_connections=all and log_disconnections are what let a role tell a connect the
 		# server failed from one that never reached it. On 18 `all` logs, for each connection,
 		# `connection received: host=… port=…`, which the backend the postmaster forks for the
@@ -294,14 +302,14 @@ start() {
 		# new process for connection: …` instead. So a connect the server forked for and then
 		# failed leaves lines, a connect whose fork failed leaves that one line, and a connect
 		# with neither never reached the postmaster: a burst past the listen queue, which is
-		# 2 x max_connections = 1982, capped by gVisor's somaxconn at 1024, is dropped by the
+		# 2 x max_connections = 1998, capped by gVisor's somaxconn at 1024, is dropped by the
 		# network stack with no server line. Measured 2026-11-17: some such connects ended in
 		# EOF, which libpq reports as `server closed the connection unexpectedly`, and the rest
 		# hung until the client's timeout. The cost, measured the same day, is about 350 bytes
 		# of log per connection over 4241 connections.
 		# shellcheck disable=SC2094 # pg_ctl writes $log through --log and this append; it reads none
 		"$bin/pg_ctl" --pgdata "$data" --log "$log" --wait --timeout 120 \
-			--options "-p $port -k $sockets -c listen_addresses=127.0.0.1 -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=$max_connections -c shared_buffers=256MB -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off -c wal_level=minimal -c max_wal_senders=0 -c max_wal_size=512MB -c min_wal_size=64MB -c wal_keep_size=0 -c log_connections=all -c log_disconnections=on" \
+			--options "-p $port -k $sockets -c listen_addresses=127.0.0.1 -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=$max_connections -c max_prepared_transactions=10 -c shared_buffers=256MB -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off -c wal_level=minimal -c max_wal_senders=0 -c max_wal_size=512MB -c min_wal_size=64MB -c wal_keep_size=0 -c log_connections=all -c log_disconnections=on" \
 			start >> "$log" 2>&1 ||
 			die "pg_ctl start failed; $log holds its output"
 	fi
@@ -343,6 +351,20 @@ start() {
 	# every start, and a server already serving keeps what it has.
 	super -d postgres -c "grant pg_monitor to $user" >> "$log" 2>&1 ||
 		die "grant pg_monitor to $user failed; $log holds its output"
+	# SET on session_replication_role lets the DSN's role run `set session_replication_role =
+	# replica`, the setting a logical-replication apply or a restore runs under, so no ordinary
+	# trigger fires for what the session writes. This repository's own tests write with triggers
+	# off that way (withTriggersOff in
+	# packages/envoy/internal/dispatch/embedqueue/coverage_test.go, and
+	# packages/envoy/internal/dispatch/events/horizon_test.go), and without the grant they fail in
+	# the pod alone, with `permission denied to set parameter "session_replication_role"`
+	# (SQLSTATE 42501), and pass in CI, whose login is a superuser. The grant reaches that one
+	# setting and nothing else: it makes no superuser, reads no file and runs no program. It is the
+	# per-parameter SET privilege PostgreSQL 15 added, which lets a role that is no superuser set a
+	# parameter only a superuser may otherwise set. Like the grants above it runs on every start,
+	# and a server already serving keeps what it has.
+	super -d postgres -c "grant set on parameter session_replication_role to $user" >> "$log" 2>&1 ||
+		die "grant set on parameter session_replication_role to $user failed; $log holds its output"
 	if [ "$database" != postgres ]; then
 		super -tA -d postgres -c "select 1 from pg_database where datname = '$database'" 2>> "$log" |
 			grep -q 1 ||

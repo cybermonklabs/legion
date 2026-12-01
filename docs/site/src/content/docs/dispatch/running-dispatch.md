@@ -629,8 +629,8 @@ before. It holds:
   the hour has no last-minute reading of that counter: the server does not ask GitHub again until
   the reset.
 - For the REST core counter and the GraphQL counter: `core_used`, `core_limit` and `core_reset`,
-  and `graphql_used`, `graphql_limit` and `graphql_reset`, as GitHub answered them, with each reset
-  in RFC 3339 UTC.
+  and `graphql_used`, `graphql_limit` and `graphql_reset`, with each reset in RFC 3339 UTC. The
+  used count is the largest observed in the established window, not necessarily the latest answer.
 - `core_own` and `graphql_own`: the calls this server made on that counter since its last reset,
   by the part of Dispatch that made them. Those are `architecture_import`, `delivery_reconcile`
   and `ci_reconcile` (three of the loops above), `webhook_intake` (the delivery intakes), `api`
@@ -647,7 +647,17 @@ of this server's calls with an installation's token with a secondary limit, the 
 installation's reading nothing until the end GitHub asked for (its `Retry-After`, else a minute,
 at most an hour), and the line carries the hold as its `error`. A reading that fails carries
 `error` in place of the counters: for example, when GitHub refuses the installation's token, does
-not answer, or a counter resets before the server reads its own-call counts. An `error` holds at
+not answer, or a counter resets before the server reads its own-call counts. A zero-used answer
+is an idle counter: it starts no window and moves none. While a window is live, a non-idle reset
+more than five minutes from its first reset produces a separate `github_rate_conflict` diagnostic.
+For the reading's own conflicting answer, it carries `counter`, raw `core_used`, `core_limit`
+and `core_reset` (or the `graphql_` fields), and the reading's `program`, `process`, `app_id`,
+`owner` and `installation_id`. Its reason is in `conflict`; the diagnostic has no `error` field.
+Include those raw used counts when measuring an owner's hourly peak: they can exceed the held
+counters on the normal reading, which also has no error.
+Accepted resets cannot extend the window beyond five minutes after its first reset. Each
+accepted answer's own reset schedules its last-minute reading. A new window starts only after
+the stored reset passes. An `error` holds at
 most 1,024 bytes: a longer one is cut at a whole character and ends with the length it was cut
 from. So a reading logs a line for each installation listed. A list that fails, or that holds no
 installation, logs one line with its `error` and no `permissions`. A reading that fails keeps the
@@ -729,7 +739,7 @@ one. Three things have to be true first; Dispatch checks the first for you.
   database while it lasts.
 
 A second server also costs connections, and Postgres counts them per server. Each server opens up
-to 64 connections for requests, up to 30 for the work it runs once across the servers, the
+to 64 connections for requests, up to 31 for the work it runs once across the servers, the
 intakes' holds and the keyword fill's hold, up to 8 for saving what people type in documents,
 up to 4 for loading
 documents, up to 2 for compacting documents, up to 2 for the background fill of documents'
@@ -743,7 +753,7 @@ background work when the rows that work reads change included. The other servers
 database find each server by the name of that shared connection. The fifth sends the cursors of
 the server's document sessions and its questions and answers to the other servers about a
 document. It opens the first time the server has one to send. A document edit's own notification
-goes out in the transaction that writes the edit, and needs no connection of its own. That is 121
+goes out in the transaction that writes the edit, and needs no connection of its own. That is 122
 connections for one server at its ceiling, and twice that for two, past a default Postgres's
 limit of 100. Check the database's connection limit before you start the second server: a limit
 sized for one server, with whatever else uses that database counted in, is the thing that runs
