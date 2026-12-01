@@ -276,7 +276,13 @@ type Deps struct {
 	// (relatedBounds), an agent view's wait for its replay (agentStreamReplayTimeout), the time
 	// each access-log line records (accesslog.HandlerOn), which a test hands AnswersLatency's
 	// clock too, and the moment a GET of a Legion board closes its stored rows at
-	// (getLegionBoard). Two listener lookups bound themselves on the wall clock instead
+	// (getLegionBoard). This clock also runs the keyed run bound (keyedHandlerLimit), the ticker for
+	// lease renewals (keyedLeaseRenewal, renewRequestKeyLease), and the slow-write hook's delay
+	// (waitSlowWrite). It runs the related-item check's meaning deadline (relatedMeaningAllowance)
+	// and cross-project grace (crossProjectGrace), its record and retry bounds
+	// (relatedRecordTimeout, relatedRecordRetryTimeout), the bound on embedQuery
+	// (searchEmbedTimeout), and the near-copy gate and record bounds (duplicateGate,
+	// nearCopyRecordTimeout). Two listener lookups bound themselves on the wall clock instead
 	// (context.WithTimeout), and only the listener client's window of each runs on this clock:
 	// listRouteRoster, the read of the listener's session list (routeRosterTimeout); and a
 	// broadcast's resolution of its recipients (resolveBroadcastSessions,
@@ -704,12 +710,13 @@ type server struct {
 	// http.Server.Shutdown finishes the requests in flight. A send bound to lifetime instead
 	// was cut off by SIGTERM, which cancels that context before the HTTP drain even begins.
 	detached backgroundWork
-	// requestKeyLease, requestKeyRenewal and requestKeyRunLimit replace a keyed request's lease
-	// (IdempotencyLease, a minute), how often a running handler renews it (keyedLeaseRenewal) and
-	// how long a handler runs (keyedHandlerLimit); zero, which every server the deployment builds
-	// leaves them, keeps those. Only a test sets them, so a handler that outlives its lease or its
-	// limit is the test's choice rather than minutes of wall clock.
-	requestKeyLease, requestKeyRenewal, requestKeyRunLimit time.Duration
+	// requestKeyRenewal and requestKeyRunLimit replace how often a running handler renews its key's
+	// lease (keyedLeaseRenewal) and how long a handler runs (keyedHandlerLimit); zero, which every
+	// server the deployment builds leaves them, keeps those. Both timers run on the server's clock
+	// (Deps.Clock), so a test that needs a renewal or the bound moves that clock. Only a test sets
+	// these: one that ages a lease in the database itself sets the renewal past the run, so no
+	// renewal lands between its aging and the read it makes.
+	requestKeyRenewal, requestKeyRunLimit time.Duration
 	// drainReadLimit replaces how long a drain waits for the rest of a request's body
 	// (bodyDrainLimit, a minute); zero, which every server the deployment builds leaves it, keeps
 	// that. Only a test sets it, so a body that stalls is the test's choice rather than a minute of
