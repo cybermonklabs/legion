@@ -27,12 +27,10 @@
 -- repository, an ancestor's, or its project's default repository where an issue names none), and
 -- an open viewer one that no issue of any project resolves to. It compares repositories without
 -- case, as GitHub does, by the lower case form of the name it is given, which is the form both
--- columns it reads hold: projects.default_repo by its check, and issues.repo as every writer
--- stores it (api's parseIssueRepo, through refs.ParseGitHubRepo, and renamedRepo, whose rename
--- targets store.ReadRepoRenames lowers; since the column was made, #2011, and no migration
--- writes it), so the read keeps issues_repo. pull_request_heads and the delivery tables keep
--- GitHub's own spelling. Both read every project and issue as their owner and answer only
--- whether the viewer may read the row.
+-- columns it reads hold: projects.default_repo by its check, and issues.repo by the check
+-- issues_repo_lower (20261130181114, validated in 20261130181127), so the read keeps issues_repo.
+-- pull_request_heads and the delivery tables keep GitHub's own spelling. Both read every project
+-- and issue as their owner and answer only whether the viewer may read the row.
 --
 -- Four more owner-run rules decide the rows whose rule reads another policy's table, so no
 -- policy reads such a table under row security (two policies that read each other's tables would

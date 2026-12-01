@@ -80,3 +80,44 @@ func TestAWritesUnheldLinksAreRetractedUnderItsEventWithoutBeingRead(t *testing.
 		t.Errorf("the write retracted %+v under its event, want %+v: each link of the named nodes it does not keep, and no link it keeps, excepts or found retracted, none of another node and no attribute", got, want)
 	}
 }
+
+// TestUnheldLinksExceptQuotesKinds (UnheldLinks): a kind in Except that holds a quote is compared
+// as a literal, not parsed as SQL, so only links of that kind are excepted and the rest are
+// retracted.
+func TestUnheldLinksExceptQuotesKinds(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	who := model.Actor{Kind: "user", ID: "alice"}
+	at := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+	const seeded, cause = int64(9600011), int64(9600012)
+	const block = "UNHELD-3/spec#b1"
+	const quotedKind = "bob's_link"
+	if _, err := database.Pool.Exec(ctx, `
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) values
+			('block', $1, $2, 'issue', 'UNHELD-31', now(), '{}', $3, true),
+			('block', $1, 'mentions', 'issue', 'UNHELD-32', now(), '{}', $3, true)`, block, quotedKind, seeded); err != nil {
+		t.Fatalf("seed the links: %v", err)
+	}
+	runInOneTransaction(t, database, "the retraction with a quoted excepted kind", func(ctx context.Context, tx pgx.Tx) error {
+		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			QueueCaused(b, Uncaused{Unheld: &UnheldLinks{
+				FromKind: "block", FromIDs: []string{block}, Except: []string{quotedKind},
+				At: at, Who: who,
+			}}, cause)
+			return nil
+		})
+	})
+	rows, err := database.Pool.Query(ctx, `
+		select kind || ' ' || to_id from graph_tuples
+		where source_event = $1 and not asserted order by seq`, cause)
+	if err != nil {
+		t.Fatalf("read the retractions: %v", err)
+	}
+	got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("scan the retractions: %v", err)
+	}
+	if want := []string{"mentions UNHELD-32"}; !slices.Equal(got, want) {
+		t.Errorf("retracted %v, want %v: the quoted kind is excepted and the unheld mention is retracted", got, want)
+	}
+}

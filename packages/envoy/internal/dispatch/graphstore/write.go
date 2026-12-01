@@ -137,10 +137,10 @@ func Counting(write Uncaused, appended *int64) Uncaused {
 // whose far end the writer does not see, which the request role's read of that side would leave
 // out, and which nothing of the request may read back. It is for a document's block index whose
 // statement in the store is stale: the links another release's version dropped
-// (refs.BlockIndexing). Except is written into the statement's text, from the writer's own
-// constants, so the planner can prove the partial predicate of the index the read walks; Kept is
-// read by each one's FromID, Kind, ToKind and ToID, and FromIDs in their order, which the
-// retractions follow, each node's in kind and far-end order.
+// (refs.BlockIndexing). Except is written into the statement's text as quoted literals, so the
+// planner can prove the partial predicate of the index the read walks; Kept is read by each one's
+// FromID, Kind, ToKind and ToID, and FromIDs in their order, which the retractions follow, each
+// node's in kind and far-end order.
 type UnheldLinks struct {
 	FromKind string
 	FromIDs  []string
@@ -720,7 +720,7 @@ func queueUnheld(b *store.WriteBatch, unheld UnheldLinks, cause *int64, appended
 	}
 	except := ""
 	for _, kind := range unheld.Except {
-		except += ` and t.kind <> '` + kind + `'`
+		except += ` and t.kind <> ` + store.QuoteLiteral(kind)
 	}
 	counted(b.QueueBuilt("retract the unheld links of "+unheld.FromKind+" nodes", `
 		insert into graph_tuples (`+tupleWriteColumns+`)
