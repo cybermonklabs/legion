@@ -1513,10 +1513,17 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		); diff != "" {
 			t.Errorf("bob's write answer for bare %s differs from bare %s: %s", hush.issue, nonexistent, diff)
 		}
-		// Bob reads back each comment, its outbound references, the issue's references, and the
-		// issue's events (including reference_changes) — each must match.
-		bareRead := bob(t, http.MethodGet, "/api/v1/comments/"+bareID, nil)
-		missingRead := bob(t, http.MethodGet, "/api/v1/comments/"+missingID, nil)
+		// Bob reads back each comment and its outbound references, each the same for either key,
+		// and the issue's references and events, which name nothing hidden. Among those events,
+		// each comment's comment.created is the same for either key, references_changed included:
+		// the write names the issue a bare key cites only when bob sees that issue. Every read must
+		// answer 200, since normalize answers 200 for any body.
+		readOK := func(target string) *httptest.ResponseRecorder {
+			t.Helper()
+			return w.asOK(t, rlsMember, http.MethodGet, target, nil, http.StatusOK)
+		}
+		bareRead := readOK("/api/v1/comments/" + bareID)
+		missingRead := readOK("/api/v1/comments/" + missingID)
 		if diff := allPublicDifference(
 			normalize(bareRead.Body.String(), bareID, hush.issue),
 			normalize(missingRead.Body.String(), missingID, nonexistent),
@@ -1524,8 +1531,8 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		); diff != "" {
 			t.Errorf("bob's read of his bare %s comment differs from bare %s: %s", hush.issue, nonexistent, diff)
 		}
-		bareOut := bob(t, http.MethodGet, "/api/v1/references?from="+url.QueryEscape("dispatch://"+open.issue+"/comment/"+bareID), nil)
-		missingOut := bob(t, http.MethodGet, "/api/v1/references?from="+url.QueryEscape("dispatch://"+open.issue+"/comment/"+missingID), nil)
+		bareOut := readOK("/api/v1/references?from=" + url.QueryEscape("dispatch://"+open.issue+"/comment/"+bareID))
+		missingOut := readOK("/api/v1/references?from=" + url.QueryEscape("dispatch://"+open.issue+"/comment/"+missingID))
 		if diff := allPublicDifference(
 			normalize(bareOut.Body.String(), bareID, hush.issue),
 			normalize(missingOut.Body.String(), missingID, nonexistent),
@@ -1533,10 +1540,47 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		); diff != "" {
 			t.Errorf("bob's outbound references for bare %s differ from bare %s: %s", hush.issue, nonexistent, diff)
 		}
-		bareRefs := bob(t, http.MethodGet, "/api/v1/issues/"+open.issue+"/references", nil)
+		bareRefs := readOK("/api/v1/issues/" + open.issue + "/references")
 		requireNothingHidden(t, "bob's issue references after bare "+hush.issue, bareRefs.Body.String(), hidden)
-		eventsRead := bob(t, http.MethodGet, "/api/v1/issues/"+open.issue+"/events", nil)
+		// The newest events first, so the page holds the two comments' events however long the
+		// issue's log has grown.
+		eventsRead := readOK("/api/v1/issues/" + open.issue + "/events?order=desc")
 		requireNothingHidden(t, "bob's issue events after bare "+hush.issue, eventsRead.Body.String(), hidden)
+		issueEvents := decodeBody[[]json.RawMessage](t, eventsRead)
+		// createdEvent is commentID's comment.created among bob's events.
+		createdEvent := func(commentID string) string {
+			t.Helper()
+			for _, event := range issueEvents {
+				var head struct {
+					Type    string `json:"type"`
+					Payload struct {
+						ID string `json:"id"`
+					} `json:"payload"`
+				}
+				if err := json.Unmarshal(event, &head); err != nil {
+					t.Fatalf("decode an event of %s: %v", open.issue, err)
+				}
+				if head.Type == "comment.created" && head.Payload.ID == commentID {
+					return string(event)
+				}
+			}
+			t.Fatalf("bob's events of %s hold no comment.created of %s: %s", open.issue, commentID, cutBody(eventsRead.Body.String()))
+			return ""
+		}
+		bareEvent, missingEvent := createdEvent(bareID), createdEvent(missingID)
+		if diff := allPublicDifference(
+			normalize(bareEvent, bareID, hush.issue),
+			normalize(missingEvent, missingID, nonexistent),
+			[]volatileMember{
+				{"id", "distinct events"},
+				{"seq", "distinct places in the issue's log"},
+				{"created_at", "distinct write times"},
+				{"payload.created_at", "distinct write times"},
+				{"payload.updated_at", "distinct write times"},
+			},
+		); diff != "" {
+			t.Errorf("bob's comment.created for bare %s differs from bare %s: %s\nthe event for bare %s: %s", hush.issue, nonexistent, diff, hush.issue, cutBody(bareEvent))
+		}
 	})
 }
 
