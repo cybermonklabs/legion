@@ -832,6 +832,10 @@ func migrateAllBut(t *testing.T, store *Store, versions ...int) {
 	}
 }
 
+// aboveMainsNewest is every migration version this release adds above main's newest, in version
+// order: the three the way-back tests leave out to build the store of the release before each.
+var aboveMainsNewest = []int{doneByChecksVersion, mergedNewWorkVersion, branchRefusalsVersion}
+
 // phaseRowOf is the phases row of role on issue, read through st as the record reads it, and the
 // zero row where it holds none (record.PhaseRowOf). The migration tests read a row through the
 // store they migrated and through one reopened as a daemon restart reopens it.
@@ -1243,7 +1247,7 @@ func TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan(t *testing.
 		// 20261129041016 keeps plus close_read, close_wait_publish and merge_read, and it must not
 		// name merge_holds_changed.
 		{"a database main migrated through 20261129140936", func(m migrations.Migration) bool {
-			return m.Version != doneByChecksVersion && m.Version != mergedNewWorkVersion && m.Version != branchRefusalsVersion
+			return !slices.Contains(aboveMainsNewest, m.Version)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

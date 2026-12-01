@@ -330,7 +330,7 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // the rows the release before cannot decode and keeps every other. Block B leaves the store exactly
 // as the release before migrated it, which is the store that release boots on: each column,
 // constraint, function, index and version recorded. The release before applies every embedded
-// migration but this one and the merged-new-work one above it, whose way back runs first and which
+// migration but this one and the two above it, whose way back runs first and which
 // changes this migration's table of defects. So the check the release before leaves on the outbox
 // is the removal of the merge holds' of 20261129041016, which block B puts back whole, and a
 // difference is what the block leaves of this migration, or what it takes of the release before.
@@ -343,6 +343,9 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	seedTheWait(t, store, "ACME")
 	blockA, blockB := doneByChecksWayBack(t)
 	conn := openWayBackConn(t, store)
+	if _, err := conn.run(t, wayBackOf(t, branchRefusalsVersion, branchRefusalsRelease), ""); err != nil {
+		t.Fatalf("run the way back of %s, which runs before this one: %v", branchRefusalsRelease, err)
+	}
 	if _, err := conn.run(t, wayBackOf(t, mergedNewWorkVersion, mergedNewWorkRelease), ""); err != nil {
 		t.Fatalf("run the way back of %s, which runs before this one: %v", mergedNewWorkRelease, err)
 	}
@@ -373,7 +376,7 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	}
 
 	before := emptyStore(t)
-	migrateAllBut(t, before, doneByChecksVersion, mergedNewWorkVersion)
+	migrateAllBut(t, before, doneByChecksVersion, mergedNewWorkVersion, branchRefusalsVersion)
 	if got, want := schemaShape(t, store), schemaShape(t, before); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
 		t.Fatalf("the store after the way back is not the store the release before migrated:\nit holds besides: %q\nit lacks: %q", extra, missing)
@@ -397,6 +400,9 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 		seedTheWait(t, store, "ACME")
 		seedTheWait(t, store, "OTHER")
 		conn := openWayBackConn(t, store)
+		if _, err := conn.run(t, wayBackOf(t, branchRefusalsVersion, branchRefusalsRelease), ""); err != nil {
+			t.Fatalf("run the way back of %s, which runs before this one: %v", branchRefusalsRelease, err)
+		}
 		if _, err := conn.run(t, wayBackOf(t, mergedNewWorkVersion, mergedNewWorkRelease), ""); err != nil {
 			t.Fatalf("run the way back of %s, which runs before this one: %v", mergedNewWorkRelease, err)
 		}
@@ -470,17 +476,17 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 
 // A database main migrated, upgraded with this release, ends at the schema a fresh database of
 // this release holds: each column, constraint, function, index and version recorded. This
-// migration and the two above it (merged_new_work and branch_refusals) are the versions main
-// lacks, and all three stand above every migration main carries, so the upgrade applies them last,
-// in version order, as a fresh
-// database does. Were it below a migration of main that writes one of the same objects, the fresh
+// migration and the two above it (merged_new_work and branch_refusals) are the versions main lacks,
+// and all three stand above every migration main carries, so the upgrade applies them last, in
+// version order, as a fresh database does. Were it below a migration of main that writes one of the
+// same objects, the fresh
 // database would end at main's text and the upgraded one at this migration's, and the two lines are
 // what this test prints.
 func TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase(t *testing.T) {
 	t.Parallel()
 	fresh := migratedStore(t)
 	upgraded := emptyStore(t)
-	migrateAllBut(t, upgraded, doneByChecksVersion, mergedNewWorkVersion, branchRefusalsVersion)
+	migrateAllBut(t, upgraded, aboveMainsNewest...)
 	if _, err := upgraded.Migrate(t.Context()); err != nil {
 		t.Fatalf("upgrade the database main migrated: %v", err)
 	}
@@ -525,7 +531,7 @@ func TestAKindListWithoutTheKindOfAWaitingRowFailsItsMigration(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := emptyStore(t)
-			migrateAllBut(t, store, doneByChecksVersion, mergedNewWorkVersion, branchRefusalsVersion)
+			migrateAllBut(t, store, aboveMainsNewest...)
 			if tc.waiting {
 				if err := queueRowOfKind(store, "retro_bound"); err != nil {
 					t.Fatalf("queue the waiting retro_bound row: %v", err)

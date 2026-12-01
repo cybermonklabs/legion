@@ -7,9 +7,10 @@
 -- primary key, so a second refused row of the same generation finds the first already recorded
 -- (record's RefuseBranch), and a later branch row of the issue clears its records
 -- (ClearBranchRefusals). Every database the upgrade finds holds none: no release before this one
--- ended a branch row on a refusal. It writes no list of a constraint: outbox_kind_check,
--- defects_kind_check and issues_phase_check stay as 20261130081102_merged_new_work wrote them, so
--- that migration's lists stay the last word on any database although this one sorts above it. The
+-- ended a branch row on a refusal. It writes no list of a constraint: outbox_kind_check and
+-- defects_kind_check stay as 20261130081102_merged_new_work wrote them, and issues_phase_check
+-- as 20261130081101_done_by_checks wrote it, so those lists stay the last word on any database
+-- although this one sorts above them. The
 -- notice kind branch-refused is a value of a notice row's payload, which no constraint lists.
 --
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends

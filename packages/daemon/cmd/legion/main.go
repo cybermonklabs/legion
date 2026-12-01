@@ -1371,7 +1371,7 @@ func branchRefusedLines(issues map[string]api.Issue) []string {
 			continue
 		}
 		lines = append(lines, fmt.Sprintf("  %s row %d, %s refused as %s at %s: %s",
-			key, refused.Row, refused.Write, refused.Kind, refused.At.UTC().Format(time.RFC3339), refused.Reason))
+			key, refused.Row, refused.Write, refused.Kind, refused.At.UTC().Format(time.RFC3339), terminalText(refused.Reason)))
 	}
 	if len(lines) == 0 {
 		return []string{"refused issue branches: none"}

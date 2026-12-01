@@ -34,10 +34,7 @@ const branchRefusalsRelease = "the release that ends a branch row GitHub refuses
 func TestTheWayBackOfBranchRefusals(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	store := emptyStore(t)
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	store := migratedStore(t)
 	queue := func(kind, issue, payload string) string {
 		return fmt.Sprintf(`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			values ('%s', '%s', '%s', 0, now(), '')`, kind, issue, payload)

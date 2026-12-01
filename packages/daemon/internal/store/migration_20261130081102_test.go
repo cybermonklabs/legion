@@ -81,7 +81,7 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 	}
 
 	released := emptyStore(t)
-	migrateAllBut(t, released, mergedNewWorkVersion)
+	migrateAllBut(t, released, mergedNewWorkVersion, branchRefusalsVersion)
 	releasedShape := schemaShape(t, released)
 	for _, tc := range []struct {
 		name  string
@@ -107,7 +107,11 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 			store := migratedStore(t)
 			execAll(t, store, doneByChecksIssue("ACME-1", "ACME-1", "done", "todo", 2, 2))
 			execAll(t, store, tc.seed...)
-			notices, err := openWayBackConn(t, store).run(t, block, "")
+			conn := openWayBackConn(t, store)
+			if _, err := conn.run(t, wayBackOf(t, branchRefusalsVersion, branchRefusalsRelease), ""); err != nil {
+				t.Fatalf("run the way back of %s, which runs before this one: %v", branchRefusalsRelease, err)
+			}
+			notices, err := conn.run(t, block, "")
 			if err != nil {
 				t.Fatalf("run the way back: %v", err)
 			}
@@ -155,12 +159,16 @@ func TestTheWayBackOfMergedNewWorkRunsAfterTheDoneByChecksBlocks(t *testing.T) {
 		t.Fatalf("run block B of the done-by-checks way back: %v", err)
 	}
 
+	if _, err := conn.run(t, wayBackOf(t, branchRefusalsVersion, branchRefusalsRelease), ""); err != nil {
+		t.Fatalf("run the way back of %s, which runs before this one: %v", branchRefusalsRelease, err)
+	}
+
 	if _, err := conn.run(t, wayBackOf(t, mergedNewWorkVersion, mergedNewWorkRelease), ""); err != nil {
 		t.Fatalf("run this release's way back after the done-by-checks blocks: %v", err)
 	}
 
 	released := emptyStore(t)
-	migrateAllBut(t, released, doneByChecksVersion, mergedNewWorkVersion)
+	migrateAllBut(t, released, doneByChecksVersion, mergedNewWorkVersion, branchRefusalsVersion)
 	if got, want := schemaShape(t, store), schemaShape(t, released); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
 		t.Fatalf("the store after the way back is not the store the release before done-by-checks migrated:\nit holds besides: %q\nit lacks: %q", extra, missing)

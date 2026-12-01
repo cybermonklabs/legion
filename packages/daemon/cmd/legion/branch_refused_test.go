@@ -1,10 +1,6 @@
 package main
 
 import (
-	"bytes"
-	"context"
-	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -24,12 +20,15 @@ func TestPlainStateNamesTheRefusedBranches(t *testing.T) {
 			Reason: "create the branch of LEGION-210: GitHub answered POST /git/refs with 403"}},
 		"LEGION-208": {Key: "LEGION-208", BranchRefused: &api.BranchRefusedView{Row: 121, Write: "move", Kind: "no-node-id", At: at,
 			Reason: "read the node id of acme/widgets: GitHub named none"}},
+		"LEGION-211": {Key: "LEGION-211", BranchRefused: &api.BranchRefusedView{Row: 150, Write: "create", Kind: "forbidden", At: at,
+			Reason: "create the branch of LEGION-211: GitHub answered\nwith 403"}},
 		"LEGION-209": {Key: "LEGION-209"},
 	}
 	want := []string{
-		"refused issue branches: 2",
+		"refused issue branches: 3",
 		"  LEGION-208 row 121, move refused as no-node-id at 2026-11-27T21:30:00Z: read the node id of acme/widgets: GitHub named none",
 		"  LEGION-210 row 140, create refused as forbidden at 2026-11-27T21:30:00Z: create the branch of LEGION-210: GitHub answered POST /git/refs with 403",
+		"  LEGION-211 row 150, create refused as forbidden at 2026-11-27T21:30:00Z: create the branch of LEGION-211: GitHub answered\\nwith 403",
 	}
 	if got := branchRefusedLines(refused); !slices.Equal(got, want) {
 		t.Fatalf("branchRefusedLines = %q, want %q", got, want)
@@ -41,19 +40,8 @@ func TestPlainStateNamesTheRefusedBranches(t *testing.T) {
 	served := `{"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
 		`"pendingStatusWrites":[],"issues":{"LEGION-208":{"key":"LEGION-208","generation":2,"phase":"admitted","status":"in_progress",` +
 		`"branchRefused":{"row":121,"write":"move","kind":"no-node-id","reason":"read the node id of acme/widgets: GitHub named none","at":"2026-11-27T21:30:00Z"}}}}`
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(served))
-	}))
-	defer server.Close()
-	t.Chdir(t.TempDir())
-	t.Setenv("LEGION_DAEMON_URL", server.URL)
-	t.Setenv("LEGION_ISSUE", "")
-	var out, errb bytes.Buffer
-	if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
-		t.Fatalf("legion state = %d, stderr %q", code, errb.String())
-	}
-	if line := want[0][:len("refused issue branches: ")] + "1\n" + want[1] + "\n"; !strings.Contains(out.String(), line) {
-		t.Fatalf("legion state printed %q, want the lines %q", out.String(), line)
+	out := plainStateOf(t, served)
+	if line := "refused issue branches: 1\n  LEGION-208 row 121, move refused as no-node-id at 2026-11-27T21:30:00Z: read the node id of acme/widgets: GitHub named none\n"; !strings.Contains(out, line) {
+		t.Fatalf("legion state printed %q, want the lines %q", out, line)
 	}
 }

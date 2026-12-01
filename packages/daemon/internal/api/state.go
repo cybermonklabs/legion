@@ -1081,11 +1081,11 @@ type Issue struct {
 // the outbox row, what it wrote (`create` or `move`), the refusal's kind, the row's error as the
 // row kept it, and when it was refused.
 type BranchRefusedView struct {
-	Row    int64     `json:"row"`
-	Write  string    `json:"write"`
-	Kind   string    `json:"kind"`
-	Reason string    `json:"reason"`
-	At     time.Time `json:"at"`
+	Row    int64              `json:"row"`
+	Write  record.BranchWrite `json:"write"`
+	Kind   string             `json:"kind"`
+	Reason string             `json:"reason"`
+	At     time.Time          `json:"at"`
 }
 
 // PodHoldView is one pod's standing hold as the state shows it (store.PodHold): Reason, the idle
