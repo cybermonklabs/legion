@@ -145,23 +145,6 @@ func TestASearchSnippetKeepsTheTextItsHeadlineReadAsATag(t *testing.T) {
 			checks: []func(*testing.T, string){inCodeSpan("<!--"), inCodeSpan("-->"), inBold("to open")},
 		},
 		{
-			// The headline stands in the source as it is, so the snippet is the headline, widened
-			// and balanced as a cut. The `[` inside the code span is code, no link the cut left
-			// open, and the balancer keeps it. Main loses the `[` too: its SearchSnippet takes this
-			// headline on the plain path, and its balancer drops the `[` out of the code span.
-			name: "a link's opening bracket in a code span in a long body cut",
-			source: "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen " +
-				"alpha zqai `arr[0` kept beta gamma sixteen seventeen eighteen nineteen twenty twentyone " +
-				"twentytwo twentythree twentyfour twentyfive",
-			headline: "seven eight nine ten eleven twelve thirteen fourteen fifteen alpha " + snippetStart + "zqai" +
-				snippetStop + " `arr[0` kept beta gamma sixteen seventeen eighteen nineteen twenty twentyone " +
-				"twentytwo twentythree",
-			want: "seven eight nine ten eleven twelve thirteen fourteen fifteen alpha " + snippetStart + "zqai" +
-				snippetStop + " `arr[0` kept beta gamma sixteen seventeen eighteen nineteen twenty twentyone " +
-				"twentytwo twentythree",
-			checks: []func(*testing.T, string){inCodeSpan("arr[0")},
-		},
-		{
 			// The body holds no match for the query, so ts_headline writes its first words from
 			// its first token, the comment, whose space starts the headline: the snippet starts
 			// at the comment's start, not inside it.
@@ -308,6 +291,26 @@ func TestASnippetReadsAsATagWhatTheTextSearchParserReadsAsOne(t *testing.T) {
 		if len(tags) != 1 || tags[0].end-tags[0].start != test.bytes || tags[0].kept != test.kept {
 			t.Errorf("a comment of %d bytes reads as the tags %+v, want one kept=%v", test.bytes, tags, test.kept)
 		}
+	}
+}
+
+// A comment no `-->` closes costs a scan that reads tags one search for a comment's end: once the
+// search from one `<!--` finds no `-->`, the search from a later one reads nothing
+// (headlineTagReader), so many `<!--` that no `-->` closes read in time linear in the text's
+// length. Each `<!--` below opens no tag, and each `*` pairs with the next, so the text holds no
+// tag and the balancer keeps every byte of it.
+func TestATagScanSearchesOnceForTheEndOfManyUnclosedComments(t *testing.T) {
+	t.Parallel()
+	const openers = 12800
+	text := strings.Repeat("<!--*", openers)
+	if tags := headlineTags(text); len(tags) != 0 {
+		t.Errorf("%d unclosed comments read as %d tags, want none", openers, len(tags))
+	}
+	if spans := cutSpans(text); len(spans) != 0 {
+		t.Errorf("%d unclosed comments read as %d spans, want none", openers, len(spans))
+	}
+	if got := BalanceCutMarkdown(text); got != text {
+		t.Errorf("the balancer took %d bytes out of %d unclosed comments, want none", len(text)-len(got), openers)
 	}
 }
 

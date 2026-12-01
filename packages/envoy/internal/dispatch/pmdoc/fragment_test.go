@@ -88,6 +88,38 @@ func TestAFragmentCutInsideACodeSpanDropsTheOpenBacktick(t *testing.T) {
 	balanced(t, "Before the cut `dispatch-deploy.y", "Before the cut dispatch-deploy.y")
 }
 
+// A leftover between two code spans stays where taking it out would join the closing backtick of
+// the one and the opening backticks of the other into one run, which closes neither span. What
+// counts is the text kept before the leftover, so of two leftovers side by side between the spans
+// the first goes and the second stays.
+func TestALeftoverStaysWhereTakingItOutWouldJoinTwoRunsOfBackticks(t *testing.T) {
+	t.Parallel()
+	balanced(t, "see `x`*``y`` z", "see `x`*``y`` z")
+	balanced(t, "see `x`*_``y`` z", "see `x`_``y`` z")
+}
+
+// Outside a code span a backtick after an odd number of backslashes is escaped, as CommonMark reads
+// it: it is literal, and a run that starts with one opens a code span with the backticks after it
+// alone. Inside a code span a backslash is literal and escapes nothing.
+func TestACutReadsABackslashBeforeABacktickAsCommonMarkDoes(t *testing.T) {
+	t.Parallel()
+	// The escaped backtick opens no code span, so the `**` is a leftover. The last backtick then
+	// opens a span the cut took the closer of, and with no prose after it it goes too.
+	balanced(t, "\\`a **b` c", "\\`a b c")
+	balanced(t, "\\`a **b` c d", "\\`a b` c d")
+	// Two backslashes are one escaped backslash, which escapes nothing.
+	balanced(t, "\\\\`a **b` c", "\\\\`a **b` c")
+	// A run that starts with an escaped backtick opens with the rest, which the next run of their
+	// length closes, not the next run of the whole run's length.
+	balanced(t, "\\``a **b` c", "\\``a **b` c")
+	balanced(t, "\\```a`` **b``` c", "\\```a`` b c")
+	// The backslash inside `a\` escapes nothing, so the code span ends at its backtick and the
+	// `**` after it is a leftover.
+	balanced(t, "`a\\` **b c", "`a\\` b c")
+	// An escaped backtick at the fragment's end opens nothing, so it is no span the cut opened.
+	balanced(t, "foo \\`bar", "foo \\`bar")
+}
+
 // The sentinels ts_headline writes around what a search matched (search.go's markStart and
 // markEnd), and CORE-1 as it marks a search for CORE-1: word by word (webMarkedCore1).
 const (

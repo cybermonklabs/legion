@@ -106,6 +106,38 @@ func TestDisplaySnippetJSONMarksWhatTheQueryMatched(t *testing.T) {
 	}
 }
 
+// An empty sentinel is none: it cuts nothing, so a snippet read with one comes back with its text
+// whole and the other sentinel taken out. An empty start opens no highlight, and an empty stop
+// closes none.
+func TestDisplaySnippetJSONReadsAnEmptySentinelAsNone(t *testing.T) {
+	t.Parallel()
+	const start, stop = "\uE000", "\uE001"
+	for _, test := range []struct {
+		name, markdown, start, stop string
+		highlighted                 []string
+	}{
+		{name: "an empty start", markdown: "Keep the " + stop + "astrolabe here", stop: stop},
+		{
+			name:        "an empty stop",
+			markdown:    "Keep the " + start + "astrolabe here",
+			start:       start,
+			highlighted: []string{"astrolabe here"},
+		},
+		{name: "both empty", markdown: "Keep the astrolabe here"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tree := DisplaySnippetJSON(test.markdown, test.start, test.stop)
+			text, highlighted := readHTMLSnippet(t, tree)
+			if text != "Keep the astrolabe here" {
+				t.Errorf("the snippet %q reads %q, want its text without the sentinel: %s", test.markdown, text, tree)
+			}
+			if !slices.Equal(highlighted, test.highlighted) {
+				t.Errorf("the snippet %q highlights %q, want %q: %s", test.markdown, highlighted, test.highlighted, tree)
+			}
+		})
+	}
+}
+
 // A headline the window cut is balanced by SearchSnippet before DisplaySnippetJSON reads it, so
 // the palette is shown no delimiter the parser would have paired across the cut. The headline is
 // ts_headline's for this source (fragment_test.go, "a long body cut in the middle of prose").

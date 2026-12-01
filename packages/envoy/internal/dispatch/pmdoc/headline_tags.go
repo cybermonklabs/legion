@@ -116,10 +116,11 @@ func placeTaggedHeadline(headline, plain, source, start, stop string) (placed st
 	return rebuilt.String(), at, end, true
 }
 
-// headlineTags is every tag the default parser reads in source, in order (headlineTagEnd at each
-// `<` outside a tag), each with where it stands in the view.
+// headlineTags is every tag the default parser reads in source, in order (headlineTagReader's
+// tagEnd at each `<` outside a tag), each with where it stands in the view.
 func headlineTags(source string) []headlineTag {
 	var tags []headlineTag
+	reader := newHeadlineTagReader(source)
 	// taken is how many more bytes the source holds than the view, up to at.
 	at, taken := 0, 0
 	for {
@@ -128,7 +129,7 @@ func headlineTags(source string) []headlineTag {
 			return tags
 		}
 		at += next
-		end := headlineTagEnd(source, at)
+		end := reader.tagEnd(at)
 		if end < 0 {
 			// The `<` opens no tag and is blank text; the next `<` may open one.
 			at++
@@ -173,7 +174,25 @@ func headlineSourceOffset(tags []headlineTag, at int, late bool) int {
 	return at + taken
 }
 
-// headlineTagEnd is where the tag the default parser reads at source[at], a `<`, ends: the
+// headlineTagReader reads the tags the default parser reads in source, one `<` at a time
+// (tagEnd), for a scan from the left that steps past each tag it reads. A comment runs to the
+// first `-->` past its `<!--`, and once no `-->` follows an offset none follows a later one, so the
+// reader keeps the offset it first found none from and never searches past it again: however
+// many `<!--` the source holds that no `-->` closes, the search for comments' ends reads each byte
+// of the source once at most.
+type headlineTagReader struct {
+	source string
+	// uncommented is an offset from which on the source holds no `-->`: the source's end until a
+	// search for a comment's end finds none.
+	uncommented int
+}
+
+// newHeadlineTagReader is a reader of the tags in source that has searched nothing yet.
+func newHeadlineTagReader(source string) headlineTagReader {
+	return headlineTagReader{source: source, uncommented: len(source)}
+}
+
+// tagEnd is where the tag the default parser reads at source[at], a `<`, ends: the
 // offset past its last byte, or -1 when the parser reads no tag there and the `<` is blank text.
 // It is TPS_InTagFirst and the states that state pushes. Each of them pops at the end of the
 // text, so a tag the text ends inside is no tag, with one exception: a text that ends right after
@@ -184,7 +203,8 @@ func headlineSourceOffset(tags []headlineTag, at int, late bool) int {
 // (measured: ts_debug('english', E'a b <a t="\\x') reads only `a`, ` `, `b` and ` `). The port
 // answers no tag there too, and the snippet does not change for it, since the headline ends
 // before that `<`.
-func headlineTagEnd(source string, at int) int {
+func (reader *headlineTagReader) tagEnd(at int) int {
+	source := reader.source
 	next := at + 1
 	if next >= len(source) {
 		return -1
@@ -204,7 +224,7 @@ func headlineTagEnd(source string, at int) int {
 			// TPS_InCloseCommentLast: the comment ends at TPS_InCommentEnd, the first `-->`
 			// past its `<!--`. The dashes of the opener are no part of a closer, so `<!-->` and
 			// `<!--->` do not close the comment they open.
-			if closer := indexFrom(source, "-->", next+3); closer >= 0 {
+			if closer := reader.commentCloser(next + 3); closer >= 0 {
 				return closer + len("-->")
 			}
 		case next+1 < len(source) && (source[next+1] == 'D' || source[next+1] == 'd'):
@@ -219,6 +239,20 @@ func headlineTagEnd(source string, at int) int {
 		return headlineTagName(source, next+1)
 	}
 	return -1
+}
+
+// commentCloser is where the first `-->` at or after from starts, or -1 when none does. A search
+// that finds none moves uncommented back to from, and a search from uncommented or past it reads
+// nothing.
+func (reader *headlineTagReader) commentCloser(from int) int {
+	if from >= reader.uncommented {
+		return -1
+	}
+	closer := indexFrom(reader.source, "-->", from)
+	if closer < 0 {
+		reader.uncommented = from
+	}
+	return closer
 }
 
 // headlineTagName is where a tag ends read from offset inside its name (TPS_InTagName). The name

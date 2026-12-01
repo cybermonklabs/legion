@@ -326,25 +326,30 @@ func stripSentinels(value, start, stop string) string {
 
 // sentinelRuns cuts a string into the runs its sentinels bound, in order (next), and says of each
 // whether it lies between a start and a stop. The sentinels themselves are dropped, and a run with
-// nothing in it is never answered, so a string that is one sentinel answers no run. inside is
-// whether the walk is inside a highlight before the next run, and so, once the string is used up,
-// whether it leaves inside one. Both run builders cut with it (appendHighlightRuns,
-// appendHTMLHighlightRuns), each making only its own node of a run, so the two cut alike.
+// nothing in it is never answered, so a string that is one sentinel answers no run. An empty
+// sentinel is none and cuts nothing: an empty start opens no highlight, and an empty stop closes
+// none. inside is whether the walk is inside a highlight before the next run, and so, once the
+// string is used up, whether it leaves inside one. Both run builders cut with it
+// (appendHighlightRuns, appendHTMLHighlightRuns), each making only its own node of a run, so the
+// two cut alike.
 type sentinelRuns struct {
 	rest, start, stop string
 	inside            bool
 }
 
 // next answers the next run and whether it lies inside a highlight, or false for ok once the
-// string is used up.
+// string is used up. It never searches for an empty sentinel, which stands at every offset, so
+// each turn of its loop takes at least one byte off rest.
 func (runs *sentinelRuns) next() (run string, inside, ok bool) {
 	for runs.rest != "" {
 		at, sentinel := len(runs.rest), ""
-		if found := strings.Index(runs.rest, runs.start); found >= 0 {
-			at, sentinel = found, runs.start
-		}
-		if found := strings.Index(runs.rest, runs.stop); found >= 0 && found < at {
-			at, sentinel = found, runs.stop
+		for _, mark := range [...]string{runs.start, runs.stop} {
+			if mark == "" {
+				continue
+			}
+			if found := strings.Index(runs.rest, mark); found >= 0 && found < at {
+				at, sentinel = found, mark
+			}
 		}
 		run, inside = runs.rest[:at], runs.inside
 		runs.rest = runs.rest[at+len(sentinel):]
