@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -11,11 +10,14 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // BenchmarkReap times one interest reaper pass over n live sessions, each with an interest and a
@@ -38,20 +40,22 @@ func benchmarkReap(b *testing.B, n, stopped int) {
 	if err != nil {
 		b.Fatalf("connect bus: %v", err)
 	}
-	b.Cleanup(client.Close)
+	b.Cleanup(func() { bustest.Close(b, client) })
 	quiet := slog.New(slog.DiscardHandler)
 	registry, err := store.Open(b.Context(), client.Conn, store.WithReplicas(1), store.WithLogger(quiet))
 	if err != nil {
 		b.Fatalf("open registry: %v", err)
 	}
 	b.Cleanup(registry.StopWatch)
-	sessions, err := session.OpenSessionRegistry(b.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionLogger(quiet))
+	// Every session stays live through every pass on a clock that stands still, however long the
+	// benchmark runs, so each pass reaps nothing.
+	sessions, err := session.OpenSessionRegistry(b.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionLogger(quiet),
+		session.WithSessionClock(clocktest.New(time.Now()).Now))
 	if err != nil {
 		b.Fatalf("open session registry: %v", err)
 	}
 	b.Cleanup(sessions.StopWatch)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
+	ctx := testwait.Context(b)
 	if err := registry.WaitForCacheReady(ctx); err != nil {
 		b.Fatalf("interest cache not ready: %v", err)
 	}
