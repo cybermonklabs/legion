@@ -92,7 +92,7 @@ func registerAs(t *testing.T, known *session.KnownSessions, principal string, se
 // none, its records notwithstanding, since nothing says its successors are its principal's.
 func TestTheSuccessorsRouteNamesTheSessionsThatReplacedASession(t *testing.T) {
 	t.Parallel()
-	client := setupPublishTestClient(t, unmovedBusClock(), bus.WithPublishAcknowledgementClock(unmovedClock()))
+	client := setupPublishTestClient(t, startGuardAtGiveUp(t), bus.WithPublishAcknowledgementClock(unmovedClock()))
 	known := openKnownSessionsOn(t, client.Conn, time.Now, session.WithKnownSessionServeWait(untilGiveUp(t)))
 	const replaced, unrecorded = "ses_successors_route_replaced", "ses_successors_route_unrecorded"
 	registerAs(t, known, "", replaced, "ses_successors_route_a", "ses_successors_route_b")
@@ -132,7 +132,7 @@ func TestTheSuccessorsRouteNamesTheSessionsThatReplacedASession(t *testing.T) {
 // one beside no successor (beyond, whom nobody replaced).
 func TestTheSuccessorsRouteFollowsAChainOfOnePrincipal(t *testing.T) {
 	t.Parallel()
-	client := setupPublishTestClient(t, unmovedBusClock(), bus.WithPublishAcknowledgementClock(unmovedClock()))
+	client := setupPublishTestClient(t, startGuardAtGiveUp(t), bus.WithPublishAcknowledgementClock(unmovedClock()))
 	known := openKnownSessionsOn(t, client.Conn, time.Now, session.WithKnownSessionServeWait(untilGiveUp(t)))
 	const (
 		first, heir, spare, grandheir = "ses_chain_first", "ses_chain_heir", "ses_chain_spare", "ses_chain_grandheir"
@@ -173,7 +173,7 @@ func TestTheSuccessorsRouteFollowsAChainOfOnePrincipal(t *testing.T) {
 // reached as the whole list; the control is the session one before the end, which has one.
 func TestTheSuccessorsRouteFollowsAChainOfAnyLength(t *testing.T) {
 	t.Parallel()
-	client := setupPublishTestClient(t, unmovedBusClock(), bus.WithPublishAcknowledgementClock(unmovedClock()))
+	client := setupPublishTestClient(t, startGuardAtGiveUp(t), bus.WithPublishAcknowledgementClock(unmovedClock()))
 	known := openKnownSessionsOn(t, client.Conn, time.Now, session.WithKnownSessionServeWait(untilGiveUp(t)))
 	chain := make([]string, 11)
 	for i := range chain {
@@ -214,7 +214,7 @@ func TestTheSuccessorsRouteFollowsAChainOfAnyLength(t *testing.T) {
 // the control is Dispatch's read, which names it.
 func TestTheSuccessorsRouteNamesThePrincipalToDispatchAlone(t *testing.T) {
 	t.Parallel()
-	client := setupPublishTestClient(t, unmovedBusClock(), bus.WithPublishAcknowledgementClock(unmovedClock()))
+	client := setupPublishTestClient(t, startGuardAtGiveUp(t), bus.WithPublishAcknowledgementClock(unmovedClock()))
 	known := openKnownSessionsOn(t, client.Conn, time.Now, session.WithKnownSessionServeWait(untilGiveUp(t)))
 	const replaced, heir = "ses_successors_principal_replaced", "ses_successors_principal_heir"
 	registerAs(t, known, "person:ada@example.com", replaced, heir)
@@ -255,7 +255,7 @@ func TestTheSuccessorsRouteNamesThePrincipalToDispatchAlone(t *testing.T) {
 // open, which names the successor.
 func TestTheSuccessorsRouteNamesNoneWhileTheKnownSessionBucketIsNotOpen(t *testing.T) {
 	t.Parallel()
-	client := setupPublishTestClient(t, unmovedBusClock(), bus.WithPublishAcknowledgementClock(unmovedClock()))
+	client := setupPublishTestClient(t, startGuardAtGiveUp(t), bus.WithPublishAcknowledgementClock(unmovedClock()))
 	known := openKnownSessionsOn(t, client.Conn, time.Now, session.WithKnownSessionServeWait(untilGiveUp(t)))
 	const replaced, heir = "ses_successors_shut_replaced", "ses_successors_shut_heir"
 	registerAs(t, known, "example-fleet", replaced, heir)
@@ -289,7 +289,7 @@ func TestTheSuccessorsRouteNamesNoneWhileTheKnownSessionBucketIsNotOpen(t *testi
 func TestTheSuccessorsRouteAnswersAnUnansweredReadWith503(t *testing.T) {
 	t.Parallel()
 	relay := startListenerRelay(t, testnats.URL(t))
-	client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1), answeredRequests(t), unmovedBusClock(), bus.WithPublishAcknowledgementClock(unmovedClock()))
+	client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithPublishAcknowledgementClock(unmovedClock()))
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
@@ -330,7 +330,7 @@ func TestTheSuccessorsRouteAnswersAnUnansweredReadWith503(t *testing.T) {
 // control is the same read through the routes with no edge hold, which names both.
 func TestAnEdgeNamesOnlyTheSuccessorsOfTheTokensProjects(t *testing.T) {
 	t.Parallel()
-	rig := newEdgeRigServingWith(t, edgeTestProjects(t), []bus.ConnectOption{unmovedBusClock()})
+	rig := newEdgeRigServingWith(t, edgeTestProjects(t), []bus.ConnectOption{startGuardAtGiveUp(t)})
 	const reader, priv, infra, replaced = "ses_edge_successors_reader", "ses_edge_successors_priv", "ses_edge_successors_infra", "ses_edge_successors_replaced"
 	token := rig.personToken(reader, "PRIV")
 	requireStatus(t, rig.subscribe(t, token, reader), http.StatusOK, "the reader's registration")

@@ -80,7 +80,7 @@ func reportWakes(t *testing.T, d *listenerDeps) *natsgo.Subscription {
 // its wake is raised.
 func TestReleasedAgentsSendIsHandedToItsDaemonAndRaisesNoWake(t *testing.T) {
 	t.Parallel()
-	rig := newKnownSessionRig(t, unmovedBusClock())
+	rig := newKnownSessionRig(t, startGuardAtGiveUp(t))
 	const released, unnamed = "ses_released_send", "ses_unnamed_send"
 	entry := legionAgentEntry(released, "INFRA-204", "tester")
 	agents := withLegionAgent(t, rig.deps, entry, legionagents.WithReadWait(untilGiveUp(t)), legionagents.WithOpenWait(untilGiveUp(t)))
@@ -127,7 +127,7 @@ func TestReleasedAgentsSendIsHandedToItsDaemonAndRaisesNoWake(t *testing.T) {
 // first holder, 202 kept unclaimed, and its wake is raised.
 func TestReleasedRolesPublishIsHandedToItsDaemonAndRaisesNoWake(t *testing.T) {
 	t.Parallel()
-	d, client := heldKeptRoleDeps(t)
+	d, client := answeredKeptRoleDeps(t)
 	const released = "ses_released_publish"
 	entry := legionAgentEntry(released, "INFRA-207", "reviewer")
 	role := entry.RoleToken
@@ -172,7 +172,7 @@ func TestReleasedRolesPublishIsHandedToItsDaemonAndRaisesNoWake(t *testing.T) {
 // is refused 404 with nothing kept, as a role publish that names none is, and its wake is raised.
 func TestReleasedRolesMarkedSendIsHandedToItsDaemonAndRaisesNoWake(t *testing.T) {
 	t.Parallel()
-	rig := newKnownSessionRig(t, unmovedBusClock())
+	rig := newKnownSessionRig(t, startGuardAtGiveUp(t))
 	const principal = "system:serviceaccount:dispatch:example-dispatch"
 	useDispatchPrincipal(rig.deps, principal)
 	const released = "ses_released_marked"

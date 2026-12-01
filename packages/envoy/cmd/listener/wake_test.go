@@ -147,7 +147,7 @@ func TestEveryWakeReportCrossesTheBusOnceThoughTheStreamAcknowledgesItLate(t *te
 // and reads what crossed the bus on a core subscriber of readURL, one message for each report.
 func requireEveryWakeReportCrossesTheBus(t *testing.T, clientURL, readURL string, around func(report int, publish func())) {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{clientURL}, bus.WithReplicas(1), answeredRequests(t), unmovedBusClock(), bus.WithPublishAcknowledgementClock(unmovedClock()))
+	client, err := bus.ConnectOwningStream([]string{clientURL}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithPublishAcknowledgementClock(unmovedClock()))
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}
@@ -295,7 +295,7 @@ func requireAWakeReportIsRetriedUntilTheBusTakesIt(t *testing.T, clientURL, url 
 	// The stream arrives only once the first attempt has ended, as a reconnect or a deployment's
 	// first reconcile brings it back: a report published once, however long its own bound, is gone
 	// by then, and only a retry still has it to send.
-	owner, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), unmovedBusClock())
+	owner, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t))
 	if err != nil {
 		t.Fatalf("create the stream: %v", err)
 	}
@@ -344,11 +344,11 @@ func requireAWakeReportIsRetriedUntilTheBusTakesIt(t *testing.T, clientURL, url 
 // on a clock nothing moves too: its attempt's bound, its budget, its wait before a retry and the
 // client's acknowledgement wait never end, so the refusal is what answers the publish
 // (bus.ErrPublishDenied), and a report that waited for any of them instead would never return and
-// the shared wait fails it. The admin's client that creates the stream runs its own timers, its
-// start's hang guard among them, on a clock nothing moves as well (unmovedBusClock).
+// the shared wait fails it. The admin's client that creates the stream takes the time left to the
+// shared give-up as its start's hang guard (startGuardAtGiveUp) and keeps its own clock.
 func TestAWakeReportTheGrantRefusesIsGivenUpAtOnce(t *testing.T) {
 	t.Parallel()
-	client := deniedGrantClientOwnedWith(t, []bus.ConnectOption{unmovedBusClock()}, []bus.ConnectOption{bus.WithPublishAcknowledgementClock(unmovedClock())}, bus.LegionWakeTopic)
+	client := deniedGrantClientOwnedWith(t, []bus.ConnectOption{startGuardAtGiveUp(t)}, []bus.ConnectOption{bus.WithPublishAcknowledgementClock(unmovedClock())}, bus.LegionWakeTopic)
 	logs := &lockedBuffer{}
 	lifetime, stopListener := context.WithCancel(context.Background())
 	t.Cleanup(stopListener)
@@ -381,7 +381,7 @@ func TestAWakeReportTheGrantRefusesIsGivenUpAtOnce(t *testing.T) {
 func TestWakeReportsEndWithTheListenerAndAreCappedInFlight(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), unmovedBusClock())
+	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t))
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}

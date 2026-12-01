@@ -38,15 +38,14 @@ func sessionDirectGetDenied(deny ...string) string {
 // and its window (legionHandoff.clock, listenerDeliveryHandlerConfig.handoffGiveUpClock) run on
 // clocks nothing moves too, and the registry store opens with handoffRegistryOptions: its
 // listings' scan idle bound on a clock nothing moves, and the time left to the shared give-up as
-// the JetStream MaxWait of each get and put it makes. The client's JetStream requests wait to the
-// shared give-up too (answeredRequests), and its own timers, its start's hang guard and those of
-// the buckets opened on it among them, run on a clock nothing moves (unmovedBusClock): the rig
-// reloads the server's grant, which keeps every connection.
+// the JetStream MaxWait of each get and put it makes. The client's JetStream requests and its
+// start's hang guard wait to the shared give-up too (answeredRequests, startGuardAtGiveUp), and it
+// keeps its own clock.
 func unreadHandoffRig(t *testing.T, sessionID string, named bool, deny ...string) (*bus.Client, listenerDeliveryHarness, *clocktest.Fake) {
 	t.Helper()
 	server, uri := testnats.StartConfig(t, listenerGrant(), []string{"-js"}, false)
 	uri = asListenerUser(t, uri)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), unmovedBusClock(), bus.WithPublishAcknowledgementClock(unmovedClock()))
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithPublishAcknowledgementClock(unmovedClock()))
 	if err != nil {
 		t.Fatalf("connect the listener's user: %v", err)
 	}

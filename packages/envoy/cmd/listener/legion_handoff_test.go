@@ -47,11 +47,11 @@ type handoffRig struct {
 // newHandoffRig builds a handoffRig. liveWindow is how long a registration counts as live, so a
 // test can put a session that is unresponsive but not gone. Its interest and session registries
 // and its Legion agent registry store take the time left to the shared give-up (untilGiveUp), and
-// so do the JetStream requests of its bus client (answeredRequests), whose own timers run on a
-// clock nothing moves (unmovedBusClock): no row of it drives one.
+// so do the JetStream requests and the start's hang guard of its bus client (answeredRequests,
+// startGuardAtGiveUp), which keeps its own clock.
 func newHandoffRig(t *testing.T, liveWindow time.Duration) *handoffRig {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1), answeredRequests(t), unmovedBusClock())
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t))
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}
@@ -284,7 +284,7 @@ func TestARepeatedHandOffIsAnsweredDuplicate(t *testing.T) {
 		t.Fatalf("a send under another key answered %+v, want no duplicate", other)
 	}
 
-	d, client := heldKeptRoleDeps(t)
+	d, client := answeredKeptRoleDeps(t)
 	withFinishedHandoff(t, d)
 	publish := func() listenerwire.PublishResponse {
 		t.Helper()
@@ -393,7 +393,7 @@ func TestARepeatOfAHandOffIsAnsweredWithTheHandOffTheStreamHolds(t *testing.T) {
 		})
 	})
 	t.Run("role publish", func(t *testing.T) {
-		d, client := heldKeptRoleDeps(t)
+		d, client := answeredKeptRoleDeps(t)
 		withFinishedHandoff(t, d)
 		requireRepeatsAnswered(t, func(sender, message string, keyTaken bool) handedRepeatAnswer {
 			t.Helper()
@@ -772,27 +772,26 @@ func answeredRequests(t testing.TB) bus.ConnectOption {
 	return bus.WithRequestWait(untilGiveUp(t))
 }
 
-// unmovedBusClock is bus.WithClock(unmovedClock()): a bus client's own timers on a clock nothing
-// moves, for a client a row needs answered whose other clock-driven timers (the back-off between
-// recovery attempts, the re-check of a send waiting for its connection, Drain's deadline, the
-// connection's life check and the deadlines the bus arms itself) no row of that client needs to
-// fire. The start's hang guard is one of those timers, armed at the client's ensure of the stream
-// and at each bucket opened on its connection (bus's startHangGuard, 36 s): on this clock it never
-// passes, so a start whose server never answers sends its request again until the test binary's
-// -timeout, which names the row but not the wait. A client whose row drives one of the other
-// timers keeps its clock.
-func unmovedBusClock() bus.ConnectOption {
-	return bus.WithClock(unmovedClock())
+// startGuardAtGiveUp is bus.WithStartHangGuard(untilGiveUp(t)): the start's hang guard of a bus
+// client a row needs answered, the time left to the shared give-up in place of the bus's 36 s
+// (startHangGuard), a margin a loaded runner can pass. The guard bounds each step of a start that
+// waits on the cluster: the client's ensure of the stream, the open of each bucket on its
+// connection (bus.EnsureKeyValue) and each step of its keeper's passes. It runs on the client's
+// own clock, which the client keeps, so a start whose server never answers ends at the give-up with
+// the guard's error naming the request that drew no answer, and every other timer of the client
+// runs as the row set it. The span is read once, as the client connects, so a step armed later can
+// run past the give-up by that much, where the test binary's -timeout still ends it.
+func startGuardAtGiveUp(t testing.TB) bus.ConnectOption {
+	return bus.WithStartHangGuard(untilGiveUp(t))
 }
 
-// heldSessionStores is setupSessionsTest with nothing seeded, for a row of this issue's files: its
-// interest and session registries take the time left to the shared give-up (untilGiveUp), and the
-// bus client they are opened on waits that long for its JetStream requests too
-// (setupPublishTestClient) and runs its own timers, its start's hang guard and those of the two
-// buckets among them, on a clock nothing moves (unmovedBusClock).
-func heldSessionStores(t *testing.T) (*store.Registry, *session.SessionRegistry) {
+// answeredSessionStores is setupSessionsTest with nothing seeded, for a row of this issue's files:
+// its interest and session registries take the time left to the shared give-up (untilGiveUp), and
+// the bus client they are opened on (setupPublishTestClient) takes it as its JetStream request
+// wait and as its start's hang guard (startGuardAtGiveUp), which the two buckets' opens arm.
+func answeredSessionStores(t *testing.T) (*store.Registry, *session.SessionRegistry) {
 	t.Helper()
-	client := setupPublishTestClient(t, unmovedBusClock())
+	client := setupPublishTestClient(t, startGuardAtGiveUp(t))
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
@@ -806,13 +805,13 @@ func heldSessionStores(t *testing.T) (*store.Registry, *session.SessionRegistry)
 	return registry, sessions
 }
 
-// heldKeptRoleDeps is keptRoleDeps for a row of this issue's files: its routes' bus client
-// (setupPublishTestClient) and the one its stores are opened on (heldSessionStores) each run their
-// own timers, their starts' hang guards among them, on a clock nothing moves (unmovedBusClock).
-func heldKeptRoleDeps(t *testing.T) (*listenerDeps, *bus.Client) {
+// answeredKeptRoleDeps is keptRoleDeps for a row of this issue's files: its routes' bus client
+// (setupPublishTestClient) and the one its stores are opened on (answeredSessionStores) each take
+// the time left to the shared give-up as their start's hang guard (startGuardAtGiveUp).
+func answeredKeptRoleDeps(t *testing.T) (*listenerDeps, *bus.Client) {
 	t.Helper()
-	client := setupPublishTestClient(t, unmovedBusClock())
-	registry, sessions := heldSessionStores(t)
+	client := setupPublishTestClient(t, startGuardAtGiveUp(t))
+	registry, sessions := answeredSessionStores(t)
 	return withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions}), client
 }
 

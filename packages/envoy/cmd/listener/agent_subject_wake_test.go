@@ -779,10 +779,8 @@ func (d *aloneDeliveries) awaitSeen(t *testing.T, n int) {
 // reporter's (wakeReporter.clock: each report's budget, its attempts' bounds and the waits between
 // them, publishWakeReport) and a client's bound on the stream's acknowledgement of a stored publish
 // (bus.WithPublishAcknowledgementClock, the bus's publishBound) never end, so a row reads what the
-// stream stored, and the answer the handler sent, however late the acknowledgement comes. A client
-// a row needs answered whose own timers no row of it needs to fire runs those on it too
-// (unmovedBusClock), the start's hang guard among them. A row that needs one of those bounds to
-// end moves a fake of its own past it, or runs on clock.Real.
+// stream stored, and the answer the handler sent, however late the acknowledgement comes. A
+// row that needs one of those bounds to end moves a fake of its own past it, or runs on clock.Real.
 func unmovedClock() *clocktest.Fake {
 	return clocktest.New(time.Unix(0, 0))
 }
@@ -899,21 +897,20 @@ func sessionReadDenied() string {
 // report the handler stores (lateAcknowledgement) while the handler's reads, its answers and the
 // test's own reads go over the harness's connection. The second client's bus bound runs on a
 // clock nothing moves, so the hold measures the handler's own bound on the report's one attempt
-// (wakeReportAttempt) and nothing else. Both clients' JetStream requests wait to the shared
-// give-up (answeredRequests), and their own timers, their starts' hang guards among them, run on a
-// clock nothing moves (unmovedBusClock). It returns the harness, its client, the proxy and a reader
-// of the consumers' answers.
+// (wakeReportAttempt) and nothing else. Both clients' JetStream requests and their starts' hang
+// guards wait to the shared give-up (answeredRequests, startGuardAtGiveUp), and each keeps its own
+// clock. It returns the harness, its client, the proxy and a reader of the consumers' answers.
 func lateAcknowledgementRig(t *testing.T) (listenerDeliveryHarness, *bus.Client, *testnats.Proxy, *ackWatch) {
 	t.Helper()
 	_, uri := testnats.StartConfig(t, listenerGrant(), []string{"-js"}, false)
 	uri = asListenerUser(t, uri)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), unmovedBusClock())
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t))
 	if err != nil {
 		t.Fatalf("connect the listener's user: %v", err)
 	}
 	t.Cleanup(client.Close)
 	proxy := testnats.StartProxy(t, uri)
-	publisher, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1), answeredRequests(t), unmovedBusClock(),
+	publisher, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
 		bus.WithPublishAcknowledgementClock(clocktest.New(time.Unix(0, 0))))
 	if err != nil {
 		t.Fatalf("connect the listener's publishing client through the proxy: %v", err)
@@ -1222,7 +1219,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		t.Parallel()
 		server, uri := testnats.StartConfig(t, listenerGrant(bus.LegionWakeTopic), []string{"-js"}, false)
 		uri = asListenerUser(t, uri)
-		client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), unmovedBusClock(), bus.WithPublishAcknowledgementClock(unmovedClock()))
+		client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithPublishAcknowledgementClock(unmovedClock()))
 		if err != nil {
 			t.Fatalf("connect the listener's user: %v", err)
 		}
@@ -1281,7 +1278,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		t.Parallel()
 		_, uri := testnats.StartConfig(t, listenerGrant(bus.LegionWakeTopic), []string{"-js"}, false)
 		uri = asListenerUser(t, uri)
-		client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), unmovedBusClock(), bus.WithPublishAcknowledgementClock(unmovedClock()))
+		client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithPublishAcknowledgementClock(unmovedClock()))
 		if err != nil {
 			t.Fatalf("connect the listener's user: %v", err)
 		}
@@ -1361,7 +1358,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 			t.Helper()
 			server, uri := testnats.StartConfig(t, listenerGrant(), []string{"-js"}, false)
 			uri = asListenerUser(t, uri)
-			client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), unmovedBusClock(), bus.WithPublishAcknowledgementClock(unmovedClock()))
+			client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithPublishAcknowledgementClock(unmovedClock()))
 			if err != nil {
 				t.Fatalf("connect the listener's user: %v", err)
 			}

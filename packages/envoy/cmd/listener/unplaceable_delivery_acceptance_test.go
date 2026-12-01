@@ -288,12 +288,12 @@ type unplaceableDeliveryRun struct {
 // configuration and handler read the session's record and bound a wake report (storeAgentWake) on
 // that clock too, so a record read answers however long the bucket takes and a wake report or
 // marker (requireNoWake) is answered once the stream acknowledges it, however late. Every other
-// publish of a row here is acknowledged, or refused before anything is sent. The client's own
-// timers, its start's hang guard and those of the buckets opened on it among them, run on a clock
-// nothing moves as well (unmovedBusClock): no row that takes the harness drives one.
+// publish of a row here is acknowledged, or refused before anything is sent. The client's start's
+// hang guard is the time left to the shared give-up (startGuardAtGiveUp), and the client keeps its
+// own clock.
 func unplaceableHarness(t *testing.T) listenerDeliveryHarness {
 	t.Helper()
-	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t, unmovedBusClock(), bus.WithPublishAcknowledgementClock(unmovedClock())))
+	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t, startGuardAtGiveUp(t), bus.WithPublishAcknowledgementClock(unmovedClock())))
 	harness.config.clock = unmovedClock()
 	harness.config = wireTestRoleForwarder(t, harness.config)
 	harness.handler = durableTestHandler(t, harness.config)
