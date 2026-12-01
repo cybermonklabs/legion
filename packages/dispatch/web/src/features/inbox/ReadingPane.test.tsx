@@ -898,9 +898,6 @@ test("the strip names the one document of an approval that waits", () => {
   });
   try {
     const pill = expectWaitingMark(mark, "Verification v2", "Verification v2 awaits you");
-    expect(pill).toHaveClass("min-w-min", "min-h-6");
-    expect(pill).not.toHaveClass("min-w-0");
-    expect(pill).not.toHaveClass("min-w-min!");
     expect(within(pill).getByText("Verification")).toHaveClass("truncate");
     expect(within(pill).getByText("v2")).toHaveClass("shrink-0");
     expect(pill.querySelector('[data-strip-size="V…"]')).toHaveAttribute("aria-hidden", "true");

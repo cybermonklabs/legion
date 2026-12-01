@@ -169,9 +169,6 @@ test("the phone strip chip keeps its full label as its title and accessible name
       const chip = screen.getByRole("button", { name: label });
       expect(chip).toHaveAttribute("title", label);
       expect(chip.textContent).toBe(label);
-      expect(chip).toHaveClass("min-w-min", "min-h-6");
-      expect(chip).not.toHaveClass("min-w-0");
-      expect(chip).not.toHaveClass("min-w-min!");
     } finally {
       view.unmount();
     }

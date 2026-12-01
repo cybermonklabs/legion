@@ -199,9 +199,11 @@ const pageApprovalPill: Record<keyof typeof approvalPill, string> = {
  * the generated CSS resolves in its own order (`pillShapeClassName`).
  *
  * `strip` uses `compact`'s height and the content minimum in the phone reading view's 44 px
- * strip (`ApprovalChip`'s `fitStrip`, `RequestAwaits`). The version stays whole. Other text
- * ends in an ellipsis or moves to a clipped line. The full label remains the accessible name
- * and title, except on a stale chip, whose title names both versions.
+ * strip (`ApprovalChip`'s `fitStrip`, `RequestAwaits`). The minimum is `!important`, since
+ * `styles.css`'s 44 px touch floor is unlayered and would otherwise widen the chip, a button,
+ * to 44 px where its content is narrower. The version stays whole. Other text ends in an
+ * ellipsis or moves to a clipped line. The full label remains the accessible name and title,
+ * except on a stale chip, whose title names both versions.
  *
  * `compact` is the new issue page header's: the prototype's `.pill`, 12 px type on an 18 px
  * line inside its rule, and 24 px tall at every width, the height of every other control on
@@ -214,6 +216,6 @@ export function approvalPillClassName(
   onPage = false
 ): string {
   const height = size === "default" ? "py-1" : "min-h-6 py-0 leading-[18px]";
-  const minWidth = size === "strip" ? "min-w-min" : "min-w-0";
+  const minWidth = size === "strip" ? "min-w-min!" : "min-w-0";
   return `inline-flex ${minWidth} items-center rounded-full border px-2 ${height} text-center text-xs font-medium [overflow-wrap:anywhere] ${(onPage ? pageApprovalPill : approvalPill)[approvalTone(state)]}`;
 }
