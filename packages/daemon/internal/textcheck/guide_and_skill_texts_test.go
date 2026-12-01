@@ -1,5 +1,9 @@
 package textcheck
 
+//ci:reads docs/kubernetes.md TestTheOperatorTextsSayWhereARoleWritesWhatTheImageCarriesAndWhereARoleRelaunches reads it under ../../../.. (shippedText)
+//ci:reads docs/site/src/content/docs/legion/concepts.md TestTheOperatorTextsSayWhereARoleWritesWhatTheImageCarriesAndWhereARoleRelaunches reads it under ../../../.. (shippedText)
+//ci:reads deploy/kubernetes/daemon/legion.yaml.example TestTheOperatorTextsSayWhereARoleWritesWhatTheImageCarriesAndWhereARoleRelaunches reads it under ../../../.. (shippedText)
+
 import (
 	"strings"
 	"testing"

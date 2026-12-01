@@ -2,6 +2,8 @@
 
 package core_test
 
+//ci:builds packages/envoy ./cmd/listener TestHubListenerServesItsTailnetName's buildEnvoyCommand builds . in ../../cmd/listener (root go.work)
+
 import (
 	"net/http"
 	"strconv"

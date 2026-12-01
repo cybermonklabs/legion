@@ -1,6 +1,8 @@
 package embedqueue
 
 // legion: tool - times the coverage counts' fill and recount, and the builds of the two window indexes, on synthetic corpora at production's size and larger, for a person who changes the counts and must know the corpus size at which a recount reaches its bound; run with DISPATCH_COVERAGE_SCALE_URL=<a Postgres server it may create and drop databases on> go test -count=1 -v -timeout 3h -run '^$' -bench '^BenchmarkCoverageStatementScale$' -benchtime 1x ./internal/dispatch/embedqueue
+//ci:reads docs/**/*.md repositoryProse, which BenchmarkCoverageStatementScale and openSmallCoverageCorpus's tests build their corpus from, walks docs/ under ../../../../.. and reads every .md file it finds
+//ci:reads skills/**/*.md repositoryProse, which BenchmarkCoverageStatementScale and openSmallCoverageCorpus's tests build their corpus from, walks skills/ under ../../../../.. and reads every .md file it finds
 
 import (
 	"cmp"

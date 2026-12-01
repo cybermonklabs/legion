@@ -38,9 +38,8 @@
 #
 # To add an image: add its row and push. ci.yaml's ci-images job copies the rows the package
 # does not hold yet, and then reads the package, which is the half of the gate that answers for
-# it. That job is the one copy path, and it runs on every event ci.yaml runs on: a pull request,
-# a merge group and a dispatch. The gate refuses a consumer that names anything but a digest this
-# file holds.
+# it. That job is the one copy path, and it runs on every event ci.yaml runs on. The gate refuses
+# a consumer that names anything but a digest this file holds.
 #
 # To add an image this repository builds rather than copies, or to change one, push its build
 # recipe first: the push that changes any part of the recipe (rule 10 of check-ci-images.sh says
@@ -240,5 +239,5 @@ images:
   # and pushes it, and nothing copies it. Every CI job that can launch WebKit or Firefox runs in
   # it, pinned at this digest by each `.github/workflows/dispatch-browser.yaml#container:`.
   - built: .github/docker/browser.Dockerfile
-    tag: browser-398fb2e8
-    digest: sha256:398fb2e8a6c44a549a3b0a9c9bf562948c83a16917b2d3ce09190b2f663c3df3
+    tag: browser-dfe68b20
+    digest: sha256:dfe68b2002b6c4d0e53dd51c89646ce058343f56b191a439559c0980b225d850

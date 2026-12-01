@@ -260,6 +260,12 @@ var asOfSyntheticQueries = []string{"issue", "dispatch", "snapshot token", "wibb
 // It is a tool and not a test: it is gated on DISPATCH_ASOF_SYNTHETIC_URL, which CI leaves unset,
 // and no go test of the package passes -bench, so CI never runs it. It fails no bound. Run it
 // once, with -benchtime 1x.
+//
+// It is an opt-in measurement, outside INFRA-3149's R1 as internal/dispatch/benchtime's
+// DISPATCH_BENCH_DATABASE_URL is (dispatch://INFRA-3149/comment/a7fdd745-bc3e-4680-aedb-0379debe979d):
+// DISPATCH_ASOF_SYNTHETIC_URL names a database the operator makes for it, this benchmark alone
+// reads the variable, no workflow or test command of the repository sets it, and a read stopped at
+// asOfCostCap is a row of the record, never a failure.
 func BenchmarkAsOfMeaningCostOnASyntheticCorpus(b *testing.B) {
 	databaseURL := os.Getenv(asOfSyntheticURLEnv)
 	if databaseURL == "" {

@@ -770,8 +770,9 @@ says on its first line, in a `// Not parallel:` comment, why it cannot:
 
 - in `packages/envoy`: `internal/dispatch/api`, `internal/dispatch/docs`, `internal/bus`,
   `cmd/listener`, the broker's `internal/cipher/requests`, `internal/cipher/api` and
-  `cmd/cipherd`, and the 20 smaller packages of "A test in Dispatch's smaller packages runs beside
-  the others" below, with `internal/dispatch/refs`;
+  `cmd/cipherd`, the agent-secrets client's `internal/cipherclient`, and the 20 smaller packages
+  of "A test in Dispatch's smaller packages runs beside the others" below, with
+  `internal/dispatch/refs`;
 - in `packages/daemon`: `internal/intake`, and `internal/daemon`, `internal/workflow`,
   `internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion` and
   `internal/ghroute` (#5660; "A test in a daemon package that states the rule" below).
@@ -1737,7 +1738,7 @@ The file is `$RUNNER_TEMP/go-test-events/<name>.jsonl`: go-test.sh's own `<job>-
 In a merge group a test that failed runs once more from its root test, and go-test.sh writes gotestsum's rerun report, one line `<package>.<test>: <N> runs, <M> failures` per test that failed at least once, beside the file as `<name>.rerun-fails.txt`.
 Both attempts go into the one file, so a test that failed and then passed has a `fail` event and, after it, a `run` and a `pass`: each attempt of a package begins with that package's own `start` event, so the events after the package's second `start` are the rerun's, and the rerun report beside the file names each test that ran again.
 Where a script names the file it reads afterwards, it keeps it there when `RUNNER_TEMP` is set, and in a temporary file that it deletes when it is not.
-`.github/scripts/ci_filter_coverage.py`'s `reduce_line` and `.github/scripts/go_test_steps.py`'s `GO_WRAPPERS` read a step's `go-test.sh go test <its arguments>` as `go test <its arguments>` for every CI tool that reads a step's go test, and `as_go_test` reads gotestsum's own form, `gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/<name>.jsonl" --format standard-quiet|standard-verbose --raw-command -- go test -json <its arguments>`, the same way.
+`.github/scripts/ci_filter_coverage.py`'s `reduce_line` and `.github/scripts/go_test_steps.py`'s `GO_WRAPPERS` read a step's `go-test.sh go test <its arguments>` as `go test <its arguments>` for every CI tool that reads a step's go test.
 The job's step "Upload the go test events" (`.github/actions/go-test-events-upload`) runs after its last go test step, under `if: always()`, or under `always() &&` the conditions of its go test steps where each of them has one, so a failed, timed-out or cancelled job keeps the events written before it ended; it uploads the rerun reports with them, and ci.yaml's ci-ok job reads both to name each test that passed only on its retry (`.github/scripts/ci-ok-retries.sh`).
 A job whose go test ran and that kept no file, or whose upload failed, fails at that step, so a run whose record was lost never reads as green.
 

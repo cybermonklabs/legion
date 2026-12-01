@@ -47,8 +47,6 @@ PROGRESS = re.compile(r"  [a-z ]+: \d+/\d+$")
 
 
 class StandInDispatch(dispatch_read.ReadOnlyDispatch):
-    """A Dispatch that answers each GET from routes, by path, and refuses every other path as a
-    server refuses what it does not hold. `paged` is the client's own."""
 
     def __init__(self, routes):
         self.routes = routes
@@ -98,13 +96,6 @@ AWKWARD_TEXT = "A path, C:\\new\\table,\ta tab,\ra CR and a CRLF.\r\n\\.\nThe li
 
 
 def harvest_routes():
-    """Every answer the harvest reads of a small corpus, by path.
-
-    Each path harvest.py asks for that is not here is refused: GAMMA's artifact list, ALPHA-3's own
-    artifact list and its comments, the text of `broken`, and the items of `design`. Of the project
-    lists, `stray` is a document of an issue the harvest did not read, `diagram` is no document and
-    `draft` has no version.
-    """
     notes = artifact("notes", "ALPHA", "notes", issue_key="ALPHA-2", versions=1)
     issues = {
         "ALPHA": [issue("ALPHA-1", primary="spec-a1", labels=("search", "a,b")),
@@ -205,8 +196,6 @@ class HarvestTest(unittest.TestCase):
         self.addCleanup(environment.stop)
 
     def harvest(self, chunk):
-        """The files a harvest wrote, the lines it said, the paths it asked for, and the number of
-        items each pmap of a chunked phase was given."""
         out = self.root / f"chunk-{chunk}"
         dispatch = StandInDispatch(harvest_routes())
         mapped = []
@@ -380,8 +369,6 @@ def unescape(escape):
 
 
 def copied(calls):
-    """Each COPY's table and its rows, each read as PostgreSQL reads COPY's text format, in the order
-    psql was handed them."""
     tables = {}
     for call in calls:
         if "-f" in call:
@@ -412,7 +399,6 @@ class LoadTest(unittest.TestCase):
         self.addCleanup(environment.stop)
 
     def load(self, name, *patches):
-        """The calls psql was handed by a load and the lines it said."""
         calls = self.root / f"calls-{name}"
         said = io.StringIO()
         with contextlib.ExitStack() as stack:
@@ -491,7 +477,6 @@ class CopyTextFormatTest(unittest.TestCase):
         self.addCleanup(environment.stop)
 
     def written(self, row):
-        """The psql script load_fixture.copy writes for a COPY of the one row."""
         scripts = []
 
         def kept(dsn, *arguments, **options):

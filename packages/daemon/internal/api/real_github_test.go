@@ -1,6 +1,7 @@
 package api
 
 //ci:reads scripts/e2e/lib/github-apps.sh runGitHubAppsLib runs it in bash, and realGitHubApps and TestLiveProofAppsReadTheLib read it
+//ci:reads scripts/e2e/lib/app-logins.ts realGitHubApps, for TestRealGitHubCredentialSurface, reads it beside the lib (filepath.Join(filepath.Dir(githubAppsLib), "app-logins.ts"))
 
 import (
 	"bytes"

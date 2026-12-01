@@ -283,6 +283,12 @@ func asOfCostTargetsAt(t testing.TB, database *store.Store, cut asof.Cut) asOfCo
 // a tool and not a test: it is gated on DISPATCH_ASOF_CORPUS_URL, which CI leaves unset, and no
 // go test of the package passes -bench, so CI never runs it. Run it once, with -benchtime 1x.
 //
+// It is an opt-in measurement, outside INFRA-3149's R1 as internal/dispatch/benchtime's
+// DISPATCH_BENCH_DATABASE_URL is (dispatch://INFRA-3149/comment/a7fdd745-bc3e-4680-aedb-0379debe979d):
+// DISPATCH_ASOF_CORPUS_URL names a database the operator makes for it, this benchmark alone reads
+// the variable, no workflow or test command of the repository sets it, and a read stopped at
+// asOfCostCap is a row of the record, never a failure.
+//
 // The database DISPATCH_ASOF_CORPUS_URL names is a new database of the test server (createdb, so
 // that it holds the extensions the migrations need), and it holds the copy as the table
 // corpus.events, with the columns of GET /api/v1/events/log, which a gzip CSV of the log's pages

@@ -1,5 +1,8 @@
 package api
 
+//ci:reads packages/contracts/src/legion-api.ts TestTheShippedTextsNameTheQuietTimesOwnContract reads it through readContractTexts, which reads every name of its list under the root it joins
+//ci:reads packages/daemon/internal/projection/project_test.go TestTheShippedTextsNameTheQuietTimesOwnContract reads it through readContractTexts, which reads every name of its list under the root it joins
+
 import (
 	"encoding/json"
 	"fmt"

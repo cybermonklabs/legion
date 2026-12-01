@@ -2,7 +2,9 @@
 
 package main
 
-// legion: tool - heap profiles of a cold one-word edit of the heaviest documents and its settlement, for a person who changes the document read or the settlement and must see where its memory goes; run with DISPATCH_EDIT_PROFILE_OUT=<dir> go test -tags memory -count=1 -v -run '^$' -bench '^BenchmarkProfileTheColdEditOfTheHeaviestDocuments$' -benchtime 1x -timeout 2h ./cmd/dispatch
+// legion: tool - heap profiles of a cold one-word edit of the heaviest documents and its settlement, for a person who changes the document read or the settlement and must see where its memory goes; run with DISPATCH_EDIT_PROFILE_OUT=<dir> go test -tags memory
+//ci:reads docs/superpowers/plans/2026-09-05-dispatch-conversations.md BenchmarkProfileTheColdEditOfTheHeaviestDocuments reads it under ../../../..
+//ci:reads packages/envoy/README.md BenchmarkProfileTheColdEditOfTheHeaviestDocuments reads it under ../../../..
 
 import (
 	"fmt"
