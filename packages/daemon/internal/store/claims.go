@@ -538,7 +538,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 	if len(c.LeftEdits.Commits) > 0 {
 		encoded, err := json.Marshal(c.LeftEdits)
 		if err != nil {
-			return fmt.Errorf("put claim %s: encode the commits an adoption left the edits in: %w", c.Token, err)
+			return refusedRow(supervise.RuleJSONEncode, "put claim %s: encode the commits an adoption left the edits in: %w", c.Token, err)
 		}
 		leftEdits = encoded
 	}

@@ -45,9 +45,10 @@ func wantRefusedRow(t *testing.T, err error, rule string) {
 // refused for good rather than owed and repaired at every decision of the claim.
 //
 // JSON: no field of a locator can fail to encode (runtime.Locator holds strings and numbers), so
-// the claim's row is the abandoned session's record whose time no RFC 3339 year holds, which
-// encoding/json refuses (time.Time.MarshalJSON), and the delivery's row is a resume mark that is
-// no JSON at all (storedResume's json.RawMessage).
+// the claim's rows are the abandoned session's record and the record of the commits an adoption
+// left the edits in, each at a time no RFC 3339 year holds, which encoding/json refuses
+// (time.Time.MarshalJSON), and the delivery's row is a resume mark that is no JSON at all
+// (storedResume's json.RawMessage).
 func TestTheStoresOwnRefusalsCarryTheRefusalType(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -108,6 +109,12 @@ func TestTheStoresOwnRefusalsCarryTheRefusalType(t *testing.T) {
 			return st.PutClaim(ctx, claimWith(func(c *supervise.Claim) {
 				c.Abandoned = supervise.AbandonedSession{Session: "ses_abandoned", Why: "a retry asked for a new session",
 					At: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)}
+			}))
+		}, supervise.RuleJSONEncode},
+		{"a claim whose left edits do not encode", func() error {
+			return st.PutClaim(ctx, claimWith(func(c *supervise.Claim) {
+				c.LeftEdits = supervise.LeftEdits{Commits: []string{"c45ff7e33d4899a2b99db849241fe128115021b0"},
+					At: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC), Delivery: "delivery-1"}
 			}))
 		}, supervise.RuleJSONEncode},
 		{"a delivery whose JSON does not encode", func() error {
