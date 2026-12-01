@@ -59,8 +59,7 @@ const (
 	exporterTool   = "github.com/nats-io/prometheus-nats-exporter@v0.20.2"
 
 	// clusteredHubChartSHA256 is the SHA-256 the chart index
-	// (https://nats-io.github.io/k8s/helm/charts/index.yaml) publishes for nats 2.15.1, whose
-	// archive is vendored in testdata.
+	// (https://nats-io.github.io/k8s/helm/charts/index.yaml) publishes for nats 2.15.1.
 	clusteredHubChartSHA256 = "b209c62784b1b24c714d5ff6503b4c7dd948ec187d4222beee16b579f1258cc1"
 )
 
@@ -180,9 +179,8 @@ func newLiveHubKeys(t *testing.T) liveHubKeys {
 }
 
 // renderClusteredHubArgs renders the hub's chart for args, whose users hold keys: it runs the hub
-// under the mocks for args, writes the values its chart registration holds to a file, and runs helm
-// template on the vendored archive of the chart and version the registration names, under its
-// release name and namespace, after checking the archive's SHA-256.
+// under the mocks for args and runs helm template with the values, archive, release name and
+// namespace in its chart registration. It checks the registered archive's SHA-256 first.
 func renderClusteredHubArgs(t *testing.T, keys liveHubKeys, args *gcp.ClusteredNatsHubArgs) *clusteredHubRender {
 	t.Helper()
 	settings, err := gcp.ResolveClusteredNatsHub(args)
@@ -191,7 +189,8 @@ func renderClusteredHubArgs(t *testing.T, keys liveHubKeys, args *gcp.ClusteredN
 	m := runClusteredHub(t, args)
 	chart := m.One(t, chartType)
 	release, namespace := chart.Inputs["name"].StringValue(), chart.Inputs["namespace"].StringValue()
-	archive := filepath.Join("testdata", chart.Inputs["chart"].StringValue()+"-"+chart.Inputs["version"].StringValue()+".tgz")
+	archive := chart.Inputs["chart"].StringValue()
+	require.True(t, filepath.IsAbs(archive), "the Kubernetes provider needs an absolute path to the bundled chart")
 	require.Equal(t, clusteredHubChartSHA256, fileSHA256(t, archive), "%s is the archive the chart index publishes", archive)
 
 	r := &clusteredHubRender{

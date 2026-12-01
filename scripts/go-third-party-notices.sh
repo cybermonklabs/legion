@@ -11,9 +11,8 @@
 # license file the nearest one whose license it can identify. It fails, writing nothing, when a
 # module has none, or when go-licenses classes its license as forbidden or of an unknown type. The
 # repository's own modules (every module `go list -m` names from here) are left out: they are this
-# repository's code. One package of that code is a port under another license, the hard rules of
-# ste-lint in internal/dispatch/specform/ste, so its MIT notice is written when the packages
-# compile it in.
+# repository's code. Write separate notices for the ste-lint rules and the NATS Helm chart
+# when the named packages include them.
 #
 # POSIX sh, so it runs in the golang:*-alpine build stages as well as on a runner.
 set -eu
@@ -134,14 +133,27 @@ section() {
 # shellcheck disable=SC2086
 ste_dir="$("$go_cmd" list -deps -f '{{if eq .ImportPath "github.com/sjawhar/envoy/internal/dispatch/specform/ste"}}{{.Dir}}{{end}}' $packages | awk 'NF')"
 
+# The bundled chart is not a Go module, so go-licenses does not report it.
+# shellcheck disable=SC2086
+chart_dir="$("$go_cmd" list -deps -f '{{if eq .ImportPath "github.com/sjawhar/envoy/infra/internal/natschart"}}{{.Dir}}{{end}}' $packages | awk 'NF')"
+if [ -n "$chart_dir" ] && [ ! -s "$chart_dir/LICENSE" ]; then
+  echo "go-third-party-notices: missing license for the bundled NATS Helm chart" >&2
+  exit 1
+fi
+
 {
   echo "Third-party software compiled into the Go programs these notices ship with, with each module's license."
+  echo "This file also lists third-party code or data in the repository that the programs include."
   echo "Each module's source is published at the version shown under its module path, or, where a"
   echo "Source line names a replacement, under that path instead."
   section "Go standard library and runtime $go_version" "BSD-3-Clause" "$goroot/LICENSE"
   if [ -n "$ste_dir" ]; then
     section "ste-lint hard rules, ported into internal/dispatch/specform/ste" "MIT" "$ste_dir/LICENSE" \
       "github.com/danyuchn/asd-ste100-skill@32511c6992ecb5f1971e46a2943f2e6adceedafe"
+  fi
+  if [ -n "$chart_dir" ]; then
+    section "NATS Helm chart 2.15.1" "Apache-2.0" "$chart_dir/LICENSE" \
+      "github.com/nats-io/k8s@f8d578086c4c44d011a5ff5a5285749e8f05f301"
   fi
   while IFS="$tab" read -r name version licenses path replaced; do
     section "$name@$version" "$licenses" "$path" "$replaced"
