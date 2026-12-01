@@ -129,3 +129,18 @@ func TestRoleConfigFilesTakesARoleOfTheDeployment(t *testing.T) {
 		})
 	}
 }
+
+// A project's `memory` overlays reach every role of a memory-group tree, so a role of the
+// deployment on Claude Code, which reads no PI_CONFIG_FILES, refuses them as an issue role of
+// Legion's on Claude Code does; on Oh My Pi it takes them.
+func TestADeploymentRolesOverlaysAreJudgedAsAnIssueRolesAre(t *testing.T) {
+	const block = "{mode: on, config_files: [/etc/x.yml]}"
+	_, err := Load(writeConfigFile(t, memoryFile(block, checkerRole+"worker_backends: {checker: claude}\n")), noEnv)
+	want := "projects.DEMO.memory names config_files, and worker_backends.checker is claude, which reads no PI_CONFIG_FILES: put every issue role on omp, or take the overlays out of the block"
+	if err == nil || err.Error() != want {
+		t.Fatalf("Load with the role on Claude Code = %v, want %q", err, want)
+	}
+	if _, err := Load(writeConfigFile(t, memoryFile(block, checkerRole+"worker_backends: {checker: omp}\n")), noEnv); err != nil {
+		t.Fatalf("Load with the role on Oh My Pi: %v", err)
+	}
+}

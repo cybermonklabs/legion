@@ -14,8 +14,11 @@ body: |-
   push runs with no author step`, and its push step re-authors no commit, for any role. The
   `legion` of a release from #6423 on, before this one, reads the table and re-authors the commits
   of Legion's six roles alone, so a commit of a role of the deployment keeps the author its agent
-  gave it; this release's `legion jj` re-authors that commit as the role's App. An issue pod keeps
-  the worker image it was built on until its update round replaces it. So pin this release's worker
+  gave it; this release's `legion jj` re-authors that commit as the role's App. The image probe of
+  an earlier worker image also refuses a `role_config_files` entry of a role of `roles` (`legion
+  probe-image` prints `"<role>" is not a Legion role`), so under `runtime: kubernetes` the boot's
+  probe fails while that image is the configured one. An issue pod keeps the worker image it was
+  built on until its update round replaces it. So pin this release's worker
   image first, and add the first `roles` entry once the daemon's log names no issue pod that runs
   another image than the configured one (`runs image <image>, the configured image is <image>`).
 time: 2026-12-01T07:37:54Z
