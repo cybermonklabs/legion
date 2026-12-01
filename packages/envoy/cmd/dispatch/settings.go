@@ -4,12 +4,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"strings"
 
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // setting is one row of envoy-dispatch's settings table: a Dispatch setting, an environment
@@ -109,6 +111,8 @@ var settings = []setting{
 		Description: "Set to `1` to run without NATS: no event is published, and the agent conversation relay and webhook redelivery are off."},
 	{Name: "DISPATCH_MERGE_WINDOW_REPOS", Required: "no",
 		Description: "Comma-separated owner/name repositories whose merge-window facts Dispatch records and reconciles; empty turns the window off. Requires NATS; an invalid repository or DISPATCH_NATS_DISABLED=1 refuses startup."},
+	{Name: "DISPATCH_MERGE_WINDOW_WORKER_URL", Required: "when DISPATCH_MERGE_WINDOW_REPOS is set",
+		Description: "Base URL of the merge window's conflict worker (`cmd/merge-window`), an absolute http(s) URL, which the window asks whether a merge adds a conflict. Required when DISPATCH_MERGE_WINDOW_REPOS names a repository; a user name, a password or another scheme refuses startup."},
 	{Name: "ENVOY_URL", Default: "`" + defaultEnvoyURL + "`", Required: "no",
 		Description: "Base URL of the Envoy listener Dispatch delivers mentions and messages through and reads live sessions from: an absolute http(s) URL. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone."},
 	{Name: "ENVOY_TOKEN", Required: "no",
@@ -140,7 +144,7 @@ var settings = []setting{
 	{Name: "DISPATCH_REVIEWER_APP_ID", Required: "no",
 		Description: "The review App's numeric ID, the App that posts the `tester` and `architect` verdict check runs, which the CI reconcile pass compares a check run's `app.id` against; unset, the pass records no verdict check run."},
 	{Name: "DISPATCH_VERDICT_APP_ID", Required: "no",
-		Description: "The verdict App's numeric ID, the App that writes the `legion-verdict` check run: the CI reconcile pass leaves that App's check suites out of the record, as the listener does under `ENVOY_VERDICT_APP_ID`, so its completed suite does not publish a settled head a second time. Give it the listener's value; unset, the pass records every App's completed suite."},
+		Description: "The verdict App's numeric ID, the App that writes the `legion-verdict` check run: the CI reconcile pass leaves that App's check suites out of the record, as the listener does under `ENVOY_VERDICT_APP_ID`. Give it the listener's value. Set or unset, the pass records only the check suites whose App can hold a head, GitHub Actions' or one naming no App, so another App's completed suite does not publish a settled head a second time."},
 	{Name: "DISPATCH_APP_SLUG", Required: "no",
 		Description: "The GitHub App's slug."},
 	{Name: "DISPATCH_APP_NAME", Required: "no",
@@ -425,4 +429,25 @@ func mergeWindowRepos(env settingValues, natsDisabled bool) ([]string, error) {
 		}
 	}
 	return repos, nil
+}
+
+// mergeWindowWorkerURL is DISPATCH_MERGE_WINDOW_WORKER_URL as the boot takes it, with no trailing
+// slash: required when repos names a repository, since the window's verdicts need the worker's
+// answers, and an absolute http(s) URL naming no credential whenever it is set.
+func mergeWindowWorkerURL(env settingValues, repos []string) (string, error) {
+	raw := strings.TrimSpace(env.get("DISPATCH_MERGE_WINDOW_WORKER_URL"))
+	if raw == "" {
+		if len(repos) > 0 {
+			return "", fmt.Errorf("DISPATCH_MERGE_WINDOW_WORKER_URL is required beside DISPATCH_MERGE_WINDOW_REPOS: the merge window asks its conflict worker")
+		}
+		return "", nil
+	}
+	if err := credentialURLRefusal("DISPATCH_MERGE_WINDOW_WORKER_URL", "the merge window's conflict worker", raw); err != nil {
+		return "", err
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return "", fmt.Errorf("DISPATCH_MERGE_WINDOW_WORKER_URL=%q (expected an absolute http(s) URL)", redact.URL(raw))
+	}
+	return strings.TrimSuffix(raw, "/"), nil
 }

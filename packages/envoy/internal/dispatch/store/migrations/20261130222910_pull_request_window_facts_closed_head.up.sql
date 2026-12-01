@@ -1,0 +1,29 @@
+-- 20261130222910_pull_request_window_facts_closed_head.up.sql — the head at which the merge
+-- window's read of GitHub answered a pull request closed or merged.
+--
+-- The window reconcile reads a pull request it holds an approval, a queue place or
+-- unread reviews of directly, and GitHub can answer it closed or merged while its head row in
+-- pull_request_heads is still open, its close event lost. The read through the App that would
+-- close that row can be refused, find nothing or answer it open. The window's read then drops the
+-- pull request's reviews, so no later pass reads it, and ReadWindow kept stepping onto the open row
+-- as a layer of every pull request stacked on its branch, which passed on a layer GitHub said was
+-- closed. closed_head is the window's own record of that answer:
+--   closed_head      the head GitHub answered the pull request closed or merged at, written by the
+--                    reconcile's read in the write that writes head_sha, under the same fence
+--                    against events (delivery.WindowReconcile, writePull); null while no read has
+--                    answered so, or since a read answered it open, or since a pr event newer than
+--                    the read said it is open (recordWindowPullRequestEvent). While it is the
+--                    row's head_sha, no chain steps onto the pull request (windowLayers).
+-- It says nothing of a merge and writes nothing in pull_request_heads.
+--
+-- The column is nullable with no default and no check, so the ALTER writes only the catalog.
+-- It reads and rewrites no rows. The migration holds the table lock through commit.
+-- The runner's lock_timeout (pgmigrate.LockTimeout, 5 s) bounds the wait for the lock.
+-- Every row holds null, which is what the release before this one leaves: it names
+-- its own columns of the table in every write, so it serves on this schema, and a rollback finds the
+-- column unread. A reopen that release records leaves the column as it is, so a pull request this
+-- release read closed stays out of chains until a read or an event of this release says it is
+-- open: the window then judges the pull requests stacked on it Not judged, never passed. The
+-- identifier is the UTC moment this was written, as `migrationid` requires of every migration past
+-- the numbered series.
+alter table pull_request_window_facts add column closed_head text;

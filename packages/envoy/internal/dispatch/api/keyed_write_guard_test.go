@@ -74,11 +74,13 @@ var keyedWriteGuardAllowed = map[string]string{
 	// marked the key; a failure is only logged, and the write is never undone for it.
 	"api.server.persistSuggestions": "records what a committed write offered, after that write marked its key",
 	// The head rows of the pull requests whose links a committed issue write changed, left unread
-	// after that write's transaction committed and marked the key (api's leaveRelinkedHeadsUnread).
-	// It is idempotent, a failure is only logged, and a repeat after a crash between the commit and
-	// it answers KEY_COMMITTED without the mark, which is the stated process-death limit: the link
-	// then reaches the row at the pull request's next event.
-	"delivery.Attributor.LeaveLinkedHeadsUnread": "leaves the changed links' head rows unread after the issue write committed and marked its key; idempotent, and a failure is only logged",
+	// after that write's transaction committed and marked the key (api's leaveRelinkedHeadsUnread,
+	// delivery.Attributor.LeaveLinkedHeadsUnread), for the delivery reconcile. The merge window's
+	// reads the change owes are written in the transaction (delivery.Attributor.QueueLinkedReads),
+	// not here. It is idempotent, a failure is only logged, and a repeat after a crash between the
+	// commit and it answers KEY_COMMITTED without the mark, which is the stated process-death limit:
+	// the link then reaches the row at the pull request's next event.
+	"delivery.leaveHeadsUnread": "leaves the changed links' head rows unread for the delivery reconcile after the issue write committed and marked its key; idempotent, and a failure is only logged",
 	// The display tree of a text a committed write stored, written after that write's transaction
 	// marked the key (api's storeDisplayTrees, docs' storeVersionTrees), and the trees a read
 	// made for itself, written after its answer (api's displayTreeReader). Both end in the one

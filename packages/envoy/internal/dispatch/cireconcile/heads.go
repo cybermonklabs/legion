@@ -233,24 +233,15 @@ func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHea
 	return changed, true
 }
 
-// recordSuites writes each completed check suite GitHub answered. A suite is recorded only once it
-// has completed: a suite that is not completed can hold the head as a queued run does (cistore's
-// suiteHolds), and one left queued with no run of its own would hold it for ever. A suite that is
-// running holds the head through its runs only once GitHub has created them: between one job's end
-// and its dependants' runs a record of finished runs is ready, and with ENVOY_CI_VERIFY on the
-// verify read holds its answer while such a suite runs (runningSuite).
+// recordSuites writes completed suites whose App can hold a head. Other App
+// suites add no CI result: recording one on completion would re-arm a settled
+// head. Check runs themselves still come from every App.
 func (r *Reconciler) recordSuites(ctx context.Context, writer Writer, head pullHead, items []object) (changedRecord, ok bool) {
 	ok = true
 	for _, raw := range items {
 		observation, mapped := contracts.GithubCIObservation("check_suite", raw, head.owner, head.repo, head.number)
-		if !mapped || observation.Status != "completed" {
-			continue
-		}
-		// The verdict App's suite is no CI result, and the listener leaves it out of the record
-		// (contracts.VerdictAppsOwnSuite). Written here, a change to a settled record re-arms it
-		// (cistore's rearm), and the head would be published a second time once the App's run
-		// completes its suite.
-		if contracts.VerdictAppsOwnSuite(observation, r.VerdictAppID) {
+		if !mapped || observation.Status != "completed" ||
+			!contracts.GithubSuiteCanHold(observation.AppID) || contracts.VerdictAppsOwnSuite(observation, r.VerdictAppID) {
 			continue
 		}
 		changed, err := writer.RecordSuite(ctx, observation)

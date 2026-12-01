@@ -5,6 +5,7 @@ package contracts
 
 import (
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"maps"
 	"os"
@@ -1214,7 +1215,7 @@ func TestGithubCIObservations(t *testing.T) {
 				"head_sha":      "deadbeef",
 				"head_branch":   "refs/pull/42/head",
 				"updated_at":    "2026-09-07T03:01:00Z",
-				"app":           map[string]any{"id": float64(12345)},
+				"app":           map[string]any{"id": float64(15368)},
 				"pull_requests": []any{},
 			},
 		}
@@ -1230,7 +1231,7 @@ func TestGithubCIObservations(t *testing.T) {
 			Repo:                    "legion",
 			Number:                  "42",
 			SHA:                     "deadbeef",
-			AppID:                   "12345",
+			AppID:                   "15368",
 			SuiteID:                 "900",
 			SuiteListsNoPullRequest: true,
 			Status:                  "completed",
@@ -1238,6 +1239,67 @@ func TestGithubCIObservations(t *testing.T) {
 			ObservedAt:              "2026-09-07T03:01:00Z",
 		}); obs[0] != want {
 			t.Fatalf("suite observation = %+v, want %+v", obs[0], want)
+		}
+	})
+
+	// Only a suite whose App can hold a head is recorded (GithubSuiteCanHold): GitHub Actions' or
+	// one naming no App. Another App's completed suite maps to nothing even with no verdict App
+	// set, while that App's check runs, the merge window's `merge-window` among them, still map.
+	suite := func(app map[string]any) map[string]any {
+		object := map[string]any{
+			"id":            float64(901),
+			"status":        "completed",
+			"conclusion":    "success",
+			"head_sha":      "deadbeef",
+			"updated_at":    "2026-09-07T03:01:00Z",
+			"pull_requests": []any{map[string]any{"number": 42}},
+		}
+		if app != nil {
+			object["app"] = app
+		}
+		return map[string]any{
+			"action": "completed",
+			"repository": map[string]any{
+				"full_name": "sjawhar/legion",
+				"name":      "legion",
+				"owner":     map[string]any{"login": "sjawhar"},
+			},
+			"check_suite": object,
+		}
+	}
+	for _, app := range []float64{900, 901} {
+		t.Run(fmt.Sprintf("a completed suite of App %.0f maps to nothing", app), func(t *testing.T) {
+			if obs := GithubCIObservations("check_suite", suite(map[string]any{"id": app}), ""); len(obs) != 0 {
+				t.Fatalf("App %.0f's completed suite mapped to %+v, want nothing", app, obs)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name  string
+		app   map[string]any
+		appID string
+	}{
+		{name: "an Actions suite maps to its observation", app: map[string]any{"id": float64(15368)}, appID: "15368"},
+		{name: "a suite naming no App maps to its observation", app: nil, appID: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := CIObservation{
+				Owner: "sjawhar", Repo: "legion", Number: "42", SHA: "deadbeef", AppID: tc.appID,
+				SuiteID: "901", Status: "completed", Conclusion: "success", ObservedAt: "2026-09-07T03:01:00Z",
+			}
+			if obs := GithubCIObservations("check_suite", suite(tc.app), ""); len(obs) != 1 || obs[0] != want {
+				t.Fatalf("observations = %+v, want only %+v", obs, want)
+			}
+		})
+	}
+	t.Run("a merge-window check run of App 900 maps to its observation", func(t *testing.T) {
+		body := checkRunBody([]any{map[string]any{"number": 42}})
+		run := body["check_run"].(map[string]any)
+		run["name"] = "merge-window"
+		run["app"] = map[string]any{"id": float64(900)}
+		obs := GithubCIObservations("check_run", body, "")
+		if len(obs) != 1 || obs[0].CheckName != "merge-window" || obs[0].AppID != "900" || obs[0].CheckRunID != 987654321 {
+			t.Fatalf("observations = %+v, want the merge-window run of App 900", obs)
 		}
 	})
 

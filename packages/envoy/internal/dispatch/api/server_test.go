@@ -143,6 +143,9 @@ type testServerOptions struct {
 	// A test that seeds a pair by SQL reads them from its store after the seed (readRenames) and
 	// passes that store too. The zero value holds no pairs.
 	renames refs.Renames
+	// mergeWindowRepos is the repositories the merge window runs for (DepsInput.MergeWindowRepos);
+	// nil is the window off, as every test but the merge window's runs.
+	mergeWindowRepos []string
 	// app and githubAPIBase wire the GitHub App access-check client at a fake
 	// GitHub; both nil/empty leaves the client in its "no app credentials"
 	// state (every check answers ErrNoAppKey).
@@ -453,6 +456,7 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 		Docs:             documentService,
 		Events:           broker,
 		Renames:          options.renames,
+		MergeWindowRepos: options.mergeWindowRepos,
 		App:              options.app,
 		GitHubAPIBase:    options.githubAPIBase,
 		TestHooksEnabled: options.testHooks,

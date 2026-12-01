@@ -1,0 +1,31 @@
+kind: Fixed
+body: |-
+  An issue write that adds or removes a pull request link in a configured repository owes the
+  window an attribution read in the same transaction, including before the first head appears.
+  A pending read without a head uses no GitHub request or place in the refresh batch.
+  A closed but unmerged pull request preserves the pending read for a possible reopen.
+  A merged pull request owes no read. The commit wakes the window's refresh and evaluator.
+  A repository the window does not run for, and a
+  process whose window is off, owe no read. The write takes no lock on a head row or an owner for
+  it, and a process that dies after the commit leaves the read owed for the window's next complete
+  pass. The refresh and the complete pass read, through the App, at most 20 of the pull requests a
+  link owes such a read in a repository, the longest owed first, and no other head row; a refresh
+  that took 20 while more were due asks for another, two seconds later. So the link reaches the pull
+  request's issue and its `merge-window` verdict without waiting for the delivery reconcile's next
+  pass, up to five minutes later. Until the read, the pull request keeps the issue of its last read
+  for the results and the delivery timeline, and the window takes its issue as not read: it posts
+  no new success on the issue of a read a link has overtaken, each head that rank decides is
+  `Not judged: the Dispatch issue of #<n>`, and a queued pull request keeps its queued verdict. A
+  read ends only the generation it selected, and wakes the evaluator as it does, so a link changed
+  during the read keeps its own read owed. A refused or incomplete read leaves the rank unread.
+  The refresh waits a minute before retrying it. A complete pass asks for it once. A read
+  of a pull request whose attribution a link change overtook before its write leaves the head row
+  unread and owes the window one more read, where it was stamped with the overtaken issue before.
+  If a head repair cannot read all attribution inputs, the window keeps that rank unread and
+  takes the outstanding read on a later pass rather than treating the pull request as unassigned.
+  A refused lookup that stamps an open head without an issue preserves that unread rank too.
+  Renaming a repository preserves its pending reads. If both names hold one, the new entry
+  keeps the earlier due time and a new generation.
+time: 2026-11-30T12:49:31Z
+custom:
+    Issue: merge-window-link-read

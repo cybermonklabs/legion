@@ -1475,15 +1475,6 @@ func (s *Store) markOverflowed(key string) error {
 	return err
 }
 
-// githubActionsAppID is the id of the GitHub App GitHub Actions runs as (15368), the same on every
-// repository. An Actions suite that is not completed holds the head, run or none (suiteHolds). No
-// path records such a suite, before or after this change: a repository or organization webhook
-// receives only completed check suites, a check_run delivery records its run and not its suite,
-// and Dispatch's CI reconcile skips every suite that is not completed. So the rule guards only a
-// record written before this change, should one hold such a suite. Keeping a head from settling
-// before its workflow's first run is a separate change.
-const githubActionsAppID = "15368"
-
 // settlementReady reports whether st can settle: every check it holds is terminal, one check has
 // a run id, no suite holds it (suiteHolds), and the record holds every check of its commit, which
 // an overflowed one does not.
@@ -1502,40 +1493,14 @@ func settlementReady(st State) bool {
 	return true
 }
 
-// suiteHolds reports whether suite holds its head from settling, in either of two cases.
-//
-// It is not completed, and it is GitHub Actions' (githubActionsAppID) or the record names no App
-// for it, which fails safe, since such a suite may be Actions'; no writer records one today. Every
-// recorded run holds the head until it finishes, whatever its suite (terminal). Another App's suite
-// that is not completed holds nothing: GitHub creates a suite for each App that may write checks,
-// on every push, whether or not the App ever adds a run, and a suite completes only through its
-// runs, so the suite of an App that adds none stays queued for ever. No new suite that is not
-// completed enters a record: the webhook route takes no requested or rerequested check_suite
-// delivery (contracts.GithubCIObservations), which is the only delivery that carries one, and
-// Dispatch's CI reconcile records only completed suites. So this case governs the records written
-// before that, for their seven-day life (WithTTL). A head such a suite held settles at the first
-// summary pass that finds its record in the store's copy (attachSummary, StartSummaryLoop), with
-// no new webhook.
-//
-// Or it is GitHub Actions' (or names no App), completed, concluded action_required, and GitHub
-// listed no pull request on it (NoPullRequest): a workflow run waiting for a person to approve it,
-// as GitHub holds the runs of a fork's pull request from a first-time contributor and lists no pull
-// request on a fork's suite. Such a suite has no check run yet, and the workflows that need no
-// approval run beside it, so a record of their finished runs would settle green on CI GitHub has
-// not run. Held, the record waits on that end (waitsOnAnEnd), so the listener asks Dispatch to read
-// the head on its doubling wait (read requests) until the person approves the run -- GitHub then
-// runs the suite, whose runs hold the head until they finish and whose new conclusion replaces this
-// one -- or the pull request moves on.
-//
-// A suite of the same kind that lists its pull request holds nothing: on a head in the pull
-// request's own repository GitHub waits for approval of a run a bot started, such as a workflow
-// that runs on every review when an App posts its review, and nobody approves those, so holding
-// on one would leave the head unsettled for good. Another App's suite concludes action_required
-// only through a check run of its own that concluded so (GitHub reports the highest-priority run
-// conclusion as the suite's), and that run is in the record and counts as failing (classify), so
-// such a head settles red rather than waiting.
+// suiteHolds keeps an Actions suite or one with no App unsettled while it has
+// not completed. A completed suite also holds when it still needs approval and
+// GitHub listed no pull request, as for a first-time contribution from a fork.
+// A suite that lists its pull request does not hold on action_required alone:
+// approval for a workflow started by an App might never arrive. Every check
+// run still holds the head until it finishes, regardless of its App.
 func suiteHolds(suite Suite) bool {
-	actions := suite.AppID == "" || suite.AppID == githubActionsAppID
+	actions := contracts.GithubSuiteCanHold(suite.AppID)
 	if suite.Status == "completed" {
 		return actions && suite.Conclusion == "action_required" && suite.NoPullRequest
 	}

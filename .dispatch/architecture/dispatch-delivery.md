@@ -25,4 +25,11 @@ A failed direct or paginated writers-only read marks the affected reviews unread
 A failed or absent read of the CI record marks the head's checks unread.
 A failed search or rules read does not advance the repository's last complete read time.
 `ReadWindow` returns facts for each selected current head and the layer on each head branch.
-It reads `pull_request_heads` without writing to it. `mergewindow` holds the readiness rule `Ready` and imports no Dispatch package.
+It reads `pull_request_heads` without writing to it.
+`LoadWindowSnapshot` maps those facts and each issue's project, board rank and resolved priority into a snapshot.
+
+`mergewindow` imports no Dispatch delivery code.
+It defines readiness (`Ready`), delivery rank (`CompareRank`), snapshot rules (`BuildSnapshot`), the conflict questions (`Needed`) and the verdict of each head (`Evaluate`).
+`Evaluator` runs under the `merge-window` lease and wakes on a Dispatch event commit or `dispatch_merge_window`, not on `dispatch_merge_window_refresh`.
+It loads a snapshot through `LoadWindowSnapshot`, asks the conflict worker the questions the verdict needs, and posts the check run when a head's verdict changes.
+It stores each published verdict in `merge_window_verdicts`.

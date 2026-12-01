@@ -131,8 +131,8 @@ type Reconciler struct {
 	ReviewerAppID string
 	// VerdictAppID is the verdict App's id, Dispatch's DISPATCH_VERDICT_APP_ID, the App that
 	// writes `legion-verdict`. Its check suites are no CI result, and the listener leaves them out
-	// of the record (contracts.VerdictAppsOwnSuite); a read leaves them out too. Unset, a read
-	// records every App's completed suite.
+	// of the record (contracts.VerdictAppsOwnSuite); a read leaves them out too.
+	// A read records only completed suites whose App can hold a head.
 	VerdictAppID string
 	// Logger takes the one INFO line each pass writes and the WARN lines of what it skipped. It is
 	// required.
