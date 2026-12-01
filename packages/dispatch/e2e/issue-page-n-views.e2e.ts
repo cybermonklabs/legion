@@ -5,8 +5,10 @@
 /*
  * Piece 6 of part N: the row of the views' loading line and the row of Details following the
  * focused row of every view, moved here out of part N's `e2e/issue-page-n.e2e.ts` under their
- * titles, the row that every view draws its content at one width (R24), and the row that each
- * view keeps its phone column below 762 px (R24). Each reads the new page turned on (`phase`).
+ * titles, the row that every view draws its content at one width (R24), the row that each view
+ * keeps its phone column below 762 px (R24), and the row that a view opens at the top of the page
+ * and a row's editor draws its text inset from its border (R1). Each reads the new page turned
+ * on (`phase`).
  * The helpers they share with piece 7 are `e2e/issue-page-n-documents.ts`'s, R7's seed with long
  * counts (`seedLongCounts`) among them, and the hold of a view's reads (`holdReads`), which part
  * N's colour row reads too, and the phone columns' table (`PHONE_COLUMNS`) are
@@ -32,12 +34,13 @@ import { nextFrames } from "./frames";
 import { seedWholeIssue } from "./issue-layout-seed";
 import { contentsPane, filterRow, gotoIssue, issuePage, openDetails, phase } from "./issue-page";
 import { DESKTOP, nodeRows, PHONE } from "./issue-page-g";
-import { focusedNodeId, openPreset, outlineRows } from "./issue-page-i";
+import { caretInNode, focusedNodeId, openPreset, outlineRows, pickPreset } from "./issue-page-i";
 import { focusedNodeFacts } from "./issue-page-m";
 import { holdReads, PHONE_COLUMNS, type PhoneColumn, type PhoneView } from "./issue-page-n";
 import {
   expectActiveControl,
   firstDocumentLink,
+  identityBlock,
   openedEditor,
   openPageState,
   rowSelector,
@@ -46,8 +49,9 @@ import {
   VIEWS_FOCUS,
 } from "./issue-page-n-documents";
 import { viewportAt } from "./issue-page-p";
+import { settledValue } from "./settled";
 import { expect, type Locator, type Page, type Route, test } from "./test";
-import { expectLoadSettled, watchApiRequests } from "./traffic";
+import { type ApiRequests, expectLoadSettled, watchApiRequests } from "./traffic";
 
 // c-view-waiting. Hold the view's real API requests before opening its address. The
 // assertion of the status is the first reading of the view, not a wait for any row. Threads
@@ -496,5 +500,175 @@ test("each view keeps its phone column below 762 px", async ({ browser }) => {
         ).toBeLessThanOrEqual(1);
       }
     }
+  });
+});
+
+/** How far in from the left edge of a row's editor's box (`[data-editor-box]`,
+ *  `StagedDocument.tsx`'s `EditorBox`) the editor's text stands, at every width: the box's own
+ *  inset (`px-3`), since the first text the editor draws, a typed block's header or a paragraph,
+ *  stands at the box's content edge. */
+const EDITOR_INSET = 12;
+
+/** The least inset R1 holds a row's editor's text to, from the left edge of its box. */
+const EDITOR_INSET_AT_LEAST = 8;
+
+/** Whether `scope` is drawn whole inside the window, read in one task. */
+function wholeInWindow(scope: Locator): Promise<boolean> {
+  return scope.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    return box.height > 0 && box.top >= 0 && box.bottom <= window.innerHeight;
+  });
+}
+
+/** Where the page stands once a view has opened: how far down it has scrolled, and whether the
+ *  page's title and the view row are drawn whole on screen. */
+interface OpeningReading {
+  readonly scrolled: number;
+  readonly title: boolean;
+  readonly viewRow: boolean;
+}
+
+/** Waits until the page has stopped reading (`settling`) and has drawn what the reads gave, then
+ *  reads where it stands until two reads a poll apart agree, and fails unless it stands at its
+ *  top with its title and the view row whole on screen. `name` names the view, `way` how it
+ *  opened and `width` the window's width, for the failure. */
+async function expectOpenedAtTop(
+  page: Page,
+  settling: ApiRequests,
+  { name, way, width }: { readonly name: string; readonly way: string; readonly width: number }
+): Promise<void> {
+  await expectLoadSettled(settling);
+  await nextFrames(page);
+  const at = `when ${name} opened (${way}) at ${width} px`;
+  const title = identityBlock(page).getByRole("heading", { level: 1 });
+  const reading = await settledValue(
+    `where the page stands ${at}`,
+    async (): Promise<OpeningReading> => ({
+      scrolled: await page.evaluate(() => window.scrollY),
+      title: await wholeInWindow(title),
+      viewRow: await wholeInWindow(filterRow(page)),
+    })
+  );
+  const scrolled = Math.round(reading.scrolled);
+  expect(scrolled, `the page scrolled ${scrolled} px ${at}`).toBe(0);
+  expect(reading.title, `the page's title is not whole on screen ${at}`).toBe(true);
+  expect(reading.viewRow, `the view row is not whole on screen ${at}`).toBe(true);
+}
+
+/** Where a row's editor draws its first text, and where its box stands, across the window: the
+ *  left edge of the first line of the first text node of the editor that draws a line (a `Range`
+ *  over it), and the left edge of the box `box`. Null where the editor draws no text. */
+function editorTextEdges(box: Locator): Promise<{ box: number; text: number } | null> {
+  return box.evaluate((element) => {
+    const editable = element.querySelector('[contenteditable="true"]');
+    if (editable === null) return null;
+    const texts = document.createTreeWalker(editable, NodeFilter.SHOW_TEXT);
+    for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
+      if (!/\S/u.test(text.textContent ?? "")) continue;
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      const first = range.getClientRects()[0];
+      if (first === undefined) continue;
+      return { box: element.getBoundingClientRect().left, text: first.left };
+    }
+    return null;
+  });
+}
+
+// c-view-opens-top (R1 of part N): a view opens at the top of the page, since the row a view
+// focuses as it opens does not place itself on screen (`tree-focus.ts`'s `useOpeningFocus`), as
+// the outline's first row does not; and a row's editor draws its text inset from its own border
+// (`StagedDocument.tsx`'s `EditorBox`), by one inset at every width. On R7's seed with long
+// counts (`seedLongCounts`), on Chromium at 1440 px and on the iPhone project at 390 by 844 px,
+// each of Spec, Verification, Plan and Decisions is opened by a cold load of its address, and by
+// a press of its control from Conversation at the page's top: the toggle from 1280 px, the one
+// control's item below it. Once its reads have settled the page stands at 0 px, with its title
+// and the view row whole on screen. Then Enter on the Spec view's first statement opens its
+// editor in its row, whose first text stands at least 8 px inside the left edge of the editor's
+// box, at `EDITOR_INSET` within 0.5 px, which is the same inset at both widths.
+// SLOW(>=2s): R7's seed with fifteen answered remarks, and nine loads of the views and of
+// Conversation and four presses, each waited out until the page has stopped reading for 1.5 s.
+test("a view opens at the top of the page and a row editor draws its text inset from its border @phone", async ({
+  browser,
+}) => {
+  // Thirteen waits for 1.5 s of quiet, after nine loads and four presses, and an editor opened.
+  test.setTimeout(150_000);
+  const size = test.info().project.name === "iphone" ? PHONE : DESKTOP;
+  const width = size.width;
+  await phase(browser, seedLongCounts, async (page, seeded) => {
+    const settling = watchApiRequests(page);
+    await page.setViewportSize(size);
+    for (const preset of VIEWS_FOCUS) {
+      const name = PRESET_NAMES[preset];
+      await test.step(name, async () => {
+        await openPageState(page, seeded.key, { kind: "view", preset });
+        await expectOpenedAtTop(page, settling, {
+          name,
+          way: "by a cold load of its address",
+          width,
+        });
+
+        await openPageState(page, seeded.key, { kind: "view", preset: "conversation" });
+        await expectLoadSettled(settling);
+        // Conversation may open on the question that waits on the reader, lower down.
+        await page.evaluate(() => window.scrollTo(0, 0));
+        expect(
+          await settledValue(`Conversation's place at ${width} px`, () =>
+            page.evaluate(() => window.scrollY)
+          ),
+          `Conversation does not stay at the page's top at ${width} px`
+        ).toBe(0);
+        await pickPreset(page, name);
+        await expect(
+          page,
+          `the press of ${name}'s control at ${width} px did not open ${name}`
+        ).toHaveURL(new RegExp(`${presetPath(seeded.key, preset)}$`, "u"));
+        await expectActiveControl(page, preset);
+        await expect(
+          outlineRows(page),
+          `${name}, pressed at ${width} px, leaves the outline drawn`
+        ).toHaveCount(0);
+        await expect
+          .poll(() => nodeRows(page).count(), {
+            message: `${name}, pressed at ${width} px, draws no row`,
+          })
+          .toBeGreaterThan(0);
+        await expectOpenedAtTop(page, settling, {
+          name,
+          way: "by a press of its control from Conversation",
+          width,
+        });
+      });
+    }
+
+    await openPageState(page, seeded.key, { kind: "view", preset: "spec" });
+    await expectLoadSettled(settling);
+    const statement = issuePage(page).locator('[data-node-row][tabindex="0"]').first();
+    await expect(
+      statement,
+      `the Spec view's first statement takes no typing at ${width} px`
+    ).toHaveAttribute("data-editable", "");
+    await statement.focus();
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(() => caretInNode(page), {
+        message: `Enter on the Spec view's first statement puts no caret in its words at ${width} px`,
+      })
+      .toBe(true);
+    const box = statement.locator("[data-editor-box]");
+    await expect(box, `the statement's editor draws no box at ${width} px`).toBeVisible();
+    const edges = await settledValue(`the editor's first text and its box at ${width} px`, () =>
+      editorTextEdges(box)
+    );
+    if (edges === null) throw new Error(`the statement's editor draws no text at ${width} px`);
+    const inset = edges.text - edges.box;
+    expect(
+      inset,
+      `the editor's first letter stands on its border at ${width} px: its left at ${px(edges.text)} px, the box's at ${px(edges.box)} px`
+    ).toBeGreaterThanOrEqual(EDITOR_INSET_AT_LEAST);
+    expect(
+      Math.abs(inset - EDITOR_INSET),
+      `the editor's text stands ${px(inset)} px inside its box at ${width} px, where it stands ${EDITOR_INSET} px inside it at every width`
+    ).toBeLessThanOrEqual(0.5);
   });
 });

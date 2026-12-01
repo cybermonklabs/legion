@@ -1,12 +1,15 @@
 import { expect, spyOn, test } from "bun:test";
 import { act, render, waitFor } from "@testing-library/react";
-import { type ReactNode, useEffect, useLayoutEffect, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 
+import { nextFrame } from "../../../__tests__/frames";
 import { api } from "../../../api/client";
 import { KEY } from "../../decision-card/decision-fixture";
 import { issueDetails } from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
+import { useRowOnScreen } from "../NodeRow";
 import { CONTROL_LABELS } from "../page-words";
+import { useOpeningFocus } from "../tree-focus";
 import { FailedReadLine } from "./failed-read-line";
 import { SLOT_FILLED, VIEW_SLOTS, type ViewSlotProps, ViewStage } from "./stage";
 import { drawAtBrowserEntry, drawnSlot } from "./stage-fixtures";
@@ -107,6 +110,87 @@ test("a view whose read is refused puts the focus on its Retry", async () => {
     );
   } finally {
     view.unmount();
+  }
+});
+
+/** A row of a stand-in view's tree, which places itself on screen as a view's rows do
+ *  (`useRowOnScreen`), but not while it holds the view's opening focus (`useOpeningFocus`), and
+ *  which the browser lays out far below the window's foot. */
+function PlacedRow({ children, tabStop }: { children: ReactNode; tabStop: boolean }): ReactNode {
+  const row = useRef<HTMLDivElement | null>(null);
+  const [focused, setFocused] = useState(false);
+  const opening = useOpeningFocus(row);
+  const press = useRowOnScreen(row, focused, undefined, !opening);
+  return (
+    <div
+      aria-level={1}
+      data-node-row=""
+      onBlur={() => setFocused(false)}
+      onFocus={() => setFocused(true)}
+      onPointerDown={press}
+      ref={(element) => {
+        row.current = element;
+        if (element !== null) element.getBoundingClientRect = () => new DOMRect(0, 2000, 320, 24);
+      }}
+      role="treeitem"
+      tabIndex={tabStop ? 0 : -1}
+    >
+      {children}
+    </div>
+  );
+}
+
+/** `StandInView`, with rows that place themselves (`PlacedRow`). */
+function PlacingView(): ReactNode {
+  const [read, setRead] = useState(false);
+  useEffect(() => {
+    const answered = window.setTimeout(() => setRead(true), 20);
+    return () => window.clearTimeout(answered);
+  }, []);
+  if (!read) return null;
+  return (
+    <div aria-label={CONTROL_LABELS.tree} role="tree">
+      <PlacedRow tabStop>The first statement.</PlacedRow>
+      <PlacedRow tabStop={false}>The second statement.</PlacedRow>
+    </div>
+  );
+}
+
+// A view opens at the top of the page: the row the stage gives the view's opening focus to does
+// not place itself on screen, as the outline's first row the page opens on does not, so a first
+// row below the window's foot leaves the page where it stood; on `main` it scrolled a cold load of
+// the Spec view at 390 px 232 px down. A row the reader moves to after their first act places
+// itself as before.
+test("a view's opening row does not place itself on screen, and a row the reader moves to does", async () => {
+  (document.activeElement as HTMLElement | null)?.blur();
+  const scrollBy = spyOn(window, "scrollBy").mockImplementation(() => {});
+  const view = render(
+    <ViewStage>
+      <PlacingView />
+    </ViewStage>
+  );
+  try {
+    const rows = await waitFor(() => {
+      const drawn = [...view.container.querySelectorAll<HTMLElement>('[role="treeitem"]')];
+      if (drawn.length !== 2) throw new Error("the view drew no two rows");
+      return drawn;
+    });
+    await waitFor(() => expect(document.activeElement).toBe(rows[0]));
+    // The frame in which the stage gives the focus again where nothing holds it.
+    await act(nextFrame);
+    expect(scrollBy, "the view's opening row placed itself on screen").not.toHaveBeenCalled();
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "j" }));
+      rows[1]?.focus();
+    });
+    expect(document.activeElement).toBe(rows[1]);
+    expect(
+      scrollBy,
+      "the row the reader moved to did not place itself on screen"
+    ).toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    scrollBy.mockRestore();
   }
 });
 
