@@ -400,10 +400,12 @@ func TestTheSeveralProjectMeaningStatementsKeepTheProjectsNamed(t *testing.T) {
 // pass with no end as running only while it is the newest pass of all, inside the window or not:
 // an open pass a newer one has overtaken reads ended_without_completing in a window that ends
 // before the newer began, though its process is live and the lease is held. With neither bound it
-// reads the last 24 hours, as /api/v1 does.
+// reads the last 24 hours, as /api/v1 does. The server's live window is pastTheRun, as in
+// TestCIReconcilePassesShowsARunningPass, so the newest pass still reads running however long a
+// loaded machine takes between the heartbeat and the read.
 func TestTheV2CIReconcilePassesReadTheirWindowAndTheTablesNewestPass(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _ := newTestServer(t, testServerOptions{processLiveWindow: pastTheRun})
 	instance := seedServerProcess(t, database, 0)
 	overtaken := openCIPass(t, database, instance, 26*time.Hour)
 	newest := openCIPass(t, database, instance, time.Minute)
