@@ -849,7 +849,7 @@ func startPeerGeneration(t *testing.T) *peerGeneration {
 	}
 	if got := g.m.start(context.Background(), shimwire.LauncherStart{
 		ID: "start-1", Generation: 1, Argv: []string{exe, shimArgument}, Env: []string{peerPlanEnv + "=" + string(plan)}, AgentExecutable: exe,
-	}); !got.OK {
+	}, startMark{}); !got.OK {
 		t.Fatalf("start = %#v; the launcher's log: %s", got, g.log.String())
 	}
 	g.said(peerAgentSaw)

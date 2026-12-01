@@ -684,6 +684,28 @@ func TestALauncherStartNamingACredentialMustBoundItsWait(t *testing.T) {
 	}
 }
 
+// A start that names the credential its role's gh files must hold names the default owner's
+// hosts.yml under the role's gh directory (hostsFile), which Validate refuses before the launcher
+// makes anything of the start: a path that is empty, absolute, climbs out of that directory or is
+// not in its clean form, and one whose last element is another file than hosts.yml, which the
+// launcher's read would not read. The owner's hosts.yml validates.
+func TestALauncherStartNamingACredentialNamesAHostsFileUnderTheRolesGhDirectory(t *testing.T) {
+	start := LauncherStart{ID: "start-1", Generation: 7, Argv: []string{"omp", "--mode", "rpc"}}
+	named := LauncherGitHubCredential{HostsFile: "acme/hosts.yml", TokenDigest: strings.Repeat("ab", 32), WaitMs: 110_000}
+	start.GitHubCredential = &named
+	if err := start.Validate(); err != nil {
+		t.Fatalf("a start naming the owner's hosts.yml %q was refused: %v", named.HostsFile, err)
+	}
+	for _, hostsFile := range []string{"", "/etc/gh/acme/hosts.yml", "../hosts.yml", "acme/../../hosts.yml", "acme/config.yml", "acme/hosts.yml/", "./acme/hosts.yml", "acme//hosts.yml"} {
+		misplaced := named
+		misplaced.HostsFile = hostsFile
+		start.GitHubCredential = &misplaced
+		if err := start.Validate(); !errors.Is(err, ErrMalformedFrame) || !strings.Contains(err.Error(), "hostsFile") {
+			t.Errorf("a start naming the hostsFile %q validated as %v, want ErrMalformedFrame naming hostsFile", hostsFile, err)
+		}
+	}
+}
+
 func TestHello2RoundTripsWithAndWithoutAnIdentity(t *testing.T) {
 	identity := &AgentSecretsHello{Thumbprint: "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs", PodToken: "eyJhbGciOiJSUzI1NiJ9.e30.sig"}
 	for name, frame := range map[string]Hello2{

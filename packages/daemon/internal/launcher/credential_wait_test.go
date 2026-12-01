@@ -2,206 +2,344 @@ package launcher
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A start names the credential its role's gh files must hold, a review App token, while the files
-// still hold the implement App's: no child starts until they hold it, and once the kubelet's
-// projection writes the review App's hosts.yml the child starts within two seconds. A start whose
-// context ends first starts nothing and says why, and so does a start whose credential never
-// comes, at the bound it names, while the container lives on. A start that names no credential
-// starts at once. A launcher whose configuration names its gh directory (Config.GHDir) reads the
-// files there and not under the start's LEGION_GH_OWNERS_DIR.
+// still hold the implement App's: no child starts while they do, and once the kubelet's projection
+// writes the review App's hosts.yml the child starts. A start whose context ends first starts
+// nothing and says why, and so does a start whose credential never comes, at the bound it names,
+// while the container lives on, and a start whose hosts.yml is a named pipe, which the wait never
+// waits on. A start already past its bound, or already stopped, starts nothing even where its
+// files hold the credential. A start that names no credential starts at once. A launcher whose
+// configuration names its gh directory (Config.GHDir) reads the files there and not under the
+// start's LEGION_GH_OWNERS_DIR. Each case has its own files and its own launcher, and no case
+// reads the clock against a span of its own: each waits for an answer under the test binary's
+// deadline (testwait) and reads what the answer says.
 func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testing.T) {
-	// Not parallel: its child must start within two seconds of its gh files coming to hold the
-	// credential, a wall-clock bound that tests running beside it would spend.
-	expiry := time.Date(2026, 10, 8, 13, 0, 0, 0, time.UTC)
-	root := t.TempDir()
-	hosts := filepath.Join(root, "sjawhar", ghconfig.HostsFile)
-	write := func(token, app string) {
-		t.Helper()
-		if err := os.MkdirAll(filepath.Dir(hosts), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(hosts, []byte(ghconfig.Render(token, app, expiry).Hosts), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write("ghs_implement", "implement")
-	sum := sha256.Sum256([]byte("ghs_review"))
-	credential := &shimwire.LauncherGitHubCredential{HostsFile: "sjawhar/" + ghconfig.HostsFile, TokenDigest: hex.EncodeToString(sum[:]), WaitMs: 60_000}
-	marker := filepath.Join(t.TempDir(), "started")
-	startOf := func(generation uint64, credential *shimwire.LauncherGitHubCredential) shimwire.LauncherStart {
-		return shimwire.LauncherStart{ID: "start-" + string(rune('0'+generation)), Generation: generation,
-			Argv: []string{"/bin/sh", "-c", "touch " + marker + "; sleep 30"}, Env: []string{"LEGION_GH_OWNERS_DIR=" + root},
-			GitHubCredential: credential}
-	}
-	started := func() bool { _, err := os.Stat(marker); return err == nil }
+	// Not parallel: it writes the package variable credentialPoll, which every start's wait reads;
+	// its cases run beside each other.
+	saved := credentialPoll
+	credentialPoll = testwait.Poll
+	t.Cleanup(func() { credentialPoll = saved })
 
 	t.Run("a start whose context ends first", func(t *testing.T) {
-		m := &manager{role: "controller", private: t.TempDir(), requests: map[string]request{}}
-		t.Cleanup(m.stopActive)
-		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-		defer cancel()
-		got := m.start(ctx, startOf(1, credential))
+		t.Parallel()
+		c := newCredentialCase(t, Config{})
+		root := credentialFiles(t, "ghs_implement", "implement")
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan shimwire.LauncherStartResult, 1)
+		go func() {
+			done <- c.start(ctx, 1, root, credentialFor("ghs_review", time.Hour), startMark{received: time.Now()})
+		}()
+		cancel()
+		got := testwait.Receive(t, "the answer of a start whose context ended", done)
 		if got.OK || !strings.Contains(got.Error, "the role's gh files do not hold the credential of this start yet") {
 			t.Fatalf("the start = %+v, want the refusal naming the role's gh files", got)
 		}
-		if started() || m.child != nil {
-			t.Fatal("a child ran on the earlier App's gh files")
-		}
+		c.requireNoChild(t)
 	})
 
 	t.Run("a start whose credential never comes", func(t *testing.T) {
-		m := &manager{role: "controller", private: t.TempDir(), requests: map[string]request{}}
-		t.Cleanup(m.stopActive)
-		// The container lives on, so only the start's own bound can end its wait. The context's
-		// end, long after the bound, only lets a start that has no bound leave once this case has
-		// failed.
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		bounded := *credential
-		bounded.WaitMs = 1000
+		t.Parallel()
+		c := newCredentialCase(t, Config{})
+		root := credentialFiles(t, "ghs_implement", "implement")
+		// The container lives on, so only the start's own bound can end its wait.
 		done := make(chan shimwire.LauncherStartResult, 1)
-		go func() { done <- m.start(ctx, startOf(4, &bounded)) }()
-		select {
-		case got := <-done:
-			if got.OK || !strings.Contains(got.Error, "within its bound of 1s") {
-				t.Fatalf("the start = %+v, want the refusal naming its bound of 1s", got)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("the start had not answered 5s after it began, past its bound of 1s: its wait for the role's gh files ends with the container alone")
+		go func() {
+			done <- c.start(context.Background(), 1, root, credentialFor("ghs_review", 200*time.Millisecond), startMark{received: time.Now()})
+		}()
+		got := testwait.Receive(t, "the answer of a start whose credential never comes", done)
+		if got.OK || !strings.Contains(got.Error, "within its bound of 200ms") {
+			t.Fatalf("the start = %+v, want the refusal naming its bound of 200ms", got)
 		}
-		if started() || m.child != nil {
-			t.Fatal("a child ran on the earlier App's gh files")
+		c.requireNoChild(t)
+	})
+
+	t.Run("a start whose hosts.yml is a named pipe", func(t *testing.T) {
+		t.Parallel()
+		c := newCredentialCase(t, Config{})
+		root := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(root, "sjawhar"), 0o700); err != nil {
+			t.Fatal(err)
 		}
+		if err := syscall.Mkfifo(filepath.Join(root, "sjawhar", ghconfig.HostsFile), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// No writer ever opens the pipe, so a read that waited on it would never end, and the
+		// bound with it.
+		done := make(chan shimwire.LauncherStartResult, 1)
+		go func() {
+			done <- c.start(context.Background(), 1, root, credentialFor("ghs_review", 200*time.Millisecond), startMark{received: time.Now()})
+		}()
+		got := testwait.Receive(t, "the answer of a start whose hosts.yml is a named pipe", done)
+		if got.OK || !strings.Contains(got.Error, "within its bound of 200ms") {
+			t.Fatalf("the start = %+v, want the refusal naming its bound of 200ms", got)
+		}
+		c.requireNoChild(t)
+	})
+
+	t.Run("a start past its bound when its files hold the credential", func(t *testing.T) {
+		t.Parallel()
+		c := newCredentialCase(t, Config{})
+		root := credentialFiles(t, "ghs_review", "review")
+		// The reader read the start an hour ago, and its bound is a minute: what came before the
+		// wait (the session's setup, a resume's lookup) spent it.
+		got := c.start(context.Background(), 1, root, credentialFor("ghs_review", time.Minute), startMark{received: time.Now().Add(-time.Hour)})
+		if got.OK || !strings.Contains(got.Error, "within its bound of 1m0s") {
+			t.Fatalf("the start = %+v, want the refusal naming its bound of 1m0s", got)
+		}
+		c.requireNoChild(t)
+	})
+
+	t.Run("a start stopped when its files hold the credential", func(t *testing.T) {
+		t.Parallel()
+		c := newCredentialCase(t, Config{})
+		root := credentialFiles(t, "ghs_review", "review")
+		// A stop of the start's generation was read after the start and before its wait began.
+		stopped := make(chan struct{})
+		close(stopped)
+		got := c.start(context.Background(), 1, root, credentialFor("ghs_review", time.Hour), startMark{received: time.Now(), stopped: stopped})
+		if got.OK || !strings.Contains(got.Error, "stop of generation 1") {
+			t.Fatalf("the start = %+v, want the refusal naming the stop of generation 1", got)
+		}
+		c.requireNoChild(t)
 	})
 
 	t.Run("the files come to hold the credential", func(t *testing.T) {
-		m := &manager{role: "controller", private: t.TempDir(), requests: map[string]request{}}
-		t.Cleanup(m.stopActive)
+		t.Parallel()
+		c := newCredentialCase(t, Config{})
+		root := credentialFiles(t, "ghs_implement", "implement")
 		done := make(chan shimwire.LauncherStartResult, 1)
-		go func() { done <- m.start(context.Background(), startOf(2, credential)) }()
-		time.Sleep(1500 * time.Millisecond)
-		if started() {
-			t.Fatal("the child started while the gh files held the implement App's token")
-		}
-		write("ghs_review", "review")
+		go func() {
+			done <- c.start(context.Background(), 1, root, credentialFor("ghs_review", time.Hour), startMark{received: time.Now()})
+		}()
+		// The cases above show that no child starts while the files hold another token; this one
+		// shows that the wait goes on reading them until they hold the start's.
 		select {
 		case got := <-done:
-			if !got.OK {
-				t.Fatalf("the start = %+v, want it started", got)
-			}
-		case <-time.After(2 * time.Second):
-			t.Fatal("the child did not start within two seconds of the gh files holding the credential")
+			t.Fatalf("the start answered %+v while the gh files held the implement App's token", got)
+		default:
+		}
+		writeHosts(t, root, "ghs_review", "review")
+		if got := testwait.Receive(t, "the answer of a start whose files came to hold its credential", done); !got.OK {
+			t.Fatalf("the start = %+v, want it started", got)
 		}
 		// The start answers once the child runs; its first command may still be on its way.
-		deadline := time.Now().Add(2 * time.Second)
-		for !started() && time.Now().Before(deadline) {
-			time.Sleep(20 * time.Millisecond)
-		}
-		if !started() {
-			t.Fatal("the start answered and its child never ran")
-		}
+		testwait.Eventually(t, "the started child to run", c.started)
 	})
 
 	t.Run("a start that names no credential", func(t *testing.T) {
-		if err := os.Remove(marker); err != nil && !os.IsNotExist(err) {
-			t.Fatal(err)
-		}
-		write("ghs_implement", "implement")
-		m := &manager{role: "controller", private: t.TempDir(), requests: map[string]request{}}
-		t.Cleanup(m.stopActive)
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		if got := m.start(ctx, startOf(3, nil)); !got.OK {
+		t.Parallel()
+		c := newCredentialCase(t, Config{})
+		root := credentialFiles(t, "ghs_implement", "implement")
+		if got := c.start(context.Background(), 1, root, nil, startMark{received: time.Now()}); !got.OK {
 			t.Fatalf("the start with no credential = %+v, want it started at once", got)
 		}
 	})
 
 	t.Run("a launcher whose configuration names its gh directory", func(t *testing.T) {
+		t.Parallel()
 		// The files under the start's LEGION_GH_OWNERS_DIR hold the implement App's token and the
 		// configured directory's hold the review App's, so only a read of the configured one starts
-		// the child before the context ends.
-		write("ghs_implement", "implement")
-		configured := t.TempDir()
-		if err := os.MkdirAll(filepath.Join(configured, "sjawhar"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(configured, "sjawhar", ghconfig.HostsFile), []byte(ghconfig.Render("ghs_review", "review", expiry).Hosts), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		m := &manager{cfg: Config{GHDir: configured}, role: "implementer", private: t.TempDir(), requests: map[string]request{}}
-		t.Cleanup(m.stopActive)
-		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-		defer cancel()
-		if got := m.start(ctx, startOf(5, credential)); !got.OK {
+		// the child before the start's bound of an hour.
+		c := newCredentialCase(t, Config{GHDir: credentialFiles(t, "ghs_review", "review")})
+		root := credentialFiles(t, "ghs_implement", "implement")
+		done := make(chan shimwire.LauncherStartResult, 1)
+		go func() {
+			done <- c.start(context.Background(), 1, root, credentialFor("ghs_review", time.Hour), startMark{received: time.Now()})
+		}()
+		if got := testwait.Receive(t, "the answer of a start on the configured directory's credential", done); !got.OK {
 			t.Fatalf("the start = %+v, want it started on the configured directory's credential", got)
 		}
 	})
 }
 
 // A stop of the generation whose start waits for its role's gh files ends that wait: the launcher
-// reads its daemon connection while the start waits, so the stop the daemon sends after a start
-// it gave up on is not queued behind the wait for as long as the start's bound runs. The start
+// reads its daemon connection while the start waits, so the stop that follows a start its sender
+// gave up on is not queued behind the wait for as long as the start's bound runs. The start
 // answers its refusal, naming the stop, then the stop finds no child, and no child ever ran. The
-// start's bound is a minute, so only the stop can end the wait inside the five seconds the case
-// gives the answer.
+// start's bound is ten minutes, longer than the wait for its answer may last, and an answer at the
+// bound names the bound, not the stop.
 func TestAStopEndsTheWaitOfItsGenerationsStartForItsCredential(t *testing.T) {
 	t.Parallel()
 	g := newRig(t)
 	marker := filepath.Join(t.TempDir(), "marker")
-	start := g.childStart(1, marker, nil)
-	start.Env = append(start.Env, "LEGION_GH_OWNERS_DIR="+t.TempDir())
-	sum := sha256.Sum256([]byte("ghs_never_written"))
-	start.GitHubCredential = &shimwire.LauncherGitHubCredential{HostsFile: "sjawhar/" + ghconfig.HostsFile, TokenDigest: hex.EncodeToString(sum[:]), WaitMs: 60_000}
+	start := waitingStart(g, 1, marker)
 	g.send(start)
 	stop := shimwire.LauncherStop{ID: "stop-1", Generation: 1, GraceMs: 1000}
 	g.send(stop)
-	answer, err := replyWithin(g.roleConn, 5*time.Second)
-	if err != nil {
-		t.Fatalf("no answer to the start within 5s of the stop of its generation (%v): the stop is queued behind the start's wait for its credential", err)
-	}
-	if got, ok := answer.(shimwire.LauncherStartResult); !ok || got.OK || got.ID != start.ID || !strings.Contains(got.Error, "stop of generation 1") {
-		t.Fatalf("the first answer = %#v, want the start's refusal naming the stop of generation 1", answer)
-	}
+	requireStoppedStart(t, g.reply(), start.ID, 1)
 	if stopped, ok := g.reply().(shimwire.LauncherStopResult); !ok || !stopped.OK || stopped.ID != stop.ID {
 		t.Fatalf("stop result = %#v, want the stop obeyed with no child to end", stopped)
 	}
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Fatal("the stopped start ran its child")
+	requireNeverRan(t, marker)
+}
+
+// A command the daemon sends between a start and its stop, a workspace read here, which the
+// sandbox runtime sends on the same connection as the role's starts, leaves the stop to end the
+// start's wait: the launcher's reader reads the stop whatever it has yet to hand on. The start
+// answers its refusal naming the stop, then the read and the stop are answered, and no child ran.
+func TestAStopEndsTheWaitOfItsGenerationsStartPastAWorkspaceReadBetweenThem(t *testing.T) {
+	t.Parallel()
+	// A directory outside the workspace layout, so the read is refused before any jj runs.
+	g := newSessionRig(t, Config{Workspace: t.TempDir()})
+	marker := filepath.Join(t.TempDir(), "marker")
+	start := waitingStart(g, 1, marker)
+	g.send(start)
+	read := shimwire.WorkspaceWork{ID: "read-1", Issue: "LEGION-208", TimeoutMs: 120_000}
+	g.send(read)
+	stop := shimwire.LauncherStop{ID: "stop-1", Generation: 1, GraceMs: 1000}
+	g.send(stop)
+	requireStoppedStart(t, g.reply(), start.ID, 1)
+	// The read answers from a goroutine of its own once serve hands it on, so its answer and the
+	// stop's come in either order.
+	var answeredRead, answeredStop bool
+	for range 2 {
+		switch got := g.reply().(type) {
+		case shimwire.WorkspaceWorkResult:
+			answeredRead = got.ID == read.ID
+		case shimwire.LauncherStopResult:
+			answeredStop = got.OK && got.ID == stop.ID
+		default:
+			t.Fatalf("the launcher answered %#v, want the read's answer and the stop's", got)
+		}
+	}
+	if !answeredRead || !answeredStop {
+		t.Fatalf("the read answered: %t, the stop obeyed: %t; want both", answeredRead, answeredStop)
+	}
+	requireNeverRan(t, marker)
+}
+
+// Two starts of one generation that both wait for their role's gh files, a start and one sent again
+// under an id of its own, each end at the stop of that generation: each start keeps a mark of its
+// own, so the answer of the first leaves the second's to the stop.
+func TestAStopEndsTheWaitOfEachStartOfItsGenerationForItsCredential(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	marker := filepath.Join(t.TempDir(), "marker")
+	first := waitingStart(g, 1, marker)
+	second := first
+	second.ID = "start-1-again"
+	g.send(first)
+	g.send(second)
+	stop := shimwire.LauncherStop{ID: "stop-1", Generation: 1, GraceMs: 1000}
+	g.send(stop)
+	requireStoppedStart(t, g.reply(), first.ID, 1)
+	requireStoppedStart(t, g.reply(), second.ID, 1)
+	if stopped, ok := g.reply().(shimwire.LauncherStopResult); !ok || !stopped.OK || stopped.ID != stop.ID {
+		t.Fatalf("stop result = %#v, want the stop obeyed with no child to end", stopped)
+	}
+	requireNeverRan(t, marker)
+}
+
+// credentialExpiry is the expiry every case's hosts.yml names; nothing reads it.
+var credentialExpiry = time.Date(2026, 10, 8, 13, 0, 0, 0, time.UTC)
+
+// credentialFiles is a role's gh directory of the case's own, whose default owner's hosts.yml
+// holds token, the App app's: what a start's LEGION_GH_OWNERS_DIR or a launcher's Config.GHDir
+// names.
+func credentialFiles(t *testing.T, token, app string) string {
+	t.Helper()
+	root := t.TempDir()
+	writeHosts(t, root, token, app)
+	return root
+}
+
+// writeHosts writes the default owner's hosts.yml under root for token, whole, renamed over the
+// one before, as the kubelet's projection of the role's Secret replaces it.
+func writeHosts(t *testing.T, root, token, app string) {
+	t.Helper()
+	dir := filepath.Join(root, "sjawhar")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	written := filepath.Join(dir, ".hosts.yml.new")
+	if err := os.WriteFile(written, []byte(ghconfig.Render(token, app, credentialExpiry).Hosts), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(written, filepath.Join(dir, ghconfig.HostsFile)); err != nil {
+		t.Fatal(err)
 	}
 }
 
-// replyWithin is the next answer the launcher sends on c within limit, skipping the frames it
-// reports of its own accord, and the read's error where none comes in time.
-func replyWithin(c *roleConn, limit time.Duration) (shimwire.Frame, error) {
-	deadline := time.Now().Add(limit)
-	for {
-		if err := c.conn.SetReadDeadline(deadline); err != nil {
-			return nil, err
-		}
-		line, err := c.reader.ReadBytes('\n')
-		if err != nil {
-			return nil, err
-		}
-		frame, err := shimwire.Decode(line)
-		if err != nil {
-			return nil, err
-		}
-		switch frame.(type) {
-		case shimwire.LauncherState, shimwire.LauncherRestored:
-			continue
-		}
-		return frame, nil
+// credentialFor is a start's credential for the default owner's hosts.yml holding token, with
+// wait as its bound.
+func credentialFor(token string, wait time.Duration) *shimwire.LauncherGitHubCredential {
+	return &shimwire.LauncherGitHubCredential{HostsFile: "sjawhar/" + ghconfig.HostsFile, TokenDigest: shimwire.GitHubTokenDigest(token),
+		WaitMs: int(wait / time.Millisecond)}
+}
+
+// credentialCase is a case's own single-role launcher, started on directly as no connection
+// starts it, and the marker its child creates when it runs.
+type credentialCase struct {
+	m      *manager
+	marker string
+}
+
+func newCredentialCase(t *testing.T, cfg Config) *credentialCase {
+	t.Helper()
+	m := &manager{cfg: cfg, role: "controller", private: t.TempDir(), requests: map[string]request{}}
+	t.Cleanup(m.stopActive)
+	return &credentialCase{m: m, marker: filepath.Join(t.TempDir(), "started")}
+}
+
+// start runs a start of generation whose child creates the case's marker and sleeps, with root as
+// its LEGION_GH_OWNERS_DIR, naming credential (nil for none), as its reader marked it (mark).
+func (c *credentialCase) start(ctx context.Context, generation uint64, root string, credential *shimwire.LauncherGitHubCredential,
+	mark startMark) shimwire.LauncherStartResult {
+	return c.m.start(ctx, shimwire.LauncherStart{ID: fmt.Sprintf("start-%d", generation), Generation: generation,
+		Argv: []string{"/bin/sh", "-c", "touch " + c.marker + "; sleep 30"}, Env: []string{"LEGION_GH_OWNERS_DIR=" + root},
+		GitHubCredential: credential}, mark)
+}
+
+// started says whether the case's child has run.
+func (c *credentialCase) started() bool {
+	_, err := os.Stat(c.marker)
+	return err == nil
+}
+
+// requireNoChild fails t where a start the case answered with a refusal ran a child.
+func (c *credentialCase) requireNoChild(t *testing.T) {
+	t.Helper()
+	if c.started() || c.m.child != nil {
+		t.Fatal("a child ran on gh files that did not hold the start's credential, or for a start that had ended")
+	}
+}
+
+// waitingStart is a start of generation on g's launcher naming a credential its gh files never
+// come to hold, under a bound of ten minutes, so only a stop of its generation ends its wait while
+// the test waits for its answer. Its child, which must never run, would create marker.
+func waitingStart(g *rig, generation uint64, marker string) shimwire.LauncherStart {
+	start := g.childStart(generation, marker, nil)
+	start.Env = append(start.Env, "LEGION_GH_OWNERS_DIR="+g.t.TempDir())
+	start.GitHubCredential = credentialFor("ghs_never_written", 10*time.Minute)
+	return start
+}
+
+// requireStoppedStart fails t unless answer is start id's refusal naming the stop of generation.
+func requireStoppedStart(t *testing.T, answer shimwire.Frame, id string, generation uint64) {
+	t.Helper()
+	got, ok := answer.(shimwire.LauncherStartResult)
+	if !ok || got.OK || got.ID != id || !strings.Contains(got.Error, fmt.Sprintf("stop of generation %d", generation)) {
+		t.Fatalf("the answer = %#v, want start %s's refusal naming the stop of generation %d", answer, id, generation)
+	}
+}
+
+// requireNeverRan fails t where the child that would create marker ran.
+func requireNeverRan(t *testing.T, marker string) {
+	t.Helper()
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("the stopped start ran its child")
 	}
 }

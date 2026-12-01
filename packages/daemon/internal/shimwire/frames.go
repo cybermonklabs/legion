@@ -16,6 +16,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -674,12 +676,13 @@ type LauncherStart struct {
 }
 
 // LauncherGitHubCredential names the credential the gh files of a start's role must hold:
-// HostsFile is the default owner's hosts.yml, relative to the role's gh directory, and TokenDigest
-// the hex SHA-256 of the token the daemon wrote into it (GitHubTokenDigest). WaitMs bounds the
-// launcher's wait for the files to hold it, counted from the moment the start reaches the
-// launcher: the daemon sets it to what remains of its own wait on the start before the stop grace,
-// so the launcher answers its refusal before the daemon gives up on the start. Validate refuses a
-// credential with no bound.
+// HostsFile is the default owner's hosts.yml, relative to the role's gh directory, with `/`
+// between its elements, and TokenDigest the hex SHA-256 of the token the sender wrote into it,
+// which the sender names with GitHubTokenDigest. WaitMs bounds the launcher's wait for the files to
+// hold it, counted from the moment the launcher reads the start: the sender must set it to end
+// before its own wait on the start does (for the daemon, what remains of that wait before the stop
+// grace), so the launcher answers its refusal while the sender still waits. Validate refuses a
+// credential with no bound, and one whose HostsFile is no hosts.yml under the role's gh directory.
 type LauncherGitHubCredential struct {
 	HostsFile   string `json:"hostsFile"`
 	TokenDigest string `json:"tokenDigest"`
@@ -1486,8 +1489,8 @@ func SequenceDigest(body []byte) string {
 }
 
 // GitHubTokenDigest is the TokenDigest of a LauncherGitHubCredential that names token: the hex
-// SHA-256 of its bytes. The daemon names it for the token it writes into a role's hosts.yml, and
-// the launcher compares it with the digest of the token that file holds.
+// SHA-256 of its bytes. A sender that names a credential must name it for the token it wrote into
+// the role's hosts.yml, and the launcher compares it with the digest of the token that file holds.
 func GitHubTokenDigest(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
@@ -1547,9 +1550,13 @@ func (f LauncherHello) Validate() error {
 // `--resume=<ResumeSession>`: the launcher resumes the file it finds for the id by replacing that
 // one element with the file's path, and with none or two there is nothing certain to replace. A
 // start that names a credential its role's gh files must hold is refused when the credential
-// names no bound for that wait (WaitMs), which would hold the role's launcher past the daemon's
-// own wait on the start for as long as the files never hold it. The daemon is the frame's only
-// sender, so each of these is a bug of the daemon's, which the refusal names.
+// names no bound for that wait (WaitMs), which would hold the role's launcher past its sender's
+// own wait on the start for as long as the files never hold it, and when its HostsFile is no
+// hosts.yml under the role's gh directory: an empty or absolute path, one that climbs out of that
+// directory, one not in its clean form (path.Clean: a trailing `/`, a `.` or `..` element, `//`),
+// or one whose last element is another name than `hosts.yml` (ghconfig.HostsFile, which this
+// package does not import), so nothing of the start is made before the refusal. The daemon is the
+// frame's only sender, so each of these is a bug of the daemon's, which the refusal names.
 func (f LauncherStart) Validate() error {
 	switch {
 	case f.ID == "":
@@ -1564,8 +1571,14 @@ func (f LauncherStart) Validate() error {
 			return fmt.Errorf("%w: launcher_start file name %q is not a plain file name", ErrMalformedFrame, name)
 		}
 	}
-	if f.GitHubCredential != nil && f.GitHubCredential.WaitMs <= 0 {
-		return fmt.Errorf("%w: launcher_start gitHubCredential waitMs is %d", ErrMalformedFrame, f.GitHubCredential.WaitMs)
+	if credential := f.GitHubCredential; credential != nil {
+		if credential.WaitMs <= 0 {
+			return fmt.Errorf("%w: launcher_start gitHubCredential waitMs is %d", ErrMalformedFrame, credential.WaitMs)
+		}
+		hostsFile := credential.HostsFile
+		if !filepath.IsLocal(filepath.FromSlash(hostsFile)) || path.Clean(hostsFile) != hostsFile || path.Base(hostsFile) != "hosts.yml" {
+			return fmt.Errorf("%w: launcher_start gitHubCredential hostsFile %q is no hosts.yml under the role's gh directory", ErrMalformedFrame, hostsFile)
+		}
 	}
 	if f.ResumeSession != "" {
 		if f.ResumeFile != "" {

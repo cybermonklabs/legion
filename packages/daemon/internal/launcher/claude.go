@@ -49,8 +49,8 @@ const tailWindow = 4096
 // launcher that connects late in a new pod's boot window has less: at least the grace remains, and
 // the proof's half of it is still inside. A start that names the credential its role's gh files
 // must hold also waits for them to hold it (awaitGitHubCredential), and the start itself bounds
-// that wait: it ends at the bound the start names, which the daemon sets to what remains of its own
-// wait before the stop grace, or at a stop of the start's generation.
+// that wait: it ends at the bound the start names, which its sender must set to end before its own
+// wait on the start does, or at a stop of the start's generation.
 var resumeLookupTimeout = 30 * time.Second
 
 // resumeLookupBackoff is the wait before each retry of a session table lookup that could not reach
