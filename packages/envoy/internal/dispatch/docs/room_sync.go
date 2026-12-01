@@ -620,7 +620,7 @@ func (s *Service) documentRoomsMoved(ctx context.Context, payload string) {
 	}
 	for _, document := range moved.Documents {
 		// Each moved document was its own room before the conversion; close any resident instance
-		// of that old room here, while closeStaleIssueRoom handles moved.Room below.
+		// of that old room.
 		s.closeMovedRoom(ctx, roomID(document))
 	}
 	s.closeStaleIssueRoom(ctx, roomID(moved.Room))
