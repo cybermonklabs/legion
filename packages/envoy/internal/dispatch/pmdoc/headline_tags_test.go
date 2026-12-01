@@ -145,6 +145,23 @@ func TestASearchSnippetKeepsTheTextItsHeadlineReadAsATag(t *testing.T) {
 			checks: []func(*testing.T, string){inCodeSpan("<!--"), inCodeSpan("-->"), inBold("to open")},
 		},
 		{
+			// The headline stands in the source as it is, so the snippet is the headline, widened
+			// and balanced as a cut. The `[` inside the code span is code, no link the cut left
+			// open, and the balancer keeps it. Main loses the `[` too: its SearchSnippet takes this
+			// headline on the plain path, and its balancer drops the `[` out of the code span.
+			name: "a link's opening bracket in a code span in a long body cut",
+			source: "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen " +
+				"alpha zqai `arr[0` kept beta gamma sixteen seventeen eighteen nineteen twenty twentyone " +
+				"twentytwo twentythree twentyfour twentyfive",
+			headline: "seven eight nine ten eleven twelve thirteen fourteen fifteen alpha " + snippetStart + "zqai" +
+				snippetStop + " `arr[0` kept beta gamma sixteen seventeen eighteen nineteen twenty twentyone " +
+				"twentytwo twentythree",
+			want: "seven eight nine ten eleven twelve thirteen fourteen fifteen alpha " + snippetStart + "zqai" +
+				snippetStop + " `arr[0` kept beta gamma sixteen seventeen eighteen nineteen twenty twentyone " +
+				"twentytwo twentythree",
+			checks: []func(*testing.T, string){inCodeSpan("arr[0")},
+		},
+		{
 			// The body holds no match for the query, so ts_headline writes its first words from
 			// its first token, the comment, whose space starts the headline: the snippet starts
 			// at the comment's start, not inside it.
@@ -323,10 +340,12 @@ func TestATagInACutFragmentIsLeftByteForByte(t *testing.T) {
 	balanced(t, "report back** <!-- x -->`dispatch-deploy.y", "report back <!-- x -->dispatch-deploy.y")
 }
 
-// A code span and a tag have the same precedence in CommonMark (0.31, section 6.1), so the one that
-// starts first hides what it holds. The text-search parser reads one comment from the `<!--` inside
-// the first code span below to the `-->` inside the second; CommonMark reads the two code spans and
-// the prose between them, whose `**` pair, so the balancer drops neither.
+// The balancer gives a code span and a tag the precedence CommonMark gives code spans and HTML
+// tags (0.31, section 6.1): the one that starts first hides what it holds. It reads the tag with
+// the text-search parser's grammar, which reads one comment from the `<!--` inside the first code
+// span below to the `-->` inside the second; but that code span starts first, so the balancer
+// reads, as CommonMark does, the two code spans and the prose between them, whose `**` pair, and
+// drops neither.
 func TestACutReadsACodeSpanThatStartsBeforeATagAsCode(t *testing.T) {
 	t.Parallel()
 	whole := "Write `<!--` to open a **comment and `-->` to close it** now"

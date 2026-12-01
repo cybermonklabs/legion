@@ -28,16 +28,19 @@ var (
 // leaves renders as its characters. The balancer below drops exactly the delimiters that
 // CommonMark would have paired had the cut not happened and nothing else: a run the parser would
 // read as literal text anyway (`Use ** for bold`, `2 * 3`, `snake_case`) is the author's and
-// stays, and nothing inside a code span is ever a delimiter. Nor is anything inside a tag the
-// text-search parser reads (headlineTags) outside a code span: ts_headline wrote the tag as a
-// space and SearchSnippet set it back as the source has it, so such a tag is never read as a
-// delimiter, a link's syntax or a backtick, and the balancer changes none of its bytes unless a
-// link the cut left holds it whole in its destination, which goes with the link's syntax.
-// Code spans and tags are read as CommonMark reads code spans and HTML tags, which have the same
-// precedence (CommonMark 0.31, section 6.1): in one scan from the left, the one that starts first
-// hides what it holds (cutSpans). So where the parser reads one comment from a `<!--` inside a
-// code span to a `-->` inside a later one, the balancer reads the two code spans and the prose
-// between them, as CommonMark does.
+// stays, and nothing inside a code span is ever a delimiter or a link's syntax. Nor is anything
+// inside a tag the text-search parser reads (headlineTags) outside a code span: ts_headline wrote
+// the tag as a space and SearchSnippet set it back as the source has it, so such a tag is never
+// read as a delimiter, a link's syntax or a backtick. The balancer changes none of the bytes of a
+// code span or a tag unless a link the cut left holds it whole in its destination, which goes
+// with the link's syntax.
+// The balancer reads code spans as CommonMark reads them in the cut, and tags with PostgreSQL's
+// text-search grammar over the cut's text (headlineTagEnd), not CommonMark's: so `<!-->` runs to
+// the next `-->`, where CommonMark 0.31 ends that comment at its own `>`. Between the two it keeps
+// the precedence CommonMark gives code spans and HTML tags (0.31, section 6.1): in one scan from
+// the left, the one that starts first hides what it holds (cutSpans). So where the text-search
+// parser reads one comment from a `<!--` inside a code span to a `-->` inside a later one, the
+// balancer reads the two code spans and the prose between them, as CommonMark does.
 //
 // This began as the port of the browser's own balancer, which the palette ran on a snippet
 // before the server read one. That reading is gone from the browser with the rest of its
@@ -260,10 +263,12 @@ func countWords(text string) int {
 // paired as the parser would pair them (a closer with the nearest earlier opener of the same
 // character, the run lengths consumed in order); whatever run, or part of a run, is left over on
 // either side could only have been matched across the cut, so it goes. A link cut inside its text
-// or URL at either edge keeps its words. The code spans and the tags outside them (cutSpans) are
-// spans the balancer does not read: no run it drops and no backtick it removes stands inside one,
-// no link it mends has its syntax inside a tag, and each tag comes back byte for byte but one that
-// a mended link holds whole as its destination. Each step reads the spans of the text it is given.
+// or URL at either edge keeps its words. The code spans, read as CommonMark reads them in the cut,
+// and the tags outside them, read with PostgreSQL's text-search grammar over the cut's text
+// (cutSpans), are spans the balancer does not read: no run it drops and no backtick it removes
+// stands inside one, no link it mends starts, ends or has its syntax inside one, and each span
+// comes back byte for byte but one that a mended link holds whole in its destination. Each step
+// reads the spans of the text it is given.
 func BalanceCutMarkdown(fragment string) string {
 	text := mendCutLink(fragment, cutOpenLinkDestination)
 	text = mendCutLink(text, cutOpenLinkText)
@@ -332,10 +337,13 @@ func BalanceCutMarkdown(fragment string) string {
 // matches once at most. The mend drops the match outside its first group: the link's syntax, which
 // is the `[` that opens the match, the `](` after the first group and the `)` that closes a closed
 // link's tail, and the destination between. It is no mend, and text comes back as it is, where a
-// tag of text (cutSpans) holds a byte of that syntax, which is then the tag's, or crosses an edge
-// of the match: starts before the match and ends inside it, or starts inside it and ends past it.
-// A tag the destination holds whole is the destination's, as `<a.md>` right after `](` is a link's
-// destination to CommonMark, and goes with the rest.
+// span of text (cutSpans), a code span or a tag alike, holds a byte of that syntax, which is then
+// the span's, or crosses an edge of the match: starts before the match and ends inside it, or
+// starts inside it and ends past it. A code span refuses the mend exactly as a tag does, whether
+// or not it holds a tag: what it holds is code, not a link's syntax. A span the match holds whole
+// with none of that syntax is fine: one the words hold stays with them, and one the destination
+// holds is the destination's, as `<a.md>` right after `](` is a link's destination to CommonMark,
+// and goes with the rest.
 func mendCutLink(text string, link *regexp.Regexp) string {
 	match := link.FindStringSubmatchIndex(text)
 	if match == nil {
@@ -354,15 +362,15 @@ func mendCutLink(text string, link *regexp.Regexp) string {
 			syntax[3] = end - 1
 		}
 	}
-	for _, tag := range cutSpans(text) {
-		if !tag.tag || tag.end <= start || tag.start >= end {
+	for _, span := range cutSpans(text) {
+		if span.end <= start || span.start >= end {
 			continue
 		}
-		if tag.start < start || tag.end > end {
+		if span.start < start || span.end > end {
 			return text
 		}
 		for _, at := range syntax {
-			if tag.start <= at && at < tag.end {
+			if span.start <= at && at < span.end {
 				return text
 			}
 		}
@@ -408,10 +416,11 @@ type cutDelimiterRun struct {
 	canClose   bool
 }
 
-// cutDelimiterRuns is CommonMark's delimiter runs of `*`, `_` and `~` outside spans, the code spans
-// and tags of text (cutSpans), each with whether it can open or close emphasis (the left- and
-// right-flanking rules, with `_`'s word-internal restriction). A run that can do neither is literal
-// text and is never a candidate.
+// cutDelimiterRuns is CommonMark's delimiter runs of `*`, `_` and `~` outside spans, the spans of
+// text (cutSpans): its code spans, and the tags the text-search parser reads outside them. Each
+// run comes with whether it can open or close emphasis (the left- and right-flanking rules, with
+// `_`'s word-internal restriction). A run that can do neither is literal text and is never a
+// candidate.
 func cutDelimiterRuns(text string, spans []cutSpan) []cutDelimiterRun {
 	var runs []cutDelimiterRun
 	// next is the first span the scan has not stepped over. A span starts with a backtick or a
@@ -464,13 +473,14 @@ type cutSpan struct {
 }
 
 // cutSpans is the code spans and the tags of text, in text order and disjoint, read in one scan
-// from the left as CommonMark reads code spans and HTML tags, which have the same precedence: the
-// one that starts first hides what it holds. A backtick run opens a code span that runs to the
-// next run of its own length, past any `<`, as CommonMark finds a code span's closer; a run with
-// no closer is literal text. A `<` outside a code span opens the tag the text-search parser reads
-// there (headlineTagEnd), if it reads one, and a backtick inside that tag opens no code span. A
-// tag the parser reads from a `<` inside a code span is none here, and whatever it holds past the
-// span is text the balancer reads.
+// from the left with the precedence CommonMark gives code spans and HTML tags: the one that starts
+// first hides what it holds. A code span is read as CommonMark reads one in text: a backtick run
+// opens a code span that runs to the next run of its own length, past any `<`, as CommonMark finds
+// a code span's closer; a run with no closer is literal text. A tag is read with PostgreSQL's
+// text-search grammar over text, not CommonMark's: a `<` outside a code span opens the tag the
+// text-search parser reads there (headlineTagEnd), if it reads one, so `<!-->` runs to the next
+// `-->`, and a backtick inside that tag opens no code span. A tag the parser reads from a `<`
+// inside a code span is none here, and whatever it holds past the span is text the balancer reads.
 func cutSpans(text string) []cutSpan {
 	ticks := cutBacktickRuns(text)
 	var spans []cutSpan
