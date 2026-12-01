@@ -518,7 +518,7 @@ func (e *Engine) owedAskClause(ctx context.Context, tx pgx.Tx, issue record.Issu
 	}
 	clause := fmt.Sprintf(". The merge of %s forward onto head %s is owed to the %s, and its ask is sent again when the %s starts again",
 		asked.Base, asked.Head, role, role)
-	hold, err := e.holdOf(ctx, tx, issue, *pr, nil)
+	hold, _, err := e.holdOf(ctx, tx, issue, *pr, nil)
 	switch {
 	case err != nil:
 		return "", err
@@ -545,21 +545,22 @@ func (h mergeHold) holds() bool { return h.worker != "" && !h.own }
 // holdOf is the hold decision of pr's merge forward where issue stands, the one the start's hold
 // (holdStartedWorker) and the notice of the asked role's failure (owedAskClause) are built from.
 // workers is the issue's phases rows where the caller read them in this fact, nil for none, which
-// it then reads only where the hold reaches a worker.
-func (e *Engine) holdOf(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest, workers *stepWorkers) (mergeHold, error) {
+// it then reads only where the hold reaches a worker. It answers the rows beside the decision:
+// workers, or its own read where it read them, so the start's hold is addressed from one read.
+func (e *Engine) holdOf(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest, workers *stepWorkers) (mergeHold, *stepWorkers, error) {
 	worker, held := heldWorker(issue, pr)
 	if !held {
-		return mergeHold{}, nil
+		return mergeHold{}, workers, nil
 	}
 	if workers == nil {
 		read, err := e.workersOf(ctx, tx, issue)
 		if err != nil {
-			return mergeHold{}, err
+			return mergeHold{}, nil, err
 		}
 		workers = &read
 	}
 	own, err := oneAgent(*workers, worker, pr.MergeForward.Asked())
-	return mergeHold{worker: worker, own: own}, err
+	return mergeHold{worker: worker, own: own}, workers, err
 }
 
 // tellRole queues the merge-forward message of step to role about the record's ask of pr's head
@@ -602,7 +603,7 @@ func mergeForwardMessageOf(issue record.Issue, pr record.PullRequest, role claim
 // merge that is its own to make, as mergeForward names that claim once, with the ask
 // (addressRoles), and the ready of each launch of that claim asks it again (askAgainAtLaunch).
 // workers is the issue's phases rows where the caller read them, nil for none, which the hold
-// then reads only where it would hold a worker.
+// then reads only where it would hold a worker (holdOf), and addresses the worker from.
 func (e *Engine) holdStartedWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, workers *stepWorkers) error {
 	if pr == nil {
 		return nil
@@ -614,14 +615,7 @@ func (e *Engine) holdStartedWorker(ctx context.Context, tx pgx.Tx, issue record.
 		return err
 	}
 	asked := pr.MergeForward
-	if workers == nil {
-		read, err := e.workersOf(ctx, tx, issue)
-		if err != nil {
-			return err
-		}
-		workers = &read
-	}
-	hold, err := e.holdOf(ctx, tx, issue, *pr, workers)
+	hold, workers, err := e.holdOf(ctx, tx, issue, *pr, workers)
 	if err != nil || !hold.holds() {
 		return err
 	}

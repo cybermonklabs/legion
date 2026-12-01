@@ -355,6 +355,8 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 		return nil
 	}
 	row := workers.row(role)
+	// The owed entry's work is sent from row, the ready's read of the rows, which names the
+	// reviewer's round too where the row stores no task (sendOwedEntry).
 	if OwedEntry(run, *root, row.Entry) {
 		if err := e.sendOwedEntry(ctx, tx, issue, role, row, startMarks{}); err != nil {
 			return err

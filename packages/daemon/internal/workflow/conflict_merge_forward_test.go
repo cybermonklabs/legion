@@ -213,8 +213,10 @@ func (s *phasesReads) PhaseEntries(ctx context.Context, tx pgx.Tx, issues []stri
 // addressed to, and the phase's task with the reviewer's round it names each take that one read
 // (claimReady). The tester's own claim is held for the implementer's merge, so its ready reaches
 // the hold's address (tellRole); a claim that also works the implementer's step is asked the merge
-// again, which reads the asked role's worker; and a reviewer with nothing pending is given its
-// phase's resume task, which names its round.
+// again, which reads the asked role's worker; a reviewer with nothing pending is given its
+// phase's resume task, which names its round; and a reviewer behind the entry its row names, which
+// stores no task of it, is sent the phase's resume task at that entry (sendOwedEntry), which names
+// its round from that row.
 func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {
 	t.Parallel()
 	ready := func(t *testing.T, pool *pgxpool.Pool, role claim.Role) int {
@@ -264,6 +266,22 @@ func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {
 			t.Fatalf("the reviewer's ready queued the starts %+v, want its phase's resume task", starts)
 		}
 	})
+	t.Run("a reviewer behind its entry with no stored task", func(t *testing.T) {
+		pool := migratedPool(t)
+		stepRoot(t, pool, phase.Reviewing)
+		seedPhaseWorker(t, pool, "LEGION-208", claim.RoleReviewer, "")
+		// The row names entry 2, which the claim, given none, is behind, and stores no task of it:
+		// the shape a start finished without acting leaves.
+		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Entry: 2, ReviewedHead: "reviewed"})
+		if reads := ready(t, pool, claim.RoleReviewer); reads != 1 {
+			t.Fatalf("the reviewer's ready read the phases rows %d times, want once", reads)
+		}
+		starts := superviseRowsOf(t, pool, "LEGION-208", "start")
+		if len(starts) != 1 || starts[0].Role != claim.RoleReviewer || starts[0].Entry != 2 || !starts[0].RoundNamed ||
+			!strings.HasSuffix(starts[0].Task, " Resume the existing phase work."+reviewedPartOf("reviewed")+noEntryPart) {
+			t.Fatalf("the reviewer's ready queued the starts %+v, want its phase's resume task at entry 2, naming the round from its row", starts)
+		}
+	})
 }
 
 // While a merge forward asked of the implementer has not landed, the worker on the planner's step
@@ -307,7 +325,7 @@ func TestAClaimThatAlsoWorksTheAskedRolesStepIsNeverHeldForItsOwnMerge(t *testin
 				}
 				// The failure notice names the hold decision every start makes (holdOf), which it is
 				// built from: the planner's step reached, and held only where its claim is another.
-				hold, err := engine.holdOf(ctx, tx, issue, pr, nil)
+				hold, _, err := engine.holdOf(ctx, tx, issue, pr, nil)
 				if err != nil {
 					return err
 				}
