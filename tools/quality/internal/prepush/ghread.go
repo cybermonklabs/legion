@@ -158,6 +158,20 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
+// ghSocket is a new directory, which only this user can read, and the path of the socket in it
+// that a run's gh shim reaches. It is under TMPDIR when that path is short enough for a socket's,
+// else under /tmp.
+func ghSocket() (dir, socket string, err error) {
+	root := os.TempDir()
+	if len(root) > 60 {
+		root = "/tmp"
+	}
+	if dir, err = os.MkdirTemp(root, "qp-gh-"); err != nil {
+		return "", "", err
+	}
+	return dir, filepath.Join(dir, "gh"), nil
+}
+
 // serveGH answers each call the run's gh shim forwards to the socket at path, while ctx lasts: a
 // read-only call runs through gh, in the caller's environment env, in the step's directory;
 // any other is refused with exit 1, naming why.

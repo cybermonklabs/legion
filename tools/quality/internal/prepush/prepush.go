@@ -247,17 +247,16 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 	if err != nil {
 		return run.CIResult{}, err
 	}
-	// A step reads GitHub through the caller's own gh, read-only, by the run's gh shim: a socket
-	// in a directory of its own, short enough for a socket's path.
-	ghSocket := ""
+	// A step reads GitHub through the caller's own gh, read-only, by the run's gh shim.
+	ghSock := ""
 	if o.GH != "" {
-		sockDir, err := os.MkdirTemp("", "qp-gh-")
+		sockDir, socket, err := ghSocket()
 		if err != nil {
 			return run.CIResult{}, err
 		}
 		defer removeTree(sockDir, stderr)
-		ghSocket = filepath.Join(sockDir, "gh")
-		stop, err := serveGH(ctx, ghSocket, o.GH, os.Environ())
+		ghSock = socket
+		stop, err := serveGH(ctx, ghSock, o.GH, os.Environ())
 		if err != nil {
 			return run.CIResult{}, err
 		}
@@ -274,8 +273,8 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 		return run.CIResult{}, err
 	}
 	baseEnv = append(baseEnv, "LANG=C.UTF-8", "QUALITY_PREPUSH_TOOL_CACHE="+cache.Dir, MissingEnv+"="+missingBin, gitx.RunTokenEnv+"="+token)
-	if ghSocket != "" {
-		baseEnv = append(baseEnv, GHEnv+"="+ghSocket)
+	if ghSock != "" {
+		baseEnv = append(baseEnv, GHEnv+"="+ghSock)
 	}
 	// The steps' TMPDIR, and the run's own captures and scripts, are the run's, beside the tree.
 	tmp := filepath.Join(inv, "tmp")
