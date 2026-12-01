@@ -338,6 +338,26 @@ func opLikeWriter(t *testing.T, id string) (secretstore.Writer, *onepasswordtest
 	return w, fake, faults
 }
 
+func TestSettingAnUnchangedValueKeepsItsVersion(t *testing.T) {
+	ctx := context.Background()
+	id := testPrefix + "deel-api-key"
+	w, _, _ := opLikeWriter(t, id)
+	before, err := w.CurrentTags(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Set(ctx, id, "v"); err != nil {
+		t.Fatalf("setting the stored value: %v", err)
+	}
+	after, err := w.CurrentTags(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Etag != before.Etag {
+		t.Errorf("setting the stored value changed the item's version from %s to %s", before.Etag, after.Etag)
+	}
+}
+
 // TestARetagThroughOpKeepsAnotherWritersNewValue: another writer sets a new value between the
 // retag's read and its write, on a vault that takes a write naming an older Version, as op does.
 // The retag writes the tags it changed alone (PutTags, op's field assignments), so the other

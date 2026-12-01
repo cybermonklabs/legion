@@ -75,16 +75,16 @@ type Client interface {
 	Create(ctx context.Context, item Item) (Item, error)
 	// Put writes item's title, credential and cipher fields onto the item of its ID, and answers
 	// it as the vault holds it. Both clients write the whole item: op's edit takes the item's JSON
-	// as its template and replaces the item with it (measured against the test vault on
-	// 2026-12-01: a template holding the credential alone removed every cipher field). Through the
+	// as its template and replaces the item with it. In the test vault a template that held the
+	// credential alone removed every cipher field. Through the
 	// SDK, 1Password refuses a Put naming an older Version than the item's (ErrStale); op takes
 	// one, so a Put through op can write over another writer's change.
 	Put(ctx context.Context, item Item) (Item, error)
 	// PutTags writes set, and removes removed, among the cipher fields of item, an item as this
 	// client read it, and answers it as the vault holds it. op writes those fields alone, with one
 	// field assignment each, and keeps every other field as the vault holds it (measured against
-	// the test vault on 2026-12-01: the edit kept the credential, and op answered the item one
-	// version on); tags are no secret, so op's command line may hold them. The SDK writes item with
+	// the test vault: the edit kept the credential, and op answered the item one version on).
+	// Tags are no secret, so op's command line may hold them. The SDK writes item with
 	// them applied (Put), which 1Password refuses where the item changed since it was read.
 	PutTags(ctx context.Context, item Item, set map[string]string, removed []string) (Item, error)
 	// Archive moves the item to the vault's Archive.
@@ -115,9 +115,9 @@ var ErrRateLimited = errors.New("1Password refused the call at its request limit
 // ErrStale is what a client's error wraps when 1Password refused a Put of an item whose Version is
 // older than the vault's: the item changed since the Put's caller read it, and nothing was
 // written. It wraps secretstore.ErrTagsChanged, the class every store gives such a refusal. The
-// SDK refuses such a Put, measured against the test vault on 2026-11-30 (sdkStale); op 2.41.1's
-// `op item edit` was seen to take a template naming an older version the same day, so the op
-// client answers no ErrStale and a write through it can land over another writer's change.
+// SDK refuses such a Put (sdkStale). In the test vault, op 2.41.1 took a template naming an
+// older version, so the op client answers no ErrStale and a write through it can land over
+// another writer's change.
 var ErrStale = fmt.Errorf("1Password refused a write of an item that changed since it was read: %w", secretstore.ErrTagsChanged)
 
 const (

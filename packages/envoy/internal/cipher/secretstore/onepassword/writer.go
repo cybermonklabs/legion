@@ -73,11 +73,14 @@ func (w *Writer) active(ctx context.Context, id string) (Item, error) {
 	return Item{}, fmt.Errorf("%s is the title of %d active items of vault %s (%s), so no write can tell which is the secret: archive all but one in the 1Password app", id, len(active), w.vault, strings.Join(sources, ", "))
 }
 
-// Set writes value as the credential of the one active item titled id (putValue).
+// Set replaces the active item's credential if the current value differs.
 func (w *Writer) Set(ctx context.Context, id, value string) error {
 	item, err := w.active(ctx, id)
 	if err != nil {
 		return err
+	}
+	if item.Credential == value {
+		return nil
 	}
 	item.Credential = value
 	return w.putValue(ctx, id, item)
@@ -137,8 +140,8 @@ func (w *Writer) RemoveTags(ctx context.Context, id string, held secretstore.Hel
 // Version moved since held was read; else it applies change to a copy of its cipher fields and
 // writes the tags that changed alone (PutTags), never the credential. Through the SDK, 1Password
 // refuses a write naming an older Version, so another writer's write between this read and the
-// write makes it write nothing (ErrStale, which is ErrTagsChanged; measured on 2026-11-30: "The
-// submitted item is not up to date. Refetch the item and retry the request."). op 2.41.1 takes
+// write makes it write nothing (ErrStale, which is ErrTagsChanged). The SDK answered "The
+// submitted item is not up to date. Refetch the item and retry the request." op 2.41.1 takes
 // such a write, and its field assignments keep every field they do not name, so another writer's
 // new credential survives it; but a tag both writers wrote is this write's. A write that 1Password
 // answered with no definite refusal may have landed (secretstore.TagsUnknown). After the write the
