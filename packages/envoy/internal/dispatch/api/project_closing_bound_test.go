@@ -13,6 +13,7 @@ import (
 // after closing_since, which StartClosing sets after the key's write, so every listener has applied
 // the key or failed closed before any message of the project is stored private only.
 func TestTheListenersFailClosedBoundIsUnderTheClosingFloor(t *testing.T) {
+	t.Parallel()
 	if bound := privatebucket.FailClosedAfter + privatebucket.ProbeEvery; bound >= developerBoxSettle {
 		t.Fatalf("a listener fails closed up to %s (FailClosedAfter %s + ProbeEvery %s) after a key's write, not under the closing floor developerBoxSettle, %s",
 			bound, privatebucket.FailClosedAfter, privatebucket.ProbeEvery, developerBoxSettle)
