@@ -376,7 +376,7 @@ func (r fakeWaitRequests) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOp
 // wait may end: it runs to the moment the test's own waits give up (testwait.GiveUpAt), so a request
 // that waited it out would end only once no wait of the row is left to see it end, and a request the
 // row sees end ends on something else, an answer or a refusal. Under -timeout 0, whose waits have no
-// end, it is a day in place of none, as heldKeeperStepGuard's is.
+// end, it is a day in place of none.
 func untilGiveUp(t *testing.T) time.Duration {
 	if end, bounded := testwait.GiveUpAt(t); bounded {
 		return time.Until(end)

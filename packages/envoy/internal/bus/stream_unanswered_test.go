@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // unansweredJetStream is a JetStream context that leaves a start's first stream reads and first
@@ -145,30 +147,54 @@ func TestARefusedCreateIsSentOnce(t *testing.T) {
 
 // A request the server never answers is given up on when the start's wait ends, and the start
 // ends with an error naming the request and that end rather than sending for ever while its port
-// answers /healthz "starting". The wait here is the caller's, a second; with none, it is the
-// start's hang guard (startHangGuard).
+// answers /healthz "starting". The wait here is the caller's, a deadline on a clocktest.Fake that
+// the row moves past once the start has sent the read a third time and is still running; with
+// none, it is the start's hang guard (startHangGuard). The start's hang guard and read limits run
+// on the same fake (withWaitClock), as a client's do on its own clock (ensureStream), and the row
+// never moves the fake as far as the guard, so nothing but the caller's deadline can end the start.
 //
 // The three rows above lose one send each and so pass however long the wait is. This row is the
 // one that holds the giving up itself: a start that kept sending past the end of its context never
-// returns, and one that sent once does not send again.
+// returns, and the row's receive of its error gives up naming that. It holds the sending again
+// too: a start that waited on its one read sends no second one, and the row's wait for the third
+// gives up naming that. A start that gives up by itself after its second read is caught: the row
+// waits for a third read, which a start that sends again makes without the fake moving, one pause
+// (bucketAppliedInterval) of the wall clock after the second, and the row fails when it then finds
+// the start ended. The row looks for that end at each poll of its wait for the third read and once
+// more just before it moves the fake; a start that ends after that last look is judged only by the
+// checks of the error it returns. The pause between two sends runs on the real clock at its
+// production value, bucketAppliedInterval, which no test sets or shortens, and it decides no
+// verdict, since the row waits for each send through testwait and only its own move of the fake,
+// after the third send, ends the request.
 func TestAStreamReadTheServerNeverAnswersIsGivenUpOn(t *testing.T) {
+	t.Parallel()
 	js := streamTestJetStream(t)
 	lost := &unansweredJetStream{JetStreamContext: js, unansweredReads: 1 << 30}
 	cfg := parseConnectOptions([]ConnectOption(nil)).streamConfig()
-	// A window, not a wait: the server never answers the read, and the start must give up when this
-	// second ends, with context.DeadlineExceeded.
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	const wait = time.Second
+	fake := clocktest.New(time.Now())
+	ctx, cancel := fake.WithTimeout(withWaitClock(t.Context(), fake), wait)
 	defer cancel()
+	ensured := runCall(func() ([]string, error) {
+		return ensureStreamWithConfig(ctx, slog.Default(), lost, &cfg, capsAnUnsetStream, atStart)
+	})
 
-	_, err := ensureStreamWithConfig(ctx, slog.Default(), lost, &cfg, capsAnUnsetStream, atStart)
+	testwait.Until(t, "the start to send the stream read a third time while its wait lasts (the last read is the reads sent)", func() (int, bool) {
+		reads, _ := lost.sent()
+		return reads, reads >= 3 || ensured.ended()
+	})
+	if ensured.ended() {
+		_, err := ensured.await(t, "the start that ended before the fake moved")
+		reads, _ := lost.sent()
+		t.Fatalf("a start whose stream read is never answered = %v after %d reads, before its wait ended: want the read sent again for as long as the wait lasts", err, reads)
+	}
+	fake.Advance(wait)
+	_, err := ensured.await(t, "the start to give up once the fake passed its wait's deadline")
 	if !unanswered(err) || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("a start whose stream read is never answered = %v, want the deadline back: a start that goes on sending writes no fatal line of its own", err)
 	}
 	if want := Stream + " STREAM.INFO"; !strings.Contains(err.Error(), want) {
 		t.Fatalf("a start whose stream read is never answered = %v, want it to name %q", err, want)
-	}
-	if reads, _ := lost.sent(); reads < 2 {
-		t.Fatalf("stream reads sent = %d, want the read sent again while the start's wait lasted", reads)
 	}
 }
 
@@ -181,9 +207,10 @@ func TestAStreamReadTheServerNeverAnswersIsGivenUpOn(t *testing.T) {
 func TestAStartThatFindsItsBucketSendsTheStreamReadAgain(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	conn, js := memberJetStream(t, cluster, 0)
+	conn, js := setUpJetStream(t, cluster.Servers[0].URL())
+	startConn, startJS := clusterStartJetStream(t, cluster.Servers[0].URL())
 	config := &nats.KeyValueConfig{Bucket: "envoy_found_read_test", Storage: nats.FileStorage, Replicas: 3}
-	if _, err := EnsureKeyValue(t.Context(), conn, js, config); err != nil {
+	if _, err := EnsureKeyValue(t.Context(), startConn, startJS, config); err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
 	lost := &unansweredJetStream{JetStreamContext: js, unansweredReads: 1}
@@ -200,12 +227,7 @@ func TestAStartThatFindsItsBucketSendsTheStreamReadAgain(t *testing.T) {
 // it unanswered, as every read a start makes is.
 func TestTheMaxAgeReadTheServerLeavesUnansweredIsSentAgain(t *testing.T) {
 	t.Parallel()
-	conn := testnats.Connect(t, testnats.URL(t))
-	t.Cleanup(conn.Close)
-	js, err := conn.JetStream(nats.MaxWait(RequestTimeout))
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
+	conn, js := setUpJetStream(t, testnats.URL(t))
 	const bucket = "envoy_max_age_unanswered"
 	if _, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, TTL: time.Minute}); err != nil {
 		t.Fatalf("create the bucket: %v", err)

@@ -39,10 +39,9 @@ func WithKeepClock(c clock.Clock) ConnectOption {
 }
 
 // withKeeperStepGuard sets the hang guard of each step of the keeper's passes in place of
-// startHangGuard. It is a seam for this package's tests whose own work runs inside a step: a test
-// that holds the keeper's update until its own read of the stream has come back
-// (holdKeeperUpdates) gives the step what is left of its deadline, so the guard does not count the
-// test's hold. No program sets it.
+// startHangGuard. It is a seam for a test of this package that sets the step's guard itself so its
+// deadline is the one the test moves the client's fake clock to
+// (TestAStartsHangGuardRunsOnItsClientsClock). No program sets it.
 func withKeeperStepGuard(guard time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.keeperStepGuard = guard })
 }

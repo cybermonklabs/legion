@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -30,39 +31,61 @@ import (
 // version read, the case the other test pins). This test makes that order exact with a proxy in
 // front of the test server: after the first outage it lets the reconnect through and closes the
 // connection when the client's first $JS.API.STREAM request reaches it, unanswered.
+//
+// The proof is by order. Nothing but the run's own context ends the dropped request within the row
+// (flapClientOptions), so a run of the hooks on nats.go's callback goroutine that waits for that
+// request's answer holds the goroutine, and the second disconnect's callback queued behind it, for
+// the rest of the row: the row's wait for the second disconnect hook, after the drop, gives up
+// naming it. Either half of the fix ends that hold by itself: a run off the goroutine leaves it
+// free, and a run under whileConnected ends its request at the drop.
 func TestAFlapDuringTheEnsuresRequestRunsTheSecondDisconnectHookAtOnce(t *testing.T) {
+	t.Parallel()
 	_, uri := testnats.Start(t)
 	proxy := newFlapProxy(t, strings.TrimPrefix(uri, "nats://"))
-	client, err := ConnectOwningStream([]string{"nats://" + proxy.addr()}, WithName(t.Name()))
+	client, err := ConnectOwningStream([]string{"nats://" + proxy.addr()}, flapClientOptions(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	disconnects := make(chan time.Time, 8)
-	client.AddDisconnectHook(func() { disconnects <- time.Now() })
+	disconnects := make(chan struct{}, 8)
+	client.AddDisconnectHook(func() { disconnects <- struct{}{} })
 
-	proxy.cutAndArm(time.Second)
+	proxy.cutAndArm()
 	testwait.Receive(t, "the first disconnect hook to run after the first outage", disconnects)
-	dropped := testwait.Receive(t, "a stream request of the reconnect's ensure to reach the proxy", proxy.dropped)
-	if late := testwait.Receive(t, "the second disconnect hook to run", disconnects).Sub(dropped); late > 2*time.Second {
-		t.Fatalf("the second disconnect hook ran %s after the second outage began, want at once: the ensure hook held nats.go's callback goroutine on its unanswered stream request", late)
-	}
+	testwait.Receive(t, "a stream request of the reconnect's ensure to reach the proxy", proxy.dropped)
+	testwait.Receive(t, "the second disconnect hook to run once the proxy dropped the ensure's stream request: a run of the reconnect hooks on nats.go's callback goroutine holds that goroutine, and the second disconnect's callback queued behind it, on its unanswered stream request", disconnects)
 }
 
-// flapProxy forwards every connection to upstream. cutAndArm closes every open connection and
-// refuses new ones for refuse; the first connection after that is forwarded until the client
-// writes a $JS.API.STREAM request, which is not forwarded: both sides are closed there, the time is
-// sent on dropped, and new connections are refused for three seconds.
+// flapClientOptions are the options of a client a flap row connects through flapProxy, through
+// answered: its start sends stream requests the row needs answered before the flap. The row's own
+// WithRequestWait(untilGiveUp(t)) comes after answered and wins, since the row needs a request the
+// proxy dropped held for longer than the row can run, so that only the run's context ends it; under
+// -timeout 0 answered passes no wait, and that is why the row names its own. Its own clock, which
+// the stream ensure's read limits and hang guard run on, is a clocktest.Fake nobody moves
+// (WithClock), so within the row only the run's context (whileConnected) ends a request the proxy
+// dropped: a run that waits for that request's answer waits for the rest of the row. It redials
+// every few milliseconds (WithReconnectWait), which no verdict reads, and its keeper's period runs
+// on a clock nobody moves (keptOnFake), so no keeper pass sends the stream request the proxy drops.
+func flapClientOptions(t *testing.T) []ConnectOption {
+	return answered(t,
+		WithName(t.Name()), WithClock(clocktest.New(time.Now())), WithRequestWait(untilGiveUp(t)),
+		WithReconnectWait(5*time.Millisecond), keptOnFake(),
+	)
+}
+
+// flapProxy forwards every connection to upstream. cutAndArm closes every open connection and arms
+// the drop: a connection is then forwarded until the client writes a $JS.API.STREAM request, which
+// is not forwarded: both sides are closed there, the drop is disarmed and dropped receives. It
+// refuses no connection, so each outage lasts until nats.go redials, and no verdict reads how long
+// that took.
 type flapProxy struct {
-	t        *testing.T
 	ln       net.Listener
 	upstream string
-	dropped  chan time.Time
+	dropped  chan struct{}
 
-	mu          sync.Mutex
-	open        map[net.Conn]net.Conn
-	refuseUntil time.Time
-	armed       bool
+	mu    sync.Mutex
+	open  map[net.Conn]net.Conn
+	armed bool
 }
 
 func newFlapProxy(t *testing.T, upstream string) *flapProxy {
@@ -71,7 +94,7 @@ func newFlapProxy(t *testing.T, upstream string) *flapProxy {
 	if err != nil {
 		t.Fatalf("proxy listen: %v", err)
 	}
-	p := &flapProxy{t: t, ln: ln, upstream: upstream, dropped: make(chan time.Time, 1), open: map[net.Conn]net.Conn{}}
+	p := &flapProxy{ln: ln, upstream: upstream, dropped: make(chan struct{}, 1), open: map[net.Conn]net.Conn{}}
 	t.Cleanup(func() {
 		_ = ln.Close()
 		p.mu.Lock()
@@ -87,7 +110,7 @@ func newFlapProxy(t *testing.T, upstream string) *flapProxy {
 
 func (p *flapProxy) addr() string { return p.ln.Addr().String() }
 
-func (p *flapProxy) cutAndArm(refuse time.Duration) {
+func (p *flapProxy) cutAndArm() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for c, u := range p.open {
@@ -95,7 +118,6 @@ func (p *flapProxy) cutAndArm(refuse time.Duration) {
 		_ = u.Close()
 		delete(p.open, c)
 	}
-	p.refuseUntil = time.Now().Add(refuse)
 	p.armed = true
 }
 
@@ -104,13 +126,6 @@ func (p *flapProxy) accept() {
 		c, err := p.ln.Accept()
 		if err != nil {
 			return
-		}
-		p.mu.Lock()
-		refused := time.Now().Before(p.refuseUntil)
-		p.mu.Unlock()
-		if refused {
-			_ = c.Close()
-			continue
 		}
 		u, err := net.Dial("tcp", p.upstream)
 		if err != nil {
@@ -142,11 +157,10 @@ func (p *flapProxy) forward(c, u net.Conn) {
 			drop := p.armed && (bytes.Contains(chunk, []byte("PUB $JS.API.STREAM.")) || bytes.Contains(chunk, []byte("HPUB $JS.API.STREAM.")))
 			if drop {
 				p.armed = false
-				p.refuseUntil = time.Now().Add(3 * time.Second)
 			}
 			p.mu.Unlock()
 			if drop {
-				p.dropped <- time.Now()
+				p.dropped <- struct{}{}
 				return
 			}
 			if _, werr := u.Write(chunk); werr != nil {

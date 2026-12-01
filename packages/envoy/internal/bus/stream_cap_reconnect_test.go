@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -28,6 +29,13 @@ import (
 // raises the stream to streamMaxConsumers. The control is the empty reading itself:
 // serverDefaultsAnUnsetCap of what the reconnecting connection reports is false, the older
 // server's answer, on a server that caps such a stream.
+//
+// The window is an order, not a span: the ensure reads the version through a read of the client's
+// own (connectedVersion), which reads as the client does (natsversion.ConnectedVersion) and tells
+// the test once it has read, and the server starts again only after that. The read also tells the
+// test, as it is called, whether the ensure asked it to look once (a context that has already
+// ended, lookOnce): an ensure that waited for a version would otherwise wait out
+// natsversion.VersionWait with the server still down, and answer the same error.
 func TestAnEnsureHookAcrossAReconnectDecidesNothingOnTheEmptyVersion(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
@@ -59,10 +67,26 @@ func TestAnEnsureHookAcrossAReconnectDecidesNothingOnTheEmptyVersion(t *testing.
 		t.Fatalf("a reconnecting connection reports %q (caps an unset stream: %t), want \"\" read as an older server: this test needs the reading a reconnect leaves", version, serverDefaultsAnUnsetCap(version))
 	}
 
-	client := &Client{streamConfig: &cfg, stopCh: make(chan struct{})}
+	looksOnce := make(chan bool, 1)
+	read := make(chan struct{})
+	var reads atomic.Int32
+	// The client is a struct of the row's own, not a constructor's, so its JetStream requests take
+	// the wait answered gives a constructor's options (parseConnectOptions): the ensure once the
+	// connection is back needs each of its requests answered, and the bus's own RequestTimeout,
+	// which a client that sets no wait takes (jetStreamWait), is a margin a loaded runner can pass.
+	client := &Client{streamConfig: &cfg, stopCh: make(chan struct{}), requestWait: parseConnectOptions(answered(t)).requestWait, connectedVersion: func(ctx context.Context, conn *nats.Conn) (string, error) {
+		if reads.Add(1) == 1 {
+			looksOnce <- ctx.Err() != nil
+			defer close(read)
+		}
+		return natsversion.ConnectedVersion(ctx, conn)
+	}}
 	ensured := make(chan error, 1)
 	go func() { ensured <- client.ensureStreamOn(context.Background(), conn) }()
-	time.Sleep(300 * time.Millisecond)
+	if !testwait.Receive(t, "the ensure hook to read the reconnecting connection's version", looksOnce) {
+		t.Fatal("the ensure hook read the reconnecting connection's version under a context that had not ended: it waits for a version the connection has not reported, where it must look once")
+	}
+	testwait.Receive(t, "the ensure hook's read of the reconnecting connection's version to return", read)
 	server.Start(t)
 	if err := testwait.Receive(t, "the ensure hook across a reconnect to return", ensured); err == nil || !strings.Contains(err.Error(), "not connected") {
 		t.Fatalf("the ensure hook on a reconnecting connection answered %v, want an error that the connection is not connected: it decided on, or waited for, a version the connection had not reported", err)
@@ -92,41 +116,62 @@ func TestAnEnsureHookAcrossAReconnectDecidesNothingOnTheEmptyVersion(t *testing.
 // of the reconnect hooks. A connection that drops again between its reconnect and the stream
 // ensure's read of the server version is a flap: an ensure that waited for a version on that
 // goroutine held the second disconnect's callback through the whole second outage. The run of the
-// hooks is off that goroutine (onReconnect) and the ensure looks once, so the second disconnect
-// hook runs at once. The flap is made exact through the client's version read
-// (withConnectedVersion): its first call after the reconnect stops the server and waits until the
-// connection is down, then reads the version as the client does, so the read sees the second outage
-// every time.
+// hooks is off that goroutine (onReconnect), so the second disconnect hook runs at once.
+//
+// The proof is by order, through the client's version read (withConnectedVersion): its first call
+// after the reconnect stops the server, waits until the connection is down, tells the test, and
+// then holds until the test releases it. Each disconnect hook records whether that read was under
+// way as the hook ran, and the test releases the read only once it has received the second
+// disconnect hook's record. A run of the hooks on nats.go's callback goroutine holds that goroutine
+// inside the read, so the second disconnect's callback runs only once the read has returned: the
+// test either gives up waiting for the second disconnect hook or, once the read's own wait for its
+// release has given up and returned, reads that the hook ran after the read, and fails naming the
+// defect: the ensure hook held nats.go's callback goroutine. A cleanup releases the read too, so a
+// row that failed ends. The keeper's period runs on a clock nobody moves (keptOnFake), so no keeper
+// pass reads the version in the ensure's place, and the client redials every few milliseconds
+// (WithReconnectWait), which no verdict reads.
 func TestAFlapRunsTheSecondDisconnectHookAtOnce(t *testing.T) {
+	t.Parallel()
 	server, uri := testnats.Start(t)
-	var armed atomic.Bool
-	secondOutage := make(chan time.Time, 1)
+	helper := t.Name() + "'s version read"
+	var armed, reading atomic.Bool
+	secondOutage := make(chan struct{}, 1)
+	held := make(chan struct{})
+	release := sync.OnceFunc(func() { close(held) })
 	read := func(ctx context.Context, conn *nats.Conn) (string, error) {
 		if armed.CompareAndSwap(true, false) {
+			reading.Store(true)
+			defer reading.Store(false)
 			server.Stop(t)
-			for conn.IsConnected() {
-				time.Sleep(5 * time.Millisecond)
+			if err := testwait.InHelper(helper, "the connection to report not connected once the server stopped", func() bool { return !conn.IsConnected() }); err != nil {
+				return "", err
 			}
-			secondOutage <- time.Now()
+			secondOutage <- struct{}{}
+			if _, err := testwait.ReceiveInHelper(helper, "the test to release the read once the second disconnect hook ran", held); err != nil {
+				return "", err
+			}
 		}
 		return natsversion.ConnectedVersion(ctx, conn)
 	}
-	client, err := ConnectOwningStream([]string{uri}, WithName(t.Name()), withConnectedVersion(read))
+	client, err := ConnectOwningStream([]string{uri}, answered(t, WithName(t.Name()), WithReconnectWait(5*time.Millisecond), keptOnFake(), withConnectedVersion(read))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	disconnects := make(chan time.Time, 8)
-	client.AddDisconnectHook(func() { disconnects <- time.Now() })
+	t.Cleanup(release)
+	// Each disconnect hook says whether the reconnect's version read was under way as it ran.
+	disconnects := make(chan bool, 8)
+	client.AddDisconnectHook(func() { disconnects <- reading.Load() })
 
 	server.Stop(t)
 	testwait.Receive(t, "the first disconnect hook to run once the server stopped", disconnects)
 	armed.Store(true)
 	server.Start(t)
-	down := testwait.Receive(t, "the reconnect's ensure to read the server version", secondOutage)
-	if late := testwait.Receive(t, "the second disconnect hook to run", disconnects).Sub(down); late > 2*time.Second {
-		t.Fatalf("the second disconnect hook ran %s after the second outage began, want at once: the ensure hook held nats.go's callback goroutine", late)
+	testwait.Receive(t, "the reconnect's ensure to read the server version, with the connection down again under that read", secondOutage)
+	if !testwait.Receive(t, "the second disconnect hook to run while the reconnect's version read is held: a run of the reconnect hooks on nats.go's callback goroutine holds that goroutine, and the second disconnect's callback queued behind it, inside the read", disconnects) {
+		t.Fatal("the second disconnect hook ran only once the reconnect's version read had returned: the ensure hook held nats.go's callback goroutine, and the second disconnect's callback queued behind it, inside the read")
 	}
+	release()
 	server.Start(t)
 }
 
