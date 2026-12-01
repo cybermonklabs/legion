@@ -730,7 +730,10 @@ export const layoutUnread: Readonly<Record<string, string>> = {
     "It draws InboxPage, the same component as / (web/src/app.tsx), which the inbox route reads.",
 };
 
-const ISSUE_PAGE_WIDTHS = [761, 762, 1024, 1279, 1664];
+/** The new issue page's own widths beside `LAYOUT_WIDTHS`: 761 and 762 px are Details' sheet and
+ *  its first width beside the column (R3), 768 px the narrowest window the rail stands in, and
+ *  768, 1024, 1279 and 1664 px pairs of reading 6 (`issueReferenceOf` in `layout-check.ts`). */
+const ISSUE_PAGE_WIDTHS = [761, 762, 768, 1024, 1279, 1664];
 
 const outlineViews = [
   { name: "issue-spec-outline", view: "spec", drawn: "[data-spec-body]" },

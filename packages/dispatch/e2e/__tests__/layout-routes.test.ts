@@ -40,7 +40,7 @@ describe("the layout layer's route list", () => {
     for (const name of names) {
       const route = layoutRoutes.find((candidate) => candidate.name === name);
       expect(route?.prepare).toBeDefined();
-      expect(route?.extraWidths).toEqual([761, 762, 1024, 1279, 1664]);
+      expect(route?.extraWidths).toEqual([761, 762, 768, 1024, 1279, 1664]);
       expect(route?.states?.map((state) => state.name)).toContain("details-open-new");
     }
   });

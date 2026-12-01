@@ -491,12 +491,13 @@ async function waitForLayoutFonts(page: Page): Promise<void> {
 }
 
 /** Waits until the page's reads have been quiet (as a recording row waits before it leaves a
- *  document) and then until no box inside `[data-issue-page]` moves over two frames, or each
- *  wait's bound. Reading 6 compares two documents box by box, so each must be read once it has
- *  stopped moving: a read that answers after the settle wait (the asks that make the header's
- *  turn a control, a pull request's checks in Details) changes what the page draws, and a width
- *  change starts readings of its own over the next frames (the header's labels fold to the line
- *  they are read off, `IssuePropertiesRow.tsx`), which opening Details is. */
+ *  document) and then until no box inside `[data-issue-page]` moves, and none is shown or hidden,
+ *  over two frames, or each wait's bound. Reading 6 compares two documents box by box, so each
+ *  must be read once it has stopped moving: a read that answers after the settle wait (the asks
+ *  that make the header's turn a control, a pull request's checks in Details) changes what the
+ *  page draws, and a width change starts readings of its own over the next frames (the header's
+ *  labels fold to the line they are read off, hidden while they are read, `IssuePropertiesRow.tsx`),
+ *  which opening Details is. */
 async function settleForComparison(page: Page, inFlight: InFlightRequests): Promise<void> {
   await drainLayoutRequests(inFlight, expectTimeout, true);
   await expect
@@ -509,7 +510,7 @@ async function settleForComparison(page: Page, inFlight: InFlightRequests): Prom
                 [...document.querySelectorAll("[data-issue-page] *")]
                   .map((element) => {
                     const { height, width, x, y } = element.getBoundingClientRect();
-                    return `${x},${y},${width},${height}`;
+                    return `${x},${y},${width},${height},${getComputedStyle(element).visibility}`;
                   })
                   .join(";");
               const before = boxes();
@@ -535,7 +536,16 @@ export function layoutWidthsOf(route: Pick<LayoutRoute, "extraWidths">): number[
   return [...new Set([...LAYOUT_WIDTHS, ...(route.extraWidths ?? [])])].sort((a, b) => a - b);
 }
 
-const ISSUE_PAIR_WIDTHS = new Set([900, 1024, 1279, 1280, 1440, 1664, 1920, 2560, 3840]);
+const ISSUE_PAIR_WIDTHS = new Set([768, 900, 1024, 1279, 1280, 1440, 1664, 1920, 2560, 3840]);
+
+/** The shell's navigation under 768 px of window (`MD_VIEWPORT_QUERY`, `app.tsx`): it draws no
+ *  icon rail there, so the frame holds no rail's room, and it puts its navigation button into the
+ *  page's header. A reference window under 768 px takes both out, so that its frame and its page
+ *  are each as wide as beside Details, where the rail stands. */
+const WITH_RAIL_ROOM = `
+  [data-page-frame] > div { --issue-rail-width: 3.5rem; }
+  [data-issue-page] [aria-label="Open navigation"] { display: none !important; }
+`;
 
 // Mirror the box-changing declarations in styles.css's two @media (max-width: 1279px)
 // blocks. The touch floor belongs to the shell, so compare without it when only the
@@ -560,16 +570,13 @@ const WITHOUT_TOUCH_FLOOR = `
   label:has(input[type="checkbox"]), label:has(input[type="radio"]) { min-height: revert-layer; }
 `;
 
+/** The Details-closed window a reading beside Details at `width` is compared with, and the test
+ *  style its run adds: always 384 px narrower (Details' default width), so the frame (which holds
+ *  the rail's room) and the page beside it are each as wide as beside Details. */
 export function issueReferenceOf(width: number): { width: number; style: string } | undefined {
   if (!ISSUE_PAIR_WIDTHS.has(width)) return undefined;
-  // MD_VIEWPORT_QUERY: the 56 px icon rail stands beside both pages or only the open one.
   const narrower = width - DEFAULT_MARGIN_WIDTH;
-  if (narrower < 768) {
-    return {
-      style: '[data-issue-page] [aria-label="Open navigation"] { display: none !important; }',
-      width: narrower - 56,
-    };
-  }
+  if (narrower < 768) return { style: WITH_RAIL_ROOM, width: narrower };
   return { style: width >= 1280 && narrower < 1280 ? WITHOUT_TOUCH_FLOOR : "", width: narrower };
 }
 
@@ -623,7 +630,13 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
     try {
       await page.setViewportSize({ height: HEIGHT, width });
       await loadSettled(page, route, address, inFlight);
-      if (detailsOpen) await openNewIssueDetails(page);
+      if (detailsOpen) {
+        // The outline lands on its row a frame after it draws it, and a press in between ends
+        // that landing (`landOnRow`, `abortOnReaderAct` in `IssueTree.tsx`): the reference, which
+        // nobody presses, would then draw a row the page beside Details does not.
+        if (reference !== undefined) await settleForComparison(page, inFlight);
+        await openNewIssueDetails(page);
+      }
       await state?.act?.(page);
       if (state !== undefined) await waitForRouteSettled(page, route, inFlight);
       await waitForLayoutFonts(page);

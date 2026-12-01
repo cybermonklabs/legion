@@ -146,10 +146,11 @@ describe("the layout rows' budget and required groups", () => {
     ).toBe(306_000);
   });
 
-  test("matches the page width and changes only shell styles in the reference", () => {
+  test("matches the frame and the page width and changes only shell styles in the reference", () => {
     const pairs = [
-      [900, 460, "Open navigation"],
-      [1024, 584, "Open navigation"],
+      [768, 384, "--issue-rail-width: 3.5rem"],
+      [900, 516, "--issue-rail-width: 3.5rem"],
+      [1024, 640, "Open navigation"],
       [1279, 895, ""],
       [1280, 896, "revert-layer"],
       [1440, 1056, "revert-layer"],

@@ -1383,8 +1383,8 @@ route and routes excluded only from pixel comparisons or scans. It also covers t
 page, the project board, the project page and its Architecture tab, plus `delivery-not-set-up`
 and `sign-in`. The check reads the plain load and each named state. Pair states run only at
 comparison widths.
-It samples 360, 900, 1280, 1440, 1920, 2560 and 3840 px, plus 761, 762, 1024, 1279 and 1664 px
-on the new issue page, where open Details must not overlap the column above 761 px.
+It samples 360, 900, 1280, 1440, 1920, 2560 and 3840 px, plus 761, 762, 768, 1024, 1279 and
+1664 px on the new issue page, where open Details must not overlap the column above 761 px.
 From 1280 px, `measureWidths` reads the space beside the rails and panels, the column's
 24 px insets, capped blocks, and exempt box widths (compared at 1440 and 3840 px).
 At each width `e2e/layout-check.ts` loads the page fresh, waits for `waitForRouteSettled`, and runs
