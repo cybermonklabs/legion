@@ -142,9 +142,11 @@ func InWorkflow(issue Issue) bool {
 // RunsAgain says whether an issue's work runs again: it is in the workflow (InWorkflow) and not
 // waiting in verifying for the checks of its goal. It is the production check's "runs again": an
 // issue in verifying has merged its work and no role works the wait, so its looks run there, and
-// a look is deferred only while its issue's next change, or a rerun, holds the issue's claims and
-// its pod. The production check's readers (workflow's check.go, the outbox's checkLookHolds) and
-// a claim's failure (workflow's claimFailed) read it.
+// a look is deferred only while its issue runs again with its check open: a root reopened inside
+// its linger, or a done child set back to todo (workflow's ReenterChild). A next change's start
+// closes the open check as not run (workflow's StartNextChange), so no look waits for a next
+// change. The production check's readers (workflow's check.go, the outbox's checkLookHolds) and a
+// claim's failure (workflow's claimFailed) read it.
 func RunsAgain(issue Issue) bool {
 	return InWorkflow(issue) && issue.Phase != phase.Verifying
 }

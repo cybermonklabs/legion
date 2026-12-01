@@ -5762,15 +5762,16 @@ func (r *outbox) designGateStandsInDispatch(ctx context.Context, issue record.Is
 // at the look the row names, with that look open, the issue's work not running again
 // (record.RunsAgain: out of the workflow, or waiting in verifying for the checks of its goal), and
 // the row's look id the one the check holds for that look (record.ProductionCheck.CurrentLookID). A
-// check closed since (a report, its last look), a check a later merge replaced, a look its bound or
-// a hold ended, a later look's start, or an issue running again (a next change, or a root reopened
-// inside its linger since the row was queued: a look would resume the check's own role and relaunch
-// the Sandbox under the run; the look ends at its own bound) leave the row nothing to start, and so
-// does a row with no look id (an older daemon queued it, and its task gives no id) or with an id
-// that is not the look's own (the check holds none for this look, or another start of the look took
-// its place): it finishes without acting, logged with why (record.WhyLookDoesNotHold, the reason
-// record.LookHolds rejects it for). The line names the look by its number, and never the id or the
-// task (R3 of dispatch://INFRA-3518).
+// check closed since (a report, its last look, a next change's start), a check a later merge
+// replaced, a look its bound or a hold ended, a later look's start, or an issue running again (a
+// root reopened inside its linger, or a done child set back to todo, since the row was queued: a
+// look would resume the check's own role and relaunch the Sandbox under the run; the look ends at
+// its own bound) leave the row nothing to start, and so does a row with no look id (an older
+// daemon queued it, and its task gives no id) or with an id that is not the look's own (the check
+// holds none for this look, or another start of the look took its place): it finishes without
+// acting, logged with why (record.WhyLookDoesNotHold, the reason record.LookHolds rejects it for).
+// The line names the look by its number, and never the id or the task (R3 of
+// dispatch://INFRA-3518).
 func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue) (*record.ProductionCheck, error) {
 	check, err := r.productionCheck(ctx, row.Issue)
 	if err != nil {
