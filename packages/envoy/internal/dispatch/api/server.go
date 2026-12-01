@@ -709,7 +709,8 @@ type server struct {
 	// drainReadLimit replaces both of the server's waits on a body that has stopped arriving: how
 	// long a drain waits for the rest of a request's body (drainBound; bodyDrainLimit, a minute)
 	// and how long a handler's read waits for the body's next bytes (idleBound; bodyIdleLimit,
-	// 20 s). It leaves the ceiling on a handler's read (bodyDrainLimit) as it is. Zero, which every
+	// 20 s). It leaves the ceiling on a handler's read as it is: the earlier of bodyDrainLimit
+	// from the first read and the caller's write-request bound (deadlinedBody). Zero, which every
 	// server the deployment builds leaves it, keeps those. Only a test sets it, so a body that
 	// stalls is the test's choice rather than seconds of wall clock.
 	drainReadLimit time.Duration

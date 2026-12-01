@@ -5220,10 +5220,10 @@ A browser that sends a whole upload before it reads the answer (WebKit, Firefox)
 A body past the limit is answered `413 CAP_EXCEEDED` (the upload routes and the handoff write) or `413 REQUEST_TOO_LARGE` in that answer's place, and the connection closes;
 a `401` is the one early answer that stands, since a caller nobody resolves is refused before any limit is judged.
 An early answer's drain waits at most a minute for the rest of a body, counted from when the drain begins.
-The key layer's read of a repeat's body, its spool of a first request's body, the body decoder's read and a handler's read wait, for a caller Dispatch resolves, at most 20 seconds for the body's next bytes and at most a minute from their first read.
-A body that stops arriving, or is still arriving at the minute, is given its answer with `Connection: close`:
+The key layer's read of a repeat's body, its spool of a first request's body, the body decoder's read and a handler's read wait, for a caller Dispatch resolves, at most 20 seconds for the body's next bytes and no later than the caller's write-request bound, 45 seconds after the request arrived (`docs.WriteRequestBound`).
+A body that stops arriving, or is still arriving at that bound, is given its answer with `Connection: close`:
 a repeat's answer is `409 KEY_IN_FLIGHT`, what the key said;
-and where a spool, a decoder's or a handler's read was cut, the `400` answered for a body it never had whole becomes `503 BODY_STALLED` for a body that stopped arriving for 20 seconds and `503 BODY_TOO_SLOW` for one still arriving at the minute.
+and where a spool, a decoder's or a handler's read was cut, the `400` answered for a body it never had whole becomes `503 BODY_STALLED` for a body that stopped arriving for 20 seconds and `503 BODY_TOO_SLOW` for one still arriving at that bound.
 A caller retries a `BODY_STALLED`, and a `BODY_TOO_SLOW` only over a faster link or in smaller writes.
 An `Expect: 100-continue` request answered early is never asked for its body: Dispatch sends no `100 Continue`, sends the answer and closes the connection.
 
@@ -8321,8 +8321,8 @@ Each item below names a status and code, then its meaning.
 
 - `503 BODY_TOO_SLOW`
 
-  A write's body, from a caller Dispatch resolves, was still arriving a minute after its first bytes were read, however steadily, so the read was cut as for `BODY_STALLED`.
-  A body that stops arriving in that minute's last 20 seconds meets the minute first and is answered this code too.
+  A write's body, from a caller Dispatch resolves, was still arriving at the caller's write-request bound, 45 seconds after its request arrived (`docs.WriteRequestBound`), however steadily, so the read was cut as for `BODY_STALLED`.
+  A body that stops arriving in that bound's last 20 seconds meets the bound first and is answered this code too.
   Send it over a faster link, or in smaller writes.
 
 ## Document errors

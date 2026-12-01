@@ -100,6 +100,107 @@ func TestABodyThatArrivesSlowlyButSteadilyIsReadToItsEnd(t *testing.T) {
 	}
 }
 
+// A body still arriving when its caller's write-request bound passes is cut there and refused 503
+// BODY_TOO_SLOW, and nothing of the request runs: the bound is the ceiling of the body's read
+// wherever it comes before the minute from the first read (deadlinedBody), so a write whose body
+// would arrive whole only past the bound, with no time left for its locks and its document work,
+// ends at the bound with the refusal the page ends a write on. A read that ignored the bound would
+// take this body whole a few seconds past it, and the edit would then be refused 503
+// DOC_SERVICE_UNAVAILABLE at its first lock, the refusal whose contract is that the caller sends
+// the same call again; the test then fails naming the code it got.
+//
+// The body arrives over a connection of its own, since a recorder takes no read deadline and
+// bounds nothing. The request is taken near its bound by its mark rather than by the clock: the
+// edit route is mounted alone with the two layers that read its body, the drain around the write
+// limit as routeHandler builds them, inside a mark of the request as begun the bound less left ago
+// (markedSince), where routeContext would mark it begun now. The body goes a few bytes at a time,
+// never silent for anything near its idle deadline, so it is still arriving when the bound passes
+// and would arrive whole seconds after it. The answer must come no earlier than left after the
+// body began, which the bound alone gives, and while the test still had bytes of the body to send:
+// one that came after the whole body was sent proves nothing of a body the bound cut, and fails
+// saying so.
+func TestABodyStillArrivingAtTheWriteRequestBoundIsAnsweredBodyTooSlow(t *testing.T) {
+	// Not parallel: a wall-clock bound, the answer due at the write-request bound while the body
+	// still has seconds of bytes to send, which a machine loaded by the package's parallel tests
+	// can push past the body's last bytes.
+	const (
+		// left is what is left of the bound when the route marks the request.
+		left = 3 * time.Second
+		// The body goes part bytes every pause after its first part, which goes with the head.
+		part, pause = 2, 250 * time.Millisecond
+	)
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
+	_, artifactID := seedCancelledWriteIssue(t, handler, served)
+	before := databaseFingerprint(t, database)
+	nearItsBound := serveRouteAlone(t, served, editRoute, func(row apiRoute) http.HandlerFunc {
+		return markedSince(docs.WriteRequestBound - left)(served.drainBeforeAnswer(row, served.holdWriteLimit(row.Handler)))
+	})
+	server := httptest.NewServer(nearItsBound)
+	t.Cleanup(server.Close)
+
+	edit := editRequest(t, artifactID)
+	body, err := io.ReadAll(edit.Body)
+	if err != nil {
+		t.Fatalf("read the edit's body: %v", err)
+	}
+	// whole is when the body's last part goes, after its first.
+	whole := time.Duration((len(body)-1)/part) * pause
+	type answered struct {
+		response *http.Response
+		body     []byte
+		err      error
+	}
+	answers := make(chan answered, 1)
+	started := time.Now()
+	held := sendPartOfBody(t, server.Listener.Addr().String(), edit.URL.Path, edit.Header, len(body), body[:part])
+	go func() {
+		response, err := http.ReadResponse(held.reader, nil)
+		if err != nil {
+			answers <- answered{err: err}
+			return
+		}
+		defer response.Body.Close()
+		read, err := io.ReadAll(response.Body)
+		answers <- answered{response: response, body: read, err: err}
+	}()
+	// The body goes on arriving until the answer comes; sent is how much of it went before then.
+	sent, got, answeredEarly := part, answered{}, false
+	for sent < len(body) && !answeredEarly {
+		select {
+		case got = <-answers:
+			answeredEarly = true
+		case <-time.After(pause):
+			next := min(sent+part, len(body))
+			held.send(body[sent:next])
+			sent = next
+		}
+	}
+	if !answeredEarly {
+		got = testwait.Receive(t, "the edit's answer once its whole body was sent", answers)
+	}
+	elapsed := time.Since(started)
+	if got.err != nil {
+		t.Fatalf("read the edit's answer: %v", got.err)
+	}
+	unsent, code, answer := len(body)-sent, refusalCode(got.body), strings.TrimSpace(string(got.body))
+	t.Logf("an edit marked %s short of its write-request bound, whose %d-byte body went %d bytes every %s to arrive whole %s in, was answered %d %s after %s with %d bytes of it unsent",
+		left, len(body), part, pause, whole, got.response.StatusCode, answer, elapsed.Round(time.Millisecond), unsent)
+	if got.response.StatusCode != http.StatusServiceUnavailable || code != apicode.BodyTooSlow.V1Name() {
+		t.Fatalf("an edit whose body was still arriving at its write-request bound was answered %d %s, want 503 %s: %s",
+			got.response.StatusCode, code, apicode.BodyTooSlow.V1Name(), answer)
+	}
+	if !strings.Contains(answer, "write-request bound") {
+		t.Fatalf("the refusal of a body its write-request bound cut names another deadline: %s", answer)
+	}
+	if elapsed < left {
+		t.Fatalf("the edit was answered %s after its body began, before the %s left of its write-request bound when the route marked it: something other than that bound cut its body", elapsed, left)
+	}
+	if unsent == 0 {
+		t.Fatalf("the edit was answered %s in, after its whole body was sent, so this run proves nothing of a body its write-request bound cut", elapsed)
+	}
+	assertUnchanged(t, "an edit whose body its write-request bound cut", before, databaseFingerprint(t, database))
+}
+
 // deadlineRecorder is an answer's writer whose connection records every read deadline set on it
 // (http.ResponseController.SetReadDeadline), in the order they were set.
 type deadlineRecorder struct {
@@ -141,12 +242,13 @@ func (b *stoppingBody) Close() error { return nil }
 
 // At the bounds the deployment runs with - no drainReadLimit - a write's body
 // is read under an idle deadline bodyIdleLimit after its last bytes, which every read that brings
-// more moves on, beneath a ceiling bodyDrainLimit after its first read: a body that stops arriving
-// is refused BODY_STALLED, and one never silent for bodyIdleLimit is read on to the ceiling, past
-// docs.WriteRequestBound's 45 s. An idle deadline a minute ahead under a 45 s ceiling would leave
-// the ceiling's instant as every deadline the route sets, so a stalled body and a steady one would
-// both be cut 45 s in and refused BODY_TOO_SLOW, and BODY_STALLED would be unreachable at the
-// deployed bounds.
+// more moves on, beneath a ceiling at the caller's write-request bound, docs.WriteRequestBound
+// after the route marked its request (routeContext), which comes before bodyDrainLimit after the
+// first read: a body that stops arriving is refused BODY_STALLED, and one never silent for
+// bodyIdleLimit is read on to the bound and refused BODY_TOO_SLOW naming it. An idle deadline a
+// minute ahead under that 45 s ceiling would leave the ceiling's instant as every deadline the
+// route sets, so a stalled body and a steady one would both be cut 45 s in and refused
+// BODY_TOO_SLOW, and BODY_STALLED would be unreachable at the deployed bounds.
 //
 // The deadlines are read where the route sets them rather than waited out: a message is served in
 // process through its whole route, over a writer whose connection records every read deadline set
@@ -157,7 +259,7 @@ func (b *stoppingBody) Close() error { return nil }
 // alone, so every deadline the route sets is then the ceiling's.
 // TestABodyThatArrivesSlowlyButSteadilyIsReadToItsEnd and
 // TestARefusalOfACutBodyKeepsTheHeadersEveryAnswerCarries read and cut bodies over a socket.
-func TestAtTheDeployedBoundsABodysIdleDeadlineFollowsItsBytesUnderAMinutesCeiling(t *testing.T) {
+func TestAtTheDeployedBoundsABodysIdleDeadlineFollowsItsBytesUnderTheWriteRequestBound(t *testing.T) {
 	t.Parallel()
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
 	if served.drainReadLimit != 0 {
@@ -203,17 +305,22 @@ func TestAtTheDeployedBoundsABodysIdleDeadlineFollowsItsBytesUnderAMinutesCeilin
 			}
 		}
 	})
-	t.Run("the ceiling, read under an idle deadline past it", func(t *testing.T) {
+	t.Run("the ceiling, the caller's write-request bound, read under an idle deadline past it", func(t *testing.T) {
 		served.drainReadLimit = 2 * bodyDrainLimit
 		t.Cleanup(func() { served.drainReadLimit = 0 })
 		writer, body, sent := serve(t)
-		if writer.Code != http.StatusServiceUnavailable || refusalCode(writer.Body.Bytes()) != apicode.BodyTooSlow.V1Name() || !strings.Contains(writer.Body.String(), bodyDrainLimit.String()) {
-			t.Errorf("a message whose body stopped arriving under an idle deadline past the ceiling was answered %d %s, want 503 %s naming the %s ceiling", writer.Code, writer.Body.String(), apicode.BodyTooSlow.V1Name(), bodyDrainLimit)
+		if answer := writer.Body.String(); writer.Code != http.StatusServiceUnavailable || refusalCode(writer.Body.Bytes()) != apicode.BodyTooSlow.V1Name() ||
+			!strings.Contains(answer, "write-request bound") || !strings.Contains(answer, docs.WriteRequestBound.String()) {
+			t.Errorf("a message whose body stopped arriving under an idle deadline past the ceiling was answered %d %s, want 503 %s naming the caller's %s write-request bound",
+				writer.Code, answer, apicode.BodyTooSlow.V1Name(), docs.WriteRequestBound)
 		}
+		// The route marks the request as it serves it (routeContext), after it was sent and before
+		// the body's first read, so the bound stands docs.WriteRequestBound after a moment between
+		// the two, before bodyDrainLimit after that read.
 		ceiling := writer.set[0]
-		if earliest, latest := sent.Add(bodyDrainLimit), body.began[0].Add(bodyDrainLimit); ceiling.Before(earliest) || ceiling.After(latest) {
-			t.Errorf("the ceiling is %s after the request was sent, want %s from the first read: between %s and %s",
-				ceiling.Sub(sent), bodyDrainLimit, earliest.Sub(sent), latest.Sub(sent))
+		if earliest, latest := sent.Add(docs.WriteRequestBound), body.began[0].Add(docs.WriteRequestBound); ceiling.Before(earliest) || ceiling.After(latest) {
+			t.Errorf("the ceiling is %s after the request was sent, want the caller's write-request bound, %s after the route marked the request: between %s and %s",
+				ceiling.Sub(sent), docs.WriteRequestBound, earliest.Sub(sent), latest.Sub(sent))
 		}
 		// Every later read finds the deadline at the ceiling already and leaves it there, so the
 		// route sets it once (deadlinedBody.Read re-arms only below the ceiling).
@@ -315,23 +422,46 @@ func (stoppedBody) Read([]byte) (int, error) {
 func (stoppedBody) Close() error { return nil }
 
 // A body read is bounded by two deadlines - the idle one, idleBound after the last bytes to
-// arrive, and the ceiling over it, bodyDrainLimit after the first read - and the refusal names the
-// one that ended it, so a caller is told whether to resend the body or to send it faster. The
-// lengths here are chosen so that each deadline is the first a read meets: an idle deadline short
-// of the ceiling, and one past it, which the ceiling stands in for.
+// arrive, and the ceiling over it, the earlier of bodyDrainLimit after the first read and the
+// caller's write-request bound where the request carries one - and the refusal names the one that
+// ended it, and of the ceiling which of those two it stood at, so a caller is told whether to
+// resend the body or to send it faster, and what cut it. The lengths here are chosen so that each
+// deadline is the first a read meets: an idle deadline short of the ceiling, and ones past it,
+// which the ceiling stands in for - at the minute for a request with no bound or with one past the
+// minute, and at the bound where that comes first, a bound already past at the first read
+// included, which cuts that read at once however short the idle deadline. Each case also reads the
+// deadline the first read set (deadlineSet): a ceiling that ignored the bound, or took the later
+// of the two, sets another.
 func TestABodyCutByADeadlineNamesWhichOfTheTwoEndedIt(t *testing.T) {
 	t.Parallel()
+	now := time.Now()
 	for _, cut := range []struct {
 		name        string
 		idle, whole time.Duration
-		code        apicode.Code
+		// bound is the caller's write-request bound, the zero time for a request that carries none.
+		bound time.Time
+		code  apicode.Code
+		// names is what the refusal's message names, and byBound whether the bound cut the body;
+		// ahead is how far past the first read the deadline it set stands where the bound did not.
+		names   string
+		byBound bool
+		ahead   time.Duration
 	}{
-		{name: "a body that stopped arriving meets the idle deadline", idle: time.Second, whole: bodyDrainLimit, code: apicode.BodyStalled},
-		{name: "a trickle meets the ceiling", idle: bodyDrainLimit + time.Second, whole: bodyDrainLimit, code: apicode.BodyTooSlow},
+		{name: "a body that stopped arriving meets the idle deadline", idle: time.Second, whole: bodyDrainLimit,
+			code: apicode.BodyStalled, names: time.Second.String(), ahead: time.Second},
+		{name: "a trickle meets the minute where the request carries no bound", idle: bodyDrainLimit + time.Second, whole: bodyDrainLimit,
+			code: apicode.BodyTooSlow, names: bodyDrainLimit.String(), ahead: bodyDrainLimit},
+		{name: "a trickle meets the minute before a bound past it", idle: bodyDrainLimit + time.Second, whole: bodyDrainLimit, bound: now.Add(2 * bodyDrainLimit),
+			code: apicode.BodyTooSlow, names: bodyDrainLimit.String(), ahead: bodyDrainLimit},
+		{name: "a trickle meets the caller's write-request bound before the minute", idle: bodyDrainLimit + time.Second, whole: bodyDrainLimit, bound: now.Add(docs.WriteRequestBound),
+			code: apicode.BodyTooSlow, names: docs.WriteRequestBound.String(), byBound: true},
+		{name: "a bound already past at the first read cuts it at once", idle: time.Second, whole: bodyDrainLimit, bound: now.Add(-time.Second),
+			code: apicode.BodyTooSlow, names: docs.WriteRequestBound.String(), byBound: true},
 	} {
 		t.Run(cut.name, func(t *testing.T) {
 			t.Parallel()
-			body := &deadlinedBody{ReadCloser: stoppedBody{}, writer: httptest.NewRecorder(), idle: cut.idle, whole: cut.whole}
+			set := &drainDeadlines{}
+			body := &deadlinedBody{ReadCloser: stoppedBody{}, writer: httptest.NewRecorder(), idle: cut.idle, whole: cut.whole, bound: cut.bound, deadlineSet: set.set}
 			if _, err := body.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
 				t.Fatalf("the read answered %v, want net's own deadline error", err)
 			}
@@ -341,6 +471,19 @@ func TestABodyCutByADeadlineNamesWhichOfTheTwoEndedIt(t *testing.T) {
 			}
 			if refusal.code != cut.code || refusal.code.Status() != http.StatusServiceUnavailable {
 				t.Fatalf("the refusal is %s (%q), want %s at 503", refusal.code, refusal.message, cut.code)
+			}
+			if !strings.Contains(refusal.message, cut.names) || strings.Contains(refusal.message, "write-request bound") != cut.byBound {
+				t.Fatalf("the refusal says %q, want it to name %s and the caller's write-request bound only where that bound cut the body (%t)", refusal.message, cut.names, cut.byBound)
+			}
+			if len(set.computed) != 1 {
+				t.Fatalf("the read set %d deadlines, want the one its first read sets", len(set.computed))
+			}
+			want := set.computed[0].began.Add(cut.ahead)
+			if cut.byBound {
+				want = cut.bound
+			}
+			if got := set.computed[0].deadline; !got.Equal(want) {
+				t.Fatalf("the first read set its deadline %s past its start, want %s", got.Sub(set.computed[0].began), want.Sub(set.computed[0].began))
 			}
 		})
 	}
