@@ -237,7 +237,7 @@ func (r *rig) smokeReady(token claim.Token) {
 		r.fails("ready", "%s is %s in session %q after %s, want ready or idle with its session; its workers' output is under %s",
 			token, held.State, held.Session, paneReady, r.rt.paneLogs)
 	}
-	launch := r.runtime.current(token)
+	launch := r.rt.current(token)
 	if launch == nil {
 		r.fails("worker-shim", "the rig's runtime records no launch of %s", token)
 	}
@@ -370,7 +370,7 @@ func (r *rig) smokeDispatch() {
 // its hello, the claim is live again, and the daemon's own connection to the shim answers a
 // GetState (runtime.Conn).
 func (r *rig) smokeDaemonRestart(token claim.Token) {
-	launch := r.runtime.current(token)
+	launch := r.rt.current(token)
 	if launch == nil {
 		r.fails("rebind", "the rig's runtime records no launch of %s", token)
 	}
@@ -449,7 +449,7 @@ func (r *rig) smokeFront(token claim.Token) {
 func (r *rig) smokeController(token claim.Token) {
 	var launch *localPane
 	if !testwait.Holds(paneReady, time.Second, func() bool {
-		launch = r.runtime.current(token)
+		launch = r.rt.current(token)
 		return launch != nil
 	}) {
 		r.fails("controller-launch", "the daemon launched no %s through the rig's runtime within %s", token, paneReady)
@@ -530,7 +530,7 @@ func (r *rig) smokeTeardownReader(tokens ...claim.Token) {
 		want["the listener"] = rigChildRunning(os.Getpid(), os.Getenv(testenvoy.PinnedListenerEnv))
 	}
 	for _, token := range tokens {
-		launch := r.runtime.current(token)
+		launch := r.rt.current(token)
 		if launch == nil || !launch.running() {
 			want[string(token)+"'s shim"] = 0
 			continue
@@ -561,7 +561,7 @@ func (r *rig) smokeTeardownReader(tokens ...claim.Token) {
 // nor its Oh My Pi, each held to its pid and start time, so a pid the kernel has given another
 // process does not count. It reads nothing of how the daemon answers the death.
 func (r *rig) smokeKilledGroup(token claim.Token) {
-	launch := r.runtime.current(token)
+	launch := r.rt.current(token)
 	if launch == nil || !launch.running() {
 		r.fails("killed-group", "%s has no running launch to kill", token)
 	}

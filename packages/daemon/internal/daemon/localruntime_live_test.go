@@ -154,8 +154,9 @@ type localRuntime struct {
 	// launch, kept for the run's evidence.
 	paneLogs string
 	// secretFiles answers the files one launch writes under runtime.SecretsDir and names to its
-	// pane, the boot token first, which is the file agentCommand hands the shim; nil writes the
-	// boot token alone (bootTokenFile). The rig writes every secret of the spec (rigSecretFiles).
+	// pane beside the boot token's, which every launch writes and hands the shim (bootTokenFile,
+	// agentCommand); nil writes the boot token's alone. The rig writes every other secret of the
+	// spec (rigSecretFiles).
 	secretFiles func(stateDir string, spec runtime.SpawnSpec) []runtime.SecretFile
 	// stateHome answers the state home every pane of one claim keeps, nil for none. A launch then
 	// makes it, tells its pane it as XDG_STATE_HOME, and ends what the pane's generation left
@@ -317,13 +318,22 @@ func (r *localRuntime) killEverything() {
 	}
 }
 
+// startedPanes is a copy of every launch this runtime made, oldest first, taken under its lock:
+// each the pane it started, with the spec it was started from (its generation and boot token
+// among it). It is the one read of that record: Launches, LaunchesOf, current and bootTokenOf
+// each derive from it.
+func (r *localRuntime) startedPanes() []*localPane {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.started)
+}
+
 // Launches is every spec this runtime was asked to start, in order, so a step can read which
 // session a relaunch opened and what it was started from.
 func (r *localRuntime) Launches() []runtime.SpawnSpec {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	specs := make([]runtime.SpawnSpec, 0, len(r.started))
-	for _, pane := range r.started {
+	panes := r.startedPanes()
+	specs := make([]runtime.SpawnSpec, 0, len(panes))
+	for _, pane := range panes {
 		specs = append(specs, pane.spec)
 	}
 	return specs
@@ -332,12 +342,33 @@ func (r *localRuntime) Launches() []runtime.SpawnSpec {
 // LaunchesOf is Launches narrowed to one claim.
 func (r *localRuntime) LaunchesOf(token claim.Token) []runtime.SpawnSpec {
 	var specs []runtime.SpawnSpec
-	for _, spec := range r.Launches() {
-		if spec.Claim == token {
-			specs = append(specs, spec)
+	for _, pane := range r.startedPanes() {
+		if pane.spec.Claim == token {
+			specs = append(specs, pane.spec)
 		}
 	}
 	return specs
+}
+
+// current is token's latest launch, and nil before its first.
+func (r *localRuntime) current(token claim.Token) *localPane {
+	for _, pane := range slices.Backward(r.startedPanes()) {
+		if pane.spec.Claim == token {
+			return pane
+		}
+	}
+	return nil
+}
+
+// bootTokenOf is the claim and generation the launch that minted token was started for: what
+// the relay names a connection by, since a boot token is a secret and is never printed.
+func (r *localRuntime) bootTokenOf(token string) (claim.Token, uint64, bool) {
+	for _, pane := range r.startedPanes() {
+		if pane.spec.BootToken == token {
+			return pane.spec.Claim, pane.spec.Generation, true
+		}
+	}
+	return "", 0, false
 }
 
 func (r *localRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
@@ -394,10 +425,12 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 	if err := os.MkdirAll(workDir, 0o700); err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: make its working directory: %w", spec.Claim, err)
 	}
-	files := []runtime.SecretFile{bootTokenFile(r.stateDir, spec)}
+	boot := bootTokenFile(r.stateDir, spec)
+	var others []runtime.SecretFile
 	if r.secretFiles != nil {
-		files = r.secretFiles(r.stateDir, spec)
+		others = r.secretFiles(r.stateDir, spec)
 	}
+	files := append([]runtime.SecretFile{boot}, others...)
 	if err := runtime.WriteSecretFiles(r.stateDir, files); err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
@@ -418,7 +451,7 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
 
-	argv, pairs, err := r.agentCommand(spec, files[0], promptFile)
+	argv, pairs, err := r.agentCommand(spec, boot, promptFile)
 	if err != nil {
 		return runtime.Locator{}, err
 	}

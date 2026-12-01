@@ -1,23 +1,26 @@
 //go:build e2e
 
-// The rig's runtime, its worker-stream relay and its front to the listener (RIG.md).
+// The rig's two options of localRuntime's launch, the end of what a generation left under its
+// state home (endRoleProcesses), the rig's worker-stream relay and its front to the listener
+// (RIG.md).
 //
-// rigRuntime is localruntime_live_test.go's runtime, which starts every process the rig runs for
-// the daemon: each worker the real `legion worker-shim` around a real Oh My Pi, as a child process
-// group of the test process. startRig sets the two options of localRuntime's launch that every
-// check on the rig needs:
+// The rig launches every process it runs for the daemon through localruntime_live_test.go's
+// runtime, localRuntime itself, with no wrapper: each worker the real `legion worker-shim` around
+// a real Oh My Pi, as a child process group of the test process. startRig sets the two options
+// of localRuntime's launch that every check on the rig needs:
 //
-//   - every secret of the spec written as a launch file and named to the pane, as the tmux runtime
-//     writes them (its secretFiles), so a pane presents the daemon's Envoy token to the real
-//     listener, which the stand-in listener of the other proofs never asked for (rigSecretFiles);
+//   - every secret of the spec written as a launch file beside its boot token's and named to the
+//     pane, as the tmux runtime writes them (its secretFiles), so a pane presents the daemon's
+//     Envoy token to the real listener, which the stand-in listener of the other proofs never
+//     asked for (rigSecretFiles);
 //   - a state home of each claim's own, as the sandbox runtime gives each role one, and the end of
 //     what a generation left running under it once its process group has ended (rigRoleStateHome,
 //     endRoleProcesses).
 //
 // That launch runs the project's own controller (`controller: daemon`) in the window and the
 // working directory the tmux runtime gives it (its controllerWindow), since it works on no issue.
-// rigRuntime adds the reads of localRuntime's record of every launch (launchesOf, current), which
-// a check reads a claim's process from, and by which the relay names a connection (bootTokenOf).
+// A check reads a claim's process from localRuntime's own record of every launch (current), and
+// the relay names a connection by that record (bootTokenOf).
 //
 // The shim dials the relay rather than the daemon's own socket: the rig's runtime factory sets
 // localRuntime.stream, which agentCommand reads, to the relay's address, and hands the daemon's
@@ -59,19 +62,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
-
-// rigRuntime is localRuntime, as startRig sets it up, with the reads of its record of every launch.
-type rigRuntime struct {
-	*localRuntime
-}
-
-// newRigRuntime wraps local, whose cleanup already kills every process group it started, and has
-// relay name each connection by the launch that minted its boot token.
-func newRigRuntime(local *localRuntime, relay *rigRelay) *rigRuntime {
-	r := &rigRuntime{localRuntime: local}
-	relay.resolve = r.bootTokenOf
-	return r
-}
 
 // rigRoleStateHome is the state home a claim's panes keep, every generation the same one, as the
 // sandbox runtime keeps a role's under its scratch volume.
@@ -125,11 +115,12 @@ func endRoleProcesses(stateHome string, generation uint64) []int {
 	return killed
 }
 
-// rigSecretFiles are the files a spec's secrets are written to, under runtime.SecretsDir, named as
-// the tmux runtime names them (its secretFiles): the boot token as `<claim>`, first
-// (bootTokenFile), and each other secret as `<claim>-<lowercased name>`, sorted by name.
+// rigSecretFiles are the files the spec's secrets beside its boot token are written to, under
+// runtime.SecretsDir, each named as the tmux runtime names it (its secretFiles):
+// `<claim>-<lowercased name>`, sorted by name. The launch writes the boot token's itself, as
+// `<claim>` (bootTokenFile).
 func rigSecretFiles(stateDir string, spec runtime.SpawnSpec) []runtime.SecretFile {
-	files := []runtime.SecretFile{bootTokenFile(stateDir, spec)}
+	files := make([]runtime.SecretFile, 0, len(spec.Secrets))
 	for _, name := range slices.Sorted(maps.Keys(spec.Secrets)) {
 		files = append(files, runtime.SecretFile{
 			Variable: name,
@@ -138,44 +129,6 @@ func rigSecretFiles(stateDir string, spec runtime.SpawnSpec) []runtime.SecretFil
 		})
 	}
 	return files
-}
-
-// launchesOf is every launch of token, oldest first: each the pane localRuntime started, with the
-// spec it was started from (its generation and boot token among it).
-func (r *rigRuntime) launchesOf(token claim.Token) []*localPane {
-	l := r.localRuntime
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	var launches []*localPane
-	for _, pane := range l.started {
-		if pane.spec.Claim == token {
-			launches = append(launches, pane)
-		}
-	}
-	return launches
-}
-
-// current is token's latest launch, and nil before its first.
-func (r *rigRuntime) current(token claim.Token) *localPane {
-	launches := r.launchesOf(token)
-	if len(launches) == 0 {
-		return nil
-	}
-	return launches[len(launches)-1]
-}
-
-// bootTokenOf is the claim and generation the launch that minted token was started for: what
-// the relay names a connection by, since a boot token is a secret and is never printed.
-func (r *rigRuntime) bootTokenOf(token string) (claim.Token, uint64, bool) {
-	l := r.localRuntime
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	for _, pane := range l.started {
-		if pane.spec.BootToken == token {
-			return pane.spec.Claim, pane.spec.Generation, true
-		}
-	}
-	return "", 0, false
 }
 
 // killGroup SIGKILLs the process group pid leads, as a person ends a process on its node.

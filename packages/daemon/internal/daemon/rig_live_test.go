@@ -13,11 +13,11 @@
 //     out (rigLeaveOutEnv) starts none and points the front at a socket that never answers, so a
 //     proof's steps read what a missing listener does to them.
 //   - The daemon: run, the function `legion start` calls, over the package's run database
-//     (testDSN), its own NATS user and Envoy token, and the rig's runtime (rigRuntime), each worker
-//     the real `legion worker-shim` around a real Oh My Pi with this head's two plugins, whose shim
-//     dials the daemon's worker stream through a relay (rigRelay). Its API port is a socket the rig
-//     holds for the whole run (heldSocketListen), so a daemon the rig restarts serves where every
-//     pane was told.
+//     (testDSN), its own NATS user and Envoy token, and the rig's runtime (localRuntime), each
+//     worker the real `legion worker-shim` around a real Oh My Pi with this head's two plugins,
+//     whose shim dials the daemon's worker stream through a relay (rigRelay). Its API port is a
+//     socket the rig holds for the whole run (heldSocketListen), so a daemon the rig restarts
+//     serves where every pane was told.
 //   - The model: the scripted stand-in of the run's own (paneStandin) or the model gateway the run
 //     names, whichever the script chose and the proof takes (rigModelFor, rig_model_test.go).
 //   - Dispatch: the stand-in the other proofs use, and, where a proof asks (rigOptions.dispatch), a
@@ -120,11 +120,10 @@ type rigOptions struct {
 // rig is one run of the rig.
 type rig struct {
 	liveAgentProof
-	opts    rigOptions
-	built   *built
-	runtime *rigRuntime
-	relay   *rigRelay
-	nats    *rigNATS
+	opts  rigOptions
+	built *built
+	relay *rigRelay
+	nats  *rigNATS
 	// listener is the running listener, and nil where the run left it out (rigLeaveOutEnv).
 	listener *testenvoy.Listener
 	// listenerURL and listenerToken are where the rig's own reads of the listener go and the bearer
@@ -274,7 +273,8 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		local.environment = append(local.environment, rigRunEnv+"="+run)
 	}
 	r.rt = local
-	r.runtime = newRigRuntime(local, r.relay)
+	// The relay names each connection by the launch that minted its boot token.
+	r.relay.resolve = local.bootTokenOf
 	r.daemon = newRecordingLog(r.log())
 
 	if r.listener == nil {
@@ -507,7 +507,7 @@ func (r *rig) restartDaemon() (stopped, serving time.Time) {
 // daemon's own stream address to the relay; the API listener on the socket the rig holds; and the
 // workflow's App tokens stood in for.
 func (r *rig) overrides() overrides {
-	o := r.rt.daemonOverrides(r.runtime)
+	o := r.rt.daemonOverrides(r.rt)
 	build := o.runtime
 	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
@@ -712,11 +712,11 @@ func (r *rig) step(name string, body func()) {
 	parent := r.t
 	parent.Run(name, func(t *testing.T) {
 		r.t, r.failedAt = t, ""
-		r.runtime.t, r.d.t, r.nats.t = t, t, t
+		r.rt.t, r.d.t, r.nats.t = t, t, t
 		started := time.Now()
 		defer func() {
 			r.t = parent
-			r.runtime.t, r.d.t, r.nats.t = parent, parent, parent
+			r.rt.t, r.d.t, r.nats.t = parent, parent, parent
 			if t.Failed() {
 				at := r.failedAt
 				if at == "" {
