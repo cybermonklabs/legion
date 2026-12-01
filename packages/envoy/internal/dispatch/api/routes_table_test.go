@@ -687,6 +687,23 @@ func routeProbeBody(route apiRoute) string {
 	return `{"actor":{"kind":"session","id":"s1"}}`
 }
 
+// routeRequestTypes is the zero value of each Go type route's request may be: its shape's request
+// (apiRoute.shape), or for a state or kind union, whose shape leaves the request out, each of its
+// arms. The decision-block guard reads a route's body off it (mountedRequests), and so does
+// TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublic, which the -race run builds where
+// it leaves the guard out, so it is declared here, in a file every build of the tests compiles.
+func routeRequestTypes(route apiRoute) []any {
+	switch route.Body.Kind {
+	case bodyStateUnion, bodyKindUnion:
+		requests := make([]any, 0, len(route.Body.Arms))
+		for _, arm := range slices.Sorted(maps.Keys(route.Body.Arms)) {
+			requests = append(requests, route.Body.Arms[arm])
+		}
+		return requests
+	}
+	return []any{route.shape().Request}
+}
+
 // authRefusal reports whether a response is the server turning the caller away for what its
 // credential is: 401, or a 403 whose code names the credential (OAUTH_SCOPE_REQUIRED is a
 // credential that holds none of the row's scopes; HANDOFF_FORBIDDEN is a cookie caller on the

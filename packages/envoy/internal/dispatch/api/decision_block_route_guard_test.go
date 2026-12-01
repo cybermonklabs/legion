@@ -269,21 +269,6 @@ func mountedRequests() map[string][]any {
 	return requests
 }
 
-// routeRequestTypes is the zero value of each Go type route's request may be: its shape's request
-// (apiRoute.shape), or for a state or kind union, whose shape leaves the request out, each of its
-// arms.
-func routeRequestTypes(route apiRoute) []any {
-	switch route.Body.Kind {
-	case bodyStateUnion, bodyKindUnion:
-		requests := make([]any, 0, len(route.Body.Arms))
-		for _, arm := range slices.Sorted(maps.Keys(route.Body.Arms)) {
-			requests = append(requests, route.Body.Arms[arm])
-		}
-		return requests
-	}
-	return []any{route.shape().Request}
-}
-
 // decisionBlockChecked reports whether running one of handlers runs the shared check: a call of
 // blockBoundError over a call of itemblocks.Check, anywhere in what the handler runs inside
 // package api. A call is followed as the copy-lock graph resolves it, plus every function handed
