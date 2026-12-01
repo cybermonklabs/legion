@@ -1,0 +1,4 @@
+update outbox set payload = jsonb_set(payload, '{wakeKind}', '"agent_message"')
+  where kind = 'supervise' and payload->>'op' = 'start'
+    and payload->>'wakeKind' = 'followed_topic'
+    and split_part(issue, '-', 1) = '<PROJECT>';

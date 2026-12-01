@@ -3437,6 +3437,27 @@ A deleted row would leave the run with no plan in Dispatch until Legion takes a 
 A stripped row is the write the release before would have made: Dispatch takes it and records that plan's needs as not recorded, and the steps read and `dispatch steps` show each task of that plan with its needs not recorded.
 A row whose write already reached Dispatch, which the daemon runs again after a stop before it marked the row done, then writes that plan again without its needs at the same version, and Dispatch keeps the needs it already holds, since a write at or below the version it holds changes nothing.
 
+#### Rolling back the release that wakes a role on a followed topic
+
+This release queues a `supervise` start with wake kind `followed_topic` when a message on a followed topic wakes a released role.
+An earlier daemon does not recognize that wake kind and retries the start every time it fails to decode the row.
+This change adds no database migration.
+
+At the rollback, with the project's daemon stopped and before the earlier image is pinned, run the statement below once in `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`, with `<PROJECT>` the key of the project whose daemon rolls back.
+It rewrites each unfinished `supervise` start with wake kind `followed_topic` to `agent_message` for that project.
+The outbox is shared by every project's daemon on the database, so the statement takes only the rows of the project that rolls back (`split_part(issue, '-', 1)` is the row's project, since a project key holds no hyphen).
+The outbox deletes finished rows, so the statement has no completion flag to check.
+The earlier daemon decodes `agent_message` and wakes the same claim the same way.
+The statement keeps the wake detail and the rest of the payload unchanged.
+A second run changes nothing.
+
+```sql
+update outbox set payload = jsonb_set(payload, '{wakeKind}', '"agent_message"')
+  where kind = 'supervise' and payload->>'op' = 'start'
+    and payload->>'wakeKind' = 'followed_topic'
+    and split_part(issue, '-', 1) = '<PROJECT>';
+```
+
 #### Rolling back the release whose experiment sets how each issue is done
 
 This release lets a variant of an experiment name `plan` (`projects.<KEY>.experiments.<name>.variants[].plan`), and its migration `20261123165139_experiment_assignment_plan.up.sql` adds the column `experiment_assignments.plan`, where each draw records the word of the arm it drew.
@@ -10290,8 +10311,15 @@ The wakes are these:
   A message that Envoy or Dispatch stored reaches the woken session from its own consumer, for 72 hours after it was stored.
   A message that neither stored, such as a direct send that Envoy refused, does not reach it, and its sender must send it again;
 
+- a message published on a topic a released session follows, where the Envoy listener reports such messages.
+  A shared listener reports a `followed_topic` wake to the daemon with the session ID and the message's subject, at most once per session and subject in each five-minute interval.
+  If the session's interest row still names an edge listener, a message on a followed topic can wake it only after the reaper stops that row.
+  Envoy keeps the released session's own subscriptions for 30 days after its last registration.
+  When the session resumes, its own consumer delivers that message and every other message published on those topics while it was away, for as long as the stream keeps each message (72 hours).
+  An earlier listener reports no followed-topic wakes, so the backstop remains a phase worker's guaranteed wake for this wait;
+
 - the backstop, `runtime.kubernetes.idle_release.backstop_minutes` after the release (60 minutes by default), for each phase worker of the pod whose phase is open.
-  It stands in for a wait that raises no event of its own: a Dispatch topic the role subscribed to, CI of a repository that is not the issue's, a deploy run, a Kubernetes Job.
+  It stands in for a wait that raises no event of its own, such as polling a deploy run or a Kubernetes Job whose status is not published to Envoy.
   An architect gets no backstop, since every wake of an architect is a daemon task or notice, a message, or a CI settlement of an issue it owns in `accepting`.
   Nor does a phase worker that owes its phase nothing: its completion of the phase's entry is recorded while the issue stays in the phase, a merge forward holds it, its merged pull request finished merging, it is behind that entry or still serves an earlier run, by the rule of the daemon's answer of what a claim owes (`record.PhaseOwed`, read by `armBackstops`, `internal/daemon/wake.go`).
   Such a worker is OSSV-732's reviewer, whose approval stood while GitHub held the merge for a code-owner review; a backstop would wake it every `backstop_minutes` to do nothing.
@@ -10503,6 +10531,7 @@ Those are the defaults, and release is on under `runtime: kubernetes` wherever t
 The loader refuses a `backstop_minutes` below `idle_minutes`, which would wake a pod the daemon has only just released.
 Each of the two is at most 35791 minutes, about 24 days, the same 32-bit timer bound every duration key of the file carries.
 Whatever the setting says, the daemon releases no pod that has a live claim while the Envoy listener it uses does not report the role messages and direct messages of released sessions, since those two wakes would otherwise be lost.
+A listener of this release also reports a message on a topic a released session follows, and a listener of an earlier release does not.
 That gate holds the idle release alone.
 A release of a pod no claim owns runs whether or not the listener reports, because it suspends no claim and leaves no role waiting for a message in a pod that is gone.
 The two starts that build its pod again, an operator's retry and a start the daemon queues, read no listener.
@@ -11609,7 +11638,7 @@ each issue's pod (every role of it alike) and the image probe's.
   The second holds every other paced wake: a resume by rule, the relaunch of a role whose pod was replaced under it, a stale-plugin relaunch and the catch-up that a start writes in place of a launch.
   At each turn of the bucket the pacing lets out the wake at the head of the first queue, except that while both queues hold wakes the turn after three first-queue wakes in a row goes to the head of the second, so the second queue keeps one turn in four.
   No two wakes are let out in one turn, so the queues change the order of a wave and never its rate.
-  A wake carries a message when its `start` row's wake kind is `role_message` or `agent_message`, or when the Envoy listener reports such a wake for its claim while the wake waits, whatever the claim's state.
+  A wake carries a message when its `start` row's wake kind is `role_message`, `agent_message` or `followed_topic`, or when the Envoy listener reports such a wake for its claim while the wake waits, whatever the claim's state.
   The daemon stores that mark on the claim (`claims.message_mark_at`) in the transaction that set it, and the mark stands until the role's next turn, so a restart keeps it and the boot places that claim's relaunch in the first queue.
   Envoy keeps a role's message for one hour, and with one queue a wake that was raised behind a restart's backlog could wait longer than that, so the role came back to nothing (dispatch://INFRA-5682).
   A first-queue wake with k first-queue wakes ahead of it runs within k + 2 + ⌊k/3⌋ turns of its mark.
