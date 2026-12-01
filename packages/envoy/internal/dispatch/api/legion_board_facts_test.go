@@ -298,7 +298,8 @@ func TestTheBoardCarriesOneStoredEntryPerIssueLegionWorked(t *testing.T) {
 // written, then grow the push's issues entries to the GET's moment before comparing the map.
 func TestTheBoardPushedLiveIsTheBoardTheGETAnswers(t *testing.T) {
 	t.Parallel()
-	rig := newClockedHubRig(t, &fakeHubClock{offset: -time.Hour})
+	hubClock, _ := newBehindHubClock(time.Hour)
+	rig := newClockedHubRig(t, hubClock)
 	seedLegionProjects(t, rig.handler, "INFRA")
 	nameLegionDaemon(t, rig.handler, "INFRA", "http://legion-infra.internal:13370")
 	now := rig.clock.Now().Truncate(time.Microsecond)
