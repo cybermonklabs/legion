@@ -712,7 +712,7 @@ func (r *dispatchBrokerRig) daemonClient(subject string) (*dispatch.HTTPClient, 
 	if err != nil {
 		r.t.Fatalf("the daemon's boot under dispatch_token_broker: %v", err)
 	}
-	return daemonDispatchClient(cfg, transport, ""), transport
+	return daemonDispatchClient(cfg, transport, "", quietLogger()), transport
 }
 
 // sharedDaemonClient is the daemon's Dispatch client of project P as boot builds it without
@@ -725,7 +725,7 @@ func (r *dispatchBrokerRig) sharedDaemonClient(sharedTokenFile string) *dispatch
 	if err != nil {
 		r.t.Fatalf("the daemon's boot without dispatch_token_broker: %v", err)
 	}
-	return daemonDispatchClient(cfg, transport, "")
+	return daemonDispatchClient(cfg, transport, "", quietLogger())
 }
 
 // otherProjectDaemonClient is the daemon's client built from the same pieces (cipherclient's
@@ -1360,9 +1360,9 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 	// The other writes of a daemon that runs a claim on the issue of Q: its status, at the sequence
 	// of its read of the issue, and its records with the values daemonScript writes.
 	var shownQ, writtenOnQ dispatch.Issue
-	readOfQ := r.daemonCall("GetIssue on "+r.qIssue, true, func() error {
+	readOfQ := r.daemonCall("IssueRow on "+r.qIssue, true, func() error {
 		var err error
-		shownQ, err = client.GetIssue(ctx, r.qIssue)
+		shownQ, err = client.IssueRow(ctx, r.qIssue)
 		return err
 	})
 	statusOnQ := r.daemonCall("SetStatusAt on "+r.qIssue, false, func() error {
@@ -1386,9 +1386,9 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 	// A status on the daemon's own issue of P, at the sequence of its read of the issue, and the
 	// event logs of both issues, which the daemon's intake decodes below.
 	var shownP, writtenOnP dispatch.Issue
-	readOfP := r.daemonCall("GetIssue on "+r.pDaemon, true, func() error {
+	readOfP := r.daemonCall("IssueRow on "+r.pDaemon, true, func() error {
 		var err error
-		shownP, err = client.GetIssue(ctx, r.pDaemon)
+		shownP, err = client.IssueRow(ctx, r.pDaemon)
 		return err
 	})
 	statusOnP := r.daemonCall("SetStatusAt on "+r.pDaemon, false, func() error {
@@ -1848,19 +1848,19 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	var issue dispatch.Issue
 	readIssue := func() error {
 		var err error
-		issue, err = client.GetIssue(ctx, issueKey)
+		issue, err = client.IssueRow(ctx, issueKey)
 		return err
 	}
 	call("Whoami", true, func() error { _, err := client.Whoami(ctx); return err })
 	call("ListIssues", true, func() error { _, err := client.ListIssues(ctx, rigP, nil); return err })
 	call("ParkedLabelled", true, func() error { _, err := client.ParkedLabelled(ctx, rigP); return err })
-	call("GetIssue", true, readIssue)
+	call("IssueRow", true, readIssue)
 	call("WebhookAppInstalled", true, func() error {
 		_, err := client.WebhookAppInstalled(ctx, "example-org/example-repo")
 		return err
 	})
 	call("SetStatusAt", false, func() error { _, err := client.SetStatusAt(ctx, issue, "in_progress"); return err })
-	call("GetIssue", true, readIssue)
+	call("IssueRow", true, readIssue)
 	call("HandOver", false, func() error { return client.HandOver(ctx, issue, "todo") })
 	call("PostMessage", false, func() error { return client.PostMessage(ctx, issueKey, "The daemon's notice on its own issue.") })
 	slug := ""
