@@ -5,7 +5,7 @@
 // /api/v2 and GET /api/v1 serve without a database or a listener. api.md is /api/v2, the API to
 // call; api-v1.md is the deprecated /api/v1, kept while clients still call it. Contract:
 // scripts/generate.ts; lib/reference.ts runs the binary.
-import type { DispatchScope } from "../../../packages/contracts/src/dispatch-api-limits.ts";
+import type { DispatchScope } from "../../../packages/contracts/src/dispatch-api-core.ts";
 import { inline, writePage } from "./lib/markdown.ts";
 import { readTable } from "./lib/reference.ts";
 
