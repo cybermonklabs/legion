@@ -174,7 +174,9 @@ func WithKnownSessionClock(now func() time.Time) KnownSessionsOption {
 //
 // A store whose bucket is not open is the degraded listener: one whose NATS user may not open the
 // bucket keeps the store, which answers nothing and whose writes do nothing, and opens the bucket
-// as soon as an attempt of its own succeeds (repairUntilStopped). A registration through it
+// as soon as an attempt of its own succeeds (repairUntilStopped). A bucket deleted under the
+// running store stays not open until an operator creates it with `envoy-infra buckets create`
+// and the watcher follows it. A registration through a store that cannot open its bucket
 // records no principal (AdmitRegistration and RecordRegistrationWithin answer
 // ErrKnownSessionsUnavailable), which the registration route admits with a warning, and the claim
 // route refuses every handover while it reads ErrKnownSessionsUnavailable. A nil *KnownSessions
@@ -835,7 +837,7 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 			return kv.Update(record.SessionID, value, stored.Revision)
 		}
 		written, err := s.writeRecord(ctx, watcher, kv, epoch, record, buf, held.stored(), head)
-		if errors.Is(err, errKnownBucketGone) {
+		if errors.Is(err, ErrKnownSessionsUnavailable) {
 			return nil
 		}
 		if err != nil {
@@ -873,9 +875,9 @@ func (s *KnownSessions) writeRecord(ctx context.Context, watcher *kvwatch.Watche
 	if err != nil && knownBucketGone(ctx, kv) {
 		// A write the bucket's stream did not take is the bucket missing only when a read of that
 		// stream says the server holds none: a bucket deleted under the store's watcher, over which
-		// the store writes nothing and the listener serves on (errKnownBucketGone). Any other
-		// failure is that failure, which the caller logs and answers over.
-		return written, errKnownBucketGone
+		// the store writes nothing and the listener serves on (ErrKnownSessionsUnavailable).
+		// Any other failure is that failure, which the caller logs and answers over.
+		return written, ErrKnownSessionsUnavailable
 	}
 	if err != nil || !written.Stored {
 		return written, err
@@ -897,12 +899,6 @@ func (s *KnownSessions) writeRecord(ctx context.Context, watcher *kvwatch.Watche
 // keeps the stored principal makes (writeWithin) when another write of the record lands between
 // each one's read of the leader and its own write.
 const knownKeepAttempts = 3
-
-// errKnownBucketGone is a write of the store's bucket that failed where a read of the bucket's
-// stream then says the server holds none (knownBucketGone): a bucket deleted under the store's
-// watcher. Nothing landed, the listener serves without the bucket, and names it missing from its
-// own read: a write that keeps the stored principal answers nil over it (writeWithin).
-var errKnownBucketGone = errors.New("session: the known-session bucket is missing: it was deleted under the store's watcher")
 
 // knownBucketGone reports whether a read of kv's stream says the server holds none, which is how a
 // failed read or write of the bucket tells a bucket deleted under the store's watcher from any
