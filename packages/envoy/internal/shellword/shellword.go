@@ -11,8 +11,6 @@ import (
 // unsafe is any character outside the set a POSIX shell reads literally in a bare word.
 var unsafe = regexp.MustCompile(`[^A-Za-z0-9_./:@-]`)
 
-// Word is s as one shell word: bare when every character is literal, else single-quoted with each
-// `'` closed, escaped and reopened.
 func Word(s string) string {
 	if s != "" && !unsafe.MatchString(s) {
 		return s

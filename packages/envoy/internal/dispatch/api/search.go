@@ -1972,7 +1972,7 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 // search route answer: a q of fewer than two characters, and one past the cap `dispatch search`
 // caps it at, counted after trimming so a query the command sends is never refused here. Nil for
 // a q they take. It rides in the URL, as the projects do; the URL budget in SEARCH_QUERY_MAX's doc
-// comment (packages/contracts/src/dispatch-tools.ts) says what keeps it short.
+// comment (packages/contracts/src/dispatch-tools-constants.ts) says what keeps it short.
 func searchTextProblem(searchText string) *apiError {
 	if utf8.RuneCountInString(searchText) < 2 {
 		return errorf(apicode.InvalidQuery, "q must be at least 2 characters")
