@@ -150,7 +150,8 @@ func TestAnswerCommandForEachStore(t *testing.T) {
 
 // TestARequestNamesTheRowItsDatabaseStoreResumes refuses a request whose store does not name the
 // session process hands Oh My Pi (Request.validate): a database store with no session table key, a
-// files store that carries one, and a key whose last element does not end in `_<the session's
+// files store that carries one, a relative key, which Oh My Pi would resolve against the answer's
+// empty working directory, and a key whose last element does not end in `_<the session's
 // id>.jsonl`, the suffix ompsessions.FindByID matches: a row of another session, a subagent's file
 // under the session's own, and a key ending in a `/`. A database store naming a row of the session,
 // and a files store naming none, are taken.
@@ -168,6 +169,7 @@ func TestARequestNamesTheRowItsDatabaseStoreResumes(t *testing.T) {
 		{"a database store naming a row of the session", Store{DSNFile: dsnFile, SessionFile: row}, ""},
 		{"a database store naming no row", Store{DSNFile: dsnFile}, "names a DSN file and no session table key to resume"},
 		{"a files store naming a row", Store{SessionDir: "/state/sessions/INFRA-7", SessionFile: row}, "names the session table key " + strconv.Quote(row) + " under a files store"},
+		{"a relative session table key", Store{DSNFile: dsnFile, SessionFile: strings.TrimPrefix(row, "/")}, "the session table key " + strconv.Quote(strings.TrimPrefix(row, "/")) + " is not absolute"},
 		{"a row of another session", Store{DSNFile: dsnFile, SessionFile: folder + "/2026-11-19T22-12-27-829Z_01a22637-d184-752b-8683-7fca0ee608ae.jsonl"}, "is no row of session " + session},
 		{"a subagent's file of the session", Store{DSNFile: dsnFile, SessionFile: strings.TrimSuffix(row, ".jsonl") + "/0-scout.jsonl"}, "is no row of session " + session},
 		{"a key ending in a slash", Store{DSNFile: dsnFile, SessionFile: row + "/"}, "is no row of session " + session},
@@ -528,24 +530,18 @@ func TestAnswerRunsThePinnedOMPOnAFilesStoreSession(t *testing.T) {
 	}
 }
 
-// ompFolder is the folder Oh My Pi keeps the sessions of the working directory dir in, under its
-// sessions directory: `--<dir without its leading />--` with each `/` a `-`, as the session table's
-// keys of a pod's agents name one (`--legion-workspaces-cybermonklabs-legion-infra-7--`).
-func ompFolder(dir string) string {
-	return "--" + strings.ReplaceAll(strings.TrimPrefix(dir, "/"), "/", "-") + "--"
-}
-
 // TestAnswerRunsThePinnedOMPOnADatabaseStoreSession runs the pinned Oh My Pi with the engine's
 // command on a database-store session the agent's own Oh My Pi made, under OMP_SESSION_STORAGE=sql
 // in the agent's own working directory, as a pod's agent runs (agentSession): the session is a row
 // of the session table, and the row the test resolves from the session's id, as the role launcher
-// does (ompsessions.FindByID, launcher.sessionByID), lies in the folder of the agent's working
-// directory under the agent's home, not in the engine's. The answer runs from the engine's own
-// empty working directory on Store{DSNFile, SessionFile}: it is the stand-in's reply, the
-// stand-in got the answer's one model request, and that request carries the agent's conversation,
-// so the process resumed that exact row, which holds the question after. Handed the bare id in
-// place of the row, Oh My Pi would look the id up in the folder of the answer's working directory,
-// which holds no row, and exit at its start (Engine.process).
+// does (ompsessions.FindByID, launcher.sessionByID), is the session file the agent's Oh My Pi
+// reports (rig.sessionFile, omprpc.State.SessionFile), which lies under the sessions directory of
+// the agent's home, not of the engine's. The answer runs from the engine's own empty working
+// directory on Store{DSNFile, SessionFile}: it is the stand-in's reply, the stand-in got the
+// answer's one model request, and that request carries the agent's conversation, so the process
+// resumed that exact row, which holds the question after. Handed the bare id in place of the row,
+// Oh My Pi would look the id up in the folder of the answer's working directory, which holds no
+// row, and exit at its start (Engine.process).
 func TestAnswerRunsThePinnedOMPOnADatabaseStoreSession(t *testing.T) {
 	_, dsnFile := testdb.DSNFile(t, "legion_answer_sessions_test")
 	ctx := context.Background()
@@ -562,9 +558,12 @@ func TestAnswerRunsThePinnedOMPOnADatabaseStoreSession(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("the session table's row of %s = %q, %v, %v; want the agent's session", r.session, row, found, err)
 	}
-	agentFolder := filepath.Join(r.dir, "agent-home", ".omp", "agent", "sessions", ompFolder(filepath.Join(r.dir, "agent-work")))
-	if filepath.Dir(row) != agentFolder {
-		t.Fatalf("the agent's session is the row %s; want it in the folder of the agent's working directory, %s", row, agentFolder)
+	if row != r.sessionFile {
+		t.Fatalf("the session table's row of %s is %s; want the session file the agent's Oh My Pi reports, %s", r.session, row, r.sessionFile)
+	}
+	agentSessions := filepath.Join(r.dir, "agent-home", ".omp", "agent", "sessions") + string(filepath.Separator)
+	if !strings.HasPrefix(row, agentSessions) {
+		t.Fatalf("the agent's session is the row %s; want it under the agent home's sessions directory, %s", row, agentSessions)
 	}
 	before := len(r.stand.requests())
 	r.stand.then(step{body: anthropicMessages.calls(standInUsage, replyPlum)})

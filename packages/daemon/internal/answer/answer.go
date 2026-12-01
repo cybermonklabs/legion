@@ -186,7 +186,9 @@ type Agent struct {
 // row of the session's id, as ompsessions.FindByID finds it, whose last element ends in
 // `_<the session's id>.jsonl`. That row lies in the folder of the agent's own working directory,
 // never of the answer's (Engine.workDir), so the answer's Oh My Pi is handed the key itself
-// (Engine.process). A files store names no SessionFile.
+// (Engine.process). The key is absolute, as Oh My Pi resolves a relative `--resume=` path against
+// its own working directory, the answer's empty one, where no row lies (Request.validate). A files
+// store names no SessionFile.
 type Store struct {
 	SessionDir  string
 	DSNFile     string
@@ -490,6 +492,8 @@ func (req Request) validate() error {
 		return fmt.Errorf("answer: the request names the session table key %q under a files store", req.Store.SessionFile)
 	case req.Store.DSNFile != "" && req.Store.SessionFile == "":
 		return errors.New("answer: the request names a DSN file and no session table key to resume")
+	case req.Store.DSNFile != "" && !filepath.IsAbs(req.Store.SessionFile):
+		return fmt.Errorf("answer: the session table key %q is not absolute", req.Store.SessionFile)
 	case req.Store.DSNFile != "" && !rowOf(req.Store.SessionFile, req.Agent.Session):
 		return fmt.Errorf("answer: the session table key %q is no row of session %s: its last element does not end in _%s.jsonl",
 			req.Store.SessionFile, req.Agent.Session, req.Agent.Session)
