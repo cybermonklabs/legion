@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -113,7 +114,13 @@ func TestActualNestedModelCommand(t *testing.T) {
 	if catalog.Len() < 2 {
 		t.Fatal("nested command control needs a multi-model manifest")
 	}
-	m = catalog.Models()[0]
+	models := catalog.Models()
+	// The nested command below selects this model by id, so the tree is its own.
+	i := slices.IndexFunc(models, func(model manifest.Model) bool { return model.ID == "fixture" })
+	if i < 0 {
+		t.Fatalf("the committed manifest has no model fixture: %v", models)
+	}
+	m = models[i]
 	s.Packages = (&selection.Packages{Root: source, Run: checker.Capture}).List
 	tree, err := s.tree(t.Context(), m, treeOptions{test: &m.GoTests[0]})
 	if err != nil {

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
@@ -68,46 +69,51 @@ func TestGoPackagesOverlapAndPackageGroupsStaySequential(t *testing.T) {
 	var mu sync.Mutex
 	running := map[string]bool{}
 	caches := map[string]bool{}
-	first, other := make(chan struct{}), make(chan struct{})
-	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
-		mu.Lock()
-		caches[c.Env["LEGION_TEST_MODEL_TRACE_CACHE"]] = true
-		mu.Unlock()
-		if c.Args[1] == "list" {
-			return checker.Output{Text: goPackage + "\n"}
-		}
-		i := slices.Index(c.Args, "-run")
-		name := strings.Trim(c.Args[i+1], "^$")
-		mu.Lock()
-		if name == "TestSecond" && running["TestFirst"] {
-			t.Error("same-package groups overlapped")
-		}
-		running[name] = true
-		mu.Unlock()
-		var wait <-chan struct{}
-		if name == "TestFirst" {
-			close(first)
-			wait = other
-		}
-		if name == "TestOther" {
-			close(other)
-			wait = first
-		}
-		if wait != nil {
-			select {
-			case <-wait:
-			case <-time.After(3 * time.Second):
-				t.Error("different packages did not run side by side")
-			case <-ctx.Done():
-				return checker.Output{Problem: "cancelled"}
+	// Under synctest the wait below ends on the fake clock, so a loaded
+	// machine cannot fail a run that does go side by side. The channels belong
+	// to the bubble, which idles only on what it owns.
+	synctest.Test(t, func(t *testing.T) {
+		first, other := make(chan struct{}), make(chan struct{})
+		s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+			mu.Lock()
+			caches[c.Env["LEGION_TEST_MODEL_TRACE_CACHE"]] = true
+			mu.Unlock()
+			if c.Args[1] == "list" {
+				return checker.Output{Text: goPackage + "\n"}
 			}
+			i := slices.Index(c.Args, "-run")
+			name := strings.Trim(c.Args[i+1], "^$")
+			mu.Lock()
+			if name == "TestSecond" && running["TestFirst"] {
+				t.Error("same-package groups overlapped")
+			}
+			running[name] = true
+			mu.Unlock()
+			var wait <-chan struct{}
+			if name == "TestFirst" {
+				close(first)
+				wait = other
+			}
+			if name == "TestOther" {
+				close(other)
+				wait = first
+			}
+			if wait != nil {
+				select {
+				case <-wait:
+				case <-time.After(3 * time.Second):
+					t.Error("different packages did not run side by side")
+				case <-ctx.Done():
+					return checker.Output{Problem: "cancelled"}
+				}
+			}
+			mu.Lock()
+			delete(running, name)
+			mu.Unlock()
+			return checker.Output{Text: goEvents(name, "pass")}
 		}
-		mu.Lock()
-		delete(running, name)
-		mu.Unlock()
-		return checker.Output{Text: goEvents(name, "pass")}
-	}
-	s.model(t.Context(), selection.Model{Model: m, Stages: []string{"go-tests"}}, nil)
+		s.model(t.Context(), selection.Model{Model: m, Stages: []string{"go-tests"}}, nil)
+	})
 	if len(caches) != 1 || !caches[filepath.Join(s.work, "traces")] {
 		t.Errorf("trace caches: %v", caches)
 	}
