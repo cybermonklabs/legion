@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 var (
@@ -138,9 +139,16 @@ func (c *Conn) AdoptWorkingCopy(_ context.Context, id runtime.GitIdentity, timeo
 	return c.failures["AdoptWorkingCopy"]
 }
 
-// StartAtBranch records the start the daemon asked for and answers what AnswerStartAtBranch
-// scripted, or FailStartAtBranch's error.
+// StartAtBranch records the start the daemon asked for and answers what SetStartAtBranch set, or
+// FailStartAtBranch's error. It first holds the start to the rule the wire holds the frame the
+// daemon would send to (stream.Conn.StartAtBranch, shimwire.StartAtBranch.Validate): a malformed
+// start, an empty merged head or one that is no commit id among them, is a bug the fake names
+// rather than a refusal it records, as the wire would answer it.
 func (c *Conn) StartAtBranch(_ context.Context, at runtime.StartAt, timeout time.Duration) (runtime.StartedAt, error) {
+	frame := shimwire.StartAtBranch{ID: "fake", Bookmark: at.Bookmark, Base: at.Base, MergedHead: at.MergedHead, TimeoutMs: int(timeout.Milliseconds())}
+	if err := frame.Validate(); err != nil {
+		return runtime.StartedAt{}, err
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.startAts = append(c.startAts, StartAtBranchRequest{StartAt: at, Timeout: timeout})
@@ -150,8 +158,8 @@ func (c *Conn) StartAtBranch(_ context.Context, at runtime.StartAt, timeout time
 	return c.started, nil
 }
 
-// AnswerStartAtBranch makes every later StartAtBranch that does not fail answer started.
-func (c *Conn) AnswerStartAtBranch(started runtime.StartedAt) {
+// SetStartAtBranch makes every later StartAtBranch that does not fail answer started.
+func (c *Conn) SetStartAtBranch(started runtime.StartedAt) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.started = started

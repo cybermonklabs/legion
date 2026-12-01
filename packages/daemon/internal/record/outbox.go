@@ -4269,6 +4269,20 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // no turn of the owner heard it (workflow's tellOwedStep). No earlier release decodes it, so a
 // rollback deletes its unsent rows first (docs/kubernetes.md, "Rolling back below the release
 // whose owner does a step").
+//
+// `base-merged` tells the architect of an issue whose open pull request is based on another
+// issue's branch that the other issue's pull request merged: workflow's tellBaseMerged writes it
+// as the daemon records that merge (workflow's merged), one on the issue of each open pull request
+// the record holds on the merged pull request's branch whose issue the daemon records on that
+// repository (workflow's ownPullRequest, which drops another project's issue too), naming both
+// pull requests and their issues, the merge commit and the branch. It is written once for each
+// merge, in whatever phase the merged issue stands, merging included, before that merge's close or
+// its pr-merged notice. The stacked issue's architect reads it, reached by the walk every notice of
+// that issue takes, which starts at the issue (NoticeStartsAtParent): the architect of stacked work
+// waits in accepting for that merge and nothing else tells it of that merge, and GitHub moves the
+// stacked pull request's base only when the merged branch is deleted. It moves no phase, slot or
+// hold. No earlier release decodes it, so a rollback deletes its unsent rows first
+// (docs/kubernetes.md, "Rolling back the release that tells an architect its base merged").
 var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "worker-silent", WorkerBackgroundStalledNotice, "held",
 	"pr-blocked", "pr-merged", "pr-closed-unmerged", "pull-request-missing", "message-refused",
@@ -4284,13 +4298,17 @@ var validNoticeKinds = []NoticeKind{
 	"close-wait-standing", "checks-unapproved", "next-change-count",
 	WorkspaceKeptNotice, WorkspaceTakenNotice,
 	HookPromptUndeliveredNotice, BranchRefusedNotice,
-	OwnerStepNotice,
+	OwnerStepNotice, BaseMergedNotice,
 }
 
 // OwnerStepNotice is the notice of the owner's acceptance, told to the owner by rule (OwnerClaim),
 // the issue's own architect, and to no architect above it (validNoticeKinds says when it is
 // written).
 const OwnerStepNotice NoticeKind = "owner-step"
+
+// BaseMergedNotice is the architect's notice that the pull request its issue's open pull request
+// is based on merged (validNoticeKinds says when it is written).
+const BaseMergedNotice NoticeKind = "base-merged"
 
 // HookPromptUndeliveredNotice is the architect's notice of a hook's prompt that ended undelivered
 // (validNoticeKinds says when it is written).

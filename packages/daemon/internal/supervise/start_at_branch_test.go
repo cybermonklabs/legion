@@ -59,7 +59,7 @@ func restoredOwedStart(t *testing.T) *harness {
 	h.conns.Register(testToken, h.conn)
 	h.conn.SetStreaming(true)
 	h.conn.FailPrompt(busyRefusal())
-	h.rt.AnswerStartAtBranch(movedTo)
+	h.rt.ScriptStartAtBranch(movedTo)
 	h.start(restored)
 	return h
 }
@@ -136,7 +136,7 @@ func identityHarness(t *testing.T, more func(*Deps)) *harness {
 func TestANextChangesFirstTaskStartsTheWorkingCopyAtTheBranchFirst(t *testing.T) {
 	t.Run("a start the shim answers", func(t *testing.T) {
 		h := identityHarness(t, nil)
-		h.rt.AnswerStartAtBranch(movedTo)
+		h.rt.ScriptStartAtBranch(movedTo)
 
 		h.must(nextChangeTask())
 
@@ -189,7 +189,7 @@ func TestANextChangesFirstTaskStartsTheWorkingCopyAtTheBranchFirst(t *testing.T)
 		}
 
 		h.rt.FailStartAtBranch(nil)
-		h.rt.AnswerStartAtBranch(movedTo)
+		h.rt.ScriptStartAtBranch(movedTo)
 		h.observe(runtime.Alive)
 		h.wantCalls("StartAtBranch", 3)
 		if sent := h.wantPrompts(1)[0]; sent.Message != startedNote(nextChangeAt, movedTo)+"implement the next change" {
@@ -252,7 +252,7 @@ func TestARefusedStartIsToldUntilItsNoticeIsDurable(t *testing.T) {
 // moves nothing again and still begins with what moved.
 func TestStartAtBranchIsMadeOnceForATaskSentAgain(t *testing.T) {
 	h := identityHarness(t, nil)
-	h.rt.AnswerStartAtBranch(movedTo)
+	h.rt.ScriptStartAtBranch(movedTo)
 	h.conn.FailPrompt(errBoom)
 	h.must(nextChangeTask())
 	h.wantCalls("StartAtBranch", 1)
@@ -281,7 +281,7 @@ func TestStartAtBranchWaitsForAnotherClaimsTurn(t *testing.T) {
 			return rootToken, true
 		}
 	})
-	h.rt.AnswerStartAtBranch(movedTo)
+	h.rt.ScriptStartAtBranch(movedTo)
 
 	h.must(nextChangeTask())
 	h.wantCalls("StartAtBranch", 0)
@@ -303,7 +303,7 @@ func TestStartAtBranchWaitsForAnotherClaimsTurn(t *testing.T) {
 func TestStartAtBranchRunsWhereNoAppAdopts(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateReady)
-	h.rt.AnswerStartAtBranch(movedTo)
+	h.rt.ScriptStartAtBranch(movedTo)
 
 	h.must(nextChangeTask())
 
@@ -335,7 +335,7 @@ func TestTheBranchStartIsMarkedAfterTheStartAndBeforeThePrompt(t *testing.T) {
 			return nil
 		}
 	})
-	h.rt.AnswerStartAtBranch(movedTo)
+	h.rt.ScriptStartAtBranch(movedTo)
 
 	h.must(nextChangeTask())
 
@@ -382,7 +382,7 @@ func TestAMarkTheStoreDidNotTakeSendsNoPrompt(t *testing.T) {
 			return nil
 		}
 	})
-	h.rt.AnswerStartAtBranch(movedTo)
+	h.rt.ScriptStartAtBranch(movedTo)
 
 	h.must(nextChangeTask())
 
@@ -431,7 +431,7 @@ func TestAStartTheIssuesMarkHoldsIsNotMadeAgain(t *testing.T) {
 				return nil
 			}
 		})
-		h.rt.AnswerStartAtBranch(movedTo)
+		h.rt.ScriptStartAtBranch(movedTo)
 
 		h.must(nextChangeTask())
 
@@ -453,7 +453,7 @@ func TestAStartTheIssuesMarkHoldsIsNotMadeAgain(t *testing.T) {
 		h := identityHarness(t, func(deps *Deps) {
 			deps.BranchStarted = func(context.Context, Claim, Delivery) (bool, error) { return false, errBoom }
 		})
-		h.rt.AnswerStartAtBranch(movedTo)
+		h.rt.ScriptStartAtBranch(movedTo)
 
 		h.must(nextChangeTask())
 

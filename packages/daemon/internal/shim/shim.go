@@ -2,9 +2,11 @@
 // and the daemon's worker stream. The shim always dials the daemon — the stream is the daemon's
 // listener, never the shim's — authenticates with the pane's boot token, and spawns OMP only
 // once the daemon has acked it. From then on it carries OMP's stdio NDJSON to the stream and
-// back. It answers the frames that are its own: `shutdown`, `adopt-working-copy`, a repeated
-// delivery, and a read of its launch's model totals. It outlives any one connection. A dropped
-// stream is redialled, and what OMP says meanwhile waits in a bounded backlog.
+// back. It answers the frames that are its own (fromDaemon): `shutdown`, `adopt-working-copy`,
+// `workspace-work`, `start-at-branch`, `agent-secrets-enrollment`, `agent-secrets-token`, a
+// repeated delivery, and a read of its launch's model totals (`model_totals`). It outlives any one
+// connection. A dropped stream is redialled, and what OMP says meanwhile waits in a bounded
+// backlog.
 //
 // The behaviour was ported from the TypeScript shim's `--connect` mode, which LEGION-223 removed; a
 // `worker-shim.ts:N` citation at a rule names its source in this repository's history. The wire

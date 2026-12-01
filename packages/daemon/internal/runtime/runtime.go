@@ -98,9 +98,8 @@ type Runtime interface {
 	// directory the daemon can see).
 	AdoptWorkingCopy(ctx context.Context, loc Locator, id GitIdentity) error
 	// StartAtBranch has the shim of loc's process start the working copy every role of its issue
-	// shares at the issue's branch, which the daemon moved for the issue's next change, and
-	// answers what the shim did, before that role's task of the change, one written before the
-	// generation's start at the branch ran. A refusal of the shim's own is ErrStartAtRefused.
+	// shares at the issue's branch, for the issue's next change, and answers what the shim did. A
+	// refusal of the shim's own is ErrStartAtRefused.
 	StartAtBranch(ctx context.Context, loc Locator, at StartAt) (StartedAt, error)
 	// ProvisionsWorkspaces is whether the runtime provisions each claim's workspace where its
 	// process runs (a pod's init containers, on the issue's own volume). When it does, the daemon
@@ -606,25 +605,33 @@ type WorkspaceWork struct {
 }
 
 // StartAtBranchTimeout is how long the agent's side is given to start a next change's working copy
-// at its branch (Runtime.StartAtBranch): a fetch of two branches and three jj commands. It is the
-// runtimes' budget for the request, not a setting, as WorkspaceWorkTimeout is: a start that cannot
-// finish in this long is a send that fails and is tried again, not one the daemon waits longer for.
+// at its branch (Runtime.StartAtBranch): a fetch of two branches and up to seven more jj commands
+// (workspace.StartAtBranch). It is the runtimes' budget for the request, not a setting: a start
+// that cannot finish in this long fails, since the shim ends its commands at the budget and the
+// stream waits no longer than the budget and the RPC timeout for the answer
+// (stream.Conn.StartAtBranch).
 const StartAtBranchTimeout = 2 * time.Minute
 
-// StartAt names where a task of a next change written before the generation's start at the branch
-// ran starts the working copy every role of its issue shares: Bookmark, the issue's branch, which
-// the daemon moved for the change, and Base, the branch the issue's last pull request merged into
-// (workspace.StartAtBranch).
+// StartAt names where Runtime.StartAtBranch starts the working copy every role of an issue shares:
+// Bookmark, the issue's branch, Base, the branch the issue's last pull request merged into, and
+// MergedHead, the pull request's final head, not the merge or squash commit GitHub writes on the
+// base. The start subtracts MergedHead's ancestry from the work a move would leave behind, so the
+// merged head, a commit the branch no longer reaches once a fetch has moved the branch off it, is
+// not named as work left behind (workspace.StartAtBranch, leftBehindRevset). A start needs the
+// merged head: without it the start cannot tell that pull request's commits from work only the
+// workspace holds, so an empty MergedHead is refused, and a caller that holds no merged head sends
+// no start.
 type StartAt struct {
-	Bookmark string `json:"bookmark"`
-	Base     string `json:"base"`
+	Bookmark   string `json:"bookmark"`
+	Base       string `json:"base"`
+	MergedHead string `json:"mergedHead"`
 }
 
 // StartedAt is what the shim did with the working copy (Runtime.StartAtBranch): whether it started
 // a new working copy on the branch (Moved), the working copy's commit before (From), the branch's
 // commit the working copy stands on now (At), and whether origin's base holds a commit the branch
-// does not (BehindBase), which the role then merges forward before it works. From and At are
-// commit ids: the shim's answer is held to that shape (shimwire.StartAtBranchResult.Validate).
+// does not (BehindBase). From and At are commit ids: the shim's answer is held to that shape
+// (shimwire.StartAtBranchResult.Validate).
 type StartedAt struct {
 	Moved      bool   `json:"moved"`
 	From       string `json:"from"`

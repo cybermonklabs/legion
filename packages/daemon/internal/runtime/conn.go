@@ -41,12 +41,15 @@ var ErrPromptRefused = errors.New("runtime: the agent refused the prompt")
 var ErrAdoptRefused = errors.New("runtime: the shim refused to adopt the working copy")
 
 // ErrStartAtRefused is the agent's shim answering StartAtBranch with `ok: false`: the working copy
-// could not be started at the issue's branch — a bookmark in conflict, a fetch that failed, a jj
-// that ran out of its time — and a shim built before the start, whose Oh My Pi refuses the frame as
-// an unknown command. StartAtBranch wraps it for a refusal and for nothing else. The supervisor
-// charges it nothing and holds the task: what resolves it is a person's or the owning architect's
-// act on the bookmark, which a charge that fails the claim would not wait for, and the architect is
-// told once with the refusal's words.
+// could not be started at the issue's branch — a bookmark in conflict, a branch whose commit origin
+// does not hold, a working copy that reaches work no bookmark and no tag holds, a fetch that
+// failed, a jj that ran out of its time — and a shim built before the start, whose Oh My Pi
+// refuses the frame as an unknown command. The shim's refusal leaves the working copy where it
+// was, though the start's fetch may have moved the branch's bookmark, and a refusal after the track
+// step leaves a new local bookmark tracked at origin's commit. StartAtBranch wraps it for a
+// refusal and for nothing else. supervise.Charges charges its outcome nothing
+// (OutcomeStartAtRefused): what resolves it is a person's or the owning architect's act on the
+// bookmark or on the working copy's work, which a charge that fails the claim would not wait for.
 var ErrStartAtRefused = errors.New("runtime: the shim refused to start the working copy at the branch")
 
 // ErrIdentityUnavailable is the daemon failing to mint the role's GitHub App identity for the
@@ -80,10 +83,11 @@ var ErrBranchStartMarkUnavailable = errors.New("runtime: the issue's mark of its
 // deadline counts from the request's start, so it also covers the wait for the stream's writer and
 // the write. A deadline that ends before the frame is written writes no frame. For most requests
 // the deadline is the RPC timeout (worker_rpc_timeout_seconds), the bound the shipped client puts
-// on a request (worker-rpc.ts:407-421). Three carry a longer one of their own: a compaction waits
-// for the bound its caller passes (CompactTimeout), and an adoption of the working copy and a read
-// of the workspace's work wait for the shim's own timeout plus the RPC timeout, the round trip. It
-// is the transport's silence, which is no answer of either kind.
+// on a request (worker-rpc.ts:407-421). Four carry a longer one of their own: a compaction waits
+// for the bound its caller passes (CompactTimeout), and an adoption of the working copy, a read of
+// the workspace's work and a start of the working copy at the issue's branch wait for the shim's
+// own timeout plus the RPC timeout, the round trip. It is the transport's silence, which is no
+// answer of either kind.
 var ErrNoAnswer = errors.New("no answer on the worker stream within the request's reply deadline")
 
 // ErrPromptUnanswered is a prompt whose frame the daemon wrote to the worker stream and whose
@@ -113,11 +117,13 @@ var ErrTokenRefused = errors.New("runtime: the shim did not read its projected t
 
 // CompactTimeout is how long Oh My Pi is given to shorten a session: the operation's own bound,
 // not worker_rpc_timeout_seconds, because the handoff that shortens it is a model call over the
-// whole transcript where every other request on this interface is a frame the far side answers
-// at once. It is a constant rather than a setting: a compaction that cannot finish in this long is
-// one the caller is told about rather than one the daemon waits longer for. Ten minutes is the
-// ladder's own widest step (supervise's promptRetryMax), so a compaction never outlasts the wait
-// the stuck claim is already in.
+// whole transcript. Every other request on this interface is a frame the far side answers at once,
+// or, for the adoption of the working copy, the read of the workspace's work and the start of the
+// working copy at the issue's branch, a few jj commands the shim runs within the timeout its caller
+// passes (ErrNoAnswer). It is a constant rather than a setting: a compaction that cannot finish in
+// this long is one the caller is told about rather than one the daemon waits longer for. Ten
+// minutes is the ladder's own widest step (supervise's promptRetryMax), so a compaction never
+// outlasts the wait the stuck claim is already in.
 const CompactTimeout = 10 * time.Minute
 
 // Conn is one agent's live connection, as everything above the transport sees it: a way to ask

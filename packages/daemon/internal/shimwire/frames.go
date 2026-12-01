@@ -68,10 +68,9 @@ const (
 	// It is a jj query that moves none of the work, so the answer is small and crosses on one line.
 	TypeWorkspaceWork       = "workspace-work"
 	TypeWorkspaceWorkResult = "workspace-work-result"
-	// The start of a next change's working copy: the daemon asking the shim of the role about to
-	// take a task of the change written before the generation's start at the branch ran to start
-	// its workspace's working copy at the issue's branch, which the daemon moved for the change,
-	// and the shim's answer. Its answer is one short line.
+	// The start of a next change's working copy: the daemon asking a role's shim to start its
+	// workspace's working copy at the issue's branch, and the shim's answer. Its answer is one short
+	// line. The daemon sends it through runtime.Runtime.StartAtBranch.
 	TypeStartAtBranch       = "start-at-branch"
 	TypeStartAtBranchResult = "start-at-branch-result"
 	// The launcher's memory guard reports each process it ended, unasked, so the daemon can tell
@@ -973,21 +972,28 @@ type WorkspaceWorkResult struct {
 }
 
 // StartAtBranch asks the shim to start the working copy of the workspace it runs in at Bookmark,
-// the issue's branch, which the daemon moved to the head of Base, the branch the issue's last pull
-// request merged into, for the issue's next change (workspace.StartAtBranch). The daemon names the
-// two branches and the budget, never a command or a path: the shim works in the one workspace its
-// environment names, with the jj and the git credential its role already works with.
+// the issue's branch, for the issue's next change. Base is the branch the issue's last pull request
+// merged into, and MergedHead is the pull request's final head, not the merge or squash commit
+// GitHub writes on the base; it is required, the commit the start subtracts, without which the
+// start cannot tell that pull request's commits from work only the workspace holds (Validate,
+// workspace.StartAtBranch).
+// The daemon names the two branches, the merged head and the budget, never a command or a path: the
+// shim works in the one workspace its environment names, with the jj and the git credential its
+// role already works with.
 type StartAtBranch struct {
-	ID        string `json:"id"`
-	Bookmark  string `json:"bookmark"`
-	Base      string `json:"base"`
-	TimeoutMs int    `json:"timeoutMs"`
+	ID         string `json:"id"`
+	Bookmark   string `json:"bookmark"`
+	Base       string `json:"base"`
+	MergedHead string `json:"mergedHead"`
+	TimeoutMs  int    `json:"timeoutMs"`
 }
 
 // StartAtBranchResult answers StartAtBranch: whether the shim started a new working copy on the
 // bookmark (Moved), the working copy's commit before the request (From), the bookmark's commit the
 // working copy stands on now (At), and whether origin's base holds a commit the bookmark does not
-// (BehindBase). A refusal carries its reason and nothing moved.
+// (BehindBase). A refusal carries its reason and leaves the working copy where it was, though the
+// start's fetch may have moved the branch's bookmark, and a refusal after the track step leaves a
+// new local bookmark tracked at origin's commit.
 type StartAtBranchResult struct {
 	ID         string `json:"id"`
 	OK         bool   `json:"ok"`
@@ -1385,13 +1391,20 @@ func (f WorkspaceWorkResult) Validate() error {
 // digits.
 var commitIDShape = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-// Validate refuses a start at the branch the shim would refuse. The daemon is its only sender.
+// Validate refuses a start at the branch the shim would refuse. The daemon is its only sender. An
+// empty MergedHead is malformed: without the merged pull request's final head the start cannot tell
+// that pull request's commits from work only the workspace holds (workspace.StartAtBranch,
+// leftBehindRevset).
 func (f StartAtBranch) Validate() error {
 	switch {
 	case f.ID == "":
 		return fmt.Errorf("%w: start-at-branch carries no id", ErrMalformedFrame)
 	case f.Bookmark == "" || f.Base == "":
 		return fmt.Errorf("%w: start-at-branch names no bookmark or no base", ErrMalformedFrame)
+	case f.MergedHead == "":
+		return fmt.Errorf("%w: start-at-branch names no merged head: without the merged pull request's final head the start cannot tell that pull request's commits from work only the workspace holds", ErrMalformedFrame)
+	case !commitIDShape.MatchString(f.MergedHead):
+		return fmt.Errorf("%w: start-at-branch mergedHead %q is not a commit id", ErrMalformedFrame, cutForError(f.MergedHead))
 	case f.TimeoutMs <= 0:
 		return fmt.Errorf("%w: start-at-branch timeoutMs is %d", ErrMalformedFrame, f.TimeoutMs)
 	}
@@ -1400,8 +1413,8 @@ func (f StartAtBranch) Validate() error {
 
 // Validate refuses a start's answer the daemon could not act on: one answering no request, a
 // refusal with no reason, and a start whose commit before or after is not a commit id. The two
-// commits come from the jj of the role's workspace, and the daemon writes them into the task it
-// sends, so it reads no other shape (commitIDShape).
+// commits come from the jj of the role's workspace, and the daemon reads no other shape from it
+// (commitIDShape, runtime.StartedAt).
 func (f StartAtBranchResult) Validate() error {
 	switch {
 	case f.ID == "":

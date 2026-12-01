@@ -938,14 +938,15 @@ func TestAdoptWorkingCopyAsksTheShimAndReadsItsResult(t *testing.T) {
 
 // The start at the branch is a request the shim answers itself: the frame names the bookmark, the
 // base and the shim's budget, and the answer is what the shim did. A refusal is
-// runtime.ErrStartAtRefused carrying the shim's words, and so is an older shim's, which forwards
-// the frame to Oh My Pi and gets its unknown-command answer. An answer whose commit is no commit id
-// is no answer to act on, and is not read as a refusal either.
+// runtime.ErrStartAtRefused carrying the shim's words and minted runtime.OutcomeStartAtRefused,
+// and so is an older shim's, which forwards the frame to Oh My Pi and gets its unknown-command
+// answer. An answer whose commit is no commit id is no answer to act on, and is not read as a
+// refusal either.
 func TestStartAtBranchAsksTheShimAndReadsItsAnswer(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := h.connect(testToken)
 	conn := h.conn()
-	at := runtime.StartAt{Bookmark: "legion/ACME-1", Base: "main"}
+	at := runtime.StartAt{Bookmark: "legion/ACME-1", Base: "main", MergedHead: strings.Repeat("e", 40)}
 	from, head := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	var started runtime.StartedAt
 	start := func() <-chan error {
@@ -958,7 +959,7 @@ func TestStartAtBranchAsksTheShimAndReadsItsAnswer(t *testing.T) {
 
 	result := start()
 	request := p.expect(shimwire.TypeStartAtBranch).(shimwire.StartAtBranch)
-	if request.Bookmark != at.Bookmark || request.Base != at.Base || request.TimeoutMs != 3000 || request.ID == "" {
+	if request.Bookmark != at.Bookmark || request.Base != at.Base || request.MergedHead != at.MergedHead || request.TimeoutMs != 3000 || request.ID == "" {
 		t.Fatalf("start-at-branch frame = %#v", request)
 	}
 	p.send(shimwire.StartAtBranchResult{ID: request.ID, OK: true, Moved: true, From: from, At: head, BehindBase: true})
@@ -982,8 +983,9 @@ func TestStartAtBranchAsksTheShimAndReadsItsAnswer(t *testing.T) {
 		refusal := answer(request.ID)
 		p.send(refusal)
 		err := awaitResult(t, result)
-		if !errors.Is(err, runtime.ErrStartAtRefused) || runtime.RefusalReason(err) == "" {
-			t.Fatalf("StartAtBranch answered %#v = %v, want runtime.ErrStartAtRefused carrying the far side's words", refusal, err)
+		if !errors.Is(err, runtime.ErrStartAtRefused) || runtime.RefusalReason(err) == "" || runtime.RefusalOutcome(err) != runtime.OutcomeStartAtRefused {
+			t.Fatalf("StartAtBranch answered %#v = %v (outcome %q), want runtime.ErrStartAtRefused carrying the far side's words, minted %q",
+				refusal, err, runtime.RefusalOutcome(err), runtime.OutcomeStartAtRefused)
 		}
 	}
 

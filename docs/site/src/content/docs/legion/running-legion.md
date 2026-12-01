@@ -268,10 +268,20 @@ on each counter since its reset, by the code path that made them (`core_own`, `g
 `other` for every other call). An App on `token_command` is not read (below), so `token_identity`,
 the kind of the checks a released token is held to, shows on no line today.
 
-The own counts are the calls GitHub answered, by caller kind, not quota: GitHub's GraphQL used
-count is points, which one call can spend several of, and its core used count holds a request
-answered 304 only where GitHub charges it, so the used count less the own counts measures nobody's
-use. The reading mints a read token of each installation and reads the core counter from the
+The used count is the largest observed in the established window, not necessarily the latest
+answer. An answer with used zero is idle: it starts no window and moves none. A live window
+accepts non-idle resets within five minutes of its first reset, so its stored expiry cannot move
+beyond that bound. An accepted answer's own reset schedules its last-minute reading. Other
+non-idle resets on the reading's own answers produce a separate `github_rate_conflict` diagnostic.
+It carries `counter`, the raw `core_used`, `core_limit` and `core_reset` (or the `graphql_` fields),
+and the reading's `program`, `process`, `app_id`, `owner` and `installation_id`. The reason is
+in `conflict`, not an `error` field. Include those raw used counts in an owner's hourly peak,
+even when the normal reading keeps lower held counters without an error. A new window starts
+only after the stored reset passes.
+The own counts include idle answers in the live window but exclude conflicting non-idle answers.
+They count calls, not quota: GraphQL queries can spend several points, and GitHub can charge
+nothing for a REST call, so subtracting own counts measures nobody's use. The reading mints a
+read token of each installation and reads the
 headers of `GET /repos/OWNER/REPO/actions/workflows?per_page=1` on the first repository the
 installation lists, even when that call is refused; where the listing of its repositories names
 no repository to read though GitHub answered it (a refusal, no repository, a name that is no
@@ -509,9 +519,9 @@ Dispatch read them, delete the files, then install every App from
 Every agent runs from `ghcr.io/cybermonklabs/legion-worker`, which carries Oh My Pi, Legion's two plugins
 (`@sjawhar/pi-envoy` and `@sjawhar/pi-legion`), the `legion` CLI, a general toolchain (git, jj, gh,
 mise, Go (with gcc for cgo and the race detector), Node, uv, the AWS CLI, the Google Cloud SDK's
-gcloud and bq, azure-cli's az, kubectl, yq, unzip, tmux, busybox, and the host libraries
-Playwright's WebKit needs) and the client tools a role's own work needs (`psql`, `redis-cli`,
-`sqlite3`, `nc`, `dig`): `apt` cannot write a system
+gcloud and bq, azure-cli's az, kubectl, yq, unzip, xz, bzip2, pigz, zstd, tmux, busybox, and
+the host libraries Playwright's WebKit needs) and the client tools a role's own work needs (`psql`,
+`redis-cli`, `sqlite3`, `nc`, `dig`): `apt` cannot write a system
 prefix in an unprivileged container, unpacking
 one by hand works for some tools and not others, and what rules out a client a role unpacks onto
 its own `PATH` is the withheld `operator-setup` capability, not the unpacking itself.
