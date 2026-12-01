@@ -395,6 +395,19 @@ func actorPeople(actor string) string {
 		where ` + provedSessionOwner(actor)
 }
 
+// provedSessionOwner is true of a stored actor, the SQL expression actor, that is a session the
+// server proved: the actor is the session, its act names that same session, and the session is
+// within the store's bound. Its `owner`, where it names one, is then the person the session
+// belongs to, whom the write that stored the actor ties to the session by an alias_of tuple and
+// makes a node of (graphstore.AuthorFacts). It is actorPeople's second arm, spelled once here so
+// that commentWriterPeople, commentPeople and the sizing's count of a comment's aliases
+// (sizingWritesWith) read one rule.
+func provedSessionOwner(actor string) string {
+	return actor + `->>'kind' = 'session' and coalesce(` + actor + `->>'id', '') <> ''
+		  and ` + actor + `->'act'->>'session' = ` + actor + `->>'id'
+		  and octet_length(` + actor + `->>'id') <= ` + addressBound
+}
+
 // commentAuthor is the far end of the authored_by tuple a comment row states, written kind:id:
 // the node graphstore.AuthorOf reads off the actor the row stored (actorAuthor), and null for an
 // actor that names nobody, whose comment states no authored_by at all.
@@ -410,14 +423,9 @@ var commentWriters = `
 
 // commentWriterPeople is each person a comment the store holds names as its writer
 // (commentWriters), one row for each such comment and person, with the time the comment was
-// written. It reads an actor through actorPeople: as graphstore.AuthorOf does (actorAuthor) — the
-// login an actor of kind user carries, or the owner a personal token's actor carries, each
-// canonicalised the way user_threads_login canonicalises a login (migration 0095, which is
-// model.CanonicalLogin in SQL) — and beside them the owners of the sessions the server proved that
-// wrote a comment (provedSessionOwner): the comment's author is the session, whose act names that
-// same session and whose owner is the person it belongs to, and the write that ties the two with an
-// alias_of tuple makes the owner's node with it (graphstore.AuthorFacts), except for a session past
-// the store's bound, of which nothing is written.
+// written. It reads each comment's actor through actorPeople: the person graphstore.AuthorOf reads
+// off it (actorAuthor) and, where the actor is a session the server proved within the store's
+// bound, that session's owner (provedSessionOwner).
 //
 // Only the comments the store holds name anybody here (refs.CommentInTheStore): a comment
 // anchored to or owned by a document whose address is past the bound is left whole out of the
@@ -434,19 +442,6 @@ var commentWriterPeople = `
 	cross join lateral (` + actorPeople("written.actor") + `
 	) author (login)
 	where author.login is not null and user_threads_login(author.login) <> ''`
-
-// provedSessionOwner is true of a stored actor, the SQL expression actor, that is a session the
-// server proved: the actor is the session, its act names that same session, and the session is
-// within the store's bound. Its `owner`, where it names one, is then the person the session
-// belongs to, whom the write that stored the actor ties to the session by an alias_of tuple and
-// makes a node of (graphstore.AuthorFacts). It is actorPeople's second arm, spelled once here so
-// that commentWriterPeople, commentPeople and the sizing's count of a comment's aliases
-// (sizingWritesWith) read one rule.
-func provedSessionOwner(actor string) string {
-	return actor + `->>'kind' = 'session' and coalesce(` + actor + `->>'id', '') <> ''
-		  and ` + actor + `->'act'->>'session' = ` + actor + `->>'id'
-		  and octet_length(` + actor + `->>'id') <= ` + addressBound
-}
 
 // commentPeople are the people who wrote a comment the store holds, each once
 // (commentWriterPeople).

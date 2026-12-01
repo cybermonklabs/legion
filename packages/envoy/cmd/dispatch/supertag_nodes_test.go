@@ -422,8 +422,9 @@ var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743}
 // them would refuse that type migration at any size, and its release ships before the type
 // migrations after it, as 20261125125703_btree_gin says of itself ("ships in a release before the
 // index"). The next release's census meets the migrations after it once the runner has applied
-// it. One census over every migration pending after the backfill would read btree_gin pending
-// ahead of the type migrations numbered after it, which no deployment's census reads.
+// it. One census over every migration pending after the backfill would read the migrations of
+// appliedBeforeLaterMigrations pending ahead of the type migrations numbered after them, which no
+// deployment's census reads.
 func deploySteps(t *testing.T, ctx context.Context, pool *store.Pool, migrations []pgmigrate.Migration) []int {
 	t.Helper()
 	var recorded []int64
