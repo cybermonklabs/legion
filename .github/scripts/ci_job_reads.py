@@ -649,13 +649,15 @@ NOTICES_STEP = "Check every Go release archive's third-party notices can be writ
 def go_notices_runs():
     """Every go command .github/scripts/go-release-notices.sh starts, one per release target of
     each list it reads. The lines are the script's, not the step's: lint's notices step runs the
-    script, and ci-caches.yaml's notices job runs the same one to fill the cache lint restores."""
+    script, and ci-caches.yaml's notices job runs the same one to fill the cache lint restores. The
+    legion build is started through release-build-legion.sh's link mode, so its line is that
+    script's, with the environment its for_target gives the target."""
     started_by = at("lint", NOTICES_STEP)
     out = []
     for target in targets(GO_TARGETS, "legion"):
         goos, goarch = target.split("/")
         env = {"CGO_ENABLED": "0", "GOOS": goos, "GOARCH": goarch}
-        out.append(script_run(NOTICES_LOOPS, f"go -C {DAEMON} build -buildvcs=false -o /dev/null ./cmd/legion",
+        out.append(script_run(RELEASE_BUILD_LEGION, 'for_target "$target" go -C packages/daemon build -buildvcs=false -ldflags "$flags" -o /dev/null ./cmd/legion',
                               started_by, DAEMON, ["./cmd/legion"], mode="build", env=env))
         out.append(script_run(NOTICES_LOOPS, '../../scripts/go-third-party-notices.sh "$notices/legion-${target%/*}-${target#*/}" ./cmd/legion',
                               started_by, DAEMON, ["./cmd/legion"], mode="build", env=env))

@@ -2040,13 +2040,15 @@ check "no legion target: exits 1 with legion-targets' message, with no output" \
 
 echo
 echo "Case: go-release-notices.sh reads its legion targets through legion-targets"
-# The script, and release-push.sh beside it, symlinked into a tree whose legion list is empty: it
-# stops with legion-targets' refusal before it writes a notice. (The notices themselves need Go
-# and the modules; lint's notices step writes them on every pull request the filter selects.)
+# The script, and release-push.sh and release-build-legion.sh beside it, symlinked into a tree
+# whose legion list is empty: it stops with legion-targets' refusal before it writes a notice. (The
+# notices themselves need Go and the modules; lint's notices step writes them on every pull request
+# the filter selects.)
 nf="$work/notices-empty"
 mkdir -p "$nf/.github/scripts"
 ln -s "$script_dir/go-release-notices.sh" "$nf/.github/scripts/go-release-notices.sh"
 ln -s "$release_push" "$nf/.github/scripts/release-push.sh"
+ln -s "$script_dir/release-build-legion.sh" "$nf/.github/scripts/release-build-legion.sh"
 printf '{\n  "legion": [],\n  "envoy": []\n}\n' > "$nf/.github/go-release-targets.json"
 set +e
 out=$("$nf/.github/scripts/go-release-notices.sh" "$nf/notices" 2>&1)
@@ -2093,9 +2095,9 @@ for target_list in go-release-targets agent-secrets-client-targets envoy-infra-t
   check "names the unread file" "$(contains "$(<"$nf/err")" "could not read targets from .github/$target_list.json")"
 done
 
-echo "Case: go-release-notices.sh builds legion for each target before its notices"
+echo "Case: go-release-notices.sh builds and links legion for each target before its notices"
 # Each run's environment holds CGO_ENABLED=1 and plan9/386, which no target names, so a logged 0
-# and target are the subshell's own exports.
+# and target are set inside: by the loop's exports and release-build-legion.sh's for_target.
 printf '{"legion":["linux/amd64","darwin/arm64"],"envoy":[]}\n' > "$nf/.github/go-release-targets.json"
 # notices_build_run <name> [VAR=value...]: runs go-release-notices.sh into $nf/<name> with its own
 # calls file, $nf/<name>.calls, and the stubs first on PATH, each VAR=value set after those; leaves
@@ -2114,10 +2116,10 @@ notices_build_run() {
   set -e
   calls=$(<"$nf/$name.calls")
 }
-legion_build='-C packages/daemon build -buildvcs=false -o /dev/null ./cmd/legion'
+legion_build='-C packages/daemon build -buildvcs=false -ldflags -X main.revision=0000000000000000000000000000000000000000 -X main.release=v0.0.0 -X main.piLegionVersion=0.0.0 -X main.piEnvoyVersion=0.0.0 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=v1: -o /dev/null ./cmd/legion'
 notices_build_run notices-build
 check "two legion targets: exits 0 (got $rc)" "$(is "$rc" 0)"
-check "each target's go build of ./cmd/legion, with its GOOS, GOARCH and CGO_ENABLED 0, then its notices (calls: ${calls//$'\n'/; })" \
+check "each target's go build of ./cmd/legion, with the release's -X list, its GOOS, GOARCH and CGO_ENABLED 0, then its notices (calls: ${calls//$'\n'/; })" \
   "$(is "$calls" "$(printf 'go 0 linux amd64 %s\nnotices %s\ngo 0 darwin arm64 %s\nnotices %s' \
     "$legion_build" "$nd/legion-linux-amd64" "$legion_build" "$nd/legion-darwin-arm64")")"
 

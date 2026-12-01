@@ -7,7 +7,9 @@
 # $LEGION_CONTRACT_ORDER, and refuses to start, writing nothing, when the stamp is unset or empty.
 # Its modes, which check-legion-release-paths.sh asks: `list`, go list over ./cmd/legion in
 # packages/daemon with a target's environment; `env`, go env with that environment; and
-# `modules`, the go.mod of each main module.
+# `modules`, the go.mod of each main module. And `link`, which go-release-notices.sh runs: the
+# build's go build of ./cmd/legion for a target, with the build's -X names given placeholder
+# values, into /dev/null, which fails where the linker refuses an -X whose variable is no string.
 # The modes read none of the build's variables, the stamp among them, so they run with none of
 # them set, as lint runs them; and a mode it does not know, one without its target, or one given
 # more than it takes, is refused.
@@ -192,15 +194,67 @@ run_mode "$root" modules linux/amd64 extra
 check "modules with more than its target: exits 2 printing nothing, with the usage" \
   "$(is "$status|$out|$(contains "$err" '^::error::release-build-legion.sh: modules takes a target alone; usage: release-build-legion.sh ')" '2||true')"
 
-echo "case: a mode it does not know, or one without its target"
+echo "case: link builds ./cmd/legion for the target as the build does, with placeholder -X values"
+# A stub go first on PATH logs where it ran, its environment and each argument in brackets.
+root=$(fixture link)
+mkdir -p "$root/bin"
+cat > "$root/bin/go" <<'SH'
+#!/usr/bin/env bash
+{
+  printf 'dir=%s CGO_ENABLED=%s GOOS=%s GOARCH=%s args=' "$(pwd -P)" "${CGO_ENABLED-unset}" "${GOOS-unset}" "${GOARCH-unset}"
+  printf '[%s]' "$@"
+  echo
+} >> "${0%/*}/go.calls"
+SH
+chmod +x "$root/bin/go"
+PATH="$root/bin:$PATH" run_mode "$root" link linux/amd64
+link_call=$(cat "$root/bin/go.calls" 2>/dev/null || true)
+placeholders='-X main.revision=0000000000000000000000000000000000000000 -X main.release=v0.0.0 -X main.piLegionVersion=0.0.0 -X main.piEnvoyVersion=0.0.0 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=v1:'
+check "exits 0" "$(is "$status" 0)"
+check "one go call, from the root: the build of ./cmd/legion in packages/daemon for linux/amd64 without cgo, with the placeholders, into /dev/null (got: $link_call)" \
+  "$(is "$link_call" "dir=$(cd "$root" && pwd -P) CGO_ENABLED=0 GOOS=linux GOARCH=amd64 args=[-C][packages/daemon][build][-buildvcs=false][-ldflags][$placeholders][-o][/dev/null][./cmd/legion]")"
+check "writes neither out/ nor assets/" "$([ ! -e "$root/out" ] && [ ! -e "$root/assets" ] && echo true || echo false)"
+
+echo "case: link sets the -X names the build links, in the build's order"
+# x_names <text>: the name each -X flag of <text> sets, one per line.
+x_names() { grep -oE -- '-X [^ =]+' <<<"$1" | cut -d' ' -f2 || true; }
+build_names=$(x_names "$(go version -m "$work/build/out/legion-linux-amd64/legion" 2>&1 || true)")
+link_names=$(x_names "$link_call")
+check "the build's linux/amd64 binary carries -X names" "$([ -n "$build_names" ] && echo true || echo false)"
+check "link's call sets the same names in the same order (build: ${build_names//$'\n'/ }; link: ${link_names//$'\n'/ })" \
+  "$(is "$link_names" "$build_names")"
+
+echo "case: link with the real go links the command, and fails where the linker refuses an -X"
+root=$(fixture link-go)
+run_mode "$root" link linux/amd64
+check "the fixture as written: exits 0 (got $status: $err)" "$(is "$status" 0)"
+check "writes neither out/ nor assets/" "$([ ! -e "$root/out" ] && [ ! -e "$root/assets" ] && echo true || echo false)"
+root=$(fixture link-not-string)
+cat > "$root/packages/daemon/cmd/legion/main.go" <<'GO'
+package main
+
+var revision, release, piLegionVersion string
+
+var piEnvoyVersion any
+
+func main() { println(revision, release, piLegionVersion, piEnvoyVersion) }
+GO
+run_mode "$root" link linux/amd64
+check "piEnvoyVersion declared any, which compiles: exits non-zero with the linker's refusal (got $status)" \
+  "$(is "$([ "$status" -ne 0 ] && echo failed)|$(contains "$err" 'cannot set with -X: not a var of type string')" 'failed|true')"
+
+echo "case: a mode it does not know, one without its target, or link given more than its target"
 root=$(fixture usage)
 run_mode "$root" bogus
 check "an unknown mode: exits 2 printing nothing, with the usage" \
   "$(is "$status|$out|$(contains "$err" '^::error::release-build-legion.sh: unknown mode bogus; usage: release-build-legion.sh ')" '2||true')"
-run_mode "$root" list
-check "list without a target: exits 2 with the usage" "$(is "$status|$(contains "$err" 'usage: release-build-legion.sh ')" '2|true')"
-run_mode "$root" env
-check "env without a target: exits 2 with the usage" "$(is "$status|$(contains "$err" 'usage: release-build-legion.sh ')" '2|true')"
+for mode in list env link; do
+  run_mode "$root" "$mode"
+  check "$mode without a target: exits 2 with the usage" "$(is "$status|$(contains "$err" 'usage: release-build-legion.sh ')" '2|true')"
+done
+run_mode "$root" link linux/amd64 extra
+check "link with more than its target: exits 2 printing nothing, with the usage, which names link" \
+  "$(is "$status|$out|$(contains "$err" '^::error::release-build-legion.sh: link takes a target alone; usage: release-build-legion.sh .* | link <os>/<arch>]$')" '2||true')"
 check "builds nothing" "$(is "$([ -e "$root/out" ] || [ -e "$root/assets" ] && echo built || echo none)" none)"
 
 summary "release-build-legion.sh"

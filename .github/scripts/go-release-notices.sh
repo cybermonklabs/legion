@@ -21,10 +21,12 @@
 # the pull request before a release does. The listener's release build sets none, so its notices
 # here are written with the default of the runner this script runs on, which on
 # ubuntu-24.04-arm is not the release's (the loop below says why that leaves them the same).
-# Writing notices loads packages without type-checking them, so `legion`, for each of its release
-# targets, the darwin agent-secrets client and every envoy-infra command are compiled here as
-# well, each with its release build's CGO_ENABLED (0) and -buildvcs: a compile error on one
-# platform fails the pull request rather than the release after the merge.
+# Writing notices loads packages without type-checking them, so the darwin agent-secrets client and
+# every envoy-infra command are compiled here as well, each with its release build's CGO_ENABLED (0)
+# and -buildvcs, and `legion`, for each of its release targets, is built and linked through
+# release-build-legion.sh's `link` mode, with the release build's environment, -buildvcs and -X list
+# (placeholder values): a compile error on one platform, or an -X the linker refuses, fails the pull
+# request rather than the release after the merge.
 #
 # Run from anywhere: .github/scripts/go-release-notices.sh <directory to write the notices into>
 set -euo pipefail
@@ -46,15 +48,17 @@ cd "$(dirname "$0")/../.."
 # is a bare go command .github/scripts/check-ci-filters.sh can read: it reduces neither a line
 # that sets a name choosing the files go compiles nor one wrapped in a cd-ing subshell, and an
 # unreduced line would count as reading every Go file of the repository. The Run pinning each line
-# in .github/scripts/ci_job_reads.py declares that target's three names instead. The notices
-# script is the one command still run from inside its module: it reads the module of the directory
-# it runs in (`go list -m`, and go-licenses over the packages it is given), and takes no -C.
+# in .github/scripts/ci_job_reads.py declares that target's three names instead. The legion build
+# is release-build-legion.sh's `link` mode, whose go line ci_job_reads.py pins in that script. The
+# notices script is the one command still run from inside its module: it reads the module of the
+# directory it runs in (`go list -m`, and go-licenses over the packages it is given), and takes
+# no -C.
 legion=$(.github/scripts/release-push.sh legion-targets)
 mapfile -t legion <<<"$legion"
 for target in "${legion[@]}"; do
   (
     export CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}"
-    go -C packages/daemon build -buildvcs=false -o /dev/null ./cmd/legion
+    .github/scripts/release-build-legion.sh link "$target"
     cd packages/daemon
     ../../scripts/go-third-party-notices.sh "$notices/legion-${target%/*}-${target#*/}" ./cmd/legion
   )
