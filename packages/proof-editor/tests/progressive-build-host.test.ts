@@ -4,6 +4,7 @@
 // hand-back's place; and the focus of a reader in the editor as the build changes its plugins.
 // The rows about the blocks themselves are `progressive-build.test.ts`'s.
 import { describe, expect, test } from "bun:test";
+import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import type { Window as HappyWindow } from "happy-dom";
 import { prosemirrorToYXmlFragment, yCursorPluginKey } from "y-prosemirror";
@@ -409,6 +410,90 @@ describe("a reader in the editor as its plugins change", () => {
         root.querySelectorAll(".milkdown").length,
         "the editable's box outlived the editor"
       ).toBe(0);
+    });
+  });
+
+  // A key the browser moves the caret with - End, Home, an arrow - moves the page's selection in
+  // its own task, and the browser reports that move with a `selectionchange` a task later, which
+  // is when ProseMirror reads it (`prosemirror-view`'s `DOMObserver`). A batch that lands in
+  // between is a transaction of the editor's, whose redraw writes the editor's own selection to
+  // the page (`selectionToDOM`, from `EditorView.updateState`): the selection from before the
+  // key, so the key's move is lost. Measured in Chromium on Dispatch's document page, during a
+  // 4,000-block build at 8x CPU throttling: of 36 moves made as End makes them, a batch landed
+  // before the browser's report for 16, and 14 of those 16 moves were lost; none of the 20 moves
+  // with no batch in between was. On the issue page, End pressed in a row's editor as its long
+  // spec built was lost in 2 runs of 11, and the words typed next were stored at the start of the
+  // statement.
+  test("keeps a caret move the browser has not yet reported when the next batch lands", async () => {
+    const update = await theDocumentAsAnUpdate();
+    await withDomWindow(async (window) => {
+      const built = Promise.withResolvers<EditorView>();
+      const held = Promise.withResolvers<"held">();
+      const letGo = Promise.withResolvers<void>();
+      /** The batch after which one more batch lands and the build is held again. */
+      const heldAt = 1;
+      const { building, root } = startTheBuild(window, update, {
+        beforeBuild: (view) => built.resolve(view),
+        betweenBatches: (batchesDone) => {
+          if (batchesDone === heldAt) {
+            held.resolve("held");
+            return letGo.promise;
+          }
+          return endOfTask();
+        },
+      });
+      const view = await built.promise;
+      const first = await Promise.race([held.promise, building.then(() => "ended" as const)]);
+      expect(first, "the build ended without stopping after its first batch").toBe("held");
+      const doc = window.document as unknown as Document;
+
+      // The browser's report of a selection change, held back until the test lets it through,
+      // as a browser's own comes a task after the move. The listener goes on before the
+      // editor's next write of its selection, which puts the editor's own listener after it.
+      let reporting = true;
+      doc.addEventListener(
+        "selectionchange",
+        (event) => {
+          if (!reporting) event.stopImmediatePropagation();
+        },
+        true
+      );
+      // The reader clicks into the first block: the editor holds the caret at its start.
+      view.focus();
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 1)));
+      const block = view.dom.querySelector("[data-block-id]");
+      const text = block?.firstChild?.firstChild ?? block?.firstChild ?? null;
+      expect(text?.nodeType, "the first block holds no text").toBe(3);
+      const end = (text?.textContent ?? "").length;
+      // End: the browser moves the caret to the end of the block's text, and has not reported
+      // the move yet.
+      reporting = false;
+      doc.getSelection()?.collapse(text as Node, end);
+      const builtAtKey = blocksBuilt(root);
+
+      letGo.resolve();
+      // The next batch lands, a task after the hold lets go, with the move still unreported.
+      await endOfTask();
+      expect(blocksBuilt(root), "no batch landed after the reader's key").toBeGreaterThan(
+        builtAtKey
+      );
+      // The browser's report arrives.
+      reporting = true;
+      doc.dispatchEvent(new window.Event("selectionchange") as unknown as Event);
+
+      const handle = await building;
+      try {
+        expect(
+          doc.getSelection()?.focusOffset,
+          "a batch put the caret back where it stood before the reader's key"
+        ).toBe(end);
+        expect(
+          view.state.selection.head,
+          "the editor holds the caret before the reader's key"
+        ).toBe(1 + end);
+      } finally {
+        await handle.destroy();
+      }
     });
   });
 });
