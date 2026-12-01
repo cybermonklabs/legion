@@ -572,6 +572,19 @@ func TestAnAgentMessageForAnotherDaemonsSessionWakesNothing(t *testing.T) {
 	}
 }
 
+// A followed-topic wake stores the topic, not the session used to find the claim, and names
+// the topic in the woken role's task.
+func TestAFollowedTopicWakeNamesTheTopic(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRig(t)
+	const topic = "notifications.team.review"
+	rig.apply("followed-topic", intake.ListenerWake{Kind: intake.ListenerWakeFollowed, Session: "session-implementer", Topic: topic, At: wakeAt, Report: "report-followed"})
+	start := oneWakeOf(t, rig.pool, "LEGION-208", claim.RoleImplementer, pods.WakeFollowedTopic, "a topic your session follows ("+topic+")")
+	if start.WakeDetail != topic {
+		t.Fatalf("wake detail = %q, want the topic %q", start.WakeDetail, topic)
+	}
+}
+
 // R7: the listener's liveness report is recorded and wakes nothing.
 func TestAListenerReadyReportIsRecordedAndWakesNothing(t *testing.T) {
 	t.Parallel()

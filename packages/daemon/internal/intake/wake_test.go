@@ -10,9 +10,9 @@ import (
 
 // The Envoy listener's wake report arrives on one subject of its own, which the daemon's fourth
 // durable consumer filters on whole. Its payload names the kind, the role token or the session,
-// and the listener's own clock in epoch milliseconds — the shape Envelope.KeptAt has, because
-// the stream's store time is the NATS server's clock and the daemon measures a wake against its
-// own.
+// the topic for a followed report, and the listener's own clock in epoch milliseconds, the shape
+// Envelope.KeptAt has. The stream's store time is the NATS server's clock, and the daemon
+// measures a wake against its own.
 //
 // A report of a kind this build has no wake for, one that names neither a role nor a session,
 // and one with no time are no fact rather than poison: a listener of a later release can report
@@ -43,6 +43,12 @@ func TestDecodeTheListenerWakeReport(t *testing.T) {
 			want:    ListenerWake{Kind: ListenerWakeAgent, Session: "session-1", At: at, Report: "wake-1"},
 		},
 		{
+			name:    "a message on a topic a released session follows",
+			source:  "envoy",
+			payload: `{"kind":"followed_topic","session":"session-1","topic":"notifications.team.x","at":` + strconv.FormatInt(millis, 10) + `}`,
+			want:    ListenerWake{Kind: ListenerWakeFollowed, Session: "session-1", Topic: "notifications.team.x", At: at, Report: "wake-1"},
+		},
+		{
 			name:    "the listener's liveness report",
 			source:  "envoy",
 			payload: `{"kind":"listener_ready","at":` + strconv.FormatInt(millis, 10) + `}`,
@@ -50,6 +56,7 @@ func TestDecodeTheListenerWakeReport(t *testing.T) {
 		},
 		{name: "a role message naming no role", source: "envoy", payload: `{"kind":"role_message","at":` + strconv.FormatInt(millis, 10) + `}`},
 		{name: "an agent message naming no session", source: "envoy", payload: `{"kind":"agent_message","at":` + strconv.FormatInt(millis, 10) + `}`},
+		{name: "a followed report naming a role but no session", source: "envoy", payload: `{"kind":"followed_topic","role":"` + role + `","topic":"notifications.team.x","at":` + strconv.FormatInt(millis, 10) + `}`},
 		{name: "a kind this build has no wake for", source: "envoy", payload: `{"kind":"something_later","at":` + strconv.FormatInt(millis, 10) + `}`},
 		{name: "no time", source: "envoy", payload: `{"kind":"listener_ready"}`},
 		{
