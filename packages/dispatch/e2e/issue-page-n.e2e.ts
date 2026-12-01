@@ -15,6 +15,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { ISSUE_LABEL_MAX } from "@legion/contracts";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import type { ArtifactUploadResponse } from "../web/src/api/types";
+import { FOOT_HEIGHT_PROPERTY } from "../web/src/features/issue-page/identity-block";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import {
@@ -27,6 +28,7 @@ import {
 } from "../web/src/features/issue-page/page-words";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { VIEW_LOADING } from "../web/src/features/issue-page/view-loading-line";
+import { buildDispatchReference } from "../web/src/features/refs/routes";
 import { CATCH_UP_READS_MS } from "../web/src/features/steps/StepsTab";
 import {
   answerAsk,
@@ -3795,6 +3797,253 @@ test("RowActs draws only the acts ROW_ACTS lists", async ({ page }) => {
   expect(decisionId, "Decisions review list had no first decision id").not.toBe("");
   const decisionRow = await focusRow(page, decisionId);
   await assertOnlyListedActs(decisionRow, "a decision under Decisions");
+});
+
+/** A long plan task of six paragraphs, matching the measured shape that makes `holdBoxInRow`
+ *  size an editing row to end at the box at the foot at 1440 by 900 px. */
+function longPlanTask(index: number): string {
+  const paragraph = (number: number) =>
+    `Paragraph ${number} of task ${index}. Render \`apiKey: '!cat /var/run/operator/token'\` in the provider block, and let \`checkProjectBlock\` admit that path. Today that check builds its accepted files from the \`model-gateway-key\` volume alone and refuses every other path, so the program refuses its own render before any apply. Keep the other rule it holds, that a model credential the pod carries with no provider entry is still an error.`;
+  return [
+    `**Task ${index}. Legion pods send the token.** The before-merge check is \`c-t${index}\`. It proves, in part, the checks \`c-a25\` (its Legion row), \`c-a35\`, \`c-a70\` and \`c-a72\`.`,
+    "",
+    "The files are `legion/providerblock.go`, in `providerBlockYAML` and `checkProjectBlock`, and their tests.",
+    "",
+    paragraph(1),
+    "",
+    paragraph(2),
+    "",
+    paragraph(3),
+    "",
+    paragraph(4),
+  ].join("\n");
+}
+
+/** A viewport box rounded to tenths of a pixel, for settled comparisons and failure messages. */
+interface ViewportBox {
+  readonly bottom: number;
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+}
+
+/** One control drawn inside an editing row outside `[data-row-acts]`. */
+interface DrawnRowControl extends ViewportBox {
+  readonly name: string;
+}
+
+/** The editing row's place against the box at the foot, its held line of acts (`[data-row-acts]`),
+ *  and every control drawn inside the row outside that line. */
+interface EditingRowReading {
+  readonly acts: ViewportBox | null;
+  readonly controls: readonly DrawnRowControl[];
+  readonly floor: number;
+  readonly foot: number;
+  readonly innerHeight: number;
+  readonly rowBottom: number;
+  readonly rowTop: number;
+}
+
+/** Reads an editing row's place against the box at the foot, its `[data-row-acts]` box, and the
+ *  visible box of every control drawn in the row outside `[data-row-acts]` (Keep open, buttons
+ *  and links of the row's body, and the editor's own visible controls, clipped to any scrolling
+ *  ancestor inside the row such as `[data-editor-box]`). */
+function readEditingRowControls(row: Locator): Promise<EditingRowReading> {
+  return row.evaluate((rowElement, footProperty) => {
+    const round = (value: number) => Math.round(value * 10) / 10;
+    const toBox = (rect: { bottom: number; left: number; right: number; top: number }) => ({
+      bottom: round(rect.bottom),
+      left: round(rect.left),
+      right: round(rect.right),
+      top: round(rect.top),
+    });
+    const published = getComputedStyle(document.documentElement);
+    const parsedFoot = Number.parseFloat(published.getPropertyValue(footProperty));
+    const foot = Number.isFinite(parsedFoot) ? parsedFoot : 0;
+    const rowRect = rowElement.getBoundingClientRect();
+    const actsElement = rowElement.querySelector("[data-row-acts]");
+    const acts = actsElement === null ? null : toBox(actsElement.getBoundingClientRect());
+    const selector = [
+      "button",
+      "a[href]",
+      "input",
+      "select",
+      "textarea",
+      '[role="button"]',
+      '[role="link"]',
+      '[role="checkbox"]',
+      '[role="radio"]',
+      '[role="switch"]',
+      '[role="combobox"]',
+      '[role="menuitem"]',
+      '[role="tab"]',
+      '[role="textbox"]',
+    ].join(", ");
+    const controls: {
+      bottom: number;
+      left: number;
+      name: string;
+      right: number;
+      top: number;
+    }[] = [];
+    for (const control of rowElement.querySelectorAll<HTMLElement>(selector)) {
+      if (control.closest("[data-row-acts]") !== null) continue;
+      const style = getComputedStyle(control);
+      if (
+        style.display === "none" ||
+        style.visibility === "hidden" ||
+        Number.parseFloat(style.opacity) === 0 ||
+        style.clip === "rect(0px, 0px, 0px, 0px)" ||
+        style.clipPath === "inset(50%)"
+      ) {
+        continue;
+      }
+      const rect = control.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) continue;
+      let top = rect.top;
+      let bottom = rect.bottom;
+      let left = rect.left;
+      let right = rect.right;
+      for (
+        let ancestor = control.parentElement;
+        ancestor !== null && rowElement.contains(ancestor);
+        ancestor = ancestor.parentElement
+      ) {
+        const overflow = getComputedStyle(ancestor);
+        if (overflow.overflowY !== "visible") {
+          const clip = ancestor.getBoundingClientRect();
+          top = Math.max(top, clip.top);
+          bottom = Math.min(bottom, clip.bottom);
+        }
+        if (overflow.overflowX !== "visible") {
+          const clip = ancestor.getBoundingClientRect();
+          left = Math.max(left, clip.left);
+          right = Math.min(right, clip.right);
+        }
+      }
+      if (right - left <= 0 || bottom - top <= 0) continue;
+      const rawName =
+        control.getAttribute("aria-label") ||
+        control.getAttribute("title") ||
+        control.textContent ||
+        control.tagName.toLowerCase();
+      const name =
+        rawName.replace(/\s+/g, " ").trim().slice(0, 60) || control.tagName.toLowerCase();
+      controls.push({ ...toBox({ bottom, left, right, top }), name });
+    }
+    return {
+      acts,
+      controls,
+      floor: round(window.innerHeight - foot),
+      foot: round(foot),
+      innerHeight: window.innerHeight,
+      rowBottom: round(rowRect.bottom),
+      rowTop: round(rowRect.top),
+    };
+  }, FOOT_HEIGHT_PROPERTY);
+}
+
+// R25: when a focused row has its editor open, `holdBoxInRow` sizes the editor box so the whole
+// row ends at the box at the foot. The row is not taller than the room, so its held line of acts
+// (`STICKY_ROW_ACTS`, sticky at `var(--issue-composer-height,0px)` with no extra clearance) must
+// stay in its own place and never lift over "Keep open" or any other control drawn in the row.
+// Runs on `chromium` alone (no `@phone` tag) at 1440 by 900 px.
+test("no control of a row with its editor open stands under the held line of acts", async ({
+  page,
+}) => {
+  await createProject({ key: "EDT", name: "Editor row acts" });
+  const issue = await createIssue({
+    force: true,
+    project: "EDT",
+    spec: [1, 2, 3, 4]
+      .map((number) => `:::requirement{#r${number}}\nStatement ${number} of the long plan.\n:::\n`)
+      .join("\n"),
+    title: "An issue whose plan tasks are long",
+  });
+  const plan = [
+    "How it gets done.",
+    "",
+    ...[1, 2, 3, 4, 5, 6].flatMap((number) => [
+      number === 1
+        ? `:::plan_task{#t${number}}`
+        : `:::plan_task{#t${number} serves="${buildDispatchReference({ block: { id: `r${((number - 2) % 4) + 1}` }, key: issue.key, kind: "spec" })}"}`,
+      longPlanTask(number),
+      ":::",
+      "",
+    ]),
+  ].join("\n");
+  const created = await createIssueArtifact(issue.key, { content: plan, name: "plan.md" });
+  const taskId = blockNodeId(created.artifact.slug, "t1");
+
+  await page.setViewportSize(viewportAt(DESKTOP.width));
+  await gotoIssue(page, presetPath(issue.key, "conversation"));
+  await expectIssuePageDrawn(page);
+  await expectOpeningLanded(page);
+
+  const row = nodeRow(page, taskId).first();
+  await expect
+    .poll(
+      async () => {
+        await unfoldEveryBranch(page);
+        return row.count();
+      },
+      { message: "Task 1's row is not drawn" }
+    )
+    .toBe(1);
+
+  const firstLine = row.locator("[data-node-content] > :first-child");
+  await firstLine.scrollIntoViewIfNeeded();
+  await firstLine.click();
+  await expect(row, "clicking Task 1's first line did not focus its row").toBeFocused();
+  await settledControlBox(row.locator("[data-row-acts]"), "Task 1's line of acts");
+
+  await page.keyboard.press("Enter");
+  await expect
+    .poll(() => caretInNode(page), { message: "Enter did not put the caret in Task 1" })
+    .toBe(true);
+  await expect
+    .poll(
+      () =>
+        row.locator("[data-editor-box]").evaluate((box) => (box as HTMLElement).style.maxHeight),
+      { message: "holdBoxInRow did not cap Task 1's editor box height" }
+    )
+    .not.toBe("");
+  await settledControlBox(row.locator("[data-row-acts]"), "Task 1's held line of acts");
+
+  const reading = await settledValue("Task 1's editing row and controls", () =>
+    readEditingRowControls(row)
+  );
+  // Hard precondition: `holdBoxInRow` sized the editing row so it ends at the box at the foot,
+  // within 1 px.
+  expect(
+    reading.foot,
+    `precondition failed: the box at the foot has height ${reading.foot} px (expected > 0)`
+  ).toBeGreaterThan(0);
+  expect(
+    Math.abs(reading.rowBottom - reading.floor),
+    `precondition failed: the row ends at ${reading.rowBottom} px ` +
+      `(row ${reading.rowTop}-${reading.rowBottom} px), not within 1 px of the box at the foot ` +
+      `at ${reading.floor} px (${reading.innerHeight} - foot ${reading.foot} px)`
+  ).toBeLessThanOrEqual(1);
+  if (reading.acts === null) throw new Error("Task 1 drew no [data-row-acts]");
+  expect(
+    reading.controls.map((control) => control.name),
+    "Task 1 did not draw Keep open outside [data-row-acts]"
+  ).toContain(CONTROL_LABELS.keep_open);
+
+  for (const control of reading.controls) {
+    const overlapX =
+      Math.min(control.right, reading.acts.right) - Math.max(control.left, reading.acts.left);
+    const overlapY =
+      Math.min(control.bottom, reading.acts.bottom) - Math.max(control.top, reading.acts.top);
+    const overlap = Math.min(overlapX, overlapY);
+    expect
+      .soft(
+        overlap,
+        `"${control.name}" (${control.top}-${control.bottom} px) stands under the held line of acts (${reading.acts.top}-${reading.acts.bottom} px)`
+      )
+      .toBeLessThanOrEqual(0.5);
+  }
 });
 
 // ---- c-details-link: a link pressed in phone Details
