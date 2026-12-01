@@ -451,8 +451,8 @@ func (e *Engine) openCheckIfMerged(ctx context.Context, tx pgx.Tx, issue record.
 	}
 	if path.carrier == nil {
 		if pr != nil && pr.State == record.PullRequestMerged && e.checkRole() != "" {
-			e.logOnCommit(ctx, "workflow: no merge reached the default branch to open the production check on",
-				"issue", issue.Key, "pullRequest", pr.Number, "base", pr.Base, "defaultBranch", issue.DefaultBranch)
+			e.logOnCommit(ctx, "workflow: the recorded merges could not be followed to the default branch, so no production check opened",
+				"issue", issue.Key, "pullRequest", pr.Number, "base", pr.Base, "defaultBranch", issue.DefaultBranch, "mergedAt", pr.MergedAt)
 		}
 		return nil
 	}

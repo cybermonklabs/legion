@@ -622,8 +622,8 @@ func mergedIntoOtherBase(issue record.Issue, pr *record.PullRequest, path stacke
 		reason += fmt.Sprintf(" The change will not reach the default branch `%s` through the recorded merge of `%s`: that branch merged before it received the change. The production check waits for a later merge of `%s` into the default branch, directly or through later base merges.",
 			issue.DefaultBranch, path.waitFor, path.waitFor)
 	case path.unordered:
-		reason += fmt.Sprintf(" The change reaches the default branch `%s` only through a later merge of `%s`: Legion cannot tell whether its recorded merge came before or after this merge (both merged in the same second or no merge time was recorded). The production check waits for a later merge of `%s` into the default branch, directly or through later base merges.",
-			issue.DefaultBranch, path.waitFor, path.waitFor)
+		reason += fmt.Sprintf(" Legion does not count the recorded merge of `%s` as carrying the change to the default branch `%s`: Legion cannot tell whether its recorded merge came before or after this merge (both merged in the same second or no merge time was recorded). The production check waits for a later merge of `%s` into the default branch, directly or through later base merges.",
+			path.waitFor, issue.DefaultBranch, path.waitFor)
 	case path.waitFor != "":
 		reason += fmt.Sprintf(" The production check waits for `%s` to merge into the default branch `%s`, directly or through later base merges.",
 			path.waitFor, issue.DefaultBranch)
