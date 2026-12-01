@@ -1196,7 +1196,7 @@ func routineWait(err error) bool {
 // debug after the first rather than turning into a warning from the seventh (waitWarnAttempts),
 // however long the wait lasts. A row it logs by its wait instead, one of a kind that waits for its
 // role or whose run returned an event wait (roleWaitRun), reads no such mark: its wait's lines are
-// those of every such wait (logWait), its 30-minute line at WARN among them. err is the wait itself
+// those of every such wait, at the levels logWait gives them. err is the wait itself
 // (wait.Errorf, or wait.Until for a wait that names its moment), which it unwraps to, so settle
 // still reads the row as waiting (wait.ErrWaiting) and retries it on its backoff, or at that moment
 // (wait.UntilAt).
