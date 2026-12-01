@@ -26,12 +26,12 @@ body: |-
     jj's working-copy lock before its first command and before its check after the change, and
     it is done only when that check reads the working copy fresh and `@` undescribed and
     authored by the requested identity. Otherwise it runs again, at most three times in all, and
-    an update names the divergent commit that already holds the edits too.
-    Where another jj command's operation
-    was merged in beside its change, the adoption ends with `jj metaedit --force-rewrite -r @`,
-    so git's HEAD names `@`'s parent again after `jj new`. A role's own jj command that loaded the
-    repository before the change and commits only after the adoption answered can still leave the
-    working copy stale or `@` divergent; `troubleshooting.md` says what the role then does.
+    an update names the divergent commit that already holds the edits too. Where another jj
+    command's operation was merged in beside its change, the adoption ends with
+    `jj metaedit --force-rewrite -r @`, so git's HEAD names `@`'s parent again after `jj new`. A
+    role's own jj command that loaded the repository before the change and commits only after the
+    adoption answered can still leave the working copy stale or `@` divergent;
+    `troubleshooting.md` says what the role then does.
 time: 2026-11-27T18:00:01Z
 custom:
     Issue: INFRA-3916

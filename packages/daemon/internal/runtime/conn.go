@@ -42,13 +42,16 @@ var ErrAdoptRefused = errors.New("runtime: the shim refused to adopt the working
 // ErrStartAtRefused is the agent's shim answering StartAtBranch with `ok: false`: the working copy
 // could not be started at the issue's branch — a bookmark in conflict, a branch whose commit origin
 // does not hold, a working copy that reaches work no bookmark and no tag holds, a fetch that
-// failed, a jj that ran out of its time — and a shim built before the start, whose Oh My Pi
+// failed, a jj that ran out of its time, a wait for the workspace lock that another adoption,
+// workspace read or start at the branch of the workspace held past the start's budget
+// (StartAtBranchTimeout; shim's lockWorkspace) — and a shim built before the start, whose Oh My Pi
 // refuses the frame as an unknown command. The shim's refusal leaves the working copy where it
 // was, though the start's fetch may have moved the branch's bookmark, and a refusal after the track
 // step leaves a new local bookmark tracked at origin's commit. StartAtBranch wraps it for a
 // refusal and for nothing else. supervise.Charges charges its outcome nothing
-// (OutcomeStartAtRefused): what resolves it is a person's or the owning architect's act on the
-// bookmark or on the working copy's work, which a charge that fails the claim would not wait for.
+// (OutcomeStartAtRefused): the lock's wait clears by itself once the lock's holder ends, and what
+// resolves each other cause is a person's or the owning architect's act on the bookmark or on the
+// working copy's work; a charge that fails the claim waits for neither.
 var ErrStartAtRefused = errors.New("runtime: the shim refused to start the working copy at the branch")
 
 // ErrIdentityUnavailable is the daemon failing to mint the role's GitHub App identity for the
