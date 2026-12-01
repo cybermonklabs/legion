@@ -179,13 +179,11 @@ func (s *Postgres) MoveRetroBound(ctx context.Context, tx pgx.Tx, issue string, 
 
 // RetroTaskHolds is whether issue, as the record holds it now, still takes the task of the open
 // retro of its run run, a task of no phase: out of the workflow, the retro after its close; or
-// standing in merging at that run's generation (StandsAt), the retro beside the merge, held from
-// merging included, so a merger whose claim failed, an escalation or a stopped task holds the
-// issue there until the merge goes on, and the retro beside it goes on meanwhile. Anywhere else the
-// task waits for nobody: the merger sent the work back, so the retro stays open and the next move
-// into merging, or the issue's close where none comes first, gives it its task again; or a todo
-// took the issue into a new run, which ended the retro. The outbox's fence of the retro's start and
-// the send's fence of its task both read it.
+// standing in merging at that run's generation (StandsAt), the retro beside the merge, which goes
+// on while a hold keeps the issue there until the merge goes on. Anywhere else the task waits for
+// nobody: the merger sent the work back, so the retro stays open and the next move into merging,
+// or the issue's close where none comes first, gives it its task again; or a todo took the issue
+// into a new run, which ended the retro.
 func RetroTaskHolds(issue Issue, run uint64) bool {
 	return !InWorkflow(issue) || StandsAt(issue) == phase.Merging && issue.Generation == run
 }

@@ -872,9 +872,9 @@ type RequestDeliver struct {
 	// (Delivery.LookID). A start of a look that an older daemon queued, and every other task,
 	// names none.
 	LookID string
-	// RetroRun is the run of the retro after a close this task is of, from the start row that
-	// queued it (record.SuperviseRequest.RetroRun). A phase task, an operator's own and a resume
-	// name none, and leave the retro the claim is serving alone.
+	// RetroRun is the run of the retro of no phase, after the close or beside the merge, this task
+	// is of, from the start row that queued it (record.SuperviseRequest.RetroRun). A phase task, an
+	// operator's own and a resume name none, and leave the retro the claim is serving alone.
 	RetroRun RetroRun
 	// Row is the outbox row the task comes from (a workflow start), 0 for a task of no row (an
 	// operator's own, the controller's start message). It decides a repeat of a request that

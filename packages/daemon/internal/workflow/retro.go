@@ -131,15 +131,13 @@ func (p retroClosePlan) handsTask() bool {
 // of it started before the close, of any result: one that passed, one that moved the work back,
 // one stopped, and a retro after an earlier close of the same run, whether it ended or is still
 // open. An open retro beside the merge whose task waits (retroTaskWaits) is owed its task: the
-// merger sent the work back, and the issue leaves the workflow from where it stands then, back in
-// its steps or held from merging for its children, so no move into merging will give the task
-// again. One whose task the issue still holds (record.RetroTaskHolds), in merging or held from it by
-// any hold but the one for its children (a failed merger's claim, an escalation, a stopped task), has
-// its task already. An issue in its retro, which only a run whose row of run_retros holds
-// retro_beside_merge false enters, as migration 20261201090000 wrote it on every row it found (its
-// last step moves it there, before its merge; the retro of a run whose row holds true is a task of
-// no phase beside its merge, giveRetroBesideMerge), and not held for its children, whose retro has
-// not started, has that retro, and the close keeps it rather than owing another: running, or
+// issue leaves the workflow from where it stands then, so no move into merging will give the task
+// again. One whose task the issue still holds (record.RetroTaskHolds) has its task already. An
+// issue in its retro, which only a run whose row of run_retros holds retro_beside_merge false
+// enters, as migration 20261201090000 wrote it on every row it found (its last step moves it there,
+// before its merge; the retro of a run whose row holds true is a task of no phase beside its merge,
+// giveRetroBesideMerge), and not held for its children, whose retro has not started, has that
+// retro, and the close keeps it rather than owing another: running, or
 // queued and not yet delivered, as a start of the agent queued for the retro phase's work says
 // (queuedStartActs: a start queued for news alone brings it none). Its bound counts from the start
 // of the retro's row that runs now, which, in a run whose work went back from an earlier retro, is
@@ -359,10 +357,9 @@ func (e *Engine) giveOpenRetro(ctx context.Context, tx pgx.Tx, issue record.Issu
 }
 
 // retroTaskWaits is whether the task of run's retro, open, waits on issue, the record as the
-// caller read it: the retro beside the merge of the run issue stands in, in the workflow anywhere
-// but at its merge (record.RetroTaskHolds: in merging, or held from it by any hold but the one for
-// its children, a failed merger's claim, an escalation or a stopped task), where the merger sent
-// the work back: the issue stands in its steps again, or is held from merging for its children.
+// caller read it: the retro beside the merge of the run issue stands in, in the workflow, whose
+// task the issue no longer takes (record.RetroTaskHolds), where the merger sent the work back: the
+// issue stands in its steps again, or is held from merging for its children.
 // That task waits for the next move into merging, the pass of the task's last step or the release
 // of that hold (StartHeldRetro), or a done, which gives it again (giveOpenRetro); a bound that
 // comes due meanwhile ends nothing and comes due again a bound later (retroBoundEnded), so a leave

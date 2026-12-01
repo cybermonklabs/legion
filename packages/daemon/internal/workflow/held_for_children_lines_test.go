@@ -449,11 +449,10 @@ func heldParentReaders() []heldParentReader {
 // A parent held from merging for its children, on the line of the retro beside the merge, is read
 // by every reader that decides from where an issue stands, or from the phase a hold is from, as a
 // parent held from retro for its children is on the line of a run whose row of run_retros holds
-// retro_beside_merge false: each reader gives the two the same answer. Its hold stands in place of
-// its merge and its retro (record.StandsAt), so no merger is asked, started, told or woken for it,
-// and no role is told it as an issue at its merge. The one difference is the release of the hold
-// (StartHeldRetro): it starts the merger and the retro together on the first line, and the retro
-// alone on the second, and the texts that name what the release starts say so.
+// retro_beside_merge false: each reader gives the two the same answer, since both stand at their
+// retro (record.StandsAt). The one difference is the release of the hold (StartHeldRetro): it
+// starts the merger and the retro together where the hold is from merging, and the retro alone
+// where it is from retro, and the texts that name what the release starts say so.
 func TestAParentHeldForItsChildrenIsReadAsOnTheOldLine(t *testing.T) {
 	t.Parallel()
 	newLine, oldLine := heldParentOn(t, false), heldParentOn(t, true)

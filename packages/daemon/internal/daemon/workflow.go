@@ -1705,19 +1705,15 @@ func (w *workflowRuntime) retroWakeHolds(ctx context.Context, key string) (bool,
 // retroAfterCloseHolds answers supervise's Deps.RetroAfterCloseHolds from the record, in one
 // read-only transaction: whether the retro Legion runs as a task of no phase, after the close of
 // key or beside its merge, on the run the claim's held task names, is still open
-// (record.RunRetro.Open), and the issue still takes its task (record.RetroTaskHolds): it is out of
-// the workflow, or is at its merge at that run, in merging or held from it by any hold but a
-// parent's hold for its children (a merger whose claim failed, an escalation, a stopped task). A
-// parent held from merging for its children takes no task: that hold stands in place of its merge
-// and its retro, and its release gives the task again. A todo that takes the issue into a new run
-// ends the retro as stopped (workflow's EndOpenRetro, from a child's re-entry or a root's
-// re-admission) and stops no claim of the issue, so the task still waiting on the retro's agent is
-// dropped here rather than sent into that new run; a retro its report or its bound ended has
-// nothing left to ask either; and a retro beside the merge whose issue the merger sent back stays
-// open while its task waits for the next pass into merging, which gives it again. A run of which
-// the record holds no retro is none open, as the outbox's fence of the retro's start reads it
-// (retroHolds). An issue the record does not hold holds the task, as phaseHolds holds a task of an
-// issue it does not record.
+// (record.RunRetro.Open), and the issue still takes its task (record.RetroTaskHolds). A todo that
+// takes the issue into a new run ends the retro as stopped (workflow's EndOpenRetro, from a
+// child's re-entry or a root's re-admission) and stops no claim of the issue, so the task still
+// waiting on the retro's agent is dropped here rather than sent into that new run; a retro its
+// report or its bound ended has nothing left to ask either; and the task of a retro beside the
+// merge whose task waits (workflow's retroTaskWaits) is dropped too, while the retro stays open for
+// the move that gives its task again. A run of which the record holds no retro is none open, as the
+// outbox's fence of the retro's start reads it (retroHolds). An issue the record does not hold
+// holds the task, as phaseHolds holds a task of an issue it does not record.
 func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, key string, run supervise.RetroRun) (bool, error) {
 	open := true
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -2053,11 +2049,12 @@ func resumeJSON(waiting *record.Awaiting) ([]byte, error) {
 	return encoded, nil
 }
 
-// workingCopy answers supervise's Deps.WorkingCopy: a worker's held task, a phase's or the retro's
-// after a close (workflow's retroAfterCloseTask opens with the same line), with its working
-// copy line written again at the moment it is about to be sent, from the repository the process
-// it goes to works (supervise.Claim.WorkingRepository), which the launch that started that process
-// recorded: the repository its pod was built from, or that of its spec where its place names none.
+// workingCopy answers supervise's Deps.WorkingCopy: a worker's held task, a phase's or a retro's of
+// no phase, after the close or beside the merge (workflow's retroTask opens with the same line),
+// with its working copy line written again at the moment it is about to be sent, from the
+// repository the process it goes to works (supervise.Claim.WorkingRepository), which the launch
+// that started that process recorded: the repository its pod was built from, or that of its spec
+// where its place names none.
 // The engine composed the line from the issue's record when the start was written, and the task
 // is kept as composed (record.PhaseRow.EntryTask, the claim's pending delivery, an outbox row
 // waiting for its lane) until a send. A correction of the issue's repository

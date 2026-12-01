@@ -444,10 +444,9 @@ func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged recor
 	return nil
 }
 
-// awaitsMerge says whether issue awaits its merge: it stands in merging, or is held from merging
-// (a failed merger's claim, an escalation, a stopped task's, or the hold the upgrade's data move
-// left an issue that was held in production_check), read by the one predicate written over a hold
-// (record.StandsIn). The merge is what ends merging, so a merged pull request there is a close
+// awaitsMerge says whether issue awaits its merge: it stands in merging (record.StandsIn), held
+// from it included, as by the hold the upgrade's data move left an issue that was held in
+// production_check. The merge is what ends merging, so a merged pull request there is a close
 // still waiting on the rest of the tree rather than a merger still at work. It stays a question of
 // its own rather than folding into record.Accepted: a root in retro has been accepted and does not
 // await its merge, and this is what closes an issue at its merge (merged, closeMerged) and what
@@ -459,10 +458,10 @@ func awaitsMerge(issue record.Issue) bool {
 // waitsToCloseOnMerge says whether issue waits to close on a merge the record holds for it, so a
 // pull request opened from its branch later is not recorded over that merge (pullRequestOpened):
 // GitHub never sends the merge again. It awaits its merge (awaitsMerge), or it is a parent held for
-// its children (record.HeldForChildren), from merging on the line of the retro beside the merge or
-// from retro on the line before, whose release leads it into merging, where the merge already made
-// closes it: the release itself moves it there on the first line (StartHeldRetro), and on the
-// second the completion of the retro the release starts does (transition).
+// its children (record.HeldForChildren), whose release leads it into merging, where the merge
+// already made closes it: the release itself moves it there where the hold is from merging
+// (StartHeldRetro), and the completion of the retro the release starts does where the hold is from
+// retro, on a run whose row of run_retros holds retro_beside_merge false (transition).
 func waitsToCloseOnMerge(issue record.Issue) bool {
 	return awaitsMerge(issue) || record.HeldForChildren(issue)
 }

@@ -103,12 +103,12 @@ const (
 )
 
 // The clauses R2 says a retro task after a close holds, in the words the daemon's task gives them
-// (workflow's retroAfterCloseTask and findingsClause): the issue is closed, the retro moves it
+// (workflow's retroAfterCloseTask and findingsClause): the issue is closed (retroClosedClause,
+// retro_task_text_test.go, beside the words of the retro beside the merge), the retro moves it
 // nowhere and the retro skill's steps that move work back do not apply, a requirement the retro
 // finds unmet goes to the tree's root architect, and a requirement another open child of the same
 // parent carries is pending and goes to no one.
 const (
-	retroClosedClause  = "This issue is closed"
 	retroNowhereClause = "the retro moves it nowhere"
 	retroSkillClause   = "steps that move work back do not apply"
 	retroFindingClause = "goes to the tree's root architect"
@@ -1870,11 +1870,6 @@ func (r *retroLive) retroTasksSince(issue string, role claim.Role, mark taskMark
 		}
 	}
 	return count
-}
-
-// retroTaskText says whether message is a retro's task, and, with closed, one after a close.
-func retroTaskText(message string, closed bool) bool {
-	return strings.Contains(message, "Phase: retro.") && (!closed || strings.Contains(message, retroClosedClause))
 }
 
 // retroTask waits for the retro task the daemon sends issue's implementer after its close, and

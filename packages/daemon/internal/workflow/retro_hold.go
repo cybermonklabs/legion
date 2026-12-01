@@ -26,10 +26,9 @@ import (
 // the parent after the sign-off. Such a parent is held before its retro instead (transition), from
 // the phase it moved into for its children (record.HoldForChildren), until none of the three holds
 // it (StartHeldRetro): on the line of the retro beside the merge it is held before its merge and
-// its retro, from merging. The hold stands in place of the retro and the merge, which keep no slot
-// (record.KeepsSlot reads record.StandsAt), so the parent holds none of the slots its children may
-// need. An issue with no plan rows walks today's line (todaysWalk), whose last step is the owner's
-// sign-off, so it is never held so.
+// its retro, from merging. The hold keeps no slot (record.HoldForChildren), so the parent holds
+// none of the slots its children may need. An issue with no plan rows walks today's line
+// (todaysWalk), whose last step is the owner's sign-off, so it is never held so.
 func (e *Engine) retroHeld(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, to phase.Phase) (acceptanceHold, error) {
 	steps := w.steps()
 	if to != w.afterSteps() || len(steps) == 0 || steps[len(steps)-1] == phase.Accepting {

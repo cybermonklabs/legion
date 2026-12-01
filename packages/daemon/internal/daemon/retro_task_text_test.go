@@ -19,14 +19,26 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// retroBesideMergeWords are words of the task of the retro beside the merge alone (workflow's
-// retroBesideMergeTask), which the task of the retro after a close does not hold.
-const retroBesideMergeWords = "This issue is not closed: the merger merges its pull request beside this retro."
+// The words that tell which retro of no phase a retro's task is of: the task of the retro after a
+// close says the issue is closed (workflow's retroAfterCloseTask, the first clause of R2), and the
+// task of the retro beside the merge says it is not (workflow's retroBesideMergeTask). They stand
+// in this file, which builds without the e2e tag, beside the one reading of a retro's task
+// (retroTaskText), so the live proof (retro_after_close_live_test.go) and this test read the same
+// words.
+const (
+	retroClosedClause     = "This issue is closed"
+	retroBesideMergeWords = "This issue is not closed: the merger merges its pull request beside this retro."
+)
+
+// retroTaskText says whether message is a retro's task, and, with closed, one after a close.
+func retroTaskText(message string, closed bool) bool {
+	return strings.Contains(message, "Phase: retro.") && (!closed || strings.Contains(message, retroClosedClause))
+}
 
 // retroTaskOfTheMerge fails the test unless task is the task of the retro beside the merge.
 func retroTaskOfTheMerge(t *testing.T, who, task string) {
 	t.Helper()
-	if !strings.Contains(task, "Phase: retro.") || !strings.Contains(task, retroBesideMergeWords) {
+	if !retroTaskText(task, false) || !strings.Contains(task, retroBesideMergeWords) {
 		t.Fatalf("the %s's task = %q, want the task of the retro beside the merge", who, task)
 	}
 }
@@ -69,7 +81,7 @@ func (r *ownerStepsRig) heldRetroTask(c *stepClaimant) api.DeliveryView {
 	var held api.DeliveryView
 	testwait.WithinPolling(r.t, stepRecordsWait, 50*time.Millisecond, "the retro's task on "+string(c.token)+"'s claim", func() bool {
 		pending := r.d.claim(c.token).Pending
-		if pending == nil || !strings.Contains(pending.Task, "Phase: retro.") {
+		if pending == nil || !retroTaskText(pending.Task, false) {
 			return false
 		}
 		held = *pending
@@ -89,8 +101,8 @@ func (r *ownerStepsRig) heldRetroTask(c *stepClaimant) api.DeliveryView {
 // back (reattach), and the retro's task the implementer is sent holds "Text two" and not "Text
 // one", and the record holds the task that send carried. That is root R16 for the retro: every
 // held task carries the plan's text at its send (supervise's currentTaskText, the daemon's
-// taskText). The control is a held delivery of no phase answered as it was composed, as
-// currentTaskText answered it before: the retro's task is then sent with "Text one".
+// taskText). The control answers every held delivery of no phase as it was composed: the retro's
+// task is then sent with "Text one".
 //
 // The retro's turn ends with no report, so the retro stays open, and the merger sends the work back
 // to implementing. The implementer completes again, and while A stands in accepting the owner gives

@@ -160,11 +160,9 @@ func Stopped(issue Issue) bool { return !InWorkflow(issue) || issue.Lingers() }
 // started, told or woken for it while the hold stands, as none is where the hold is from retro.
 // The place its task stands at on its walk is PlacedAt's, which stays the hold's From.
 //
-// It is the one reading of where an issue stands, and the rules that must never read a held
-// issue differently all take it: the phase half of the slot rule (PhaseKeepsSlot, through
-// KeepsSlot) and the acceptance rules (StandsIn, and Accepted, which reads AcceptedPhase of it).
-// A hold the record names no phase for answers phase.Held itself, which is all the daemon knows
-// of it.
+// It is the one reading of where an issue stands, which every rule that must never read a held
+// issue differently takes. A hold the record names no phase for answers phase.Held itself, which
+// is all the daemon knows of it.
 func StandsAt(issue Issue) phase.Phase {
 	if HeldForChildren(issue) {
 		return phase.Retro
@@ -187,11 +185,9 @@ func PlacedAt(issue Issue) phase.Phase {
 	return issue.Phase
 }
 
-// StandsIn says whether issue stands in one of phases (StandsAt), counting a hold from one of
-// them as standing there. It is the one shape every question about where an issue stands in a
-// list of phases is written over — the workflow's open review round among them — so no two of
-// those questions read a held issue differently; Accepted and InSlotlessPhase read StandsAt as
-// they do, Accepted through AcceptedPhase.
+// StandsIn says whether the phase issue stands at (StandsAt) is one of phases. It is the one shape
+// every question about where an issue stands in a list of phases is written over, so no two of
+// those questions read a held issue differently.
 func StandsIn(issue Issue, phases ...phase.Phase) bool {
 	return slices.Contains(phases, StandsAt(issue))
 }
@@ -199,8 +195,7 @@ func StandsIn(issue Issue, phases ...phase.Phase) bool {
 // AcceptedPhase says whether p is one of the phases past the daemon's acceptance of an issue's
 // head: its retro and its merge. The two phases are named here and nowhere else, so that no rule
 // of the acceptance order can read a list of its own: one that did is what let a child held from
-// retro through. Accepted reads it of where an issue stands, and the workflow reads it of the
-// phase a move left (workflow's acceptedEntry) and of the phase a move enters.
+// retro through.
 func AcceptedPhase(p phase.Phase) bool {
 	return p == phase.Retro || p == phase.Merging
 }

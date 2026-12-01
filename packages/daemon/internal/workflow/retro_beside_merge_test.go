@@ -659,9 +659,9 @@ func TestAWaitingRetroOfAnIssueMovedToTheBacklogEndsAtABound(t *testing.T) {
 // A parent on `implementer reviewer` passes its last step with no issue beneath it in the workflow:
 // it moves into merging, and the retro beside the merge opens. The merger sends the work back, a
 // child enters the workflow beneath it, and the next pass holds the parent from merging for its
-// children. That hold stands in place of its merge and its retro, so the retro's task is not
-// deliverable while it stands (record.RetroTaskHolds), and the first give's bound, come due while
-// it stands, ends nothing: the retro's task waits for the release. The child's leave releases the
+// children. The parent then stands at its retro (record.StandsAt), so the retro's task is not
+// deliverable while the hold stands (record.RetroTaskHolds), and the first give's bound, come due
+// meanwhile, ends nothing: the retro's task waits for the release. The child's leave releases the
 // hold (StartHeldRetro), which moves the parent into merging, starts its merger and gives the open
 // retro its task again, once, with no second step row and its bound counted from that give. So the
 // run that merges has one retro, and it is still open.
@@ -805,10 +805,10 @@ func TestTheMergeOfAParentHeldForItsChildrenLeavesItHeld(t *testing.T) {
 // child is in the workflow beneath it, so it is held from merging for its children. Two reads then
 // confirm a conflict at its head. The hold stands at the parent's retro (record.StandsAt), so the
 // conflict waits for the merging the release of the hold moves the parent into, as it waits
-// through the same hold from retro on the line before (classify.MergeComesNext). No role is asked
-// to merge the base forward, the merger least of all, whose merge would land the parent before its
-// children, and the conflict notice goes to the implementer, as on the line before, and no role
-// message to the merger.
+// through the same hold from retro on a run whose row of run_retros holds retro_beside_merge false
+// (classify.MergeComesNext). No role is asked to merge the base forward, the merger least of all,
+// whose merge would land the parent before its children, and the conflict notice goes to the
+// implementer, as on that run, and no role message to the merger.
 func TestAConflictWhileAParentIsHeldFromMergingForItsChildrenAsksNobody(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -933,7 +933,8 @@ func TestAMergersAskIsNotAskedAgainWhileItsParentIsHeldForItsChildren(t *testing
 // from merging on the line of the retro beside the merge. Once Dispatch shows the child done, the
 // release of the hold leads the parent into merging, where the merge of #42 closes it with no
 // merger started: at the release itself on the line of the retro beside the merge
-// (StartHeldRetro), and on the line before at the completion of the retro the release starts.
+// (StartHeldRetro), and on a run whose row holds false at the completion of the retro the release
+// starts.
 func TestAPullRequestOpenedAfterTheMergeOfAParentHeldForItsChildrenKeepsTheMerge(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
