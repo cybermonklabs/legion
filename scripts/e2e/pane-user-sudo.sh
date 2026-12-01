@@ -322,8 +322,30 @@ for row in rows:
 sys.exit(0 if read else 1)' "$1"
 }
 
-# gone PID succeeds once there is no process at PID, which is the bounded wait a stop is read by.
-gone() { ! kill -0 "$1" 2>/dev/null; }
+# gone PID TICKS succeeds once no process runs at PID with the start TICKS, which is the bounded
+# wait a stop is read by. It reads /proc/PID/stat, which every user reads, and never kill -0: a
+# pane's root process is sudo's or the pane user's, and a signal the daemon's user may not send is
+# no evidence that the process is gone.
+gone() { [ "$(proc_start "$1")" != "$2" ]; }
+
+# what_the_stop_left is the stop steps' timeout_hook: the time the stop took, every process of the
+# box with its real and effective user, and each pane of the daemon's tmux server with what its
+# shim printed there, which is the one place a shim under the pane user writes its log.
+what_the_stop_left() {
+  local pane
+  echo "   the stop returned in ${elapsed:-?}ms"
+  echo "   == ps -eo pid,ppid,pgid,sid,ruser,euser,stat,etime,args"
+  ps -eo pid,ppid,pgid,sid,ruser,euser,stat,etime,args 2>&1 | sed 's/^/   /'
+  echo "   == the panes of the daemon's tmux server $daemon_socket"
+  TMUX_TMPDIR=$tmux_tmpdir tmux -L "$daemon_socket" list-panes -a \
+    -F '#{pane_id} pid=#{pane_pid} dead=#{pane_dead} status=#{pane_dead_status} command=#{pane_current_command}' 2>&1 |
+    sed 's/^/   /'
+  for pane in $(TMUX_TMPDIR=$tmux_tmpdir tmux -L "$daemon_socket" list-panes -a -F '#{pane_id}' 2>/dev/null); do
+    echo "   == what pane $pane shows"
+    TMUX_TMPDIR=$tmux_tmpdir tmux -L "$daemon_socket" capture-pane -p -J -S -200 -t "$pane" 2>&1 |
+      grep -v '^$' | sed 's/^/   /'
+  done
+}
 
 # no_process_of_the_pane_user succeeds when the pane user has no process left on this box.
 no_process_of_the_pane_user() { ! ps -u "$pane_account" -o pid= >/dev/null 2>&1; }
@@ -458,11 +480,14 @@ the_run() {
 
   begin the-first-claim-is-stopped
   first_pane=$(pane_rig_pane_pid "$first") || fail "the pane of the claim $first is gone"
+  first_start=$(proc_start "$first_pane")
   grace_ms=$((stop_grace * 1000))
   started=$(date +%s%3N)
   pane_rig_stop "$first"
   elapsed=$(($(date +%s%3N) - started))
-  until_true 60 "the pane of the claim $first to be gone" gone "$first_pane"
+  # shellcheck disable=SC2034 # until_true (lib/rig.sh) runs it when a wait below gives up
+  timeout_hook=what_the_stop_left
+  until_true 60 "the pane of the claim $first to be gone" gone "$first_pane" "$first_start"
   [ "$elapsed" -lt "$grace_ms" ] ||
     fail "the stop of $first took ${elapsed}ms, the whole of its ${grace_ms}ms stop grace: its agent did not end on the daemon's shutdown frame"
   observed "the stop of $first returned in ${elapsed}ms, inside its ${grace_ms}ms stop grace, and its pane's process $first_pane is gone: the shutdown frame the daemon sent on that claim's connection ended its agent"
@@ -470,16 +495,18 @@ the_run() {
 
   begin the-second-claim-is-killed
   second_pane=$(pane_rig_pane_pid "$second") || fail "the pane of the claim $second is gone"
+  second_start=$(proc_start "$second_pane")
   started=$(date +%s%3N)
   pane_rig_stop "$second"
   elapsed=$(($(date +%s%3N) - started))
-  until_true 60 "the pane of the claim $second to be gone" gone "$second_pane"
+  until_true 60 "the pane of the claim $second to be gone" gone "$second_pane" "$second_start"
   [ "$elapsed" -ge "$grace_ms" ] ||
     fail "the stop of $second took ${elapsed}ms, less than its ${grace_ms}ms stop grace: its stub was to ignore SIGTERM and the end of its input, so the stop had to kill its pane"
   observed "the stop of $second took ${elapsed}ms, the whole of its ${grace_ms}ms stop grace, and its pane's process $second_pane is gone: its stub ignored SIGTERM and the end of its input, so kill-pane is what ended it"
   pass
 
   begin the-pane-user-has-nothing-left
+  elapsed=
   pane_rig_close "$token"
   until_true 120 "every process of the pane user $pane_account to be gone" no_process_of_the_pane_user
   observed "with the tree closed, ps -u $pane_account lists no process at all"
