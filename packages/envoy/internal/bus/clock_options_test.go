@@ -177,22 +177,25 @@ func TestWithReconnectWaitSetsEachConnectionsReconnectWait(t *testing.T) {
 }
 
 // WithRequestWait sets the wait of the JetStream requests nats.go runs for a client, in place of the
-// bus's ten seconds at each such request. The row reads jetStreamWait, the wait the client's call
+// bus's ten seconds at each such request, and of the bus's own requests sent with no deadline of
+// their own, in place of their constants. The row reads jetStreamWait, the wait the client's call
 // sites (jetStreamOn, ensureStreamOn, newStreamMessageReads) give to nats.MaxWait; no test reads
-// the MaxWait nats.go holds, which nats.go keeps unexported. A client built without the option, or
-// with 0, answers the bus's ten seconds, and so do a zero-value client and a connection no client
-// owns.
+// the MaxWait nats.go holds, which nats.go keeps unexported. It reads confirmedWait, the bound of a
+// requestConfirmed whose ctx has no deadline (every request of SessionConsumers and each
+// stored-message read), and streamReadWait, the bound of the stream read SessionConsumers shares
+// (readStreamStates). A client built without the option, or with 0, answers the bus's ten seconds,
+// ten seconds and five seconds, and so do a zero-value client and a connection no client owns.
 func TestWithRequestWaitSetsTheWaitOfAClientsJetStreamRequests(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
 	for _, row := range []struct {
-		name    string
-		options []ConnectOption
-		want    time.Duration
+		name                             string
+		options                          []ConnectOption
+		jetStream, confirmed, streamRead time.Duration
 	}{
-		{name: "without the option", want: 10 * time.Second},
-		{name: "with 0", options: []ConnectOption{WithRequestWait(0)}, want: 10 * time.Second},
-		{name: "with 50ms", options: []ConnectOption{WithRequestWait(50 * time.Millisecond)}, want: 50 * time.Millisecond},
+		{name: "without the option", jetStream: 10 * time.Second, confirmed: 10 * time.Second, streamRead: 5 * time.Second},
+		{name: "with 0", options: []ConnectOption{WithRequestWait(0)}, jetStream: 10 * time.Second, confirmed: 10 * time.Second, streamRead: 5 * time.Second},
+		{name: "with 50ms", options: []ConnectOption{WithRequestWait(50 * time.Millisecond)}, jetStream: 50 * time.Millisecond, confirmed: 50 * time.Millisecond, streamRead: 50 * time.Millisecond},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -201,16 +204,30 @@ func TestWithRequestWaitSetsTheWaitOfAClientsJetStreamRequests(t *testing.T) {
 				t.Fatalf("connect: %v", err)
 			}
 			t.Cleanup(func() { closeClient(t, client) })
-			if got := client.jetStreamWait(); got != row.want {
-				t.Fatalf("the client's JetStream requests wait %s for an answer, want %s", got, row.want)
+			if got := client.jetStreamWait(); got != row.jetStream {
+				t.Fatalf("the client's JetStream requests wait %s for an answer, want %s", got, row.jetStream)
+			}
+			if got := client.confirmedWait(); got != row.confirmed {
+				t.Fatalf("the client's requests with no deadline of their own wait %s for an answer, want %s", got, row.confirmed)
+			}
+			if got := client.streamReadWait(); got != row.streamRead {
+				t.Fatalf("the client's shared stream reads wait %s for an answer, want %s", got, row.streamRead)
 			}
 		})
 	}
-	if got := (&Client{}).jetStreamWait(); got != 10*time.Second {
-		t.Fatalf("a zero-value client's JetStream requests wait %s for an answer, want 10s", got)
-	}
-	if got := clientOwning(nil).jetStreamWait(); got != 10*time.Second {
-		t.Fatalf("a connection no client owns waits %s for a stream message read, want 10s", got)
+	for _, waits := range []struct {
+		name   string
+		client *Client
+	}{{"a zero-value client", &Client{}}, {"a connection no client owns", clientOwning(nil)}} {
+		if got := waits.client.jetStreamWait(); got != 10*time.Second {
+			t.Fatalf("%s's JetStream requests wait %s for an answer, want 10s", waits.name, got)
+		}
+		if got := waits.client.confirmedWait(); got != 10*time.Second {
+			t.Fatalf("%s's requests with no deadline of their own wait %s for an answer, want 10s", waits.name, got)
+		}
+		if got := waits.client.streamReadWait(); got != 5*time.Second {
+			t.Fatalf("%s's shared stream reads wait %s for an answer, want 5s", waits.name, got)
+		}
 	}
 }
 
@@ -585,25 +602,24 @@ func TestABucketCallsRecheckOfAReconnectingConnectionRunsOnItsClientsClock(t *te
 // client does not hold, held too, keeps the connection's own drain; each is still waiting while the
 // fake stands just before its end, and Drain answers context.DeadlineExceeded once the fake reaches
 // it. Each subtest flushes its client's connection after the subscribe, so the server holds the
-// subscription before a second connection publishes the message to it (a publish the server takes
-// first is dropped, and the row would wait to its give-up), and each has a subject of its own on
-// the server the package's tests share.
+// subscription before a second connection publishes the message to it: a publish the server takes
+// first is dropped, and the row would wait to its give-up. Both flushes wait to the test's
+// give-up (testnats.Context), not nats.go's ten seconds.
 func TestADrainsDeadlineRunsOnItsClientsClock(t *testing.T) {
 	t.Parallel()
 	const timeout = 10 * time.Second
 	for _, row := range []struct {
-		name    string
-		subject string
+		name string
 		// subscribe subscribes handler on client to subject, as the delivery or the subscription the
 		// row holds.
 		subscribe func(client *Client, subject string, handler nats.MsgHandler) error
 		end       time.Duration
 	}{
-		{name: "the deliveries' share", subject: "notifications.role.clock-drain-share", end: timeout - drainHookReserve, subscribe: func(client *Client, subject string, handler nats.MsgHandler) error {
+		{name: "the deliveries' share", end: timeout - drainHookReserve, subscribe: func(client *Client, subject string, handler nats.MsgHandler) error {
 			_, err := client.SubscribeCore(subject, handler)
 			return err
 		}},
-		{name: "the connection's drain", subject: "notifications.role.clock-drain-connection", end: timeout, subscribe: func(client *Client, subject string, handler nats.MsgHandler) error {
+		{name: "the connection's drain", end: timeout, subscribe: func(client *Client, subject string, handler nats.MsgHandler) error {
 			_, err := client.Connection().Subscribe(subject, handler)
 			return err
 		}},
@@ -616,7 +632,7 @@ func TestADrainsDeadlineRunsOnItsClientsClock(t *testing.T) {
 			held := make(chan struct{}, 1)
 			release := make(chan struct{})
 			t.Cleanup(func() { close(release) })
-			subject := row.subject
+			subject := "notifications.role.clock-drain"
 			if err := row.subscribe(client, subject, func(*nats.Msg) {
 				held <- struct{}{}
 				<-release
@@ -630,7 +646,7 @@ func TestADrainsDeadlineRunsOnItsClientsClock(t *testing.T) {
 			if err := sender.Publish(subject, []byte("{}")); err != nil {
 				t.Fatalf("publish: %v", err)
 			}
-			if err := sender.Flush(); err != nil {
+			if err := sender.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatalf("flush: %v", err)
 			}
 			testwait.Receive(t, "the message to reach the handler the row holds", held)

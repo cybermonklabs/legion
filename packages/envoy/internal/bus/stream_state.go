@@ -28,7 +28,8 @@ func (s sessionStreamState) streamID() (string, error) {
 	return s.id, nil
 }
 
-// sessionStreamReadWait bounds one read of the stream's state (streamState).
+// sessionStreamReadWait bounds one read of the stream's state (streamState) on a client that set no
+// WithRequestWait (streamReadWait).
 const sessionStreamReadWait = 5 * time.Second
 
 // streamRead is one read of the stream's state, which every streamState call waiting on it shares.
@@ -84,7 +85,7 @@ func (r *streamRead) wait(ctx context.Context) (sessionStreamState, error) {
 }
 
 // readStreamStates sends the stream reads streamState calls wait for, one at a time, each within
-// sessionStreamReadWait, until none waits.
+// the client's streamReadWait (WithRequestWait's, or sessionStreamReadWait), until none waits.
 func (s *SessionConsumers) readStreamStates() {
 	for {
 		s.streamMu.Lock()
@@ -96,7 +97,7 @@ func (s *SessionConsumers) readStreamStates() {
 			return
 		}
 		s.streamMu.Unlock()
-		ctx, cancel := context.WithTimeout(context.Background(), sessionStreamReadWait)
+		ctx, cancel := context.WithTimeout(context.Background(), s.client.streamReadWait())
 		read.state, read.err = s.client.readStreamState(ctx)
 		cancel()
 		close(read.done)
@@ -133,9 +134,9 @@ func (c *Client) readStreamState(ctx context.Context) (sessionStreamState, error
 }
 
 // StreamID reads the stream's identity, its StreamIDMetadataKey metadata, with one stream info
-// within ctx's bound (storedMessageWait when ctx sets none), and answers ErrNoStreamID for a stream
-// that carries none, as SessionConsumers.StreamID does. Dispatch's outbox reads it to tell the
-// stream its expiry notices' cursor counts in from one created again since
+// within ctx's bound (the client's confirmedWait when ctx sets none), and answers ErrNoStreamID for
+// a stream that carries none, as SessionConsumers.StreamID does. Dispatch's outbox reads it to tell
+// the stream its expiry notices' cursor counts in from one created again since
 // (internal/dispatch/outbox, keptExpiryStart): a cursor's sequence names a message of the stream
 // it was read from and no other, and a stream with no identity cannot be told from another. The
 // read is the one SessionConsumers makes (streamState), over a subject the listener's and
