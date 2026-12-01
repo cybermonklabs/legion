@@ -349,7 +349,7 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 	// The query's embedding runs under searchEmbedTimeout on the server's clock (embedQuery),
 	// which a held clock never makes due, so a slow machine cannot end it and turn a meaning
 	// shape into a keyword one.
-	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held()})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held()})
 	issue := createInteractionIssue(t, handler, "SHAPE", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
 	processAllPending(t, database, embedder)
@@ -389,6 +389,11 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 	}
 
 	t.Run("keyword fallback after a meaning timeout", func(t *testing.T) {
+		// Postgres's statement_timeout (searchStatementBound) ending the held meaning statement is
+		// the fact under test, and the held lock leaves it the only end. The keyword fallback after
+		// it runs under a budget of the wall clock (searchFallbackAllowance), which a loaded machine
+		// must not end before the fallback answers: the row sets it past the run.
+		served.searchFallbackBudget = pastTheRun
 		endSearchStatementsAt(t, 100*time.Millisecond)
 		release := holdMeaningStatements(t, database)
 		defer release()
@@ -406,6 +411,9 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 
 	t.Run("failed keyword fallback keeps the meaning timeout", func(t *testing.T) {
 		bound := 100 * time.Millisecond
+		// The warning this row reads is logged only while the fallback's budget has not ended
+		// (runMeaningSearchWithFallback), so the row sets that budget past the run as well.
+		served.searchFallbackBudget = pastTheRun
 		endSearchStatementsAt(t, bound)
 		settings := searchKeywordScan
 		searchKeywordScan = []string{`set local statement_timeout = 'not a duration'`}

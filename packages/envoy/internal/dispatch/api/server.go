@@ -638,6 +638,11 @@ type server struct {
 	// Only a test sets it, so a budget that ends before every selected session is read is the
 	// test's choice rather than a race against five seconds of wall clock (INFRA-249).
 	broadcastResolveBudget time.Duration
+	// searchFallbackBudget overrides the budget the keyword fallback after a meaning timeout runs
+	// under (runMeaningSearchWithFallback); zero, which every server the deployment builds leaves
+	// it, means searchTimeoutFallbackBudget. Only a test sets it, so a row whose verdict needs the
+	// fallback to run is not a race against one second of wall clock (INFRA-3149).
+	searchFallbackBudget time.Duration
 	// sweepBatch overrides deliverySweepBatch, how many attempts of each kind one pass of the
 	// delivery sweep reads (sweepBatchSize); zero, which every server the deployment builds leaves
 	// it, means deliverySweepBatch. Only a test sets it, so a row that fills a batch to prove what a
