@@ -330,12 +330,6 @@ func TestTheTreeReadPagesTheCommentsNewestFirst(t *testing.T) {
 			cursor, ask, key, alone.Code, alone.Body.String())
 	}
 	requireCommentsBeforeRefused(t, handler, key, "comments_before="+url.QueryEscape(positionOf(listed[199].ID))+"&cursor="+url.QueryEscape(cursor), "beside cursor")
-	// A comment write takes at most maxJSONRequestBytes of JSON, so two comments near that bound
-	// pass issueTreePageBytes together on one comments_before page, which is then cut at the bound
-	// of bytes and answers a cursor. A second issue holds 205 comments, the 3rd and the 4th oldest of
-	// 43 paragraphs each, every paragraph within contracts.DispatchBlockUnits, near
-	// maxJSONRequestBytes in all; its first read answers the 200 newest and a comments_before, whose
-	// page holds the 5 older comments.
 	cutKey := decodeBody[struct {
 		Key string `json:"key"`
 	}](t, created(t, "the issue of two large comments", dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -416,12 +410,7 @@ func TestTheTreeReadPagesTheCommentsNewestFirst(t *testing.T) {
 		cutOlder = append(cutOlder, comment.ID)
 	}
 	// R8: "A `comments_before` page that ends at the page size or at 2,000,000 bytes answers a
-	// `cursor`, and the reader sends it back beside the same `comments_before`." The page of that
-	// position answers a cursor, and each page read through the cursor of the page before, beside
-	// the same comments_before, holds at most issueTreePageBytes of JSON and answers the
-	// comments_before the first page answered, until a page answers cursor null; the pages together
-	// hold the older comments once each, in their order. A refusal naming comments_before is the
-	// refusal of the pair, and any other answer but 200 a read that lost the comment page.
+	// `cursor`, and the reader sends it back beside the same `comments_before`."
 	beside := "?comments_before=" + url.QueryEscape(cutBefore)
 	query, firstCursor, firstNext := beside, "", ""
 	var held []string

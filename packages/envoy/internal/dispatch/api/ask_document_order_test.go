@@ -69,14 +69,11 @@ const (
 // Two pairs of the asks run against what would order them but the document. Each ask's id is
 // random, so the test puts the top-level block whose ask has the larger id first in the text, with
 // no chance in it: where q-one's ask has the smaller id, it moves q-one after q-two in the text
-// (the `move` op), which keeps both asks, their ids and their one made_at - the test reads each
-// ask and its made_at, off its row and its node, again after the move and fails unless both are
-// kept, since a move that dated an ask anew would leave no tie to order - and the second block's
+// (the `move` op), which keeps both asks, their ids and their one made_at, and the second block's
 // ask then has the smaller id, so the order of their addresses is the reverse of the document's. And
 // q-three, in the first callout, comes before q-four, in the second, while its text_rank sorts
 // after q-four's: a text_rank orders a block among the blocks of its own text parent alone, so
-// only the block's place in the whole document's reading order orders the two. The test reads both
-// text_ranks, and those of the top-level pair after the move, and fails unless each runs so.
+// only the block's place in the whole document's reading order orders the two.
 //
 // Every read that answers the asks answers each pair's first block's ask first: the tree read with
 // no view, `?view=decisions`, the walk of the issue's tree every record and render is built from
@@ -301,15 +298,6 @@ func requireTheAsksOfThreeDocumentsInTheOrderOfTheirBands(t *testing.T) {
 // z-notes.md and then a-notes.md on a converted issue through the upload route and joins both to
 // the issue's room through document_rooms, then edits both fragments and settles the room through
 // the product.
-//
-// z-notes-md is created before a-notes-md while its ref_key sorts after a-notes-md's, and z-notes-md
-// holds three paragraphs before q-first while a-notes-md holds one before q-second so q-first's
-// text_rank sorts after q-second's. The test fails unless both documents stand in the issue's room
-// and in one band, unless both asks are made at one time, unless each block stands at the top level
-// of its own document, unless z-notes-md was created before a-notes-md while a-notes-md's ref_key
-// sorts before z-notes-md's, and unless q-second's text_rank sorts before q-first's: else an order
-// by ref_key or by path alone would answer them as the created time does and the case would prove
-// nothing. Every read the four-ask case reads answers q-first's ask before q-second's.
 func requireTheAsksOfTwoDocumentsOfOneBand(t *testing.T) {
 	ctx := context.Background()
 	seedHandler, database, seedDeps := newTestServer(t, testServerOptions{settle: time.Hour})
