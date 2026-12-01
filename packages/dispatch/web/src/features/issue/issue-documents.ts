@@ -5,7 +5,7 @@ import {
   type IssueTab,
   isPrimaryDocumentArtifactRoute,
   issueTabForRoute,
-} from "../refs/routes";
+} from "../refs/page-routes";
 
 /** The tabs of the issue page that draw one document of the issue. */
 export type DocumentTab = Extract<IssueTab, "spec" | "verification" | "plan" | "artifacts">;

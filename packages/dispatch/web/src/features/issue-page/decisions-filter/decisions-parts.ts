@@ -8,7 +8,8 @@ import type {
 import { compareTimestamps, isTimestamp } from "../../../lib/timestamps";
 import { isDecisionEntry, personDecisionAsk } from "../../issue/decision-entries";
 import { blockFragment } from "../../refs/block-reference";
-import { buildIssuePath, parseNodeReference } from "../../refs/routes";
+import { buildIssuePath } from "../../refs/page-routes";
+import { parseNodeReference } from "../../refs/routes";
 import type { TextSource } from "../../refs/text-references";
 import { type ChangeComment, inReviewList } from "../decision-review";
 import { presetPath } from "../issue-address";

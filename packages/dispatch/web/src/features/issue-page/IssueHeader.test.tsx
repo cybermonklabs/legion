@@ -53,7 +53,7 @@ import {
   fixtureRefusal,
 } from "../issue/parent-status/status-change-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { parseIssuePath } from "../refs/routes";
+import { parseIssuePath } from "../refs/page-routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { ShellNavigationContext } from "../shell/shell-navigation";

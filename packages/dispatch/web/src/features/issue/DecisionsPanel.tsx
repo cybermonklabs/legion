@@ -5,14 +5,14 @@ import { Link } from "react-router-dom";
 import type { Artifact, DecisionEntry, DisplayTree } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
+import { decisionUnsureAccent } from "../../theme/classes";
 import {
   card,
-  decisionUnsureAccent,
   linkHoverText,
   linkText,
   textMutedOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { cardPaths, fromEntry, withStatementTexts } from "../decision-card/adapters";
 import { decisionBlockId, decisionDocumentId } from "../decision-card/change-anchor";
 import {
@@ -25,8 +25,9 @@ import { useStatementExcerpts } from "../decision-card/useStatementExcerpts";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { MarkdownBody } from "../refs/MarkdownBody";
+import { buildIssuePath } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
-import { buildIssuePath, parseDispatchReference, referenceHref } from "../refs/routes";
+import { parseDispatchReference, referenceHref } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { isPersonDecision } from "./decision-entries";
 import { useDecisionHeadingWords } from "./decision-heading";

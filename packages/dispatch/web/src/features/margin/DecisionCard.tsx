@@ -1,11 +1,7 @@
 import { type ReactNode, useCallback, useMemo } from "react";
 
-import {
-  card,
-  decisionUnsureBorder,
-  selectedCardBg,
-  selectedCardBorder,
-} from "../../theme/classes";
+import { decisionUnsureBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
+import { card } from "../../theme/shell-classes";
 import {
   cardPaths,
   fromEntry,

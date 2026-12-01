@@ -63,12 +63,12 @@
 # Before it reads the checkout it reads a planted instance through the same search and the same
 # admission, as the first sweep does: a scratch git repository under the run's own directory
 # holding a copy of gated-steps.ts, of each file it admits lines of the view, its tab or its route
-# from (DecisionsPanel.tsx, issue-tab-list.ts, IssuePage.tsx, page-words.ts and routes.ts) and of a
+# from (DecisionsPanel.tsx, issue-tab-list.ts, IssuePage.tsx, page-words.ts and page-routes.ts) and of a
 # web test (gated-steps.test.ts), each with one line sending the step added; a copy of
 # event-refresh.ts, whose four query keys it admits, with two lines added, one holding the word in
 # an array beside the word query and one holding a query key beside a step list; and a scratch file
 # no admission names, holding the text of each line admitted by its file and its exact text alone
-# (in event-feed-socket.test.tsx, event-feed.test.ts, routes.ts, DecisionsPanel.tsx,
+# (in event-feed-socket.test.tsx, event-feed.test.ts, page-routes.ts, DecisionsPanel.tsx,
 # DecisionsPanel.test.tsx and DecisionsFilterBody.drawn.test.tsx). Each added line is printed as
 # `planted hit …` and must be reported as a hit, and the copy of event-refresh.ts must read no other
 # hit. It then reads the daemon's
@@ -470,7 +470,7 @@ step_admission() {
         "$text" != *"presetPath(seeded.key, ${quoted_word})"* &&
         "$text" != *"presetPath(key, ${quoted_word})"* ]] ||
         printf 'test material: the Decisions filter of the issue page' ;;
-    packages/dispatch/web/src/features/refs/routes.ts)
+    packages/dispatch/web/src/features/refs/page-routes.ts)
       if [[ "$text" == *"| { key: string; kind: ${quoted_word} }"* ]]; then
         printf 'the dispatch://KEY/decisions route (IssueRoute)'
       elif [[ "$bare" == "| ${quoted_word}" && "$declaration" == IssueTab ]]; then
@@ -639,7 +639,7 @@ readonly -a planted_step_paths=(
   packages/dispatch/web/src/features/issue/issue-tab-list.ts
   packages/dispatch/web/src/features/issue/IssuePage.tsx
   packages/dispatch/web/src/features/issue-page/page-words.ts
-  packages/dispatch/web/src/features/refs/routes.ts
+  packages/dispatch/web/src/features/refs/page-routes.ts
   packages/dispatch/web/src/features/issue/gated-steps.test.ts
 )
 readonly planted_word="${dq}decisions${dq}"

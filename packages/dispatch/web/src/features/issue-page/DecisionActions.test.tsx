@@ -15,19 +15,21 @@ import type {
   IssueDecisions,
 } from "../../api/types";
 import {
-  borderDefault,
-  dangerText,
-  inputClasses,
   pageFailedText,
   pageHairBorder,
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
   pagePaperBg,
   pageWordsText,
   textMutedOnCanvas,
-  textSecondaryOnCanvas,
 } from "../../theme/classes";
+import {
+  borderDefault,
+  dangerText,
+  inputClasses,
+  pageInkText,
+  pageLineBorder,
+  pageMutedText,
+  textSecondaryOnCanvas,
+} from "../../theme/shell-classes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { writesOf } from "../writes/write-store";

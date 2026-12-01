@@ -2,13 +2,13 @@ import { type FocusEvent, type ReactNode, useMemo } from "react";
 
 import { primarySpec } from "../../api/issue-cache";
 import type { DecisionEntry, DisplayTree, IssueAskRow, IssueDetails } from "../../api/types";
+import { pageHairBorder } from "../../theme/classes";
 import {
-  pageHairBorder,
   pageInkText,
   pageLineBorder,
   pageMutedText,
   pageQuietText,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import {
   cardPaths,
   fromEntry,

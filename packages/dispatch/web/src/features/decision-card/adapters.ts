@@ -8,12 +8,8 @@ import {
   nameBlock,
 } from "../issue/decision-text";
 import { blockFragment } from "../refs/block-reference";
-import {
-  buildIssuePath,
-  documentItemPath,
-  parseDispatchReference,
-  referenceHref,
-} from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
+import { documentItemPath, parseDispatchReference, referenceHref } from "../refs/routes";
 import { decisionContent } from "./change-anchor";
 import type { CardDecision, CardLink, CardPaths, DecisionText } from "./DecisionCard";
 

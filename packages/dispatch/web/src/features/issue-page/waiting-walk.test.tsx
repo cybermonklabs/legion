@@ -38,7 +38,7 @@ import { type WaitingItem, waitingItems } from "../dashboard/useWaitingItems";
 import { decisionBlockId } from "../decision-card/change-anchor";
 import { DocumentRuntime } from "../doc/runtime";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { parseIssuePath } from "../refs/routes";
+import { parseIssuePath } from "../refs/page-routes";
 import { presetPath } from "./issue-address";
 import { DASHBOARD_WORDS } from "./page-words";
 import { HeaderSlot } from "./slots/header";

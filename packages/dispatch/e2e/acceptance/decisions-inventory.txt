@@ -1904,6 +1904,7 @@ packages/pi-envoy/scripts/README.md	no
 packages/pi-envoy/test/decisions-materiality.eval.md	no
 packages/pi-legion/AGENTS.md	no
 packages/pi-legion/README.md	no
+packages/pi-legion/scripts/forward-count/fixtures/README.md	no
 packages/pi-legion/scripts/skill-scenarios/judge-prompts.ts	no
 packages/pi-shared/AGENTS.md	no
 packages/proof-editor/AGENTS.md	no
