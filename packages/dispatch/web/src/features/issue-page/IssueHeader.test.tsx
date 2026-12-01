@@ -9,7 +9,7 @@ import {
   test,
 } from "bun:test";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: user-event has no form for the presses and events the title's and the actions group's cases send: a press the browser cancels as it turns into a drag (its pointercancel and dragend, with no mouseup), a right press whose context menu takes its release (its contextmenu, with no pointerup), a tap's order (its pointer up before the mousedown that moves the focus, where user-event moves the focus as its pointer goes down), a blur of the window and its focus as the reader comes back, and a key pressed during an IME composition or, as Safari sends it, just after one.
+// biome-ignore lint/style/noRestrictedImports: user-event has no form for the presses and events the title's and the actions group's cases send: a press the browser cancels as it turns into a drag (its pointercancel and dragend, with no mouseup), a right press whose context menu takes its release (its contextmenu, with no pointerup), a tap's order (its pointer up before the mousedown that moves the focus, where user-event moves the focus as its pointer goes down), and a blur of the window and its focus as the reader comes back.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
@@ -18,6 +18,12 @@ import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-rou
 
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
+import {
+  COMPOSING,
+  KEY_CODE_229,
+  pressAsInputMethod,
+  pressInputMethodKey,
+} from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import {
@@ -452,6 +458,7 @@ function stubThreadAndStaleApproval(): () => void {
         approval: {
           at: "2026-09-10T00:00:00Z",
           by: { id: "alice", kind: "user" as const },
+          carries_version: null,
           latest_version: 3,
           state: "stale",
           version: 2,
@@ -607,7 +614,7 @@ test("the header keeps state actions available while approval awaits", async () 
     artifacts: [
       {
         ...issue.artifacts[0],
-        approval: { latest_version: 1, state: "awaiting" },
+        approval: { carries_version: null, latest_version: 1, state: "awaiting" },
       },
     ],
     open_asks: [approvalAsk()],
@@ -643,7 +650,7 @@ test("the header draws a gated root issue's steps where the header's one chip sa
     artifacts: [
       {
         ...issue.artifacts[0],
-        approval: { latest_version: 1, state: "awaiting" },
+        approval: { carries_version: null, latest_version: 1, state: "awaiting" },
       },
     ],
     open_asks: [approvalAsk()],
@@ -724,7 +731,7 @@ test("the header keeps the primary document's chip when no gated step reviews it
     artifacts: [
       {
         ...issue.artifacts[0],
-        approval: { latest_version: 1, state: "awaiting" },
+        approval: { carries_version: null, latest_version: 1, state: "awaiting" },
       },
     ],
     open_asks: [approvalAsk()],
@@ -998,7 +1005,7 @@ test("the header keeps an unrequested draft approval passive", async () => {
     artifacts: [
       {
         ...issue.artifacts[0],
-        approval: { latest_version: 1, state: "draft" },
+        approval: { carries_version: null, latest_version: 1, state: "draft" },
       },
     ],
   });
@@ -1129,7 +1136,10 @@ test("the approval chip's keys press its own actions, and only while those take 
   const restore = stubHeader({
     ...issue,
     artifacts: [
-      { ...issue.artifacts[0], approval: { latest_version: 2, state: "stale", version: 1 } },
+      {
+        ...issue.artifacts[0],
+        approval: { carries_version: null, latest_version: 2, state: "stale", version: 1 },
+      },
     ],
     open_asks: [approvalAsk()],
   });
@@ -1313,7 +1323,12 @@ const CHANGE_REASON = "Name the rollback path.";
 function awaitingApprovalIssue(): IssueDetails {
   return {
     ...issue,
-    artifacts: [{ ...issue.artifacts[0], approval: { latest_version: 1, state: "awaiting" } }],
+    artifacts: [
+      {
+        ...issue.artifacts[0],
+        approval: { carries_version: null, latest_version: 1, state: "awaiting" },
+      },
+    ],
     open_asks: [approvalAsk()],
   };
 }
@@ -1323,7 +1338,12 @@ function awaitingApprovalIssue(): IssueDetails {
 function answeredApprovalIssue(state: "approved" | "changes_requested"): IssueDetails {
   return {
     ...issue,
-    artifacts: [{ ...issue.artifacts[0], approval: { latest_version: 1, state, version: 1 } }],
+    artifacts: [
+      {
+        ...issue.artifacts[0],
+        approval: { carries_version: null, latest_version: 1, state, version: 1 },
+      },
+    ],
     open_asks: [],
   };
 }
@@ -1333,6 +1353,7 @@ const changeRequest: ArtifactReview = {
   actor: { id: "alice", kind: "user" },
   artifact_id: "artifact-1",
   ask_id: "ask-approval",
+  carries_version: null,
   content_sha256: null,
   content_sha256_source: null,
   created_at: "2026-09-11T00:00:00Z",
@@ -3063,13 +3084,7 @@ test.each([
 
     try {
       const { editor, heading } = await editTitle(user, "Review the plan");
-      // user-event has no form for this: it cannot mark a key as an IME composition.
-      fireEvent.keyDown(
-        editor,
-        mark === "isComposing"
-          ? { isComposing: true, key }
-          : { isComposing: false, key, keyCode: 229 }
-      );
+      pressInputMethodKey(editor, key, mark === "isComposing" ? COMPOSING : KEY_CODE_229);
       expect(editor).toBeInTheDocument();
       expect(editor).toHaveValue("Review the plan");
       expect(editor).toHaveFocus();
@@ -3205,6 +3220,45 @@ test("the actions group closes once a focus moved by code goes to a control outs
     act(() => status.focus());
     expect(status).toHaveFocus();
     expect(group.contains(document.activeElement)).toBe(false);
+    await waitFor(() => expect(control).toHaveAttribute("aria-expanded", "false"));
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+// Safari focuses no button a press lands on, so the group can be open with the focus on no
+// control, and a key then puts the focus in a field outside it without closing it: `e` opens the
+// title's editor. A reader typing Chinese, Japanese or Korean there drops a candidate with Escape:
+// that Escape is the input method's, marked `isComposing`, or sent unmarked with keyCode 229 after
+// the composition's end, as Safari sends it (WebKit bug 165004), and the group stays open with the
+// focus in the editor. A plain Escape after it closes the group.
+test("an input method's Escape in the title's editor leaves the actions group open, and a plain Escape closes it", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const view = renderHeader();
+
+  try {
+    const { control, first } = await openIssueActionsByKey(user);
+    // The focus falls to no control, as a press on the control leaves it in Safari.
+    act(() => first.blur());
+    expect(document.activeElement).toBe(document.body);
+    await user.keyboard("e");
+    const editor = await screen.findByRole("textbox", { name: "Issue title" });
+    await waitFor(() => expect(editor).toHaveFocus());
+    expect(control, "the title's editor closed the group").toHaveAttribute("aria-expanded", "true");
+
+    expect(
+      pressAsInputMethod(editor, "Escape", {
+        beforePlain: () => {
+          expect(control, "an input method's Escape closed the group").toHaveAttribute(
+            "aria-expanded",
+            "true"
+          );
+          expect(editor, "an input method's Escape took the focus from the editor").toHaveFocus();
+        },
+      })
+    ).toEqual({ composing: true, plain: false, safari: true });
     await waitFor(() => expect(control).toHaveAttribute("aria-expanded", "false"));
   } finally {
     view.unmount();

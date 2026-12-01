@@ -16,6 +16,7 @@ import type {
   PriorityRow,
 } from "../../api/types";
 import { PAGE_COLORS } from "../../theme/classes";
+import { COLOR_FAMILIES, isRawColorUtility } from "../../theme/raw-color-pattern";
 import { ProofDocument } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
 import { issuePriority } from "../issue/issue-priority";
@@ -84,37 +85,6 @@ export function holdsItsLine(element: Element): string[] {
     ? [...held, "flex-shrink: 0"]
     : held;
 }
-
-/** `theme/no-raw-colors.test.ts`'s `COLOR_FAMILIES` and `RAW_COLOR_PATTERN`, copied as they
- *  stand there: they are constants of that test file, which exports nothing. The pattern is the
- *  palette guard's own reading of a raw Tailwind colour. */
-const COLOR_FAMILIES = [
-  "slate",
-  "sky",
-  "rose",
-  "amber",
-  "emerald",
-  "red",
-  "orange",
-  "yellow",
-  "lime",
-  "green",
-  "teal",
-  "cyan",
-  "blue",
-  "indigo",
-  "violet",
-  "purple",
-  "fuchsia",
-  "pink",
-  "gray",
-  "zinc",
-  "neutral",
-  "stone",
-] as const;
-export const RAW_COLOR_PATTERN = new RegExp(
-  `\\b(?:text|bg|border|ring|placeholder|divide|outline|caret|accent|decoration|from|via|to)-(?:(?:${COLOR_FAMILIES.join("|")})-\\d{2,3}|white|black|transparent)\\b`
-);
 
 /** The variants of a focus indicator, kept inside `NoTooltips`: `focusVisibleRing`,
  *  `hasFocusVisibleRing` and `main`'s focus rule on a field stay, since the page's palette holds
@@ -189,7 +159,7 @@ export function offPageColours(
     for (const token of classOf(element)) {
       const { utility, variants } = splitToken(token);
       if (variants.some((variant) => FOCUS_VARIANTS.includes(variant))) continue;
-      if (RAW_COLOR_PATTERN.test(utility)) {
+      if (isRawColorUtility(utility)) {
         offenders.push(`${where} ${token}: a raw colour`);
         continue;
       }
@@ -292,8 +262,12 @@ export const SPEC_ID = "artifact-spec";
 export const DECISIONS_ID = "artifact-decisions";
 export const VERIFICATION_ID = "artifact-verification";
 
+/** An approval as a case writes it for `doc`, which gives it `carries_version` null: the latest
+ *  review of no document these cases draw is a carry. */
+export type UncarriedApproval = Omit<ArtifactApproval, "carries_version">;
+
 /** A document of the issue (`ApprovalSteps.test.tsx`'s `doc`). */
-export function doc(id: string, name: string, approval?: ArtifactApproval): Artifact {
+export function doc(id: string, name: string, approval?: UncarriedApproval): Artifact {
   return {
     created_at: "2026-09-09T00:00:00Z",
     created_by: { id: "alice", kind: "user" },
@@ -307,7 +281,7 @@ export function doc(id: string, name: string, approval?: ArtifactApproval): Arti
     session_id: null,
     slug: name.replace(".", "-"),
     versions: [],
-    ...(approval === undefined ? {} : { approval }),
+    ...(approval === undefined ? {} : { approval: { ...approval, carries_version: null } }),
   };
 }
 

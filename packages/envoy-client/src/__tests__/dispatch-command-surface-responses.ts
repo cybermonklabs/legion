@@ -170,6 +170,7 @@ export function planReviewBody() {
     reason: null,
     ask_id: null,
     kind: "plan_review",
+    carries_version: null,
     created_at: AT,
   };
 }
@@ -188,6 +189,7 @@ export function reviewBody() {
     reason: null,
     ask_id: null,
     kind: "person",
+    carries_version: null,
     created_at: AT,
     content_sha256: null,
     content_sha256_source: null,
@@ -363,10 +365,14 @@ export function stepsBody() {
  *  holds the issue's whole line. Its start, its retro's end, its last end and its close are four
  *  times, and the last end is an hour and a half after the start, as `duration_seconds` counts
  *  it, so a line that printed one of the four in place of another reads differently. Its three
- *  counts of step records differ too, so a line that swapped two of them reads differently. */
+ *  counts of step records differ too, so a line that swapped two of them reads differently. The
+ *  read asks for the issues with a plan or a rating and a limit, so the answer counts them and
+ *  every finished issue: the one issue, of one. */
 export function plansBody() {
   return {
     project: "INFRA",
+    total: 1,
+    finished_total: 1,
     issues: [
       {
         issue: "INFRA-1",
@@ -447,6 +453,20 @@ export function deployBody() {
     source: "route",
     run_attempt: null,
     url: "",
+  };
+}
+
+/** `PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}`: the repository a spec source of its
+ *  project, on the branch the call named. */
+export function specSourceBody(project: string, repo: string, branch: string) {
+  return {
+    project,
+    repo,
+    branch,
+    enabled: true,
+    created_by: actor,
+    created_at: AT,
+    updated_at: AT,
   };
 }
 

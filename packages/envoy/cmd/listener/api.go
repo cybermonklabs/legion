@@ -903,6 +903,14 @@ const senderStampReadTimeout = 1 * time.Second
 // a copy it already held costs nothing, also after the wake, and a publish that sent nothing costs
 // only the wake, if one was reported.
 //
+// Before that count is read, a send under a source one publisher alone writes is refused, with
+// nothing read, reported or stored. Source dispatch is taken only from Dispatch's own verified
+// principal, by the rule a role mark follows (dispatchFieldRefusal), so a listener that names no
+// Dispatch principal takes it from no caller: any other caller's is the 403 naming source. Source
+// github is the 400 naming source from every caller (publisherSourceRefusal). Each is refused once
+// the envelope is built, so this route's line records the refused source, and after the role
+// mark's refusal and the edge's sender rule (edgeSenderRefusal), which answer first.
+//
 // A send carrying role, the role a Dispatch send for a route to a role is sent for, is taken only
 // from Dispatch's own verified principal (refuseRoleMark): any other caller carrying it is the
 // 403 naming the field, before anything is read. Taken, the mark rides the envelope, and the
@@ -911,8 +919,10 @@ const senderStampReadTimeout = 1 * time.Second
 // the role live and answers 202 kept, and with no live holder hands it to the daemon of the role's
 // newest Legion session, finished or not, and answers 200 with that session as recipient
 // (handOffToLegion on the role token), or else keeps it for the role's next live holder and
-// answers 202 kept (handOffOrKeepRoleSend), so the role's message never lands on the subject of a
-// session that no longer holds the role, unless the send asked connected_only, which is the 409 a
+// answers 202 kept when it names a source session, and refuses it 404 with nothing kept when it
+// names none, as each of Dispatch's sends does (handOffOrKeepRoleSend), so the role's message
+// never lands on the subject of a session that no longer holds the role, unless the send asked
+// connected_only, which is the 409 a
 // stopped target gives, with nothing kept. A claim read that did not answer is the bus-unavailable
 // 503, and so is a resolution of the holder it names that did not answer.
 func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
@@ -969,6 +979,23 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if err := item.Validate(); err != nil {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error())
 			return
+		}
+		// Source dispatch and source github are their publishers' own (publisherLanes): a session
+		// reads a message under either as that publisher's. Dispatch's sends carry dispatch, which
+		// is taken from its verified principal alone, as its role mark is; no send carries another
+		// publisher's source. Validate took only a source of the schema's, written exactly, so the
+		// source is read here as it stands.
+		switch item.Source {
+		case "dispatch":
+			if refusal := dispatchFieldRefusal(r, d.dispatchPrincipal, "source"); refusal != "" {
+				record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, "source")
+				return
+			}
+		default:
+			if refusal := publisherSourceRefusal(item.Source); refusal != "" {
+				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, refusal, "source")
+				return
+			}
 		}
 		charge, admitted := d.senderLimit.admit(w, r, record, item)
 		if !admitted {
@@ -1233,7 +1260,8 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 			}
 			conditions.NotRegisteredAfter = millis
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), sendRequestBudget)
+		// Use the listener's clock so a test can hold the request budget open.
+		ctx, cancel := d.clk().WithTimeout(r.Context(), sendRequestBudget)
 		defer cancel()
 		// Whether the delete removes an entry is read before it runs: Delete is idempotent and
 		// EntryDeleted counts a key that was already absent, so neither answer tells a stop from
@@ -1352,19 +1380,37 @@ func refuseDispatchPost(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 }
 
 // publisherLanes are the two lanes of notifications.> that one publisher alone writes, each with
-// the publisher the route's refusal names. The Legion daemon trusts an event on Dispatch's lane
-// as Dispatch's, and it applies a merge and a deciding review from an event on GitHub's lane.
-// The publish deny of every other user's grant refuses a direct publish there
-// (packages/envoy/natsgrant, dispatchLane and githubLane). No grant can refuse a caller of this
-// route on the two listeners whose own user holds a lane: the listener beside envoy-dispatch,
-// which shares Dispatch's user, and the webhook listener. Each publisher writes its lane straight
-// to NATS, so no caller of this route needs either lane.
-var publisherLanes = []struct{ prefix, publisher string }{
-	{bus.DispatchTopicPrefix, "Dispatch"},
-	{contracts.GithubTopicPrefix, "the listener that receives GitHub's webhook"},
+// the source that publisher alone writes under and the publisher the route's refusals name. The
+// Legion daemon trusts an event on Dispatch's lane as Dispatch's, and it applies a merge and a
+// deciding review from an event on GitHub's lane; Envoy's clients show an envelope of source
+// dispatch as Dispatch's delivery and one of source github as GitHub's event
+// (packages/envoy-client's delivery.ts and dispatch-subscribe.ts). The publish deny of every
+// other user's grant refuses a direct publish on either lane (packages/envoy/natsgrant,
+// dispatchLane and githubLane), and no grant reads an envelope's source. No grant can refuse a
+// caller of this route on the two listeners whose own user holds a lane: the listener beside
+// envoy-dispatch, which shares Dispatch's user, and the webhook listener. Each publisher writes
+// its lane straight to NATS, so no caller of this route needs either lane, nor either source but
+// Dispatch for its delivery of a post (refuseDispatchPost, publisherSourceRefusal).
+var publisherLanes = []struct{ prefix, source, publisher string }{
+	{bus.DispatchTopicPrefix, "dispatch", "Dispatch"},
+	{contracts.GithubTopicPrefix, "github", "the listener that receives GitHub's webhook"},
 }
 
-// publishHandler rejects agent-targeted topics (must use /v1/messages/send
+// publisherSourceRefusal is why a message under source, a source one publisher alone writes under
+// (publisherLanes), is refused, or "" for every other source. The source is trimmed as
+// edgeSenderRefusal trims it, so " dispatch " is refused as dispatch is.
+func publisherSourceRefusal(source string) string {
+	source = strings.TrimSpace(source)
+	for _, lane := range publisherLanes {
+		if source == lane.source {
+			return "source " + source + " is refused: only " + lane.publisher + " writes it, and a session reads a message under it as that publisher's own; name source agent, or none"
+		}
+	}
+	return ""
+}
+
+// publishHandler rejects a body under a source one publisher alone writes (publisherSourceRefusal),
+// on every topic, agent-targeted topics (must use /v1/messages/send
 // instead), Dispatch's lane and GitHub's lane (publisherLanes), the Legion wake subject and the
 // listener's own lanes, the kept, resume and takeover ones, and sends the envelope. A role
 // topic is forwarded to its holder, answered once confirmed or when
@@ -1380,8 +1426,9 @@ var publisherLanes = []struct{ prefix, publisher string }{
 // may not ride a dispatch envelope. Every host drops a repeat of any dispatch key
 // (contracts.DedupeKeyNamesTheUpstreamEvent), and Dispatch's outbox keys are
 // sequential (dispatch-<event id>), so a caller that chose one could make a
-// host drop the real event it names. Dispatch itself never needs this route's
-// key: its outbox publishes to the bus directly and its sends go through
+// host drop the real event it names. The one dispatch envelope this route takes is Dispatch's
+// delivery of a post, from Dispatch's own principal (refuseDispatchPost), and Dispatch never needs
+// this route's key: its outbox publishes to the bus directly and its sends go through
 // /v1/messages/send, whose key is the listener's. Like the send route, it answers through record,
 // which writes this route's one line per request with the answer; a confirmed send answers through
 // it too.
@@ -1415,10 +1462,11 @@ var publisherLanes = []struct{ prefix, publisher string }{
 // a send that names no source session, whose copy's expiry no dead letter could report
 // (roleSend.keepTellsNobody): both are answered that 404. The one send that names no source session
 // and is kept is Dispatch's delivery of a post (dispatch_post, refuseDispatchPost), whose copy's
-// end the walk tells Dispatch with an expiry notice instead (bus.KeptCopyDispatchDelivery); a Dispatch
-// of an earlier release sends no post, and its publish is answered that 404 as before, as is
-// every publish of this release's Dispatch to a listener of an earlier release, which ignores the
-// field.
+// end the walk tells Dispatch with an expiry notice instead (bus.KeptCopyDispatchDelivery). A
+// Dispatch of an earlier release sends no post, and its publish under source dispatch is the 400
+// naming source every publish under a publisher's source gets; a publish of this release's
+// Dispatch to a listener of an earlier release, which ignores the field, is answered that 404 as
+// before.
 func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		arrived := time.Now()
@@ -1446,6 +1494,17 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if refusal := edgeSenderRefusal(r, strings.TrimSpace(request.Source), strings.TrimSpace(request.SourceSession)); refusal != nil {
 			record.refuseWith(w, refusal.status, outcomeCapabilityRefused, refusal.body)
 			return
+		}
+		// Source dispatch and source github are their publishers' own (publisherLanes): a session
+		// reads a message under either as that publisher's, so the route takes neither from any
+		// caller, on any topic, before any refusal of the topic. The one publish under source
+		// dispatch it takes is Dispatch's delivery of a post, which refuseDispatchPost took from
+		// Dispatch's own principal alone above.
+		if request.DispatchPost == nil {
+			if refusal := publisherSourceRefusal(request.Source); refusal != "" {
+				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, refusal, "source")
+				return
+			}
 		}
 		if strings.TrimSpace(request.Topic) == "" {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "topic is required", "topic")
@@ -2028,7 +2087,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 		}
 		switch r.URL.Query().Get("view") {
 		case sessionRegistrationView:
-			ctx, cancel := context.WithTimeout(r.Context(), sendRequestBudget)
+			ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), sendRequestBudget)
 			defer cancel()
 			writeSessionRegistration(ctx, w, r, d, sessionID)
 			return
@@ -2042,7 +2101,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 		if includes(r, string(session.Unresponsive)) {
 			accept = notGone
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), sendRequestBudget)
+		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), sendRequestBudget)
 		defer cancel()
 		entry, state, err := liveSessionEntry(ctx, d.clk(), d.sessions, sessionID, roleHolderReadTimeout, accept, d.sessions.Refresh)
 		// At the edge a session of none of the token's projects is answered as one no listener
@@ -2480,7 +2539,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		}
 		var roleWarning string
 		body.Role, roleWarning = d.registry.ClaimedRole(body.Role)
-		ctx, cancel := context.WithTimeout(r.Context(), sendRequestBudget)
+		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), sendRequestBudget)
 		defer cancel()
 		entry, err := d.sessions.Get(body.SessionID)
 		if errors.Is(err, nats.ErrKeyNotFound) {
@@ -2930,7 +2989,7 @@ func roleGetHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		}
 		role, _ := d.registry.ReadRole(name, roles.Valid)
-		ctx, cancel := context.WithTimeout(r.Context(), sendRequestBudget)
+		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), sendRequestBudget)
 		defer cancel()
 		scope := edgeScopeOf(r, nil)
 		result, err := roles.ResolveHolder(ctx, d.registry, roleHolderSessions{d.sessions, d.clk()}, role)
@@ -3662,14 +3721,15 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// consumer calls: each pass's create or update and the repair after the entry
 		// (sendRequestBudget, which says why it is shorter than the client's attempt, or a test's
 		// registrationBudget).
-		budgetEnds := d.clk().Now().Add(d.registrationBudgetOr())
-		ctx, cancel := d.clk().WithDeadline(r.Context(), budgetEnds)
+		clk := d.clk()
+		budgetEnds := clk.Now().Add(d.registrationBudgetOr())
+		ctx, cancel := clk.WithDeadline(r.Context(), budgetEnds)
 		defer cancel()
 		// At the edge each topic the registration names is held to the token's projects, and a
 		// GitHub topic to the repositories their issues resolve to, read fresh for it within this
 		// route's budget, before anything is planned or stored; each plan's topics, the stored
 		// row's among them, are held the same way below (edgeTopicHold).
-		hold := newEdgeTopicHold(r, d.repositories, body.SessionID, logger)
+		hold := newEdgeTopicHold(r, d.repositories, body.SessionID, logger, clk, budgetEnds)
 		topicRefusal, err := hold.refusal(ctx, body.Topics)
 		if err != nil {
 			hold.answerRepositoryOutage(ctx, w, d.registry, d.sessions, machineID, err)
@@ -3959,7 +4019,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				startHandover(*d.delivery, role, runKeptRoleDrain)
 			}
 		}
-		warningCtx, cancelWarnings := context.WithTimeout(ctx, unwiredRepositoryWarningTimeout)
+		warningCtx, cancelWarnings := clock.WithShownTimeout(d.clk(), ctx, unwiredRepositoryWarningTimeout)
 		defer cancelWarnings()
 		warnedRepositories := make(map[string]struct{})
 		for _, topic := range body.Topics {
@@ -4133,11 +4193,11 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 			return
 		}
 		logger.Info("listener unsubscribe", slog.String("session_id", body.SessionID), slog.Any("topics", body.Topics))
-		// The removal runs within sendRequestBudget of the request's own context, as subscribe's
-		// write does, and store work that did not answer is the bus-unavailable 503. The
-		// consumer's filter update after it runs on the same context, as a registration's
-		// consumer calls do, since the client waits for it too.
-		ctx, cancel := context.WithTimeout(r.Context(), sendRequestBudget)
+		// The removal runs within sendRequestBudget on the listener's clock, as subscribe's
+		// write does. Store work that did not answer is the bus-unavailable 503. The
+		// consumer's filter update after it runs within the same request budget, since the
+		// client waits for it too.
+		ctx, cancel := d.clk().WithTimeout(r.Context(), sendRequestBudget)
 		defer cancel()
 		// The role claims released are the ones this process holds, never the whole session's:
 		// a session id names no process, and a second process that resumed this one's id hands

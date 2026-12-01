@@ -1,7 +1,9 @@
 # shellcheck shell=bash disable=SC2154,SC2034 # root, work and evidence are the caller's (lib/rig.sh); the arrays are the caller's to read
-# Dispatch's own identity at the Envoy listener, for a stage proof that runs both, as a deployment
-# gives Dispatch one: a send for a `role:` route carries its role mark, which the listener takes from
-# Dispatch's verified identity alone, and a Dispatch with no identity refuses every such send. It runs
+# Dispatch's own identity at the Envoy listener, for a proof that runs both, as a deployment gives
+# Dispatch one: every send Dispatch makes carries the source dispatch, and a send for a `role:`
+# route its role mark, both of which the listener takes from Dispatch's verified identity alone
+# (ENVOY_DISPATCH_PRINCIPAL). A Dispatch with no identity refuses every send before it calls the
+# listener, and a listener that names no principal refuses every send Dispatch makes. It runs
 # packages/envoy/cmd/dev-oidc-issuer, the local stand-in for a cluster's ServiceAccount token issuer,
 # which writes Dispatch's token into a file and rewrites it before it lapses, as a kubelet rewrites
 # a projected token.

@@ -79,12 +79,23 @@ var ErrNotFound = errors.New("envoy listener: session not found")
 // and every ErrUnavailable say nothing about who holds the role.
 var ErrNoRoleHolder = errors.New("envoy listener: no live session holds the role")
 
-// noRoleHolderError is an ErrNoRoleHolder carrying the listener's own reason as its text, so a
-// caller that records the failure records the words it recorded before.
-type noRoleHolderError struct{ reason string }
+// roleRefusalError preserves the listener's reason and classifies the refusal for errors.Is.
+type roleRefusalError struct {
+	kind   error
+	reason string
+}
 
-func (e noRoleHolderError) Error() string        { return e.reason }
-func (e noRoleHolderError) Is(target error) bool { return target == ErrNoRoleHolder }
+func (e roleRefusalError) Error() string        { return e.reason }
+func (e roleRefusalError) Is(target error) bool { return target == e.kind }
+
+// ErrRoleNotKept reports the listener's 404 to a send marked with a role (SendInput.Role) that
+// kept nothing (listenerwire.CodeRoleNotKept): the role's claim no longer named the send's target,
+// no session holds the role live and no Legion daemon took the message, and the send names no
+// source session, so a kept copy would have ended with no word to anyone. The listener raised the
+// role's wake report, so a released pod may claim the role again, and a send made again then
+// reaches it. Every such error matches it under errors.Is and reads as the listener's own reason,
+// which the delivery attempt records.
+var ErrRoleNotKept = errors.New("envoy listener: a send for a role no session holds live was not kept")
 
 // ErrRefilling reports a list read (Sessions, ListInterests) the listener refused because its
 // copy of the bucket cannot be served yet: it has not completed a read of the bucket, or has not
@@ -248,9 +259,10 @@ type SendInput struct {
 	// The listener stores it on the envelope (contracts.Envelope.Role), so that a different session
 	// that takes the role receives what the holder did not read, and keeps the message for the
 	// role's next holder when the role's claim names another session than the target when the
-	// send arrives (its 202). It takes the mark from Dispatch's own identity alone, so such a send
-	// is made on that identity only (WithAccountTokenFile or WithGoogleIdentity, Send); a client
-	// that presents no identity refuses it (ErrNoListenerIdentity) and logs it at Error.
+	// send arrives (its 202). It takes the mark from Dispatch's own identity alone, as it takes every
+	// send's source dispatch, so a send is made on that identity only (WithAccountTokenFile or
+	// WithGoogleIdentity, Send); a client that presents no identity refuses every send, this one
+	// among them (ErrNoListenerIdentity), and logs it at Error.
 	Role string
 }
 
@@ -395,9 +407,10 @@ func WithHTTPClient(httpClient *http.Client) Option {
 // by its own exp before presenting it, so a token the kubelet did not rewrite in time is never
 // sent to earn a 401 (accountTokenFromFile). A call whose token could not be read, or that the
 // listener answered 401, reads the file again and is made once more (do). It is presented in
-// WithToken's bearer's place, which is then presented only on a call that carries no role mark
-// and whose account token the listener did not take on two tries, and it is what lets a send
-// carry its role mark (SendInput.Role).
+// WithToken's bearer's place, which is then presented only on a call that is no send (a read, an
+// unsubscribe) and whose account token the listener did not take on two tries, and it is what
+// lets a send carry the source dispatch and its role mark (SendInput.Role): a client with neither
+// it nor WithGoogleIdentity makes no send (ErrNoListenerIdentity).
 func WithAccountTokenFile(path string) Option {
 	return func(c *Client) { c.identity = tokenFile(path) }
 }
@@ -489,16 +502,18 @@ func (b windowedBody) Close() error {
 // the call on its identity token. A try whose token could not be presented, or that the listener
 // answered 401, is made once more on a fresh token: the token file read again, where the kubelet
 // rewrites a projected token in place, or a Google token minted again, the refused one dropped
-// (listenerIdentity.forget). A call that still has no token the listener takes is made on the
-// shared token (WithToken), with a WARN line, when the client holds one and the call carries no
-// role mark (marked unset): a listener that does not verify Dispatch's identity yet - one of the
-// release before, still serving while a deploy rolls - takes the shared token, and nothing of such
-// a call needs Dispatch's identity. A marked call - a send for a role (Send) - is never made on the
-// shared token, since the listener takes the role mark from Dispatch's identity alone and a send
-// without it is not copied when the role moves: it ends with the second try's answer, logged at
-// Error, and the delivery records that failure. A 401 is answered before the listener's route runs
-// (cmd/listener, apiAuth), so a try it answered did nothing and the next is no repeat.
-func (c *Client) do(route string, marked bool, build func() (*http.Request, error), transport func(error) error) (*http.Response, error) {
+// (listenerIdentity.forget). A call that still has no token the listener takes ends with the
+// second try's answer, logged at Error, when it is made on Dispatch's identity alone
+// (identityAlone set) or the client holds no shared token. A send (Send) is made on that identity
+// alone: it carries the source dispatch, and a send for a role its role mark, which the listener
+// takes from Dispatch's identity alone, so it is never made on another credential, and the
+// delivery records its failure. Any other call - a read, an unsubscribe - is made on the shared
+// token (WithToken), with a WARN line, where the client holds one: a listener that does not verify
+// Dispatch's identity yet - one of the release before, still serving while a deploy rolls - takes
+// the shared token, and nothing of such a call needs Dispatch's identity. A 401 is answered before
+// the listener's route runs (cmd/listener, apiAuth), so a try it answered did nothing and the next
+// is no repeat.
+func (c *Client) do(route string, identityAlone bool, build func() (*http.Request, error), transport func(error) error) (*http.Response, error) {
 	try := func(shared bool) (*http.Response, error) {
 		request, err := build()
 		if err != nil {
@@ -522,9 +537,9 @@ func (c *Client) do(route string, marked bool, build func() (*http.Request, erro
 	if response, err = try(false); !identityNotTaken(response, err) {
 		return response, err
 	}
-	if marked || c.apiToken == "" {
+	if identityAlone || c.apiToken == "" {
 		c.logger.Error("dispatch: the Envoy listener did not take Dispatch's identity token on two tries, so the call is not made on any other credential",
-			"route", route, "role_mark", marked, "refusal", identityRefusal(response, err))
+			"route", route, "identity_alone", identityAlone, "refusal", identityRefusal(response, err))
 		return response, err
 	}
 	closeBody(response)
@@ -771,7 +786,7 @@ func (c *Client) lapsedRoleHolder(ctx context.Context, response *http.Response) 
 	}
 	err := listenerRefusal(response, refusal.Error)
 	if roleholder.IsNoHolderReason(string(refusal.Reason)) && !errors.Is(err, ErrUnavailable) {
-		return Session{}, noRoleHolderError{reason: err.Error()}
+		return Session{}, roleRefusalError{kind: ErrNoRoleHolder, reason: err.Error()}
 	}
 	return Session{}, err
 }
@@ -994,13 +1009,14 @@ func (input SendInput) EnvelopeMessage() contracts.Message {
 // reason alone (listenerResponseError). A send for a role (SendInput.Role) that the listener kept
 // for the role's next holder is its 202, which names the kept copy (keptSend).
 //
-// A send for a role carries its role mark, which the listener takes from Dispatch's own identity
-// alone, so it is made on that identity and never on the shared token (do, marked): a send the
-// listener's authentication refused on two tries fails here, naming the role, and the delivery
-// records it. A client that presents no identity (neither WithAccountTokenFile nor
-// WithGoogleIdentity) cannot mark the send, so it refuses it (ErrNoListenerIdentity, logged at Error)
-// rather than make it unmarked: the session that takes the role from the target would not
-// receive an unmarked one.
+// Every send carries the source dispatch (sendSource), and a send for a role its role mark, which
+// the listener takes from Dispatch's own identity alone, so every send is made on that identity
+// and never on the shared token (do, identityAlone): a send the listener's authentication refused
+// on two tries fails here, naming the send, and the delivery records it. A client that presents no
+// identity (neither WithAccountTokenFile nor WithGoogleIdentity) refuses every send before any
+// listener call (ErrNoListenerIdentity, logged at Error): the listener refuses the source dispatch
+// from every other credential, and a send for a role made unmarked would not reach the session
+// that takes the role from the target.
 func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) {
 	message := input.EnvelopeMessage()
 	send := listenerwire.SendRequest{
@@ -1023,11 +1039,10 @@ func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) 
 		}
 		send.ExpectsReply = expectsReply
 	}
-	marked := input.Role != ""
-	if marked && !c.presentsIdentity() {
-		err := fmt.Errorf("%w (a send for role %s to %s)", ErrNoListenerIdentity, input.Role, input.TargetSession)
-		c.logger.Error("dispatch: a send for a role is refused: this Dispatch presents no identity to the Envoy listener",
-			"role", input.Role, "target_session", input.TargetSession, "error", err.Error())
+	if !c.presentsIdentity() {
+		err := fmt.Errorf("%w (%s)", ErrNoListenerIdentity, input.described())
+		c.logger.Error("dispatch: a send is refused: this Dispatch presents no identity to the Envoy listener",
+			"target_session", input.TargetSession, "role", input.Role, "error", err.Error())
 		return SendResult{}, err
 	}
 	send.Role = input.Role
@@ -1044,7 +1059,7 @@ func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) 
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 		WroteRequest: func(info httptrace.WroteRequestInfo) { written.Store(info.Err == nil) },
 	})
-	response, err := c.do("POST /v1/messages/send", marked, func() (*http.Request, error) {
+	response, err := c.do("POST /v1/messages/send", true, func() (*http.Request, error) {
 		written.Store(false)
 		request, err := http.NewRequestWithContext(
 			ctx, http.MethodPost, c.baseURL+"/v1/messages/send", bytes.NewReader(encoded),
@@ -1067,9 +1082,9 @@ func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) 
 	switch {
 	case response.StatusCode == http.StatusAccepted:
 		return keptSend(response)
-	case marked && response.StatusCode == http.StatusUnauthorized:
-		return SendResult{}, fmt.Errorf("%w: POST /v1/messages/send for role %s: the listener refused Dispatch's identity token (ENVOY_ACCOUNT_TOKEN_FILE or ENVOY_ACCOUNT_GOOGLE_AUDIENCE) on two tries, and a send for a role is made on that identity alone; the listener verifies it with its ENVOY_OIDC_ISSUER/ENVOY_OIDC_AUDIENCE or ENVOY_OIDC_GOOGLE_AUDIENCE/ENVOY_OIDC_GOOGLE_ACCOUNTS and takes the role mark from ENVOY_DISPATCH_PRINCIPAL alone: %w",
-			ErrUnavailable, input.Role, listenerResponseError(response))
+	case response.StatusCode == http.StatusUnauthorized:
+		return SendResult{}, fmt.Errorf("%w: POST /v1/messages/send (%s): the listener refused Dispatch's identity token (ENVOY_ACCOUNT_TOKEN_FILE or ENVOY_ACCOUNT_GOOGLE_AUDIENCE) on two tries, and every send is made on that identity alone; the listener verifies it with its ENVOY_OIDC_ISSUER/ENVOY_OIDC_AUDIENCE or ENVOY_OIDC_GOOGLE_AUDIENCE/ENVOY_OIDC_GOOGLE_ACCOUNTS and takes the source dispatch and the role mark from ENVOY_DISPATCH_PRINCIPAL alone: %w",
+			ErrUnavailable, input.described(), listenerResponseError(response))
 	case response.StatusCode != http.StatusOK:
 		return SendResult{}, listenerResponseError(response)
 	}
@@ -1081,6 +1096,14 @@ func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) 
 		EnvelopeID: answer.EventID, Recipient: answer.Recipient, Duplicate: answer.Duplicate,
 		State: answer.State,
 	}, nil
+}
+
+// described names a send in the errors Send reports: its target, and its role where it has one.
+func (input SendInput) described() string {
+	if input.Role == "" {
+		return "a send to " + input.TargetSession
+	}
+	return "a send for role " + input.Role + " to " + input.TargetSession
 }
 
 // keptSend reads the send route's 202, a send for a role the listener kept for the role's next
@@ -1122,8 +1145,9 @@ func sendTransportError(err error, requestWritten bool) error {
 // 408, so each is "ask again" rather than the listener's verdict on the request. Any other status
 // with a JSON reason is that reason alone, which a delivery records and a person reads verbatim
 // ("no live session <id>", "message is required", "unauthorized"). The reason is kept on the
-// unavailable error too, for the same reader. Any other status without one is ErrUnavailable
-// alone: the listener answered, and asking again repeats it.
+// unavailable error too, for the same reader. A send's 404 whose code says a marked send kept
+// nothing (listenerwire.CodeRoleNotKept) is ErrRoleNotKept, its text that same reason. Any other
+// status without one is ErrUnavailable alone: the listener answered, and asking again repeats it.
 func listenerResponseError(response *http.Response) error {
 	var body listenerwire.APIError
 	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
@@ -1131,6 +1155,9 @@ func listenerResponseError(response *http.Response) error {
 	}
 	if response.StatusCode == http.StatusServiceUnavailable && body.Code == listenerwire.CodeMaybeStored {
 		return unreachable(fmt.Errorf("%w: %w: listener returned %d: %s", ErrUnavailable, ErrStoreUnconfirmed, response.StatusCode, body.Error))
+	}
+	if response.StatusCode == http.StatusNotFound && body.Code == listenerwire.CodeRoleNotKept && body.Error != "" {
+		return roleRefusalError{kind: ErrRoleNotKept, reason: body.Error}
 	}
 	return listenerRefusal(response, body.Error)
 }

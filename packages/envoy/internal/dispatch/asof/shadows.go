@@ -40,6 +40,7 @@ var shadows = [...]shadow{
 	{Table: "artifact_reviews", Definition: createdByTheCut("artifact_reviews")},
 	{Table: "check_results", Definition: createdByTheCut("check_results")},
 	{Table: "check_result_retractions", Definition: createdByTheCut("check_result_retractions")},
+	{Table: "graph_tuples", Definition: graphTuplesShadow},
 }
 
 // ShadowedTables are the names of the shadowed tables, in the order Shadows writes them.
@@ -57,6 +58,12 @@ func ShadowedTables() []string {
 // change here. These writers change such a row after its insert, and the row as it stands is
 // right at the cut too:
 //   - artifact_reviews.event_seq: the transaction of the review's insert writes it (docs.QueueReview).
+//   - artifact_reviews.carries_version: the back-fill 20261130181734 writes it, with no event, into
+//     a review written before migration 20261130181700, which left it null. Every later review
+//     holds it from its insert, which names it (docs.QueueReview) or, an insert of the release
+//     before, which names none, takes it from that migration's insert trigger. Each writes the
+//     version the review's carry followed, or nothing, and a carry was a carry from its insert,
+//     so the row as it stands is right at every cut.
 //   - artifact_versions.accepted_from: the transaction that inserts the version writes it, the
 //     accept of a suggestion (api/comment_actions.go).
 //   - artifact_versions.summary and renamed_by_delete: the delete of a comment renames the version
@@ -76,6 +83,19 @@ func createdByTheCut(table string) func(cut string) string {
 	return func(cut string) string {
 		return "select * from public." + table + " where created_at <= " + cut
 	}
+}
+
+// graphTuplesShadow is the shadow of graph_tuples: no row, at every cut, since a read at a cut
+// takes no fact off a tuple. It takes each ask's answer state off the asks shadow, which names no
+// ask node (asksShadow's node_kind, which says why the tuples cannot give that state), so a
+// statement that reads an ask's node behind its row's node_kind reads no tuple at a cut; and no
+// other read at a cut reads the store. With no row here, that holds of every statement that names
+// graph_tuples at a cut, a later one that reads a tuple included: it reads no tuple, never the
+// present store. A statement that names public.graph_tuples reads the present store outside the
+// shadows, which the relation inventory test of the shadows refuses, since neither
+// MachineryTables nor CutReadTables lists the table.
+func graphTuplesShadow(string) string {
+	return "select * from public.graph_tuples where false"
 }
 
 // sqlList is values as a SQL list of string literals, such as ('a', 'b'). Each value is a

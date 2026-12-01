@@ -11,15 +11,7 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { artifact as specDocument } from "../../__tests__/proof-document";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
-import type {
-  Actor,
-  Artifact,
-  ArtifactApproval,
-  ArtifactReview,
-  Ask,
-  Priorities,
-  Subscriber,
-} from "../../api/types";
+import type { Actor, Artifact, ArtifactReview, Ask, Priorities, Subscriber } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { MultiSelect } from "../../components/MultiSelect";
 import { LabelPill, Pill, StatusPill } from "../../components/Pill";
@@ -41,6 +33,7 @@ import {
   secondaryButtonCompact,
   textMutedOnSurface,
 } from "../../theme/classes";
+import { isRawColorUtility } from "../../theme/raw-color-pattern";
 import { ComponentPicker } from "../architecture/ComponentPicker";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { ConnectionDot } from "../doc/ConnectionDot";
@@ -86,7 +79,6 @@ import {
   openAsk,
   priorities,
   proofDocument,
-  RAW_COLOR_PATTERN,
   SPEC_ID,
   STALLED_SESSION,
   type Surface,
@@ -95,6 +87,7 @@ import {
   splitToken,
   threadOf,
   tokens,
+  type UncarriedApproval,
   undraw,
 } from "./shared-controls-fixture";
 
@@ -165,6 +158,7 @@ const reviews: ArtifactReview[] = [
     actor: { id: "alice", kind: "user" },
     artifact_id: "artifact-notes",
     ask_id: null,
+    carries_version: null,
     content_sha256: null,
     content_sha256_source: null,
     created_at: "2026-09-10T00:00:00Z",
@@ -178,6 +172,7 @@ const reviews: ArtifactReview[] = [
     actor: { id: "bob", kind: "user" },
     artifact_id: "artifact-notes",
     ask_id: null,
+    carries_version: null,
     content_sha256: null,
     content_sha256_source: null,
     created_at: "2026-09-11T00:00:00Z",
@@ -340,8 +335,8 @@ function answerDefaults(): void {
 /** The document the approval chips speak for. */
 const notes = doc("artifact-notes", "notes.md");
 
-function notesWith(approval: ArtifactApproval): Artifact {
-  return { ...notes, approval };
+function notesWith(approval: UncarriedApproval): Artifact {
+  return { ...notes, approval: { ...approval, carries_version: null } };
 }
 
 /** The gate's steps as Details draws them: the spec waits on a request for its version 1, the
@@ -2324,7 +2319,7 @@ function pageLook(className: string): PageLook | undefined {
   for (const token of tokens(className)) {
     const { utility, variants } = splitToken(token);
     if (variants.some((variant) => FOCUS_VARIANTS.includes(variant))) continue;
-    if (RAW_COLOR_PATTERN.test(utility)) return undefined;
+    if (isRawColorUtility(utility)) return undefined;
     const colour = /^(bg|text)-(.+)$/.exec(utility);
     if (colour?.[2] === undefined || !Object.hasOwn(PAGE_COLORS, colour[2])) continue;
     (colour[1] === "bg" ? bg : text).set(variants.join(":"), colour[2]);

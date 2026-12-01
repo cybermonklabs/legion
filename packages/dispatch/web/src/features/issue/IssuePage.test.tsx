@@ -2581,7 +2581,7 @@ test("IssuePage keeps state actions available while approval awaits", async () =
     artifacts: [
       {
         ...issue.artifacts[0],
-        approval: { latest_version: 1, state: "awaiting" },
+        approval: { carries_version: null, latest_version: 1, state: "awaiting" },
       },
     ],
   });
@@ -2642,7 +2642,7 @@ test("IssuePage draws a gated root issue's steps where the header's one chip sat
     artifacts: [
       {
         ...issue.artifacts[0],
-        approval: { latest_version: 1, state: "awaiting" },
+        approval: { carries_version: null, latest_version: 1, state: "awaiting" },
       },
     ],
   });
@@ -2722,7 +2722,7 @@ test("IssuePage keeps the primary document's chip when no gated step reviews it"
     artifacts: [
       {
         ...issue.artifacts[0],
-        approval: { latest_version: 1, state: "awaiting" },
+        approval: { carries_version: null, latest_version: 1, state: "awaiting" },
       },
     ],
   });
@@ -2819,7 +2819,7 @@ test("IssuePage keeps an unrequested draft approval passive", async () => {
     artifacts: [
       {
         ...issue.artifacts[0],
-        approval: { latest_version: 1, state: "draft" },
+        approval: { carries_version: null, latest_version: 1, state: "draft" },
       },
     ],
   });

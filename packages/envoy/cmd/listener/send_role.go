@@ -43,7 +43,8 @@ func refuseRoleMark(w http.ResponseWriter, r *http.Request, d *listenerDeps, rec
 // none, is a role that moved between Dispatch's resolution and this send, and the message is the
 // role's (handOffOrKeepRoleSend): it is kept for the session that holds the role live, and with no
 // live holder it is handed to the daemon of the role's newest Legion session or kept for the
-// role's next live holder, as a role publish that finds no live holder is - unless the send asked
+// role's next live holder, as a role publish that finds no live holder is, or, naming no source
+// session, refused 404 with nothing kept, as such a publish is - unless the send asked
 // connected_only, for a session running now, which is the 409 a stopped target gives, with nothing
 // kept, since a message kept for the role would reach another session at a later time. A claim
 // read that failed is its 503, or the unreadable claim's answer (refuseRoleClaimRead). sender is
@@ -85,16 +86,18 @@ func refuseRoleClaimRead(w http.ResponseWriter, record *requestRecord, role stri
 
 // dispatchFieldRefusal is why a request carrying field, a field the listener takes from Dispatch
 // alone, is refused, or "" for one this listener takes it from: a request whose identity token
-// proved dispatchPrincipal, Dispatch's own (ENVOY_DISPATCH_PRINCIPAL, verifiedPrincipal). Two
+// proved dispatchPrincipal, Dispatch's own (ENVOY_DISPATCH_PRINCIPAL, verifiedPrincipal). Three
 // fields are taken so. A send's role mark (listenerwire.SendRequest.Role) decides who receives
 // the message once the role moves - the listener copies a marked message to the role's next
 // holder, and keeps one whose role moved before it arrived. A role publish's Dispatch post
 // (listenerwire.PublishRequest.DispatchPost, refuseDispatchPost) has the listener keep a message
 // that names no source session and tell Dispatch the end of its copy's hour, which settles a
-// person's delivery attempt. So each is taken from Dispatch's verified identity alone, and never
-// from the body's source, which is the caller's own word. Every other caller is refused: a
-// session's broker token, the shared token, another service's identity token, no credential, and
-// any caller of a listener that names no Dispatch principal.
+// person's delivery attempt. A send's source dispatch (sendHandler) has the session read the
+// message as Dispatch's own delivery, a person's message or comment among them. So each is taken
+// on Dispatch's verified identity alone, never on what the body, the caller's own word, says of
+// who sent it. Every other caller is refused: a session's broker token, the shared token,
+// another service's identity token, no credential, and any caller of a listener that names no
+// Dispatch principal.
 func dispatchFieldRefusal(r *http.Request, dispatchPrincipal, field string) string {
 	if dispatchPrincipal == "" {
 		return field + " is taken from Dispatch's own principal alone, and this listener names none (ENVOY_DISPATCH_PRINCIPAL)"
@@ -138,7 +141,15 @@ func dispatchFieldRefusal(r *http.Request, dispatchPrincipal, field string) stri
 // under the same key, and the hand-off's MsgId stores that message once. The hand-off costs the
 // sender what its publish stored (senderCharge.published), and raises no wake report: the daemon
 // decides what wakes the agent. Every other role's message - a role the registry holds no entry
-// for, a project that does not answer - is kept (keepRoleSend).
+// for, a project that does not answer - is kept (keepRoleSend), but one that names no source
+// session (bus.KeptCopyUnanswered), as each of Dispatch's sends does: its kept copy would end at
+// its hour with no dead letter and no expiry notice to anyone, so it keeps nothing and is answered
+// the 404 a role publish that names no source session gets from a role with no live holder
+// (roleSend.noHolder), recorded role_no_source_session (requestRecord.refuseRoleSendNoSourceSession),
+// with the resolution's reason and holder fields and the code listenerwire.CodeRoleNotKept.
+// A message for a role that a session holds live is kept for that holder
+// whether or not it names a source session, as above, and so is one that names one, which the
+// walk sends a dead letter when its hour ends.
 //
 // Every message that is kept raises the role's wake report first: a role released with its pod is
 // brought back only by the wake, and the daemons decide what a wake of a role whose holder is live
@@ -146,18 +157,21 @@ func dispatchFieldRefusal(r *http.Request, dispatchPrincipal, field string) stri
 // (senderCharge). Before the wake the route asks whether the bus would refuse the keep before it
 // sent anything, because the deployed stream, as the listener's client last read its subjects,
 // does not capture the role's kept lane (keptLaneRefusal), and answers such a refusal the not-sent
-// 503 recorded subject_not_deployed, with no wake reported and nothing kept or charged.
+// 503 recorded subject_not_deployed, with no wake reported and nothing kept or charged. A send
+// refused for naming no source session raises the wake too, as the publish route's refusal does:
+// the wake brings back a released pod, and Dispatch's next send of the attempt reaches it once it
+// has claimed the role again.
 func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target, holder string) {
-	live := false
+	result := roles.Resolution{State: roles.Unclaimed}
 	if holder != "" {
 		resolved, err := resolveRoleHolderFromLeaders(ctx, d, item.Role)
 		if err != nil {
 			refuseRoleClaimRead(w, record, item.Role, err)
 			return
 		}
-		holder, live = resolved.Holder, resolved.State == roles.Live
+		result, holder = resolved, resolved.Holder
 	}
-	if !live {
+	if result.State != roles.Live {
 		handed, duplicate, err := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
 			roleToken: item.Role, stampSender: true,
 			optedOut: optedOutOfHandoff(request.MessageBody),
@@ -168,6 +182,12 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 		}
 		if handed != nil {
 			record.accept(w, handedOffSendResponse(*item, request.ExpectsReply, handed, duplicate))
+			return
+		}
+		if bus.ClassifyKeptCopy(*item) == bus.KeptCopyUnanswered {
+			reportRoleWake(d, d.delivery.logger, item.Role)
+			charge.woke()
+			record.refuseRoleSendNoSourceSession(w, item.Role, result)
 			return
 		}
 	}

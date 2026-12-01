@@ -13,7 +13,9 @@
 # session cannot park a root that waits on a person, and tree 5 keeps waiting. Tree 3 is parked
 # with the hold mark and answered while no controller runs, and the next controller's start walk
 # re-admits it. The rig is Stage 3's (stage3-devbox-workflow.sh), copied: nothing here reads
-# production, and no tree reaches a pull request.
+# production, and no tree reaches a pull request. Its listener names Dispatch's principal and
+# Dispatch presents its identity there (lib/dispatch-identity.sh), as a deployment gives it one,
+# since the listener takes every send's source dispatch from that principal alone.
 #
 # Run it as `bash scripts/e2e/parked-decision-devbox.sh` from the operator's own Oh My Pi session;
 # `--help` prints the inputs and the checkpoints. scripts/e2e/README.md, "parked-decision-devbox.sh",
@@ -140,6 +142,8 @@ fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
 . "$root/scripts/e2e/lib/workflow.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/leftovers.sh
 . "$root/scripts/e2e/lib/leftovers.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
+. "$root/scripts/e2e/lib/dispatch-identity.sh"
 
 tm() { tmux -L "$tmux_server" "$@"; }
 
@@ -153,13 +157,15 @@ collect_transcripts() {
 
 # remove_run_branches closes the open pull request on legion/<tree> and deletes that branch on the
 # smoke repository, for each tree of the run (the daemon makes the branch at admission,
-# daemon/outbox.go). It makes no gh call unless require_proof_human passed: a refused run's gh acts
-# as someone else.
+# daemon/outbox.go). A fork's pull request on a branch of that name is not the run's
+# (isCrossRepository), and stays open. It makes no gh call unless require_proof_human passed: a
+# refused run's gh acts as someone else.
 remove_run_branches() {
   local issue number
   [ -n "$proof_human" ] || return 0
   for issue in $tree1 $tree2 $tree3 $tree4 $tree5; do
-    number=$(timeout 60 gh -R "$repo" pr list --head "legion/$issue" --state open --json number --jq '.[0].number // empty' 2>/dev/null) || number=
+    number=$(timeout 60 gh -R "$repo" pr list --head "legion/$issue" --state open --json number,isCrossRepository \
+      --jq 'map(select(.isCrossRepository == false)) | .[0].number // empty' 2>/dev/null) || number=
     if [ -n "$number" ]; then
       timeout 60 gh -R "$repo" pr close "$number" --comment "Closed by the parked-decision run that opened it, at its teardown." >/dev/null 2>&1 &&
         note "closed the run's open pull request $repo#$number (legion/$issue)"
@@ -183,6 +189,7 @@ cleanup() {
   stop_pid "$daemon_pid"
   stop_pid "$dispatch_pid"
   stop_pid "$listener_pid"
+  stop_pid "$dispatch_identity_issuer_pid"
   stop_pid "$daemon_keeper_pid"
   stop_pid "$dispatch_keeper_pid"
   TMUX_TMPDIR="$work/tmux" tmux -L "legion-$ptoken" kill-server >/dev/null 2>&1 || true
@@ -232,7 +239,8 @@ start_listener() {
   ENVOY_API_TOKEN="$token" ENVOY_LISTEN_HOST=127.0.0.1 \
     ENVOY_MACHINE_ID="legion-e2e-pd-$$" NATS_URLS="nats://127.0.0.1:$port_nats" \
     start_held listener port_listener ENVOY_LISTEN_FD --env 'PORT={port}' -- \
-    env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" "$work/envoy-listener"
+    env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" \
+    "${dispatch_identity_listener_env[@]}" "$work/envoy-listener"
   await_start listener "$listener_pid" 60 "the Envoy listener to answer /v1/sessions" \
     curl -fsS -H "@$work/envoy-auth-header" "http://127.0.0.1:$port_listener/v1/sessions"
 }
@@ -256,7 +264,8 @@ start_dispatch() {
     start_kept dispatch dispatch_keeper DISPATCH_LISTEN_FD \
     --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- \
     env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" \
-    HOME="$work/dispatch-home" XDG_CONFIG_HOME="$work/dispatch-home/.config" "$work/envoy-dispatch"
+    HOME="$work/dispatch-home" XDG_CONFIG_HOME="$work/dispatch-home/.config" "${dispatch_identity_dispatch_env[@]}" \
+    "$work/envoy-dispatch"
   await_start dispatch "$dispatch_pid" 60 "the scratch Dispatch server" \
     curl -fsS --max-time 5 "http://127.0.0.1:$port_dispatch/api/v1"
   dispatch_base="http://127.0.0.1:$port_dispatch"
@@ -740,6 +749,7 @@ docker run -d --name "$nats_container" --cpus 1 --memory 512m -p "127.0.0.1::422
 port_nats=$(docker port "$nats_container" 4222/tcp | sed -n '1s/.*://p')
 [ -n "$port_nats" ] || fail "docker assigned NATS no host port"
 until_true 60 "NATS to be ready" sh -c "docker logs '$nats_container' 2>&1 | grep -q 'Server is ready'"
+dispatch_identity_start
 start_listener
 start_dispatch
 dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Parked decision proof $project" '{key:$key,name:$name}')" >/dev/null
@@ -1085,13 +1095,14 @@ tm kill-server >/dev/null 2>&1 || true
 stop_pid "$daemon_pid"
 stop_pid "$dispatch_pid"
 stop_pid "$listener_pid"
+stop_pid "$dispatch_identity_issuer_pid"
 stop_pid "$daemon_keeper_pid"
 stop_pid "$dispatch_keeper_pid"
 TMUX_TMPDIR="$work/tmux" tmux -L "legion-$ptoken" kill-server >/dev/null 2>&1 || true
 # The panes are gone; what their sessions started detached is not (stop_agent_daemons).
 stop_agent_daemons || fail "the run's Oh My Pi broker sessions could not be read, so they were not stopped"
 # Still running is still the process recorded at its start: a pid another process took since is not.
-for pid in $daemon_pid $dispatch_pid $listener_pid $daemon_keeper_pid $dispatch_keeper_pid; do
+for pid in $daemon_pid $dispatch_pid $listener_pid $dispatch_identity_issuer_pid $daemon_keeper_pid $dispatch_keeper_pid; do
   [ -z "${started_at[$pid]:-}" ] || [ "$(proc_start "$pid")" != "${started_at[$pid]}" ] || fail "process $pid still runs"
 done
 docker rm -f "$pg_container" "$nats_container" >/dev/null

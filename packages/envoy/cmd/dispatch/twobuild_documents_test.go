@@ -135,6 +135,9 @@ type manifestType struct {
 	Name       string                       `json:"name"`
 	Content    string                       `json:"content"`
 	Attributes map[string]manifestAttribute `json:"attributes"`
+	// Parents are the typed blocks this type stands in, at the end of that block's own content; a
+	// type that names none is a block of its own wherever a block stands.
+	Parents []string `json:"parents"`
 }
 
 // blockManifest is a build's pmdoc/schema/blocks.json.
@@ -519,11 +522,12 @@ func corpusFiles(t *testing.T, dir string) []string {
 // X's own corpus: a document created on X answers /text on Y and takes an append edit there, and X
 // then renders it as its first render with the appended paragraph after it; on Y, a document socket
 // opened with X's page parameters is admitted writable, its room answers its sync step 1, and it
-// is still open once every socket's room has answered. A version X wrote holding
-// every typed block of X's manifest is approved, the answer to its decision block makes Y write the
-// next version, and the approval is carried to it. A body holding every reference form of X's
-// text/testdata that Y's own table holds too keeps its refs rows after Y rewrites it, but for the
-// edges a Y from before the unknown-kind guard drops, which it logs (requireRefsKept); a body
+// is still open once every socket's room has answered. A version X wrote holding every typed
+// block X creates and Y reads is approved, the answer to its decision block makes Y write the
+// next version, and the approval is carried to it: Y's version keeps each block X wrote, those Y
+// reads but does not create yet included (typedBlocksMarkdown). A body holding every reference form
+// of X's text/testdata that Y's own table holds too keeps its refs rows after Y rewrites it, but for
+// the edges a Y from before the unknown-kind guard drops, which it logs (requireRefsKept); a body
 // holding the forms only X's table holds has every row X wrote back, its blocks' edges included,
 // within two block-index intervals of Y's rewrite (requireWriterOnlyReferencesBack). Where Y reads
 // no tab address and X does, each trigger that owes X a document Y re-indexed is shown needed on
@@ -687,22 +691,76 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 // typedBlockID is the block id the typed-block document gives each typed block: tb-<type name>.
 func typedBlockID(name string) string { return "tb-" + name }
 
-// typedBlocksMarkdown is a document holding one block of every typed block both manifests
-// declare, each with its id and every attribute a writer sets at its default. A decision block
-// (the ask type) is given two choices, First and Second. A type only the writer's manifest
-// declares is left out: the reader could not read such a document at all, which is the point of
-// the manifest's own staging tests and not of this row, which is about what both builds read.
-func typedBlocksMarkdown(t *testing.T, manifest, reader blockManifest) string {
+// typedBlocksMarkdown is a document holding one block of every typed block the writer creates and
+// the reader reads, each with its id and every attribute the writer creates and the reader reads
+// that a writer sets at its default. The reader's build reads the document and writes its next
+// version when it takes the answer to a decision block. A decision block (the ask type) is given
+// two choices, First and Second. A build creates an element its manifest declares at a
+// creatable_since no later than the manifest's version, and reads one its manifest declares at a
+// since no later than that version, so what is written is read off both manifests, whichever
+// commit each build is.
+//
+// An element the reader reads but does not create yet is written too. A build refuses a write that
+// creates an element it reads but does not create yet, and not a write that keeps such an element
+// the document already holds (pmdoc's refuseUncreatable), so the reader's next version keeps what
+// the writer wrote. That is the order of releases this row exists for, where one release reads an
+// element before the next creates it: a build reads the decision and the reading at its version V
+// and creates them from V+1, so a writer at V+1 writes them for a reader at V. An element the
+// writer does not create, or the reader does not read, is left out: the writer would refuse the
+// create, or the reader could not read the document at all, which is the point of the manifest's
+// own staging tests and not of this row.
+//
+// Where each block stands is the manifest's to say. A type that names no parents is a block of
+// the document's own, in manifest order. A type that names parents, as the reading names the
+// decision and the ask, stands only at the end of a block of one of them, so it is written there:
+// in the block of the first of its parents the document writes, after that block's own content,
+// in manifest order among that parent's other such types. A parent's fence is one colon longer
+// than the longest fence inside it, which is how markdown closes the inner block before the outer
+// one. A type none of whose parents the document writes fails the test, as does one the document
+// reaches through no block of its own. So a document of types that name no parents, as every
+// manifest before the reading's is, is each type's three-colon block in manifest order, under the
+// document's heading.
+func typedBlocksMarkdown(t *testing.T, writer, reader blockManifest) string {
 	t.Helper()
-	blocks := []string{"# Every typed block\n"}
-	for _, typed := range manifest.Types {
-		if !slices.ContainsFunc(reader.Types, func(other manifestType) bool { return other.Name == typed.Name }) {
+	byWriter, byReader := writer.declared(), reader.declared()
+	// name is a key of blockManifest.declared.
+	writerCreatesReaderReads := func(name string) bool {
+		writing, writerDeclares := byWriter[name]
+		reading, readerDeclares := byReader[name]
+		_, creatableSince := writing.numbers()
+		since, _ := reading.numbers()
+		return writerDeclares && readerDeclares && creatableSince <= writer.Version && since <= reader.Version
+	}
+	var written []manifestType
+	for _, typed := range writer.Types {
+		if writerCreatesReaderReads(typed.Name) {
+			written = append(written, typed)
+		}
+	}
+	// own are the types written as blocks of the document's own, and inside the types written at
+	// the end of each parent's block.
+	var own []manifestType
+	inside := map[string][]manifestType{}
+	for _, typed := range written {
+		if len(typed.Parents) == 0 {
+			own = append(own, typed)
 			continue
 		}
+		at := slices.IndexFunc(typed.Parents, writerCreatesReaderReads)
+		if at < 0 {
+			t.Fatalf("the %s block stands only at the end of a block of %q, none of which the writer (version %d) creates and the reader (version %d) reads; teach typedBlocksMarkdown where to write it", typed.Name, typed.Parents, writer.Version, reader.Version)
+		}
+		inside[typed.Parents[at]] = append(inside[typed.Parents[at]], typed)
+	}
+	placed := 0
+	// block is typed's block, the blocks inside it included, and the length of its fence.
+	var block func(typed manifestType) (string, int)
+	block = func(typed manifestType) (string, int) {
+		placed++
 		attributes := []string{"#" + typedBlockID(typed.Name)}
 		for _, name := range slices.Sorted(maps.Keys(typed.Attributes)) {
 			attribute := typed.Attributes[name]
-			if attribute.Server || len(attribute.Default) == 0 {
+			if attribute.Server || len(attribute.Default) == 0 || !writerCreatesReaderReads(typed.Name+"."+name) {
 				continue
 			}
 			var value any
@@ -733,7 +791,22 @@ func typedBlocksMarkdown(t *testing.T, manifest, reader blockManifest) string {
 				t.Fatalf("the harness writes no %q content, as the %s block takes; teach typedBlocksMarkdown to write it", token, typed.Name)
 			}
 		}
-		blocks = append(blocks, ":::"+typed.Name+"{"+strings.Join(attributes, " ")+"}\n"+strings.Join(content, "\n\n")+"\n:::\n")
+		fence := 3
+		for _, child := range inside[typed.Name] {
+			markdown, childFence := block(child)
+			content = append(content, strings.TrimSuffix(markdown, "\n"))
+			fence = max(fence, childFence+1)
+		}
+		colons := strings.Repeat(":", fence)
+		return colons + typed.Name + "{" + strings.Join(attributes, " ") + "}\n" + strings.Join(content, "\n\n") + "\n" + colons + "\n", fence
+	}
+	blocks := []string{"# Every typed block\n"}
+	for _, typed := range own {
+		markdown, _ := block(typed)
+		blocks = append(blocks, markdown)
+	}
+	if placed != len(written) {
+		t.Fatalf("the document reaches %d of the %d typed blocks the writer (version %d) creates and the reader (version %d) reads: a type whose parents stand only inside one another is in no block of the document's own; teach typedBlocksMarkdown where to write it", placed, len(written), writer.Version, reader.Version)
 	}
 	return strings.Join(blocks, "\n")
 }
@@ -745,7 +818,11 @@ type servedReview struct {
 	Actor   model.Actor `json:"actor"`
 }
 
-func requireApprovalCarriedAcrossBuilds(t *testing.T, writer, reader documentSide, project string) {
+// requireApprovalCarriedAcrossBuilds has the writer create a version holding every typed block of
+// its manifest and approve it, and the reader answer its decision block, which writes the next
+// version and carries the approval to it in the approver's name. It answers the document, the
+// version approved and the version the approval was carried to.
+func requireApprovalCarriedAcrossBuilds(t *testing.T, writer, reader documentSide, project string) (artifactID string, approved, carried int) {
 	if !slices.ContainsFunc(writer.manifest.Types, func(typed manifestType) bool { return typed.Name == "ask" }) {
 		t.Fatalf("the %s's manifest declares no ask block, the decision block an approval is carried by", writer.name)
 	}
@@ -753,9 +830,9 @@ func requireApprovalCarriedAcrossBuilds(t *testing.T, writer, reader documentSid
 	askID := waitForBlockAsk(t, writer.process, issueKey, typedBlockID("ask"))
 
 	var approval servedReview
-	approved := writer.process.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/reviews", `{"state":"approved"}`, http.StatusCreated)
-	if err := json.Unmarshal(approved, &approval); err != nil || approval.State != "approved" {
-		t.Fatalf("approve the typed-block document on the %s: %v: %s", writer.name, err, approved)
+	answer := writer.process.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/reviews", `{"state":"approved"}`, http.StatusCreated)
+	if err := json.Unmarshal(answer, &approval); err != nil || approval.State != "approved" {
+		t.Fatalf("approve the typed-block document on the %s: %v: %s", writer.name, err, answer)
 	}
 	reader.process.call(t, http.MethodPost, "/api/v1/asks/"+askID+"/answer",
 		`{"selected":["First"],"expected_edited_at":null}`, http.StatusOK)
@@ -766,14 +843,49 @@ func requireApprovalCarriedAcrossBuilds(t *testing.T, writer, reader documentSid
 	// no pair the harness makes holds a build older than that: dispatch-two-builds pairs this tree
 	// with the newest release before it, which only moves forward, and dispatch-two-builds-same
 	// pairs it with its own build. So the comparison holds every field of the actor, the flag too.
-	carried := testwait.Until(t, fmt.Sprintf("the answer on the %s to the decision block of a version the %s wrote and %s approved (version %d) to carry the approval to the next version",
+	reviews := testwait.Until(t, fmt.Sprintf("the answer on the %s to the decision block of a version the %s wrote and %s approved (version %d) to carry the approval to the next version",
 		reader.name, writer.name, dispatchTestLogin, approval.Version), func() (withOutput[[]servedReview], bool) {
 		var reviews []servedReview
 		getJSON(t, writer.process, "/api/v1/artifacts/"+artifactID+"/reviews", &reviews)
 		return readWith(reviews, reader.process.Output), len(reviews) > 1 && reviews[0].State == "approved" && reviews[0].Version > approval.Version &&
 			reviews[0].Actor == (model.Actor{Kind: "user", ID: dispatchTestLogin, Proven: true})
 	}).read
-	t.Logf("the %s carried the approval of version %d to version %d", reader.name, approval.Version, carried[0].Version)
+	t.Logf("the %s carried the approval of version %d to version %d", reader.name, approval.Version, reviews[0].Version)
+	return artifactID, approval.Version, reviews[0].Version
+}
+
+// A carry the previous build writes, on a database this build migrated, is recorded as a carry:
+// the previous build's insert of the carried review names no carries_version, so the row takes
+// the column's default, and the insert trigger of migration 20261130181700 gives it the version of
+// the approval it carries, the one the person approved; this build's reviews read then
+// serves that version. This build writes and approves a version holding a decision block, and the
+// previous build's answer to the block writes the next version and carries the approval, as
+// requireApprovalCarriedAcrossBuilds drives it. Where the previous build is this tree's own
+// (dispatch-two-builds-same), its insert names the version itself, and the read is the same.
+func TestACarriedApprovalIsRecordedAsACarryWhenThePreviousBuildWritesIt(t *testing.T) {
+	builds := newTwoBuilds(t)
+	env := referenceEnv()
+	builds.startPrevious(t, env)
+	builds.startCurrent(t, env)
+	sides := builds.documentSides(t)
+	previous, current := sides[0], sides[1]
+	project := uniqueProjectKey(t, "CRY")
+	current.process.createProject(t, project, "A carry the previous build writes")
+	artifactID, approved, carried := requireApprovalCarriedAcrossBuilds(t, current, previous, project)
+
+	var reviews []map[string]json.RawMessage
+	getJSON(t, current.process, "/api/v1/artifacts/"+artifactID+"/reviews", &reviews)
+	for _, review := range reviews {
+		if string(review["version"]) != strconv.Itoa(carried) {
+			continue
+		}
+		if got, present := review["carries_version"]; !present || string(got) != strconv.Itoa(approved) {
+			t.Fatalf("the %s's reviews read serves the %s's carry to version %d with carries_version %s (key present: %t), want %d, the version of the approval it carried",
+				current.name, previous.name, carried, got, present, approved)
+		}
+		return
+	}
+	t.Fatalf("the %s's reviews read lists no review of version %d", current.name, carried)
 }
 
 // waitForBlockAsk waits for the ask settlement indexed from the decision block blockID of the

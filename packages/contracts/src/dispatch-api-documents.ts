@@ -94,6 +94,11 @@ export const ArtifactApprovalSchema = z
     /** The latest review's kind, so a reader can say an approval is a plan review's rather than a
      *  person's; absent while no review stands, and from a Dispatch older than review kinds. */
     kind: ArtifactReviewKindSchema.optional(),
+    /** The latest review's `carries_version`: the version of the review that Dispatch carried to
+     *  it (`ArtifactReview`), null where that review is no carry or no review stands. Dispatch
+     *  sets it on its own carries alone, never from a reason's words. Absent from a Dispatch
+     *  older than the field, which tells such a Dispatch from one that records the carry. */
+    carries_version: z.number().int().nullable().optional(),
     /** Every document the open request covers, each at the version the request names, this one
      *  included; absent when it covers this document alone. It is the request's own list
      *  (`AskApprovalDocument`), so each entry carries the `requested_version` the request records
@@ -239,8 +244,8 @@ export const ArtifactHumanEditedEventPayloadSchema = z.object({
  *  `artifact.approved` in a human's name at the version his answer to a decision block writes,
  *  when that answer is the whole change since the version he approved, and at a version whose
  *  text is byte for byte the approved version's with no decision block in it decided since; its
- *  `reason` names the carry and the version it follows, and its `ask_id` is null unless a request
- *  was open at the carry, which it answers (see `ArtifactReview`). */
+ *  `carries_version` is the version it follows, which its `reason` names too, and its `ask_id` is
+ *  null unless a request was open at the carry, which it answers (see `ArtifactReview`). */
 export const artifactReviewEventPayloadFields = {
   artifact_id: z.string(),
   name: z.string(),
@@ -250,6 +255,11 @@ export const artifactReviewEventPayloadFields = {
   ask_id: z.string().nullable(),
   /** Who gave the review; absent from a Dispatch older than review kinds. */
   kind: ArtifactReviewKindSchema.optional(),
+  /** The version of the review that Dispatch carried to this one: set on a carry alone, null on
+   *  every other review, whatever its `reason` says. Absent from a Dispatch older than the
+   *  field, whose payload holds no such key, which is how a reader tells that Dispatch from one
+   *  that records the carry. */
+  carries_version: z.number().int().nullable().optional(),
   content_sha256: z.string().optional(),
   content_sha256_source: z.enum(["insert", "backfill"]).optional(),
 };
@@ -272,6 +282,9 @@ export const ArtifactReviewEventPayloadSchema = z.object({
   ask_id: artifactReviewEventPayloadFields.ask_id.optional(),
   content_sha256: artifactReviewEventPayloadFields.content_sha256,
   content_sha256_source: artifactReviewEventPayloadFields.content_sha256_source,
+  /** Absent from the payload of a Dispatch older than the field (see
+   *  `artifactReviewEventPayloadFields`). */
+  carries_version: artifactReviewEventPayloadFields.carries_version,
 });
 
 /** A server-owned typed-block attribute was restored from its indexed row. */

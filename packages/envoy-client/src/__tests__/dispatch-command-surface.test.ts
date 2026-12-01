@@ -31,6 +31,7 @@ import {
   projectBody,
   reviewBody,
   SESSION,
+  specSourceBody,
   stepsBody,
   UUID,
   versionBody,
@@ -276,7 +277,7 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
           ask: askBody(),
           artifact_id: ARTIFACT_ID,
           version: 1,
-          approval: { state: "awaiting", latest_version: 1, version: 1 },
+          approval: { state: "awaiting", latest_version: 1, version: 1, carries_version: null },
         },
         201
       );
@@ -308,6 +309,18 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
     }
     if (rest === "architecture-sources") return response([architectureSource()]);
     if (rest.startsWith("architecture-sources/")) return response(architectureSource());
+    // `dispatch spec-source --action add`: the repository named a spec source on the branch the
+    // call sent.
+    if (rest.startsWith("spec-sources/") && method === "PUT") {
+      const sent = typeof body === "string" ? (JSON.parse(body) as { branch?: unknown }) : {};
+      return response(
+        specSourceBody(
+          segments[3],
+          segments.slice(5).join("/"),
+          typeof sent.branch === "string" ? sent.branch : ""
+        )
+      );
+    }
     if (rest === "artifacts") return response([]);
     if (rest === "plans") return response(plansBody());
     if (rest === "proven-sessions") return response(projectBody(method === "PUT"));

@@ -1288,22 +1288,20 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		}
 	})
 
-	t.Run("o a route publish naming source dispatch and a source_session is kept and gets its dead letter when its hour ends", func(t *testing.T) {
+	t.Run("o a copy a listener kept from a publish naming source dispatch and a source_session gets its dead letter when its hour ends", func(t *testing.T) {
 		t.Parallel()
 		rig := newHourRig(t)
 		const (
 			role   = "hour-dispatch-source"
 			sender = "ses_hour_dispatch_sender"
 		)
-		message := roleMessage(role, sender, "a publish that names source dispatch")
-		message["source"] = "dispatch"
-		answer := rig.kept(rig.listeners[1], message)
-		if answer.Source != "dispatch" || !strings.HasPrefix(answer.DedupeKey, "publish.") {
-			t.Fatalf("the kept envelope names source %q and dedupe key %q, want dispatch and a key the route minted", answer.Source, answer.DedupeKey)
-		}
-		held := rig.copyOf(role, answer.EventID)
-		// The keep's own handover has ended, so each pass below walks the lane.
-		rig.settle(role)
+		// A copy of a publish under source dispatch that names a source session, as a listener
+		// before the publish route refused that source stored one: the route answers such a
+		// publish 400 naming source now (publisherSourceRefusal). It is the listener's copy, under
+		// a key the route minted, and no copy of Dispatch's delivery of a post.
+		item := listenerCopy(role, sender, "a publish that names source dispatch")
+		item.Source = "dispatch"
+		held := rig.keep(role, item)
 		rig.sweep()
 		if dropped, letters := rig.count(hourExpired), rig.deadLetters(sender, held.item.EventID); dropped != 0 || len(letters) != 0 {
 			t.Fatalf("inside the copy's hour, the sweeps counted %d drops and stored %d dead letters, want none", dropped, len(letters))
@@ -1869,6 +1867,7 @@ func TestAKeptConflictWithoutASenderReportsFailedDelivery(t *testing.T) {
 		logger:            logging.NewWithWriter("test", &logs),
 		messagesDelivered: counts.NewCounter("test_messages_delivered", "test"),
 	}
+	cfg.roleKeptExpiredUnaccounted = counts.NewCounter(hourExpiredUnaccounted, "test")
 	verdict := judgeKeptRoleCopy(cfg, role, "", session.SessionEntry{}, stored,
 		keptCopyClaimOf(cursor, stored.Sequence), func() time.Time { return stored.Time.Add(time.Minute) }, nil)
 	if verdict.step != keptCopyEnd || verdict.report == nil {
@@ -1883,6 +1882,9 @@ func TestAKeptConflictWithoutASenderReportsFailedDelivery(t *testing.T) {
 	}
 	if body := string(counts.Text("test_messages_delivered")); !strings.Contains(body, `test_messages_delivered{delivery_status="failed"} 1`+"\n") {
 		t.Fatalf("want one failed delivery: %s", body)
+	}
+	if body := string(counts.Text(hourExpiredUnaccounted)); !strings.Contains(body, hourExpiredUnaccounted+" 1\n") {
+		t.Fatalf("want one unaccounted kept copy ended by conflict: %s", body)
 	}
 }
 
