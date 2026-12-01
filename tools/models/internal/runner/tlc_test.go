@@ -356,7 +356,7 @@ func TestCheckBoundCoversTheTranspileItRuns(t *testing.T) {
 		if tlcCheckOf(t, c) == "q_inv == expected" {
 			return checker.Output{Text: tlcBad, Code: 12, Elapsed: new(time.Second)}
 		}
-		return checker.Output{Code: -1, Problem: checker.TimedOutAfter(c.Timeout), Elapsed: new(c.Timeout)}
+		return timedOut(c)
 	}
 	s.runSearchForTest(t, *m, []string{"exhaustive"})
 	if want := []string{"compile 1m0s", "q_inv == mutex 50s", "q_inv == expected 9s"}; !slices.Equal(commands, want) {
@@ -383,7 +383,7 @@ func TestTranspileThatReachesItsCheckBoundRunsAgainForTheNextCheck(t *testing.T)
 		if isTranspile(c) {
 			commands = append(commands, "compile "+c.Timeout.String())
 			if len(commands) == 1 {
-				return checker.Output{Code: -1, Problem: checker.TimedOutAfter(c.Timeout), Elapsed: new(c.Timeout)}
+				return timedOut(c)
 			}
 			return transpiledFrom(t, c)
 		}

@@ -21,20 +21,19 @@ type Output struct {
 	Text, Stderr, Problem string
 	Code                  int
 	Elapsed               *time.Duration
-	Started               time.Time // When the process started; zero when it never did.
+	Started               time.Time     // When the process started; zero when it never did.
+	Timeout               time.Duration // The command's own timeout, when that timeout stopped it.
 }
 
 func (o Output) Incomplete() bool { return o.Problem != "" || o.Code < 0 }
 
-const timedOut = "timed out after "
-
 // TimedOutAfter is the problem of a command that its own timeout stopped.
 func TimedOutAfter(timeout time.Duration) string {
-	return fmt.Sprintf(timedOut+"%gs", timeout.Seconds())
+	return fmt.Sprintf("timed out after %gs", timeout.Seconds())
 }
 
 // TimedOut reports a command that its own timeout stopped, not its context.
-func (o Output) TimedOut() bool { return strings.HasPrefix(o.Problem, timedOut) }
+func (o Output) TimedOut() bool { return o.Timeout > 0 }
 
 type Command struct {
 	Args        []string
@@ -130,16 +129,21 @@ func Capture(ctx context.Context, command Command) Output {
 	}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	problem := make(chan string, 1)
+	// What stopped the command, and the command's own timeout where that is what stopped it.
+	type stopped struct {
+		problem string
+		timeout time.Duration
+	}
+	problem := make(chan stopped, 1)
 	cmd.Cancel = func() error {
 		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		if errors.Is(err, syscall.ESRCH) {
 			return os.ErrProcessDone
 		}
 		if ctx.Err() != nil {
-			problem <- stopReason(ctx)
+			problem <- stopped{problem: stopReason(ctx)}
 		} else {
-			problem <- TimedOutAfter(timeout)
+			problem <- stopped{problem: TimedOutAfter(timeout), timeout: timeout}
 		}
 		return err
 	}
@@ -154,7 +158,8 @@ func Capture(ctx context.Context, command Command) Output {
 	elapsed := time.Since(started)
 	out := Output{Code: cmd.ProcessState.ExitCode(), Elapsed: &elapsed, Started: started}
 	select {
-	case out.Problem = <-problem:
+	case stop := <-problem:
+		out.Problem, out.Timeout = stop.problem, stop.timeout
 	default:
 		var exit *exec.ExitError
 		if err != nil && !errors.As(err, &exit) {

@@ -115,7 +115,7 @@ func (q *search) capture(ctx context.Context, cwd, file, module string, c check,
 			out = q.runTLC(ctx, m, module, c.tlc, left)
 		}
 		if left <= 0 || out.TimedOut() {
-			out.Problem = checker.TimedOutAfter(limit)
+			out.Problem, out.Timeout = checker.TimedOutAfter(limit), limit
 		}
 		out.Elapsed = checker.Elapsed(transpile, out) // The check that transpiled the entry also ran that command.
 		return out, ""

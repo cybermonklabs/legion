@@ -44,8 +44,19 @@ func TestCaptureStderrAndUTF8(t *testing.T) {
 
 func TestCaptureTimeout(t *testing.T) {
 	out := Capture(t.Context(), Command{Args: []string{"sh", "-c", "exec sleep 30"}, Timeout: 20 * time.Millisecond})
-	if out.Problem != "timed out after 0.02s" || out.Elapsed == nil || !out.Incomplete() || !out.TimedOut() {
+	if out.Problem != "timed out after 0.02s" || out.Elapsed == nil || !out.Incomplete() || !out.TimedOut() || out.Timeout != 20*time.Millisecond {
 		t.Fatalf("timeout: %+v", out)
+	}
+}
+
+// A command that its own timeout stopped is the one Capture records a timeout for: the problem
+// text decides nothing, so a checker that writes a timeout of its own is not one.
+func TestTimedOutReadsTheRecordedTimeout(t *testing.T) {
+	if (Output{Problem: TimedOutAfter(30 * time.Second), Code: -1}).TimedOut() {
+		t.Fatal("an output with no timeout of its own reads as timed out")
+	}
+	if !(Output{Problem: TimedOutAfter(time.Second), Timeout: time.Second, Code: -1}).TimedOut() {
+		t.Fatal("a recorded timeout does not read as one")
 	}
 }
 
@@ -78,7 +89,7 @@ func TestCaptureCancellationStopsLiveProcessGroup(t *testing.T) {
 	cancel()
 	select {
 	case out := <-result:
-		if out.Problem != "interrupted" || out.Elapsed == nil || out.TimedOut() {
+		if out.Problem != "interrupted" || out.Elapsed == nil || out.TimedOut() || out.Timeout != 0 {
 			t.Fatalf("cancellation: %+v", out)
 		}
 	case <-deadline.C:
