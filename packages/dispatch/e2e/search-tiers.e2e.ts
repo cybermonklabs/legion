@@ -1,5 +1,6 @@
 import { createIssue, createProject, search as searchByApi } from "./api";
 import { embeddedQueries, forgetEmbedCalls, setEmbedMarkers } from "./fake-embedder-helpers";
+import { searchPath } from "./keyboard-palette";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -8,7 +9,8 @@ import { asUser } from "./users";
 // the search by meaning. The fake embedder counts the calls the server makes
 // (`e2e/fake-embedder.ts`), so each claim here is a number the row reads back rather than a
 // stretch of time it waited out. A run whose server embeds nowhere starts no fake embedder, and
-// `setEmbedMarkers` skips the row (`e2e/harness-embedder.ts`).
+// `setEmbedMarkers` skips the row (`e2e/harness-embedder.ts`). The last row reads the requests the
+// page sends instead, so it runs whether or not the server embeds.
 
 /** The words typed: two seeded issues hold them and the third does not. */
 const query = "quasar";
@@ -34,6 +36,15 @@ async function seedTiersFixture(): Promise<TiersFixture> {
   return { brightness: brightness.key, octant: octant.key, sightings: sightings.key };
 }
 
+/** Opens the bar over the home page, its box focused. */
+async function openBar(page: Page): Promise<void> {
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: /^search/i })).toBeVisible();
+  await page.locator("body").focus();
+  await page.keyboard.press("Control+k");
+  await expect(page.getByRole("combobox", { name: "Search" })).toBeFocused();
+}
+
 /** Opens the bar over the home page with the embedder's counter at zero. The seeded issues are
  *  embedded as the queue picks them up, so the row first waits for a search by meaning to find
  *  the issue no words of the query match - the one read that says those vectors are in place -
@@ -49,11 +60,7 @@ async function openBarOnFixture(page: Page, fixture: TiersFixture): Promise<void
     )
     .toContain(fixture.octant);
   await forgetEmbedCalls();
-  await page.goto("/");
-  await expect(page.getByRole("button", { name: /^search/i })).toBeVisible();
-  await page.locator("body").focus();
-  await page.keyboard.press("Control+k");
-  await expect(page.getByRole("combobox", { name: "Search" })).toBeFocused();
+  await openBar(page);
 }
 
 // SLOW(>=2s): three seeded issues, the wait for the queue to embed them, and the two searches
@@ -127,6 +134,41 @@ test("a query typed faster than the pause embeds once however many letters it ha
     await expect.poll(embeddedQueries).toEqual([typed]);
     await expect(page.locator(`#search-option-issue-${fixture.sightings}`)).toBeVisible();
     expect(await embeddedQueries()).toEqual([typed]);
+  } finally {
+    await context.close();
+  }
+});
+
+// The keystroke's search asks for no count (`useTieredSearch`, `count: "none"`), since the note
+// under the list that reads one waits for the pause's answer. The pause's search sends no
+// `count`, so it reads the count every request that names none reads.
+test("the keystroke's search sends count=none and the pause's search sends no count", async ({
+  browser,
+}) => {
+  await seedTiersFixture();
+  const context = await asUser(browser, "alice");
+
+  try {
+    const page = await context.newPage();
+    // Each search the page sent for the whole query, in the order sent: its keywords_only and
+    // every count it named. A search for the first letters alone is another query's.
+    const sent: { keywordsOnly: string | null; count: string[] }[] = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (searchPath(url) && url.searchParams.get("q") === query)
+        sent.push({
+          keywordsOnly: url.searchParams.get("keywords_only"),
+          count: url.searchParams.getAll("count"),
+        });
+    });
+    await openBar(page);
+    await page.getByRole("combobox", { name: "Search" }).pressSequentially(query, { delay: 25 });
+    await expect
+      .poll(() => sent)
+      .toEqual([
+        { keywordsOnly: "true", count: ["none"] },
+        { keywordsOnly: null, count: [] },
+      ]);
   } finally {
     await context.close();
   }
