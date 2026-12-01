@@ -128,24 +128,25 @@ func TestTheReplacedAccountsApprovalPageEndsWithTheRevoke(t *testing.T) {
 //
 // The rounds make a statistical claim: with the code changed as either control says, at least one
 // round fails in one run of the test with probability at least 1 − α, α = 10⁻⁶. The rounds come in
-// blocks of four, one round at each head start of 0 to 3 ms (decisionHeadStart), and a block
-// misses only when each of its four rounds misses, so blocks = ⌈ln α / ln m⌉, with
-// m = ∏ₖ(1 − pₖ) over the four head starts and pₖ the Wilson 95 % lower bound of the control's
-// catch rate at head start k, read on the worst of five runs; rounds = 4 × blocks. The
-// measurement, in a build Job of 4 CPUs with CI's Postgres image (five runs of 1000 rounds, 250 at
-// each head start):
+// blocks of four, one round at each head start of 0 to 3 ms (decisionHeadStart), and a block misses
+// only when each of its four rounds misses, so blocks = ⌈ln α / ln m⌉, with m = ∏ₖ(1 − pₖ) over the
+// four head starts and pₖ the Wilson 95 % lower bound of the control's catch rate at head start k
+// in one run; rounds = 4 × blocks, from the worst run of every measurement. Each run is 1000
+// rounds, 250 at each head start, on CI's Postgres image:
 //
-//   - store.HoldBrowserSessionTx taking no lock caught [139 2 1 0], [138 2 1 0], [95 9 3 6],
-//     [153 3 0 2] and [160 1 0 0] of 250 at head starts 0/1/2/3 ms: worst m = 0.655, 33 blocks,
-//     132 rounds. The rounds are this control's, the larger.
-//   - store.HoldBrowserSessionTx ignoring the session it reads caught at least [250 0 0 0]:
-//     m = 0.015, 4 blocks, 16 rounds.
-//   - The unchanged code caught nothing in 5000 rounds.
+//   - store.HoldBrowserSessionTx taking no lock caught 56 to 161 of 250 at head start 0 ms, and 0
+//     to 9 at 1 to 3 ms. The worst runs of the six measurements read m = 0.655, 0.576, 0.821,
+//     0.805, 0.703 and 0.815: 33, 26, 71, 64, 40 and 68 blocks. The rounds rest on the worst,
+//     m = 0.821 (a run that caught [56 2 0 0]): 71 blocks, 284 rounds, and at that rate a run of
+//     the test misses the defect with probability 0.821⁷¹ ≈ 8.6 × 10⁻⁷.
+//   - store.HoldBrowserSessionTx ignoring the session it reads caught 247 to 250 of 250 at head
+//     start 0 ms: m at most 0.035, 5 blocks, 20 rounds.
+//   - The unchanged code caught nothing in any run.
 func TestARevokeAndAPageDecisionOfTheReplacedAccountNeverLeaveADecisionAfterIt(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
 	enrollmentID, key := r.benSession(t, "ben-box")
-	const rounds = 132
+	const rounds = 284
 	// lifetime is the grant each round asks for. An approved round leaves a live grant, which an
 	// ask of the same lifetime would be handed back instead of a record (requests.Machine.Create
 	// reuses it), so the round after asks for a second more; a round that decided nothing leaves
