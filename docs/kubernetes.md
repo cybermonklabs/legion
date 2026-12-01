@@ -7302,6 +7302,7 @@ reviewer, merger):
      With `GIT_NO_LAZY_FETCH=1` git fetches no object the clone lacks, because the clone's own configuration is every role's to write, and a lazy fetch through a promisor remote it names would run a program it names in the launcher.
      With `--no-pager` git starts no pager, whatever the clone's configuration names (`pager.pack-refs`, or `core.pager` where `pager.pack-refs` is true), even where a caller gives git a terminal for its standard output.
      The pack moves no ref outside `refs/jj/`, and each ref stays at its commit.
+     The pack does not start while `.git/refs`, `.git/refs/jj` or any entry under `.git/refs/jj` is a symlink, because git follows such a link while it reads the loose refs and its prune deletes each ref-like file it packed there, outside the clone; the pass writes its line, and the next pass reads the clone again.
      The launcher starts the pack through its `pidGuard`, so the orphan reaper leaves the pack's exit to the pack's own wait, and the memory guard does not choose it.
 
    - Its bound and its lines.
