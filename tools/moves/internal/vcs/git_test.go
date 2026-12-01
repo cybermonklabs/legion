@@ -63,7 +63,7 @@ func TestGitAdapter(t *testing.T) {
 			t.Fatalf("Heads(main) = %s, %s, %v; want %s and %s", head, upstream, err, h.head, h.upstream)
 		}
 		_, _, err = co.Heads(ctx, "origin/main")
-		refusalOf(t, err, "unknown-target")
+		_ = refusalOf(t, err, "unknown-target")
 	})
 
 	t.Run("refuses a modified tracked file", func(t *testing.T) {
@@ -78,7 +78,9 @@ func TestGitAdapter(t *testing.T) {
 
 	t.Run("refuses a merge in progress", func(t *testing.T) {
 		h := gitHistory(t)
-		testrepo.Git(t, h.dir, "update-ref", "MERGE_HEAD", h.upstream)
+		if err := os.WriteFile(filepath.Join(h.dir, ".git", "MERGE_HEAD"), []byte(h.upstream+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 		co, _ := vcs.Detect(ctx, h.dir)
 		refusal := refusalOf(t, co.Refuse(ctx), "merge-in-progress")
 		if !strings.Contains(refusal.Next, "merge --abort") {
@@ -111,7 +113,7 @@ func TestGitAdapter(t *testing.T) {
 			t.Fatalf("the stopped rebase left changes, so this case is no rebase-only case: %s", status)
 		}
 		co, _ := vcs.Detect(ctx, h.dir)
-		refusalOf(t, co.Refuse(ctx), "rebase-in-progress")
+		_ = refusalOf(t, co.Refuse(ctx), "rebase-in-progress")
 	})
 
 	t.Run("WriteClean commits the merge with parents H then U", func(t *testing.T) {
