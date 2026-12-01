@@ -106,7 +106,7 @@ func TestJJAdapter(t *testing.T) {
 				h := jjHistory(t, colocate)
 				testrepo.JJ(t, h.dir, "new", h.head, h.upstream)
 				co, _ := vcs.Detect(ctx, h.dir)
-				refusalOf(t, co.Refuse(ctx), "conflicted-working-copy")
+				_ = refusalOf(t, co.Refuse(ctx), "conflicted-working-copy")
 			})
 
 			t.Run("WriteClean makes the merge with parents H then U under an empty @", func(t *testing.T) {

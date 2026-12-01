@@ -78,7 +78,7 @@ func run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
 		return Result{}, err
 	}
 	if base == upstream {
-		fmt.Fprintf(stdout, "legion-carry: the branch at %s already holds %s (%s): nothing to carry\n", short(head), target, short(upstream))
+		_, _ = fmt.Fprintf(stdout, "legion-carry: the branch at %s already holds %s (%s): nothing to carry\n", short(head), target, short(upstream))
 		return Result{}, nil
 	}
 	moves, err := manifest.Enumerate(ctx, r, base, upstream)
@@ -90,9 +90,9 @@ func run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
 		result.Moves = append(result.Moves, m.ID)
 	}
 	if len(moves) == 0 {
-		fmt.Fprintf(stdout, "legion-carry: no move map in %s..%s: an ordinary merge over %s\n", short(base), short(upstream), short(base))
+		_, _ = fmt.Fprintf(stdout, "legion-carry: no move map in %s..%s: an ordinary merge over %s\n", short(base), short(upstream), short(base))
 	} else {
-		fmt.Fprintf(stdout, "legion-carry: moves in %s..%s, in %s's first-parent order: %s\n", short(base), short(upstream), target, strings.Join(result.Moves, ", "))
+		_, _ = fmt.Fprintf(stdout, "legion-carry: moves in %s..%s, in %s's first-parent order: %s\n", short(base), short(upstream), target, strings.Join(result.Moves, ", "))
 	}
 
 	baseSide, headSide := base, head
@@ -119,9 +119,9 @@ func run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
 			return result, err
 		}
 		if o.NoCommit {
-			fmt.Fprintf(stdout, "legion-carry: CLEAN: the merge of %s (%s) into %s is left for you to commit\nNext: %s\n", target, short(upstream), short(head), co.Next(vcs.Staged, nil))
+			_, _ = fmt.Fprintf(stdout, "legion-carry: CLEAN: the merge of %s (%s) into %s is left for you to commit\nNext: %s\n", target, short(upstream), short(head), co.Next(vcs.Staged, nil))
 		} else {
-			fmt.Fprintf(stdout, "legion-carry: CLEAN: merged %s (%s) into %s, parents %s then %s\nNext: %s\n", target, short(upstream), short(head), short(head), short(upstream), co.Next(vcs.Committed, nil))
+			_, _ = fmt.Fprintf(stdout, "legion-carry: CLEAN: merged %s (%s) into %s, parents %s then %s\nNext: %s\n", target, short(upstream), short(head), short(head), short(upstream), co.Next(vcs.Committed, nil))
 		}
 		return result, nil
 	}
@@ -139,11 +139,11 @@ func run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
 	}
 	result.Conflicted = merged.Conflicted
 	result.Exit = 2
-	fmt.Fprintf(stdout, "legion-carry: CONFLICT: %d path(s) left for you to resolve:\n", len(merged.Conflicted))
+	_, _ = fmt.Fprintf(stdout, "legion-carry: CONFLICT: %d path(s) left for you to resolve:\n", len(merged.Conflicted))
 	for _, p := range merged.Conflicted {
-		fmt.Fprintf(stdout, "  %s\n", p)
+		_, _ = fmt.Fprintf(stdout, "  %s\n", p)
 	}
-	fmt.Fprintf(stdout, "In each conflict's markers the first side (<<<<<<<) is %s (%s), the middle (|||||||) the merge base with the moves applied, and the last (>>>>>>>) your branch with the moves applied.\nNext: %s\n",
+	_, _ = fmt.Fprintf(stdout, "In each conflict's markers the first side (<<<<<<<) is %s (%s), the middle (|||||||) the merge base with the moves applied, and the last (>>>>>>>) your branch with the moves applied.\nNext: %s\n",
 		target, short(upstream), co.Next(vcs.Conflicted, merged.Conflicted))
 	return result, nil
 }
