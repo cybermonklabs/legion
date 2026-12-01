@@ -165,13 +165,21 @@ func (s *server) computeWriteAdvice(
 	if err := s.runAdviceQueryHook(ctx, tx, "session_writes_since_human"); err != nil {
 		return nil, &adviceQueryError{query: "session_writes_since_human", err: err}
 	}
+	// Scope events to this issue first through events_issue_key_seq_key (issue_key = $1 is
+	// leakproof under row security) before filtering on actor jsonb fields. Under row security
+	// actor->>'id' is not leakproof, so a single query mixing issue_key with actor->>'kind' =
+	// 'session' can plan an unkeyed scan of events_session_actor_created_at_idx across every
+	// session event in the log, and last_human can scan events_pkey backward past other issues.
 	if err := tx.QueryRow(ctx, `
-		with last_human as materialized (
-			select coalesce(max(id), 0) as last_id from events
-			where issue_key = $1 and actor->>'kind' = 'user'
+		with issue_events as materialized (
+			select id, actor, type from events
+			where issue_key = $1
+		), last_human as (
+			select coalesce(max(id), 0) as last_id from issue_events
+			where actor->>'kind' = 'user'
 		)
-		select count(*) from events, last_human
-		where issue_key = $1 and actor->>'kind' = 'session' and actor->>'id' = $2
+		select count(*) from issue_events, last_human
+		where actor->>'kind' = 'session' and actor->>'id' = $2
 		  and type = any($3::text[])
 		  and id > last_human.last_id
 	`, issueKey, actor.ID, sessionWriteTypes).Scan(&advice.SessionWritesSinceHuman); err != nil {
