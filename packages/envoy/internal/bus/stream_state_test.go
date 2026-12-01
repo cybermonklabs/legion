@@ -114,6 +114,7 @@ func TestABurstOfCreatesBehindALostStreamReadSharesOneRead(t *testing.T) {
 // removed, which is the control that the read sees a stream's metadata at all. With "" answered for
 // a stream with no identity, as the identity, the second read fails this test.
 func TestClientStreamIDAnswersErrNoStreamIDForAStreamWithNoIdentity(t *testing.T) {
+	t.Parallel()
 	// The keeper puts the stream's identity back every defaultKeepInterval, which would undo the
 	// removal below between the update and the second read, so it runs once an hour here.
 	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithKeepInterval(time.Hour))

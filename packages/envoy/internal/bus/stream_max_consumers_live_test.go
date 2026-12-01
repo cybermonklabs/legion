@@ -112,6 +112,7 @@ func liveServerJetStream(t *testing.T, image string) (string, nats.JetStreamCont
 // here because the image the hub runs is the one the deployment reconciles its stream on, and
 // only a real image is that.
 func TestAnUncappedStreamIsCappedOnTheHubsServerAndLeftAloneOnTheOlderOneWhereALowerCapIsRefused(t *testing.T) {
+	t.Parallel()
 	t.Run("hub", func(t *testing.T) {
 		uri, js := liveServerJetStream(t, testnats.HubImage)
 		if deployed := deployStreamWithCap(t, js, 0); deployed != -1 && deployed != 0 {
