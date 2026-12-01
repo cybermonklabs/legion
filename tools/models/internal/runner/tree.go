@@ -131,10 +131,13 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 			// go.mod or go.work may name a module no input names, so the
 			// patched workspace is read with the copy still open: each module
 			// it reaches that the tree lacks is copied now, over no patched
-			// file.
-			workspace, err = workspace.InTree(ctx, tree, func(path string) error {
-				return copyPaths(ctx, s.Root, tree, []string{path}, copyMode{keep: true})
-			})
+			// file and without a path the patch removed.
+			removed, err := s.patchRemovals(ctx, tree, opts.fault)
+			if err == nil {
+				workspace, err = workspace.InTree(ctx, tree, func(path string) error {
+					return copyPaths(ctx, s.Root, tree, []string{path}, copyMode{keep: true, removed: removed})
+				})
+			}
 			if err == nil {
 				err = workspace.CopyLinks(tree)
 			}
@@ -149,6 +152,42 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 		}
 	}
 	return tree, nil
+}
+
+// patchRemovals names the paths a fault's patch deletes or renames away, as
+// git apply reads the patch. Its summary writes " delete [mode <mode>] <path>"
+// for a deletion and " rename <old> => <new> (<score>%)" for a rename, with
+// the leading directories the two share written once, as "<dir>/{<old> => <new>}".
+func (s *session) patchRemovals(ctx context.Context, tree, patch string) (map[string]bool, error) {
+	out := s.capture(ctx, checker.Command{Args: []string{"git", "apply", "--summary", "-p1", filepath.Join(s.Root, patch)}, Dir: tree, Env: s.env})
+	if out.Problem != "" {
+		return nil, errors.New(out.Problem)
+	}
+	if out.Code != 0 {
+		return nil, fmt.Errorf("git apply could not read the patch: %s", manifest.OneLine(out.Text))
+	}
+	removed := map[string]bool{}
+	for line := range manifest.Lines(out.Text) {
+		if name, ok := strings.CutPrefix(line, " delete mode "); ok {
+			if _, name, ok = strings.Cut(name, " "); ok {
+				removed[filepath.Clean(name)] = true
+			}
+		} else if name, ok := strings.CutPrefix(line, " delete "); ok {
+			removed[filepath.Clean(name)] = true
+		} else if names, ok := strings.CutPrefix(line, " rename "); ok {
+			if end := strings.LastIndex(names, " ("); end >= 0 {
+				names = names[:end]
+			}
+			shared := ""
+			if open := strings.Index(names, "{"); open >= 0 && strings.HasSuffix(names, "}") {
+				shared, names = names[:open], names[open+1:len(names)-1]
+			}
+			if old, _, ok := strings.Cut(names, " => "); ok {
+				removed[filepath.Clean(shared+old)] = true
+			}
+		}
+	}
+	return removed, nil
 }
 
 func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeOptions, tree string, paths []string) error {
@@ -211,8 +250,9 @@ func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeO
 
 // copyMode says how the copy reads the source and what it leaves in the target.
 type copyMode struct {
-	verbatim bool // copy a link as a link, and the build directories a warm tree needs
-	keep     bool // leave a file the target holds already, such as one a fault's patch wrote
+	verbatim bool            // copy a link as a link, and the build directories a warm tree needs
+	keep     bool            // leave a file the target holds already, such as one a fault's patch wrote
+	removed  map[string]bool // leave out a path a fault's patch deleted or renamed away
 }
 
 func copyPaths(ctx context.Context, source, target string, paths []string, mode copyMode) error {
@@ -256,6 +296,9 @@ func copyPaths(ctx context.Context, source, target string, paths []string, mode 
 func copyPath(ctx context.Context, root *os.Root, source, target string, info fs.FileInfo, parents []fs.FileInfo, mode copyMode) error {
 	if ctx.Err() != nil {
 		return context.Cause(ctx)
+	}
+	if mode.removed[source] {
+		return nil
 	}
 	if info.IsDir() {
 		for _, parent := range parents {

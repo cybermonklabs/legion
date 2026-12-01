@@ -80,6 +80,41 @@ func TestFaultReplacesWithAnotherLocalModule(t *testing.T) {
 	}
 }
 
+// The fill after a fault's patch copies a module the patch names from the
+// checkout, but leaves out each path the patch removes, as git apply reads it:
+// here the patch points go.mod at lib-two and deletes or renames away
+// lib-two/extra.go, which the tree held because the patch names it. Copied
+// back, extra.go declares Value twice, the build fails and the fault gives
+// NORESULT; left out, lib-two's Value returns 2 and the fault is caught.
+func TestFaultFillLeavesOutWhatThePatchRemoves(t *testing.T) {
+	const repoint = "--- a/mod/go.mod\n+++ b/mod/go.mod\n@@ -1,4 +1,4 @@\n module example.com/checks\n go 1.23\n require example.com/lib v0.0.0\n-replace example.com/lib => ../lib\n+replace example.com/lib => ../lib-two\n"
+	const extra = "package lib\nfunc Value() int { return 3 }\n"
+	for _, tc := range []struct{ name, removal string }{
+		{"plain delete", "--- a/lib-two/extra.go\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-package lib\n-func Value() int { return 3 }\n"},
+		{"git delete", "diff --git a/lib-two/extra.go b/lib-two/extra.go\ndeleted file mode 100644\n--- a/lib-two/extra.go\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-package lib\n-func Value() int { return 3 }\n"},
+		{"git rename", "diff --git a/lib-two/extra.go b/lib-two/other.go\nsimilarity index 50%\nrename from lib-two/extra.go\nrename to lib-two/other.go\n--- a/lib-two/extra.go\n+++ b/lib-two/other.go\n@@ -1,2 +1 @@\n package lib\n-func Value() int { return 3 }\n"},
+		{"git rename out of the directory", "diff --git a/lib-two/extra.go b/elsewhere/other.go\nsimilarity index 50%\nrename from lib-two/extra.go\nrename to elsewhere/other.go\n--- a/lib-two/extra.go\n+++ b/elsewhere/other.go\n@@ -1,2 +1 @@\n package lib\n-func Value() int { return 3 }\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m := replacementFixture(t)
+			file(t, s.Root, "mod/go.mod", "module example.com/checks\ngo 1.23\nrequire example.com/lib v0.0.0\nreplace example.com/lib => ../lib\n")
+			file(t, s.Root, "lib-two/go.mod", "module example.com/lib\ngo 1.23\n")
+			file(t, s.Root, "lib-two/lib.go", "package lib\nfunc Value() int { return 2 }\n")
+			file(t, s.Root, "lib-two/extra.go", extra)
+			baseline, err := s.checkGo(t.Context(), m, m.GoTests[0], "", manifest.Depth{}, false)
+			if err != nil || baseline.Verdict.Status != verdict.Pass {
+				t.Fatalf("baseline: %+v %v", baseline, err)
+			}
+			f := manifest.Fault{Name: "other-module", Patch: "patches/other-module.patch", Violates: "agrees"}
+			file(t, s.Root, f.Patch, tc.removal+repoint)
+			rows := s.goFault(t.Context(), m, f, m.GoTests[0], "", "", manifest.Depth{}, baseline)
+			if len(rows) != 1 || rows[0].Verdict.Status != verdict.Pass {
+				t.Fatalf("a fault that removes a file of the module it names gives %+v, want it caught", rows)
+			}
+		})
+	}
+}
+
 func TestPatchedWorkspaceVersion(t *testing.T) {
 	s, m := replacementFixture(t)
 	file(t, s.Root, "go.work", "go 1.23\n")
