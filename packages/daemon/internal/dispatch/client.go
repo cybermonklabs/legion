@@ -246,13 +246,26 @@ func (c *HTTPClient) PutGatedSteps(ctx context.Context, project string, steps []
 	}, nil)
 }
 
-// PutProjectController publishes the daemon's current binding and its durable revision. A nil
-// session revokes the binding. Only a workflow with a broker credential calls this method.
-func (c *HTTPClient) PutProjectController(ctx context.Context, project string, session *string, revision int64) error {
-	return c.requestWithHeader(ctx, http.MethodPut, "/api/v1/projects/"+url.PathEscape(project)+"/controller", struct {
-		Session *string `json:"session"`
-		Actor   actor   `json:"actor"`
-	}{Session: session, Actor: c.actor(project)}, nil, "Dispatch-Controller-Revision", strconv.FormatInt(revision, 10))
+// ProjectControllerRecord is the binding and revision Dispatch retained.
+type ProjectControllerRecord struct {
+	Session   *string    `json:"session"`
+	WrittenAt *time.Time `json:"written_at"`
+	Revision  *int64     `json:"revision"`
+}
+
+// PutProjectController sends the daemon's current binding and its durable revision.
+// A nil session revokes the binding. Only a workflow with a broker credential calls this method.
+// Dispatch can retain a different binding or revision when it ignores a stale publication.
+func (c *HTTPClient) PutProjectController(ctx context.Context, project string, session *string, revision int64) (ProjectControllerRecord, error) {
+	var stored ProjectControllerRecord
+	if err := c.request(ctx, http.MethodPut, "/api/v1/projects/"+url.PathEscape(project)+"/controller", struct {
+		Session  *string `json:"session"`
+		Revision int64   `json:"revision"`
+		Actor    actor   `json:"actor"`
+	}{Session: session, Revision: revision, Actor: c.actor(project)}, &stored); err != nil {
+		return ProjectControllerRecord{}, err
+	}
+	return stored, nil
 }
 
 // PutDesignGates publishes the document each of the issue's design-gate steps records onto its
@@ -814,10 +827,6 @@ func (c *HTTPClient) Whoami(ctx context.Context) (Caller, error) {
 }
 
 func (c *HTTPClient) request(ctx context.Context, method, path string, body, into any) error {
-	return c.requestWithHeader(ctx, method, path, body, into, "", "")
-}
-
-func (c *HTTPClient) requestWithHeader(ctx context.Context, method, path string, body, into any, header, value string) error {
 	bounded, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 
@@ -838,9 +847,6 @@ func (c *HTTPClient) requestWithHeader(ctx context.Context, method, path string,
 	request.Header.Set("User-Agent", c.userAgent)
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
-	}
-	if header != "" {
-		request.Header.Set(header, value)
 	}
 
 	// A request that got no answer is named through redact.RequestError, before transportFailure

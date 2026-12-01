@@ -103,7 +103,7 @@ type outbox struct {
 	tokens     appauth.Tokens
 	handlers   []intake.Handler
 	// Only a broker-enabled outbox may claim or send controller publications.
-	putProjectController func(context.Context, string, *string, int64) error
+	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)
 	project              string
 	// dispatchProject is the Dispatch project whose issues' rows this outbox claims: the database
 	// is shared, and another project's rows are another daemon's.
@@ -451,6 +451,7 @@ func (r *outbox) heldTopic(topic string) (claim.Token, bool) {
 // turn comes (runRow), so a row another runner has leased since the list is skipped; and the list
 // is made once, so a row that a listed row's finish makes claimable — an issue's second status
 // write, once its first is done — runs on the next drain, as it did when the drain claimed a batch.
+// As on a board lane, a runner without a broker publisher leaves controller publications queued.
 func (r *outbox) RunOnce(ctx context.Context) error {
 	if r.log == nil {
 		r.log = slog.Default()
@@ -463,6 +464,9 @@ func (r *outbox) RunOnce(ctx context.Context) error {
 		return fmt.Errorf("list due outbox rows: %w", err)
 	}
 	for _, row := range rows {
+		if row.Kind == record.OutboxKindProjectControllerPublish && r.putProjectController == nil {
+			continue
+		}
 		// A claim that fails is logged by runRow and its row left for the next drain, as a lane leaves
 		// it for the next wake or sweep.
 		_ = r.runRow(ctx, row)
@@ -1672,8 +1676,26 @@ func (r *outbox) publishProjectController(ctx context.Context, project string) e
 	if session != "" {
 		controller = &session
 	}
-	if err := r.putProjectController(ctx, project, controller, revision); err != nil {
+	stored, err := r.putProjectController(ctx, project, controller, revision)
+	if err != nil {
 		return fmt.Errorf("publish the controller of %s: %w", project, err)
+	}
+	sameSession := (controller == nil && stored.Session == nil) ||
+		(controller != nil && stored.Session != nil && session == *stored.Session)
+	if !sameSession || stored.Revision == nil || *stored.Revision != revision {
+		var sentSession, returnedSession, returnedRevision any
+		if controller != nil {
+			sentSession = session
+		}
+		if stored.Session != nil {
+			returnedSession = *stored.Session
+		}
+		if stored.Revision != nil {
+			returnedRevision = *stored.Revision
+		}
+		r.log.Warn("Dispatch kept a different project controller publication", "project", project,
+			"sent_session", sentSession, "returned_session", returnedSession,
+			"sent_revision", revision, "returned_revision", returnedRevision)
 	}
 	return nil
 }

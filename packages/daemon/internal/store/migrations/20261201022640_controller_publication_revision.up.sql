@@ -1,17 +1,12 @@
--- One durable revision for both capability mints and registrations, including replacements
--- within one capability generation. Existing rows start at 1. No row publishes null at 0.
--- If upgrading from the prerelease route, upgrade every Dispatch replica that serves it
--- before sending versioned publications. Older Dispatch replicas do not enforce the revision.
--- Stop prerelease daemon processes for the project before enabling the new publisher.
--- Their writes to the controller row do not increment the revision.
+-- Each mint or registration advances the revision. Existing rows start at 1.
+-- A daemon with a broker credential advances an existing row's revision on boot.
+-- If the row does not exist, the daemon publishes a null session at revision 0.
 --
--- Do not start a publisher on a reset daemon database or an older checkpoint. Dispatch
--- keeps its watermark and ignores older revisions. Repeated writes on a restored database
--- could eventually reuse or overtake those revisions. Do not advance the counter to catch up.
--- Stop publication, clear the Dispatch binding with an authorized human or shared credential
--- if it is no longer trustworthy (a shared bearer must name its session actor).
--- A clear does not reset the watermark. Recover offline from a controller record that preserves
--- the revision history. Mint a fresh capability before resuming publication. If that history
--- is unavailable, keep publication stopped until the operator can arrange authenticated
--- recovery that excludes all earlier publishers and their in-flight requests.
+-- Dispatch keeps its highest revision after a clear and ignores lower revisions.
+-- If a restored or reset database is behind, follow the controller rollback procedure
+-- in docs/kubernetes.md. Stop all publishers. Confirm that their requests finished.
+-- Clear the binding. Read the revision with GET /api/v1/projects/{key}/controller.
+-- Restore a backup with a revision at least that high. Verify the correct controller
+-- registration before restarting. If no such backup exists, keep the binding clear
+-- with a daemon release that does not publish.
 alter table controllers add column publication_revision bigint not null default 1;

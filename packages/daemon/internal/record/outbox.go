@@ -3581,7 +3581,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			}
 		}
 	case ProjectControllerPublish:
-		if issue == "" || strings.Contains(issue, "-") {
+		if !claim.IsProjectKey(issue) {
 			return fmt.Errorf("a project controller publication requires a bare project key, got %q", issue)
 		}
 	// Dispatch refuses each of these as 400 INVALID_ISSUE, which the executor's rule retries

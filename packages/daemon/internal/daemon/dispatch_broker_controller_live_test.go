@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -89,21 +90,31 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 			t.Fatalf("register %s at generation %d = %t, %v, want %t", session, generation, ok, err, want)
 		}
 	}
-	requireSession := func(want string) time.Time {
+	checkSession := func(source string, got *string, want string) {
 		t.Helper()
-		var got struct {
-			Session   *string   `json:"session"`
-			WrittenAt time.Time `json:"written_at"`
-		}
-		r.call(http.MethodGet, path, true, nil, http.StatusOK, &got)
-		if got.Session == nil {
+		if got == nil {
 			if want != "" {
-				t.Fatalf("GET controller returned null, want %q", want)
+				t.Fatalf("%s returned null, want %q", source, want)
 			}
-		} else if want == "" || *got.Session != want {
-			t.Fatalf("GET controller returned %q, want %q (empty means null)", *got.Session, want)
+		} else if want == "" || *got != want {
+			t.Fatalf("%s returned %q, want %q (empty means null)", source, *got, want)
 		}
-		return got.WrittenAt
+	}
+	requireSession := func(want string) dispatch.ProjectControllerRecord {
+		t.Helper()
+		var got dispatch.ProjectControllerRecord
+		r.call(http.MethodGet, path, true, nil, http.StatusOK, &got)
+		checkSession("GET controller", got.Session, want)
+		return got
+	}
+	requireRevision := func(got *int64, want int64) {
+		t.Helper()
+		if got == nil {
+			t.Fatalf("controller revision is null, want %d", want)
+		}
+		if *got != want {
+			t.Fatalf("controller revision = %d, want %d", *got, want)
+		}
 	}
 	tryP0 := func(role *rigRole, issue string, allowed bool) {
 		t.Helper()
@@ -149,14 +160,17 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		t.Fatalf("register the other project's controller: %t, %v", ok, err)
 	}
 	queued(0)
-	if at := requireSession(""); !at.IsZero() {
-		t.Fatalf("empty initial boot recorded a visible write at %s", at)
+	initial := requireSession("")
+	if initial.WrittenAt != nil {
+		t.Fatalf("empty initial boot recorded a visible write at %s", initial.WrittenAt)
 	}
+	requireRevision(initial.Revision, 0)
 	first, replacement := r.registeredRole("controller"), r.registeredRole("replacement-controller")
 	generation := mint(st)
 	queued(1)
 	runOnce(runner)
 	queued(0)
+	requireRevision(requireSession("").Revision, 1)
 	aborted := errors.New("abort the registration transaction")
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		ok, err := st.RegisterController(ctx, project, generation, first.session, []byte("secret hash"), time.Now().UTC(), 1)
@@ -183,7 +197,7 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	queued(1)
 	runOnce(runner)
 	queued(0)
-	requireSession(first.session)
+	requireRevision(requireSession(first.session).Revision, 2)
 	tryP0(first, r.pIssue, true)
 
 	type publication struct {
@@ -193,11 +207,22 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	requireIgnored := func(old publication, session string) {
 		t.Helper()
 		before := requireSession(session)
-		if err := client.PutProjectController(ctx, rigP, old.session, old.revision); err != nil {
+		agreement, err := client.PutProjectController(ctx, rigP, old.session, old.revision)
+		if err != nil {
 			t.Fatalf("send the delayed controller publication: %v", err)
 		}
-		if after := requireSession(session); !after.Equal(before) {
-			t.Fatalf("delayed revision %d moved the controller write time from %s to %s", old.revision, before, after)
+		checkSession("delayed controller publication", agreement.Session, session)
+		if before.Revision == nil || *before.Revision <= old.revision {
+			t.Fatalf("GET controller did not report a revision newer than the delayed revision %d", old.revision)
+		}
+		requireRevision(agreement.Revision, *before.Revision)
+		if before.WrittenAt == nil || agreement.WrittenAt == nil || !agreement.WrittenAt.Equal(*before.WrittenAt) {
+			t.Fatalf("delayed revision %d returned write time %v, want %v", old.revision, agreement.WrittenAt, before.WrittenAt)
+		}
+		after := requireSession(session)
+		requireRevision(after.Revision, *before.Revision)
+		if after.WrittenAt == nil || !after.WrittenAt.Equal(*before.WrittenAt) {
+			t.Fatalf("delayed revision %d moved the controller write time from %v to %v", old.revision, before.WrittenAt, after.WrittenAt)
 		}
 	}
 
@@ -211,13 +236,13 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		held.now, held.clock, other.now = clock.Now, clock, clock.Now
 		entered := make(chan publication, 1)
 		release := make(chan struct{})
-		held.putProjectController = func(ctx context.Context, project string, session *string, revision int64) error {
+		held.putProjectController = func(ctx context.Context, project string, session *string, revision int64) (dispatch.ProjectControllerRecord, error) {
 			entered <- publication{session: session, revision: revision}
 			select {
 			case <-release:
 				return w.putProjectController(ctx, project, session, revision)
 			case <-ctx.Done():
-				return ctx.Err()
+				return dispatch.ProjectControllerRecord{}, ctx.Err()
 			}
 		}
 		holdCtx, cancel := context.WithCancel(ctx)
@@ -258,13 +283,13 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 
 	// Simulate a valid older binding arriving after a newer publication whose session did not
 	// change in Dispatch. The board lane must send the revision even for that same session.
-	replacedAt := requireSession(replacement.session)
+	replacedAt := requireSession(replacement.session).WrittenAt
 	register(st, generation, first.session, true)
 	delayed := outboxOf(w)
 	var pending publication
-	delayed.putProjectController = func(_ context.Context, _ string, session *string, revision int64) error {
+	delayed.putProjectController = func(_ context.Context, _ string, session *string, revision int64) (dispatch.ProjectControllerRecord, error) {
 		pending = publication{session: session, revision: revision}
-		return nil
+		return dispatch.ProjectControllerRecord{Session: session, Revision: &revision}, nil
 	}
 	runOnce(delayed)
 	queued(0)
@@ -274,8 +299,8 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	register(st, generation, replacement.session, true)
 	runOnce(runner)
 	queued(0)
-	if at := requireSession(replacement.session); !at.Equal(replacedAt) {
-		t.Fatalf("same-session publication moved its write time from %s to %s", replacedAt, at)
+	if at := requireSession(replacement.session).WrittenAt; replacedAt == nil || at == nil || !at.Equal(*replacedAt) {
+		t.Fatalf("same-session publication moved its write time from %v to %v", replacedAt, at)
 	}
 	requireIgnored(pending, replacement.session)
 
@@ -289,15 +314,40 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	register(st, generation, replacement.session, true)
 	runOnce(runner)
 	queued(0)
-	requireSession(replacement.session)
+	beforeReboot := requireSession(replacement.session)
+	if beforeReboot.Revision == nil {
+		t.Fatal("GET controller did not report the revision before reboot")
+	}
 	r.call(http.MethodPut, path, true, map[string]any{"session": nil}, http.StatusOK, nil)
-	requireSession("")
+	requireRevision(requireSession("").Revision, *beforeReboot.Revision)
 	w.stop()
 	st, w = boot(cfg, brokerTransport)
 	queued(1) // No registration or mint occurred on this boot.
 	runOnce(outboxOf(w))
 	queued(0)
-	requireSession(replacement.session)
+	beforeRollback := requireSession(replacement.session)
+	requireRevision(beforeRollback.Revision, *beforeReboot.Revision+1)
+
+	// An older daemon can register a different session without changing the revision.
+	// Use its registration write on the scratch database with the broker workflow stopped.
+	w.stop()
+	rollback := r.registeredRole("rollback-controller")
+	var rollbackRevision int64
+	if err := pool.QueryRow(ctx, `update controllers set session = $3, secret_hash = $4,
+		registered_at = $5, plugin_contract = $6
+		where project = $1 and generation = $2 returning publication_revision`,
+		project, generation, rollback.session, []byte("secret hash"), time.Now().UTC(), 1).Scan(&rollbackRevision); err != nil {
+		t.Fatalf("register the controller as an older daemon: %v", err)
+	}
+	requireRevision(beforeRollback.Revision, rollbackRevision)
+	queued(0)
+	r.call(http.MethodPut, path, true, map[string]any{"session": nil}, http.StatusOK, nil)
+	requireRevision(requireSession("").Revision, rollbackRevision)
+	st, w = boot(cfg, brokerTransport)
+	queued(1)
+	runOnce(outboxOf(w))
+	queued(0)
+	requireRevision(requireSession(rollback.session).Revision, rollbackRevision+1)
 
 	sharedCfg := cfg
 	sharedCfg.DispatchTokenBroker = false
@@ -329,5 +379,5 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 			t.Fatalf("shared-file daemon sent a controller publication: %+v", request)
 		}
 	}
-	requireSession(replacement.session)
+	requireSession(rollback.session)
 }

@@ -328,10 +328,6 @@ func (r *outbox) nextDue(ctx context.Context, issue string, kinds []record.Outbo
 // even once ctx has ended: the effect ran, so what it came to is recorded on a bounded context of
 // its own (outboxSettleTimeout) rather than left to run again at the next boot.
 func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
-	// RunOnce lists all kinds, including publications a shared-file runner must not lease.
-	if listed.Kind == record.OutboxKindProjectControllerPublish && r.putProjectController == nil {
-		return nil
-	}
 	now := r.now().UTC()
 	var row record.OutboxRow
 	var claimed bool

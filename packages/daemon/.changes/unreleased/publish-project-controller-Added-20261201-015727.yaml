@@ -12,10 +12,13 @@ body: |-
   `{"session":null}` on a credential that can write that project's issues.
   For a bearer credential that does not prove a session, also send the caller's session in
   `actor`, with `kind: "session"` and its session ID as `id`.
-  Confirm that the paired `GET` returns `session: null`. The earlier daemon does not clear
-  the registration.
-  Keep the additive outbox schema. If you restore the earlier outbox constraint, first delete
-  the pending rows of kind `project_controller_publish`.
+  Confirm that the paired `GET` returns `session: null` before starting the earlier daemon.
+  The earlier daemon does not clear the registration.
+  Keep the revision column and the additive outbox schema.
+  If you restore the earlier outbox constraint, first delete the pending rows of kind
+  `project_controller_publish`.
+  A later boot of the publishing release on the same database advances the revision before
+  sending the current registration.
 time: 2026-12-01T01:57:27Z
 custom:
     Issue: publish-project-controller

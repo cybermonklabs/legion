@@ -4796,23 +4796,33 @@ Confirm that `GET` on the same route returns `session: null` before starting the
 That daemon cannot maintain the binding and ignores the new outbox kind.
 To discard a pending publication for one project, delete only its `project_controller_publish` row, whose `outbox.issue` is the bare project key.
 Before restoring an older `outbox_kind_check` that excludes this kind, delete all pending rows of this kind with publishers stopped.
-A broker-enabled daemon that supports publication queues the current controller again at boot, even if no row was pending.
+A broker-enabled daemon that supports publication queues the current controller at boot, even if no row was pending.
 
 20261201022640_controller_publication_revision adds `controllers.publication_revision`, a non-null `bigint` that starts at 1 on existing rows.
-Capability mints and registrations advance the same revision, including session replacements within a capability generation.
+Capability mints, registrations, and broker-enabled boots advance the revision on the daemon's controller row.
 It touches none of the phase-entry block's six columns.
 Leave the revision column in place on rollback.
-When upgrading from the prerelease route, upgrade every Dispatch replica that serves it before sending versioned publications.
-Older replicas do not enforce the revision.
-Stop prerelease daemons for the project before enabling versioned publication.
-Their writes do not advance the revision.
-Do not start a publisher on a reset daemon database or an older checkpoint.
-Dispatch retains its highest accepted revision even after a clear.
-Do not advance a stale counter to catch up.
-If the binding is no longer trustworthy, stop publication and clear the binding as above.
-Recover offline from a controller record that preserves its revision history.
-Mint a fresh capability before resuming publication.
-If that history is unavailable, keep publication stopped until the operator can arrange authenticated recovery that excludes earlier publishers and their in-flight requests.
+An earlier daemon can change the registered session without advancing the revision.
+When the publisher returns on the same database, its boot advances the revision before it sends the new session.
+
+A reset or an older database backup can leave the daemon's revision behind Dispatch's revision.
+Dispatch ignores a lower revision and returns its current record.
+The daemon logs a warning with the sent and returned revisions when they differ.
+To recover without granting P0 to a stale session:
+
+1. Stop all publishers.
+   Confirm that Dispatch processed their requests before you clear the binding as described above.
+
+2. Read `revision` from `GET /api/v1/projects/<KEY>/controller` after the clear.
+   Dispatch keeps that revision when it clears the binding.
+
+3. Restore a daemon backup whose `controllers.publication_revision` for the project is at least the returned revision.
+   Confirm that the restored registration names the intended controller or has no session.
+
+4. Start the broker-enabled daemon.
+   Check the binding with the same `GET`.
+
+If no suitable backup is available, keep the binding clear and use a daemon release that does not publish it.
 
 The `20261111225552` is the identifier of `20261111225552_phase_entry.up.sql`, whose header carries this same block;
 where that file carries another identifier in the release you roll back from, use that one.

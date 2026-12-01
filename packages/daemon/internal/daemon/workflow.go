@@ -68,7 +68,7 @@ type workflowRuntime struct {
 	handlers  []intake.Handler
 	dispatch  dispatch.Client
 	// Nil for a workflow that authenticates with dispatch_token_file.
-	putProjectController func(context.Context, string, *string, int64) error
+	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)
 	// recordStore is the Postgres store openWorkflow builds records over (projectRecords), kept so
 	// the boot can turn its state events on once the boot event is queued (publishRecordStates).
 	recordStore *record.Postgres
@@ -944,7 +944,12 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	if cfg.DispatchTokenBroker {
 		w.putProjectController = client.PutProjectController
 		st.PublishProjectController(projectID, w.enqueueProjectController)
-		if err := store.Transact(ctx, w.pool, w.enqueueProjectController); err != nil {
+		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+			if err := store.AdvanceControllerPublication(ctx, tx, projectID); err != nil {
+				return err
+			}
+			return w.enqueueProjectController(ctx, tx)
+		}); err != nil {
 			return nil, fmt.Errorf("queue the controller publication at boot: %w", err)
 		}
 	}
@@ -1030,13 +1035,8 @@ func (w *workflowRuntime) queueGatedStepsPublish(ctx context.Context) error {
 }
 
 // enqueueProjectController runs at boot and inside each controller mint or registration.
-// A wake before the outbox attaches is harmless: its first sweep finds the committed row.
 func (w *workflowRuntime) enqueueProjectController(ctx context.Context, tx pgx.Tx) error {
-	if err := w.recordStore.EnqueueProjectController(ctx, tx, w.dispatchProject, time.Now().UTC()); err != nil {
-		return err
-	}
-	store.OnCommit(ctx, func() { w.wakeOutbox(w.dispatchProject, record.OutboxKindProjectControllerPublish) })
-	return nil
+	return w.records.EnqueueProjectController(ctx, tx, w.dispatchProject, time.Now().UTC())
 }
 
 // queueRecordedGatesPublish queues one design-gates publication for each recorded issue that

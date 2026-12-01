@@ -91,6 +91,17 @@ func (s *Store) ControllerTx(ctx context.Context, tx pgx.Tx, project string) (co
 	return scanController(tx.QueryRow(ctx, controllerSelect, project), project)
 }
 
+// AdvanceControllerPublication gives an existing row a new revision at broker boot.
+// An older daemon can change the session without advancing the revision.
+// The caller queues the publication in the same transaction.
+func AdvanceControllerPublication(ctx context.Context, tx pgx.Tx, project string) error {
+	if _, err := tx.Exec(ctx, `update controllers set publication_revision = publication_revision + 1
+		where project = $1`, project); err != nil {
+		return fmt.Errorf("advance the controller publication of %s: %w", project, err)
+	}
+	return nil
+}
+
 // ControllerPublication reads the session and its revision from one snapshot. An absent
 // controller row has no session and revision zero, before any mint or registration.
 func ControllerPublication(ctx context.Context, tx pgx.Tx, project string) (session string, revision int64, err error) {
