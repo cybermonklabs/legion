@@ -788,8 +788,8 @@ envoy's Go build, vet, format, generated-code and migration checks (envoy-go-bui
 format, generated-contract and pmdoc checks, the vet of the module as darwin compiles it,
 the edited-migrations check, and the build and pack of the envoy commands,
 with the tests of internal/dispatch/architecture/notes, internal/runnerlog,
-internal/dispatch/specgraph, cmd/architecture-check and cmd/spec-check, whose one
-run this is (envoy-go's unit step leaves them out), the architecture-note check over
+internal/dispatch/specgraph, cmd/architecture-check, cmd/spec-check and cmd/ci-report,
+whose one run this is (envoy-go's unit step leaves them out), the architecture-note check over
 this repository's own notes through the composite action
 .github/actions/architecture-check, and the spec-file check over its .dispatch/spec
 through the composite action .github/actions/spec-check. gofmt -l . walks every .go
@@ -3554,10 +3554,11 @@ envoy's Go build, vet, format, generated-code and migration checks: the Go forma
 two generated-code checks, the vet of the module as darwin compiles it, the check that no
 migration a database may have run is edited, and the build and pack of the envoy commands. It
 also runs the tests of internal/dispatch/architecture/notes, internal/runnerlog,
-internal/dispatch/specgraph, cmd/architecture-check and cmd/spec-check, whose one run this is
-(envoy-go's unit step leaves them out), the architecture-note check over this repository's own
-.dispatch/architecture through the composite action .github/actions/architecture-check, and the
-spec-file check over its .dispatch/spec through the composite action .github/actions/spec-check,
+internal/dispatch/specgraph, cmd/architecture-check, cmd/spec-check and cmd/ci-report, whose
+one run this is (envoy-go's unit step leaves them out), the architecture-note check over this
+repository's own .dispatch/architecture through the composite action
+.github/actions/architecture-check, and the spec-file check over its .dispatch/spec through the
+composite action .github/actions/spec-check,
 both of which other repositories can call. These come back on every push; the slow half, the
 envoy-go job (the module's unit tests, the container-backed NATS matrix and the integration
 suite), and the script tests, envoy-go-checks, are slow suites

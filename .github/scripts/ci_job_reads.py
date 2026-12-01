@@ -1925,7 +1925,7 @@ RACE_FILLS = [
 # built from this list, so go-test-step-expansion.py finds no pair the two steps both run and
 # neither step can come to name a package the other does not leave out.
 NOTE_AND_SPEC_PACKAGES = ["internal/dispatch/architecture/notes", "internal/runnerlog", "internal/dispatch/specgraph",
-                          "cmd/architecture-check", "cmd/spec-check"]
+                          "cmd/architecture-check", "cmd/spec-check", "cmd/ci-report"]
 NOTE_AND_SPEC_STEP = "Test the architecture-note and spec-file rules and their commands"
 NOTE_AND_SPEC_PKGS = [f"./{p}/" for p in NOTE_AND_SPEC_PACKAGES]
 NOTE_AND_SPEC_TEXT = "go test -count=1 " + " ".join(NOTE_AND_SPEC_PKGS)
