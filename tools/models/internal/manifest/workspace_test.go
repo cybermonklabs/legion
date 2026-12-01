@@ -134,3 +134,32 @@ func TestWorkspaceRefusesDotDotThroughOutsideLink(t *testing.T) {
 		t.Errorf("replacement through an outside link not refused: %v", err)
 	}
 }
+
+// An absolute target is read as text against the repository boundary, which
+// cleans a ".." in it away from the link it follows. Such a target is refused,
+// so no link text is ever read where the kernel would follow a link.
+func TestWorkspaceRefusesDotDotInAbsoluteLinkText(t *testing.T) {
+	f := newFixture(t)
+	root, err := filepath.EvalSymlinks(f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write("app/go.mod", "module example.com/app\ngo 1.23\nreplace example.com/lib => ../linkedlib\n")
+	f.write("lib/go.mod", "module example.com/lib\ngo 1.23\n")
+	f.write("deep/lib/go.mod", "module example.com/lib\ngo 1.24\n")
+	f.write("deep/dir/keep", "")
+	link(t, f.root, "sub", "deep/dir")
+	text := root + "/sub/../lib"
+	link(t, f.root, "linkedlib", text)
+	kernel, err := os.ReadFile(filepath.Join(f.root, "linkedlib", "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(kernel), "go 1.24") {
+		t.Fatalf("kernel control: linkedlib/go.mod is %q, want deep/lib", kernel)
+	}
+	_, err = Workspace(t.Context(), f.root, "app")
+	if err == nil || !strings.Contains(err.Error(), "linkedlib") || !strings.Contains(err.Error(), text) || !strings.Contains(err.Error(), `".."`) {
+		t.Errorf("absolute link text %q not refused by name: %v", text, err)
+	}
+}

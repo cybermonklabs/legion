@@ -108,7 +108,10 @@ func workspace(ctx context.Context, root, original string, modules ...string) (G
 	// the components after it are read from where that text leads. Joining the
 	// text instead would clean away a ".." before the link it follows and read
 	// another module. Every link passed through is an input of the model, and
-	// every step stays inside the repository.
+	// every step stays inside the repository. An absolute target is measured
+	// against the repository boundary as text, which cleans a ".." in it, so a
+	// ".." there is refused rather than read where the kernel would follow a
+	// link.
 	resolve := func(path string) (string, error) {
 		path, err := relocate(path)
 		if err != nil {
@@ -146,8 +149,12 @@ func workspace(ctx context.Context, root, original string, modules ...string) (G
 			if err != nil {
 				return "", err
 			}
+			link, _ := filepath.Rel(root, next)
 			destination, from := target, filepath.Dir(next)
 			if filepath.IsAbs(target) {
+				if slices.Contains(components(target), "..") {
+					return "", fmt.Errorf("Go replacement symlink %s has an absolute target with a \"..\" component (%s); an absolute link target must hold none", link, target)
+				}
 				if target, err = relocate(target); err != nil {
 					return "", err
 				}
@@ -159,7 +166,6 @@ func workspace(ctx context.Context, root, original string, modules ...string) (G
 				}
 				from = root
 			}
-			link, _ := filepath.Rel(root, next)
 			result.Inputs = append(result.Inputs, link)
 			result.links[link] = destination
 			current, rest = from, append(components(target), rest...)
