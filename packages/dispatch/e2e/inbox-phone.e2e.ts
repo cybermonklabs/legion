@@ -34,8 +34,7 @@ const session = {
  *  bars leave of it. */
 const PHONE_SCREEN = { height: 844, width: 390 };
 /** How far down the screen the first row's content or an opened question's card body may start.
- *  The body starts with the first line, above the question's words
- *  (dispatch://INFRA-6757/spec#b-r-source-line). */
+ *  The body starts with the first line, above the question's words. */
 const CONTENT_STARTS_BY = 56;
 /** The most of a phone's screen the Inbox may hold still, top and foot together: one strip of one
  *  control's height. */

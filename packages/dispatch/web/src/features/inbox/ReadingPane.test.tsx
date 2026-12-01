@@ -1021,8 +1021,7 @@ test("the strip keeps its mark while an edited approval is read again", async ()
   }
 });
 
-// dispatch://INFRA-6757/spec#b-r-approve: the spec, the request's first document, stays approved
-// while its Verification document waits, so a head that read the spec alone drew no Approve.
+// The spec, the request's first document, stays approved while its Verification document waits.
 test("an approval of two documents whose spec stays approved draws Approve", async () => {
   await warmMarkdownRenderer();
   const { view } = renderPane({ ask: twoDocumentApproval(), seed: seedTwoDocuments });

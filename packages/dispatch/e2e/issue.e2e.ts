@@ -756,7 +756,7 @@ test("issue header keeps each group whole, its properties in Details, and the wh
     expect(await inView(indicator, 390)).toBe(true);
     expect(await inView(detailsButton, 390)).toBe(true);
     // At 390 px with touch on, a line of this header is at least 44 px tall. The header measured
-    // 314 px (2026-11-23), so one extra line reaches 358 px and fails.
+    // 314 px, so one extra line reaches 358 px and fails.
     const phoneHeader = await header.boundingBox();
     expect(phoneHeader?.height ?? Number.POSITIVE_INFINITY).toBeLessThan(358);
     await expect(pageFits()).resolves.toBe(true);

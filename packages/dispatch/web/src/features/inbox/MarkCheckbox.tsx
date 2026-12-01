@@ -13,9 +13,9 @@ import { ThreadLine } from "./ThreadTitle";
  *  space - 20 px to the left of the row, the 8 px gap before the kind's icon, and 14 px above and
  *  below, where line two's inset and the gap between rows are - and negative margins of the same
  *  size give the padding back, so the label takes the box's 16 px in the row. It covers no other
- *  element and moves nothing, and at 44 px tall it already meets the floor `styles.css` sets for
- *  a checkbox's label below 1280 px. It is positioned, so its padding is hit above line two, and
- *  the box inside it above that. */
+ *  element and moves nothing. At 44 px tall it meets the floor `styles.css` sets for a checkbox's
+ *  label below 1280 px where a pointer of the device is coarse. It is positioned, so its padding
+ *  is hit above line two, and the box inside it above that. */
 export function MarkCheckbox({
   id,
   marked,

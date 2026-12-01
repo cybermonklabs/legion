@@ -38,14 +38,12 @@ export interface PhoneMore {
 /** The open item's title on a phone's strip: the issue, document or session it belongs to, as
  *  the list's row names it, on one line that ends in an ellipsis. An ask's flex basis is the
  *  key's first three characters and an ellipsis ("INF…"), or a key of five characters or fewer
- *  whole ("TSK-4"; `AskOwnerLink`'s `StripTitle`), and only then does the mark give way
- *  (dispatch://INFRA-6757/comment/d2a302b4-10de-4a13-b033-d65b36882f83). Beside a whole
- *  "Verification v12" a ten-character key has 42.4 px at 390 px, 12.4 px at 360 px and none at
- *  320 px (builds Job e2e-rows-99kzk), so the mark stays whole at 390 px and gives way below it.
+ *  whole ("TSK-4"; `AskOwnerLink`'s `StripTitle`), and only then does the mark give way. Beside a
+ *  whole "Verification v12", a ten-character key has 42.4 px at 390 px, 12.4 px at 360 px and none
+ *  at 320 px, so the mark stays whole at 390 px and gives way below it.
  *  The mark's large shrink factor keeps the key at its floor, within its measures' 1 px
  *  allowance, until the mark reaches its minimum, its version alone. Then the key gives way down
- *  to its first character and an ellipsis, as beside "WWWWWWWW-3" at 320 px
- *  (dispatch://INFRA-6757/comment/f64e27f6-a4b3-4b1b-96b3-ed3d5eddd5cc). The title's shrink
+ *  to its first character and an ellipsis, as beside "WWWWWWWW-3" at 320 px. The title's shrink
  *  factor stays at 1: where the flexible items' factors sum to less than 1, flexbox shares only
  *  that fraction of the overflow, so a smaller factor would leave the mark overflowing.
  *  A thread draws no mark, so its title keeps a zero basis and `min-w-0`. */

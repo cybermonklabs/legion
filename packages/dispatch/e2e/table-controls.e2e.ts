@@ -2459,8 +2459,7 @@ test("a date the reader gives the search bar's Updated since is their press, so 
     if (how === "typed" && browserName === "webkit") continue;
     await page.goto("/");
     // The Inbox heading can draw before KeymapProvider binds window keydown in its passive
-    // effect. In CI run 46528127093, WebKit pressed Control+k 17 ms after the heading drew and
-    // no Search dialog opened. This seed has no Inbox rows, so the empty state draws after the
+    // effect. This seed has no Inbox rows, so the empty state draws after the
     // Inbox queries finish. React runs the shell's pending passive effects before that later render.
     await expect(page.getByText("Nothing needs you", { exact: true })).toBeVisible();
     await page.keyboard.press("Control+k");

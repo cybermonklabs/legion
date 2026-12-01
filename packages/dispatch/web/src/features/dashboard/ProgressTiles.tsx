@@ -147,8 +147,9 @@ function Bar({ name, tile }: { name: string; tile: TileView }): ReactNode {
  *  20 at a time with a control that says how many are left. A name is the node's own, and the
  *  page's word for the node's type stands in until the batched name read answers. A name wraps
  *  inside its entry, a long unbroken one included, and is never cut: Dashboard draws no tooltip
- *  to hold a cut name whole (the layout rule's point 2, `web/src/AGENTS.md`), and below the wide
- *  layout a link is `inline-flex` (styles.css's touch floor), where a cut would draw no ellipsis.
+ *  to hold a cut name whole (the layout rule's point 2, `web/src/AGENTS.md`). Below 1280 px,
+ *  where a pointer of the device is coarse, the touch floor in `styles.css` makes a link
+ *  `inline-flex`, where a cut would draw no ellipsis.
  *  So the link is held to its column, and a child's key keeps its gap from the title there,
  *  where the key is a flex item of its own whose trailing space is dropped. */
 function TileList({ id, name, tile }: { id: string; name: string; tile: TileView }): ReactNode {

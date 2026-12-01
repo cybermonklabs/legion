@@ -217,12 +217,12 @@ export type RepoControlFailure = {
  * a row of Details the box fills the row's value at every width and draws no datalist arrow, so a
  * name that fits the value shows whole, and a longer one scrolls in the box as any one-line box
  * does. Its clear control is drawn there on the line under the box, at the line's start, and not
- * over the box's right end: below 1280 px `styles.css` sets every input in 16 px and gives every
- * button a 44 px minimum width, which leaves a name that fits the value no room beside a control
- * laid over the box. Escape in the box's place, the box or its clear control, is the box's alone
- * there: marked `defaultPrevented` and stopped, it passes by the dialog binding of a sheet around
- * the box, as Details is on a phone, which a second Escape, pressed outside the box's place,
- * closes.
+ * over the box's right end. Below 1280 px `styles.css` sets every input in 16 px. Where a
+ * pointer of the device is also coarse, it gives the button a 44 px minimum width, leaving no
+ * room beside it for a name that otherwise fits. Escape in the box's place, the box or its clear
+ * control, is the box's alone there: marked `defaultPrevented` and stopped, it passes by the
+ * dialog binding of a sheet around the box, as Details is on a phone, which a second Escape,
+ * pressed outside the box's place, closes.
  *
  * There a row of Details draws its value as text rather than in the box, as the other rows of
  * Details do: a text box holds its value on one line and cuts a long one at its width, while the

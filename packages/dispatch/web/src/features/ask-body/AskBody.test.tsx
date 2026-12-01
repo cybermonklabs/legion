@@ -375,7 +375,7 @@ test("the first line draws the kind, the author and the time on a line of its ow
     const line = kind.parentElement;
     if (line === null) throw new Error("the kind stands in no line");
     // The line comes before the words and holds none of them: the words have a line of their
-    // own under it, as wide as the body (dispatch://INFRA-6757/spec#b-r-source-line).
+    // own under it, as wide as the body.
     expect(line.contains(words)).toBe(false);
     expect(precedes(line, words)).toBe(true);
     // On the line: the approval's mark beside the kind, then who asked, then when.

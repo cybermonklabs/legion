@@ -1,7 +1,7 @@
 /**
- * The 44 px floor of `styles.css` below 1280 px holds only where a pointer of the device is coarse
- * (dispatch://INFRA-6757/spec#b-r-floor): with a mouse alone each control takes the size its own
- * classes give it, as at 1280 px. With touch the floor holds, and from 1280 px nothing changes.
+ * The 44 px floor of `styles.css` below 1280 px holds only where a pointer of the device is coarse.
+ * With a mouse alone each control takes the size its own classes give it, as at 1280 px.
+ * With touch the floor holds, and from 1280 px nothing changes.
  *
  * The size checks read a seeded issue's Conversation opened at `?issue_page=new`, the one view
  * that draws the outline and its Contents list. Below 1280 px they also read today's Inbox.
@@ -183,10 +183,9 @@ test("with touch the floor holds @phone", async ({ browser }, testInfo) => {
   }
 });
 
-/** The heights at 1280 and 1440 px at the base, `7844ebbb` (`main` before this part), which the
- *  row below read there, with a mouse and with touch alike (builds Job `e2e-rows-9bjpk`): Focus
- *  branch's, then each of the seven toggles' of the view row's toolbar, in order, to a tenth of a
- *  pixel. */
+/** The heights these controls' own classes give them at 1280 and 1440 px, with a mouse and with
+ *  touch alike: Focus branch, then the view row's seven toolbar toggles, in order, to a tenth of
+ *  a pixel. */
 const BASE_HEIGHTS: Readonly<Record<1280 | 1440, readonly number[]>> = {
   1280: [24, 33, 33, 33, 33, 33, 33, 33],
   1440: [24, 33, 33, 33, 33, 33, 33, 33],

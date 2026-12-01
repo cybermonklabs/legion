@@ -590,8 +590,8 @@ function lastPathSegment(dir: string): string {
 
 /** A row's machine name, the one link in its directory line. It sits inside that line's
  *  sentence, so it keeps its line box (`dispatch-inline-link`, `styles.css`) rather than taking
- *  the 44 px touch floor every other link below 1280 px takes, which would make every row on a
- *  phone a line taller; its padding reaches the hit size instead. */
+ *  the 44 px touch floor below 1280 px where a pointer of the device is coarse. The floor would
+ *  make every row on a phone a line taller. The link's padding reaches the hit size instead. */
 const machineLink = `dispatch-inline-link rounded underline outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
 
 /**
@@ -1268,12 +1268,13 @@ function SelectionHeader({
  * Notice and Send on one line. A short screen (a phone in landscape) folds that into three rows -
  * heading beside the recipients, then the message beside the mode and Send, then the Notice
  * alone, one line high - with the message held at two rows. `min-h-16` is important because
- * styles.css's unlayered below-1280 touch floor (`min-height: 44px`) would otherwise override it
- * and shrink the message box on its first character. Elsewhere none of these classes apply, and
- * the recipients show the first ten, wrapping, then "+N". Opening "+N" is the reader's, and the
- * page keeps it (`chosenOpen`), so a composer that an empty agent list takes away comes back as
- * the reader left it: the recipients then wrap onto as many lines as they need, and the composer
- * scrolls up and down inside its half of the screen.
+ * the unlayered 44 px touch floor in `styles.css` would otherwise override it below 1280 px
+ * where a pointer of the device is coarse and shrink the message box on its first character.
+ * Elsewhere none of these classes apply, and the recipients show the first ten, wrapping, then
+ * "+N". Opening "+N" is the reader's, and the page keeps it (`chosenOpen`), so a composer that
+ * an empty agent list takes away comes back as the reader left it: the recipients then wrap
+ * onto as many lines as they need, and the composer scrolls up and down inside its half of the
+ * screen.
  */
 function BroadcastComposer({
   agents,

@@ -1327,8 +1327,7 @@ async function openNoticeFixture(page: Page, sessions: FakeSession[]) {
 test("with half the recipients unable to take the mode, the compact composer keeps its budget, and the last exclusion and its reason can be read on a phone, in the notice and on its own chip", async ({
   browser,
 }) => {
-  // A phone's touch screen, which keeps the 44 px floor below 1280 px that the budget below
-  // counts its rows by (dispatch://INFRA-6757/spec#b-r-floor).
+  // A phone's touch screen keeps the 44 px floor below 1280 px, which the row budget counts on.
   const alice = await asUser(browser, "alice", { hasTouch: true });
   try {
     const page = await alice.newPage();

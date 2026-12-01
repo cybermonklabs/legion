@@ -4,9 +4,8 @@ import { TruncatedText } from "./TruncatedText";
 
 /** A wrapping line that clips every item that does not fit on its first line. It wraps upward
  *  (`flex-wrap-reverse`, packed at its foot), so a hidden line's box stands above the first line,
- *  inside the strip's own 44 px, rather than below it: a box below reached past the strip's foot,
- *  where the phone's rows count what holds still (builds Job e2e-rows-dzcwv, `inbox-phone.e2e.ts`:
- *  52 px held still beside a 44 px strip). */
+ *  inside the strip's own 44 px. A hidden line below the first one would reach past the strip's
+ *  foot, where the phone's rows count what holds still. */
 export const stripTextLine = "flex h-[1lh] flex-wrap-reverse content-start overflow-hidden";
 
 /** A sizing copy that supplies width without adding text to the label. */

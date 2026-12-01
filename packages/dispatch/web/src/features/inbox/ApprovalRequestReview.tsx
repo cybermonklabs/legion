@@ -195,7 +195,7 @@ function invalidateRequestReviewReads(queryClient: QueryClient, ask: Ask, lead: 
 }
 
 /**
- * An approval request in the Inbox's reading column (dispatch://INFRA-6757/spec#b-r-approve):
+ * An approval request in the Inbox's reading column:
  * each document it covers, with the version the request names and its own state, and Approve
  * while any of them waits on the reader's review.
  *

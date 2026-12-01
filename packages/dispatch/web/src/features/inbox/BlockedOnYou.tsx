@@ -126,9 +126,9 @@ export function BlockedOnYou({
   }
 
   // A count of every waiting ask, not one urgency, so the strip stays structural: the spec
-  // reserves the urgency hues for urgency and priority. `w-full` is load-bearing - below
-  // 1280 px an unlayered `a:not(.prose a) { display: inline-flex }` in styles.css beats
-  // Tailwind's `block`, and without it the strip sits beside the controls above the list.
+  // reserves the urgency hues for urgency and priority. Below 1280 px, where a pointer of the
+  // device is coarse, unlayered `display: inline-flex` in `styles.css` overrides Tailwind's
+  // `block`. Without `w-full` the strip sits beside the controls above the list.
   return (
     <Link
       className={`block w-full rounded-lg border px-3 py-2 text-sm font-medium ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnSurfaceMuted}`}

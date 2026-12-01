@@ -64,8 +64,8 @@ import {
 /** The name every comment edit's save sits beneath, followed by the comment's id. */
 const COMMENT_EDIT_SEND_KEY: MutationKey = ["comment-edit"];
 
-/** 44 px tall through tablet widths (the compact sheet's `min-height: 44px` rule in `styles.css`
- *  holds until `xl`), 32 px in the desktop margin. */
+/** The classes set a 44 px minimum below 1280 px, matching the floor where a pointer of the
+ *  device is coarse. The minimum is 32 px in the desktop margin. */
 const suggestionActionButton =
   "min-h-11 rounded-lg border px-3 py-2 text-xs font-semibold disabled:cursor-not-allowed xl:min-h-8 xl:py-1";
 
@@ -732,8 +732,8 @@ export function ThreadCard({
             }}
             type="button"
           >
-            {/* The compact sheet's stylesheet lays every button out inline-flex, so one block
-                wrapper keeps the preview's rows stacked. */}
+            {/* Below 1280 px, where a pointer of the device is coarse, `styles.css` makes this
+                button inline-flex. One block wrapper keeps the preview's rows stacked. */}
             <span className="block w-full">
               {rootSuggestion !== null && root.anchor !== null ? (
                 <>

@@ -423,16 +423,14 @@ html:has([data-issue-page]) {
   }
 }
 
-/* The 44 px floor holds below 1280 px only where a pointer of the device is coarse
-   (dispatch://INFRA-6757/spec#b-r-floor): a phone, a tablet, and a laptop with a touch screen
-   beside its mouse, since `any-pointer` reads every pointer of the device where `pointer` reads
-   the primary one alone (https://drafts.csswg.org/mediaqueries-4/#any-input). With a mouse alone
-   each control below 1280 px takes the size and the display its own classes give it, as at
-   1280 px: the floor gave every button and link of every page 44 px there, which made a 24 px
-   toggle 44 px and a menu of seven 34 px items 324 px tall at 1024 px. The exceptions to the
-   floor below - the new page's view row and header, a link inside a sentence, a row of the new
-   page, the Inbox's thread title, the new page's box - are keyed to the same condition, since
-   each only gives back what the floor took. */
+/* The 44 px floor holds below 1280 px only where a pointer of the device is coarse: a phone,
+   a tablet, or a laptop with a touch screen beside its mouse. `any-pointer` reads every
+   pointer of the device, while `pointer` reads the primary one alone
+   (https://drafts.csswg.org/mediaqueries-4/#any-input). With a mouse alone each control below
+   1280 px takes the size and the display its own classes give it, as at 1280 px. The exceptions
+   to the floor below - the new page's view row and header, a link inside a sentence, a row of
+   the new page, the Inbox's thread title, the new page's box - are keyed to the same condition,
+   since each only gives back what the floor took. */
 @media (max-width: 1279px) and (any-pointer: coarse) {
   button,
   a:not(.prose a):not(.dispatch-inline-link),
@@ -525,8 +523,8 @@ html:has([data-issue-page]) {
   }
 }
 
-/* Below 1280 px, where the floor above holds, a row of the new issue page takes none of it on its
-   fold control and its inline controls (part G, R1; the floor itself stays as
+/* Below 1280 px, where a pointer of the device is coarse, a row of the new issue page takes
+   none of the floor on its fold control and its inline controls (part G, R1; the floor itself stays as
    it is on every other page and control). A node's bullet is its fold control, the prototype's
    18 by 24 px `.bul`, and 24 by 24 px at 760 px and below (`NODE_ROW_LAYOUT.foldControl`):
    nothing else in its row is a target beside it, so a 24 px circle on it meets no other target
@@ -582,8 +580,8 @@ html:has([data-issue-page]) {
    target (2.5.8) at every width, and this rule alone sets it: a kind's chip, the control that
    ends a target, Send, Stop trying, and a refusal's Retry and Discard draft,
    which their own classes draw shorter (`pageComposerControl` only centres their words). Below
-   1280 px, where the 44 px floor above holds, that 24 px stands in place of it on its buttons,
-   and its line takes none of the floor: at rest it is one line, its form at most 40 px tall, its
+   1280 px, where a pointer of the device is coarse, that 24 px replaces the 44 px floor on its
+   buttons. Its line takes none of the floor: at rest it is one line, its form at most 40 px tall, its
    line 26 px, the height its own classes give it. There each button also takes back the display
    its own classes give it, which the floor's `inline-flex`, in no layer, would outrank: a kind's
    chip is hidden at 760 px and below until the box holds the caret (`pageComposer.chip`). A menu

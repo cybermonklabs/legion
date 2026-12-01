@@ -5,7 +5,7 @@
 // DOM contract (INFRA-5702): data-ask-body and data-decision-card mark the shared roots.
 // AskCard still carries data-ask-card and the ask-<id> test id. The answer field is marked
 // data-ask-answer. Only real options carry data-ask-option. The body's type, author and time
-// stand on a first line of their own above the question (INFRA-6757), except that the document
+// stand on a first line of their own above the question, except that the document
 // frame draws the question and type, and the line holds the author and time at its right end.
 // The decision card sits in its existing section or margin placement; its time is a <time>.
 
@@ -288,10 +288,10 @@ async function readFirstLine(
 }
 
 /** An open ask's first line: the kind, the asker and the time, in that order, on a line of its
- *  own above the words, from the words' left edge, at every width of the body
- *  (dispatch://INFRA-6757/spec#b-r-source-line). In a body narrower than 32rem a part can take a
- *  line of its own, in the same order. The asker and the time are one part. `author` is the
- *  asker's name, or the asker's own element where its words are not known ahead. */
+ *  own above the words, from the words' left edge, at every width of the body. In a body narrower
+ *  than 32rem a part can take a line of its own, in the same order. The asker and the time are one
+ *  part. `author` is the asker's name, or the asker's own element where its words are not known
+ *  ahead. */
 async function expectRow(body: Locator, question: string, author: string | Locator): Promise<void> {
   const words = body.getByText(question, { exact: true }).first();
   const kind = body.getByText(KIND).first();
@@ -303,7 +303,7 @@ async function expectRow(body: Locator, question: string, author: string | Locat
   // above the ask will not move before a later read.
   const { first, parts: boxes, words: wordsBox } = await readFirstLine(words, [kind, asker, time]);
   const [kindBox, authorBox, timeBox] = boxes;
-  // The line's foot first: beside the words, as the base drew it, it stands below their top.
+  // The line's foot first: beside the words, it stands below their top.
   for (const box of boxes) {
     expect(
       box.y + box.height,
@@ -593,8 +593,7 @@ const LINE_SURFACES: readonly LineSurface[] = [
     },
   },
   {
-    // The new page's Threads view, with the ask opened as its record, whose root is the ask body
-    // (dispatch://INFRA-1196/spec#b-r-one-component).
+    // The new page's Threads view, with the ask opened as its record, whose root is the ask body.
     name: "the new page's Threads",
     async open(page, seed, long) {
       if (!isPhone(page)) await wide(page);

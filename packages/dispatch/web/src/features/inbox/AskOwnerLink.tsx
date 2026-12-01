@@ -62,10 +62,8 @@ function StripTitle({
  *  it cannot show a letter and an ellipsis. The key shortens to three characters and an ellipsis
  *  ("INF…"), or stays whole if it has five characters or fewer. If the mark reaches its minimum
  *  and the strip still needs room, the key can shorten to one character and an ellipsis.
- *  There the link carries its whole text as a native title, as INFRA-6757's architect decided
- *  (dispatch://INFRA-6757/comment/f20c9d77-1261-4b24-a9d5-a69069e5f815): a touch press opens no
- *  hover card, and a mouse or keyboard reader of a window below 768 px gets the card and the
- *  title both. */
+ *  There the link carries its whole text as a native title because a touch press opens no hover
+ *  card. A mouse or keyboard reader of a window below 768 px gets the card and the title both. */
 export function AskOwnerLink({
   askId,
   className = "",
@@ -111,8 +109,7 @@ export function AskOwnerLink({
       </Link>
     );
     // A key of five characters or fewer ("TSK-4") is its own floor: "TSK…" would free about
-    // 3 px and drop the number that names the item
-    // (dispatch://INFRA-6757/comment/71f8c958-3a73-4c7a-9251-fc0d8c8c7c3f).
+    // 3 px and drop the number that names the item.
     const floor = key.length <= 5 ? key : stripPrefix(key);
     return fitStrip ? <StripTitle floor={floor}>{link}</StripTitle> : link;
   }

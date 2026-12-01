@@ -11,8 +11,9 @@ import type { TextSource } from "../refs/text-references";
 import { type AgentNames, CachedAuthor } from "./CachedAuthor";
 import { PAGE_QUOTE } from "./reply-quote-page";
 
-// The phone stylesheet makes every link an inline-flex 44 px tap target, which does not truncate
-// its own text; the quote therefore truncates in an inner element, whatever the link is.
+// Below 1280 px, where a pointer of the device is coarse, `styles.css` makes the link an
+// inline-flex 44 px tap target. The quote truncates in an inner element because an inline-flex
+// link does not truncate its own text.
 const quoteClasses = `flex min-w-0 max-w-full items-center border-l-2 pl-2 text-xs ${secondaryButtonBorder} ${textMutedOnCanvas}`;
 
 /** The quote's rule and words, and its link's hover, by the palette its host hands (`palette`),

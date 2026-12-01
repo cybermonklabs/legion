@@ -607,19 +607,18 @@ export function AskBody({
   // The first line: an approval request's mark and the urgency word a caller asked for beside the
   // kind, the kind in its colour (the new page's tag, `NodeRow.tsx`'s `RowMargin`), then who asked
   // and when. Above an open ask's words it stands on a line of its own, from the words' left edge
-  // beside the bullet, so the words take the body's whole width at every width of the body
-  // (dispatch://INFRA-6757/spec#b-r-source-line): beside the words it took up to three quarters
-  // of the row and left the words the left half of the Inbox's card. In a body narrower than
-  // 32rem, a part can move to a line of its own, in the same order. The rule reads the body's
-  // own box (`@container/ask-body` on its root), never the window's. Who asked and when stay one
-  // part at every width: the time never opens a line of its own. Outside `NoTooltips` the time
-  // stays whole and the name gives up the width the time needs (`askerName`). Inside, both the
-  // name and the time can wrap. Each word of the body's on the line, and each dot between two
-  // parts, carries the mark of the body's words on its own element (`AskBodyProps.marks`).
+  // beside the bullet, so the words take the body's whole width at every width of the body.
+  // In a body narrower than 32rem, a part can move to a line of its own, in the same order.
+  // The rule reads the body's own box (`@container/ask-body` on its root), never the window's.
+  // Who asked and when stay one part at every width: the time never opens a line of its own.
+  // Outside `NoTooltips` the time stays whole and the name gives up the width the time needs
+  // (`askerName`). Inside, both the name and the time can wrap. Each word of the body's on the
+  // line, and each dot between two parts, carries the mark of the body's words on its own element
+  // (`AskBodyProps.marks`).
   // The line itself carries none.
   //
   // In a document's ask block the block's frame draws the question and its kind, so the line
-  // holds who asked and when alone, at the right end of a row of its own, as before: up to three
+  // holds who asked and when alone, at the right end of a row of its own: up to three
   // quarters of the row, and under nothing in a body narrower than 32rem.
   const dot = ownPart(marks, <Dot />);
   const firstLine = (

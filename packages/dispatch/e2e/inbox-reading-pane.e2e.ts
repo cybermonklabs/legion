@@ -888,7 +888,7 @@ function readStripText(element: Element): {
 }
 
 // At 390 px the chip does not cover the key. At 320 px More fits, and the chip keeps at least
-// "A…" without a cut letter (dispatch://INFRA-6757/comment/7d911913-bd83-41c8-8f4c-3eaf995e053e).
+// "A…" without a cut letter.
 // The chip opens the document's reviews.
 // SLOW(>=2s): a project, its issue with a spec, and one approval request are seeded.
 test("on a phone the strip of an approval of one document keeps its chip, which opens the document's reviews @phone @phone-only", async ({
@@ -965,10 +965,10 @@ test("on a phone the strip of an approval of one document keeps its chip, which 
   }
 });
 
-// dispatch://INFRA-6757/spec#b-r-approve: a request of a spec and its Verification document,
-// either of which can take a new version while the request is open. The Inbox draws each
-// document with the version the request names and its own state, and Approve while either waits
-// on the reader; Approve answers the request, as Dashboard's card does, at the revision drawn.
+// Either the spec or its Verification document can take a new version while the request is
+// open. The Inbox draws each document with the version the request names and its own state,
+// and Approve while either waits on the reader. Approve answers the request, as Dashboard's
+// card does, at the revision drawn.
 
 const PAIR_PROJECT = "PAIR";
 const PAIR_SPEC = "# Paired spec\n\nThe spec text.\n";
@@ -1066,7 +1066,7 @@ test("an approval whose Verification changed since its request is approved from 
     const page = await alice.newPage();
     const sent = watchWrites(page, "POST", `/api/v1/asks/${seed.askId}/answer`);
     const head = await pairedHead(page, seed.askId);
-    // Approve first: the head that read the spec alone drew none for this request.
+    // Approve is available even though the spec is already approved.
     const approve = head.getByRole("button", { exact: true, name: "Approve" });
     await expect(approve).toBeVisible();
     await expect(requestDocuments(head)).toHaveText([
@@ -1074,8 +1074,7 @@ test("an approval whose Verification changed since its request is approved from 
       "verification.md v2 · Awaiting approval",
     ]);
     if (isPhone(page)) {
-      // A phone's strip says what awaits the reader, on one line beside its controls, and not
-      // the spec's chip alone, which read "Approved v1" for this request.
+      // The phone strip names the document that awaits review, not the approved spec.
       const strip = readingView(page).locator("[data-inbox-reading-bar]");
       await expect(
         strip.locator("[data-request-awaits]"),
@@ -1171,10 +1170,10 @@ test("an approval whose Verification changed since its request is approved from 
 // fewer at 320 px. Every case keeps the version whole and the controls inside the screen,
 // with no overlap from key to mark or mark to Previous, and no cut letters.
 // The owner link and mark keep their full labels. At 390 px beside INFRAXYZ-1, the mark draws
-// "Verification" whole (dispatch://INFRA-6757/comment/f64e27f6-a4b3-4b1b-96b3-ed3d5eddd5cc).
+// "Verification" whole.
 const LONG_KEY_PROJECT = "INFRAXYZ";
-// "COM…" measured 50.1 px in 600 14px Inter, the widest three-character prefix with an
-// ellipsis among the 25 project keys on 2026-12-01 (builds Job e2e-rows-27svq).
+// COMMS has the widest three-character prefix with an ellipsis among the project keys.
+// "COM…" is 50.1 px wide in 600-weight 14 px Inter.
 const WIDEST_REAL_KEY_PROJECT = "COMMS";
 const WIDE_KEY_PROJECT = "WWWWWWWW";
 

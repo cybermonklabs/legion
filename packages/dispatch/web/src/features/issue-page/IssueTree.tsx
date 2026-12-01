@@ -1295,10 +1295,11 @@ export function IssueTree({
         >
           {breadcrumb.map((above) => (
             <button
-              // A crumb is a word in a line of text, not a control box. Below 1280 px every
-              // button takes the 44 px floor of `styles.css`, which is in no layer and exempts a
-              // button only inside the view row, the header and a row (`[data-filter-row]`,
-              // `[data-issue-header]`, `[data-node-row]`), none of which holds the crumb line:
+              // A crumb is a word in a line of text, not a control box. Below 1280 px, where a
+              // pointer of the device is coarse, the button takes the 44 px floor of
+              // `styles.css`. That unlayered rule exempts a button in the view row, the header
+              // or a row (`[data-filter-row]`, `[data-issue-header]`, `[data-node-row]`), none
+              // of which holds the crumb line:
               // `min-h-0!` and `min-w-0!` take the floor off, since a layered utility wins over
               // an unlayered rule only with `!`. A 44 px crumb was a third of the head the first
               // open question needs on a phone. Its box is 28 px tall instead below 1280 px, its

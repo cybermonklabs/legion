@@ -444,8 +444,9 @@ function CommandItem({ index, item }: { index: number; item: Unstable_TriggerIte
         ? "terminal only"
         : undefined;
   return (
-    // Below `xl` every button is `inline-flex` with centred items (styles.css's touch rule), so
-    // the two lines stack explicitly and each stretches to the row's width.
+    // Below 1280 px, where a pointer of the device is coarse, the touch rule in `styles.css`
+    // makes the button `inline-flex` with centred items. The two lines stack explicitly and
+    // each stretches to the row's width.
     <ComposerPrimitive.Unstable_TriggerPopoverItem
       className={`flex min-h-11 w-full flex-col rounded-lg border px-3 py-2 text-left text-sm ${cardHoverBorder} ${
         highlighted ? `${selectedCardBg} ${selectedCardBorder}` : card
