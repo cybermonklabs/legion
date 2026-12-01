@@ -21,6 +21,11 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   The daemon module's `Eventually` and `Until` have no cap, and that has a cost: a wait whose fact never comes holds its test binary until 30 s before the deadline (in `daemon-go-race`, `-timeout 30m`, about 29.5 minutes), and every later `Eventually` or `Until` in that binary then begins past that moment, asks once and fails. Such a give-up line adds ", a moment that had passed before this wait began: the first give-up line in time order is the cause", so read a red package run from its first give-up line in time order: that one names the wait that never held, and the lines of tests that failed after it in 0.00 s are its side effects.
   A loop that is not a wait-for keeps its body: one that runs its check for a whole span rather than stopping at the first success, one that sends or serves on a tick, one that drives a stand-in process's own main loop, and one that retries a compare-and-set.
 
+- A test that holds a guide to the facts it must state reads it through `packages/daemon/internal/testdoc`, out of its package's committed extract: a copy of the regions it checks, in the guide's own bytes, beside the test.
+  `Region` reads the region the extract names by two markers, from the test's own package directory, and fails naming what it cannot find once; `RequireDocFacts` fails naming each fact whose phrase that region does not carry; `RegionBullets` and `BulletNaming` read its list items.
+  A test in `packages/daemon/internal/textcheck` holds each region of the extract to the guide's lines between the same two markers, so the product test reads no guide and an edit of the guide alone still fails a test CI runs.
+  It does not decide which facts a region must state, which stays each test's own, and it does not read a list whose shape is its own, such as the reclaim paragraph's two lists under their headings, which `packages/daemon/internal/textcheck/reclaim_doc_test.go` reads itself.
+
 - A fifo that the code under test must replace without opening it for writing is planted with the daemon module's `internal/testfifo`.
   `Plant(t, path, perm)` makes the fifo and holds a reader on it until the test ends, so an open of it for writing returns at once rather than waiting for a reader, and `OpenedForWriting` answers what that reader was shown: POLLHUP once a writer opened and closed the fifo, POLLIN for bytes it wrote, a writer that holds it open, and nothing otherwise, with no clock.
   `Plant` first proves, on a scratch fifo of its own, that a held reader sees a writer's open and nothing before it, and fails the test by name on a kernel where it does not.
@@ -317,11 +322,14 @@ itself, whose tests import its sources by relative path.
   (`.github/workflows/ci-job-pi-legion.yaml`). Those of `scripts/e2e/lib/held-port.test.ts` stay
   there too, although the `test` job that runs it restores no Go cache now that the daemon's Go
   suite is `daemon-go`'s. The condition is the rename: `fillNativesCache` in
-  `packages/pi-shared/test/omp-natives.ts` renames a directory inside the cache root, and a
-  directory rename under `$HOME` panics the gVisor sandbox of a Legion pod and kills every role in
-  it. So the permission holds only while `XDG_CACHE_HOME` is honoured and the pod points it at its
-  own volume, which Legion's runtime does for every role (`/legion/scratch/cache`). With
-  `XDG_CACHE_HOME` unset in a pod, that cache is no longer a tool's cache but the pod's death.
+  `packages/pi-shared/test/omp-natives.ts` renames a directory inside the cache root. A directory
+  rename under `$HOME` panicked the gVisor sandbox of a Legion pod and killed every role in it.
+  Since legion-v19.18.1 each role's home overlay is mounted with `userxattr`, and the rename no
+  longer does (`homeOverlayOptions` in `packages/daemon/internal/launcher/roleinit_linux.go`). So
+  under an earlier release the permission holds only while `XDG_CACHE_HOME` is honoured and the
+  pod points it at its own volume. Legion's runtime does that for every role
+  (`/legion/scratch/cache`). With `XDG_CACHE_HOME` unset in a pod of such a release, that cache is
+  no longer a tool's cache but the pod's death.
 
 - The real-binary harness's stand-in server (`serveStandin` in
   `packages/pi-shared/test/omp-harness.ts`, and claude-envoy's copy of it) takes two pieces of
@@ -724,8 +732,9 @@ the limit, as on a dev box whose `TMPDIR` is on a data disk.
   directories a package's `TestMain` owns (the build directories of `internal/daemon`,
   `internal/stream` and `internal/runtime/tmux`, the jj configuration directory of
   `cmd/legion/main_test.go` and the home of `internal/workspace/workspace_test.go` in the daemon
-  module; the sign-in secret directory of `internal/cipher/config` and the certificate directory
-  of `infra/seed/main_test.go` in the envoy module) bind no socket, so they need no byte budget,
+  module; the sign-in secret directory of `internal/cipher/config`, the certificate directory
+  of `infra/seed/main_test.go` and the counted build directory of
+  `internal/dispatch/pmdoc/heavy_bodies_test.go` in the envoy module) bind no socket, so they need no byte budget,
   and no `*testing.T` outlives them, so they keep `os.MkdirTemp("", …)` and a removal in that
   `TestMain`.
 - A test changes a process variable, `TMPDIR` above all, only through `t.Setenv`, and a test
@@ -749,10 +758,10 @@ Every top-level test of these packages, in every build (a file behind `e2e`, `mu
 another tag included, since it runs in some lane), calls `t.Parallel()` as its first statement, or
 says on its first line, in a `// Not parallel:` comment, why it cannot:
 
-- in `packages/envoy`: `internal/dispatch/api`, `internal/dispatch/docs`, `cmd/listener`, the
-  broker's `internal/cipher/requests`, `internal/cipher/api` and `cmd/cipherd`, and the 20 smaller
-  packages of "A test in Dispatch's smaller packages runs beside the others" below, with
-  `internal/dispatch/refs`;
+- in `packages/envoy`: `internal/dispatch/api`, `internal/dispatch/docs`, `internal/bus`,
+  `cmd/listener`, the broker's `internal/cipher/requests`, `internal/cipher/api` and
+  `cmd/cipherd`, and the 20 smaller packages of "A test in Dispatch's smaller packages runs beside
+  the others" below, with `internal/dispatch/refs`;
 - in `packages/daemon`: `internal/intake`, and `internal/daemon`, `internal/workflow`,
   `internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion` and
   `internal/ghroute` (#5660; "A test in a daemon package that states the rule" below).
@@ -1392,14 +1401,16 @@ the re-read waits out.
 
 The rule above bounds a *re-read*: the route answers at the horizon it has, so the test asks again.
 A test waiting for the event feed's `events_start` has nothing to ask again.
-That frame is the last thing a new subscription sends, not the first: `feedEvents` writes it only once `events.Horizon.Await` has returned
+That frame does not come at once, and the replay follows it: `feedEvents` writes it only once `events.Horizon.Await` has returned
 (`packages/envoy/internal/dispatch/api/live_events.go`, `event_stream_relay.go`), and every event write of Dispatch's database holds the horizon back until it ends, so the frame is as late as the longest event write open there: a test's own fixture, or the server's own writes on a loaded machine.
 No fixed deadline bounds that, and a deadline raised to fit the worst run anyone has seen is the same flake on the day a write is held for a minute.
 
 So no wait on the horizon has a clock of its own.
-The wait is `horizontest` (`packages/envoy/internal/dispatch/horizontest`), an ordinary package so that the three packages whose tests wait on a horizon share it.
+`horizontest` (`packages/envoy/internal/dispatch/horizontest`) is an ordinary package so that `internal/dispatch/api` and `cmd/dispatch`, the two packages whose tests use its horizon wait, can share it.
 The event feed's frames are read on a goroutine that sets no read deadline, because a gorilla connection is corrupt after a read timeout.
-In `api` the same wait covers every other wait behind the horizon: a live event, the relay's publishing and a subscription reaching it, the delivery hub's event feed and the deltas it drives, a persisted horizon, and a pass of the suggestion outcome sweep on a log that holds events, which reads only up to the horizon and awaits it on its first pass (`suggestion_outcomes_test.go`; the sweep's own settle is waited out first, on the database's clock, so the wait is on the horizon alone).
+`internal/dispatch/routes` instead waits for `events_start` and the replay with `testwait.Receive` over `horizontest.ReadFirstFrame`, and for a persisted horizon with `testwait.Until` over `events.Horizon`'s `Safe` and `Persisted` methods.
+These waits use only the test binary's deadline, with no separate horizon timeout.
+In `api`, `horizontest` also covers the other waits behind the horizon: a live event, the relay's publishing and a subscription reaching it, the delivery hub's event feed and the deltas it drives, a persisted horizon, and a pass of the suggestion outcome sweep on a log that holds events, which reads only up to the horizon and awaits it on its first pass (`suggestion_outcomes_test.go`; the sweep's own settle is waited out first, on the database's clock, so the wait is on the horizon alone).
 A sweep over an empty log has nothing above its horizon to wait for, so `sweep_runners_test.go` waits for its fact with `testwait` (no horizon wait, and no bound but the test binary's deadline), and the two-process sweep row in `cmd/dispatch` keeps its own bound (measured under a 45 s and a 75 s hold: both pass at once).
 
 `cmd/dispatch`'s `waitEventsStart` (`live_events_wait_test.go`, which `openLiveEvents` calls) waits on what the Dispatch process says about itself (`horizontest.Wait`).
@@ -1410,7 +1421,7 @@ Such a wait still ends in a named failure, rather than holding the run until the
 It fails when no warning at all has arrived within a base bound, when no new warning has arrived within an extension window, when a warning names the test's own database for a holder that has held the horizon back at least `horizontest.OwnHoldBound` — a client of Dispatch's own database holding its readers back that long is the defect, not a stall to wait out — and a drain margin before the run's own deadline, so the failure prints rather than being cut off by the package timeout.
 Silence alone does not fail it: the warnings come from a goroutine of the horizon's that a loaded machine can put off while an event write still holds the horizon, so at the base bound or the end of an extension window the wait reads the database's oldest event writer itself, with the query the diagnosis runs (`events.StallHolderSQL`), through a connection of its own (`horizontest.Dialed`), and fails only when no event write holds the horizon; a holder it finds counts as a warning.
 
-`internal/dispatch/api` and `internal/dispatch/routes`, whose servers run in the test's own process, wait with `horizontest.WaitInProcess`, `PollInProcess`, `AwaitPersisted` and `NewWatchInProcess`, which read no warning.
+The tests in `internal/dispatch/api` run their servers in the test's own process and wait with `horizontest.WaitInProcess`, `PollInProcess`, `AwaitPersisted` and `NewWatchInProcess`, which read no warning.
 Such a server's horizon logs to `slog.Default`, which every test of the process shares, and a test that changes the default logger cannot run beside the others (the rule above, "A test in `internal/dispatch/api` runs beside the others").
 Nor does silence end such a wait: when the machine is merely slow to run the server, nothing holds the horizon — a relay the CPU has not run yet has no observation pending on an event write, so the horizon logs nothing and the database shows no event writer — and beside seven other tests that silence outlasted the base bound (dispatch://INFRA-3904): `TestEventStreamRelaySubscribeRacingTheLastCancelReceivesTheNextEvent`'s next event did not arrive in 3.251 s, the horizon having stopped warning 3 s before, and the replaced-log row of `live_events_horizon_test.go` failed at the base bound on a box at load 650-860.
 So the wait reads the database's oldest event writer itself, through the server's own pool, from the base bound on, again an extension window after each holder it found, and no more often than every `horizontest.Poll`.
@@ -1478,12 +1489,12 @@ A test that needs a live socket's writer held, so that frames queue behind it wh
 sends the socket more frames, holds the writer itself: it builds its rig on a `heldWrites`
 listener (`packages/envoy/internal/dispatch/api/live_socket_test.go`), calls `hold`, and waits
 with `waitHeld` until a write waits at the gate. Small TCP buffers and a page that reads nothing
-(`smallSendBuffers`, `smallReadDialer`) stall the writer only until the transport lets its write
-through, and the transport decides when that is. Under gVisor, the runtime of Legion's worker
-pods, a write blocked for a third of a second completed the moment the page sent its next frame.
-`TestARepeatedSubReplacesAnotherKind` then waited for a queued frame the writer had already
-written, and failed 8 of 300 runs. Those two helpers are for tests of a slow page itself, such as
-one whose queue overflows.
+stall the writer only until the transport lets its write through, and the transport decides when
+that is. Under gVisor, the runtime of Legion's worker pods, a write blocked for a third of a
+second completed the moment the page sent its next frame. `TestARepeatedSubReplacesAnotherKind`
+then waited for a queued frame the writer had already written, and failed 8 of 300 runs. Every
+slow-page row of the API package, the queue-overflow and slow-stream rows among them, holds the
+writer with `heldWrites`.
 
 A test that needs a close or a ping (gorilla/websocket's `WriteControl`) to wait for the
 connection's write lock holds the writer the same way, before the close or the ping comes. gorilla

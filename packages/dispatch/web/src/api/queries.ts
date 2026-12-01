@@ -152,6 +152,17 @@ export const issueStepsQuery = (key: string) =>
     queryFn: () => api.listSteps(key),
   });
 
+/** The issue's asks as the issue page's tree reads them (`features/issue-page/useIssueTree.ts`):
+ *  every ask, open or closed (`listIssueAsks` with `all`), under the key the margin, a document's
+ *  ask blocks and the feed's ask rules read and refresh (`["asks", key]`). One definition, so a
+ *  view that observes the same read takes the key from here and cannot drift from it; such a
+ *  view, like the tree, adds how it is kept fresh (`EVENT_FRESH`). */
+export const issueAsksQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["asks", key],
+    queryFn: () => api.listIssueAsks(key, "all"),
+  });
+
 /** Each version of each phase handoff of one issue, without its body
  *  (`GET /api/v1/issues/{key}/handoffs`): the Conversation's handoff cards and Dashboard's phase
  *  track read the one key, which a handoff's event refreshes (`api/event-refresh.ts`). A card
