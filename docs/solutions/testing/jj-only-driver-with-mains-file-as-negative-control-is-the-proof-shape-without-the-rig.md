@@ -81,7 +81,7 @@ copy widgets-42@` and `jj status` exits 1 with `The working copy is stale`.
 
 It does not exercise the daemon's spawn path, the pane environment, or a live resume. Write
 exactly that in the `E2E (implementer)` line — "the live-daemon resume was not run: the smoke rig
-was withdrawn on 2026-09-13" — and carry the remaining proof to the post-merge production check
+was withdrawn" — and carry the remaining proof to the post-merge production check
 (the first resume of a merged issue on the live daemon, `jj op log --op-diff` of that fetch).
 Do not invent a stand-in daemon; a report to the architect that a surface is missing is the
 correct output when the driver cannot reach the changed path.
