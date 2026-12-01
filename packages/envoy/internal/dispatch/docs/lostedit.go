@@ -226,11 +226,11 @@ func lostWithSharedUpdates(room string, check *lossCheck, base *crdt.Doc, answer
 // since the read (committedSince): the fork is then that document already. A cold fork has no
 // read point, so any room that holds the document is merged.
 func (s *Service) mergedSinceRead(write *liveWrite) (*crdt.Doc, error) {
-	live := s.srv.GetDoc(write.artifactID)
-	if live == nil || !s.committedSince(write.artifactID, live, write.point) {
+	live := s.srv.GetDoc(string(write.room))
+	if live == nil || !s.committedSince(string(write.room), live, write.point) {
 		return nil, nil
 	}
-	state, _, _, err := s.readPoint(write.artifactID, live)
+	state, _, _, err := s.readPoint(string(write.room), live)
 	if err != nil {
 		return nil, err
 	}

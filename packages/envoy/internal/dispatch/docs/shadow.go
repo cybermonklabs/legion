@@ -239,7 +239,7 @@ func (s *Service) closeShadow(write *liveWrite) {
 	if state.shadow == shadow && shadow.until == 0 {
 		state.shadow, dropped = nil, shadow
 	}
-	s.unlockState(write.artifactID, state)
+	s.unlockState(string(write.room), state)
 	dropped.release()
 }
 

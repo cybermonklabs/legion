@@ -142,19 +142,19 @@ func (s *Service) recordPublishedLoss(write *liveWrite) {
 	defer cancel()
 	rooms, err := s.store.Pool.Rooms()
 	if err != nil {
-		slog.Warn("dispatch: reach the document store to judge a published write's text", "room", write.artifactID, "error", err)
+		slog.Warn("dispatch: reach the document store to judge a published write's text", "room", string(write.room), "error", err)
 		return
 	}
-	_, others, err := s.roomQueries.ask(ctx, rooms, write.artifactID, roomQueryFlush)
+	_, others, err := s.roomQueries.ask(ctx, rooms, string(write.room), roomQueryFlush)
 	if err != nil {
 		// Whether another process holds the document is unknown, so the verdict reads the head.
 		slog.Warn("dispatch: ask the other processes to store their rooms' updates before judging a published write's text",
-			"room", write.artifactID, "error", err)
+			"room", string(write.room), "error", err)
 		others = true
 	}
 	lost, err := s.lostAtStoredHead(ctx, rooms, write, others)
 	if err != nil {
-		slog.Warn("dispatch: read a published write's text back from the document", "room", write.artifactID, "error", err)
+		slog.Warn("dispatch: read a published write's text back from the document", "room", string(write.room), "error", err)
 		return
 	}
 	write.lost, write.lostVerdict = lost, true
@@ -165,7 +165,7 @@ func (s *Service) recordPublishedLoss(write *liveWrite) {
 // lacks - or the stored document when no room is resident here or its catch-up did not bring it
 // to the head.
 func (s *Service) lostAtStoredHead(ctx context.Context, rooms Queryer, write *liveWrite, others bool) ([]int, error) {
-	room := write.artifactID
+	room := string(write.room)
 	if live := s.srv.GetDoc(room); live != nil {
 		current := true
 		if others {

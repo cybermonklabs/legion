@@ -31,7 +31,7 @@ func TestAFirstForkTracksTheClientIDItsHistoryLeavesIt(t *testing.T) {
 			room := newDocumentCopy(crdt.WithClientID(7))
 			room.Transact(typeParagraph(room, "old"))
 			service := &Service{srv: newRoomServer(websocket.NewServer())}
-			write := &liveWrite{artifactID: "r", clientID: 7, state: newRoomState()}
+			write := &liveWrite{room: "r", clientID: 7, state: newRoomState()}
 			var fork *crdt.Doc
 			var err error
 			if cold {

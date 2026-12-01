@@ -101,7 +101,7 @@ func TestARoomALateSettlementLoadedStaysForAWriterThatTookItUp(t *testing.T) {
 	r.service.settle = 20 * time.Millisecond
 	forkedFrom := make(chan *crdt.Doc, 1)
 	r.service.beforePublish = func(write *liveWrite) {
-		if write.artifactID == r.room {
+		if write.room == roomID(r.room) {
 			select {
 			case forkedFrom <- write.forkedFrom.Value():
 			default:
@@ -213,7 +213,7 @@ func writerTakesUpALoadingSettlementRoom(t *testing.T, writeFirst bool) {
 	}
 	publishes := make(chan publish, 1)
 	r.service.beforePublish = func(write *liveWrite) {
-		if write.artifactID == r.room {
+		if write.room == roomID(r.room) {
 			select {
 			case publishes <- publish{cold: write.cold, held: r.service.srv.GetDoc(r.room)}:
 			default:
@@ -492,7 +492,7 @@ func TestAWriterOpeningAsASettlementRoomRetiresTakesUpNoRoomTheCloseTakesAway(t 
 	}
 	publishes := make(chan publish, 1)
 	r.service.beforePublish = func(write *liveWrite) {
-		if write.artifactID == r.room {
+		if write.room == roomID(r.room) {
 			select {
 			case publishes <- publish{cold: write.cold, forkedFrom: write.forkedFrom.Value(), held: r.service.srv.GetDoc(r.room)}:
 			default:

@@ -208,7 +208,7 @@ func (op *liveOperation) change(mutate func() error) (*marginWatch, error) {
 	})
 	margin, stopMargin := watchMargin(op.fork)
 	err := func() (err error) {
-		defer recoverMutation(op.write.artifactID, &err, &op.panicked)
+		defer recoverMutation(string(op.write.room), &err, &op.panicked)
 		return mutate()
 	}()
 	stopMargin()
@@ -245,15 +245,15 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 	// The room's updates the fork holds and the store does not go first, in the room's order, so
 	// this update follows in the store the state it was made on (Ledger.flushThrough). A second
 	// operation of the transaction stores nothing more: the read point never moves.
-	if err := ledgerFrom(ctx).flushThrough(ctx, op.tx, op.write.artifactID, op.write.point); err != nil {
+	if err := ledgerFrom(ctx).flushThrough(ctx, op.tx, string(op.write.room), op.write.point); err != nil {
 		return fmt.Errorf("store the room's updates ahead of a live document write: %w", err)
 	}
-	version, err := s.persistence.AppendUpdateTx(ctx, op.tx, op.write.artifactID, update, contentChanged)
+	version, err := s.persistence.AppendUpdateTx(ctx, op.tx, string(op.write.room), update, contentChanged)
 	if err != nil {
 		return fmt.Errorf("append transactional live document update: %w", err)
 	}
 	if len(op.write.versions) == 0 {
-		s.hooks.parkLiveWrite(op.write.artifactID, PauseAfterFirstAppend)
+		s.hooks.parkLiveWrite(string(op.write.room), PauseAfterFirstAppend)
 	}
 	// The transaction holds the document's advisory lock from its read to its end, so no eviction
 	// of the room can finish before then, and a later reload holds the write. A room that failed
@@ -264,7 +264,7 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 		// The 503 this becomes is the only other trace of a room that stays failed, so the
 		// refusal names the room and the cause here too (see awaitRoomRecovery).
 		slog.Warn("dispatch: refuse a joined write on a failed document room",
-			"room", op.write.artifactID, "error", err)
+			"room", string(op.write.room), "error", err)
 		return err
 	}
 	// The rendering is the document as the transaction now sees it, so a version it writes later
@@ -2828,7 +2828,7 @@ func (s *Service) registerStampedAskBlocks(ctx context.Context, artifactID strin
 	mergeInto(&write.renamedAskBlockIDs, renamed)
 
 	// The room's own record, the write's: artifactID may be a document of the room (targetOf).
-	room := write.artifactID
+	room := string(write.room)
 	state := s.lockState(room)
 	carried := state.carriedAskAuthors(stamped)
 	s.unlockState(room, state)

@@ -231,13 +231,13 @@ func TestAMarginRecordOnARetiredDocumentOfAnIssueRoomIsSkippedInsideTheRoomsWrit
 		if _, err := service.ReplaceText(ctx, room.spec, beside, alice, nil); err != nil {
 			t.Fatalf("write the spec, which joins the issue room's write: %v", err)
 		}
-		if write := joinedLiveWrite(ctx, room.spec); write == nil || write.artifactID != room.tree {
+		if write := joinedLiveWrite(ctx, room.spec); write == nil || write.room != roomID(room.tree) {
 			t.Fatalf("the transaction that wrote the spec holds the write %v, want the issue room %s's", write, room.tree)
 		}
 		if _, err := service.targetOf(ctx, room.verification); err != nil {
 			t.Fatalf("resolve the retired Verification document into its room: %v", err)
 		}
-		if write := joinedLiveWrite(ctx, room.verification); write == nil || write.artifactID != room.tree {
+		if write := joinedLiveWrite(ctx, room.verification); write == nil || write.room != roomID(room.tree) {
 			t.Fatalf("a lookup by the retired Verification document's id finds the write %v, want the issue room %s's", write, room.tree)
 		}
 		return service.ProjectMark(ctx, room.verification, markID, MarkRecord{Kind: "comment", By: "user:alice", Text: "Which check?"}, alice)

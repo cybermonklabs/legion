@@ -96,7 +96,7 @@ func blockAuthors(ctx context.Context, tx pgx.Tx, artifactID string, ids []strin
 func seededFragmentAuthors(ledger *Ledger, room string) map[string]model.Actor {
 	var authors map[string]model.Actor
 	for document, seed := range ledger.seeds {
-		if string(seed.room) != room || document == room {
+		if string(seed.room) != room || seed.room.isDocument(document) {
 			continue
 		}
 		if authors == nil {

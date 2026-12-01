@@ -279,7 +279,7 @@ func retiredOutsideLiveWrite(ctx context.Context, artifactID string) (bool, erro
 	if !joined {
 		return false, errUnjoined
 	}
-	if write := joinedLiveWrite(ctx, artifactID); write != nil && write.artifactID == artifactID {
+	if write := joinedLiveWrite(ctx, artifactID); write != nil && write.room.isDocument(artifactID) {
 		return false, nil
 	}
 	return retiredUnderOwnerLock(ctx, tx, artifactID)

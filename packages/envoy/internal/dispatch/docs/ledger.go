@@ -1856,9 +1856,9 @@ func (l *Ledger) addLiveWrite(write *liveWrite) {
 	if l.live == nil {
 		l.live = make(map[string]*liveWrite)
 	}
-	l.live[write.artifactID] = write
-	l.order = append(l.order, write.artifactID)
-	write.flushed = l.flushFor(write.artifactID)
+	l.live[string(write.room)] = write
+	l.order = append(l.order, string(write.room))
+	write.flushed = l.flushFor(string(write.room))
 }
 
 // commitWrites is the last part of the write phase, queued on its batch after every write the
@@ -1930,12 +1930,12 @@ func (l *Ledger) recordSettlementCredit(ctx context.Context) error {
 // the room's own rows for a room that is its own document, or whose own fragment alone was written.
 func writtenPendingAuthors(write *liveWrite) []pendingAuthor {
 	pending := pendingAuthorsOf(write.credits, func(key string) persistence.Version { return write.creditedBy[key] })
-	if len(write.creditedDocuments) == 0 || slices.Equal(write.creditedDocuments, []string{write.artifactID}) {
+	if len(write.creditedDocuments) == 0 || slices.Equal(write.creditedDocuments, []string{string(write.room)}) {
 		return pending
 	}
 	documents := make([]pendingAuthor, 0, len(pending)*len(write.creditedDocuments))
 	for _, document := range write.creditedDocuments {
-		if document == write.artifactID {
+		if write.room.isDocument(document) {
 			document = ""
 		}
 		for _, author := range pending {

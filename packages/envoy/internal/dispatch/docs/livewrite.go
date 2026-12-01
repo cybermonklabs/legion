@@ -58,11 +58,8 @@ import (
 // The write's actor, who made its content changes, is credited to the room once the transaction
 // commits (Ledger.Commit), never while it may still roll back.
 type liveWrite struct {
-	// artifactID is the id of the room the write is open on, the room its target resolved to
-	// (joinLiveWrite, targetOf), as the room's instance names it: never a document an issue room
-	// holds a fragment of.
-	artifactID string
-	state      *roomState
+	room  roomID
+	state *roomState
 	// ownerClosed is whether the read beside the document owner's lock, which this transaction
 	// took and holds (joinLiveWrite, lockArtifactOwner), said its issue is closed. A comment's
 	// anchor on a closed issue forks cold for it (closedIssueCommentMark, readFork): the room's
@@ -423,7 +420,7 @@ func refuseRetiredFragment(ctx context.Context, tx pgx.Tx, target liveTarget) er
 	return retiredWriteRefusal(ctx, tx, target.document, owner)
 }
 
-// openLiveWrite takes artifactID's writer slot for the transaction, first waiting for the
+// openLiveWrite takes room's writer slot for the transaction, first waiting for the
 // transaction holding it, if one does. A room a close has reserved because its stored history was
 // replaced under it (reserveRoomCloseLocked) gives its slot to no one: a write admitted then would be
 // forgotten with the room's state, and the room that replaces it would load knowing nothing of the
@@ -445,18 +442,18 @@ func refuseRetiredFragment(ctx context.Context, tx pgx.Tx, target liveTarget) er
 // (roomState.retiring) gives the slot to no one until ygo's close of that room has returned: the
 // write waits for it (awaitRetirement), and forks from the room the close was refused, or from the
 // store once it closed, never from a room the close then takes away under it.
-func (s *Service) openLiveWrite(ctx context.Context, ledger *Ledger, artifactID string) (*liveWrite, error) {
-	write := &liveWrite{artifactID: artifactID, clientID: crdt.NewClientID(), done: make(chan struct{})}
+func (s *Service) openLiveWrite(ctx context.Context, ledger *Ledger, room string) (*liveWrite, error) {
+	write := &liveWrite{room: roomID(room), clientID: crdt.NewClientID(), done: make(chan struct{})}
 	for {
-		state := s.lockState(artifactID)
+		state := s.lockState(room)
 		if state.reloading {
-			s.unlockState(artifactID, state)
-			slog.Warn("dispatch: refuse a write on a document room closing on a replaced stored history", "room", artifactID)
-			return nil, fmt.Errorf("%w: room %s", errRoomReloading, artifactID)
+			s.unlockState(room, state)
+			slog.Warn("dispatch: refuse a write on a document room closing on a replaced stored history", "room", room)
+			return nil, fmt.Errorf("%w: room %s", errRoomReloading, room)
 		}
 		if retiring := state.retiring; retiring != nil {
-			s.unlockState(artifactID, state)
-			if err := s.awaitRetirement(ctx, artifactID, retiring); err != nil {
+			s.unlockState(room, state)
+			if err := s.awaitRetirement(ctx, room, retiring); err != nil {
 				return nil, err
 			}
 			continue
@@ -475,12 +472,12 @@ func (s *Service) openLiveWrite(ctx context.Context, ledger *Ledger, artifactID 
 			took := s.takeOverSettlementLocked(state)
 			state.settleDeferred = state.settleDeferred || took
 			write.followsUnsettled = took && state.coldPublished
-			s.unlockState(artifactID, state)
+			s.unlockState(room, state)
 			write.state = state
 			break
 		}
 		done := state.liveWriter.done
-		s.unlockState(artifactID, state)
+		s.unlockState(room, state)
 		select {
 		case <-done:
 		case <-ctx.Done():
@@ -557,7 +554,7 @@ func (s *Service) forkLive(ctx context.Context, write *liveWrite) (*crdt.Doc, er
 		return nil, err
 	}
 	if s.afterForkRead != nil {
-		s.afterForkRead(write.artifactID)
+		s.afterForkRead(string(write.room))
 	}
 	if s.checkRendering != nil {
 		s.checkRendering("fork", write)
@@ -587,7 +584,7 @@ var errForkReleased = fmt.Errorf("%w: the transaction can no longer write this d
 func (s *Service) rebuildFork(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
 	var fork *crdt.Doc
 	if write.cold {
-		loaded, err := s.persistence.Load(ctx, write.artifactID)
+		loaded, err := s.persistence.Load(ctx, string(write.room))
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
 		}
@@ -595,12 +592,12 @@ func (s *Service) rebuildFork(ctx context.Context, write *liveWrite) (*crdt.Doc,
 			return nil, fmt.Errorf("fork live document: %w", err)
 		}
 	} else {
-		live := s.srv.GetDoc(write.artifactID)
+		live := s.srv.GetDoc(string(write.room))
 		if live == nil {
 			return nil, errForkReleased
 		}
 		var err error
-		if fork, _, _, err = s.forkPoint(write.artifactID, live, write.clientID, &write.point); err != nil {
+		if fork, _, _, err = s.forkPoint(string(write.room), live, write.clientID, &write.point); err != nil {
 			return nil, err
 		}
 	}
@@ -651,16 +648,14 @@ func (s *Service) readFork(ctx context.Context, write *liveWrite) (*crdt.Doc, er
 	tx, _ := txFromContext(ctx)
 	// What the room's Apply checks before it serves an injection: the document is not shutting
 	// down or being rebuilt, its room has not failed, and its issue is open.
-	if err := s.allowInject(ctx, websocket.InjectInfo{Room: write.artifactID, Op: websocket.OpApply}); err != nil {
+	if err := s.allowInject(ctx, websocket.InjectInfo{Room: string(write.room), Op: websocket.OpApply}); err != nil {
 		return nil, fmt.Errorf("%w: %w", websocket.ErrInjectRefused, err)
 	}
-	// The write's room (liveWrite.artifactID) is a room: joinLiveWrite opened the write on the room
-	// its target resolved to.
-	head, err := headUnderDocumentLock(ctx, tx, roomID(write.artifactID))
+	head, err := headUnderDocumentLock(ctx, tx, write.room)
 	if err != nil {
 		return nil, err
 	}
-	if live := s.srv.GetDoc(write.artifactID); live != nil && !closedIssueCommentMark(ctx, write) && !s.roomBehindHead(ctx, write.artifactID, live, head) {
+	if live := s.srv.GetDoc(string(write.room)); live != nil && !closedIssueCommentMark(ctx, write) && !s.roomBehindHead(ctx, string(write.room), live, head) {
 		return s.warmFork(write, live)
 	}
 	return s.coldFork(ctx, write, head)
@@ -737,7 +732,7 @@ func (s *Service) roomBehindHead(ctx context.Context, room string, live *crdt.Do
 // replica outlives the read.
 func (s *Service) warmFork(write *liveWrite, live *crdt.Doc) (*crdt.Doc, error) {
 	seq := write.state.creditSeq.Load()
-	fork, point, read, err := s.forkPoint(write.artifactID, live, write.clientID, nil)
+	fork, point, read, err := s.forkPoint(string(write.room), live, write.clientID, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -790,12 +785,12 @@ func (s *Service) warmFork(write *liveWrite, live *crdt.Doc) (*crdt.Doc, error) 
 // through the head it loaded (forkHold), and no in-flight credit (forkSeq 0), since a credit no
 // room holds is a browser edit whose append may not have reached the store this read loaded.
 func (s *Service) coldFork(ctx context.Context, write *liveWrite, head int64) (*crdt.Doc, error) {
-	loaded, err := s.persistence.Load(ctx, write.artifactID)
+	loaded, err := s.persistence.Load(ctx, string(write.room))
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, err
 		}
-		s.failRoom(write.artifactID, err)
+		s.failRoom(string(write.room), err)
 		if errors.Is(err, ErrDocumentUnloadable) {
 			// A history that does not even merge (mergedThrough) is the one a decode refuses
 			// below: the state a rebuild repairs, which every retry meets again, and not a fault
@@ -806,7 +801,7 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, head int64) (*
 		}
 		return nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
 	}
-	if live := s.srv.GetDoc(write.artifactID); live != nil && !closedIssueCommentMark(ctx, write) && !s.roomBehindHead(ctx, write.artifactID, live, head) {
+	if live := s.srv.GetDoc(string(write.room)); live != nil && !closedIssueCommentMark(ctx, write) && !s.roomBehindHead(ctx, string(write.room), live, head) {
 		loaded.Update = nil
 		return s.warmFork(write, live)
 	}
@@ -814,7 +809,7 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, head int64) (*
 	loaded.Update = nil
 	if err != nil {
 		// A room's load of the same history would fail it, as loadTree does.
-		s.failRoom(write.artifactID, fmt.Errorf("decode live document: %w", err))
+		s.failRoom(string(write.room), fmt.Errorf("decode live document: %w", err))
 		return nil, fmt.Errorf("%w: decode live document: %w", ErrDocumentUnloadable, err)
 	}
 	write.clientID = fork.ClientID()
@@ -1082,7 +1077,7 @@ func (s *Service) creditLiveWrite(write *liveWrite, actor model.Actor, document 
 // error, and every write to the document until it recovered again would be refused.
 func (s *Service) publishLiveWrite(write *liveWrite) {
 	defer s.finishLiveWrite(write)
-	s.hooks.parkLiveWrite(write.artifactID, PauseAfterCommit)
+	s.hooks.parkLiveWrite(string(write.room), PauseAfterCommit)
 	defer s.closeShadow(write)
 	if s.beforePublish != nil {
 		s.beforePublish(write)
@@ -1093,12 +1088,12 @@ func (s *Service) publishLiveWrite(write *liveWrite) {
 	// document does, and loads none itself unless the write is one of a run (publishLoadsRoom). A
 	// room's shadow the commit installed keeps the fork (newShadow, installShadowLocked).
 	write.releaseFork()
-	if !s.roomHeld(write.artifactID) {
+	if !s.roomHeld(string(write.room)) {
 		if len(write.updates) == 0 {
 			s.recordPublishedLoss(write)
 			return
 		}
-		s.scheduleSettle(write.artifactID)
+		s.scheduleSettle(string(write.room))
 		if !s.publishLoadsRoom(write) {
 			s.recordPublishedLoss(write)
 			return
@@ -1109,16 +1104,16 @@ func (s *Service) publishLiveWrite(write *liveWrite) {
 		if index == len(write.updates)-1 {
 			shadow = write.shadow
 		}
-		err := s.publishLiveUpdate(write.artifactID, update, write.versions[index], write.renderings[index], write.marginRooms[index], shadow)
+		err := s.publishLiveUpdate(string(write.room), update, write.versions[index], write.renderings[index], write.marginRooms[index], shadow)
 		if err == nil {
 			continue
 		}
-		slog.Error("dispatch: publish committed live document write", "room", write.artifactID, "error", err)
+		slog.Error("dispatch: publish committed live document write", "room", string(write.room), "error", err)
 		if s.afterPublishRefused != nil {
-			s.afterPublishRefused(write.artifactID)
+			s.afterPublishRefused(string(write.room))
 		}
 		if !errors.Is(err, ErrServiceUnavailable) {
-			s.failRoom(write.artifactID, err)
+			s.failRoom(string(write.room), err)
 		}
 		return
 	}
@@ -1145,7 +1140,7 @@ func (s *Service) publishLoadsRoom(write *liveWrite) bool {
 	state := write.state
 	state.mu.Lock()
 	state.coldPublished = !loads
-	s.unlockState(write.artifactID, state)
+	s.unlockState(string(write.room), state)
 	return loads
 }
 
@@ -1230,8 +1225,8 @@ func (s *Service) finishLiveWrite(write *liveWrite) {
 	state.liveWriter = nil
 	if state.settleDeferred {
 		state.settleDeferred = false
-		s.scheduleSettleLocked(write.artifactID, state)
+		s.scheduleSettleLocked(string(write.room), state)
 	}
-	s.unlockState(write.artifactID, state)
+	s.unlockState(string(write.room), state)
 	close(write.done)
 }

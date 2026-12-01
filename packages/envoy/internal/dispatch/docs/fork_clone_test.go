@@ -297,7 +297,7 @@ func TestEveryForkLeavesTheWriteAuthoringUnderItsForksClientID(t *testing.T) {
 
 	// The room's own client, whose structs the state the clone copies already holds, so the
 	// clone must draw an id of its own rather than continue that client's clock.
-	write := &liveWrite{artifactID: "room", clientID: live.ClientID(), state: newRoomState()}
+	write := &liveWrite{room: "room", clientID: live.ClientID(), state: newRoomState()}
 	fork, err := service.warmFork(write, live)
 	if err != nil {
 		t.Fatalf("fork the room: %v", err)
