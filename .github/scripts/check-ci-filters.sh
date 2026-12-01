@@ -119,17 +119,14 @@
 #      CI_OK_SELECTED_BY also maps, or
 #      that is no job of the file at all; a job named for a check main's ruleset requires (ci-ok
 #      and pr-title), or named by an expression that can evaluate to one, that is not the job of
-#      that name; ci-ok carrying any `name:` but `${{ github.event_name == 'workflow_dispatch' &&
-#      needs.changes.outputs.ref_is_main != 'true' && 'ci-ok (dispatch)' || 'ci-ok' }}`, pr-title
-#      any but `${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' ||
-#      'pr-title' }}`, since a job posts its own check under its display name, a skipped one posts
-#      a pass, and a dispatch of any ref but exactly refs/heads/main tests that ref's tree and
-#      lands its check runs on the branch's head, a pull request's head, beside the pull
-#      request's own, where a reader by name takes the newer; the ci-ok job's step "Set every
-#      other ci-ok on this head to this job's conclusion" carrying any `if:` but `${{ always() &&
-#      (github.event_name != 'workflow_dispatch' || needs.changes.outputs.ref_is_main == 'true')
-#      }}`, since on any other dispatch it would set a pull request's ci-ok check runs to that
-#      run's verdict; the changes job lacking the output `ref_is_main: ${{
+#      that name. ci-ok must use `ci-ok (dispatch)` on a dispatch off main or at deep depth,
+#      and `ci-ok` otherwise. pr-title must use `pr-title (dispatch)` on every dispatch and
+#      `pr-title` otherwise. A dispatch off main tests that ref's tree and posts checks on the
+#      branch's head, beside the pull request's checks, where a reader by name takes the newer.
+#      The ci-ok job's step "Set every other ci-ok on this head to this job's conclusion" must
+#      skip limited dispatches and runs where the hold step runs. Otherwise it can set a pull
+#      request's ci-ok check runs to an unrelated verdict. The changes job must have the output
+#      `ref_is_main: ${{
 #      steps.ref.outputs.is_main }}` or its one step `ref`, whose `run:` is exactly `if [
 #      "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi >>
 #      "$GITHUB_OUTPUT"` with no `if:`, since an expression's `==` and `!=` ignore case and read
@@ -327,10 +324,12 @@
 #      `steps.scope.outputs.every_job`, written by the job's scope step, which
 #      ci-router-outputs.test.sh runs and holds to what it selects, and only beside a filter's
 #      verdict: an output that reads it alone is true only on a run that selects every job. Its
-#      other output, `steps.scope.outputs.two_builds_alone`, which a dispatch naming the two-build
-#      job's previous build writes, only dispatch_two_builds and dispatch_two_builds_go may read,
-#      right after the every-job term: read elsewhere it would select another job on a dispatch that
-#      runs that job alone. Also
+#      single-job dispatch outputs are `two_builds_alone` (only dispatch_two_builds and
+#      dispatch_two_builds_go may read it) and `formal_models_deep` (only formal_models may
+#      read it). Each goes right after the every-job term. Read elsewhere, it would select a
+#      different job on a dispatch meant to run one job alone. The filter step uses
+#      `${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone &&
+#      !steps.scope.outputs.formal_models_deep }}`. Also
 #      a changes job with no step of id `scope`, and an output but ref_is_main that does not open
 #      with `${{ steps.scope.outputs.every_job && `, since one written with an older
 #      `github.event_name == 'workflow_dispatch' && 'true'` term selects its job on every dispatch

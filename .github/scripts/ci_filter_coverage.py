@@ -213,6 +213,26 @@ class Run:
     race: bool = False
 
 
+def model_test_specs(root):
+    """List the manifest's property-linked Go tests for the gate and step expansion."""
+    result = []
+    for model in json.loads((root / "tests/models/manifest.json").read_text(encoding="utf-8"))["models"]:
+        used = {prop.get("go_test") for prop in model["properties"]}
+        for test in model.get("go_tests", ()):
+            module, package = test["module"], test["package"]
+            tags = test.get("tags", [])
+            if any(not p or Path(p).is_absolute() or ".." in Path(p).parts or p.startswith("-")
+                   for p in (module, package)):
+                raise ValueError("expected repository-relative Go module and package paths")
+            if not isinstance(tags, list) or any(not re.fullmatch(r"[\w.]+", tag) for tag in tags):
+                raise ValueError("expected a list of Go build tags")
+            if test["name"] in used:
+                package = Path(package).as_posix()
+                result.append((model["id"], Path(module).as_posix(), "." if package == "." else "./" + package,
+                               test["run"], tags))
+    return result
+
+
 def run(workdir, pkgs, why, *, tags="", mode="test", env=None, overlay=None, step="", source="", text="", race=False):
     if mode not in ("test", "vet", "build"):
         raise ValueError(f"run mode {mode!r}")
@@ -1228,14 +1248,26 @@ SCOPE_OUTPUT = "every_job"
 # How every output of the changes job but REF_OUTPUT opens; then `'true' ||` its own term, or
 # filter_verdicts' `'{}' ||` the filter step's outputs as JSON.
 EVERY_JOB_TERM = f"${{{{ steps.{SCOPE_STEP_ID}.outputs.{SCOPE_OUTPUT} && "
-# The scope step's other output, two_builds_alone: true on a dispatch that names the two-build
-# job's previous build (ci.yaml's two-builds-previous input), which runs that job alone
-# (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
-# The two outputs that select the job and its Go step may read it, and only as their second term,
-# right after the every-job term; ci-router-outputs.test.sh holds what such a dispatch selects.
-TWO_BUILDS_OUTPUT = "two_builds_alone"
-TWO_BUILDS_OUTPUTS = ("dispatch_two_builds", "dispatch_two_builds_go")
-TWO_BUILDS_TERM = f"{EVERY_JOB_TERM}'true' || steps.{SCOPE_STEP_ID}.outputs.{TWO_BUILDS_OUTPUT} && 'true' || "
+
+
+def single_job_term(name):
+    return f"{EVERY_JOB_TERM}'true' || steps.{SCOPE_STEP_ID}.outputs.{name} && 'true' || "
+
+
+# Only these outputs may read the single-job scope terms, right after the every-job term.
+# ci-router-outputs.test.sh holds which jobs these dispatches select.
+SINGLE_JOB_SCOPE_OUTPUTS = {
+    "two_builds_alone": (
+        ("dispatch_two_builds", "dispatch_two_builds_go"),
+        single_job_term("two_builds_alone"),
+        "each opening with `{term}`: a dispatch that names the two-build job's previous build runs that job alone",
+    ),
+    "formal_models_deep": (
+        ("formal_models",),
+        single_job_term("formal_models_deep"),
+        "opening with `{term}`",
+    ),
+}
 
 
 def handed_on(document: dict) -> set:
@@ -1259,10 +1291,9 @@ def check_output_steps(document: dict, filters: dict, problems: list[Annotation]
     EVERY_JOB_TERM: an output that does not, an older `github.event_name == 'workflow_dispatch' &&
     'true'` term among them, selects its job on every dispatch of a branch, or leaves it off
     main's, and a job without the step has no term to open its outputs with. Both are refused
-    here; no other rule of this check sees them. The scope step's TWO_BUILDS_OUTPUT is no filter's
-    verdict either: the outputs TWO_BUILDS_OUTPUTS may read it, as the term TWO_BUILDS_TERM opens
-    them with, and any other read of it is refused, since it would select another job on a
-    dispatch that runs the two-build job alone.
+    here; no other rule of this check sees them. Each scope step output in
+    SINGLE_JOB_SCOPE_OUTPUTS selects one job. Only its listed outputs may read it, and only
+    immediately after the every-job term. Another read would select another job on that dispatch.
 
     LIST_OUTPUT reads `steps.filter.outputs.changes`, the action's own list of the filters that
     matched, which no filter names: it is held here to exactly LIST_OUTPUT_VALUE instead, since a
@@ -1367,13 +1398,12 @@ def check_output_steps(document: dict, filters: dict, problems: list[Annotation]
                                                 f"so the output is empty on every run"))
             elif step_id == SCOPE_STEP_ID and name == SCOPE_OUTPUT and step_id not in filter_steps:
                 continue
-            elif step_id == SCOPE_STEP_ID and name == TWO_BUILDS_OUTPUT and step_id not in filter_steps:
-                if output not in TWO_BUILDS_OUTPUTS or not " ".join(text.split()).startswith(TWO_BUILDS_TERM):
+            elif step_id == SCOPE_STEP_ID and name in SINGLE_JOB_SCOPE_OUTPUTS and step_id not in filter_steps:
+                allowed, term, message = SINGLE_JOB_SCOPE_OUTPUTS[name]
+                if output not in allowed or not " ".join(text.split()).startswith(term):
                     problems.append(error(WORKFLOW, f"the changes job's output {output} reads "
-                                                    f"steps.{SCOPE_STEP_ID}.outputs.{TWO_BUILDS_OUTPUT}, which only "
-                                                    f"{' and '.join(TWO_BUILDS_OUTPUTS)} may read, each opening with "
-                                                    f"`{TWO_BUILDS_TERM}`: a dispatch that names the two-build job's "
-                                                    f"previous build runs that job alone"))
+                                                    f"steps.{step_id}.outputs.{name}, which only "
+                                                    f"{' and '.join(allowed)} may read, {message.format(term=term)}"))
             elif step_id not in filter_steps:
                 problems.append(error(WORKFLOW, f"the changes job's output {output} reads "
                                                 f"steps.{step_id}.outputs.{name}, and step {step_id} is no "
@@ -2036,7 +2066,6 @@ def reduce_line(line: str) -> tuple:
 # LEGION_KEPT_PROPERTY_RUNS are the counts the pull-request lane reduces: each is read at run
 # time by the test it governs, so go compiles the same files with them set as without.
 ENV_ALLOWED = frozenset({
-    "AIRLOCK_MODEL",
     "BROKER_TEST_DATABASE_URL", "CI_OK_ALWAYS_RUN", "CI_OK_EXEMPT", "CI_OK_PULL_REQUEST_ONLY", "CI_OK_SELECTED_BY",
     # The file of the filters this run's changes job computed, which the lint job hands
     # check-image-trigger-paths.sh and check-ts-filters.sh. around_job reads the env of every step
@@ -2088,6 +2117,8 @@ ENV_ALLOWED = frozenset({
     # .github/scripts/edited-migrations-base.sh, which that step runs, reads it and hands the base
     # it picks to the command as an argument, and go reads it nowhere.
     "MIGRATION_BASE",
+    # These inputs select model checks or locate pinned tools, and do not change a Go build.
+    "MERGE_GROUP_BASE", "MODEL_ID", "MODEL_IDS", "MODELS_ALL", "MODELS_DEPTH", "MODELS_JAVA", "MODELS_TOOLS_DIR",
     "PREVIOUS_COMMIT",
     "TESTCONTAINERS_RYUK_DISABLED",
     # The deployment's term list .github/scripts/check-private-names.sh reads. The private-names
@@ -2657,10 +2688,10 @@ CALLER_VALUE = re.compile(r"\$\{\{\s*inputs\.([A-Za-z0-9_-]+)\s*\}\}")
 # carry one of these names, since a job posts the check its display name gives and a skipped job
 # posts a passing one.
 #
-# Each of the two carries the one `name:` DISPATCH_NAMES gives it, and no other. GitHub evaluates
-# a job's name only when the job runs. ci-ok runs on every event: it is `ci-ok` on a pull
-# request, a merge group and a dispatch of exactly refs/heads/main, and `ci-ok (dispatch)` on a
-# dispatch of any other ref. pr-title runs on a pull request that is not a draft, on a merge group
+# Each of the two carries the one `name:` dispatch_name gives it, and no other. GitHub evaluates
+# a job's name only when the job runs. ci-ok runs on every event. It is `ci-ok (dispatch)` on a
+# dispatch off main or at deep depth, and `ci-ok` on every other run. pr-title runs on a pull
+# request that is not a draft, on a merge group
 # and on a dispatch, where its steps check nothing, and is named pr-title on the first two and
 # `pr-title (dispatch)` on the third (PR_TITLE_IF). A draft's run skips it, leaves the name
 # unevaluated, and its check run carries the expression's text, which is no pr-title either; a
@@ -2690,31 +2721,33 @@ REF_STEP_ID = "ref"
 REF_STEP_NAME = "Read whether this run's ref is exactly refs/heads/main"
 REF_STEP_RUN = ('if [ "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi '
                 '>> "$GITHUB_OUTPUT"')
-DISPATCH_OFF_MAIN = f"github.event_name == 'workflow_dispatch' && needs.changes.outputs.{REF_OUTPUT} != 'true'"
-DISPATCH_NAMES = {
-    "ci-ok": f"${{{{ {DISPATCH_OFF_MAIN} && 'ci-ok (dispatch)' || 'ci-ok' }}}}",
-    "pr-title": "${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || 'pr-title' }}",
-}
 # pr-title's one `if:`: every event this file runs on, a draft's pull request apart, so its name is
 # evaluated on a dispatch too.
 PR_TITLE_IF = "${{ !github.event.pull_request.draft }}"
 # The verdict job's step that sets every other ci-ok on the head to its conclusion, and the one
-# `if:` it carries: it runs after a failed verdict (always()), on no dispatch but one of exactly
-# refs/heads/main, since every other ci-ok on such a head is a pull request's or the queue's, and
+# `if:` it carries: it runs after a failed verdict (always()), on no limited dispatch, and
 # not where the hold step runs (HOLD_TERM): a merge group's first attempt whose verdict failed,
 # where every ci-ok posted on the head is failure already and the hold must be the job's last
 # step (.github/scripts/ci-ok-hold.sh's header).
 RECONCILE_STEP = "Set every other ci-ok on this head to this job's conclusion"
 HOLD_TERM = "steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1'"
-RECONCILE_IF = (f"${{{{ always() && (github.event_name != 'workflow_dispatch' || "
-                f"needs.changes.outputs.{REF_OUTPUT} == 'true') && !({HOLD_TERM}) }}}}")
 
 
-def dispatch_name(job_id: str) -> str:
-    """The one `name:` a REQUIRED_CHECKS job carries: `<job id> (dispatch)` on a dispatch of any
-    ref but exactly refs/heads/main, and the job id on every other run that evaluates it. A run
-    that skips the job evaluates no name, and its check run carries this expression's text."""
-    return DISPATCH_NAMES[job_id]
+def limited_dispatch(deep_dispatch: bool) -> str:
+    off_main = f"needs.changes.outputs.{REF_OUTPUT} != 'true'"
+    scope = f"(inputs.formal-models-deep || {off_main})" if deep_dispatch else off_main
+    return f"github.event_name == 'workflow_dispatch' && {scope}"
+
+
+def dispatch_name(job_id: str, limited: str) -> str:
+    """The name a required job uses; a limited dispatch must not post the required check."""
+    if job_id == VERDICT_JOB:
+        return f"${{{{ {limited} && 'ci-ok (dispatch)' || 'ci-ok' }}}}"
+    return "${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || 'pr-title' }}"
+
+
+def reconcile_condition(limited: str) -> str:
+    return f"${{{{ always() && !({limited}) && !({HOLD_TERM}) }}}}"
 
 
 def quoted_names(named: str) -> set:
@@ -2744,7 +2777,7 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
     a workflow must hand that workflow `ci-ok-changes` for its job's report step. Each
     REQUIRED_CHECKS name is a job of this file that carries the name dispatch_name gives it, no
     other job carries it or a name expression that can evaluate to it, VERDICT_JOB's reconcile
-    step (RECONCILE_STEP) carries RECONCILE_IF, and VERDICT_JOB must need every job of the file
+    step (RECONCILE_STEP) carries reconcile_condition, and VERDICT_JOB must need every job of the file
     but itself and
     the exempt ones: a job outside its needs: ends after the verdict that says nothing about it.
     A job EXEMPT_LIST names is outside all of that: it is no job of
@@ -2762,6 +2795,8 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
     all the same, through the caller's `uses:`, read out of the document set main() loaded: the
     report step below."""
     document = documents[WORKFLOW]
+    dispatch = events(document).get("workflow_dispatch") or {}
+    limited = limited_dispatch("formal-models-deep" in (dispatch.get("inputs") or {}))
     jobs = document.get("jobs") or {}
     env = document.get("env") or {}
     try:
@@ -2819,7 +2854,7 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
     for job_id, job in jobs.items():
         named = str((job or {}).get("name", job_id))
         if job_id in REQUIRED_CHECKS:
-            want_name = dispatch_name(job_id)
+            want_name = dispatch_name(job_id, limited)
             if named != want_name:
                 carried = "carries no `name:`" if named == job_id else f"carries `name: {named}`"
                 problems.append(error(WORKFLOW, f"job {job_id} {carried}, and {job_id} is a check main's "
@@ -2841,13 +2876,13 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
                                             f"job posts its own check, and a skipped one posts a pass, so the job of "
                                             f"that name is the only one that may carry it"))
     verdict_steps = (jobs.get(VERDICT_JOB) or {}).get("steps") or []
+    reconcile_if = reconcile_condition(limited)
     for step in verdict_steps:
-        if isinstance(step, dict) and step.get("name") == RECONCILE_STEP and str(step.get("if", "")) != RECONCILE_IF:
+        if isinstance(step, dict) and step.get("name") == RECONCILE_STEP and str(step.get("if", "")) != reconcile_if:
             problems.append(error(WORKFLOW, f"job {VERDICT_JOB}'s step \"{RECONCILE_STEP}\" carries `if: "
-                                            f"{squash(str(step.get('if', '')))}`: give it `if: {RECONCILE_IF}`, so that "
-                                            f"it runs after a failed verdict, on no workflow_dispatch run but one of "
-                                            f"exactly refs/heads/main, since any other dispatch's verdict is no pull "
-                                            f"request's and must set none of a pull request's ci-ok check runs, and not "
+                                            f"{squash(str(step.get('if', '')))}`: give it `if: {reconcile_if}`, so that "
+                                            f"it runs after a failed verdict, but not on a limited dispatch, "
+                                            f"whose verdict must set none of a pull request's ci-ok check runs, and not "
                                             f"after the hold step, which must end the job"))
     # The output the name and the reconcile step read, and the one step that writes it.
     changes = jobs.get("changes") or {}

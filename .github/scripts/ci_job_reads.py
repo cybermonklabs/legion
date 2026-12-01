@@ -71,7 +71,7 @@ import subprocess
 from pathlib import Path
 from typing import NamedTuple
 
-from ci_filter_coverage import CACHE_WORKFLOW, TEST_SUFFIX, Read, TagRun, exact, gotestsum_prefix, repo_files, run
+from ci_filter_coverage import CACHE_WORKFLOW, TEST_SUFFIX, Read, TagRun, exact, gotestsum_prefix, model_test_specs, repo_files, run
 from ci_filter_coverage import at as at_in, gate as gate_in
 # Rule 10 of check-workflow-files.sh requires this wrapper for each bun test step of ci.yaml's
 # run and this upload action for each such job. bun_test_record.py defines both paths.
@@ -417,9 +417,9 @@ def install_gotestsum(job, workflow=""):
     )
 
 
-def install_model_tools(job, workflow=""):
+def install_model_tools(job, workflow="", step="Install pinned Quint for model replay"):
     return reads(
-        (".github/actions/install-model-tools/**", at(job, "Install pinned Quint for model replay", workflow)),
+        (".github/actions/install-model-tools/**", at(job, step, workflow)),
         (".github/ci-tools.yaml", "`.github/actions/install-model-tools/install.sh#ci_tools_field` reads the Quint and evaluator pins"),
         (".github/scripts/ci-tools.sh", "`.github/actions/install-model-tools/install.sh#source` loads ci_tools_fetch to fetch and verify the assets"),
     )
@@ -787,20 +787,6 @@ SOAK_STEP = "Server-change soak of the listener"
 SOAK_SCRIPT = f"""\
 pattern=$(../../{TAGGED_TESTS} serverchange ./cmd/listener)
 {gotestsum_prefix('listener-server-change', verbose=True)} -tags serverchange -count=1 -timeout 15m -v -run "$pattern" ./cmd/listener"""
-# The airlock-lean job's two runs of the model comparison. `-run`, `-fuzz` and `-fuzztime` are no
-# flags the simple form reduces, so each step is pinned whole; they move no closure, since both
-# runs compile the proxyrules package's tests, whichever cases they then drive.
-AIRLOCK_JOB = "airlock-lean"
-AIRLOCK_LEAN = f"{ENVOY}/internal/cipher/proxyrules/lean"
-AIRLOCK_PKGS = ["./internal/cipher/proxyrules/"]
-AIRLOCK_SEED_STEP = "Compare the Go airlock with the model over the seed corpus"
-AIRLOCK_SEED_SCRIPT = (f"{gotestsum_prefix('airlock-seed', verbose=True)} "
-                       "-v -run '^(FuzzAirlock|TestModelAgreesOnHostShapes|TestTheModelRefusesAHostlessEntry)$' ./internal/cipher/proxyrules/")
-AIRLOCK_FUZZ_STEP = "Fuzz the Go airlock against the model"
-AIRLOCK_FUZZ_SCRIPT = f"{gotestsum_prefix('airlock-fuzz')} -fuzz FuzzAirlock -fuzztime=120s -run FuzzAirlock ./internal/cipher/proxyrules/"
-AIRLOCK_BUILD_STEP = "Build the Lean model"
-AIRLOCK_AXIOMS_STEP = "Print the theorems' axioms"
-AIRLOCK_AXIOMS_SCRIPT = f"{ENVOY}/scripts/airlock-lean-axioms.sh"
 # Go's cleanup detector: at each collection the runtime reports a cleanup or a finalizer whose
 # closure or argument reaches the object it is attached to. internal/dispatch/docs is the only
 # package of the repository that registers a cleanup (runtime.AddCleanup in roomcursor.go and
@@ -1898,7 +1884,8 @@ def hold_envoy_legs(entry: dict, root=ENVOY) -> None:
     `elsewhere` is exactly the
     packages other jobs' steps are built here to run, each with that job: envoy-go-natslive's
     integration suite, the text checks, envoy-go-build's (NOTE_AND_SPEC_PACKAGES,
-    LISTENERWIRE_PACKAGES) and envoy-go-skips' route adopter (ADOPTER_PACKAGES). With go_legs.py's
+    LISTENERWIRE_PACKAGES), envoy-go-skips' route adopter (ADOPTER_PACKAGES), and the fixture
+    replay in formal-models. With go_legs.py's
     own check, every package of the module then runs
     once in the job it is built for, and every package of the counter's table in a plain leg,
     which counts its skips. check-ci-filters.sh imports this table in the changes and ci-filters
@@ -1949,6 +1936,7 @@ def hold_envoy_legs(entry: dict, root=ENVOY) -> None:
     elsewhere = {ENVOY_INTEGRATION_PACKAGE: ENVOY_NATSLIVE_JOB, TEXT_CHECK_PACKAGE: "text-checks"}
     elsewhere.update({p: "envoy-go-build" for p in NOTE_AND_SPEC_PACKAGES + LISTENERWIRE_PACKAGES})
     elsewhere.update({p: ENVOY_SKIPS_JOB for p in ADOPTER_PACKAGES})
+    elsewhere["internal/modelreplay/fixturelock"] = "formal-models"
     if (entry.get(go_legs.ELSEWHERE) or {}) != elsewhere:
         problems.append(f"it runs packages elsewhere as {entry.get(go_legs.ELSEWHERE)}, and the packages other jobs' "
                         f"steps are built here to run are {elsewhere}")
@@ -3142,6 +3130,22 @@ def model_validation_reads(why):
         # A malformed list must not hide any input. The Go test reports the stale list.
         return [Read("**", why)]
     return found
+
+
+def formal_model_runs(workflow, legs):
+    """The manifest's property-linked Go test package closures."""
+    try:
+        tests = model_test_specs(Path("."))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        # The model tree still selects validate, which reports the bad manifest.
+        return []
+    return [
+        script_run("tools/models/internal/runner/go.go",
+                   'argv := goArgs("test", "-json", "-count=1", "-run", pattern)',
+                   at(legs, "Run the formal models", workflow), module, [package],
+                   tags=",".join(tags), env={"GOWORK": "off", "GOOS": "linux", "GOARCH": "arm64"})
+        for _, module, package, _, tags in tests
+    ]
 
 
 # The sets a //ci:reads-set line of a test file names: each computed from the tree, or shared

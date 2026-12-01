@@ -1,0 +1,61 @@
+name: Formal models deep
+
+# GitHub starts the schedule from main at 07:23 UTC.
+# A failed run fails this workflow. Its step summary names each failed model, property, fault
+# and witness. It keeps the fuzz corpus and test events, and posts no merge-gate verdict.
+# Until this file is on the default branch, run the deep depth with a dispatch of ci.yaml
+# with formal-models-deep=true (.github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth).
+on:
+  schedule:
+    - cron: '23 7 * * *'
+  workflow_dispatch:
+    inputs:
+      models:
+        description: Space-separated model IDs. Leave empty to run every model.
+        type: string
+        required: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  formal-models:
+    # Reusable workflows receive the calling job's scopes. This call does not report ci-ok.
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/ci-job-formal-models.yaml
+    with:
+      depth: deep
+      models: ${{ inputs.models }}
+      all-models: ${{ inputs.models == '' }}
+
+  # why: .github/ci-notes/ci-caches.md#what-fuzz-corpus-superseded-deletes
+  fuzz-corpus-superseded:
+    needs: formal-models
+    if: ${{ !cancelled() && contains(fromJSON(needs.formal-models.outputs.models || '[]').*.fuzz, true) }}
+    # Match the fuzz legs' OS and architecture for the cache keys.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Delete superseded Go fuzz corpora
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          JOB_TIMEOUT_MINUTES: 5
+          MODELS: ${{ needs.formal-models.outputs.models }}
+          REF: ${{ github.ref }}
+          KEY_PREFIX: formal-models-fuzz-${{ runner.os }}-${{ runner.arch }}
+          RUN_KEY: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          jq -r '.[] | select(.fuzz) | .id' <<< "$MODELS" | while IFS= read -r model; do
+            family="$KEY_PREFIX-$model"
+            KEEP="$family-$RUN_KEY" .github/scripts/cache-superseded.sh fuzz "$family"
+          done

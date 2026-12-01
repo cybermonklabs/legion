@@ -64,6 +64,8 @@
 # so the code under test is the code CI runs. It needs go and a python3 with PyYAML.
 #
 # Run from anywhere: .github/scripts/check-ci-filters.test.sh
+# Run only the formal-models cases, without TypeScript filters:
+# CI_FILTERS_FILE=<generated-filters.yaml> .github/scripts/check-ci-filters.test.sh --formal-models-only
 # CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
@@ -80,18 +82,149 @@ source "$script_dir/test-lib.sh"
 # ci_citations.py refuses wherever it stands under .github.
 colon=':'
 
+# The narrow mode and the shared READS process run the same formal-models cases.
+formal_models_source=$(cat <<'PY'
+import sys
+from contextlib import chdir, redirect_stdout
+from dataclasses import replace
+from io import StringIO
+from pathlib import Path
+from runpy import run_path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+
+import yaml
+from workflow_paths import PathsFilter
+import ci_filter_coverage as engine
+
+
+def check(patterns):
+    rule = PathsFilter(patterns, "some-with-excludes")
+    bad = False
+    for path, expected in (
+        ("tests/models/manifest.json", True),
+        ("tests/models/fixture/fixture.qnt", True),
+        ("tests/models/reads.txt", True),
+        ("tools/models/internal/runner/go.go", True),
+        ("tools/go.sum", True),
+        ("packages/envoy/internal/cipher/proxyrules/airlock.go", True),
+        ("packages/dispatch/README.md", False),
+    ):
+        actual = rule.covers(path)
+        bad |= actual != expected
+        print(f"{path}: selected={actual}, expected={expected}")
+    return int(bad)
+
+
+def filter_for(session, gate, paths, expander):
+    data = SimpleNamespace(GATES=[gate], RULES={}, TAG_RUNS=[], EXCLUDED={}, PUSH_WORKFLOWS={})
+    reads_of, _ = engine.gate_read_sets(session, data, paths, expander, {})
+    computed = engine.compute_filters(data, reads_of, {}, paths, expander, engine.Selection({}, {}, paths))
+    return yaml.safe_load(engine.render_filters(computed))[gate.filter]
+
+
+def require_model_tree(rule, label):
+    if not rule.covers("tests/models/manifest.json") or not rule.covers("tests/models/fixture/fixture.qnt"):
+        raise AssertionError(f"{label}: malformed manifest prevented selection")
+
+
+def check_formal_models(filters):
+    import ci_job_reads as reads
+
+    text = Path(filters).read_text()
+    if text.startswith("# FAIL-OPEN:"):
+        raise AssertionError("formal_models filter fell open")
+    patterns = yaml.safe_load(text)["formal_models"]
+    if check(patterns):
+        raise AssertionError("computed formal_models filter failed")
+    rule = PathsFilter(patterns, "some-with-excludes")
+    for path in (
+        ".github/scripts/edited-migrations-base.sh",
+        ".github/scripts/fetch-depth-if-shallow.sh",
+        ".github/scripts/postgres-service-settings.sh",
+    ):
+        if not rule.covers(path):
+            raise AssertionError(f"the formal_models filter does not read {path}")
+        print(f"{path}: selected=True, expected=True")
+
+    # Isolate the generated reads from the Go test closures that also select airlock.go.
+    gate = replace(next(g for g in reads.GATES if g.filter == "formal_models"), runs=())
+    paths = engine.repo_files()
+    expander = engine.Expander(paths)
+    session = engine.Session()
+    print("control setup: generated model input paths present")
+    if check(filter_for(session, gate, paths, expander)):
+        raise AssertionError("generated model input reads did not pass")
+
+    print("negative control: generated model input paths removed")
+    gate = replace(gate, reads=tuple(r for r in gate.reads if r.why != "the generated inputs validated by the models command"))
+    code = check(filter_for(session, gate, paths, expander))
+    print(f"negative control exit={code}")
+    if code != 1:
+        raise AssertionError("the negative control did not fail")
+
+    repo = Path.cwd()
+    gate_file = repo / ".github/ci-gates/formal-models.py"
+    with TemporaryDirectory() as scratch, chdir(scratch):
+        model_dir = Path("tests/models")
+        model_dir.mkdir(parents=True)
+        (model_dir / "reads.txt").write_text("tools/go.mod\n")
+        Path("tools").mkdir()
+        Path("tools/go.mod").touch()
+        for label, malformed in (
+            ("invalid JSON", "{"),
+            ("missing Go module key", """{"schema": 1, "models": [{"id": "fixture", "properties": [{"go_test": "check"}], "go_tests": [{"name": "check", "package": "."}]}]}"""),
+        ):
+            (model_dir / "manifest.json").write_text(malformed)
+            gate = run_path(str(gate_file), init_globals=vars(reads))["GATE"]
+            if any(run.mode == "test" for run in gate.runs):
+                raise AssertionError(f"{label}: malformed manifest supplied Go tests")
+            rule = PathsFilter(filter_for(session, gate, paths, expander), "some-with-excludes")
+            require_model_tree(rule, label)
+            print(f"{label}: no Go runs, manifest and model directory still selected")
+
+            # Keep the positive fixture intact, but test the same assertion without the gate read.
+            dropped = replace(gate, reads=tuple(r for r in gate.reads if r.glob != "tests/models/**"))
+            rule = PathsFilter(filter_for(session, dropped, paths, expander), "some-with-excludes")
+            try:
+                require_model_tree(rule, label)
+            except AssertionError as failure:
+                print(f"negative control (no tests/models/** read): {failure}")
+            else:
+                raise AssertionError(f"{label}: the negative control did not fail")
+
+
+def formal_models(filters):
+    report = StringIO()
+    try:
+        with redirect_stdout(report):
+            check_formal_models(filters)
+    except Exception:
+        sys.stderr.write(report.getvalue())
+        raise
+    return report.getvalue().rstrip()
+PY
+)
+
+if [[ ${1:-} == --formal-models-only ]]; then
+  filters=$(realpath "${CI_FILTERS_FILE:?point CI_FILTERS_FILE at the generated filters}")
+  (cd "$script_dir/../.." && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c "$formal_models_source"'
+print(formal_models(sys.argv[1]))
+' "$filters")
+  exit
+fi
+
 # Importing ci_job_reads.py walks the repository and runs go list. The cases at the end of this
-# file that read its race walk and its files_but_tests ask it fourteen questions, and as fourteen
-# fresh python3 processes, each importing it, they took 66 s of this harness's 115 s in CI's job
-# 137302423430: 28.8 s for the first import and about 2.8 s for each later one. So one python3,
+# file that read its race walk and its files_but_tests used to ask it fourteen questions, and as
+# fourteen fresh python3 processes, each importing it, they took 66 s of this harness's 115 s in
+# CI's job 137302423430: 28.8 s for the first import and about 2.8 s for each later one. So one python3,
 # started here, imports it once, from the repository's root as the check runs, while the cases
 # before those run, and answers each question in a child it forks: the child starts from the
 # module as the import left it, as a fresh python3 started from there would, and whatever the
 # question changes (the race lane, the working directory, REPO, a cache) ends with the child.
 coproc READS {
-  cd "$script_dir/../.." && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts exec python3 -c '
+  cd "$script_dir/../.." && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts exec python3 -c "$formal_models_source"'
 import os
-import sys
 import traceback
 from pathlib import Path
 
@@ -165,7 +298,8 @@ def alone_held(root, alone, packages):
 
 
 questions = {"derived": derived, "listed": listed, "refused": refused, "legs_held": legs_held,
-             "envoy_legs_held": envoy_legs_held, "plain_run": plain_run, "alone_held": alone_held}
+             "envoy_legs_held": envoy_legs_held, "plain_run": plain_run, "alone_held": alone_held,
+             "formal_models": formal_models}
 
 
 def field():
@@ -381,7 +515,7 @@ jobs:
       - name: Judge every job of this run
         run: echo verdict
       - name: Set every other ci-ok on this head to this job's conclusion
-        if: ${{ always() && (github.event_name != 'workflow_dispatch' || needs.changes.outputs.ref_is_main == 'true') && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}
+        if: ${{ always() && !(github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true') && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}
         run: echo reconcile
 YAML
   cat > "$root/.github/workflows/site.yaml" <<'YAML'
@@ -2722,7 +2856,7 @@ check "names the job and the check" \
 # check_ci_ok holds them and prints them.
 ciok_name="\${{ github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true' && 'ci-ok (dispatch)' || 'ci-ok' }}"
 prtitle_name="\${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || 'pr-title' }}"
-reconcile_if="\${{ always() && (github.event_name != 'workflow_dispatch' || needs.changes.outputs.ref_is_main == 'true') && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}"
+reconcile_if="\${{ always() && !(github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true') && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}"
 ref_run='if [ "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi >> "$GITHUB_OUTPUT"'
 # has <text> <string>: true/false for check, a fixed-string match: these strings hold [ and $,
 # which contains would read as a regex.
@@ -2812,6 +2946,27 @@ for given in "always()" "\${{ always() && !(github.event_name == 'workflow_dispa
   check "if: $given: names the step, the if: it carries and the one it must carry" \
     "$(has "$out" "job ci-ok's step \"Set every other ci-ok on this head to this job's conclusion\" carries \`if: $given\`: give it \`if: $reconcile_if\`")"
 done
+
+echo "case: a deep dispatch must neither report nor reconcile the required ci-ok check"
+root=$(fixture ci-ok-deep-dispatch)
+workflow="$root/.github/workflows/ci.yaml"
+replace "$workflow" "on: [pull_request]" $'on:\n  pull_request:\n  workflow_dispatch:\n    inputs:\n      formal-models-deep:\n        type: boolean\n        default: false'
+limited_dispatch="github.event_name == 'workflow_dispatch' && (inputs.formal-models-deep || needs.changes.outputs.ref_is_main != 'true')"
+deep_name="\${{ $limited_dispatch && 'ci-ok (dispatch)' || 'ci-ok' }}"
+deep_if="\${{ always() && !($limited_dispatch) && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}"
+replace "$workflow" "    name: $ciok_name" "    name: $deep_name"
+replace "$workflow" "        if: $reconcile_if" "        if: $deep_if"
+run_check "$root"
+check "name and reconcile if both exclude deep dispatch: exit $status (want 0)" "$(is "$status" 0)"
+replace "$workflow" "    name: $deep_name" "    name: $ciok_name"
+run_check "$root"
+check "name omits inputs.formal-models-deep: exit $status (want 1)" "$(is "$status" 1)"
+check "names the required deep dispatch name" "$(has "$out" "give it \`name: $deep_name\`")"
+replace "$workflow" "    name: $ciok_name" "    name: $deep_name"
+replace "$workflow" "        if: $deep_if" "        if: $reconcile_if"
+run_check "$root"
+check "reconcile if omits inputs.formal-models-deep: exit $status (want 1)" "$(is "$status" 1)"
+check "names the required deep dispatch reconcile condition" "$(has "$out" "give it \`if: $deep_if\`")"
 
 echo "case: the changes job without the output the name and the reconcile step read"
 root=$(fixture ref-output-absent)
@@ -2939,7 +3094,7 @@ echo "case: the file has no ci-ok job"
 # The job is the last of the fixture, and `replace` reads the file without its trailing newline,
 # so the block to cut starts at the newline before it and ends at its last line.
 root=$(fixture ci-ok-absent)
-replace "$root/.github/workflows/ci.yaml" $'\n  ci-ok:\n    name: ${{ github.event_name == \'workflow_dispatch\' && needs.changes.outputs.ref_is_main != \'true\' && \'ci-ok (dispatch)\' || \'ci-ok\' }}\n    needs: [changes, app, image, lint]\n    if: ${{ always() }}\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Judge every job of this run\n        run: echo verdict\n      - name: Set every other ci-ok on this head to this job\'s conclusion\n        if: ${{ always() && (github.event_name != \'workflow_dispatch\' || needs.changes.outputs.ref_is_main == \'true\') && !(steps.verdict.outcome == \'failure\' && github.event_name == \'merge_group\' && github.run_attempt == \'1\') }}\n        run: echo reconcile' ""
+replace "$root/.github/workflows/ci.yaml" $'\n  ci-ok:\n    name: '"$ciok_name"$'\n    needs: [changes, app, image, lint]\n    if: ${{ always() }}\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Judge every job of this run\n        run: echo verdict\n      - name: Set every other ci-ok on this head to this job\'s conclusion\n        if: '"$reconcile_if"$'\n        run: echo reconcile' ""
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the check nothing would carry" \
@@ -5954,6 +6109,11 @@ if [ -z "${CI_FILTERS_FILE:-}" ]; then
 fi
 check "the repository's filters are computed" \
   "$(is "$([ -s "$real_filters" ] && ! grep -q '^# FAIL-OPEN:' "$real_filters" && echo yes || echo no)" yes)"
+echo "case: formal_models selects the manifest, model directory and modelled code only where read"
+status=0
+ask formal_models "$(realpath "$real_filters")" || status=$?
+check "the computed formal_models filter passes and the negative control fails" "$(is "$status" 0)"
+
 uncovered=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - "$real_filters" "$script_dir/../.." <<'PY'
 import re, sys, tempfile, yaml, workflow_paths as wp
 from pathlib import Path
@@ -7159,6 +7319,15 @@ run_check "$root"
 check "dispatch_two_builds reading it after its filter fails" "$(is "$status" 1)"
 check "  naming the output" \
   "$(contains "$out" "$(two_builds_refusal dispatch_two_builds)")"
+
+echo "case: an output other than formal_models may not read formal_models_deep"
+root=$(fixture output-formal-models-deep-other)
+replace "$root/.github/workflows/ci.yaml" "$(every_job_output image)" \
+  "      image: \${{ steps.scope.outputs.every_job && 'true' || steps.scope.outputs.formal_models_deep && 'true' || steps.filter.outputs.image }}"
+run_check "$root"
+check "another output reading formal_models_deep fails" "$(is "$status" 1)"
+check "  naming the output and the one that may" \
+  "$(contains "$out" "::error file=.github/workflows/ci.yaml::the changes job's output image reads steps.scope.outputs.formal_models_deep, which only formal_models may read")"
 
 echo "case: a changes job with no scope step fails, naming the step"
 root=$(fixture output-every-job-no-scope)

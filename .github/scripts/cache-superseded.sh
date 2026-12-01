@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# cache-superseded.sh <mode> [<family>]: deletes the Actions cache entries a fill of
-# .github/workflows/ci-caches.yaml or ci-caches-changes.yaml superseded, keeping the one it names.
-# The fills' *-superseded jobs run it, each in a job of its own so the token that may delete caches
+# cache-superseded.sh <mode> [<family>]: deletes Actions cache entries superseded by a fill,
+# keeping the one it names. The *-superseded jobs run it, each in a job of its own so the token
 # is in no job that builds code
 # (.github/ci-notes/ci-caches.md#what-the-refill-superseded-job-deletes-and-why-it-is-a-job-of-its-own).
 #
@@ -12,6 +11,9 @@
 #                    every other one goes. ci-caches-changes.yaml's runs can overlap, and there the
 #                    entry saved last stays, whichever commit it is: the one the readers' restore
 #                    picks, as it takes the newest entry by prefix.
+#   fuzz <family>    fuzz-corpus-superseded: KEEP is the model's corpus key, the family followed
+#                    by `-<run_id>-<run_attempt>`. As in commit mode, only older entries of REF
+#                    go, and only entries for that model.
 #   hash <family>    envoy-infra-superseded: KEEP is a key holding a 64-hex hash of module files.
 #                    Deletes every other entry of REF of the family whose key is KEEP but for that
 #                    hash, whatever its age: the same runner and Go, other module files, the
@@ -22,7 +24,7 @@
 #                    KEEP's, and every one of any other ref, whatever its age.
 #
 # Its environment: KEEP; REF, the ref whose new entry is kept (github.ref), whose entries alone the
-# commit and hash modes read, where build mode reads every ref's; SHA (commit mode, github.sha);
+# commit, fuzz and hash modes read, where build mode reads every ref's; SHA (commit mode, github.sha);
 # and GH_TOKEN and GH_REPO for gh. None is deleted unless KEEP is among REF's entries, so a save
 # that did not land leaves the old entries in place. A cache key is text any build that saves on a
 # ref chose, so no key is split or printed raw: the list stays JSON, jq selects the numeric ids to
@@ -37,9 +39,9 @@ source "$(dirname "$0")/gh-read.sh"
 mode=${1:-}
 family=${2:-}
 case "$mode:$family" in
-  commit:?* | hash:?* | build:) ;;
+  commit:?* | fuzz:?* | hash:?* | build:) ;;
   *)
-    echo "::error::usage: cache-superseded.sh commit|hash <family>, or cache-superseded.sh build" >&2
+    echo "::error::usage: cache-superseded.sh commit|fuzz|hash <family>, or cache-superseded.sh build" >&2
     exit 2
     ;;
 esac
@@ -83,6 +85,21 @@ case "$mode" in
     kept "$entries" "$family" || exit 0
     jq -r --arg keep "$KEEP" --arg base "$base" --arg ref "$REF" \
       "$INDEXED"' | select(.ref == $ref and $at > $kept and (.key == $base or (.key | startswith($base + "-")))) | .id' \
+      <<<"$entries" | delete "$family" "which the new entry supersedes"
+    ;;
+  fuzz)
+    suffix=${KEEP#"$family-"}
+    if ! [[ $KEEP == "$family-"* && $suffix =~ ^[0-9]+-[0-9]+$ ]]; then
+      echo "::error::the kept fuzz corpus key has no run ID and attempt after its family, so nothing is deleted"
+      exit 1
+    fi
+    prefix=$family-
+    entries=$(gh_wait_reset gh cache list --ref "$REF" --key "$prefix" --sort created_at --order desc --limit 100 --json id,key,ref)
+    kept "$entries" "$family" || exit 0
+    # A model ID may be a prefix of another model's ID. Check the whole suffix.
+    jq -r --arg keep "$KEEP" --arg prefix "$prefix" --arg ref "$REF" \
+      "$INDEXED"' | select(.ref == $ref and $at > $kept
+        and (.key | startswith($prefix) and (ltrimstr($prefix) | test("\\A[0-9]+-[0-9]+\\z")))) | .id' \
       <<<"$entries" | delete "$family" "which the new entry supersedes"
     ;;
   hash)

@@ -28,7 +28,7 @@ falls open (--step-outputs gives what it wrote then). One reader, runs(), decide
 job and step runs, here and under --steps. It evaluates the subset of GitHub's expression
 language those use:
 string, boolean, number and null literals; the contexts `github.event_name`, `github.ref`,
-`github.sha`, `github.event.pull_request.number`, `github.event.pull_request.labels.*.name`,
+`github.sha`, `github.run_id`, `github.event.pull_request.number`, `github.event.pull_request.labels.*.name`,
 `github.event.pull_request.base.sha`, `github.event.merge_group.base_sha`, `runner.temp` (the
 runner's temporary directory, /home/runner/work/_temp, which the generation step's env names the
 directory of its base's cached filters in), `inputs.<name>` (a
@@ -99,14 +99,14 @@ class Refused(Exception):
     pass
 
 
-# The contexts an expression may read, whole: the event's name, the run's ref and commit, the pull
-# request's number, label names and base commit, the merge group's base commit, the runner's
+# The contexts an expression may read, whole: the event's name, the run's ID, ref and commit, the
+# pull request's number, label names and base commit, the merge group's base commit, the runner's
 # temporary directory, an input, and a
 # step's outputs or one of them; and under --steps the changes job's result and outputs, which only
 # that mode's context holds. A read of anything else, `github.event.pull_request` or `github.event`
 # as a whole among them, is refused, so an output can read the labels only through that explicit
 # path, the one held_back looks for in its text.
-MODELLED = re.compile(r"github\.event_name|github\.ref|github\.sha|github\.event\.pull_request\.number"
+MODELLED = re.compile(r"github\.event_name|github\.ref|github\.sha|github\.run_id|github\.event\.pull_request\.number"
                       r"|github\.event\.pull_request\.labels\.\*\.name|github\.event\.pull_request\.base\.sha"
                       r"|github\.event\.merge_group\.base_sha|runner\.temp|inputs\.[A-Za-z0-9_-]+"
                       r"|steps\.[A-Za-z0-9_-]+\.outputs(?:\.[A-Za-z0-9_-]+)?"
@@ -528,7 +528,7 @@ def main():
     try:
         context = {
             "runner": {"temp": "/home/runner/work/_temp"},
-            "github": {"event_name": args.event, "ref": ref, "sha": args.sha,
+            "github": {"event_name": args.event, "ref": ref, "sha": args.sha, "run_id": 7654321,
                        "event": {"pull_request": {"number": 1 if pull_request else None,
                                                   "labels": [{"name": label} for label in args.label],
                                                   "base": {"sha": (args.pull_base or args.base) if pull_request else None}},

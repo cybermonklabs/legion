@@ -46,6 +46,7 @@ GATE = gate("ci_filters", "ci-filters", runs=[
                  "stream decoder"),
     ("package.json", "ci_job_reads.py reads the workspace list from the root manifest"),
     ("tests/models/reads.txt", "ci_job_reads.py's model_validation_reads reads the generated input list"),
+    ("tests/models/manifest.json", "the formal-models gate lists the Go tests the manifest references"),
     (GO_TARGETS, "ci_job_reads.py expands the notices and pack runs over it"),
     (CLIENT_TARGETS, "ci_job_reads.py expands the notices runs over it"),
     (INFRA_TARGETS, "ci_job_reads.py expands the notices runs over it"),
