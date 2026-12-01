@@ -15,11 +15,12 @@ holds each workflow file to.
 ## Why a workflow of its own fills the caches, on a push to main
 
 ci-caches.yaml fills the Actions caches ci.yaml's jobs restore, so a pull request or a merge group
-finds them warm. ci.yaml runs on a pull request, a merge group and a dispatch, and no longer on a
-push to main: the queue tests every change on the tree it lands as, so a run on main would only test
-that tree again (.github/ci-notes/ci.md#why-the-router-runs-on-these-events-and-no-others says it).
+finds them warm. ci.yaml runs on no push to main: the queue tests every change on the tree it
+lands as, so a run on a push to main would only test that tree again
+(.github/ci-notes/ci.md#why-the-router-runs-on-these-events-and-no-others says it).
 No step of that workflow saves a cache entry any more, and the actions it calls save only in a
-dispatched run, so the caches it restores need a filler of their own, and ci-caches.yaml is it.
+dispatched or a scheduled run, so the caches it restores need a filler of their own, and
+ci-caches.yaml is it.
 
 Why the filler runs on a push: a run reads the cache scope of its own branch and that of the default
 branch, and only an event that writes the default branch's scope - a push to main among them -

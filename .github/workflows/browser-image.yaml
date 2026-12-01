@@ -1,12 +1,11 @@
 name: Browser Image
 
 on:
-  # ci.yaml's browser-image job calls this file on every pull request and every merge group
-  # whose diff its `browser_image` filter matches, and on a workflow_dispatch run of ci.yaml,
-  # which forces that filter's output; ci.yaml runs on no other event, and in particular on no
-  # push to main. This is the one path that pushes this image. The build decides for itself
-  # whether to push (the decide step below), and that decision now gates the build itself, so a
-  # run whose change leaves the image's bytes as they were builds nothing and pushes nothing.
+  # ci.yaml's browser-image job calls this file on every run of ci.yaml whose changes job selects
+  # browser_image; ci.yaml runs on no push to main. This is the one path that pushes this image.
+  # The build decides for itself whether to push (the decide step below), and that decision gates
+  # the build itself, so a run whose change leaves the image's bytes as they were builds nothing
+  # and pushes nothing.
   workflow_call:
     inputs:
       ci-ok-changes:
@@ -46,29 +45,28 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    # The budget is the rule's arithmetic over the measurements there are. The first was job
-    # 128574128282 of run 42429205771, 77 s whole, cold — no cache entry to read, the full apt
-    # and the Playwright base fetched. Its steps, as that job ran them: 1 s set-up, 7 s checkout,
-    # 1 s crane, 0 s row, 0 s decide, 9 s buildx, 0 s login, 47 s build and push, 0 s tag and 1 s
-    # record (one step here now), 2 s the second checkout, 0 s the ci-ok report, 6 s the post
-    # steps — 74 s of steps inside the 77 s the job took whole. Over the 33 runs of this job
-    # that built, read from the ci.yaml runs of cybermonklabs/legion#2938 (run 42404494974 to
-    # run 42579935203), the job took 55 to 134 s, the longest being job 128712821367 of run
-    # 42468221940, and its build step 33 to 66 s. The build step carries a budget of its own,
-    # its measured build plus the longest single ladder of the Dockerfile it builds, which its
-    # own comment derives at 29 minutes, and four more steps carry one each, each for the
-    # retries it holds (the Budgets note of .github/ci-budgets.md). The job's own two terms
-    # are that 134 s measured maximum and its slowest retried step alone — the ci-ok report at
-    # 2460 s (ci-budgets.md's Budgets note, "The ci-ok report"), above the build's longest
-    # single ladder, the package set's `apt-get install` at 5 x 300 + 150 = 1650 s, and
-    # install-crane's one `ci_tools_fetch`, 1708 s, which is above the record step's two `crane
-    # manifest` reads at 2 x (5 x 60 + 150) = 900 s and the decide step's one `crane config`
-    # read of 450 s. The job holds that step at its rounded 43-minute (2580 s) limit AND the
-    # 134 s measured above it, so its key is the two together, 134 + 2580 = 2714 s -> 46 min.
-    # Derived from the unrounded 2460 s arithmetic (44 min), 134 s of build steps left only
-    # 2506 s before the job cut the 2580 s report step (dispatch://INFRA-1545, round 69). A run
-    # whose row already names a served digest skips the buildx, login and build steps and their
-    # post steps, 61 s of those 74, and is left with about 13 s of work.
+    # The budget is the rule's arithmetic over the measurements there are. Three cold builds — no
+    # cache entry to read, the full apt and the Playwright base fetched — were read step by step:
+    # job 128574128282 of run 42429205771, 77 s whole; job 138418899577 of run 45386202309, 92 s;
+    # and job 139474506781 of run 45689869465, 126 s, the recipe with build-essential. Each step's
+    # maximum over the three: 2 s set-up, 17 s checkout, 1 s crane, 0 s row, 1 s decide, 14 s
+    # buildx, 1 s login, 71 s build and push, 2 s tag and record, 5 s the second checkout, 0 s the
+    # ci-ok report and 6 s the post steps. Over the 33 runs of this job that built, read from the
+    # ci.yaml runs of cybermonklabs/legion#2938 (run 42404494974 to run 42579935203), the job took
+    # 55 to 134 s, the longest being job 128712821367 of run 42468221940, and its build step 33 to
+    # 66 s. The build step carries a budget of its own, its measured build plus the longest single
+    # ladder of the Dockerfile it builds, which its own comment derives at 29 minutes, and four
+    # more steps carry one each, each for the retries it holds (the Budgets note of
+    # .github/ci-budgets.md). The job's own two terms are its measured maximum, the 134 s above,
+    # which the three builds read step by step stay under, and its slowest retried step alone —
+    # the ci-ok report at 2460 s (ci-budgets.md's Budgets note, "The ci-ok report"), above the
+    # build's longest single ladder, the package set's `apt-get install` at 5 x 300 + 150 =
+    # 1650 s, and install-crane's one `ci_tools_fetch`, 1708 s, which is above the record step's
+    # two `crane manifest` reads at 2 x (5 x 60 + 150) = 900 s and the decide step's one `crane
+    # config` read of 450 s. The job holds that step at its rounded 43-minute (2580 s) limit AND
+    # the 134 s measured above it, so its key is the two together, 134 + 2580 = 2714 s -> 46 min.
+    # A run whose row already names a served digest skips the buildx, login and build steps and
+    # their post steps, and is left with 28 s of work at those maxima.
     timeout-minutes: 46
     # Job-level (not workflow-level): this file is a called workflow, and job-level concurrency
     # behaves identically for its two triggers, `workflow_call` and `workflow_dispatch`.
@@ -79,16 +77,22 @@ jobs:
     # call included, and which tests-closed.yaml joins when the pull request closes, cancelling a
     # build still waiting or running then; this group also cancels a build that a re-run of an
     # older head's run starts. Only a head that starts a run of its own can do this. Another pull
-    # request's build is in another group. Other events key on github.sha, not github.ref, so a
-    # pending run of one main commit never drops another commit's, and no main commit is left
-    # without the image its `container:` jobs pin.
+    # request's build is in another group. A scheduled run keys on its run id (a called workflow's
+    # `github` context is its caller's), as ci.yaml's own group does: keyed on github.sha, a
+    # scheduled run would share main's tip's group with the bypass check's dispatch there, and
+    # GitHub cancels a pending job of a group when another is queued in it, whatever
+    # cancel-in-progress says
+    # (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip). Every
+    # other event keys on github.sha, not github.ref, so a pending run of one main commit never
+    # drops another commit's, and no main commit is left without the image its `container:` jobs
+    # pin.
     # On a pull request, the run that reaches the group last wins, and GitHub does not guarantee
     # arrival order: two pushes seconds apart, or a re-run of an older head's run, can cancel the
     # newest head's build, and ci.yaml's ci-ok then fails, or is never posted, for that run.
     # `gh run rerun` of the newest head's run restores it, so re-run an older head's run only
     # after the newest head's build has completed. The job has no draft or closed `if:`: `.github/workflows/ci.yaml#changes` skips a draft, and ci.yaml has no `closed` trigger.
     concurrency:
-      group: browser-image-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.sha }}
+      group: browser-image-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     env:
       # The commit that is built: the PR head on a pull request (ci.yaml's call; github.sha would
@@ -303,13 +307,16 @@ jobs:
         id: build
         if: steps.decide.outputs.publish == 'true'
         # Its measured build plus the longest single ladder of the Dockerfile it builds
-        # (.github/scripts/check-download-retry.sh, rule 10). The build: 66 s, the slowest of
-        # the 33 cold builds the job's comment names (job 128991520632 of run 42565616054), no
-        # cache entry read, the whole apt set and the Playwright base fetched. The ladder: the
-        # installing RUN's fetches run one after another, so a fault window is paid once,
-        # through the first fetch that meets it, and the longest of the three is the package
-        # set's `apt-get install`, 5 x 300 + 150 = 1650 s, above the signing key's and the
-        # index read's 5 x 120 + 150 = 750 s each. 66 + 1650 = 1716 s -> 29 min.
+        # (.github/scripts/check-download-retry.sh, rule 10). The build: 71 s, the slowest of the
+        # cold builds the job's comment names, at most over its three builds read step by step and
+        # above the 66 s of the 33, no cache entry read, the whole apt set and the Playwright base
+        # fetched. The ladder: the installing RUN's fetches run one after another, so a fault
+        # window is paid once, through the first fetch that meets it, and the longest of the three
+        # is the package set's `apt-get install`, 5 x 300 + 150 = 1650 s, above the signing key's
+        # and the index read's 5 x 120 + 150 = 750 s each. 71 + 1650 = 1721 s -> 29 min. A mirror
+        # slower than that fails this step by name, which .github/docker/browser.Dockerfile's
+        # header accepts of a stalled mirror. A run at the next head, or `gh run rerun --failed`,
+        # builds the image again.
         timeout-minutes: 29
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
@@ -448,9 +455,9 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       # This job's result, and ci-ok itself when this job is that run's last, from the step every
-      # ci.yaml job ends with. ci.yaml calls this workflow on a pull request, on a merge group
-      # and on a workflow_dispatch run, and ci-ok is required on the first two, so this reports
-      # on every call rather than on pull requests alone. This step and the checkout below run
+      # ci.yaml job ends with. ci.yaml calls this workflow on every event it runs on, and ci-ok is
+      # required on a pull request and a merge group, so this reports on every call rather than
+      # on pull requests alone. This step and the checkout below run
       # on every call, whether or not this run built anything: a call that reported nothing
       # would leave ci-ok waiting on a job of its `needs:` that never answered. The build
       # checked out the pull request's head, which may predate that step, so the workspace is
@@ -494,14 +501,13 @@ jobs:
   # all, which is what the event test that stood here did.
   #
   # SO THE ATTESTATION OF A CI IMAGE NAMES THE BRANCH WHOSE RUN BUILT IT, NOT main. The
-  # certificate names this workflow and the ref the run carried — `refs/pull/<n>/merge` for the
-  # pull-request run that pushes, `refs/heads/gh-readonly-queue/…` for a merge group, the
-  # dispatched ref for a workflow_dispatch — so a `gh attestation verify` of the image a row pins
-  # is the one naming that run's ref; the `…@refs/heads/main` pair that stood here names an
-  # attestation this repository never makes, so it refused every one of them. That a CI image's
-  # attestation names a branch is acceptable HERE and nowhere else: this image is a CI input,
-  # pinned by digest in a row of .github/ci-images.yaml that main must contain before any job
-  # runs it.
+  # certificate names this workflow and the ref the run carried, `refs/pull/<n>/merge` for the
+  # pull-request run that pushes, so a `gh attestation verify` of the image a row pins is the one
+  # naming that run's ref; a `…@refs/heads/main` pair would name an attestation only a run on main
+  # makes, while every row pins a pull request's push, so it would refuse every one of them. That a
+  # CI image's attestation names a branch is acceptable HERE and nowhere else: this image is a CI
+  # input, pinned by digest in a row of .github/ci-images.yaml that main must contain before any
+  # job runs it.
   #
   # WHAT THE GATES ON THAT ROW PROVE IS NARROWER THAN IT LOOKS, AND THE REST IS AN ACCEPTED
   # LIMIT. Rule 9 of .github/scripts/check-ci-images.sh reads only that the package holds the

@@ -29,10 +29,14 @@ on:
         type: string
         required: false
   workflow_call:
+  # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
+  schedule:
+    - cron: "37 16 * * *"
 
 # why: .github/ci-notes/ci.md#what-a-newer-push-cancels-and-what-is-never-cancelled
+# why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.sha }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
+  group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
 
 # why: .github/ci-notes/ci.md#why-the-routers-permissions-block-holds-those-two-scopes
@@ -123,7 +127,6 @@ jobs:
     # why: .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/ci.md#the-changes-jobs-budget
-    # 2400 + 3416 = 5816 s -> 97 min.
     timeout-minutes: 97
     outputs:
       # why, for each output below with a `lane:` term: .github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request
@@ -216,6 +219,7 @@ jobs:
         run: if [ "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi >> "$GITHUB_OUTPUT"
       # why: .github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job
       # why: .github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone
+      # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
       - name: Read whether this run selects every job
         id: scope
         timeout-minutes: 1
@@ -230,6 +234,7 @@ jobs:
             exit 1
           fi
           [ -z "$t" ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && { [ "$IS_MAIN" = true ] || [ "$EVERY_JOB" = true ] || [[ $GITHUB_REF != refs/heads/* ]]; } && v=true || v=
+          [ "$GITHUB_EVENT_NAME" != schedule ] || v=true
           echo "every_job=$v" >> "$GITHUB_OUTPUT"
           echo "two_builds_alone=$t" >> "$GITHUB_OUTPUT"
           [ -z "$t" ] || echo "two-builds-previous names $TWO_BUILDS_PREVIOUS, so this run selects the two-build job alone"
@@ -248,18 +253,16 @@ jobs:
       - name: Install the Go packages/daemon/go.mod names
         continue-on-error: true
         # why: .github/ci-notes/ci.md#the-changes-jobs-budget
-        # 225 + 450 = 675 s -> 12 min.
         timeout-minutes: 12
         run: .github/scripts/go-install-archive.sh packages/daemon/go.mod
-      # The action's two `ci_tools_fetch` calls, 2 x 1708 = 3416 s -> 57 min.
+      # why: .github/ci-notes/ci.md#the-changes-jobs-budget
       - name: Setup Bun
         continue-on-error: true
         timeout-minutes: 57
         uses: ./.github/actions/setup-bun
-      # Retried at 180 s per attempt like every Bun install here (ci-budgets.md's Retries note).
+      # why: .github/ci-notes/ci.md#the-changes-jobs-budget
       - name: bun install --frozen-lockfile
         continue-on-error: true
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
         timeout-minutes: 18
         run: |
           . .github/scripts/ci-retry.sh
@@ -282,7 +285,6 @@ jobs:
           path: ${{ runner.temp }}/ci-filters-base
           key: ci-filters-${{ runner.os }}-${{ runner.arch }}-${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}
       # why: .github/ci-notes/ci.md#the-changes-jobs-budget
-      # 315 + 65 + 1050 = 1430 s -> 24 min.
       - name: Compute every filter from what each job reads
         id: generate
         timeout-minutes: 24
@@ -341,7 +343,6 @@ jobs:
     # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/ci.md#the-priority-conflicts-jobs-budget
-    # 152 + 2580 = 2732 s -> 46 min.
     timeout-minutes: 46
     env:
       JOB_TIMEOUT_MINUTES: 46 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -359,18 +360,16 @@ jobs:
           persist-credentials: false
       - name: Check this change against every approved or queued priority pull request
         # why: .github/ci-notes/ci.md#the-priority-conflicts-jobs-budget
-        # 2 x 300 + 500 + 300 + 149 = 1549 s -> 26 min.
         timeout-minutes: 26
         env:
           GH_TOKEN: ${{ github.token }}
-          STEP_TIMEOUT_MINUTES: 26 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 26 # this step's timeout-minutes, for gh-read.sh's wait
         run: .github/scripts/priority-conflicts.sh
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
         timeout-minutes: 43
         env:
-          STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, for gh-read.sh's wait
         uses: ./.github/actions/ci-ok-report
         with:
           changes: ${{ toJSON(needs.changes) }}
@@ -1050,11 +1049,11 @@ jobs:
   # why: .github/ci-notes/ci.md#the-pr-title-job-what-it-checks-and-why-it-posts-nothing
   pr-title:
     # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
-    name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || 'pr-title' }}
+    # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
+    name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}
     if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/ci.md#the-pr-title-jobs-budget
-    # 600 + 9660 = 10260 s -> 172 min.
     timeout-minutes: 172
     env:
       JOB_TIMEOUT_MINUTES: 172 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -1074,29 +1073,31 @@ jobs:
           exit 1
 
       # why: .github/ci-notes/ci.md#what-the-pr-title-job-checks-out
-      - if: github.event_name != 'workflow_dispatch'
+      # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
+      - if: github.event_name != 'workflow_dispatch' && github.event_name != 'schedule'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
           persist-credentials: false
 
+      # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
       - name: Check the pull request's title, body, branch name, commits, comments and reviews
         # why: .github/ci-notes/ci.md#what-the-pr-title-check-step-maps-and-how-it-runs-its-scripts
-        # 300 + 900 + 300 + 300 + 600 + 7200 = 9600 s -> 161 min.
         timeout-minutes: 161
-        if: github.event_name != 'workflow_dispatch'
+        if: github.event_name != 'workflow_dispatch' && github.event_name != 'schedule'
         env:
           GH_TOKEN: ${{ github.token }}
           PRIVATE_NAME_PUBLIC_ONLY: 'yes'
-          STEP_TIMEOUT_MINUTES: 161 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 161 # this step's timeout-minutes, for gh-read.sh's wait
         run: |
           payload=$("$GITHUB_WORKSPACE/.github/scripts/find-pr-payload.sh")
           GITHUB_EVENT_PATH="$payload" "$GITHUB_WORKSPACE/.github/scripts/check-pr-text.sh"
 
   # why: .github/ci-notes/ci.md#the-private-names-job-on-a-merge-group
   private-names:
-    name: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || 'private-names (not run)' }}
-    if: github.event_name == 'merge_group' && github.run_attempt == '1'
+    # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
+    name: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (not run)' }}
+    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     permissions:
@@ -1135,7 +1136,6 @@ jobs:
     if: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' }}
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/ci.md#the-cancel-started-jobs-budget
-    # 600 + 720 = 1320 s -> 23 min.
     timeout-minutes: 23
     env:
       JOB_TIMEOUT_MINUTES: 23 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -1152,9 +1152,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           HEAD_BRANCH: ${{ github.ref_name }}
           RUN_ID: ${{ github.run_id }}
-          STEP_TIMEOUT_MINUTES: 12 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 12 # this step's timeout-minutes, for gh-read.sh's wait
         # why: .github/ci-notes/ci.md#the-cancel-started-jobs-budget
-        # 300 + 300 = 600 s of ladders, 720 s with the step's own calls -> 12 min.
         timeout-minutes: 12
         run: .github/scripts/cancel-started-act.sh
 
@@ -1220,7 +1219,6 @@ jobs:
     if: ${{ always() }}
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/ci.md#the-ci-ok-jobs-budget
-    # 600 + 10530 = 11130 s -> 186 min.
     timeout-minutes: 186
     env:
       JOB_TIMEOUT_MINUTES: 186 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -1253,7 +1251,6 @@ jobs:
       - name: Judge every job of this run
         id: verdict
         # why: .github/ci-notes/ci.md#needs-is-tojsonneeds-changes-result-and-outputs-with-every-other-jobs-result
-        # 300 + 480 = 780 s -> 14 min.
         timeout-minutes: 14
         env:
           STEP_TIMEOUT_MINUTES: 14 # this step's timeout-minutes, for gh-read.sh's wait
@@ -1269,7 +1266,6 @@ jobs:
       - name: Hold a failing verdict until this group is the front of the queue
         if: ${{ !cancelled() && steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1' }}
         # why: .github/ci-notes/ci.md#why-a-failing-verdict-of-a-group-behind-the-front-waits-for-the-front
-        # 10200 + 30 + 300 = 10530 s -> 176 min.
         timeout-minutes: 176
         env:
           STEP_TIMEOUT_MINUTES: 176 # this step's timeout-minutes, for gh-read.sh's wait
@@ -1285,7 +1281,6 @@ jobs:
       - name: Set every other ci-ok on this head to this job's conclusion
         if: ${{ always() && (github.event_name != 'workflow_dispatch' || needs.changes.outputs.ref_is_main == 'true') && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}
         # why: .github/ci-notes/ci.md#why-every-other-ci-ok-on-this-head-is-set-to-this-jobs-conclusion
-        # 300 + 3 x 300 = 1200 s -> 21 min.
         timeout-minutes: 21
         env:
           STEP_TIMEOUT_MINUTES: 21 # this step's timeout-minutes, for gh-read.sh's wait

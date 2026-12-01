@@ -424,6 +424,9 @@ private-name rules (.github/private-names.toml, from this checkout)
 over every write this job's steps make to a public repository and refuses the write when they match. That
 binary reads what is about to be published and nothing else, and it is a pinned upstream
 release, not code from a build job.
+The fetch goes through .github/scripts/ci-retry.sh's retry_fetch: five attempts, each bounded at
+60 s, and any failure, a connection reset included, starts the next. If it cannot fetch the
+archive or verify its pinned digest, the script refuses the write.
 It runs on main even when nothing releases: its pair_ok output decides
 whether worker_image_attest attests the image, and each step decides for its own package.
 Its outputs are pair_ok, whether pi-envoy and pi-legion each published or had nothing to release

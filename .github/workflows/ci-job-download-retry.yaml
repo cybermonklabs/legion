@@ -6,10 +6,11 @@ name: CI job download-retry
 # the four Dockerfiles, the worker image's alone in the second, as five runs of one matrix, and
 # the other three in the first. ci.yaml's job of the same
 # id calls this file, and that caller keeps `needs: changes` and the `if:` that decides whether
-# any runs, on the `changes` output download_retry: 'true' on a dispatch that selects every job
-# (`-f every-job=true`, or a dispatch of main or a tag), 'false' in a merge group and on any other
-# dispatch of a branch since main's #5231, and otherwise the download_retry filter, which is both
-# lanes' filters together, read on a pull request only under its `full-ci` or
+# any runs, on the `changes` output download_retry: 'true' on a run that selects every job
+# (`-f every-job=true`, a dispatch of main or a tag, or ci.yaml's daily scheduled run), 'false'
+# in a merge group and on any other dispatch of a branch since main's #5231, and otherwise the
+# download_retry filter, which is both lanes' filters together, read on a pull request only under
+# its `full-ci` or
 # `lane:download_retry` label (ci.yaml's changes job). Each lane of this file runs behind an input of its own, which the caller fills
 # from the `changes` output of that lane's own filter (download_retry_sites,
 # download_retry_images), so each lane runs on exactly the changes its own filter selects, once
@@ -693,8 +694,8 @@ jobs:
   # timeout-minutes (ci-budgets.md's Budgets note): this job's unretried duration is what it costs
   # when nothing outside its own injected faults goes wrong — 300 s for the base image pulls,
   # 900 s for the unfaulted smoke build, the four faulted builds at the budgets their report
-  # steps enforce, 4263 + 3360 + 2208 + 2208 s (the browser image twice), and about 200 s of
-  # checkout, bypass clearing and rig steps, which is 13439 s — and the rule adds its single
+  # steps enforce, 4263 + 3360 + 2213 + 2213 s (the browser image twice), and about 200 s of
+  # checkout, bypass clearing and rig steps, which is 13449 s — and the rule adds its single
   # slowest retried step. That step is a build, priced at the longest single ladder of the
   # Dockerfiles this job builds: a fault window of its own, outside the injected ones, is paid
   # once, through one build's first fetch that meets it, and the longest such ladder is
@@ -704,14 +705,14 @@ jobs:
   # faulted build: its `gh api` reads of the jobs and of the queue's tip and the POST of the
   # check run, 3 x (5 x 30 + 150) = 900 s, and two calls of runner-shutdown.sh's check-run read
   # and annotations loop, 2 x (300 + 480) = 1560 s, 2460 s together (ci-budgets.md's Budgets
-  # note, "The ci-ok report"). So 13439 + 3150 = 16589 s -> 277 min, the whole minute strictly
-  # above the 276.48 that sum gives, inside the 360 minutes GitHub gives a job on a hosted
+  # note, "The ci-ok report"). So 13449 + 3150 = 16599 s -> 277 min, the whole minute strictly
+  # above the 276.65 that sum gives, inside the 360 minutes GitHub gives a job on a hosted
   # runner.
   # The pulls' 300 s still holds the browser image's two bases, the Playwright copy among them,
   # 990,220,611 bytes: the three images' pulls took 16 to 24 s in this job's ten runs from run
   # 43761695707 to run 43987988192, and the browser image's whole build, which fetches those
-  # bases inside BuildKit, took 66 s at most over its 33 builds measured in
-  # browser-image.yaml's own job (dispatch://INFRA-1545, round 37).
+  # bases inside BuildKit, took 71 s at most over the cold builds browser-image.yaml's build job
+  # names.
   download-retry-images:
     if: inputs.download_retry_images == 'true'
     runs-on: ubuntu-24.04
@@ -843,12 +844,12 @@ jobs:
         id: report-browser
         continue-on-error: true
         # why: .github/ci-notes/ci-job-download-retry.md#each-image-builds-budget-the-gates-price-for-that-build
-        # 66 + 1650 + 20 + 3 x 150 + 22 = 2208 s: browser-image.yaml's Build and push step key, the probe's 20 s, and its three retried calls' sleeps and measured failed attempts.
+        # 71 + 1650 + 20 + 3 x 150 + 22 = 2213 s: browser-image.yaml's Build and push step key, the probe's 20 s, and its three retried calls' sleeps and measured failed attempts.
         run: |
-          echo "download-retry: budget 2208 s = the gate's price for this build, 66 + 1650 s (browser-image.yaml, the Build and push step's key: its measured build and its Dockerfile's longest single ladder), + the probe's 20 s, + 3 x 150 + 22 s, the sleeps of each of its three retried calls and the time their failed attempts took in job 138409597173"
+          echo "download-retry: budget 2213 s = the gate's price for this build, 71 + 1650 s (browser-image.yaml, the Build and push step's key: its measured build and its Dockerfile's longest single ladder), + the probe's 20 s, + 3 x 150 + 22 s, the sleeps of each of its three retried calls and the time their failed attempts took in job 138409597173"
           .github/scripts/download-retry-proof.sh report browser \
             --what "the browser image (.github/docker/browser.Dockerfile)" \
-            --outcome ${{ steps.browser-build.outcome }} --attempts 5 --floor 0 --budget 2208
+            --outcome ${{ steps.browser-build.outcome }} --attempts 5 --floor 0 --budget 2213
 
       # The browser image, run 2, with run 1's G. In run 1 the signing key's host,
       # www.postgresql.org, is the first listed host reached, at 5.4 s in job 138409597173, so it
@@ -874,12 +875,12 @@ jobs:
         id: report-browser-apt
         continue-on-error: true
         # why: .github/ci-notes/ci-job-download-retry.md#each-image-builds-budget-the-gates-price-for-that-build
-        # 66 + 1650 + 20 + 3 x 150 + 22 = 2208 s: browser-image.yaml's Build and push step key, the probe's 20 s, and its three retried calls' sleeps and measured failed attempts.
+        # 71 + 1650 + 20 + 3 x 150 + 22 = 2213 s: browser-image.yaml's Build and push step key, the probe's 20 s, and its three retried calls' sleeps and measured failed attempts.
         run: |
-          echo "download-retry: budget 2208 s = the gate's price for this build, 66 + 1650 s (browser-image.yaml, the Build and push step's key: its measured build and its Dockerfile's longest single ladder), + the probe's 20 s, + 3 x 150 + 22 s, the sleeps of each of its three retried calls and the time their failed attempts took in job 138409597173"
+          echo "download-retry: budget 2213 s = the gate's price for this build, 71 + 1650 s (browser-image.yaml, the Build and push step's key: its measured build and its Dockerfile's longest single ladder), + the probe's 20 s, + 3 x 150 + 22 s, the sleeps of each of its three retried calls and the time their failed attempts took in job 138409597173"
           .github/scripts/download-retry-proof.sh report browser-apt \
             --what "the browser image (.github/docker/browser.Dockerfile), the apt hosts alone" \
-            --outcome ${{ steps.browser-apt-build.outcome }} --attempts 5 --floor 0 --budget 2208
+            --outcome ${{ steps.browser-apt-build.outcome }} --attempts 5 --floor 0 --budget 2213
 
       - name: Leave no proxy behind the ci-ok report
         if: always()

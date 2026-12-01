@@ -83,26 +83,26 @@ images jobs as the third term above says:
   wrapper stage, 5 x 600 + 150 = 3150 s. That `go mod download` is its one retried call, and its
   four failed attempts took 28.7 s, 29 s rounded up. 11 + 3150 + 20 + 150 + 29 = 3360 s.
 - The browser image: the key of `.github/workflows/browser-image.yaml`'s "Build and push" step:
-  66 s, the slowest of the image's 33 cold builds measured in that job (job 128991520632 of run
-  42565616054), plus the `apt-get install` of the package set in .github/docker/browser.Dockerfile,
+  71 s, the slowest of the image's cold builds measured in that job (its comment names them),
+  plus the `apt-get install` of the package set in .github/docker/browser.Dockerfile,
   5 x 300 + 150 = 1650 s, above the signing key's and the index read's 750 s each. Its one RUN
   line makes three retried calls, the signing key, `apt-get update` and `apt-get install`, and
   their failed attempts took 21.3 s, 22 s rounded up: the update's three, 21.2 s, and the key's
-  three, 0.2 s. 66 + 1650 + 20 + 3 x 150 + 22 = 2208 s.
+  three, 0.2 s. 71 + 1650 + 20 + 3 x 150 + 22 = 2213 s.
 
 The builds do not fit one job. With its 300 s of base image pulls, the 900 s smoke build and about
 200 s of checkout, bypass clearing and rig steps, one job holding the Envoy, held-port, browser
-(twice) and worker builds would come to 1400 + 15833 + 4263 + 3360 + 2208 + 2208 = 29272 s, and
+(twice) and worker builds would come to 1400 + 15833 + 4263 + 3360 + 2213 + 2213 = 29282 s, and
 with the single slowest retried step that the Budgets note adds, the worker image's 4650 s ladder,
-to 33922 s, above the 360 minutes GitHub gives a job on a hosted runner. So the worker image's
+to 33932 s, above the 360 minutes GitHub gives a job on a hosted runner. So the worker image's
 build runs in a job of its own, download-retry-images-worker, five times: the five runs of its
 matrix are five runner jobs, so its one key bounds one run, at 200 + 30 + 15833 = 16063 s, the
 30 s being its step that fetches the history the worker build's contract stamp is read from, and
 16063 + 4650 = 20713 s, 346 minutes. The other builds stay in download-retry-images, at
-1400 + 4263 + 3360 + 2208 + 2208 = 13439 s and 13439 + 3150 = 16589 s, 277 minutes, which was 240
-(11231 + 3150 = 14381 s) until round 65 added the browser image's second run; 3150 s is the longest
-single ladder of the three Dockerfiles that job builds. Each key is the whole minute strictly
-above its sum, 16589 s being 276.48 minutes and 20713 s 345.22, and each job's comment derives it.
+1400 + 4263 + 3360 + 2213 + 2213 = 13449 s and 13449 + 3150 = 16599 s, 277 minutes, the browser
+image's two runs among them; 3150 s is the longest single ladder of the three Dockerfiles that job
+builds. Each key is the whole minute strictly above its sum, 16599 s being 276.65 minutes and
+20713 s 345.22, and each job's comment derives it.
 
 The Envoy and held-port arms take each build's own measured time, which envoy-smoke's key names,
 rather than the 1200 s that key carries for its whole job: that term holds both builds and the
