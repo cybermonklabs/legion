@@ -29,8 +29,8 @@
 #   8. closed-in-retro: a sixth child closed done while its retro turn runs -> completion taken
 #      200 with rating, claim and session kept with no suspend/resume/spawn, no second retro task.
 #   9. merged-early: a seventh child whose PR merges before merging -> open retro task names
-#      report_defect and the pending-sibling clause, and no architect's topic. The retro
-#      completes, then the child closes on its checks after its merge with no second retro.
+#      report_defect and not T's architect's role topic. The retro completes, then the child
+#      closes on its checks after its merge with no second retro.
 #  17. sent-back-then-closed: another child whose retro moves work back to implementing (row
 #      ends failed, no rating), then closed done -> no retro after close.
 #  18. retro-task-held-at-close: another child signed off into its retro while its implementer
