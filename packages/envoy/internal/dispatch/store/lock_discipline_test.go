@@ -312,8 +312,9 @@ func receiveEveryRunnerMovingPastTheKeyPauses(t *testing.T, store *Store, fake *
 
 // A Store Open returns runs production's lock discipline, the zero pgmigrate.Locking: its Timeout
 // and its IndexBuildTimeout are zero, which pgmigrate reads as LockTimeout and
-// IndexBuildLockTimeout, and its Clock is nil, which clk reads as clock.Real(), the clock of the
-// runner's pauses and lock watch. They are read from the store (locking) and from Postgres: a
+// IndexBuildLockTimeout, and its Clock is nil, which pgmigrate reads as clock.Real(), the clock of
+// the runner's pauses and lock watch, and which clk reads the same way for lockMigrations' pause
+// alone. They are read from the store (locking) and from Postgres: a
 // migration the store applies records the lock_timeout it ran under, 5s, and a census of the same
 // database, the store's census under the zero Locking, counts a row wherever its own lock_timeout is
 // not the one the migration recorded, so the runner and the census wait under one bound. The

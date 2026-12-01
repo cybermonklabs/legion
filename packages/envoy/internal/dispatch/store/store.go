@@ -45,10 +45,11 @@ type Store struct {
 	// of the store's census runs under; the runner's first lock waits under the lesser of it and
 	// pgmigrate.FirstLockTimeout; and it bounds the close of a connection the runner ends
 	// (closeBounded). Its IndexBuildTimeout is the lock_timeout each lock wait of a concurrent build
-	// and of the drop of its leftover runs under. Its Clock, read through clk, is the clock of the
-	// runner's pause between two attempts, its lock watch, the bounds of a holder's diagnosis, the
-	// bound on the restore of a concurrent build's session settings and lockMigrations' pause
-	// between two tries of the advisory key; closeBounded's bound does not read it and runs on the
+	// and of the drop of its leftover runs under. Its Clock is the clock of the runner's pause
+	// between two attempts, its lock watch, the bounds of a holder's diagnosis and the bound on the
+	// restore of a concurrent build's session settings, which pgmigrate reads from it itself (a nil
+	// Clock as clock.Real()), and of lockMigrations' pause between two tries of the advisory key,
+	// which clk reads from the same field; closeBounded's bound does not read it and runs on the
 	// time package. A Store Open returns runs the zero Locking, pgmigrate's production discipline:
 	// pgmigrate.LockTimeout, pgmigrate.IndexBuildLockTimeout and the real clock. Only a test sets
 	// it, to shorten or lengthen a bound, such as a concurrent build's, and to run the runner's
@@ -57,9 +58,10 @@ type Store struct {
 	locking pgmigrate.Locking
 }
 
-// clk is the clock the store's lock discipline and its wait for the migration key run on (the
-// Clock of locking, whose doc lists what runs on it): the clock a test set, or clock.Real where
-// none is set, as in every Store Open returns.
+// clk is the clock of lockMigrations' pause between two tries of the migration key, and of no other
+// timer of the store: the Clock of locking, the clock a test set, or clock.Real where none is set,
+// as in every Store Open returns. pgmigrate reads the same field itself for the runner's own
+// timers, a nil Clock as clock.Real() too (locking's doc lists them).
 func (s *Store) clk() clock.Clock {
 	if s.locking.Clock == nil {
 		return clock.Real()
