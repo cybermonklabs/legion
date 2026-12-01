@@ -2,7 +2,7 @@
 # envoy-go unit legs and its plain companion are built from or held to too. No step is a plain
 # go test line any more, and each gate pins its whole line: envoy-go-race's runs in the legs of
 # envoy-go-race-legs, each over the packages .github/go-legs.yaml lists for it (ENVOY_RACE_SCRIPT,
-# whose packages hold_envoy_legs holds to the lane's), the forced-order steps in the last leg;
+# whose packages hold_envoy_legs holds to the lane's), the forced-order steps in leg 6;
 # envoy-go-race-api's runs its package through database-skips.sh (RACE_API_SCRIPT), which counts
 # that run's skips, and envoy-go-race-docs' runs the package under .github/scripts/race_memory.py
 # (dispatch://INFRA-1085), so its gate pins that whole line while the lane table still names

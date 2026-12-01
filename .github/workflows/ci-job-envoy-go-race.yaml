@@ -3,7 +3,7 @@ name: CI job envoy-go-race
 # The steps of `.github/workflows/ci.yaml#envoy-go-race` job, in a file of its own.
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so no `if:` here selects the suite: the ones
-# this file carries run the forced-order steps in the last leg alone (`matrix.leg == 7`), and let
+# this file carries run the forced-order steps in leg 6 alone (`matrix.leg == 6`), and let
 # the job envoy-go-race report a failed leg (`!cancelled()`).
 #
 # The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
@@ -12,7 +12,7 @@ name: CI job envoy-go-race
 # The race step runs in legs, all at the same time: envoy-go-race-legs runs it once per leg, each
 # over the packages .github/go-legs.yaml lists for that leg under envoy-go-race, with the step's one
 # text, and .github/scripts/go_legs.py fails the step when that file does not run each package of
-# the module exactly once. The last leg also runs the forced-order steps, which run no leg's
+# the module exactly once. Leg 6 also runs the forced-order steps, which run no leg's
 # packages. The job envoy-go-race waits for the legs and passes only when every leg passed: it
 # carries the check-run name `envoy-go-race / envoy-go-race` that the one job had before the legs.
 # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
@@ -53,7 +53,7 @@ jobs:
         leg: [1, 2, 3, 4, 5, 6, 7]
     # The step's -timeout 30m must fire before the runner cancels the job, so a hung test prints
     # the dump that names it: about 1 minute of setup, up to 5 minutes to compile the leg's race
-    # binaries, then the step's own 30 minutes, which is 36. In the last leg each forced-order step
+    # binaries, then the step's own 30 minutes, which is 36. In leg 6 each forced-order step
     # then compiles a hooked nats-server and the packages above it under the detector again, up to
     # 5 minutes. The first of them also compiles the race test binaries of the bus, the listener and
     # consumernames against that hooked server, 10 minutes more (cmd/listener, the heaviest package
@@ -66,7 +66,7 @@ jobs:
     # test. The tests in each fixture finish at once, so 101. The connections report's own minute
     # makes 102 in all, under 105. "Test forced-order.sh's refusals" took 6 s at head d3598391 in
     # run 46117989670 (job 140896159680), against 3 s at main c1ab2b6f in run 46117567959.
-    # Delivery's held-write test adds a step on each nats-server to the last leg, on one copy, an R1
+    # Delivery's held-write test adds a step on each nats-server to leg 6, on one copy, an R1
     # cluster and R3: each compiles a hooked nats-server and delivery's race test binary against it,
     # up to 5 minutes, and runs the one test, which took 75 s on the linked server and 69 s on
     # v2.10.29 in CI (run 45057610590), so 6 minutes each and 12 together; on a dev box at a load of
@@ -143,8 +143,8 @@ jobs:
       # the packages of ENVOY_RACE_LANE's envoy-go-race (.github/scripts/ci_job_reads.py, which
       # holds the two to one set). go_legs.py prints them only once `go list ./...` and the file
       # agree, every package in one place, and `set -o pipefail` fails the step when it refuses.
-      # Legs 1 and 2 each run a group of cmd/listener's tests, legs 4 and 5 a group of Dispatch's
-      # delivery's, and legs 6 and 7 a group of the Dispatch store's: go_legs.py prints that group's
+      # Legs 1 and 2 each run a group of cmd/listener's tests, legs 4 and 7 a group of Dispatch's
+      # delivery's, and legs 5 and 6 a group of the Dispatch store's: go_legs.py prints that group's
       # anchored -run and the package, after it has held the groups file
       # (.github/go-legs/packages/envoy/cmd/listener.yaml,
       # .github/go-legs/packages/envoy/internal/dispatch/delivery.yaml,
@@ -198,23 +198,23 @@ jobs:
       # run on the linked nats-server in the race step above already, so its steps run the held
       # write alone, on each nats-server.
       - name: Test forced-order.sh's refusals
-        if: matrix.leg == 7
+        if: matrix.leg == 6
         run: scripts/forced-order.test.sh
         working-directory: packages/envoy
       - name: Forced-order tests on the hooked nats-server the module links
-        if: matrix.leg == 7
+        if: matrix.leg == 6
         run: scripts/forced-order.sh -timeout 25m ./internal/testnats/hooktest/ ./internal/bus/ ./consumernames/ ./cmd/listener/
         working-directory: packages/envoy
       - name: Delivery's held-write forced-order test on the hooked nats-server the module links
-        if: matrix.leg == 7
+        if: matrix.leg == 6
         run: scripts/forced-order.sh ./internal/dispatch/delivery/ -run '^TestForcedOrderAPredecessorsHeldWriteReachesNoSuccessor$'
         working-directory: packages/envoy
       - name: Forced-order tests on the hooked nats-server v2.10.29
-        if: matrix.leg == 7
+        if: matrix.leg == 6
         run: scripts/forced-order.sh -server 2.10.29 ./internal/testnats/hooktest/ ./consumernames/
         working-directory: packages/envoy
       - name: Delivery's held-write forced-order test on the hooked nats-server v2.10.29
-        if: matrix.leg == 7
+        if: matrix.leg == 6
         run: scripts/forced-order.sh -server 2.10.29 ./internal/dispatch/delivery/ -run '^TestForcedOrderAPredecessorsHeldWriteReachesNoSuccessor$'
         working-directory: packages/envoy
 

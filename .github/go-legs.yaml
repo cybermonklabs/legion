@@ -510,23 +510,23 @@ packages/envoy:
       - internal/dispatch/store/searchtest
       - internal/dispatch/store/storetest/collabtest
       - internal/dispatch/store/storetest/lockstep
-    # Dispatch's delivery, in two legs, a group of its tests each
+    # Dispatch's delivery, in two legs, 4 and 7, a group of its tests each
     # (.github/go-legs/packages/envoy/internal/dispatch/delivery.yaml, modelled 850 s a group):
     # whole in one leg, with its fresh consumer names' rows, it took 1,701 s and 1,689 s of the
     # step's -timeout 30m (runs 46631423044 and 46646378675).
     4:
       - internal/dispatch/delivery: 1
-    5:
-      - internal/dispatch/delivery: 2
     # The Dispatch store, in two legs, a group of its tests each
     # (.github/go-legs/packages/envoy/internal/dispatch/store.yaml, modelled 295 s a group): whole,
     # beside delivery, it took 583-654 s in the 12 green merge groups of 2026-11-27 10:48Z-16:49Z,
-    # the lane's time, and its serial tests took 362 s of its 630 s in run 46045787549. The last
-    # leg also runs the forced-order steps, which run no leg's packages.
-    6:
+    # the lane's time, and its serial tests took 362 s of its 630 s in run 46045787549. Leg 6 also
+    # runs the forced-order steps, which run no leg's packages.
+    5:
       - internal/dispatch/store: 1
-    7:
+    6:
       - internal/dispatch/store: 2
+    7:
+      - internal/dispatch/delivery: 2
   # envoy-go-race-api (.github/workflows/ci-job-envoy-go-race-api.yaml, job
   # envoy-go-race-api-legs): one package, internal/dispatch/api, in three legs, a group of its
   # tests each (.github/go-legs/packages/envoy/internal/dispatch/api.yaml). The whole package took

@@ -3373,11 +3373,11 @@ to one area's code can run that area's legs:
   (`.github/go-legs/packages/envoy/cmd/listener.yaml`, written by `.github/scripts/go_legs_groups.py`
   as the daemon's are), the bus with the registry store, the session cache, kvwatch, the NATS
   credentials, the test NATS servers, the NATS auth service, the sign-in code flow and the
-  packages under Dispatch's delivery and store, Dispatch's delivery in two more, a group each
-  (`.github/go-legs/packages/envoy/internal/dispatch/delivery.yaml`), and the
-  Dispatch store's tests in two more, a group each
-  (`.github/go-legs/packages/envoy/internal/dispatch/store.yaml`), the last of which also runs the
-  forced-order steps.
+  packages under Dispatch's delivery and store, Dispatch's delivery in two more, legs 4 and 7, a
+  group each (`.github/go-legs/packages/envoy/internal/dispatch/delivery.yaml`), and the
+  Dispatch store's tests in two more, legs 5 and 6, a group each
+  (`.github/go-legs/packages/envoy/internal/dispatch/store.yaml`), the second of which, leg 6,
+  also runs the forced-order steps.
 
 envoy-go-alone runs the rows whose assertion is a bound on how long something takes, on a runner
 nothing else loads, since beside a leg's other packages such a row measures the load as much as the

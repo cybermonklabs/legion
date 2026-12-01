@@ -918,7 +918,7 @@ ENVOY_FORCED_ORDER_PKGS = {
     "2.10.29": ["./internal/testnats/hooktest/", "./consumernames/"],
 }
 # Delivery's held-write test runs in a step of its own on each of those servers, after the step
-# above it in the last leg: it names one test by -run, so its own step holds its time, and
+# above it in leg 6: it names one test by -run, so its own step holds its time, and
 # internal/dispatch/delivery runs in no other forced-order step.
 ENVOY_HELD_WRITE_PKGS = ["./internal/dispatch/delivery/"]
 DAEMON_FORCED_ORDER_STEP = "Forced-order tests of the daemon on the hooked nats-server the module links"
