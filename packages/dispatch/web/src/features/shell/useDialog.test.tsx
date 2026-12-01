@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
 import { KeymapProvider } from "./KeymapProvider";
-import { useDialog } from "./useDialog";
+import { openFromControl, useDialog } from "./useDialog";
 
 function Dialog({
   label,
@@ -700,4 +700,21 @@ test("a dialog opened inside another in one commit gives the focus back into the
     frames.restore();
     view.unmount();
   }
+});
+
+// A palette row hands the focus to the page's own control for its move before it asks, so that
+// the question it opens gives the focus back to that control (`openFromControl`). A page that
+// draws no such control leaves the row nothing to hand the focus to, and the move is made all
+// the same: the reader asked for the move, not for the focus. No browser row reaches this, since
+// both issue pages draw a control for every move their palette rows offer.
+test("a move opened from no control at all is made, and takes no focus", () => {
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  const moves: string[] = [];
+  openFromControl(null, () => moves.push("done"));
+  expect(moves, "the move was dropped where the page drew no control to ask from").toEqual([
+    "done",
+  ]);
+  expect(document.activeElement, "the focus went somewhere with no control to take it").toBe(
+    document.body
+  );
 });

@@ -1813,8 +1813,10 @@ export function controlsLikeRow(row: Element, control: Element, from: Element): 
 
 /** Focuses `target` without a scroll: a hand-off's landing (`land`), a region's own stop
  *  (`focusOwnStop`), the mark the selection bar's hand-off parks the focus on while its row is
- *  leaving (`SelectionBar`'s `park`), and
- *  the control the Agents page hands a pin's moved focus to (`controlsLikeRow`).
+ *  leaving (`SelectionBar`'s `park`),
+ *  the control the Agents page hands a pin's moved focus to (`controlsLikeRow`), and the control
+ *  a palette row hands the focus to before it opens a dialog (`openFromControl`,
+ *  `features/shell/useDialog.ts`).
  *  Answers whether it took the focus. */
 export function focusNoScroll(target: HTMLElement): boolean {
   target.focus({ preventScroll: true });

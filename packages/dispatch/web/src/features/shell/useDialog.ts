@@ -1,7 +1,12 @@
 import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { NavigationType, useLocation, useNavigationType } from "react-router-dom";
 
-import { firstFocusableIn, focusableIn } from "../../components/focus-place";
+import {
+  firstFocusableIn,
+  focusableIn,
+  focusLost,
+  focusNoScroll,
+} from "../../components/focus-place";
 import { DIALOG_SCOPE, useKeymap, useKeymapScope } from "./keymap";
 
 /** Below Tailwind's `xl`: the margin is a sheet and the sidebar a drawer. */
@@ -397,6 +402,29 @@ export function useDialog<T extends HTMLElement>({
   }, [open, initialFocusRef]);
 
   return { containerRef };
+}
+
+/**
+ * Runs `open` with the focus handed to `control` first, where the focus is on no control now
+ * (`focusLost`): a dialog `open` opens then records `control` as the element it gives the focus
+ * back to at every way out, instead of recording none for the page's body and leaving the reader
+ * there (`giveBackTo` above).
+ *
+ * The command palette's rows need this. The palette gives the focus back to whatever held it as
+ * it opened and runs the chosen row after that, so a row the reader reached from the page itself,
+ * on no control, runs with the focus on the body; a question that row opens would then hand the
+ * reader back to the body whichever way they leave it. `control` is the page's own control for
+ * what the row does - the header's Close issue for the palette's Close issue - so every way out
+ * leaves the reader on a control that makes the same move.
+ *
+ * A focus already on a control is left there: the palette gave it back to the control the reader
+ * came from, and the dialog gives it back to that same control. A `control` that can take no
+ * focus takes none, and `open` runs all the same, since the row's move is not to be lost over the
+ * focus.
+ */
+export function openFromControl(control: HTMLElement | null | undefined, open: () => void): void {
+  if (control != null && focusLost()) focusNoScroll(control);
+  open();
 }
 
 /** Tracks a media query so mobile-only dialog behaviour does not activate on desktop. */

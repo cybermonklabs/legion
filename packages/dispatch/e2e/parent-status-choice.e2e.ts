@@ -1173,18 +1173,45 @@ async function openIssuePage(page: Page, issue: Issue): Promise<void> {
   await expect(page.getByRole("heading", { level: 1, name: issue.title })).toBeVisible();
 }
 
+/** Runs the palette's row `label` on `page`: `$mod+k` opens the bar, the row's own words find it
+ *  among the Actions, and Enter runs it. The bar gives the focus back to whatever held it as it
+ *  opened and goes, and the row runs after that (`SearchPalette.tsx`). */
+async function runPaletteRow(page: Page, label: string): Promise<void> {
+  await page.keyboard.press("Control+k");
+  await page.getByRole("combobox", { name: "Search" }).fill(label);
+  await expect(
+    page
+      .getByRole("dialog", { name: "Search" })
+      .getByRole("group", { name: "Actions" })
+      .getByRole("option", { name: label })
+  ).toBeVisible();
+  await page.keyboard.press("Enter");
+}
+
 /** One focus row: the control the question is opened from, named as the row's title names it;
  *  the choice a way out taken after a choice answers the question with; the ways out the row
  *  takes; how it seeds an issue the question is asked of, named for `name`; how it opens that
  *  question from the control, which it answers with both; and the row's budget, which holds its
- *  whole run of the ways out. */
+ *  whole run of the ways out. A row whose question something other than the control itself opens
+ *  - the palette's row for the same move - names that in `openedBy`, which its title reads. */
 interface FocusRow {
   readonly choice: string;
   readonly control: string;
   readonly open: (page: Page, opened: Issue) => Promise<{ control: Locator; dialog: Locator }>;
+  /** What opened the question, where the control itself did not: the row's title names it, so
+   *  two rows that watch one control are told apart by what opened the question. */
+  readonly openedBy?: string;
   readonly seed: (name: string) => Promise<Issue>;
   readonly timeout: number;
   readonly ways: readonly FocusWayOut[];
+}
+
+/** The title `row` runs under: what opened the question, where that was not the control itself
+ *  (`openedBy`), and the control every way out gives the focus back to. */
+function focusRowTitle(row: FocusRow): string {
+  const opened =
+    row.openedBy === undefined ? "the question" : `the question ${row.openedBy} opened`;
+  return `parent-status-choice: every way out of ${opened} gives the focus back to ${row.control}`;
 }
 
 /**
@@ -1280,15 +1307,55 @@ const FOCUS_ROWS: readonly FocusRow[] = [
     timeout: 120_000,
     ways: WAYS_OUT,
   },
+  // The palette's Close issue row runs with the palette gone and the focus wherever the palette
+  // gave it back - on no control, where the reader opened the palette from the page itself - so
+  // the row hands the focus to the header's Close issue before it asks (`openFromControl`,
+  // `features/issue/IssueHeader.tsx`), and the question gives it back there at every way out.
+  // Close while the change is out is the row "parent-status-choice: Close while a change chosen
+  // from the palette's Close issue is out gives the focus back to Close issue", which this row
+  // leaves that way out to. The focus assertion, "the focus dropped onto the page's body", fails
+  // for each of the four where the row asks with the focus still on the body: the question
+  // records no opener then and leaves the focus where it found it. The row seeds one tree of
+  // four issues for the two ways out that write nothing, and one for each of the other two,
+  // whose chosen change it holds.
+  {
+    choice: choiceLabel.include_children,
+    control: "Close issue",
+    open: async (page, opened) => {
+      const control = page.getByRole("button", { exact: true, name: "Close issue" });
+      await runPaletteRow(page, "Close issue");
+      return { control, dialog: question(page, opened.key, "done") };
+    },
+    openedBy: "the palette's Close issue",
+    seed: async (name) => (await seedTree(`Palette close ${name}`)).parent,
+    timeout: 120_000,
+    ways: WAYS_OUT.filter((way) => way !== "close"),
+  },
+  // The palette's Reopen issue row, the same way: it hands the focus to the header's Reopen, the
+  // closed issue's one way back, before it asks the question its parent being done raises. The
+  // focus assertion fails for each way out where the row asks with the focus on the page's body.
+  // The row seeds one closed issue under a done parent for the two ways out that write nothing,
+  // and one for each of the other three, whose chosen change it holds.
+  {
+    choice: choiceLabel.include_parent,
+    control: "Reopen",
+    open: async (page, opened) => {
+      const control = page.getByRole("button", { exact: true, name: "Reopen issue" });
+      await runPaletteRow(page, "Reopen issue");
+      return { control, dialog: question(page, opened.key, "backlog") };
+    },
+    openedBy: "the palette's Reopen issue",
+    seed: (name) => seedClosedUnderDone(`Palette reopen ${name}`),
+    timeout: 150_000,
+    ways: WAYS_OUT,
+  },
 ];
 
 for (const row of FOCUS_ROWS) {
   // SLOW(>=2s): one seeded issue for the ways out that write nothing and one for each way out
   // that leaves a change going - what each row seeds stands beside its entry above - each with
   // the question's dry runs, and every held change's landing.
-  test(`parent-status-choice: every way out of the question gives the focus back to ${row.control}`, async ({
-    browser,
-  }) => {
+  test(focusRowTitle(row), async ({ browser }) => {
     test.setTimeout(row.timeout);
     await createProject({ key: "CORE", name: "Core" });
     const context = await asUser(browser, "alice");

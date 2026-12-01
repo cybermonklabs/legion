@@ -1,6 +1,6 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type KeyboardEvent, type ReactNode, useId, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useId, useRef, useState } from "react";
 
 import {
   AGENT_LIST_REFILLING,
@@ -60,6 +60,7 @@ import { CopyRefButton } from "../refs/CopyRefButton";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import { buildDispatchReference } from "../refs/routes";
 import { useKeymap } from "../shell/keymap";
+import { openFromControl } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { ApprovalSteps } from "./ApprovalSteps";
@@ -238,15 +239,23 @@ export function IssueHeader({
   // A status write is out, or the rule's question is checking or asking about one: no second
   // status write can start.
   const statusBusy = updateIssue.isPending || statusMove.pending !== undefined;
+  /** The header's own Close issue and Reopen buttons, which the palette's rows for those two
+   *  moves ask from (`openFromControl`). */
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const reopenButton = useRef<HTMLButtonElement>(null);
   // Palette-only: closing and reopening an issue are too consequential for a single key, so they
   // are reachable from `$mod+k` alone, through the same handlers and the same guards as the
   // Close and Reopen buttons below. `IssuePage` pushes the `issue` scope these are offered under.
+  // Each row asks from the button for its own move (`openFromControl`): the palette has given
+  // the focus back and gone by the time the row runs, so a row the reader reached from the page
+  // itself asks with the focus on no control, and the question would give the focus back to
+  // nothing at all - the page's body - at every way out.
   useKeymap("issue", [
     {
       id: "close",
       keys: [],
       label: "Close issue",
-      run: () => requestStatus("done"),
+      run: () => openFromControl(closeButton.current, () => requestStatus("done")),
       // A `when` that answers false removes the row (`features/shell/keymap.ts`). The button
       // below is held, not disabled, while a status write is out (`heldPress`), and `isClosed`
       // decides whether it is drawn at all. A row offered while a status write is in flight
@@ -257,7 +266,7 @@ export function IssueHeader({
       id: "reopen",
       keys: [],
       label: "Reopen issue",
-      run: () => requestStatus("backlog"),
+      run: () => openFromControl(reopenButton.current, () => requestStatus("backlog")),
       when: () => isClosed && !statusBusy,
     },
     ...([0, 1, 2, 3] as const).map((level) => ({
@@ -560,6 +569,7 @@ export function IssueHeader({
             aria-label="Reopen issue"
             className={`min-h-11 rounded-lg px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
             {...heldPress(statusBusy, () => requestStatus("backlog"))}
+            ref={reopenButton}
             title="Reopen into Backlog"
             type="button"
           >
@@ -800,6 +810,7 @@ export function IssueHeader({
                 aria-label="Close issue"
                 className={`min-h-11 shrink-0 rounded-lg px-2 py-2 text-sm font-medium sm:px-3 md:min-h-8 md:py-1 xl:px-2 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
                 {...heldPress(statusBusy, () => requestStatus("done"))}
+                ref={closeButton}
                 type="button"
               >
                 {pendingStatus === "done" ? (
