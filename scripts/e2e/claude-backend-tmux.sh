@@ -9,13 +9,24 @@
 # through the `legion` MCP tool's handoff_complete naming the Dispatch handoff record it wrote with
 # `dispatch handoff-write` under that session, beside its pushed code commit, which carries no
 # `.legion/` path, and, once its pane is killed, comes back with `--resume` into the same Claude
-# Code session, its transcript's earlier turns intact and in its context.
+# Code session, its transcript's earlier turns intact and in its context. Before its teardown the
+# run reads its own Claude Code step's record (step-models-c-real): scripts/e2e/step-models-check.sh,
+# against the run's own Dispatch, with the daemon's log and an agents file the run writes from its
+# claims, transcripts and settings, prints `PASS: c-real: harness claude: …`, and the same reading
+# with --lower-one, its negative control, ends in `c-real: FAIL`; the notes and the evidence
+# directory hold both outputs.
+#
+# It runs in two places. On a devbox, from the operator's own Oh My Pi session, on either GitHub
+# route below, with that session's gh as the proof human. In a Legion issue pod, on the proxy route,
+# with LEGION_E2E_MODEL_ROUTE=key-file, the model gateway's key file as
+# LEGION_E2E_ANTHROPIC_KEY_FILE, LEGION_E2E_MODEL_BASE_URL the in-cluster model gateway,
+# LEGION_E2E_PROOF_HUMAN_SECRET=GITHUB_APP_SJAWHAR_AGENT and no LEGION_E2E_REVIEW_APP_KEY_COMMAND.
 #
 # Run it as `LEGION_E2E_MODEL_ROUTE=<gateway|key-file> … bash scripts/e2e/claude-backend-tmux.sh`.
-# LEGION_E2E_MODEL_ROUTE is required, as Stage 2's and Stage 3's is, and picks how the Oh My Pi
+# LEGION_E2E_MODEL_ROUTE is required (the run takes no default for it) and picks how the Oh My Pi
 # agents (the architect, the planner and, once the implementer's completion moves the issue to
 # testing, the tester: every pane on the run's Oh My Pi profile) reach their model:
-#   - `gateway`: the Hawk model gateway, as Stage 3's agents do, with
+#   - `gateway`: the Hawk model gateway, with
 #     LEGION_E2E_MODEL_GATEWAY_URL (required in this mode; lib/install-model-gateway.sh) and
 #     hawk-token on PATH; LEGION_E2E_CLAUDE_KEY_FILE names the Claude Code pane's own key file.
 #   - `key-file`: the model endpoint LEGION_E2E_MODEL_BASE_URL names (Anthropic's own when unset),
@@ -38,22 +49,39 @@
 # once into its work directory (0600), and the implementer's claim directory names a key command
 # that prints that copy (Claude Code's apiKeyHelper), so the key reaches no pane's environment, no
 # argv and no transcript.
-# The rig is Stage 3's without its GitHub ingress bridge: scratch
-# Postgres, NATS, Envoy listener and Dispatch, Legion's role Apps from their own inputs
-# (lib/github-apps.sh; the implement App's id and the name of the secrets broker github-app secret
-# `agent-secrets` releases its installation tokens from, and the review App's id, are this
-# deployment's own unless LEGION_E2E_IMPLEMENT_APP_ID, LEGION_E2E_IMPLEMENT_APP_SECRET and
-# LEGION_E2E_REVIEW_APP_ID name another deployment's, while LEGION_E2E_REVIEW_APP_KEY_COMMAND is
-# required and has no default: shell text that prints the review App's PEM private key on stdout,
-# which prerequisites runs once, here on the driver, in the operator's own environment — so it may
-# read their HOME and their own configuration — into $work/app-key/review/key.pem, 0600 and
-# removed on every exit: the daemon never runs that command, reads the key from that file through
-# a `cat` private_key_command, and mints and renews that App's tokens from the key itself; either
-# App is proved once to lib/app-logins.ts, which reads its bot login and
+# The rig is a scratch Legion deployment of the run's own, with no GitHub ingress bridge: scratch
+# Postgres, NATS, Envoy listener and Dispatch, Legion's role Apps (lib/github-apps.sh, on one of the
+# two routes below; either App is proved once to lib/app-logins.ts, which reads its bot login and
 # refuses a credential that is not its id's App's, before the run writes anything and never in
 # this shell), and the smoke repository
 # sjawhar/legion-smoke, where the implementer pushes a branch and opens a pull request from it,
-# which the teardown closes.
+# which the teardown closes. The roles reach GitHub by one of two routes (read_role_apps):
+#   - the key route, where LEGION_E2E_REVIEW_APP_KEY_COMMAND is given: two Apps, the implement App's
+#     id and the name of the secrets broker github-app secret `agent-secrets` releases its
+#     installation tokens from, and the review App's id, this deployment's own unless
+#     LEGION_E2E_IMPLEMENT_APP_ID, LEGION_E2E_IMPLEMENT_APP_SECRET and LEGION_E2E_REVIEW_APP_ID name
+#     another deployment's. The key command is shell text that prints the review App's PEM private
+#     key on stdout, which prerequisites runs once, here on the driver, in the operator's own
+#     environment — so it may read their HOME and their own configuration — into
+#     $work/app-key/review/key.pem, 0600 and removed on every exit: the daemon never runs that
+#     command, reads the key from that file through a `cat` private_key_command, and mints and
+#     renews that App's tokens from the key itself.
+#   - the proxy route, where none is given, as in a Legion issue pod, whose broker serves no review
+#     App: both roles act as the implement App (`one_app_for_both_roles: true` in legion.yaml), and
+#     every GitHub call made with a role's credential goes through the secrets broker's airlock
+#     proxy, so no process of the run holds a GitHub token or an App key, only placeholders the
+#     proxy alone replaces. Each role's token_command prints the placeholder of a nested
+#     `agent-secrets GITHUB_WRITE` run, or GITHUB_READ for a read-only request, narrowed to the smoke
+#     repository (lib/github-apps.sh, write_github_apps --proxy); the driver's proof of the App runs
+#     inside a proxy run of its own; the daemon starts inside one run of
+#     `agent-secrets GITHUB_WRITE --target <smoke repository>`, whose proxy and trust variables it
+#     and every process it starts inherit (start_daemon); and each pane's git trusts the airlock's
+#     certificate bundle through GIT_SSL_CAINFO in legion.yaml's runtime.tmux.pane_env, a copy of
+#     that run's bundle at a fixed path of the work directory. LEGION_E2E_IMPLEMENT_APP_SECRET,
+#     LEGION_E2E_REVIEW_APP_ID and the retired LEGION_E2E_REVIEW_APP_SECRET are the key route's
+#     alone, and a run of the proxy route that sets one is refused by name.
+# The run's notes name the App and the broker profile of each role and of the proof human
+# (note_github_route).
 # Postgres and NATS are docker containers where docker is on PATH. Where it is not, as in a Legion
 # issue pod, Postgres is a private cluster of the pod's legion-testpg in the run's work directory,
 # on a loopback port the kernel picked, for the user legion_e2ecc with no password, and NATS is a
@@ -178,6 +206,11 @@ proof_human_user=smoke
 # driver's proof-human gh it put first on PATH, empty where it wrote none.
 rig_path=
 proof_human_bin=
+# github_route is how the run's roles reach GitHub, `key` or `proxy`, which read_role_apps chooses;
+# airlock_bundle is where start_daemon copies the proxy run's certificate bundle on the proxy route,
+# a fixed path that legion.yaml's pane_env names before that run exists.
+github_route=
+airlock_bundle="$work/airlock-bundle.pem"
 issue=
 pr_number=
 smoke_file=
@@ -458,6 +491,62 @@ route_proof_human_gh() {
   note "the driver's gh acts through the broker proxy profile $name (LEGION_E2E_PROOF_HUMAN_SECRET), narrowed to $repo, and runs the real gh $real_gh: $proof_human_bin/gh, on the driver's PATH alone"
 }
 
+# ---- Legion's role Apps: the key route and the proxy route ---------------------------------------
+# read_role_apps chooses how the run's roles reach GitHub (github_route) and reads that route's App
+# inputs with lib/github-apps.sh's require_app_inputs. With LEGION_E2E_REVIEW_APP_KEY_COMMAND set it
+# takes the key route and reads both roles, as on main: a key command set to an empty value is the
+# key route's, which refuses it by name, since an empty input is a command that printed nothing and
+# not a choice. With it unset it takes the proxy route and reads the implement role alone, since
+# both roles act as that App there. An input that only the key route reads is refused by name on the
+# proxy route, its value unprinted, rather than read by nothing: LEGION_E2E_REVIEW_APP_ID names a
+# second App, LEGION_E2E_IMPLEMENT_APP_SECRET a broker secret no token command of the route asks
+# for, and LEGION_E2E_REVIEW_APP_SECRET is retired.
+read_role_apps() {
+  local name
+  if [ -n "${LEGION_E2E_REVIEW_APP_KEY_COMMAND+set}" ]; then
+    github_route=key
+    require_app_inputs implement review
+    return 0
+  fi
+  github_route=proxy
+  for name in LEGION_E2E_REVIEW_APP_ID LEGION_E2E_IMPLEMENT_APP_SECRET LEGION_E2E_REVIEW_APP_SECRET; do
+    [ -z "${!name+set}" ] ||
+      fail "$name is set, and with no LEGION_E2E_REVIEW_APP_KEY_COMMAND the run takes the proxy route, where both roles act as the implement App through the broker profiles $app_proxy_write_profile and $app_proxy_read_profile and nothing reads $name: unset it, or give the key command for the key route (its value is not printed)"
+  done
+  require_app_inputs implement
+}
+
+# write_role_apps writes $work/github-apps.yaml, the github_apps block of the route read_role_apps
+# chose (lib/github-apps.sh, write_github_apps): on the key route the two Apps, the review App's key
+# resolved here into $work/app-key, which cleanup removes; on the proxy route both roles as the
+# implement App, each with a token command whose placeholder is narrowed to $repo, and
+# one_app_for_both_roles, which also has check_github_apps prove the App inside a proxy run.
+write_role_apps() {
+  case $github_route in
+    key) write_github_apps --key-dir "$work/app-key" implement review ;;
+    proxy) write_github_apps --proxy "$repo" implement review ;;
+    *) fail "write_role_apps: read_role_apps has chosen no GitHub route" ;;
+  esac
+}
+
+# note_github_route notes, in one line, the App and the credential of each role and of the proof
+# human, once read_app_logins has read the Apps' logins from GitHub and require_proof_human the
+# proof human's: on the proxy route the implement App for both roles, through the broker profiles
+# of a write and of a read-only request, each narrowed to $repo; on the key route each role's own
+# App, the implement App through the broker's release of its github-app secret and the review App
+# through its key; and the proof human through the broker proxy profile LEGION_E2E_PROOF_HUMAN_SECRET
+# names, narrowed to $repo (route_proof_human_gh), or through the operator's own session's gh.
+note_github_route() {
+  local roles human="through the operator's own session's gh"
+  [ -z "$proof_human_bin" ] ||
+    human="through the broker proxy profile $LEGION_E2E_PROOF_HUMAN_SECRET (LEGION_E2E_PROOF_HUMAN_SECRET), narrowed to $repo"
+  case $github_route in
+    proxy) roles="the implement and the review role both act as $implement_app_login (app id $implement_app_id) through the secrets broker's airlock proxy, a write with the placeholder of the profile $app_proxy_write_profile and a read-only request with that of $app_proxy_read_profile, each narrowed to $repo" ;;
+    *) roles="the implement role acts as $implement_app_login (app id $implement_app_id) through the broker's release of its github-app secret $implement_app_secret (${implement_app_secret}_READ for a read-only request), the review role as $review_app_login (app id $review_app_id) through its private key from LEGION_E2E_REVIEW_APP_KEY_COMMAND" ;;
+  esac
+  note "GitHub, on the $github_route route: $roles; the proof human $proof_human acts $human"
+}
+
 # ---- the scratch services ------------------------------------------------------------------------
 # Each serves on a port the kernel chose, held from that choice until it serves on it (lib/rig.sh's
 # start_held); the daemon's by a keeper, so legion.yaml can name it before the daemon starts. Each
@@ -499,9 +588,14 @@ start_dispatch() {
 }
 
 # The one setting under test is worker_backends; the design gate is off, so the architect's gate
-# registration starts planning with no human approval. A named LEGION_E2E_MODEL_BASE_URL is every
-# pane's ANTHROPIC_BASE_URL (runtime.tmux.pane_env, a plain value), which the Claude Code pane
-# calls; an Oh My Pi pane calls its profile's own anthropic baseUrl, which outranks the variable.
+# registration starts planning with no human approval. One runtime.tmux.pane_env block holds every
+# plain variable the run adds to its panes. A named LEGION_E2E_MODEL_BASE_URL is every pane's
+# ANTHROPIC_BASE_URL, which the Claude Code pane calls; an Oh My Pi pane calls its profile's own
+# anthropic baseUrl, which outranks the variable. On the proxy route GIT_SSL_CAINFO names
+# airlock_bundle, the copy of the airlock run's certificate bundle start_daemon makes, so each
+# pane's git trusts the proxy: the daemon hands a pane no GIT_SSL_CAINFO of its own environment
+# (the tmux runtime's paneEnvAllowList), and the bundle holds CA certificates alone. jq quotes
+# each value as a JSON string, which YAML reads as a double-quoted scalar.
 write_legion_config() {
   cat >"$work/legion.yaml" <<EOF
 project: $project
@@ -531,8 +625,11 @@ worker_backends:
   implementer: claude
 $(<"$work/github-apps.yaml")
 EOF
-  [ -z "$model_base_url" ] ||
-    printf 'runtime:\n  tmux:\n    pane_env:\n      ANTHROPIC_BASE_URL: "%s"\n' "$model_base_url" >>"$work/legion.yaml"
+  local -a pane_env=()
+  [ -z "$model_base_url" ] || pane_env+=("ANTHROPIC_BASE_URL: $(jq -n --arg value "$model_base_url" '$value')")
+  [ "$github_route" != proxy ] || pane_env+=("GIT_SSL_CAINFO: $(jq -n --arg value "$airlock_bundle" '$value')")
+  [ "${#pane_env[@]}" = 0 ] || printf 'runtime:\n  tmux:\n    pane_env:\n' >>"$work/legion.yaml"
+  [ "${#pane_env[@]}" = 0 ] || printf '      %s\n' "${pane_env[@]}" >>"$work/legion.yaml"
 }
 
 # start_daemon runs the Go daemon with the run's Claude Code launch pinned: the claude and bun it
@@ -540,9 +637,30 @@ EOF
 # whose dist/envoy-channel.js is every Claude Code pane's MCP server and whose legion/ is the Legion
 # plugin the pane loads. Its port is kept, so each poll of it carries a timeout: until the daemon
 # serves, a request waits unanswered.
+# On the proxy route the daemon starts inside one run of `agent-secrets GITHUB_WRITE --target
+# $repo`, which puts the write profile's placeholder in GITHUB_WRITE, and its proxy's address
+# (HTTPS_PROXY, with the grant's proxy password in it), NO_PROXY (loopback and the cluster's own
+# names, so the rig's services and an in-cluster model gateway are reached directly) and its trust
+# variables (SSL_CERT_FILE, GIT_SSL_CAINFO, NODE_EXTRA_CA_CERTS and the rest, one bundle) in the
+# environment the daemon and every process it starts inherit, its token commands' nested runs and
+# its panes among them. agent-secrets execs its command in its own process, as env and the sh after
+# it do, so the pid start_kept records is the daemon's, and the kept socket's descriptor reaches
+# it. A placeholder stops working when its run ends, so the run outlasts the daemon: 6h, well past
+# this script's waits, which add up to under two hours. The sh copies the run's bundle to
+# airlock_bundle, the fixed path legion.yaml's pane_env names, right before it execs the daemon,
+# since the bundle's path is known only inside the run, after legion.yaml is written. The listener
+# and Dispatch run outside any such run.
 start_daemon() {
+  local -a daemon=("$work/legion" start --config "$work/legion.yaml")
   keep_port daemon_keeper port_daemon
   write_legion_config
+  if [ "$github_route" = proxy ]; then
+    # shellcheck disable=SC2016 # the expansions are the sh's own, inside the proxy run
+    daemon=(agent-secrets "$app_proxy_write_profile" --target "$repo" --ttl 6h
+      --reason "${role_issue:+$role_issue: }the Claude Code test deployment (scripts/e2e/claude-backend-tmux.sh) runs its Legion daemon as the implement App on $repo through the airlock proxy" --
+      sh -c '[ -n "${GIT_SSL_CAINFO-}" ] || { echo "the airlock run gave the daemon no GIT_SSL_CAINFO to copy to $1" >&2; exit 1; }
+cp -- "$GIT_SSL_CAINFO" "$1" && shift && exec "$@"' sh "$airlock_bundle" "${daemon[@]}")
+  fi
   # HOME, OMP_PROFILE, PATH and the Claude Code launch are the daemon's alone, set by its env, not
   # the held-port helper's that runs it. PATH is rig_path behind the real binaries, so it holds no
   # proof-human gh (route_proof_human_gh).
@@ -551,7 +669,7 @@ start_daemon() {
     -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" -u ANTHROPIC_API_KEY \
     HOME="$omp_home" OMP_PROFILE="$profile" PATH="$realbin:$rig_path" \
     LEGION_CLAUDE_PATH="$claude_bin" LEGION_BUN_PATH="$realbin/bun" LEGION_CLAUDE_PLUGIN_DIR="$work/claude-envoy" \
-    "$work/legion" start --config "$work/legion.yaml"
+    "${daemon[@]}"
   await_start daemon "$daemon_pid" 180 "the Go daemon to answer /healthz" \
     curl -fsS --max-time 5 "http://127.0.0.1:$port_daemon/healthz"
 }
@@ -841,11 +959,101 @@ background_pair_started() {
 # daemon's own task and is not one.
 unprompted_turn() { implementer_claim | jq -e '.state == "working" and .pending == null' >/dev/null; }
 
+# ---- the run's own reading of its Claude Code step (scripts/e2e/step-models-check.sh) -----------
+# write_step_models_agents DIR writes DIR/agents.json, the agents file step-models-check.sh reads
+# (its README section, and stepModelsAgent in
+# packages/daemon/internal/daemon/step_models_live_test.go): a JSON object keyed by claim token,
+# each {"harness", "transcript", "setModel"}, for every claim `legion claims list` records with a
+# session file. Each transcript is copied into DIR as transcript-<token>.jsonl, which the file names
+# relative to DIR. The claims list names no backend, so the harness is read from the role: `claude`
+# for the implementer, the one role worker_backends puts on Claude Code (write_legion_config), and
+# `omp` for every other. The setModel is read from the run's own settings, never from a record, and
+# DIR keeps a copy of each: for the Claude Code claim `anthropic/` and the model its claim
+# directory's settings.json names (write_claude_route); for an Oh My Pi claim the default of the
+# modelRoles that the run's Oh My Pi profile's config.yml gives every role, which the model route's
+# install wrote (lib/install-key-file-model-route.sh, lib/install-model-gateway.sh).
+write_step_models_agents() {
+  local dir=$1 claims token role file harness model omp_model agents='{}'
+  mkdir -p "$dir"
+  claims=$("$work/legion" claims list --json --config "$work/legion.yaml" --operator-token-file "$work/operator-token") ||
+    fail "legion claims list failed, so no agents file was written"
+  cp -- "$profile_agent/config.yml" "$dir/omp-config.yml" ||
+    fail "could not keep a copy of the Oh My Pi profile's settings $profile_agent/config.yml in $dir"
+  omp_model=$(bun -e 'const model = Bun.YAML.parse(await Bun.file(process.argv.at(-1)).text())?.modelRoles?.default; if (typeof model !== "string" || model === "") process.exit(1); console.log(model);' "$dir/omp-config.yml") ||
+    fail "the Oh My Pi profile's settings $profile_agent/config.yml give no modelRoles.default"
+  while IFS=$'\t' read -r token role file; do
+    if [ "$role" = implementer ]; then
+      harness=claude
+      cp -- "$state/claude/$token/settings.json" "$dir/settings-$token.json" ||
+        fail "could not keep a copy of the implementer's Claude Code settings $state/claude/$token/settings.json in $dir"
+      model=$(jq -er '.model | strings' "$dir/settings-$token.json") ||
+        fail "the implementer's Claude Code settings $state/claude/$token/settings.json name no model"
+      model=anthropic/$model
+    else
+      harness=omp
+      model=$omp_model
+    fi
+    cp -- "$file" "$dir/transcript-$token.jsonl" || fail "could not copy the $role claim $token's transcript $file into $dir"
+    agents=$(jq -c --arg token "$token" --arg harness "$harness" --arg transcript "transcript-$token.jsonl" --arg model "$model" \
+      '. + {($token): {harness: $harness, transcript: $transcript, setModel: $model}}' <<<"$agents")
+  done < <(jq -r '.claims[] | select((.sessionFile // "") != "") | [.token, .role, .sessionFile] | @tsv' <<<"$claims")
+  jq -e 'any(.[]; .harness == "claude")' <<<"$agents" >/dev/null ||
+    fail "legion claims list records no implementer claim with a session file: $(jq -c '[.claims[] | {token, role, sessionFile}]' <<<"$claims")"
+  jq . <<<"$agents" >"$dir/agents.json"
+  note "the agents file $dir/agents.json: $(jq -r 'to_entries | map("\(.key) \(.value.harness) \(.value.setModel)") | join(", ")' <<<"$agents")"
+}
+
+# read_step_models DIR reads the issue's step records as an operator does by hand
+# (scripts/e2e/step-models-check.sh, its README section), with DIR/agents.json and the daemon's
+# log, twice: as it is, into $evidence/step-models-check.txt, and with --lower-one, its negative
+# control, into $evidence/step-models-check-lower-one.txt. Its Dispatch is the run's own, in the
+# shape the Go live proofs run the comparator in (handoff_records_live_test.go's cliShell and
+# plan_ratings_live_test.go's personsDispatchPATH): a `dispatch` first on its PATH that runs this
+# checkout's CLI under bun, the build that matches the scratch Dispatch; DISPATCH_URL the scratch
+# Dispatch; and DISPATCH_TOKEN_FILE the run's agent token, which the route of `dispatch steps`
+# takes from any caller it authenticates, by file and never in an argv. Nothing else of this
+# shell's environment reaches the reading but PATH, with the real binaries first so that its bun is
+# no version manager's shim under a home of its own, and the run's mark, so the teardown's sweep
+# ends a reading a failure left: its HOME, XDG directories, Envoy configuration (a file never
+# written) and Dispatch state are in a directory of the run's work directory, and its session is
+# its own, so no Dispatch, token or session of an operator's shell is read. The step fails unless
+# the first output holds the comparator's PASS line for the harness claude and the second's
+# last-but-one line, its c-real verdict, is `c-real: FAIL`. The first reading's own c-real verdict
+# covers every harness of the agents file and is noted whatever it is, failing nothing: c-real's Oh
+# My Pi half passed in production on 2026-11-30, and this run exists for the Claude Code half. The
+# notes hold both outputs whole.
+read_step_models() {
+  local dir=$1 reader=$work/step-models-reader plain=$evidence/step-models-check.txt
+  local lower=$evidence/step-models-check-lower-one.txt file line plain_status=0 lower_status=0
+  local -a reading
+  mkdir -p "$reader/bin" "$reader/home"
+  chmod 0700 "$reader"
+  printf '#!/bin/sh\nexec bun %s "$@"\n' "$(single_quoted "$root/packages/envoy-client/bin/dispatch.ts")" >"$reader/bin/dispatch"
+  chmod 0700 "$reader/bin/dispatch"
+  reading=(timeout 600 env -i PATH="$reader/bin:$realbin:$rig_path" HOME="$reader/home" TMPDIR="$reader"
+    XDG_CONFIG_HOME="$reader/config" XDG_STATE_HOME="$reader/state" XDG_CACHE_HOME="$reader/cache"
+    ENVOY_CONFIG_FILE="$reader/envoy.json" DISPATCH_STATE_DIR="$reader/dispatch-state" DISPATCH_HOST=omp
+    DISPATCH_SESSION_ID="ses_step_models_$ptoken" DISPATCH_URL="$dispatch_base" DISPATCH_TOKEN_FILE="$work/dispatch-token"
+    LEGION_E2E_RUN="$LEGION_E2E_RUN"
+    bash "$root/scripts/e2e/step-models-check.sh" --issue "$issue" --daemon-log "$evidence/logs/daemon.log" --agents "$dir/agents.json")
+  "${reading[@]}" >"$plain" 2>&1 || plain_status=$?
+  "${reading[@]}" --lower-one >"$lower" 2>&1 || lower_status=$?
+  for file in "$plain" "$lower"; do
+    while IFS= read -r line; do note "${file##*/}: $line"; done <"$file"
+  done
+  note "step-models-check.sh exited $plain_status, its last two lines $(tail -n 2 "$plain" | tr '\n' ';' | sed 's/;$//') (c-real over every harness of the agents file; the run holds the harness claude alone to it), and with --lower-one exited $lower_status, its last two lines $(tail -n 2 "$lower" | tr '\n' ';' | sed 's/;$//')"
+  grep -q '^PASS: c-real: harness claude: ' "$plain" ||
+    fail "step-models-check.sh printed no 'PASS: c-real: harness claude: …' line (exit $plain_status; $plain)"
+  [ "$(tail -n 2 "$lower" | head -n 1)" = "c-real: FAIL" ] ||
+    fail "step-models-check.sh --lower-one, its negative control, did not end in c-real: FAIL (exit $lower_status; $lower)"
+}
+
 begin prerequisites
 # What drop_role_environment took out of a Legion role's environment, by name alone.
 [ "${#role_environment_dropped[@]}" = 0 ] ||
   note "a Legion role's environment (LEGION_ROLE was set): the run dropped ${#role_environment_dropped[@]} variables of the role's own Oh My Pi session and profile, Envoy, Dispatch, GitHub routing and Legion role: ${role_environment_dropped[*]}"
-require_app_inputs implement review
+# The GitHub route and its App inputs (read_role_apps), read before the rest of the inputs.
+read_role_apps
 model_route=${LEGION_E2E_MODEL_ROUTE:-}
 case "$model_route" in
 gateway | key-file) ;;
@@ -888,7 +1096,7 @@ if ! command -v docker >/dev/null; then
 fi
 command -v claude >/dev/null || command -v npm >/dev/null ||
   fail "neither claude nor npm is on PATH: with no claude the run installs the Claude Code $claude_code_pin pins with npm ci"
-command -v agent-secrets >/dev/null || fail "agent-secrets, the secrets broker's client the implement App's token_command runs, is required"
+command -v agent-secrets >/dev/null || fail "agent-secrets, the secrets broker's client every role's token_command runs, is required"
 [ "$model_route" != gateway ] || command -v hawk-token >/dev/null || fail "hawk-token is required under LEGION_E2E_MODEL_ROUTE=gateway"
 (umask 077 && tr -d '[:space:]' <"$key_file" >"$work/claude-model-key")
 [ -s "$work/claude-model-key" ] || fail "$key_file_var ($key_file) holds no key"
@@ -904,11 +1112,11 @@ if [ -n "$model_base_url" ] && [ "$agent_key_file" != "$key_file" ]; then
   rm -f "$work/agent-model-key"
   note "the Oh My Pi agents' key from $agent_key_file: $model_base_url accepts it"
 fi
-# Legion's two role Apps proved against GitHub before the run writes anything (lib/github-apps.sh);
-# legion.yaml's github_apps is the block proved. The review App's key command runs once, here, in
-# this shell's own environment, into $work/app-key, which the daemon reads the key from and
-# cleanup removes.
-write_github_apps --key-dir "$work/app-key" implement review
+# Legion's role Apps proved against GitHub before the run writes anything (lib/github-apps.sh);
+# legion.yaml's github_apps is the block proved. On the key route the review App's key command runs
+# once, here, in this shell's own environment, into $work/app-key, which the daemon reads the key
+# from and cleanup removes; the proxy route has no key (write_role_apps).
+write_role_apps
 # The Bun on PATH must be the release the repository's .bun-version pins, the file
 # packages/claude-envoy/scripts/build.ts reads: the rig builds the run's claude-envoy with it, and
 # that build refuses any other (assertPinnedBun, LEGION-568). Checked here, before the first bun this
@@ -939,6 +1147,7 @@ realbin=$(real_bin_path "$work/realbin" gh jj tmux bun)
 note "Claude Code: $claude_bin ($("$claude_bin" --version)); bun: $(readlink "$realbin/bun")"
 route_proof_human_gh
 require_proof_human
+note_github_route
 gh repo view "$repo" --json name >/dev/null || fail "the devbox's ordinary gh cannot read $repo"
 mkdir -p "$state" "$work/xdg" "$work/tmux"
 chmod 0700 "$state" "$work/xdg" "$work/tmux"
@@ -1176,6 +1385,15 @@ begin every-launch-endpoint-checked
 timeout_hook=report_unchecked_launches
 until_true 60 "every launched pane to be endpoint-checked" no_unchecked_launches
 note "$(wc -l <"$evidence/pane-endpoints-checked.txt") launched panes endpoint-checked before registration"
+pass
+
+# The run's own reading of its Claude Code step's record, before the teardown: the agents file from
+# the run's claims, transcripts and settings (write_step_models_agents), then step-models-check.sh
+# and its negative control against the run's own Dispatch (read_step_models).
+begin step-models-c-real
+timeout_hook=
+write_step_models_agents "$evidence/step-models"
+read_step_models "$evidence/step-models"
 pass
 
 ok=1
