@@ -338,18 +338,21 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
   // always enabled, so each ends in an answer or an error and none of them holds the names for
   // good. Nothing waits on the names: until they land the tree draws with each chip naming its
   // target's address.
-  // The results read adds nodes only for the checks of the issue's Verification document
-  // (`tree-drafts.ts`'s `addChecks`), so for an issue that holds none its answer adds no address
-  // and the names read does not wait on it. Every other read here the issue page's landing
-  // answers too (`api/queries.ts`, `seedIssuePage`), so on a cold load of such an issue the names
-  // read goes out with the page's first reads rather than after one of them has answered.
+  // The results read is the one read the gate does not wait on: it reads GitHub, which can take
+  // seconds, and the addresses its checks bring are the Verification document's own check
+  // blocks, which the blocks read below names already (`tree-drafts.ts`'s `addDocumentBlocks`
+  // and `addChecks` give a check one node under one address). What it adds is what a check's
+  // words and a result's cite, which reaches the names as one more read of the tree's set when it
+  // lands, as a comment that lands later does. The issue page's landing answers it too, unless
+  // GitHub did not answer within its bound, and every other read here as well (`api/queries.ts`,
+  // `seedIssuePage`), so on a cold load the names read goes out with the page's first reads, the
+  // results already in the tree, rather than after one of them has answered.
   const treeRead =
     !asks.isPending &&
     !comments.isPending &&
     !coverage.isPending &&
     !decisions.isPending &&
     !messages.isPending &&
-    (roleDocument(issue, "verification") === undefined || !results.isPending) &&
     !who.isPending &&
     !documents.pending;
   // The last answer stands while the next one loads and after it fails, because the key is the
@@ -397,25 +400,28 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
     () => (first === undefined ? unnamed : buildIssueTree({ ...reads, targets: first })),
     [first, reads, unnamed]
   );
-  // What the named tree's words cite that the first read was not given: a typed block's words
-  // come from that read's answer, so what they cite is known only now (above). An empty set is
-  // no request; the names already in hand stand while a new non-empty set loads and after its
-  // read fails, and the line stays while a read under a new set is out, as above
-  // (`useLineRefusals`).
+  // What the named tree's words cite that the first read was not given and did not answer: a
+  // typed block's words come from that read's answer, so what they cite is known only now
+  // (above), and the server answers it in that same answer, after the members it was asked for
+  // (`citedTargets` in `packages/envoy/internal/dispatch/api/reference_targets.go`), so it is
+  // asked for here only where that answer holds no member for it: a server older than that, or
+  // words past the block's stored excerpt, which that answer reads them from. An empty set is no
+  // request; the names already in hand stand while a new non-empty set loads and after its read
+  // fails, and the line stays while a read under a new set is out, as above (`useLineRefusals`).
   //
-  // An address leaves this set only once the first read is asked for it (`askedFor`), not once
-  // the tree holds it some other way (`refs`): while the gate is shut, a comment that cites it
-  // brings it into the tree's own set and not into the first read's, which keeps the set it was
-  // given until the gate opens, and an address measured against the tree's set left the one
-  // more read with no read asked for it - every read then held an answer, and the line left the
-  // page with the focus its Retry held. An address the tree holds some other way comes into this
-  // set only as before, where it was in it already: the first read names it once the gate opens,
-  // and no second read is asked for it meanwhile. The set this held last (`kept`) is written
-  // during render, as `useLastAnswer`'s ref is, with the set of that render.
+  // An address leaves this set only once the first read is asked for it (`askedFor`) or answers
+  // it, not once the tree holds it some other way (`refs`): while the gate is shut, a comment that
+  // cites it brings it into the tree's own set and not into the first read's, which keeps the set
+  // it was given until the gate opens, and an address measured against the tree's set left the
+  // one more read with no read asked for it - every read then held an answer, and the line left
+  // the page with the focus its Retry held. An address the tree holds some other way comes into
+  // this set only as before, where it was in it already: the first read names it once the gate
+  // opens, and no second read is asked for it meanwhile. The set this held last (`kept`) is
+  // written during render, as `useLastAnswer`'s ref is, with the set of that render.
   const kept = useRef<readonly string[]>([]);
   const extra = useMemo(() => {
     if (first === undefined) return [];
-    const asked = new Set(askedFor);
+    const asked = new Set([...askedFor, ...first.map((target) => target.ref)]);
     const held = new Set(refs);
     const before = new Set(kept.current);
     return treeReferences(firstTree).filter(

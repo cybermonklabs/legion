@@ -19,6 +19,7 @@ import type {
   DisplayTree,
   EventType,
   IssueAskRow,
+  IssueCheckResults,
   IssueDetails,
   LandingResponse,
   ReferenceTarget,
@@ -36,6 +37,7 @@ import { NODE_TYPE_NAMES, PRESET_NAMES } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
 import { nodesInOrder } from "./tree-keys";
 import { useIssueTree } from "./useIssueTree";
+import { check, result, VERIFICATION_SLUG } from "./verification-filter/verification-fixtures";
 
 /** The name the page published for `reference`, as a surface under the store reads it, or
  *  `undefined` where it published none. */
@@ -175,20 +177,25 @@ type TreeRead =
   | "results";
 
 /** Every read the hook makes, answered empty but for the plan's one task block, the reader's
- *  login and `comments`. The `held` read stays out until its `until` settles, and then answers
- *  as it would have. */
+ *  login and `comments`, and where they are given, the blocks of each document in `blocks` and
+ *  the `results`. The `held` read stays out until its `until` settles, and then answers as it
+ *  would have. */
 function stubTreeReads(
   answerNames: (refs: readonly string[]) => Promise<{
     targets: ReferenceTarget[];
   }>,
   {
     asks = [],
+    blocks = {},
     comments = [],
     held,
+    results = { checks: [], issue: KEY, verification_artifact_id: "" },
   }: {
     readonly asks?: readonly IssueAskRow[];
+    readonly blocks?: Readonly<Record<string, readonly ArtifactBlock[]>>;
     readonly comments?: readonly Comment[];
     readonly held?: { readonly read: TreeRead; readonly until: Promise<void> };
+    readonly results?: IssueCheckResults;
   } = {}
 ) {
   const answered = (read: TreeRead): Promise<void> =>
@@ -204,7 +211,7 @@ function stubTreeReads(
     }),
     spyOn(api, "getIssueResults").mockImplementation(async () => {
       await answered("results");
-      return { checks: [], issue: KEY, verification_artifact_id: "" };
+      return results;
     }),
     spyOn(api, "getIssueReferences").mockResolvedValue({
       linked_from: [],
@@ -224,9 +231,9 @@ function stubTreeReads(
       await answered("messages");
       return [];
     }),
-    spyOn(api, "getArtifactBlocks").mockImplementation(async () => {
+    spyOn(api, "getArtifactBlocks").mockImplementation(async (id) => {
       await answered("blocks");
-      return [task];
+      return [...(blocks[id] ?? [task])];
     }),
     spyOn(api, "whoAmI").mockImplementation(async () => {
       await answered("login");
@@ -450,36 +457,26 @@ function issueDocument(id: string, slug: string, extra: Partial<Artifact> = {}):
   };
 }
 
-/** Every read the tree is built from, in the order the test holds each one open. */
+/** Every read the names wait on, in the order the test holds each one open: every read of the
+ *  tree but the results (the row after it). */
 const TREE_READS: readonly TreeRead[] = [
   "comments",
   "asks",
   "coverage",
   "decisions",
   "messages",
-  "results",
   "blocks",
   "login",
 ];
 
-// The names come last and all at once. While any one read of the tree is still
-// out - the comments, the asks, the coverage, the decisions, the messages, the results, the
-// plan's blocks or the reader's login - the addresses known so far are not read; once it
-// answers, every address the tree holds - a block's own, and one a comment's words cite - is
-// read in one request, and the page publishes the answer to every surface beside it
-// (`reference-names.tsx`). The results read adds nodes only for the checks of the issue's
-// Verification document, so its turn is held over an issue that holds one: over an issue that
-// holds none, the names wait on no results read (the cold landing's row below).
+// The names come last and all at once. While any one read the names wait on is still out - the
+// comments, the asks, the coverage, the decisions, the messages, the plan's blocks or the
+// reader's login - the addresses known so far are not read; once it answers, every address the
+// tree holds - a block's own, and one a comment's words cite - is read in one request, and the
+// page publishes the answer to every surface beside it (`reference-names.tsx`).
 test("The names are read in one batched request, after every other read has answered", async () => {
   const cited = "dispatch://CORE-7";
   for (const read of TREE_READS) {
-    const verification = issueDocument("artifact-verification", "verification-md", {
-      role: "verification",
-    });
-    const turnIssue: IssueDetails =
-      read === "results"
-        ? { ...issue, artifacts: [plan, verification], verification_artifact_id: verification.id }
-        : issue;
     const asked: string[][] = [];
     const out = Promise.withResolvers<void>();
     const stubs = stubTreeReads(
@@ -505,7 +502,7 @@ test("The names are read in one batched request, after every other read has answ
           // How many reads were out when the hook last drew.
           fetching: client.isFetching(),
           name: useKnownReferenceName(TASK_REF),
-          root: useIssueTree(turnIssue).root,
+          root: useIssueTree(issue).root,
         }),
         { wrapper }
       );
@@ -532,6 +529,118 @@ test("The names are read in one batched request, after every other read has answ
   }
 });
 
+/** The Verification and decisions documents the rows below give an issue, beside its plan and
+ *  its spec. */
+const verification = issueDocument("artifact-verification", VERIFICATION_SLUG, {
+  role: "verification",
+});
+const decisionsDocument = issueDocument("artifact-decisions", "decisions-md", {
+  role: "decisions",
+});
+
+// The results read is the one read of the tree the names do not wait on: it reads GitHub, and the
+// address of each check it answers is the check block's own, which the Verification document's
+// blocks name already. So the names read goes out while it is still out, naming the check, and
+// what a result's words cite is read once the results land, as one more read of the tree's set.
+test("the names do not wait on the results read, and read what a result cites once it lands", async () => {
+  const cited = "dispatch://CORE-9";
+  const checkRef = `dispatch://${KEY}/artifact/${VERIFICATION_SLUG}#b-c1`;
+  const withChecks: IssueDetails = {
+    ...issue,
+    artifacts: [plan, verification],
+    verification_artifact_id: verification.id,
+  };
+  const asked: string[][] = [];
+  const out = Promise.withResolvers<void>();
+  const stubs = stubTreeReads(
+    async (refs) => {
+      asked.push([...refs]);
+      return namedTargets(refs);
+    },
+    {
+      blocks: { [verification.id]: [{ ...task, id: "c1", token: "c1", type: "check" }] },
+      held: { read: "results", until: out.promise },
+      results: {
+        checks: [
+          check({
+            block_id: "c1",
+            results: [result({ id: "result-1", observed: `Counted in ${cited}.` })],
+          }),
+        ],
+        issue: KEY,
+        verification_artifact_id: verification.id,
+      },
+    }
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>
+      <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
+    </QueryClientProvider>
+  );
+  try {
+    const view = renderHook(() => useIssueTree(withChecks).namesHeld, { wrapper });
+    await waitFor(() => expect(view.result.current).toBe(true));
+    expect(asked, "one names read while the results read is out").toHaveLength(1);
+    expect(asked[0]).toContain(checkRef);
+    expect(asked[0]).not.toContain(cited);
+
+    await act(async () => {
+      out.resolve();
+      await out.promise;
+    });
+    await waitFor(() => expect(asked).toHaveLength(2));
+    expect(asked[1]).toContain(checkRef);
+    expect(asked[1]).toContain(cited);
+    view.unmount();
+  } finally {
+    out.resolve();
+    for (const stub of stubs) stub.mockRestore();
+  }
+});
+
+// A plan task's words come from the batched names read's own answer, and the server answers what
+// those words cite in that same answer, after the members it was asked for
+// (`citedTargets` in `reference_targets.go`). So the page asks no more read for it: an address
+// the first answer holds a member for is named from that answer, where it was a read after it,
+// the third wave of a cold page (`e2e/landing-reads.e2e.ts`).
+test("what a block's words cite is read no more where the batched read answered it", async () => {
+  const cited = "dispatch://CORE-5";
+  const asked: string[][] = [];
+  const stubs = stubTreeReads(async (refs) => {
+    asked.push([...refs]);
+    return {
+      targets: [
+        ...namedTargets(refs).targets.map((target) =>
+          target.ref === TASK_REF ? { ...target, name: `Build on ${cited}.` } : target
+        ),
+        { gone: false, kind: "issue", name: "The cited issue", ref: cited },
+      ],
+    };
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>
+      <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
+    </QueryClientProvider>
+  );
+  try {
+    const view = renderHook(() => useIssueTree(issue).root, { wrapper });
+    await waitFor(() => expect(taskWords(view.result.current)).toBe(`Build on ${cited}.`));
+    // Long enough for a read that the first answer set going to be on its way.
+    await act(async () => {
+      const waited = Promise.withResolvers<void>();
+      setTimeout(waited.resolve, 50);
+      await waited.promise;
+    });
+    expect(asked, "one names read, which answered what the task's words cite").toHaveLength(1);
+    expect(asked[0]).not.toContain(cited);
+    view.unmount();
+  } finally {
+    for (const stub of stubs) stub.mockRestore();
+  }
+});
+
 /** The spec of the issue the cold landing below opens, its one document. */
 const spec = issueDocument("artifact-spec", "spec-md", { primary: true });
 
@@ -544,8 +653,8 @@ const specOnly: IssueDetails = {
 };
 
 /** The issue page's landing of `specOnly`, carrying every part the tree reads of it: the spec's
- *  blocks, the asks, the comments, the messages, the coverage and the decisions. The shell
- *  carries nothing. */
+ *  blocks, the asks, the comments, the messages, the coverage and the decisions, and no results.
+ *  The shell carries nothing. */
 const specOnlyLanding: LandingResponse = {
   page: {
     board: null,
@@ -562,6 +671,7 @@ const specOnlyLanding: LandingResponse = {
         requirements: [],
         spec_artifact_id: spec.id,
       },
+      decision_changes: null,
       decisions: { decisions: [], document: null, open_questions: [] },
       document: {
         artifact: spec,
@@ -569,8 +679,11 @@ const specOnlyLanding: LandingResponse = {
         read: { artifact_id: spec.id, read_at: null, version: null },
         text: { markdown: "", token: "t-1", unsettled: false, version: 1 },
       },
+      document_blocks: [],
       issue: specOnly,
       messages: [],
+      open_asks: [],
+      results: null,
       subscribers: [],
       threads: null,
       user_state: {},
@@ -590,11 +703,11 @@ const specOnlyLanding: LandingResponse = {
 };
 
 // The outline reader's cold issue page: the landing answers every read the tree waits on before
-// its names, and the issue holds no Verification document, so the one batched names read goes out
-// with the page's first reads - here while the results read, which the landing does not carry, is
-// still out - and never after one of them has answered. A names read that waited on the messages
-// read or on the results read was the third wave of that page (`e2e/landing-reads.e2e.ts`). Every
-// read but the landing and the names is held unanswered.
+// its names, so the one batched names read goes out with the page's first reads - here while the
+// results read, which this landing does not carry, is still out - and never after one of them has
+// answered. A names read that waited on the messages read or on the results read was the third
+// wave of that page (`e2e/landing-reads.e2e.ts`). Every read but the landing and the names is held
+// unanswered.
 test("on a cold landing of an issue with no Verification document, the names are read with the page's first reads", async () => {
   const asked: string[][] = [];
   const held = () => new Promise<never>(() => undefined);
@@ -632,6 +745,101 @@ test("on a cold landing of an issue with no Verification document, the names are
     expect(asked, "one names read, of every address the tree holds").toHaveLength(1);
     expect(asked[0]).toContain(`dispatch://${KEY}`);
     expect(client.getQueryState(["issue", KEY, "results"])?.status).toBe("pending");
+    view.unmount();
+  } finally {
+    for (const stub of stubs) stub.mockRestore();
+    client.clear();
+  }
+});
+
+/** The issue the cold landing below opens: a spec, a plan, a Verification document and a
+ *  decisions document. */
+const whole: IssueDetails = {
+  ...specOnly,
+  artifacts: [spec, plan, verification, decisionsDocument],
+  decisions_artifact_id: decisionsDocument.id,
+  plan_artifact_id: plan.id,
+  verification_artifact_id: verification.id,
+};
+
+// The outline reader's cold page of an issue whose outline draws a plan, a Verification document
+// and a decisions document: the landing carries each one's blocks and the results, whose result
+// cites an issue no other read of the page names. So the one batched names read goes out with
+// the page's first reads, given the plan's task, the check and what the result cites, and is not
+// asked again: a names read that waited on those blocks or on the results, or one asked again
+// once the results landed, was the third wave of that page (`e2e/landing-reads.e2e.ts`). Every
+// read but the landing and the names is held unanswered.
+test("on a cold landing of an issue with a plan, a Verification and a decisions document, the names are read once with the page's first reads", async () => {
+  const cited = "dispatch://CORE-9";
+  const checkRef = `dispatch://${KEY}/artifact/${VERIFICATION_SLUG}#b-c1`;
+  const landed: LandingResponse = {
+    ...specOnlyLanding,
+    page: {
+      ...specOnlyLanding.page,
+      issue:
+        specOnlyLanding.page.issue === null
+          ? null
+          : {
+              ...specOnlyLanding.page.issue,
+              document_blocks: [
+                { artifact_id: plan.id, blocks: [task] },
+                {
+                  artifact_id: verification.id,
+                  blocks: [{ ...task, id: "c1", token: "c1", type: "check" }],
+                },
+                { artifact_id: decisionsDocument.id, blocks: [] },
+              ],
+              issue: whole,
+              results: {
+                checks: [
+                  check({
+                    block_id: "c1",
+                    results: [result({ id: "result-1", observed: `Counted in ${cited}.` })],
+                  }),
+                ],
+                issue: KEY,
+                verification_artifact_id: verification.id,
+              },
+            },
+    },
+  };
+  const asked: string[][] = [];
+  const held = () => new Promise<never>(() => undefined);
+  const stubs = [
+    spyOn(api, "getLanding").mockResolvedValue(landed),
+    spyOn(api, "getArtifactBlocks").mockImplementation(held),
+    spyOn(api, "getIssueCoverage").mockImplementation(held),
+    spyOn(api, "getIssueDecisions").mockImplementation(held),
+    spyOn(api, "getIssueReferences").mockImplementation(held),
+    spyOn(api, "getIssueResults").mockImplementation(held),
+    spyOn(api, "listComments").mockImplementation(held),
+    spyOn(api, "listIssueAsks").mockImplementation(held),
+    spyOn(api, "listIssueMessages").mockImplementation(held),
+    spyOn(api, "whoAmI").mockImplementation(held),
+    spyOn(api, "getReferenceTargets").mockImplementation(async (refs) => {
+      asked.push([...refs]);
+      return namedTargets(refs);
+    }),
+  ];
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+  });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>
+      <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
+    </QueryClientProvider>
+  );
+  try {
+    await client.fetchQuery({
+      ...whoAmIQuery(),
+      queryFn: ({ client: on }) => readLanding(on, `/issues/${KEY}`),
+    });
+    const view = renderHook(() => useIssueTree(whole).namesHeld, { wrapper });
+    await waitFor(() => expect(view.result.current).toBe(true));
+    expect(asked, "one names read, of every address the tree holds").toHaveLength(1);
+    expect(asked[0]).toContain(TASK_REF);
+    expect(asked[0]).toContain(checkRef);
+    expect(asked[0]).toContain(cited);
     view.unmount();
   } finally {
     for (const stub of stubs) stub.mockRestore();

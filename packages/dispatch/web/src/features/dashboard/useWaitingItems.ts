@@ -1,12 +1,13 @@
-import { queryOptions, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
-import { api } from "../../api/client";
 import {
   dashboardRepliesQuery,
+  decisionChangesQuery,
   issueCoverageQuery,
   issueDecisionsQuery,
   issueQuery,
+  openAsksQuery,
   whoAmIQuery,
 } from "../../api/queries";
 import type {
@@ -275,24 +276,6 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
     newestTimeFirst(first.at, second.at)
   );
 }
-
-/** The issue's open asks, under the key R12 names, so an ask event's refresh of the prefix
- *  `["asks", key]` (`api/event-refresh.ts`) reaches it. */
-export const openAsksQuery = (key: string) =>
-  queryOptions({
-    queryKey: ["asks", key, "open"],
-    queryFn: () => api.listIssueAsks(key, "open"),
-  });
-
-/** The comments of the issue's decisions document, which hold the Changes: one document's
- *  comments, never the issue's whole list, read through the issue's route, since the document's
- *  own refuses an issue's document (`400 ARTIFACT_LINKED`). A comment event's refresh of the prefix
- *  `["comments", key]` reaches it. */
-const decisionChangesQuery = (key: string, artifact: string) =>
-  queryOptions({
-    queryKey: ["comments", key, { artifact }],
-    queryFn: () => api.listComments(key, artifact),
-  });
 
 export { isDaemon };
 

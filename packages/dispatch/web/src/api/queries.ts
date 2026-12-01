@@ -298,6 +298,29 @@ export const ownerAsksQuery = (owner: ListOwner | undefined) =>
     },
   });
 
+/** The issue's open asks, each with its newest reply and without its thread
+ *  (`GET /api/v1/issues/{key}/asks?state=open`), under a key beneath the issue's asks, so an ask
+ *  event's refresh of the prefix `["asks", key]` (`api/event-refresh.ts`) reaches it. Dashboard's
+ *  list, the new issue page's header count and its Details read it
+ *  (`features/dashboard/useWaitingItems.ts`). */
+export const openAsksQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["asks", key, "open"],
+    queryFn: () => api.listIssueAsks(key, "open"),
+  });
+
+/** The comments of the issue's decisions document `artifact`, which hold the Changes a person
+ *  asked of its decisions: one document's comments, never the issue's whole list, read through
+ *  the issue's route (`GET /api/v1/issues/{key}/comments?artifact=<id>`), since the document's
+ *  own refuses an issue's document (`400 ARTIFACT_LINKED`). A comment event's refresh of the
+ *  prefix `["comments", key]` reaches it. Dashboard's list and the new issue page's header count
+ *  read it (`features/dashboard/useWaitingItems.ts`). */
+export const decisionChangesQuery = (key: string, artifact: string) =>
+  queryOptions({
+    queryKey: ["comments", key, { artifact }],
+    queryFn: () => api.listComments(key, artifact),
+  });
+
 /** Who follows the owner (`GET /api/v1/issues/{key}/subscribers`,
  *  `GET /api/v1/artifacts/{id}/subscribers`), under one `["subscribers"]` prefix by the issue's
  *  key or the document's id. The issue header (`features/issue/IssueHeader.tsx`), the project
@@ -1070,6 +1093,10 @@ function seedIssuePage(client: QueryClient, key: string, page: LandingIssuePage)
   // reader of this key asks for (`ownerAsksQuery`, through `listIssueAsks`). The Conversation,
   // which draws each ask's thread, reads the threads under a key of its own, from the route.
   if (page.asks !== null) client.setQueryData(ownerAsksQuery({ issue: key }).queryKey, page.asks);
+  // The issue's open asks (`openAsksQuery`), which Dashboard, the new page's header count and
+  // its Details read: seeded, Dashboard's batched read of the names its items cite goes out with
+  // the page's first reads rather than once this list has answered on its own route.
+  if (page.open_asks !== null) client.setQueryData(openAsksQuery(key).queryKey, page.open_asks);
   // The reader's unread threads of the issue (`dashboardRepliesQuery`), which the new page's
   // Dashboard reads each thread of by its own route as it mounts: seeded, those reads go out
   // with Dashboard's first reads rather than once this list has answered on its own route.
@@ -1082,6 +1109,27 @@ function seedIssuePage(client: QueryClient, key: string, page: LandingIssuePage)
   }
   if (page.decisions !== null) {
     client.setQueryData(issueDecisionsQuery(key).queryKey, page.decisions);
+  }
+  // The comments of the decisions document, which hold its Changes (`decisionChangesQuery`),
+  // under the document the answer names: Dashboard draws a decision that waits for review only
+  // once they have answered, so seeded, its names read is given that decision's words at once.
+  const changes = page.decision_changes;
+  if (changes !== null && changes.comments !== null) {
+    client.setQueryData(decisionChangesQuery(key, changes.artifact_id).queryKey, changes.comments);
+  }
+  // The checks of the Verification document with their results (`issueResultsQuery`). The new
+  // page's outline names every address its nodes cite in one batched read, and a check's words
+  // and a result's cite what no other read holds, so seeded, that read is not asked again once
+  // the results land. Null where GitHub did not answer within the landing's bound, and the page
+  // then reads them from their route.
+  if (page.results !== null) client.setQueryData(issueResultsQuery(key).queryKey, page.results);
+  // The blocks of the plan, Verification and decisions documents (`artifactBlocksQuery`), which
+  // the new page's outline waits on before its batched names read (`treeDocumentIds`), and from
+  // whose checks Dashboard names the checks its tiles draw.
+  for (const blocks of page.document_blocks ?? []) {
+    if (blocks.blocks !== null) {
+      client.setQueryData(artifactBlocksQuery(blocks.artifact_id).queryKey, blocks.blocks);
+    }
   }
   // What each requirement of the spec lacks, which the Spec tab draws beside the requirement
   // (`features/issue/SpecRequirements.tsx`).

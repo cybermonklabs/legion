@@ -1,13 +1,19 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
 
+import { roleDocument } from "../../api/issue-cache";
 import { legionIssueQuery } from "../../api/legion-issue";
 import {
+  artifactBlocksQuery,
   handoffsQuery,
   issueCoverageQuery,
   issueDecisionsQuery,
+  issueMessagesQuery,
   issueQuery,
   issueResultsQuery,
+  openAsksQuery,
+  ownerAsksQuery,
+  ownerCommentsQuery,
   whoAmIQuery,
 } from "../../api/queries";
 import { pageHairBorder, pagePaperBg } from "../../theme/classes";
@@ -21,9 +27,9 @@ import { buildDispatchReference } from "../refs/routes";
 import { Agents } from "./Agents";
 import { PhaseTrack } from "./PhaseTrack";
 import { Tiles } from "./ProgressTiles";
-import { threadQuery } from "./ThreadItem";
+import { heldThreadTexts, threadQuery } from "./ThreadItem";
 import { useDashboardNames } from "./useDashboardNames";
-import { openAsksQuery, useWaitingItems } from "./useWaitingItems";
+import { useWaitingItems } from "./useWaitingItems";
 import { type DashboardPage, WAITING_STEP, WaitingList } from "./WaitingList";
 
 export interface DashboardTabProps {
@@ -33,19 +39,13 @@ export interface DashboardTabProps {
   readonly page: DashboardPage;
 }
 
-/** What the reads of the threads drawn answer, which Dashboard waits on before it asks for the
- *  names they cite: whether any is still out, and the texts each holds (`threadQuery`). One
- *  function for every render, so `useQueries` combines the answers again only when they change. */
+/** What the reads of the threads drawn answer: the texts each holds (`threadQuery`), in the
+ *  threads' order, and undefined for one that has not answered. One function for every render,
+ *  so `useQueries` combines the answers again only when they change. */
 function threadReads(
-  answers: readonly {
-    readonly data: readonly string[] | undefined;
-    readonly isPending: boolean;
-  }[]
-) {
-  return {
-    pending: answers.some((answer) => answer.isPending),
-    texts: answers.flatMap((answer) => answer.data ?? []),
-  };
+  answers: readonly { readonly data: readonly string[] | undefined }[]
+): readonly (readonly string[] | undefined)[] {
+  return answers.map((answer) => answer.data);
 }
 
 /**
@@ -57,7 +57,8 @@ function threadReads(
  * is drawn with `RowText`, and the names of what that text cites come from its own batched read,
  * which it publishes into the provider the app mounts (`useDashboardNames`). It is the default
  * export a `lazy` import loads, a chunk of its own that the browser fetches only when the reader
- * opens it.
+ * opens it, or, where the reader chose the new page, beside that page's own chunk
+ * (`issue-page/IssuePage.tsx`), since Dashboard is the view it opens on.
  */
 export default function DashboardTab({ issueKey, page }: DashboardTabProps): ReactNode {
   const issue = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH });
@@ -83,13 +84,43 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
     setDrawn,
     step: WAITING_STEP,
   });
-  const shownThreads = items
-    .slice(0, drawn)
-    .flatMap((item) => (item.kind === "thread" ? [item.row] : []));
+  const shownThreads = useMemo(
+    () => items.slice(0, drawn).flatMap((item) => (item.kind === "thread" ? [item.row] : [])),
+    [drawn, items]
+  );
   const threads = useQueries({
     queries: shownThreads.map((row) => threadQuery(issueKey, row)),
     combine: threadReads,
   });
+  // The issue's lists a thread's own read answers the texts of too (`heldThreadTexts`), as the
+  // cache holds them: the landing seeds all three, and the new page's outline reads them. They
+  // are read from the cache alone and never fetched here, so a page that holds none of them
+  // waits on the threads' own reads as before and sends nothing more.
+  const heldAsks = useQuery({ ...ownerAsksQuery({ issue: issueKey }), enabled: false }).data;
+  const heldComments = useQuery({
+    ...ownerCommentsQuery({ issue: issueKey }),
+    enabled: false,
+  }).data;
+  const heldMessages = useQuery({ ...issueMessagesQuery(issueKey), enabled: false }).data;
+  // Each drawn thread's texts: what its own read answered and what the held lists answer of it,
+  // both, so the set of what they cite only grows as its own read lands, and the names read is
+  // asked again only where that read holds a text the lists did not; undefined while neither
+  // has answered.
+  const threadTexts = useMemo(
+    () =>
+      shownThreads.map((row, index) => {
+        const answered = threads[index];
+        const held = heldThreadTexts(row, {
+          asks: heldAsks,
+          comments: heldComments,
+          messages: heldMessages,
+        });
+        return answered === undefined && held === undefined
+          ? undefined
+          : [...(held ?? []), ...(answered ?? [])];
+      }),
+    [heldAsks, heldComments, heldMessages, shownThreads, threads]
+  );
   const texts = useMemo(
     () => [
       ...items.flatMap((item) => {
@@ -109,9 +140,36 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
             return [];
         }
       }),
-      ...threads.texts,
+      ...threadTexts.flatMap((one) => one ?? []),
     ],
-    [items, threads.texts]
+    [items, threadTexts]
+  );
+  // The checks the passed tile draws are the `check` blocks of the issue's Verification
+  // document, each by the address the results read names it by (`addressChecks` in
+  // `packages/envoy/internal/dispatch/api/results.go`, which builds it from the document's slug
+  // and the block's id), so they are named from that document's blocks, which the landing seeds,
+  // and the names read waits on no read of GitHub.
+  const verification = roleDocument(issue.data, "verification");
+  const verificationBlocks = useQuery({
+    ...artifactBlocksQuery(verification?.id ?? ""),
+    ...EVENT_FRESH,
+    enabled: verification !== undefined,
+  });
+  const checks = useMemo(
+    () =>
+      verification === undefined
+        ? []
+        : (verificationBlocks.data ?? [])
+            .filter((block) => block.type === "check")
+            .map((block) =>
+              buildDispatchReference({
+                block: { id: block.id },
+                key: issueKey,
+                kind: "artifact",
+                slug: verification.slug,
+              })
+            ),
+    [issueKey, verification, verificationBlocks.data]
   );
   const references = useMemo(
     () => [
@@ -123,7 +181,7 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
           : []
       ),
       ...(coverage.data?.requirements ?? []).map((statement) => statement.ref),
-      ...(results.data?.checks ?? []).map((check) => check.ref),
+      ...checks,
       ...(issue.data?.children ?? []).map((child) =>
         buildDispatchReference({ key: child.key, kind: "issue" })
       ),
@@ -131,11 +189,14 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
         buildDispatchReference({ id: ask.id, key: issueKey, kind: "ask" })
       ),
     ],
-    [asks.data, coverage.data, issue.data, issueKey, items, results.data]
+    [asks.data, checks, coverage.data, issue.data, issueKey, items]
   );
   const names = useDashboardNames(issue.data, {
     references,
-    settled: loaded && results.data !== undefined && !threads.pending,
+    settled:
+      loaded &&
+      (verification === undefined || !verificationBlocks.isPending) &&
+      threadTexts.every((one) => one !== undefined),
     texts,
   });
   return (

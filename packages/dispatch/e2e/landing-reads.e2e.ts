@@ -31,8 +31,10 @@
  * questions whose answers it already had the means to ask for.
  *
  * What the row drives. Five cold landings - an issue page, the board, the inbox, a document
- * page, and the issue page again for a reader whose stored issue-page choice is `outline`, the
- * new issue page - each in a browser context of its own, so no query cache, no HTTP cache and no
+ * page, and the issue page of a reader whose stored issue-page choice is `outline`, the new issue
+ * page, on an issue of its own that holds a plan, a Verification document with a result, a
+ * decisions document and Dashboard items that cite references (`OutlineIssue`) - each in a browser
+ * context of its own, so no query cache, no HTTP cache and no
  * warmed chunk of an earlier landing can answer a read this one should have sent. Each landing is
  * measured from its own navigation until that page's OWN content is on the screen. "On the
  * screen" has no observable of its own, so each page names the locator the suite already waits
@@ -67,10 +69,28 @@ import { once } from "node:events";
 
 import type { LandingResponse } from "../web/src/api/types";
 import { setLiveSessions } from "./agents";
-import { createIssue, createProject, createProjectDocument } from "./api";
+import {
+  createAsk,
+  createIssue,
+  createIssueArtifact,
+  createProject,
+  createProjectDocument,
+  getIssue,
+  getIssueDecisions,
+  getIssueResults,
+  listIssueAsks,
+  recordCheckResult,
+} from "./api";
 import { documentEditor } from "./editor";
 import { inboxPane } from "./inbox-pane";
-import { seedCommentThread, THREAD_SESSION } from "./inbox-threads";
+import {
+  asSession,
+  seedAskThread,
+  seedCommentThread,
+  seedMessageThread,
+  THREAD_SESSION,
+} from "./inbox-threads";
+import { specDocument } from "./issue-layout-seed-text";
 import { withIssuePage } from "./issue-page-option";
 import { LANDING_PATH } from "./landing";
 import {
@@ -179,6 +199,35 @@ interface World {
    *  issue artifact drawn there is the issue page again with another document in it, while
    *  `/projects/:key/documents/:slug` is `DocumentPage`'s own chunk and its own read chain. */
   readonly document: string;
+  readonly outline: OutlineIssue;
+}
+
+/** The title of `World.issue`, which every Dashboard item of the outline reader's issue cites by
+ *  its key, and which the item draws once the Dashboard's names read has answered. */
+const ISSUE_TITLE = "Measure the landing waterfall";
+
+/**
+ * The outline reader's issue: one whose outline draws a plan, a Verification document and a
+ * decisions document, and whose Dashboard cites references, so the waits of the new page on what
+ * an issue holds are all on this page. Each address one of its texts cites is named by that text
+ * alone, so a names read that went out without it would have to be asked again:
+ *
+ * - its plan's one task cites the project document, which no node of the tree holds, and whose
+ *   name the outline reads from the answer that gives the task its words;
+ * - its Verification document's one check has one recorded result, whose observed words cite a
+ *   comment of `World.issue` that only the result names;
+ * - its decisions document holds one decision;
+ * - its Dashboard lists an open question waiting on the reader and three unread threads, a
+ *   comment's, a message's and an ask's, and each of those four cites `World.issue` by its key.
+ */
+interface OutlineIssue {
+  readonly key: string;
+  readonly plan: string;
+  readonly verification: string;
+  readonly decisions: string;
+  /** The test id of each Dashboard item that cites `World.issue`: the open question, then the
+   *  comment, the message and the ask thread. */
+  readonly items: readonly string[];
 }
 
 /**
@@ -361,25 +410,146 @@ async function land(browser: Browser, landing: Landing): Promise<Measurement> {
 }
 
 /** The world the five landings open: one project with a document of its own, one issue with a
- *  spec and no plan, and one comment thread, so the inbox has a thread card to draw. */
+ *  spec and no plan, one comment thread, so the inbox has a thread card to draw, and the outline
+ *  reader's issue (`OutlineIssue`). */
 async function seedWorld(): Promise<World> {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
     project: "CORE",
     spec: "The landing this row measures.\n",
-    title: "Measure the landing waterfall",
+    title: ISSUE_TITLE,
   });
   const rollout = await createProjectDocument("CORE", {
     content: "# Rollout\n\nHow the landing is cut to two waves.\n",
     name: "rollout.md",
   });
-  await seedCommentThread(
+  const head = await seedCommentThread(
     issue.key,
     "How many waves does a cold landing take?",
     "Whatever the run prints: this row measures it rather than guessing."
   );
-  return { document: rollout.artifact.slug, issue: issue.key };
+
+  // The outline reader's issue, assigned to the reader, so a question asked on it waits on her.
+  const outline = await createIssue({
+    assignee: "alice",
+    project: "CORE",
+    spec: specDocument({ openQuestion: false, requirements: 2, summary: false }),
+    title: "Draw the outline reader's page",
+  });
+  const question = await createAsk(
+    outline.key,
+    { question: `Is ${issue.key} where the waves are counted?` },
+    asSession()
+  );
+  const plan = await createIssueArtifact(outline.key, {
+    content: `:::plan_task{#t1}\nDraw the outline as dispatch://CORE/artifact/${rollout.artifact.slug} cuts it.\n:::\n`,
+    name: "plan.md",
+  });
+  const verification = await createIssueArtifact(outline.key, {
+    content:
+      ':::check{#c1 surface="browser" run="bun run e2e -- e2e/landing-reads.e2e.ts"' +
+      ' negative_control="Put a wait back and the row fails."}\n' +
+      "The outline reader's page draws in two waves.\n:::\n",
+    name: "verification.md",
+  });
+  await recordCheckResult(outline.key, {
+    check: "c1",
+    commit: "c".repeat(40),
+    failed: 0,
+    negative_control: "Put a wait back and the row failed.",
+    observed: `Counted as dispatch://${issue.key}/comment/${head} asked.`,
+    role: "tester",
+    run: "bun run e2e -- e2e/landing-reads.e2e.ts",
+    surface: "browser",
+    verdict: "pass",
+  });
+  // One decision, which shapes the spec's first requirement and so waits for the reader's review,
+  // and whose words cite the first issue's spec, which no other Dashboard text cites: Dashboard
+  // draws it once the decisions document's comments have answered.
+  const decisions = await createIssueArtifact(outline.key, {
+    content:
+      "## Count the waves on the outline reader's page\n\n" +
+      `Chosen as dispatch://${issue.key}/spec measures it. ` +
+      `Shapes dispatch://${outline.key}/spec#b-r1.\n`,
+    name: "decisions.md",
+  });
+  const comment = await seedCommentThread(
+    outline.key,
+    "Where are the waves counted?",
+    `Counted in ${issue.key}.`
+  );
+  const message = await seedMessageThread(
+    outline.key,
+    "Which issue measures the waves?",
+    `It is ${issue.key}.`
+  );
+  const asked = await seedAskThread(
+    outline.key,
+    "Ship the outline reader's page?",
+    `Shipped beside ${issue.key}.`
+  );
+  return {
+    document: rollout.artifact.slug,
+    issue: issue.key,
+    outline: {
+      decisions: decisions.artifact.id,
+      items: [
+        `dashboard-item-question-${question.id}`,
+        `dashboard-item-thread-${comment}`,
+        `dashboard-item-thread-${message}`,
+        `dashboard-item-thread-${asked}`,
+      ],
+      key: outline.key,
+      plan: plan.artifact.id,
+      verification: verification.artifact.id,
+    },
+  };
+}
+
+/** What the outline reader's issue holds, read back from its own routes: each of the four the
+ *  row must drive - its plan, its Verification document with a result, its decisions document
+ *  and the references its Dashboard cites - one line naming it, and a fault for each it lacks. */
+async function outlineSeed(outline: OutlineIssue): Promise<{ faults: string[]; lines: string[] }> {
+  const issue = await getIssue(outline.key);
+  const results = await getIssueResults(outline.key);
+  const waiting = (await listIssueAsks(outline.key)).filter(
+    (ask) => ask.state === "open" && ask.waiting_on_person === "alice"
+  );
+  // The decision's tie to the requirement it shapes is indexed a moment after the document is
+  // written, and only then does it wait for review.
+  await expect
+    .poll(
+      async () =>
+        ((await getIssueDecisions(outline.key)).decisions ?? []).filter(
+          (decision) => (decision.links ?? []).length > 0
+        ).length,
+      { message: "the outline reader's decision never shaped its requirement" }
+    )
+    .toBe(1);
+  const recorded = (results.checks ?? []).flatMap((check) => check.results ?? []);
+  const faults: string[] = [];
+  if (issue.plan_artifact_id !== outline.plan)
+    faults.push("the outline reader's issue holds no plan");
+  if (issue.verification_artifact_id !== outline.verification || recorded.length === 0) {
+    faults.push("the outline reader's issue holds no Verification document with a result");
+  }
+  if (issue.decisions_artifact_id !== outline.decisions) {
+    faults.push("the outline reader's issue holds no decisions document");
+  }
+  if (waiting.length === 0 || outline.items.length < 4) {
+    faults.push("the outline reader's Dashboard cites no references");
+  }
+  return {
+    faults,
+    lines: [
+      `the outline reader's issue ${outline.key} holds`,
+      `  plan ${issue.plan_artifact_id}, whose task cites a project document no node holds`,
+      `  Verification document ${issue.verification_artifact_id}, with ${recorded.length} result(s), whose words cite a comment only they name`,
+      `  decisions document ${issue.decisions_artifact_id}`,
+      `  Dashboard references: ${waiting.length} open question(s) waiting on the reader and the items ${outline.items.join(", ")}, each citing the first issue`,
+    ],
+  };
 }
 
 /** The issue page's route chunk, which `/issues/<key>` renders for every reader, whatever issue
@@ -475,17 +645,33 @@ function landingsOf(world: World): Landing[] {
         landingFor(read, "document"),
     },
     {
-      address: `/issues/${world.issue}`,
-      // The first landing's address, for a reader whose stored choice is the new issue page:
-      // the new page draws there. Its own content is the page's column, which the new page
-      // draws once its read of the issue has answered. The locator is `issueRead`'s
-      // (`e2e/issue-page.ts`), which every row of `e2e/issue-page-d.e2e.ts` waits for once it
-      // has landed on the new page. It is held to the default issue page's bound.
-      content: (page) => page.getByTestId("issue-column"),
+      address: `/issues/${world.outline.key}`,
+      // The outline reader's issue, for a reader whose stored choice is the new issue page: the
+      // new page draws there, and opens on Dashboard. Its own content is Dashboard's items, each
+      // drawn with the name of what it cites: the open question and the three threads that
+      // `OutlineIssue` lists, each linking the first issue by its title. Every reference any of
+      // them cites comes from the one names read Dashboard makes, so the window closes only once
+      // that read has answered and the threads' own reads have drawn their entries; a window
+      // that closed at the page's column (`issueRead`'s locator, `e2e/issue-page.ts`) closed
+      // before Dashboard's reads were sent at all. The item ids are `e2e/dashboard-support.ts`'s
+      // (`testIdOf`). It is held to the default issue page's bound.
+      content: (page) =>
+        world.outline.items.reduce(
+          (dashboard, item) =>
+            dashboard.filter({
+              has: page
+                .getByTestId(item)
+                .locator(`a[data-row-reference="dispatch://${world.issue}"]`, {
+                  hasText: ISSUE_TITLE,
+                }),
+            }),
+          page.locator("[data-dashboard]")
+        ),
       bounds: { reads: ISSUE_READ_BOUND, waves: WAVE_BOUND },
       name: "issue page of an outline reader",
       ...outlineReader,
-      ownData: issueData,
+      ownData: (read) =>
+        read.pathname === `/api/v1/issues/${world.outline.key}` || landingFor(read, "issue"),
     },
   ];
 }
@@ -498,6 +684,12 @@ function landingsOf(world: World): Landing[] {
 // merge queue.
 test("a cold landing draws each page from at most two waves of reads", async ({ browser }) => {
   const world = await seedWorld();
+  // The outline reader's issue holds each of the four the row drives on that page, and the row
+  // says so before it measures: a seed that lost one would leave that page measuring an issue
+  // that holds less than R9 names.
+  const seed = await outlineSeed(world.outline);
+  console.log(`LANDING-READS-SEED\n${seed.lines.join("\n")}`);
+  expect(seed.faults, seed.lines.join("\n")).toEqual([]);
 
   const measured: Measurement[] = [];
   for (const landing of landingsOf(world)) {

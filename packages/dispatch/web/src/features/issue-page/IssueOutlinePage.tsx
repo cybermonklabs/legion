@@ -26,6 +26,8 @@ import { ProvidersSlot } from "./slots/providers";
 import { StageSlot } from "./slots/stage";
 import { ViewRowSlot } from "./slots/view-row";
 
+export { holdDashboard } from "./slots/view-dashboard";
+
 /** The new issue page's root, drawn at an issue's address for a reader who chose it. Everything
  *  it draws, a refused address included, is inside the element that carries `data-issue-page`,
  *  so a row can tell from the first frame which page drew a state. */

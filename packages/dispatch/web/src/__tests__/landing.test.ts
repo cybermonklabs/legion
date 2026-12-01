@@ -29,6 +29,7 @@ import {
   artifactBlocksQuery,
   artifactQueryOptions,
   dashboardRepliesQuery,
+  decisionChangesQuery,
   documentReadQuery,
   inboxQuery,
   inboxThreadsQuery,
@@ -36,8 +37,10 @@ import {
   issueDecisionsQuery,
   issueMessagesQuery,
   issueQuery,
+  issueResultsQuery,
   liveTextQueryOptions,
   myRepliesCountQuery,
+  openAsksQuery,
   ownerAsksQuery,
   ownerCommentsQuery,
   ownerSubscribersQuery,
@@ -56,7 +59,10 @@ import {
 import type {
   ArchitectureSource,
   Artifact,
+  ArtifactBlock,
   AuthenticatedUser,
+  IssueAskRow,
+  IssueCheckResults,
   IssueCoverage,
   IssueDetails,
   LandingResponse,
@@ -65,6 +71,7 @@ import type {
   Priorities,
 } from "../api/types";
 import { credentialPendingQuery } from "../features/credentials/pending";
+import { askRecord } from "../features/issue-page/composer-fixture";
 import { comment, issue, specArtifact } from "../features/margin/margin-fixture";
 import { agentsQuery } from "../features/refs/agent-registry";
 import { referenceRouteFromHref } from "../features/refs/routes";
@@ -139,6 +146,32 @@ const architectureSources: ArchitectureSource[] = [
   },
 ];
 
+/** The issue's one open ask, which Dashboard, the new page's header count and its Details read
+ *  (`features/dashboard/useWaitingItems.ts`). */
+const openAsks: IssueAskRow[] = [askRecord("ask-open")];
+
+/** The checks of the issue's Verification document with their results, which the new page's
+ *  outline and the Verification tab read. */
+const results: IssueCheckResults = {
+  checks: [],
+  issue: "CORE-1",
+  verification_artifact_id: "artifact-verification",
+};
+
+/** The blocks of the issue's plan, which the new page's outline reads before it asks for the
+ *  names its nodes cite (`features/issue-page/useIssueTree.ts`, `treeDocumentIds`). */
+const planBlocks: ArtifactBlock[] = [
+  {
+    attributes: [],
+    from: 0,
+    id: "t1",
+    references: { asks: 0, comments: 0 },
+    to: 1,
+    token: "t1",
+    type: "plan_task",
+  },
+];
+
 /** The two fault counts the rail's Priorities entry adds, as the summary call answers them: a
  *  count each and no row of either list. */
 const prioritySummary: Priorities = {
@@ -188,6 +221,7 @@ function issueLanding(): LandingResponse {
       asks: [],
       comments: [comment],
       coverage,
+      decision_changes: { artifact_id: "artifact-decisions", comments: [comment] },
       decisions: { decisions: [], document: null, open_questions: [] },
       document: {
         artifact: specArtifact,
@@ -195,8 +229,11 @@ function issueLanding(): LandingResponse {
         read: { artifact_id: specArtifact.id, read_at: "2026-09-09T00:00:00Z", version: 1 },
         text: { markdown: "# Spec\n", token: "t-1", unsettled: false, version: 1 },
       },
+      document_blocks: [{ artifact_id: "artifact-plan", blocks: planBlocks }],
       issue,
       messages: [],
+      open_asks: openAsks,
+      results,
       subscribers: [],
       threads: unreadThreads,
       user_state: {},
@@ -240,6 +277,11 @@ function readsBehindTheLanding() {
     getIssueCoverage: spyOn(api, "getIssueCoverage").mockResolvedValue({
       ...coverage,
       gaps: ["read again"],
+    }),
+    getIssueResults: spyOn(api, "getIssueResults").mockResolvedValue({
+      checks: [],
+      issue: "CORE-1",
+      verification_artifact_id: "",
     }),
     getIssueSubscribers: spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
     getMyAgentState: spyOn(api, "getMyAgentState").mockResolvedValue({}),
@@ -311,6 +353,18 @@ test("an issue landing seeds every key the issue page reads, so the page reads n
     // names its nodes cite (`features/issue-page/useIssueTree.ts`).
     expect(await client.fetchQuery(issueMessagesQuery("CORE-1"))).toEqual([]);
     expect(await client.fetchQuery(ownerAsksQuery({ issue: "CORE-1" }))).toEqual([]);
+    // The issue's open asks, which the new page's Dashboard, its header count and its Details
+    // read (`features/dashboard/useWaitingItems.ts`).
+    expect(await client.fetchQuery(openAsksQuery("CORE-1"))).toEqual(openAsks);
+    // The comments of the decisions document the answer names, which hold its Changes: Dashboard
+    // draws a decision that waits for review once they have answered.
+    expect(await client.fetchQuery(decisionChangesQuery("CORE-1", "artifact-decisions"))).toEqual([
+      comment,
+    ]);
+    // The checks with their results, which the new page's outline names in its first names read.
+    expect(await client.fetchQuery(issueResultsQuery("CORE-1"))).toEqual(results);
+    // The plan's blocks, which the new page's outline waits on before its names read.
+    expect(await client.fetchQuery(artifactBlocksQuery("artifact-plan"))).toEqual(planBlocks);
     expect(await client.fetchQuery(ownerSubscribersQuery({ issue: "CORE-1" }))).toEqual([]);
     // The reader's unread threads of the issue, which the new page's Dashboard reads each thread
     // of by its own route as it mounts (`features/dashboard/DashboardTab.tsx`).
@@ -518,7 +572,9 @@ test("a part the landing leaves out is read from its own route", async () => {
     page: {
       ...answer.page,
       issue:
-        answer.page.issue === null ? null : { ...answer.page.issue, coverage: null, issue: null },
+        answer.page.issue === null
+          ? null
+          : { ...answer.page.issue, coverage: null, issue: null, results: null },
     },
     shell: { ...shell, credential_requests: null, priority_summary: null },
   });
@@ -543,6 +599,12 @@ test("a part the landing leaves out is read from its own route", async () => {
       ...coverage,
       gaps: ["read again"],
     });
+    // The results, which a landing leaves out where GitHub did not answer within its bound.
+    expect(await client.fetchQuery(issueResultsQuery("CORE-1"))).toEqual({
+      checks: [],
+      issue: "CORE-1",
+      verification_artifact_id: "",
+    });
     // An answer that carries no issue carries no project to put its sources under, so that key
     // is unseeded however full the answer's own `architecture_sources` was, and the components
     // line reads it for itself.
@@ -551,6 +613,7 @@ test("a part the landing leaves out is read from its own route", async () => {
       "getCredentialPending",
       "getIssue",
       "getIssueCoverage",
+      "getIssueResults",
       "listPriorities",
       "listProjectArchitectureSources",
     ]);
@@ -667,6 +730,9 @@ test("a landing cancelled before it answers seeds nothing and reads no whoami in
     const client = dashboardClient();
     window.history.pushState({}, "", "/issues/CORE-1");
     try {
+      // The origins the page held before the landing went out, which a late answer must leave
+      // as they were.
+      const before = [...dispatchOrigins()];
       const cold = client.fetchQuery(whoAmIQuery()).catch((error: unknown) => error);
       expect(getLanding).toHaveBeenCalledTimes(1);
       await client.cancelQueries({ queryKey: whoAmIQuery().queryKey });
@@ -675,16 +741,17 @@ test("a landing cancelled before it answers seeds nothing and reads no whoami in
       landed.resolve({ ...answer, viewer: { ...answer.viewer, origins: [former] } });
       await settle();
 
-      // `["whoami"]` is the cache's only key: nothing was written beside it.
+      // `["whoami"]` is the cache's only key, nothing was written beside it, and the origins are
+      // the ones held before.
       const queries = client.getQueryCache().getAll();
       expect(
         {
           keys: queries.map((query) => query.queryKey),
-          origins: dispatchOrigins().includes(former),
+          origins: [...dispatchOrigins()],
           whoAmI: whoAmI.mock.calls.length,
         },
         `the landing ${ending}`
-      ).toEqual({ keys: [["whoami"]], origins: false, whoAmI: 0 });
+      ).toEqual({ keys: [["whoami"]], origins: before, whoAmI: 0 });
     } finally {
       window.history.pushState({}, "", "/");
       getLanding.mockRestore();
