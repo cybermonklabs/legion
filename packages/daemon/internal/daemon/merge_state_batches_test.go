@@ -592,6 +592,79 @@ func TestARateLimitedBatchReadWaitsWhatGitHubAsks(t *testing.T) {
 	}
 }
 
+// A pull request owed one read (baseOwed.once, a base push's for an issue in merging, or a failed
+// start read's) leaves the batch after a read of it, whatever GitHub answered, but a query that
+// read nothing of it - one that fails, a 502 here, or one GitHub's rate limit refuses - made no read
+// of it, so it keeps its one read until a query answers (missed, readStopped): the next query
+// answers `unknown`, which ends it, and no query after that is made. The negative control is
+// missed dropping a one-read place on every read that answered nothing: the
+// record then stands at the state it held, GitHub is queried once, and no read of the head was
+// made.
+func TestAOneReadWhoseQueryReadNothingIsMadeByTheNextQuery(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		first func(header http.Header) (int, string)
+	}{
+		{name: "a failed query", first: func(http.Header) (int, string) { return http.StatusBadGateway, `{"message":"Server Error"}` }},
+		{name: "a rate limit", first: func(header http.Header) (int, string) {
+			header.Set("Retry-After", "1")
+			return http.StatusForbidden, `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := isolatedOutboxPool(t)
+			seedOnMain(t, pool, "CAPTURE-1", 86, phase.Merging, "retro", "U")
+			rig := newBatchRig(t, pool, func(query int32, asked []int, header http.Header) (int, string) {
+				if query == 1 {
+					return tc.first(header)
+				}
+				return http.StatusOK, batchAnswer(t, asked, batchNode(86, "head-86", "UNKNOWN", "UNKNOWN"))
+			})
+
+			pushOntoMain(t, pool, rig.w, "main-2")
+			testwait.Eventually(t, "the batch to end", rig.ended)
+			time.Sleep(2 * mergeStateFollowWaits * rig.w.mergeStateWait())
+			if got := rig.queries.Load(); got != 2 {
+				t.Fatalf("GitHub was queried %d times, want twice: the first read nothing of the pull request, the second was its one read", got)
+			}
+			if got := recordedPull(t, pool, "CAPTURE-1").MergeState; got != record.MergeStateUnknown {
+				t.Fatalf("the record holds merge state %s, want unknown from the second query", got)
+			}
+		})
+	}
+}
+
+// A failed record read cannot spend a merging issue's one GitHub read.
+// The negative control drops the one-read place on a record error, so the second turn never queries GitHub.
+func TestAOneReadSurvivesAFailedPullRequestRecordRead(t *testing.T) {
+	t.Parallel()
+	rig := newReadRig(t, func(t *testing.T, pool *store.Pool) {
+		seedOnMain(t, pool, "CAPTURE-1", 86, phase.Merging, "retro", "U")
+	}, forever)
+	armed := &armedFailure{}
+	rig.w.records = failingPullRecords{Store: rig.w.records, armed: armed}
+	rig.w.readOnceOnBase("CAPTURE-1", *recordedPull(t, rig.pool, "CAPTURE-1"))
+
+	ctx := context.Background()
+	key := baseReadKey(ghrepo.MustParse("acme/widgets"), "main")
+	if held, _ := rig.w.heldUnder("CAPTURE-1"); held != key {
+		t.Fatalf("CAPTURE-1 is held by %q, want %q before its read", held, key)
+	}
+	armed.on.Store(true)
+	rig.w.readBase(ctx, key)
+	if armed.on.Load() || rig.reads.Load() != 0 {
+		t.Fatal("the first turn must fail to read the record and make no GitHub read")
+	}
+	rig.w.readBase(ctx, key)
+	if got := rig.reads.Load(); got != 1 {
+		t.Fatalf("GitHub was read %d times after the record recovered, want the one read still owed", got)
+	}
+	if held, _ := rig.w.heldUnder("CAPTURE-1"); held != "" {
+		t.Fatalf("CAPTURE-1 is still held by %q after its one read, want no batch", held)
+	}
+}
+
 // A pull request can move to another base with its head unchanged, which the record learns of from
 // no event it reads. The query asks GitHub for each pull request's base by number, so the answer
 // names the base GitHub holds it on: the record takes it, and GitHub's `unknown` there is followed
@@ -691,9 +764,9 @@ func TestAHeadHandedOverIsReadOnItsOwnLadder(t *testing.T) {
 		return slices.DeleteFunc(loggedLines(t, rig.logs.String(), followReadLine), func(line map[string]any) bool { return line["issue"] != issue })
 	}
 
-	rig.w.queueBaseRead(repo, "main", map[string]string{"CAPTURE-1": "head-86"}, false)
+	rig.w.queueBaseReads(repo, "main", []baseRequest{{issue: "CAPTURE-1", head: "head-86"}}, false)
 	testwait.Eventually(t, "86's third read after its handover", func() bool { return len(followsOf("CAPTURE-1")) >= 3 })
-	rig.w.queueBaseRead(repo, "main", map[string]string{"CAPTURE-2": "head-87"}, false)
+	rig.w.queueBaseReads(repo, "main", []baseRequest{{issue: "CAPTURE-2", head: "head-87"}}, false)
 	testwait.Eventually(t, "87's two reads and 86's fourth", func() bool {
 		return len(followsOf("CAPTURE-2")) >= 2 && len(followsOf("CAPTURE-1")) >= 4
 	})
@@ -755,7 +828,7 @@ func TestAWakeAloneEndsNoFollowWhileAPullRequestIsOwed(t *testing.T) {
 	due()
 	go func() {
 		time.Sleep(wait / 4)
-		w.queueBaseRead(repo, "main", map[string]string{"CAPTURE-3": ""}, true)
+		w.queueBaseReads(repo, "main", []baseRequest{{issue: "CAPTURE-3"}}, true)
 	}()
 	if read, took := waited(); read || took >= wait {
 		t.Fatalf("with a climb asked during it, the follow's wait answered read %t after %s, want it ended before its %s", read, took, wait)
@@ -802,7 +875,7 @@ func TestAMoveDecidedOnAnOlderReadKeepsTheNewerHeadHandedOver(t *testing.T) {
 		w.baseReadOf = map[string]string{"CAPTURE-1": from}
 		return place
 	}
-	handOver := func() { w.queueBaseRead(repo, "release", map[string]string{"CAPTURE-1": "newer"}, false) }
+	handOver := func() { w.queueBaseReads(repo, "release", []baseRequest{{issue: "CAPTURE-1", head: "newer"}}, false) }
 	followed := func() (string, string) {
 		w.mergeStateMu.Lock()
 		defer w.mergeStateMu.Unlock()
@@ -1149,10 +1222,10 @@ func TestAFollowerIsReadNoSoonerThanItIsDue(t *testing.T) {
 	repo := ghrepo.MustParse("acme/widgets")
 	handed := map[int]time.Time{}
 	handed[86] = time.Now()
-	rig.w.queueBaseRead(repo, "main", map[string]string{"CAPTURE-1": "head-86"}, false)
+	rig.w.queueBaseReads(repo, "main", []baseRequest{{issue: "CAPTURE-1", head: "head-86"}}, false)
 	time.Sleep(unit)
 	handed[87] = time.Now()
-	rig.w.queueBaseRead(repo, "main", map[string]string{"CAPTURE-2": "head-87"}, false)
+	rig.w.queueBaseReads(repo, "main", []baseRequest{{issue: "CAPTURE-2", head: "head-87"}}, false)
 	followsOf := func(issue string) []map[string]any {
 		return slices.DeleteFunc(loggedLines(t, rig.logs.String(), followReadLine), func(line map[string]any) bool { return line["issue"] != issue })
 	}
@@ -1202,9 +1275,9 @@ func TestAClimbLeavesTheOtherFollowersOnTheirLadders(t *testing.T) {
 		return slices.DeleteFunc(loggedLines(t, rig.logs.String(), followReadLine), func(line map[string]any) bool { return line["issue"] != issue })
 	}
 
-	rig.w.queueBaseRead(repo, "main", map[string]string{"CAPTURE-1": "head-86"}, false)
+	rig.w.queueBaseReads(repo, "main", []baseRequest{{issue: "CAPTURE-1", head: "head-86"}}, false)
 	testwait.Eventually(t, "86's second read on its ladder", func() bool { return len(followsOf("CAPTURE-1")) >= 2 })
-	rig.w.queueBaseRead(repo, "main", map[string]string{"CAPTURE-2": ""}, true)
+	rig.w.queueBaseReads(repo, "main", []baseRequest{{issue: "CAPTURE-2"}}, true)
 	testwait.Eventually(t, "87 answered and 86's fourth read", func() bool {
 		return recordedPull(t, pool, "CAPTURE-2").MergeState == record.MergeStateBlocked && len(followsOf("CAPTURE-1")) >= 4
 	})

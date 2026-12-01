@@ -1703,7 +1703,8 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 
 // searchTextProblem validates trimmed q for both versions of search. A single ASCII digit
 // can be an issue number. Other queries need at least two characters. The maximum is counted
-// in UTF-16 units, as in the client.
+// in UTF-16 units, as in the client. See SEARCH_QUERY_MAX in dispatch-tools-constants.ts
+// for the URL budget.
 func searchTextProblem(searchText string) *apiError {
 	if utf8.RuneCountInString(searchText) < 2 && !searchIssueNumberPattern.MatchString(searchText) {
 		return errorf(apicode.InvalidQuery, "q must be at least 2 characters")
