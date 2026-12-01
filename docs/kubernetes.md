@@ -7309,7 +7309,8 @@ reviewer, merger):
      The pass writes its line, and the next pass reads the clone again.
      Before each pack, the launcher writes `.git/refs/jj/keep/.keep` again where it is missing (`workspace.KeepPackDirectories`), with no link followed and through an open that cannot block.
      After it packs every keep ref, git's prune removes `refs/jj/keep`, which is then empty, though not `refs/jj`.
-     jj makes that directory again before it writes a keep ref there, but the prune can remove it between jj's making of it and jj's creation of its lock file in it: on 2026-12-01, one of four concurrency runs without the dot-file had a `jj new` fail to obtain its lock.
+     jj makes that directory again before it writes a keep ref there, but the prune can remove it between jj's making of it and jj's creation of its lock file in it.
+     On 2026-12-01, with one pack each 0.05 s beside 239 jj and git commands, 3 of 8 runs without the dot-file had a `jj new` fail with `Another IO error occurred while obtaining the lock`, and 4 runs with it had no failure.
      With the dot-file the directory never empties; git and jj read no ref whose name begins with a dot, and the launcher counts none.
      The launcher starts the pack through its `pidGuard`, so the orphan reaper leaves the pack's exit to the pack's own wait, and the memory guard does not choose it.
 
