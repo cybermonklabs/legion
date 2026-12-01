@@ -101,6 +101,8 @@ func (r *Run) Time(model, stage, bounds string, elapsed *time.Duration) {
 
 func DecidingStages(p manifest.Property) []string {
 	switch {
+	case p.Stage != "":
+		return []string{p.Stage}
 	case p.GoTest != "":
 		return []string{"go-tests", "fuzz"}
 	case p.Theorem != "":

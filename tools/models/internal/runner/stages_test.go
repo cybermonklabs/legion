@@ -1,0 +1,142 @@
+package runner
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/sjawhar/legion/tools/models/internal/checker"
+	"github.com/sjawhar/legion/tools/models/internal/manifest"
+	"github.com/sjawhar/legion/tools/models/internal/verdict"
+)
+
+func routingJSON(t *testing.T, target any, text string) {
+	t.Helper()
+	if err := json.Unmarshal([]byte(text), target); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStageBoundPropertyAndFaultRunOnlyThere(t *testing.T) {
+	for _, stage := range []string{"simulate", "exhaustive"} {
+		t.Run(stage, func(t *testing.T) {
+			s, m := searchFixture(t)
+			routingJSON(t, &m.Properties, `[{"Name":"mutex","Kind":"hold","Stage":"`+stage+`"}]`)
+			f := faultPatch(t, s, "planted", "model/model.qnt", "baseline", "fault")
+			f.Violates = "mutex"
+			m.Faults = []manifest.Fault{f}
+			s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+				if c.Args[0] == "git" {
+					return checker.Capture(ctx, c)
+				}
+				actual := "simulate"
+				if c.Args[1] == "verify" {
+					actual = "exhaustive"
+				}
+				if actual != stage {
+					t.Errorf("check ran in %s, want only %s", actual, stage)
+				}
+				data, err := os.ReadFile(filepath.Join(c.Dir, "model.qnt"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(data) == "fault\n" {
+					if actual == "exhaustive" {
+						return checker.Output{Text: tlcBad, Code: 1}
+					}
+					return checker.Output{Text: "[violation] Found an issue (3ms).\n ❌ mutex\n", Code: 1}
+				}
+				if actual == "exhaustive" {
+					return checker.Output{Text: tlcOK}
+				}
+				return checker.Output{Text: simOK}
+			}
+			s.runSearchForTest(t, *m, []string{"simulate", "exhaustive"})
+			if len(s.results.Rows) != 2 {
+				t.Fatal(s.results.Rows)
+			}
+			for _, row := range s.results.Rows {
+				if row.Stage != stage || row.Verdict.Status != verdict.Pass {
+					t.Fatal(row)
+				}
+			}
+		})
+	}
+}
+
+func TestExhaustiveFaultRunsOnlyInExhaustive(t *testing.T) {
+	s, m := searchFixture(t)
+	f := faultPatch(t, s, "planted", "model/model.qnt", "baseline", "fault")
+	f.Violates = "mutex"
+	routingJSON(t, &f, `{"Stage":"exhaustive"}`)
+	m.Faults = []manifest.Fault{f}
+	var commands []string
+	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		if c.Args[0] == "git" {
+			return checker.Capture(ctx, c)
+		}
+		commands = append(commands, c.Args[1])
+		if c.Args[1] == "verify" {
+			return checker.Output{Text: tlcOK}
+		}
+		return checker.Output{Text: simOK}
+	}
+	s.runSearchForTest(t, *m, []string{"simulate", "exhaustive"})
+	var faultStages []string
+	for _, r := range s.results.Rows {
+		if r.Fault != "" {
+			faultStages = append(faultStages, r.Stage)
+		}
+	}
+	if !slices.Equal(faultStages, []string{"exhaustive"}) || !slices.Equal(commands, []string{"run", "verify", "verify"}) {
+		t.Fatalf("faults=%v commands=%v", faultStages, commands)
+	}
+}
+
+func TestDeferredBaselineDoesNotDropSimulateOnlyFault(t *testing.T) {
+	s, m := searchFixture(t)
+	m.Properties = []manifest.Property{{Name: "first", Kind: "hold"}, {Name: "mutex", Kind: "hold"}}
+	f := faultPatch(t, s, "planted", "model/model.qnt", "baseline", "fault")
+	f.Violates = "mutex"
+	routingJSON(t, &f, `{"Stage":"simulate"}`)
+	m.Faults = []manifest.Fault{f}
+	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		if c.Args[0] == "git" {
+			return checker.Capture(ctx, c)
+		}
+		if c.Args[1] == "verify" {
+			return checker.Output{Text: tlcOK}
+		}
+		return checker.Output{Text: "[violation] Found an issue (3ms).\n ❌ first\n", Code: 1}
+	}
+	s.runSearchForTest(t, *m, []string{"simulate", "exhaustive"})
+	var faults int
+	for _, row := range s.results.Rows {
+		if row.Fault == f.Name {
+			faults++
+			if row.Stage != "simulate" || row.Verdict.Status != verdict.NoResult {
+				t.Fatal(row)
+			}
+		}
+	}
+	if faults != 1 {
+		t.Fatal(s.results.Rows)
+	}
+}
+
+func TestSimulationNoResultIsNotDeferred(t *testing.T) {
+	s, m := searchFixture(t)
+	s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+		if c.Args[1] == "verify" {
+			return checker.Output{Text: tlcOK}
+		}
+		return checker.Output{Problem: "timed out", Code: -1}
+	}
+	s.runSearchForTest(t, *m, []string{"simulate", "exhaustive"})
+	if s.results.Rows[0].Verdict.Status != verdict.NoResult || s.results.ExitCode() != 1 {
+		t.Fatal(s.results.Rows)
+	}
+}

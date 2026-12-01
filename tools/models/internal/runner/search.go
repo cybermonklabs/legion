@@ -183,7 +183,7 @@ func (q *search) javaRequired() verdict.Verdict {
 	return verdict.Verdict{Status: verdict.NotRun, Detail: buildjob.Instructions(q.model.ID, q.options.Depth)}
 }
 
-func (q *search) one(ctx context.Context, tree string, p manifest.Property, kind, fault string) report.Row {
+func (q *search) one(ctx context.Context, tree string, p manifest.Property, kind, fault string, deferAbsence bool) report.Row {
 	row := q.row(p.Name, kind, verdict.Verdict{})
 	row.Fault = fault
 	if detail := limitDetail(ctx, ""); detail != "" {
@@ -195,7 +195,7 @@ func (q *search) one(ctx context.Context, tree string, p manifest.Property, kind
 		return row
 	}
 	out, seed := q.run(ctx, tree, flagsFor(p), kind, fault != "")
-	v := verdict.QuintSearch(out, p, q.tlc(), !q.tlc() && (fault != "" || p.Kind != "hold"))
+	v := verdict.QuintSearch(out, p, q.tlc(), deferAbsence)
 	if v.Status == "" {
 		v = sampledMiss("sampling found no deciding trace")
 	}
@@ -230,7 +230,7 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 		for _, p := range holds {
 			v, ok := verdicts[p.Name]
 			if !ok {
-				if !follows {
+				if !follows || !p.ChecksStage("exhaustive") {
 					continue
 				}
 				v = sampledMiss("simulation stopped at a violation")
@@ -256,9 +256,9 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 	for _, p := range props {
 		row, ok := rows[p.Name]
 		if !ok {
-			row = q.one(ctx, tree, p, searchKind(p), "")
+			row = q.one(ctx, tree, p, searchKind(p), "", !q.tlc() && p.Kind != "hold")
 		}
-		if follows {
+		if follows && p.ChecksStage("exhaustive") {
 			row = deferSample(row)
 		}
 		rows[p.Name] = row
@@ -270,7 +270,7 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest.Depth, tasks faultTasks) (*search, error) {
 	var props []manifest.Property
 	for _, p := range m.Properties {
-		if p.GoTest == "" {
+		if p.GoTest == "" && p.ChecksAt(s.options.Depth) {
 			props = append(props, p)
 		}
 	}
@@ -302,15 +302,16 @@ func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest
 	backed := sim != nil && tlc != nil && manifest.SameQuintEntry(sim.file, sim.module, tlc.file, tlc.module)
 	var simulated, exhaustive map[string]report.Row
 	if sim != nil {
-		simulated = sim.baseline(ctx, tree, slices.DeleteFunc(slices.Clone(props), func(p manifest.Property) bool { return p.Temporal }), tlc != nil)
+		checks := slices.DeleteFunc(slices.Clone(props), func(p manifest.Property) bool { return !p.ChecksStage("simulate") })
+		simulated = sim.baseline(ctx, tree, checks, tlc != nil)
 	}
 	if tlc != nil {
 		checks := slices.DeleteFunc(slices.Clone(props), func(p manifest.Property) bool {
-			return backed && p.Kind != "hold" && simulated[p.Name].Verdict.Status == verdict.Pass
+			return !p.ChecksStage("exhaustive") || backed && p.Stage == "" && p.Kind != "hold" && simulated[p.Name].Verdict.Status == verdict.Pass
 		})
 		exhaustive = tlc.baseline(ctx, tree, checks, false)
 		for _, p := range props {
-			if backed && p.Kind != "hold" && simulated[p.Name].Verdict.Status == verdict.Pass {
+			if backed && p.Stage == "" && p.ChecksStage("exhaustive") && p.Kind != "hold" && simulated[p.Name].Verdict.Status == verdict.Pass {
 				exhaustive[p.Name] = simulated[p.Name]
 			}
 		}
@@ -332,10 +333,10 @@ func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest
 		}
 		p := props[i]
 		var eligible []faultSearch
-		if sim != nil && !p.Temporal && p.Kind != "witness" {
+		if sim != nil && p.ChecksStage("simulate") && f.Stage != "exhaustive" && (p.Kind != "witness" || f.Stage == "simulate") {
 			eligible = append(eligible, faultSearch{sim, simulated[p.Name].Verdict})
 		}
-		if tlc != nil {
+		if tlc != nil && p.ChecksStage("exhaustive") && f.Stage != "simulate" {
 			eligible = append(eligible, faultSearch{tlc, exhaustive[p.Name].Verdict})
 		}
 		tasks[f.Name] = func(ctx context.Context) []report.Row { return s.quintFault(ctx, m.Model, p, f, eligible, backed) }

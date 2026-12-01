@@ -259,6 +259,9 @@ func (s *session) recordMissing(model selection.Model, start int, fuzz, expired 
 		}
 	}
 	for _, p := range m.Properties {
+		if !p.ChecksAt(s.options.Depth) {
+			continue
+		}
 		deciding := report.DecidingStages(p)
 		if deciding[len(deciding)-1] == "exhaustive" && slices.ContainsFunc(deciding, func(stage string) bool { return ran[[2]string{p.Name, stage}] }) {
 			continue

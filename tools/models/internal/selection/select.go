@@ -116,7 +116,7 @@ func filterModels(ctx context.Context, root string, catalog []manifest.Model, o 
 		var props []manifest.Property
 		for _, p := range m.Properties {
 			propertyNames[p.Name] = true
-			if len(o.Properties) == 0 || slices.Contains(o.Properties, p.Name) {
+			if p.ChecksAt(o.Depth) && (len(o.Properties) == 0 || slices.Contains(o.Properties, p.Name)) {
 				props = append(props, p)
 			}
 		}

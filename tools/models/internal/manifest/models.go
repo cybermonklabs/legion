@@ -27,15 +27,16 @@ type Quint struct {
 
 type Lean struct{ Exe, Proofs, AxiomsScript, ExeEnv string }
 type Property struct {
-	Name, Kind, Theorem, GoTest string
-	Temporal                    bool
+	Name, Kind, Theorem, GoTest, Stage string
+	Temporal                           bool
+	Depths                             []string
 }
 type GoTest struct {
 	Name, Module, Package, Run, Fuzz string
 	Tags                             []string
 	Postgres                         bool
 }
-type Fault struct{ Name, Patch, Violates string }
+type Fault struct{ Name, Patch, Violates, Stage string }
 type Input struct {
 	Path, Depth, Use, Family, Timeout string
 	Generate                          []string
@@ -69,7 +70,8 @@ func (m Manifest) Models() []Model {
 			Quint: Quint{q.text("main"), q.text("module"), texts(q, "tests")},
 			Lean:  Lean{l.text("exe"), l.text("proofs"), l.text("axioms_script"), l.text("exe_env")},
 			Properties: array(o, "properties", func(p object) Property {
-				return Property{p.text("name"), p.text("kind"), p.text("theorem"), p.text("go_test"), p.get("temporal") == true}
+				return Property{Name: p.text("name"), Kind: p.text("kind"), Theorem: p.text("theorem"), GoTest: p.text("go_test"),
+					Temporal: p.get("temporal") == true, Stage: p.text("stage"), Depths: texts(p, "depths")}
 			}),
 			GoTests: array(o, "go_tests", func(t object) GoTest {
 				return GoTest{t.text("name"), t.text("module"), t.text("package"), t.text("run"), t.text("fuzz"), texts(t, "tags"), t.get("postgres") == true}
@@ -85,7 +87,9 @@ func (m Manifest) Models() []Model {
 				}
 				return in
 			}),
-			Faults: array(o, "faults", func(t object) Fault { return Fault{t.text("name"), t.text("patch"), t.text("violates")} }),
+			Faults: array(o, "faults", func(t object) Fault {
+				return Fault{Name: t.text("name"), Patch: t.text("patch"), Violates: t.text("violates"), Stage: t.text("stage")}
+			}),
 			Depths: profiles,
 		}
 	})

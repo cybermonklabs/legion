@@ -349,6 +349,20 @@ func (v validator) model(ctx context.Context, m object) error {
 		return err
 	}
 	facts := modelFacts{dir: dir, kind: kind, config: config, fuzz: fuzz, props: props, temporal: temporal, faults: faults, exhaustiveFaults: exhaustiveFaults}
+	tests, _ := m.get("go_tests").([]any)
+	for _, item := range tests {
+		test := item.(object)
+		if !test.has("fuzz") {
+			continue
+		}
+		for i, p := range props {
+			raw := m.get("properties").([]any)[i].(object)
+			if raw.text("go_test") == test.text("name") && p.routing().ChecksAt("deep") {
+				facts.deepFuzz++
+				break
+			}
+		}
+	}
 	if err := v.depths(m.get("depths"), facts); err != nil {
 		return err
 	}
@@ -496,10 +510,19 @@ func (v validator) goTests(m object, kind string) (set, int, error) {
 }
 
 type property struct {
-	name, kind       string
-	temporal, goTest bool
+	name, kind, stage string
+	temporal, goTest  bool
+	depths            []string
 }
-type fault struct{ violates string }
+type fault struct{ violates, stage string }
+
+func (p property) routing() Property {
+	goTest := ""
+	if p.goTest {
+		goTest = "go"
+	}
+	return Property{Name: p.name, Kind: p.kind, Temporal: p.temporal, GoTest: goTest, Stage: p.stage, Depths: p.depths}
+}
 
 func (v validator) properties(m object, kind string, defs map[string]string, goNames set) ([]property, []string, error) {
 	items, err := v.array(m, "properties", "properties")
@@ -511,7 +534,7 @@ func (v validator) properties(m object, kind string, defs map[string]string, goN
 	var temporal []string
 	for i, item := range items {
 		field := fmt.Sprintf("properties[%d]", i)
-		p, err := v.fields(item, field, "name kind", "go_test theorem temporal")
+		p, err := v.fields(item, field, "name kind", "go_test theorem temporal stage depths")
 		if err != nil {
 			return nil, nil, err
 		}
@@ -519,6 +542,22 @@ func (v validator) properties(m object, kind string, defs map[string]string, goN
 			return nil, nil, err
 		}
 		prop := property{name: p.text("name"), kind: p.text("kind"), goTest: p.has("go_test")}
+		if p.has("depths") {
+			values, ok := p.get("depths").([]any)
+			seen := make(set)
+			valid := ok && len(values) > 0
+			for _, value := range values {
+				name, ok := value.(string)
+				if !ok || (name != "ci" && name != "deep") || seen[name] {
+					valid = false
+				}
+				seen[name] = true
+				prop.depths = append(prop.depths, name)
+			}
+			if !valid {
+				return nil, nil, v.error(field+".depths", "expected a non-empty list of distinct depths, ci and deep")
+			}
+		}
 		if !slices.Contains([]string{"hold", "violate", "witness"}, prop.kind) {
 			return nil, nil, v.error(field+".kind", "expected hold, violate or witness")
 		}
@@ -560,6 +599,12 @@ func (v validator) properties(m object, kind string, defs map[string]string, goN
 				return nil, nil, v.error(field+".temporal", "a witness must be a state observation")
 			}
 		}
+		if p.has("stage") {
+			prop.stage = p.text("stage")
+			if !slices.Contains(searchStages, prop.stage) || kind != "quint" || prop.goTest || prop.temporal && prop.stage == "simulate" {
+				return nil, nil, v.error(field+".stage", "expected simulate or exhaustive on a Quint definition, exhaustive for a temporal one")
+			}
+		}
 		if kind == "quint" && !prop.goTest {
 			declared := defs[prop.name] == "temporal"
 			if declared && !prop.temporal {
@@ -599,7 +644,7 @@ func (v validator) faults(ctx context.Context, m object, props []property) ([]fa
 	var faults []fault
 	for i, item := range items {
 		field := fmt.Sprintf("faults[%d]", i)
-		f, err := v.fields(item, field, "name patch violates", "")
+		f, err := v.fields(item, field, "name patch violates", "stage")
 		if err != nil {
 			return nil, nil, err
 		}
@@ -609,6 +654,23 @@ func (v validator) faults(ctx context.Context, m object, props []property) ([]fa
 		name := f.text("violates")
 		if !eligible[name] {
 			return nil, nil, v.error(field+".violates", "must name a hold or witness property of this model")
+		}
+		if f.has("stage") {
+			stage := f.text("stage")
+			if !slices.Contains(searchStages, stage) || m.text("kind") != "quint" {
+				return nil, nil, v.error(field+".stage", "expected simulate or exhaustive, on a Quint model")
+			}
+			p := props[slices.IndexFunc(props, func(p property) bool { return p.name == name })]
+			if p.goTest {
+				return nil, nil, v.error(field+".stage", "a Go property runs in go-tests, not simulate or exhaustive")
+			}
+			bound := p.stage
+			if p.temporal {
+				bound = "exhaustive"
+			}
+			if bound != "" && bound != stage {
+				return nil, nil, v.error(field+".stage", name+" is checked only in the "+bound+" stage, and a fault runs only in a stage that checks its property")
+			}
 		}
 		if tlcOnly[name] {
 			fields = append(fields, field+".violates")
@@ -629,7 +691,7 @@ func (v validator) faults(ctx context.Context, m object, props []property) ([]fa
 		if err := v.checkPatch(ctx, path); err != nil {
 			return nil, nil, v.error(field+".patch", err.Error())
 		}
-		faults = append(faults, fault{name})
+		faults = append(faults, fault{violates: name, stage: f.text("stage")})
 	}
 	return faults, fields, nil
 }

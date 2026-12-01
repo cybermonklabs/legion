@@ -138,7 +138,7 @@ func (s *session) quintFault(ctx context.Context, m manifest.Model, p manifest.P
 			row = q.row(p.Name, "fault", noResult(limitDetail(ctx, "")))
 			row.Fault = f.Name
 		case q.unavailable() || q.base.Status == verdict.Pass:
-			row = q.one(ctx, tree, p, "fault", f.Name)
+			row = q.one(ctx, tree, p, "fault", f.Name, !q.tlc() && f.Stage != "simulate")
 		case !q.tlc() && follows && q.base.Status == verdict.Deferred:
 			continue
 		default:

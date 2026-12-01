@@ -37,7 +37,7 @@ const deepMinutes = 350
 type modelFacts struct {
 	dir, kind                  string
 	config                     object
-	fuzz                       int
+	fuzz, deepFuzz             int
 	props                      []property
 	faults                     []fault
 	temporal, exhaustiveFaults []string
@@ -87,24 +87,24 @@ func tlcRunCount(config, depth object, props []property, faults []fault, stages 
 	tlcMain, tlcModule := quintEntry(config, depth.obj("exhaustive"))
 	backed := depth.has("simulate") && slices.Contains(stages, "simulate") &&
 		SameQuintEntry(simMain.(string), simModule.(string), tlcMain.(string), tlcModule.(string))
-	targets := tlcOnlyFaultTargets(props)
 	for _, p := range props {
+		if !p.routing().ChecksStage("exhaustive") {
+			continue
+		}
+		decided := backed && p.stage == "" && !p.temporal
 		switch {
-		case p.goTest:
 		case p.temporal:
 			counts["temporal"]++
 		case p.kind == "hold":
 			counts["hold"] = 1
-			if !backed {
-				targets[p.name] = true
-			}
-		case !backed:
+		case !decided:
 			counts[p.kind]++
 		}
-	}
-	for _, f := range faults {
-		if targets[f.violates] {
-			counts["fault"]++
+		for _, f := range faults {
+			if f.violates == p.name && f.stage != "simulate" &&
+				(!decided || f.stage == "exhaustive" || p.kind == "witness") {
+				counts["fault"]++
+			}
 		}
 	}
 	return counts
@@ -144,9 +144,10 @@ func (m Manifest) ExhaustiveBudget(id, depth string) *big.Int {
 func (v validator) budget(depth object, facts *modelFacts) error {
 	var total *big.Int
 	if facts.kind == "lean" {
-		total = new(big.Int).Mul(big.NewInt(int64(facts.fuzz)), big.NewInt(int64(duration(depth.get("fuzz")))))
+		total = new(big.Int).Mul(big.NewInt(int64(facts.deepFuzz)), big.NewInt(int64(duration(depth.get("fuzz")))))
 	} else {
-		total = tlcBudget(facts.config, depth, facts.props, facts.faults, searchStages)
+		props := slices.DeleteFunc(slices.Clone(facts.props), func(p property) bool { return !p.routing().ChecksAt("deep") })
+		total = tlcBudget(facts.config, depth, props, facts.faults, searchStages)
 		total.Add(total, &facts.familyTimeout)
 	}
 	if total.Cmp(big.NewInt(int64(deepMinutes*time.Minute))) <= 0 {
@@ -211,8 +212,31 @@ func (v validator) depths(value any, facts modelFacts) error {
 		if !d.has("simulate") && !d.has("exhaustive") {
 			return v.error(field, "a Quint depth needs simulate or exhaustive")
 		}
-		if !d.has("exhaustive") && len(facts.temporal)+len(facts.exhaustiveFaults) > 0 {
-			return v.error(field+".exhaustive", "required by: "+strings.Join(append(slices.Clone(facts.temporal), facts.exhaustiveFaults...), ", "))
+		var requiredBy []string
+		for i, p := range facts.props {
+			if !p.routing().ChecksAt(name) {
+				continue
+			}
+			if p.stage != "" && !d.has(p.stage) {
+				return v.error(fmt.Sprintf("properties[%d].stage", i), field+" has no "+p.stage+" bounds, so this check would not run at that depth")
+			}
+			if p.temporal {
+				requiredBy = append(requiredBy, fmt.Sprintf("properties[%d].temporal", i))
+			}
+			for j, f := range facts.faults {
+				if f.violates != p.name {
+					continue
+				}
+				if f.stage != "" && !d.has(f.stage) {
+					return v.error(fmt.Sprintf("faults[%d].stage", j), field+" has no "+f.stage+" bounds, so this check would not run at that depth")
+				}
+				if (p.temporal || p.kind == "witness") && f.stage != "simulate" {
+					requiredBy = append(requiredBy, fmt.Sprintf("faults[%d].violates", j))
+				}
+			}
+		}
+		if !d.has("exhaustive") && len(requiredBy) > 0 {
+			return v.error(field+".exhaustive", "required by: "+strings.Join(requiredBy, ", "))
 		}
 		for _, stage := range searchStages {
 			if !d.has(stage) {
@@ -315,7 +339,7 @@ func (v validator) stage(value any, facts modelFacts, depth, stage, field string
 	}
 	var missing, mismatched []string
 	for _, p := range facts.props {
-		if p.goTest || stage == "simulate" && p.temporal {
+		if !p.routing().ChecksAt(depth) || !p.routing().ChecksStage(stage) {
 			continue
 		}
 		if defs[p.name] == "" {

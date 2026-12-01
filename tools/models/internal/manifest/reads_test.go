@@ -243,7 +243,7 @@ func TestRunCountAndBudgetDependOnStagesAndEntry(t *testing.T) {
 	config := o(fields{"main": "model.qnt", "module": "example"})
 	props := []property{{name: "first", kind: "hold"}, {name: "second", kind: "hold"}, {name: "broken", kind: "violate"}, {name: "always", kind: "hold", temporal: true},
 		{name: "never", kind: "violate", temporal: true}, {name: "reached", kind: "witness"}, {name: "goOnly", kind: "hold", goTest: true}}
-	faults := []fault{{"always"}, {"always"}, {"first"}, {"reached"}, {"goOnly"}}
+	faults := []fault{{violates: "always"}, {violates: "always"}, {violates: "first"}, {violates: "reached"}, {violates: "goOnly"}}
 	bounds := o(fields{"timeout": "11s", "timeouts": o(fields{"hold": "2s", "temporal": "5s", "witness": "7s", "fault": "3s"})})
 	depth := o(fields{"exhaustive": bounds, "simulate": o(fields{"main": "./model.qnt"})})
 	backed := map[string]int{"hold": 1, "violate": 0, "temporal": 2, "witness": 0, "fault": 3}

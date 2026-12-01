@@ -31,10 +31,13 @@ The validator refuses unknown fields.
 | `properties[].theorem` | Qualified Lean theorem name. Only `hold` properties may name one. |
 | `properties[].go_test` | Name of a `go_tests` entry to use instead of a Quint definition or Lean theorem. Only `hold` properties may name one. |
 | `properties[].temporal` | Boolean on a Quint property. Set it to `true` exactly when the definition is declared `temporal`. |
+| `properties[].stage` | Optional `simulate` or `exhaustive` on a Quint definition. A temporal property can name only `exhaustive`. The property and its faults run only in that stage. |
+| `properties[].depths` | Optional nonempty list of distinct `ci` and `deep` names. Only those depths check the property and its faults. The ad-hoc `sim` depth uses the `ci` selection. |
 | `go_tests` | Optional array of Go checks with a unique `name`, a `module` directory containing `go.mod`, a `package` relative to that module, and a `run` pattern. Lean models may also name a `fuzz` target. Each Go check must be named by a property. |
 | `go_tests[].tags` | Optional array of Go build tags, each matching `[A-Za-z0-9_.]+`. |
 | `go_tests[].postgres` | Optional `true` for a Go check that needs PostgreSQL. Omit the field otherwise. |
 | `faults` | Array of planted faults, each with a unique `name`, a unified diff `patch` that applies with `-p1`, and a `violates` property name. |
+| `faults[].stage` | Optional `simulate` or `exhaustive` on a Quint fault, restricted to a stage that checks its property. |
 | `depths` | Bounds for the `ci` and `deep` profiles. A Quint model can also set a `sim` limit. |
 | `depths.<depth>.limit` | Positive Go duration from the first check to the last, excluding tool installation. Required at `ci` (at most `5m`) and whenever `depths.sim` is present. Optional at `deep`. |
 | `depths.<depth>.seeds` | Optional nonempty array of unsigned 64-bit integer strings for Go tests. Accepts decimal and `0x`, `0b` and `0o` prefixes. |
@@ -53,7 +56,8 @@ A Quint property without `go_test` names a definition in the main module.
 A witness is a state observation, not a temporal property.
 Each fault names a `hold` or `witness` property of the same model.
 Each Quint depth needs at least one of `simulate` or `exhaustive`.
-Temporal properties, their faults, and faults on witnesses require `exhaustive` at both Quint depths.
+Temporal properties, their faults, and faults on witnesses require `exhaustive` at each depth that selects them.
+An explicit property or fault stage needs bounds at every depth that selects the property.
 The module selected by a stage override must declare the same properties with matching temporal flags.
 A `simulate` override need not declare the temporal properties.
 
@@ -161,7 +165,7 @@ Simulation checks each `violate` property in its own run.
 A witness passes if at least one trace reaches it.
 
 A completed sample with no deciding trace records `DEFERRED` when TLC follows, and `NOTRUN` otherwise.
-TLC skips an expected violation, witness or fault that simulation decided only when both stages use the same main file and module.
+TLC skips an expected violation, witness or fault that simulation decided only when both stages use the same main file and module and the check does not explicitly name a stage.
 TLC checks non-temporal `hold` invariants together and checks each alone after a combined violation.
 TLC checks each temporal property, remaining expected violation and remaining witness separately.
 
@@ -183,6 +187,8 @@ The runner applies each fault patch with `-p1` in a separate scratch tree.
 A fault runs only in the stage that decides its named property.
 A fault counts as caught only if the checker refutes that property.
 A witness fault needs TLC to establish that no reachable state satisfies the witness.
+A fault that names `simulate` is judged by the simulator alone: a completed search that misses its counterexample fails the fault check.
+An unstaged fault lets TLC decide a sampled miss when both stages check the property.
 For a Lean property checked by Go, the runner uses `go-tests` and does not fuzz.
 
 `--jobs N` limits concurrent faults and defaults to the machine's CPU count.
