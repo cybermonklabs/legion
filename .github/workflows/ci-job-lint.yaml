@@ -300,7 +300,7 @@ jobs:
       # envoy-infra module, which no other pull-request job builds for each of their targets, are
       # also compiled here, with their release builds' CGO_ENABLED and -buildvcs, and `legion`, for
       # each of its release targets, is built and linked as the release does, its -X list included,
-      # through .github/scripts/release-build-legion.sh's `link` mode: a compile error on one
+      # through .github/scripts/release-build-legion.sh's link mode: a compile error on one
       # platform, or an -X the linker refuses, fails the pull request rather than the release after
       # the merge. It runs when the go_notices filter matches (a Go package it loads, a module file,
       # a target list or the notices script changed), and whenever `changes` did not succeed.
