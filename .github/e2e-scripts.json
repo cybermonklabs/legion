@@ -425,7 +425,7 @@
     },
     {
       "script": "claude-backend-tmux.sh",
-      "needs": "a devbox: tmux, a real Claude Code and Oh My Pi on a model route (LEGION_E2E_MODEL_ROUTE, with a gateway or a key file), and the smoke repository"
+      "needs": "a devbox: tmux, docker (or, with none, legion-testpg, psql and go run's nats-server), Claude Code on PATH (or, with none, npm and the /opt/legion/claude-code pin it installs), Oh My Pi on a model route (LEGION_E2E_MODEL_ROUTE, with a gateway or a key file), and the smoke repository"
     },
     {
       "script": "clean-session-stop-tmux.sh",

@@ -54,6 +54,14 @@
 # this shell), and the smoke repository
 # sjawhar/legion-smoke, where the implementer pushes a branch and opens a pull request from it,
 # which the teardown closes.
+# Postgres and NATS are docker containers where docker is on PATH. Where it is not, as in a Legion
+# issue pod, Postgres is a private cluster of the pod's legion-testpg in the run's work directory,
+# on a loopback port the kernel picked, for the user legion_e2ecc with no password, and NATS is a
+# `go run` of the nats-server release packages/envoy/go.mod pins (start_postgres, start_nats); the
+# teardown stops each of them (stop_rig_services). A host with neither docker nor legion-testpg is
+# refused. Where claude is not on PATH, the run installs the Claude Code /opt/legion/claude-code
+# pins, with `npm ci` from that directory's lockfile into its own work directory, as an issue pod's
+# own Claude launch installs it, and runs that binary (resolve_claude_code).
 set -Eeuo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -89,6 +97,21 @@ repo="sjawhar/legion-smoke"
 claude_model=claude-sonnet-5
 pg_container="legion-e2ecc-pg-$$"
 nats_container="legion-e2ecc-nats-$$"
+# What start_postgres and start_nats started, whichever of their two ways ran: pg_url is the
+# Postgres server's URL with no database, the one place both DSNs the run writes are built from
+# (write_legion_config, start_dispatch); testpg_dir is legion-testpg's data directory and nats_pid
+# the `go run` of nats-server, each set only when this run started it; rig_postgres and rig_nats
+# say in the rig's note which ran.
+pg_url=
+testpg_dir=
+nats_pid=
+nats_version=
+rig_postgres=
+rig_nats=
+# The directory whose package.json and package-lock.json pin the Claude Code a run with no claude on
+# PATH installs (resolve_claude_code): the worker image's, which an issue pod's own Claude launch
+# installs from too.
+claude_code_pin=/opt/legion/claude-code
 daemon_pid=
 dispatch_pid=
 listener_pid=
@@ -180,8 +203,10 @@ cleanup() {
   stop_pid "$dispatch_identity_issuer_pid"
   stop_pid "$daemon_keeper_pid"
   TMUX_TMPDIR="$work/tmux" tmux -L "legion-$ptoken" kill-server >/dev/null 2>&1 || true
+  # Before the sweep: legion-testpg's server carries the run's mark, and the sweep's SIGKILL would
+  # end it with no shutdown of its cluster.
+  stop_rig_services
   stop_marked_processes "$work" || true
-  docker rm -f -v "$pg_container" "$nats_container" >/dev/null 2>&1 || true
   collect_transcripts
   remove_run_branch
   rm -rf "$work/model-gateway-cache" || true
@@ -204,6 +229,121 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+# ---- the rig's Postgres and NATS, and the Claude Code it runs ------------------------------------
+# start_postgres and start_nats start the rig's Postgres and NATS, and stop_rig_services stops them;
+# each picks its way once, by whether docker is on PATH. With docker they are the containers this
+# run has always started. With none, as in a Legion issue pod, Postgres is a private cluster of the
+# pod's legion-testpg in $work and NATS a `go run` of nats-server. Either way start_postgres sets
+# pg_url, from which write_legion_config and start_dispatch build their DSNs.
+start_postgres() {
+  if command -v docker >/dev/null; then
+    docker run -d --name "$pg_container" --cpus 2 --memory 2g --mount type=tmpfs,destination=/var/lib/postgresql \
+      -e POSTGRES_USER=legion -e POSTGRES_PASSWORD="$(cat "$work/postgres-password")" -e POSTGRES_DB=dispatch \
+      -p "127.0.0.1::5432" mirror.gcr.io/pgvector/pgvector@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11 >/dev/null
+    port_pg=$(docker port "$pg_container" 5432/tcp | sed -n '1s/.*://p')
+    [ -n "$port_pg" ] || fail "docker assigned Postgres no host port"
+    until_true 60 "Postgres to accept TCP connections" docker exec "$pg_container" pg_isready -h 127.0.0.1 -p 5432 -U legion -d dispatch
+    docker exec "$pg_container" createdb -U legion legion
+    pg_url="postgres://legion:$(cat "$work/postgres-password")@127.0.0.1:$port_pg"
+    rig_postgres="container $pg_container"
+    return 0
+  fi
+  # legion-testpg serves exactly the port its DSN names and takes no socket the run could hold, so
+  # this port alone is picked free and let go of (lib/rig.sh's start_held says why every other one is
+  # held), right before the server binds it. The cluster's superuser is the OS user, which its
+  # pg_hba.conf rejects over TCP, so the DSN names a user of its own; and it carries no password,
+  # since legion-testpg refuses a DSN with one. The data directory is the run's, never the pod's
+  # (the default with LEGION_TESTPG_DIR unset), so the teardown stops this cluster and no other.
+  testpg_dir=$work/testpg
+  port_pg=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])') ||
+    fail "python3 could not pick a loopback port for legion-testpg's cluster"
+  pg_url="postgres://legion_e2ecc@127.0.0.1:$port_pg"
+  # shellcheck disable=SC2094 # legion-testpg writes this log in place; nothing here reads it
+  LEGION_TESTPG_DIR="$testpg_dir" LEGION_TESTPG_LOG="$evidence/logs/postgres.log" LEGION_TEST_PG_DSN="$pg_url/legion?sslmode=disable" \
+    legion-testpg ensure >>"$evidence/logs/postgres.log" 2>&1 ||
+    fail "legion-testpg could not serve the run's Postgres from $testpg_dir; see $evidence/logs/postgres.log"
+  psql -X -w -tAq "$pg_url/legion?sslmode=disable" -c 'create database dispatch' >>"$evidence/logs/postgres.log" 2>&1 ||
+    fail "could not create the dispatch database on legion-testpg's cluster; see $evidence/logs/postgres.log"
+  rig_postgres="legion-testpg's cluster in $testpg_dir as legion_e2ecc"
+}
+
+start_nats() {
+  if command -v docker >/dev/null; then
+    # shellcheck source-path=SCRIPTDIR source=lib/nats-image.sh
+    . "$root/scripts/e2e/lib/nats-image.sh"
+    docker run -d --name "$nats_container" --cpus 1 --memory 512m -p "127.0.0.1::4222" "$nats_image" -js >/dev/null
+    port_nats=$(docker port "$nats_container" 4222/tcp | sed -n '1s/.*://p')
+    [ -n "$port_nats" ] || fail "docker assigned NATS no host port"
+    until_true 60 "NATS to be ready" sh -c "docker logs '$nats_container' 2>&1 | grep -q 'Server is ready'"
+    rig_nats="container $nats_container ($nats_image)"
+    return 0
+  fi
+  # The release packages/envoy/go.mod pins, which Envoy and Dispatch are built and tested against
+  # and which lib/nats-image.sh's image carries. go run builds it first, which from a cold module
+  # cache took 39 s, so its wait is five times the container's. Its port is the kernel's own pick
+  # (-p -1), read back from the line the server logs once it listens (lib/rig.sh's report_port).
+  # GOTMPDIR keeps go run's build in $work: the teardown ends go with SIGKILL (stop_tree), which
+  # leaves that build where go put it.
+  nats_version=$(go -C "$root/packages/envoy" list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2) ||
+    fail "go list could not read the nats-server version packages/envoy/go.mod pins"
+  [ -n "$nats_version" ] || fail "go list read no nats-server version from packages/envoy/go.mod"
+  mkdir -p "$work/nats-store" "$work/go-tmp"
+  GOTMPDIR="$work/go-tmp" start_process nats go run "github.com/nats-io/nats-server/v2@$nats_version" -js -a 127.0.0.1 -p -1 -sd "$work/nats-store"
+  await_start nats "$nats_pid" 300 "NATS (go run of nats-server $nats_version) to be ready" grep -q 'Server is ready' "$evidence/logs/nats.log"
+  port_nats=$(report_port "$evidence/logs/nats.log" 'Listening for client connections on [^ ]*:') ||
+    fail "the nats-server logged no client port; see $evidence/logs/nats.log"
+  rig_nats="go run of nats-server $nats_version"
+}
+
+# stop_rig_services is the teardown's stop of what start_postgres and start_nats started, best
+# effort as the rest of cleanup is.
+stop_rig_services() {
+  if command -v docker >/dev/null; then
+    docker rm -f -v "$pg_container" "$nats_container" >/dev/null 2>&1 || true
+    return 0
+  fi
+  # Only with the run's own directory named: with LEGION_TESTPG_DIR unset, legion-testpg stops the
+  # pod's own server. The stop is pg_ctl's fast one, waited for.
+  if [ -n "$testpg_dir" ]; then
+    LEGION_TESTPG_DIR="$testpg_dir" legion-testpg stop >>"$evidence/logs/postgres.log" 2>&1 ||
+      printf "legion-testpg could not stop the run's Postgres in %s; see %s\n" "$testpg_dir" "$evidence/logs/postgres.log" >&2
+  fi
+  stop_tree "$nats_pid" || true
+}
+
+# resolve_claude_code sets claude_bin, the Claude Code the run runs: the claude on PATH, and with
+# none, as in a Legion issue pod, the release $claude_code_pin pins, installed into $work as an
+# issue pod's own Claude launch installs it (claudeCodeBlock and claudeCodeCheckScript,
+# packages/daemon/internal/runtime/sandbox/plugins.go). The pin's package.json and
+# package-lock.json are copied in and `npm ci` runs no scripts, the lockfile's integrity hashes
+# verifying every tarball; the binary is the platform package's own executable, never
+# node_modules/.bin/claude, a placeholder only the skipped postinstall replaces; and its --version
+# must name the release package.json pins.
+resolve_claude_code() {
+  local dir=$work/claude-code platform want printed got
+  if command -v claude >/dev/null; then
+    claude_bin=$(command -v claude)
+    return 0
+  fi
+  case $(uname -m) in
+    x86_64) platform=linux-x64 ;;
+    aarch64) platform=linux-arm64 ;;
+    *) fail "no claude is on PATH, and Claude Code has no Linux package for this machine, $(uname -m): the run installs linux-x64 on x86_64 and linux-arm64 on aarch64" ;;
+  esac
+  want=$(jq -er '.dependencies["@anthropic-ai/claude-code"] | strings' "$claude_code_pin/package.json") ||
+    fail "no claude is on PATH, and $claude_code_pin/package.json pins no @anthropic-ai/claude-code to install"
+  mkdir -p "$dir" "$work/npm-cache"
+  cp -- "$claude_code_pin/package.json" "$claude_code_pin/package-lock.json" "$dir/" ||
+    fail "could not copy $claude_code_pin/package.json and package-lock.json into $dir"
+  (cd "$dir" && npm ci --ignore-scripts --omit=dev --no-audit --no-fund --cache "$work/npm-cache") >"$evidence/logs/claude-code-install.log" 2>&1 ||
+    fail "npm ci of the Claude Code $claude_code_pin/package-lock.json pins into $dir failed; see $evidence/logs/claude-code-install.log"
+  claude_bin=$dir/node_modules/@anthropic-ai/claude-code-$platform/claude
+  printed=$("$claude_bin" --version 2>&1) || fail "the installed Claude Code $claude_bin --version failed: $printed"
+  read -r got _ <<<"$printed"
+  [ "$got" = "$want" ] ||
+    fail "the installed Claude Code $claude_bin --version printed '$printed', and $claude_code_pin/package.json pins $want"
+}
+
 # ---- the scratch services ------------------------------------------------------------------------
 # Each serves on a port the kernel chose, held from that choice until it serves on it (lib/rig.sh's
 # start_held); the daemon's by a keeper, so legion.yaml can name it before the daemon starts.
@@ -220,15 +360,14 @@ start_listener() {
 }
 
 start_dispatch() {
-  local dispatch_token envoy_token pg_password
+  local dispatch_token envoy_token
   dispatch_token=$(cat "$work/dispatch-token")
   envoy_token=$(cat "$work/envoy-token")
-  pg_password=$(cat "$work/postgres-password")
   mkdir -p "$work/dispatch-home"
   chmod 0700 "$work/dispatch-home"
   # HOME and XDG_CONFIG_HOME are the scratch home, so the server reads no envoy.json of the
   # operator's. They are the server's alone, set by its env, not the held-port helper's that runs it.
-  DATABASE_URL="postgres://legion:$pg_password@127.0.0.1:$port_pg/dispatch?sslmode=disable" \
+  DATABASE_URL="$pg_url/dispatch?sslmode=disable" \
     DISPATCH_AGENT_TOKEN="$dispatch_token" ENVOY_TOKEN="$envoy_token" \
     DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 \
     DISPATCH_LISTEN_HOST=127.0.0.1 NATS_URLS="nats://127.0.0.1:$port_nats" \
@@ -251,7 +390,7 @@ write_legion_config() {
   cat >"$work/legion.yaml" <<EOF
 project: $project
 port: $port_daemon
-postgres_dsn: postgres://legion:$(cat "$work/postgres-password")@127.0.0.1:$port_pg/legion?sslmode=disable
+postgres_dsn: $pg_url/legion?sslmode=disable
 state_dir: $state
 operator_token_file: $work/operator-token
 omp_invocation: mise x $pin -- omp
@@ -619,7 +758,16 @@ if [ "$model_route" = key-file ]; then
     fail "LEGION_E2E_ANTHROPIC_KEY_FILE names $agent_key_file, which is not a readable file"
 fi
 refuse_leftovers legion-e2ecc
-for tool in go docker jq curl python3 tmux bun mise gh jj claude; do command -v "$tool" >/dev/null || fail "$tool is required"; done
+for tool in go jq curl python3 tmux bun mise gh jj; do command -v "$tool" >/dev/null || fail "$tool is required"; done
+# docker and claude each have a second way, which needs tools of its own (start_postgres,
+# start_nats, resolve_claude_code).
+if ! command -v docker >/dev/null; then
+  command -v legion-testpg >/dev/null ||
+    fail "neither docker nor legion-testpg is on PATH: the rig's Postgres and NATS are docker containers, or, with no docker, a cluster of legion-testpg's and a go run of nats-server"
+  command -v psql >/dev/null || fail "psql is required with no docker: it creates the dispatch database on legion-testpg's cluster"
+fi
+command -v claude >/dev/null || command -v npm >/dev/null ||
+  fail "neither claude nor npm is on PATH: with no claude the run installs the Claude Code $claude_code_pin pins with npm ci"
 command -v agent-secrets >/dev/null || fail "agent-secrets, the secrets broker's client the implement App's token_command runs, is required"
 [ "$model_route" != gateway ] || command -v hawk-token >/dev/null || fail "hawk-token is required under LEGION_E2E_MODEL_ROUTE=gateway"
 (umask 077 && tr -d '[:space:]' <"$key_file" >"$work/claude-model-key")
@@ -652,7 +800,7 @@ bun_running=$(bun --version 2>/dev/null | tr -d '[:space:]') || bun_running=
 [ "$bun_running" = "$bun_pin" ] ||
   fail "refusing to run under Bun ${bun_running:-<no version>}: .bun-version pins $bun_pin, and the run builds claude-envoy with packages/claude-envoy/scripts/build.ts, whose bundler output depends on the exact Bun build (LEGION-568). Put the pinned Bun first on PATH ($(command -v bun) is the one found)"
 read_app_logins
-claude_bin=$(command -v claude)
+resolve_claude_code
 # The program the run's Claude Code runs: claude_bin when it is the program itself, and otherwise,
 # for a wrapper such as a devbox's dotfiles claude, the first claude on PATH that is (first_native,
 # lib/process-tree.sh), the one that wrapper hands the call to. claude_ready knows the agent by it;
@@ -700,19 +848,9 @@ chmod 0600 "$work"/*token "$work"/*-header "$work/postgres-password"
 (cd "$root/packages/envoy" && go build -o "$work/envoy-listener" ./cmd/listener && go build -o "$work/envoy-dispatch" ./cmd/dispatch)
 built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/legion" "$work/envoy-listener" "$work/envoy-dispatch") || fail "lib/built-from.sh could not say what the run built"
 while IFS= read -r line; do note "$line"; done <<<"$built"
-docker run -d --name "$pg_container" --cpus 2 --memory 2g --mount type=tmpfs,destination=/var/lib/postgresql \
-  -e POSTGRES_USER=legion -e POSTGRES_PASSWORD="$(cat "$work/postgres-password")" -e POSTGRES_DB=dispatch \
-  -p "127.0.0.1::5432" mirror.gcr.io/pgvector/pgvector@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11 >/dev/null
-port_pg=$(docker port "$pg_container" 5432/tcp | sed -n '1s/.*://p')
-[ -n "$port_pg" ] || fail "docker assigned Postgres no host port"
-until_true 60 "Postgres to accept TCP connections" docker exec "$pg_container" pg_isready -h 127.0.0.1 -p 5432 -U legion -d dispatch
-docker exec "$pg_container" createdb -U legion legion
-# shellcheck source-path=SCRIPTDIR source=lib/nats-image.sh
-. "$root/scripts/e2e/lib/nats-image.sh"
-docker run -d --name "$nats_container" --cpus 1 --memory 512m -p "127.0.0.1::4222" "$nats_image" -js >/dev/null
-port_nats=$(docker port "$nats_container" 4222/tcp | sed -n '1s/.*://p')
-[ -n "$port_nats" ] || fail "docker assigned NATS no host port"
-until_true 60 "NATS to be ready" sh -c "docker logs '$nats_container' 2>&1 | grep -q 'Server is ready'"
+start_postgres
+start_nats
+note "Postgres: $rig_postgres, on 127.0.0.1:$port_pg; NATS: $rig_nats, on 127.0.0.1:$port_nats"
 dispatch_identity_start
 start_listener
 start_dispatch
