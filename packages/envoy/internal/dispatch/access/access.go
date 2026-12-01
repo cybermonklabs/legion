@@ -126,7 +126,7 @@ func ViewerFlag(viewerParam, flag string) string {
 func ViewerPerson(viewerParam string) string { return viewerParam + "::jsonb->>'person'" }
 
 // visibilityArgument is the visibility argument's shape: an empty person or session is null, so
-// a comparison with it is null and passes no row, and sees is never null.
+// a comparison with it is null and passes no row, and sees and lists are never null.
 type visibilityArgument struct {
 	Person  *string  `json:"person"`
 	Session *string  `json:"session"`
@@ -134,14 +134,15 @@ type visibilityArgument struct {
 	All     bool     `json:"all"`
 	Sees    []string `json:"sees"`
 	Private bool     `json:"private"`
+	Lists   []string `json:"lists"`
 }
 
-// VisibilityArgument is viewer as the visibility argument a statement binds as jsonb for the
-// clauses above and below: its person and session (null where it names none), whether it is open
-// and whether it is the server's own (all), the projects it sees, and whether any project is
-// private.
+// VisibilityArgument is viewer as the visibility argument a statement binds as jsonb for every
+// clause of this file: its person and session (null where it names none), whether it is open and
+// whether it is the server's own (all), the projects it sees, whether any project is private, and
+// the projects its credential's list names (Viewer.Lists, which ListsClause reads).
 func VisibilityArgument(viewer model.Viewer) []byte {
-	argument := visibilityArgument{Open: viewer.Open, All: viewer.All, Sees: viewer.Sees, Private: viewer.AnyPrivate}
+	argument := visibilityArgument{Open: viewer.Open, All: viewer.All, Sees: viewer.Sees, Private: viewer.AnyPrivate, Lists: viewer.Lists}
 	if viewer.Person != "" {
 		argument.Person = &viewer.Person
 	}
@@ -151,7 +152,10 @@ func VisibilityArgument(viewer model.Viewer) []byte {
 	if argument.Sees == nil {
 		argument.Sees = []string{}
 	}
-	// Strings, booleans and a list of strings: json.Marshal has nothing here to fail on.
+	if argument.Lists == nil {
+		argument.Lists = []string{}
+	}
+	// Strings, booleans and lists of strings: json.Marshal has nothing here to fail on.
 	encoded, _ := json.Marshal(argument)
 	return encoded
 }

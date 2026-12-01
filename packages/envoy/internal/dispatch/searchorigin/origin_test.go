@@ -110,11 +110,11 @@ func TestFromRouteNamesItsRouteTheCallerAndTheUserAgent(t *testing.T) {
 	}
 }
 
-// A run's tool reaches the search routes in process, as the run's user and with no User-Agent
-// (api's routeCall), with the run's answerer origin on that request's context (WithAnswerer).
-// FromRoute answers that origin: the answerer, with the caller and the client of the request that
-// asked, not the route the call reached nor the caller it reached it as. The same in-process call
-// without it names its route and its own caller.
+// A caller that reaches a search route in process for an answer run carries the run's answerer
+// origin on that request's context (WithAnswerer), the request being the run's user's and sending
+// no User-Agent. FromRoute answers that origin: the answerer, with the caller and the client of
+// the request that asked, not the route the call reached nor the caller it reached it as. The same
+// in-process call without it names its route and its own caller.
 func TestFromRoutePrefersTheAnswererOriginItsContextCarries(t *testing.T) {
 	asked := served(request(http.MethodPost, "/api/v1/going/runs", "dispatch/1.4.0 (example-plugin)"),
 		accesslog.KindToken, "ada@example.com", searchorigin.ForAnswerRun)

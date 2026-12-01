@@ -195,3 +195,21 @@ func Units16(text string) int {
 	}
 	return units
 }
+
+// HeadUnits16 is text's first bound UTF-16 units, counted as Units16 counts them, of whole
+// characters alone, so a character whose UTF-16 form is a surrogate pair is kept whole or not at
+// all, and cut says it left some of text out. A combining sequence can still be cut in two.
+func HeadUnits16(text string, bound int) (head string, cut bool) {
+	// A character never takes more UTF-16 units than UTF-8 bytes, so a text within bound in
+	// bytes is within it in units.
+	if len(text) <= bound {
+		return text, false
+	}
+	units := 0
+	for index, r := range text {
+		if units += utf16.RuneLen(r); units > bound {
+			return text[:index], true
+		}
+	}
+	return text, false
+}

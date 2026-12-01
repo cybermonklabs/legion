@@ -53,7 +53,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"<RFC3339 time>,<id>, the searched_at and id of an item a page answered: after keeps the records " +
 			"searched after that item, oldest first, and before those searched before it, newest first where " +
 			"no after is given; with neither, the records come oldest first. An after or a before that is no " +
-			"time and id, and an after above the newest record, are 400 POSITION_INVALID naming the parameter " +
+			"time and id, and an after above the newest record the caller may see, are 400 POSITION_INVALID naming the parameter " +
 			"and searched_at,id (400 INVALID_QUERY at /api/v1). limit 1 to 500 (default 100) and offset; total " +
 			"the exact count of the records the window and the filters keep, whatever the position. searched_at " +
 			"is when the search began, and its record is stored once it has answered, up to " +

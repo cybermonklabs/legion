@@ -401,7 +401,7 @@ func TestTheSearchRecordsRouteKeepsWhatEachFilterNames(t *testing.T) {
 // reads those two with all four, and the deleted comment by its rank alone, as everyone does: it
 // is gone. Carol, a restricted member whom SEEN's access list names, does not read the record at
 // all, since it names no project, and the page's total does not count it.
-func TestAReaderSeesEveryRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
+func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
 	ctx := context.Background()
@@ -546,7 +546,8 @@ func TestAReaderSeesEveryRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 // name SEEN; and one of a session that acted in HIDDEN, whose filters name SEEN. Carol, a
 // restricted member whom SEEN's access list names, so sees SEEN, reads none of the four, and a
 // total of 0. Alice, an open member who owns HIDDEN, reads the first two with their words, and a
-// total that counts every record she reads.
+// total that counts every record she reads. An after at the first of the four reads for alice and
+// is refused 400 POSITION_INVALID for carol, since the after check counts only what she may see.
 func TestASearchRecordIsListedOnlyToAReaderWhoMaySeeIt(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
@@ -604,6 +605,16 @@ func TestASearchRecordIsListedOnlyToAReaderWhoMaySeeIt(t *testing.T) {
 	if answer.Total == nil || *answer.Total != len(answer.Items) {
 		t.Errorf("alice reads %d records and a total of %s, want the total to count each", len(answer.Items), searchRecordsTotal(answer))
 	}
+
+	// The after check counts only what its reader may see: an after at the first of the four
+	// records names a record alice may read and none carol may, so it reads for alice and is
+	// refused for carol, who learns nothing of when a search she may not see was made.
+	first := oneSearchRecord(t, database, "id = $1::uuid", ids[0])
+	afterFirst := window + "&" + url.Values{"after": {first.SearchedAt.UTC().Format(time.RFC3339Nano) + "," + ids[0]}}.Encode()
+	if response := dispatchRequest(t, handler, http.MethodGet, afterFirst, nil, "alice"); response.Code != http.StatusOK {
+		t.Errorf("alice's read after the first record answered %d %s, want 200", response.Code, response.Body.String())
+	}
+	requireOpenedHitRefused(t, "carol's read after the first record", dispatchRequest(t, handler, http.MethodGet, afterFirst, nil, carol), apicode.PositionInvalid)
 }
 
 // A search names every project it names, though its record keeps only the first ten of them:

@@ -706,7 +706,12 @@ var routesNoSeedAnswers = map[string]string{
 // request that names nothing.
 func routeProbeQueries(owned crossProject) map[string]string {
 	spec := "dispatch://" + owned.issue + "/spec"
+	// The search records' window, which the read requires: the hour on each side of the probe,
+	// so the records of the probe's own searches above are in it.
+	now := time.Now().UTC()
+	searchedWindow := url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
 	return map[string]string{
+		"GET /api/v1/search-records":       searchedWindow,
 		"GET /api/v1/search":               url.Values{"q": {"project"}}.Encode(),
 		"GET /api/v1/search/results":       url.Values{"q": {"project"}}.Encode(),
 		"GET /api/v1/references":           url.Values{"to": {"dispatch://" + owned.issue}}.Encode(),
@@ -732,6 +737,7 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v2/nodes":             url.Values{"person": {"alice"}}.Encode(),
 		"GET /api/v2/known-sessions":    url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
 		"GET /api/v2/deploys":           url.Values{"repo": {owned.deployRepo}}.Encode(),
+		"GET /api/v2/search-records":    searchedWindow,
 	}
 }
 

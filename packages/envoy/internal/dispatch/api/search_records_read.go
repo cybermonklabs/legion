@@ -314,16 +314,16 @@ func (s *server) listSearchRecords(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if after != nil {
-		if err := s.searchRecordsReach(r, *query.After, *after); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
 	viewer, err := access.Resolve(r.Context(), s.deps.Store.Pool, caller)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if after != nil {
+		if err := s.searchRecordsReach(r, *query.After, *after, viewer); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	records, total, err := s.pageOfSearchRecords(r.Context(), query, after, before, viewer)
 	if err != nil {
@@ -337,15 +337,17 @@ func (s *server) listSearchRecords(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, newPage(records, total, query.pageQuery))
 }
 
-// searchRecordsReach refuses an after above the newest record, which names no record the store
-// holds at or after it, naming after and the position's field: the code positionRefusalCode
-// names on r's version. Every record counts, whatever the window and the filters keep, as the
-// dismissed threads' after counts every dismissal (dismissedAfterWritten).
-func (s *server) searchRecordsReach(r *http.Request, raw string, after searchedPosition) error {
+// searchRecordsReach refuses an after above the newest record viewer may see, which names no
+// record it could read at or after it, naming after and the position's field: the code
+// positionRefusalCode names on r's version. Every record the reader may see counts, whatever the
+// window and the filters keep (searchRecordSeenSQL), and no other, so a record the reader may not
+// see decides nothing here either, as the dismissed threads' after counts the caller's own
+// dismissals alone (dismissedAfterWritten).
+func (s *server) searchRecordsReach(r *http.Request, raw string, after searchedPosition, viewer model.Viewer) error {
 	var reached bool
 	if err := s.deps.Store.Pool.QueryRow(r.Context(),
-		`select exists (select 1 from search_records where (searched_at, id) >= ($1, $2::uuid))`,
-		after.at, after.id).Scan(&reached); err != nil {
+		`select exists (select 1 from search_records r where (r.searched_at, r.id) >= ($1, $2::uuid) and `+searchRecordSeenSQL("r", "$3")+`)`,
+		after.at, after.id, access.VisibilityArgument(viewer)).Scan(&reached); err != nil {
 		return fmt.Errorf("read the newest search record: %w", err)
 	}
 	if !reached {
@@ -356,11 +358,11 @@ func (s *server) searchRecordsReach(r *http.Request, raw string, after searchedP
 }
 
 // searchRecordsKept is the predicate over a search_records row, r, of the records a read keeps:
-// inside the window ($1 and $2) and every filter it names ($3 to $9), each left out as a null or,
-// for real_callers, false, and seen by the reader its visibility argument $16 binds
-// (searchRecordSeenSQL).
-var searchRecordsKept = `($1::timestamptz is null or r.searched_at >= $1)
-	and ($2::timestamptz is null or r.searched_at < $2)
+// inside the window ($1 and $2, which the read requires, searchRecordsWindowFits), every filter it
+// names ($3 to $9), each left out as a null or, for real_callers, false, and seen by the reader its
+// visibility argument $16 binds (searchRecordSeenSQL).
+var searchRecordsKept = `r.searched_at >= $1::timestamptz
+	and r.searched_at < $2::timestamptz
 	and ($3::text is null or r.caller_kind = $3)
 	and ($4::text is null or starts_with(r.client, $4))
 	and ($5::text is null or r.source = $5)

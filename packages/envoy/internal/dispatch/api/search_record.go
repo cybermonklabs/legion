@@ -7,13 +7,13 @@ import (
 	"log/slog"
 	"net/http"
 	"time"
-	"unicode/utf16"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -266,10 +266,10 @@ func (t *searchTrace) recordID() string {
 }
 
 // take records that runSearch took the search, from origin, with parameters' words, filters and
-// page, the words as a record keeps them (searchRecordWords).
-// The filters need nothing of the kind: the record stores them as JSON, json.Marshal makes bytes
-// that are not UTF-8 U+FFFD itself, and each filter's text is a value the search's own parsing has
-// held to a pattern or a set of values (a project key, an issue status, an actor id).
+// page, the words as a record keeps them (searchRecordWords). The filters need no replacement of
+// the bytes a text column refuses: the record stores them as JSON, json.Marshal makes bytes that
+// are not UTF-8 U+FFFD itself, and each filter's text is a value the search's own parsing has held
+// to a pattern or a set of values (a project key, an issue status, an actor id).
 func (t *searchTrace) take(origin searchorigin.Origin, parameters searchParameters) {
 	if t == nil {
 		return
@@ -291,27 +291,14 @@ func (t *searchTrace) take(origin searchorigin.Origin, parameters searchParamete
 // replaced by U+FFFD), as the origin keeps its caller id and client (searchorigin), and such a
 // search, whatever it answers, stores its record.
 //
-// It keeps the first contracts.SearchQueryMax UTF-16 units of them, whole characters alone, so a
-// character whose UTF-16 form is a surrogate pair is kept whole or not at all, and answers true
-// where that left some out. A route's words are never longer, since the route refuses longer ones,
-// but an answerer search's can be: a question holds up to contracts.GoingWordsMax units, and the
-// model's later queries have no bound. The cut keeps every record within its 9,000 bytes
-// (TestTheWorstSearchRecordRowFitsNineThousandBytes) and changes nothing the search ran or
-// answered.
+// It keeps the first contracts.SearchQueryMax UTF-16 units of them, whole characters alone
+// (itemblocks.HeadUnits16), and answers true where that left some out. A route's words are never
+// longer, since the route refuses longer ones, but an answerer search's can be: a question holds
+// up to contracts.GoingWordsMax units, and the model's later queries have no bound. The cut keeps
+// every record within its 9,000 bytes (TestTheWorstSearchRecordRowFitsNineThousandBytes) and
+// changes nothing the search ran or answered.
 func searchRecordWords(written string) (words string, cut bool) {
-	words = text.StorableReplacement(written)
-	// A character never takes more UTF-16 units than UTF-8 bytes, so words within the bound in
-	// bytes are within it in units.
-	if len(words) <= contracts.SearchQueryMax {
-		return words, false
-	}
-	units := 0
-	for index, r := range words {
-		if units += utf16.RuneLen(r); units > contracts.SearchQueryMax {
-			return words[:index], true
-		}
-	}
-	return words, false
+	return itemblocks.HeadUnits16(text.StorableReplacement(written), contracts.SearchQueryMax)
 }
 
 // searchStepClock times one step of a search from its start (searchTrace.start) to its end.

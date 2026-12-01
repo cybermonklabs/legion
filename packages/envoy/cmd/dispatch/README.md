@@ -6504,7 +6504,7 @@ Each item below names a path with its method and identity, then its purpose.
   `{items, total, limit, offset}`, `limit` 1 to 500 (default 100), and `total` the exact count of the records the window and the filters keep, whatever the position.
   `from` and `to` are required and at most 24 hours apart; a request without both, or with a wider window, is `400 SEARCH_RECORDS_WINDOW_OVER_24_HOURS`.
   `after` and `before` are each `<RFC3339 time>,<id>`, the `searched_at` and `id` of an item a page answered: `after` keeps the records searched after it, oldest first, and `before` those searched before it, newest first where no `after` is given.
-  One that is no time and id, and an `after` above the newest record, are `400 INVALID_QUERY` here and `400 POSITION_INVALID` at `/api/v2/search-records`.
+  One that is no time and id, and an `after` above the newest record the caller may see, are `400 INVALID_QUERY` here and `400 POSITION_INVALID` at `/api/v2/search-records`; a record the caller may not see decides nothing here either.
   A read-only token that carries a cut is `403 AS_OF_TOKEN_NOT_SERVED`.
 
 - `/api/v1/search-records/{id}/opened-hits` (POST; cookie, trusted header, or bearer)
