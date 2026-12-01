@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
@@ -249,6 +250,90 @@ func TestTheReferenceTargetsETagHashesAMembersStatus(t *testing.T) {
 	if referenceTargetsETag([]model.ReferenceTarget{triaged}) == referenceTargetsETag([]model.ReferenceTarget{started}) {
 		t.Errorf("an answer whose issue is %q and one whose issue is %q share a tag", triaged.Status, started.Status)
 	}
+}
+
+// GET /api/v2/reference-targets answers each member as the v1 read does: a member naming an issue
+// that is not gone carries the issue's status, and every other member carries no key status at
+// all, a block, a comment, a document, and an issue nothing holds, which is gone. Its tag
+// (referenceTargetsV2ETag) hashes each member's status too: the same set, unchanged, is answered
+// 304 under the same tag, and the set whose issue moved to another status and nothing else is
+// answered the new status under a new tag. Nothing else in the set moved, so a tag that hashed no
+// status would tell a page holding it 304 for an answer that now draws the issue under another
+// status.
+func TestTheReferenceTargetsV2ReadAnswersAnIssuesStatusUnderATagThatMovesWithIt(t *testing.T) {
+	t.Parallel()
+	handler, _ := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	issue := createSpecIssue(t, handler, "CORE", "First paragraph.\n")
+	other := createReferenceAPIIssue(t, handler, "CORE")
+	if other.Status == "" || other.Status == "in_progress" {
+		t.Fatalf("a new issue's status is %q, want one that is neither empty nor the status the test moves it to", other.Status)
+	}
+	ids := blockIDsByText(t, handler, issue.PrimaryArtifactID)
+	if ids["First paragraph."] == "" {
+		t.Fatalf("the spec's blocks are %v, want the paragraph", ids)
+	}
+	block := "dispatch://" + issue.Key + "/spec#b-" + text.EncodeBlockID(ids["First paragraph."])
+	comment := createReferenceAPIComment(t, handler, other.Key, "A comment on the other issue.")
+	notes := uploadDocument(t, handler, "/api/v1/issues/"+other.Key, "notes.md", "A note.\n")
+
+	wanted := []model.ReferenceTarget{
+		{Ref: "dispatch://" + other.Key, Kind: "issue", Name: other.Title, Status: other.Status},
+		{Ref: "dispatch://" + issue.Key, Kind: "issue", Name: issue.Title, Status: issue.Status},
+		{Ref: block, Kind: "block", Name: "First paragraph."},
+		{Ref: "dispatch://" + other.Key + "/comment/" + comment.ID, Kind: "comment", Name: "A comment on the other issue."},
+		{Ref: "dispatch://" + other.Key + "/artifact/" + notes.Artifact.Slug, Kind: "artifact", Name: notes.Artifact.Name},
+		{Ref: "dispatch://CORE-999", Kind: "issue", Gone: true},
+	}
+	references := make([]string, len(wanted))
+	for index, want := range wanted {
+		references[index] = want.Ref
+	}
+	target := "/api/v2/reference-targets?" + url.Values{"ref": references}.Encode()
+	read := func(etag string) *httptest.ResponseRecorder {
+		t.Helper()
+		return listRead(t, handler, target, listReadOptions{etag: etag})
+	}
+	// requireMembers fails unless response answers one page of every member of wanted, in order.
+	requireMembers := func(response *httptest.ResponseRecorder, what string) {
+		t.Helper()
+		members := decodeBody[page[model.ReferenceTarget]](t, response)
+		if members.Total != len(wanted) || len(members.Items) != len(wanted) {
+			t.Fatalf("%s answered %#v, want one member per reference", what, members)
+		}
+		for index, want := range wanted {
+			if !reflect.DeepEqual(members.Items[index], want) {
+				t.Errorf("%s: %s answered %#v, want %#v", what, want.Ref, members.Items[index], want)
+			}
+		}
+	}
+
+	first := read("")
+	etag := listETagOf(t, first, "GET /api/v2/reference-targets")
+	requireMembers(first, "the first read")
+	for index, member := range decodeBody[page[map[string]any]](t, first).Items {
+		if _, carried := member["status"]; carried != (index < 2) {
+			t.Errorf("%s answered %v, want the key status on a member naming an issue that is not gone alone", wanted[index].Ref, member)
+		}
+	}
+	requireNotModified(t, read(etag), etag, "the unchanged set read under its tag")
+
+	started := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+other.Key, map[string]any{
+		"status": "in_progress",
+	}, "alice")
+	if started.Code != http.StatusOK {
+		t.Fatalf("start the other issue: status=%d body=%s", started.Code, started.Body.String())
+	}
+	moved := read(etag)
+	if moved.Code != http.StatusOK {
+		t.Fatalf("the set whose issue moved status, read under the tag before the move, answered status=%d body=%q, want the new answer under a new tag",
+			moved.Code, moved.Body.String())
+	}
+	if tag := listETagOf(t, moved, "the set whose issue moved status"); tag == etag {
+		t.Errorf("the set whose issue moved status kept the ETag %s", tag)
+	}
+	wanted[0].Status = "in_progress"
+	requireMembers(moved, "the set whose issue moved status")
 }
 
 // A set at the cap is read, one past it is refused naming the cap, and a reference the grammar
