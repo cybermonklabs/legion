@@ -3148,7 +3148,7 @@ test("a document ask links its project and document page", async () => {
   }
 });
 
-// R1: the same copy-link target everywhere. In the Inbox and the reading pane the document is
+// The same copy-link target everywhere. In the Inbox and the reading pane the document is
 // the row's own and the host passes no owner, and the ask read the answer leaves behind carries
 // none either, so the answered card drew no copy control at all.
 test("an answered project-document ask keeps its copy-link control", async () => {
@@ -3181,7 +3181,7 @@ test("an answered project-document ask keeps its copy-link control", async () =>
   }
 });
 
-// R2: the ask's `@` lists the same sessions the Conversation tab's composer lists, by the same
+// The ask's `@` lists the same sessions the Conversation tab's composer lists, by the same
 // rules. It read no collaborators, so the issue's Legion roles nobody is running were missing
 // from it while the composer under it on the same tab offered them.
 test("the ask's @ picker offers the issue's Not running roles", async () => {

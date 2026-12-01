@@ -572,7 +572,7 @@ export function AskBody({
   const rest = (
     <>
       {/* The one header every place draws an ask's fields through, on
-          the first line of root R34's row (dispatch://INFRA-5702 R15): the question's words, and
+          the first line of root R34's row: the question's words, and
           at the right end of their first line the kind, who asked and when, the state label and
           the copy control. */}
       <AskHeader
