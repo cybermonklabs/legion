@@ -472,6 +472,7 @@ const REMOVING_TOOLS: Readonly<Record<string, true>> = {
   dispatch_reject_suggestion: true,
   dispatch_remove_architecture_source: true,
   dispatch_remove_document: true,
+  dispatch_remove_spec_source: true,
   dispatch_resolve_ask: true,
   dispatch_resolve_comment: true,
   dispatch_unfollow: true,

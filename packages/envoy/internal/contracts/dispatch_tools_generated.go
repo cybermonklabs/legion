@@ -653,7 +653,9 @@ var DispatchTools = []DispatchTool{
 			{Name: "repo", Kind: ToolFieldString, Description: "The repository, owner/name, that add names or remove takes off; list takes none."},
 			{Name: "branch", Kind: ToolFieldString, Description: "The branch whose files The Spec of the repository is read from; add needs it."},
 		},
-		Example: json.RawMessage("{\"action\":\"add\",\"project\":\"CORE\",\"repo\":\"acme/app\",\"branch\":\"main\"}"),
+		Example:    json.RawMessage("{\"action\":\"add\",\"project\":\"CORE\",\"repo\":\"acme/app\",\"branch\":\"main\"}"),
+		Validation: "add names repo as owner/name and a branch; remove names repo alone; list names neither.",
+		Label:      ToolLabel{Kind: "write", Verb: "change", Present: "Changing the spec sources of {project}", Past: "Changed the spec sources of {project}"},
 	},
 	{
 		Name:        "dispatch_open_asks",
@@ -924,6 +926,47 @@ var DispatchTools = []DispatchTool{
 			{Method: "POST", Pattern: "/api/v1/projects/{key}/architecture-source/sync", Path: map[string]string{"key": "project"}},
 		},
 		Label: ToolLabel{Kind: "write", Verb: "sync", Present: "Syncing the first architecture source of {project}", Past: "Synced the first architecture source of {project}"},
+	},
+	{
+		Name:        "dispatch_list_project_spec_sources",
+		Description: "List one project's spec sources by repository: the repositories whose approved spec of The Spec the project holds, each with the branch it is read from and who named it. A project that names none answers [], and one that does not exist is 404.",
+		Arguments: []ToolField{
+			{Name: "project", Kind: ToolFieldString, Required: true, Description: "Project key, such as DSP."},
+		},
+		Example: json.RawMessage("{\"project\":\"DSP\"}"),
+		Routes: []ToolRoute{
+			{Method: "GET", Pattern: "/api/v1/projects/{key}/spec-sources", Path: map[string]string{"key": "project"}},
+		},
+		Label: ToolLabel{Kind: "read", Verb: "list", Present: "Listing the spec sources of {project}", Past: "Listed the spec sources of {project}", Count: "source"},
+	},
+	{
+		Name:        "dispatch_save_spec_source",
+		Description: "Name a repository a spec source of a project, the repository whose approved spec of The Spec the project holds, or move a source to another branch, after Dispatch proves its GitHub App can read the repository and that the branch is the name of one of its branches. A repository the App cannot read, a missing branch, a commit SHA, a relative ref (main~1, HEAD) or a refs/ path is 409 SOURCE_ACCESS, and nothing is written. A source stays on until it is removed. A move to another branch can take the repository's issues out of the person gate, so it needs the person scope (403 OAUTH_SCOPE_REQUIRED otherwise); naming a new source, or saving one on the branch it has, needs none. A project that does not exist is 404. Undo does not change it back: change the setting again to put it back.",
+		Arguments: []ToolField{
+			{Name: "project", Kind: ToolFieldString, Required: true, Description: "Project key, such as DSP."},
+			{Name: "owner", Kind: ToolFieldString, Required: true, Description: "The GitHub owner of the repository, such as acme."},
+			{Name: "repo", Kind: ToolFieldString, Required: true, Description: "The repository's name without its owner, such as infra."},
+			{Name: "branch", Kind: ToolFieldString, Required: true, Description: "The branch whose files The Spec of the repository is read from.", Min: new(float64(1))},
+		},
+		Example: json.RawMessage("{\"project\":\"DSP\",\"owner\":\"acme\",\"repo\":\"infra\",\"branch\":\"main\"}"),
+		Routes: []ToolRoute{
+			{Method: "PUT", Pattern: "/api/v1/projects/{key}/spec-sources/{owner}/{repo}", Path: map[string]string{"key": "project", "owner": "owner", "repo": "repo"}, Body: []string{"branch"}},
+		},
+		Label: ToolLabel{Kind: "write", Verb: "save", Present: "Saving {owner}/{repo} as a spec source of {project}", Past: "Saved {owner}/{repo} as a spec source of {project}"},
+	},
+	{
+		Name:        "dispatch_remove_spec_source",
+		Description: "Remove a repository from a project's spec sources. A removal can take the repository's issues out of the person gate, so it needs the person scope: a credential without it, such as the shared token, is 403 OAUTH_SCOPE_REQUIRED. 404 SOURCE_NOT_FOUND when the repository is no spec source of the project. Undo does not bring the source back.",
+		Arguments: []ToolField{
+			{Name: "project", Kind: ToolFieldString, Required: true, Description: "Project key, such as DSP."},
+			{Name: "owner", Kind: ToolFieldString, Required: true, Description: "The GitHub owner of the repository, such as acme."},
+			{Name: "repo", Kind: ToolFieldString, Required: true, Description: "The repository's name without its owner, such as infra."},
+		},
+		Example: json.RawMessage("{\"project\":\"DSP\",\"owner\":\"acme\",\"repo\":\"infra\"}"),
+		Routes: []ToolRoute{
+			{Method: "DELETE", Pattern: "/api/v1/projects/{key}/spec-sources/{owner}/{repo}", Path: map[string]string{"key": "project", "owner": "owner", "repo": "repo"}},
+		},
+		Label: ToolLabel{Kind: "write", Verb: "remove", Present: "Removing the spec source {owner}/{repo} from {project}", Past: "Removed the spec source {owner}/{repo} from {project}"},
 	},
 	{
 		Name:        "dispatch_list_default_assignees",

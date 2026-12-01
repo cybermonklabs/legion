@@ -3844,6 +3844,12 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_spec_source",
+    label: {
+      kind: "write",
+      verb: "change",
+      present: "Changing the spec sources of {project}",
+      past: "Changed the spec sources of {project}",
+    },
     example: { action: "add", project: "CORE", repo: "acme/app", branch: "main" },
     description:
       "Name, list or remove the spec sources of a project: the repositories whose approved spec it holds. " +

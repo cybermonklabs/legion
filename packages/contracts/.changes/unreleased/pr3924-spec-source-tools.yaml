@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The `dispatch_list_project_spec_sources`, `dispatch_save_spec_source` and
+  `dispatch_remove_spec_source` specs list, name and remove the spec sources of a project, each
+  through its own route: `GET /api/v1/projects/{key}/spec-sources`, and the `PUT` (with `branch`)
+  and the `DELETE` of `/api/v1/projects/{key}/spec-sources/{owner}/{repo}`. Each binds its route,
+  so the `dispatch` command serves them as `dispatch list-project-spec-sources`,
+  `dispatch save-spec-source` and `dispatch remove-spec-source`, and the command bar offers all
+  three in place of `dispatch_spec_source`, which it does not offer.

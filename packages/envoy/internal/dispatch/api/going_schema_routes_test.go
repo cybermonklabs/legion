@@ -524,6 +524,7 @@ var goingSchemaFresh = map[string][]string{
 	"dispatch_review":                     {"issue"},
 	"dispatch_result":                     {"result"},
 	"dispatch_remove_architecture_source": {"source"},
+	"dispatch_remove_spec_source":         {"specSource"},
 	"dispatch_unset_legion_daemon":        {"daemon"},
 	"dispatch_edit_session_group":         {"group"},
 	"dispatch_delete_session_group":       {"group"},
@@ -594,6 +595,8 @@ func (s *goingSchemaSeed) items(tool string) goingSchemaItemsOf {
 			s.newEditable(&items)
 		case "source":
 			s.rig.fixture(s.t, "alice", http.MethodPut, "/api/v1/projects/DEMO/architecture-sources/acme/wide", map[string]any{"branch": "main"})
+		case "specSource":
+			s.rig.fixture(s.t, "alice", http.MethodPut, "/api/v1/projects/DEMO/spec-sources/acme/arch", map[string]any{"branch": "main"})
 		case "daemon":
 			s.rig.fixture(s.t, "alice", http.MethodPut, "/api/v1/projects/DEMO/legion/daemon", map[string]any{"state_url": "https://legion.example.com"})
 		default:

@@ -11,5 +11,6 @@ package going
 // name, with the reason: code, a refusal of a call that names it and a reviewer read it, and no
 // tool spec or prompt the model is given says it.
 var UnofferedTools = map[string]string{
-	"dispatch_api": "sends generic requests by path; the command bar uses the tool for each route instead",
+	"dispatch_api":         "sends generic requests by path; the command bar uses the tool for each route instead",
+	"dispatch_spec_source": "names, lists or removes a project's spec sources by an action; the command bar uses the tool for each route instead",
 }

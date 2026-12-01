@@ -1938,6 +1938,22 @@
     }
   },
   {
+    "name": "dispatch_list_project_spec_sources",
+    "description": "List one project's spec sources by repository: the repositories whose approved spec of The Spec the project holds, each with the branch it is read from and who named it. A project that names none answers [], and one that does not exist is 404.",
+    "arguments": {
+      "properties": {
+        "project": {
+          "description": "Project key, such as DSP.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "project"
+      ],
+      "type": "object"
+    }
+  },
+  {
     "name": "dispatch_list_repo_mappings",
     "description": "List the GitHub repository to project mappings as the last release left them, each with whether it was its project's default and the name it was renamed to. Nothing changes them any more, and Dispatch finds no project from a repository: a project's default repository is the one dispatch set-default-repository sets.",
     "arguments": {
@@ -3094,6 +3110,32 @@
     }
   },
   {
+    "name": "dispatch_remove_spec_source",
+    "description": "Remove a repository from a project's spec sources. A removal can take the repository's issues out of the person gate, so it needs the person scope: a credential without it, such as the shared token, is 403 OAUTH_SCOPE_REQUIRED. 404 SOURCE_NOT_FOUND when the repository is no spec source of the project. Undo does not bring the source back.",
+    "arguments": {
+      "properties": {
+        "owner": {
+          "description": "The GitHub owner of the repository, such as acme.",
+          "type": "string"
+        },
+        "project": {
+          "description": "Project key, such as DSP.",
+          "type": "string"
+        },
+        "repo": {
+          "description": "The repository's name without its owner, such as infra.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "project",
+        "owner",
+        "repo"
+      ],
+      "type": "object"
+    }
+  },
+  {
     "name": "dispatch_rename_document",
     "description": "Rename a document. Its id and its versions stay. Dispatch refuses to rename an issue's spec or an uploaded file or picture, and refuses a name another document of the same owner holds or one that would make the document a role document such as plan.md. Undo does not rename it back: rename it again.",
     "arguments": {
@@ -3459,6 +3501,37 @@
       "properties": {
         "branch": {
           "description": "The branch the model is imported from.",
+          "type": "string"
+        },
+        "owner": {
+          "description": "The GitHub owner of the repository, such as acme.",
+          "type": "string"
+        },
+        "project": {
+          "description": "Project key, such as DSP.",
+          "type": "string"
+        },
+        "repo": {
+          "description": "The repository's name without its owner, such as infra.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "project",
+        "owner",
+        "repo",
+        "branch"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "dispatch_save_spec_source",
+    "description": "Name a repository a spec source of a project, the repository whose approved spec of The Spec the project holds, or move a source to another branch, after Dispatch proves its GitHub App can read the repository and that the branch is the name of one of its branches. A repository the App cannot read, a missing branch, a commit SHA, a relative ref (main~1, HEAD) or a refs/ path is 409 SOURCE_ACCESS, and nothing is written. A source stays on until it is removed. A move to another branch can take the repository's issues out of the person gate, so it needs the person scope (403 OAUTH_SCOPE_REQUIRED otherwise); naming a new source, or saving one on the branch it has, needs none. A project that does not exist is 404. Undo does not change it back: change the setting again to put it back.",
+    "arguments": {
+      "properties": {
+        "branch": {
+          "description": "The branch whose files The Spec of the repository is read from.",
           "type": "string"
         },
         "owner": {

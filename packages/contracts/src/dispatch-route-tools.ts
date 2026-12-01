@@ -23,9 +23,11 @@ import type { SchemaApi, SchemaNode } from "./tool-schema";
  * reads: `dispatch_read_ask` and `dispatch_read_comment` read the rows `dispatch_read` reads for
  * an ask's or a comment's reference, `dispatch_read_handoff` the row `dispatch_handoff_read` reads
  * for a handoff's version, and `dispatch_read_agent_document` the row `dispatch_doc_read` reads for
- * a file of an agent's conversation named with no version. A route that answers a file's bytes
- * rather than JSON has no tool here, since the generic command prints a JSON answer alone:
- * `dispatch_doc_read` reads each of those.
+ * a file of an agent's conversation named with no version. The three routes of a project's spec
+ * sources have tools here too, though `dispatch_spec_source` calls them by its action: the command
+ * bar does not offer that tool (`going.UnofferedTools`), so it calls each route through its own
+ * tool. A route that answers a file's bytes rather than JSON has no tool here, since the generic
+ * command prints a JSON answer alone: `dispatch_doc_read` reads each of those.
  *
  * This module imports nothing from `dispatch-tools.ts` at run time: that module spreads this
  * list into `dispatchToolSpecs`, so a value read from it here would be read before it is set.
@@ -521,6 +523,68 @@ export const dispatchRouteToolSpecs = [
     strict: true,
     routes: send("POST", "/api/v1/projects/{key}/architecture-source/sync", {
       params: { key: "project" },
+      body: [],
+    }),
+  },
+  {
+    name: "dispatch_list_project_spec_sources",
+    label: {
+      kind: "read",
+      verb: "list",
+      present: "Listing the spec sources of {project}",
+      past: "Listed the spec sources of {project}",
+      count: "source",
+    },
+    example: { project: "DSP" },
+    description:
+      "List one project's spec sources by repository: the repositories whose approved spec of The Spec the project holds, each with the branch it is read from and who named it. A project that names none answers [], and one that does not exist is 404.",
+    arguments: (z) => ({ project: z.string().describe(PROJECT_KEY) }),
+    strict: true,
+    routes: get("/api/v1/projects/{key}/spec-sources", { params: { key: "project" } }),
+  },
+  {
+    name: "dispatch_save_spec_source",
+    label: {
+      kind: "write",
+      verb: "save",
+      present: "Saving {owner}/{repo} as a spec source of {project}",
+      past: "Saved {owner}/{repo} as a spec source of {project}",
+    },
+    example: { project: "DSP", owner: "acme", repo: "infra", branch: "main" },
+    description: `Name a repository a spec source of a project, the repository whose approved spec of The Spec the project holds, or move a source to another branch, after Dispatch proves its GitHub App can read the repository and that the branch is the name of one of its branches. A repository the App cannot read, a missing branch, a commit SHA, a relative ref (main~1, HEAD) or a refs/ path is 409 SOURCE_ACCESS, and nothing is written. A source stays on until it is removed. A move to another branch can take the repository's issues out of the person gate, so it needs the person scope (403 OAUTH_SCOPE_REQUIRED otherwise); naming a new source, or saving one on the branch it has, needs none. A project that does not exist is 404. ${NOT_UNDONE_SETTING}`,
+    arguments: (z) => ({
+      project: z.string().describe(PROJECT_KEY),
+      owner: z.string().describe(REPOSITORY_OWNER),
+      repo: z.string().describe(REPOSITORY_NAME),
+      branch: z
+        .string({ min: 1 })
+        .describe("The branch whose files The Spec of the repository is read from."),
+    }),
+    strict: true,
+    routes: send("PUT", "/api/v1/projects/{key}/spec-sources/{owner}/{repo}", {
+      params: { key: "project", owner: "owner", repo: "repo" },
+      body: ["branch"],
+    }),
+  },
+  {
+    name: "dispatch_remove_spec_source",
+    label: {
+      kind: "write",
+      verb: "remove",
+      present: "Removing the spec source {owner}/{repo} from {project}",
+      past: "Removed the spec source {owner}/{repo} from {project}",
+    },
+    example: { project: "DSP", owner: "acme", repo: "infra" },
+    description:
+      "Remove a repository from a project's spec sources. A removal can take the repository's issues out of the person gate, so it needs the person scope: a credential without it, such as the shared token, is 403 OAUTH_SCOPE_REQUIRED. 404 SOURCE_NOT_FOUND when the repository is no spec source of the project. Undo does not bring the source back.",
+    arguments: (z) => ({
+      project: z.string().describe(PROJECT_KEY),
+      owner: z.string().describe(REPOSITORY_OWNER),
+      repo: z.string().describe(REPOSITORY_NAME),
+    }),
+    strict: true,
+    routes: send("DELETE", "/api/v1/projects/{key}/spec-sources/{owner}/{repo}", {
+      params: { key: "project", owner: "owner", repo: "repo" },
       body: [],
     }),
   },
