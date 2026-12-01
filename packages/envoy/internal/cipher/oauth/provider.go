@@ -314,7 +314,7 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 		// that window the broker's own.
 		DPoPClockSkew:             c.ProofSkew,
 		DPoPProofLifespan:         time.Second,
-		RFC8693TokenTypes:         c.Exchange.tokenTypes(),
+		RFC8693TokenTypes:         c.Exchange.tokenTypes(context.Background()),
 		DefaultRequestedTokenType: tokenTypeAccessToken,
 	}
 	cfg.ClientAuthenticationStrategy = newExchangeClientAuth(store, cfg)
@@ -342,7 +342,7 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 	}
 	factories = append(factories, compose.DPoPTokenFactory,
 		compose.RFC8693TokenExchangeGrantFactory, compose.RFC8693AccessTokenTypeFactory,
-		compose.RFC8693RefreshTokenTypeFactory, compose.RFC8693CustomJWTTypeFactory,
+		compose.RFC8693RefreshTokenTypeFactory, c.Exchange.customJWTTypeFactory,
 		compose.RFC8693ActorTokenValidationFactory)
 	provider := compose.Compose(cfg, store, strategy, factories...)
 	reservations := map[string]string{}

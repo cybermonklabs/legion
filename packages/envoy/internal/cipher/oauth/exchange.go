@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"authelia.com/provider/oauth2"
+	"authelia.com/provider/oauth2/compose"
 	"authelia.com/provider/oauth2/handler/rfc8693"
 	"authelia.com/provider/oauth2/token/jose"
 	"authelia.com/provider/oauth2/token/jwt"
@@ -146,6 +147,31 @@ const (
 	// and which its metadata server hands out again until it is nearly spent, so the window has
 	// to cover a whole lifetime as the GitHub one does rather than a fresh token alone.
 	googleTolerance = time.Hour
+)
+
+// exchangeReadLimit and exchangeReadReserve bound each wait of a token exchange on Dispatch or on
+// an issuer before its transaction: the approver's member kind (approverKind), the projects check
+// (projectAccess) and the subject token's key set (keyFunc, exchangeKeysContext). Each wait ends
+// exchangeReadLimit after it starts, or exchangeReadReserve before the token route's bound
+// (wire.OAuthDeadline, 8 seconds), whichever comes first (projectaccess.ReadContext and
+// ReadDeadline). A read of Dispatch cut short is one Dispatch did not answer, decided by the
+// answer the broker kept, and a key-set read cut short is answered from the cached set, as each is
+// during an outage; either way the request goes on with time left.
+//
+// The waits run in turn, with the hold gate's ask between them (heldRefusal), which ends at the
+// gate's own 3 seconds or half a second before the route's bound. A trade waits on the key set or
+// on the approver's member kind, never both: a machine login's token is the broker's own, with no
+// key set to read. The key set's wait ends by 3 seconds, and the hold's ask after it by 6. The
+// approver's read ends by 3 seconds, and the hold's ask after it answers at once, since the
+// person's one call to Dispatch has then run longer than projectaccess's failureTTL. The projects
+// check then ends by 6 seconds, the route's 8 less the reserve, so every wait has ended by 6
+// seconds, whichever ran. exchangeReadLimit is the hold gate's own bound on one ask of Dispatch;
+// exchangeReadReserve is what the steps after the waits have: the read of a kept member kind
+// (projectaccess's keptReadTimeout, 1 second), the hold's kept row, the holder proof's replay
+// check (holderKey) and the transaction.
+const (
+	exchangeReadLimit   = 3 * time.Second
+	exchangeReadReserve = 2 * time.Second
 )
 
 // KeySource answers the public key a token's header names, which is what the library's
@@ -356,8 +382,11 @@ func subjectTokenTypes(types map[string]oauth2.RFC8693TokenType) []string {
 // NewAccessRequest validates such a request, spending the run token's jti, and exchangeGrant
 // answers it with the grant it writes instead of any token the library would mint. Each JWT type
 // is registered only where its issuer is configured, so a caller presenting an issuer the broker
-// was never told about is refused by the library rather than by a half-built handler.
-func (c ExchangeConfig) tokenTypes() map[string]oauth2.RFC8693TokenType {
+// was never told about is refused by the library rather than by a half-built handler. Each JWT
+// type reads its issuer's keys on ctx (keyFunc): an exchange's own, for the types the handler that
+// checks a JWT reads (exchangeTypes), and context.Background for the ones New registers, which
+// every other handler reads for a type's name and kind alone.
+func (c ExchangeConfig) tokenTypes(ctx context.Context) map[string]oauth2.RFC8693TokenType {
 	types := map[string]oauth2.RFC8693TokenType{
 		tokenTypeAccessToken: &rfc8693.DefaultTokenType{Name: tokenTypeAccessToken},
 		// The proxy placeholder, the one other type a caller may ask for: a result entry's run
@@ -376,7 +405,7 @@ func (c ExchangeConfig) tokenTypes() map[string]oauth2.RFC8693TokenType {
 				// pod is the pod binding the decision requires.
 				ValidateJTI:                false,
 				JWTLifetimeToleranceWindow: kubernetesTolerance,
-				ValidateFunc:               keyFunc(c.Kubernetes.Keys),
+				ValidateFunc:               keyFunc(ctx, c.Kubernetes.Keys),
 			},
 		}
 	}
@@ -389,7 +418,7 @@ func (c ExchangeConfig) tokenTypes() map[string]oauth2.RFC8693TokenType {
 				// token needs and a leaked one cannot be replayed.
 				ValidateJTI:                true,
 				JWTLifetimeToleranceWindow: githubTolerance,
-				ValidateFunc:               keyFunc(c.GitHub.Keys),
+				ValidateFunc:               keyFunc(ctx, c.GitHub.Keys),
 			},
 		}
 	}
@@ -405,7 +434,7 @@ func (c ExchangeConfig) tokenTypes() map[string]oauth2.RFC8693TokenType {
 				// copied it is the DPoP key the minted token is bound to.
 				ValidateJTI:                false,
 				JWTLifetimeToleranceWindow: googleTolerance,
-				ValidateFunc:               keyFunc(c.Google.Keys),
+				ValidateFunc:               keyFunc(ctx, c.Google.Keys),
 			},
 		}
 	}
@@ -428,7 +457,7 @@ func (c ExchangeConfig) tokenTypes() map[string]oauth2.RFC8693TokenType {
 					// being spendable is the box key the sign-in is recorded against.
 					ValidateJTI:                false,
 					JWTLifetimeToleranceWindow: googleTolerance,
-					ValidateFunc:               keyFunc(c.Google.Keys),
+					ValidateFunc:               keyFunc(ctx, c.Google.Keys),
 				},
 			}
 		}
@@ -462,15 +491,56 @@ func (c ExchangeConfig) issuerOf(subjectTokenType string) (IssuerConfig, bool) {
 // publishes public keys, so a token signed with a shared secret or not signed at all is not one
 // of its tokens whatever key id it names.
 //
-// The read runs on its own context rather than the request's, because the library's signature
-// gives it none; the key source bounds its own fetch, and a set already cached costs no read.
-func keyFunc(keys KeySource) jwt.Keyfunc {
+// The read runs on ctx, which the library's signature cannot hand it, so it is bound here: an
+// exchange's own context with its keys deadline (exchangeKeysContext), through the types that
+// handler builds for that exchange (exchangeTypes). A set already cached, fresh or stale by less
+// than the key source's MinRefresh, costs no read and answers at once; an older one is read
+// again, and while the issuer does not answer by the keys deadline it answers the key it holds,
+// so the wait ends inside the token route's bound rather than at the key source's own fetch
+// timeout.
+func keyFunc(ctx context.Context, keys KeySource) jwt.Keyfunc {
 	return func(token *jwt.Token) (any, error) {
 		if !slices.Contains(subjectTokenAlgorithms, token.SignatureAlgorithm) {
 			return nil, fmt.Errorf("oauth: a subject token signed with %q is refused: its issuer signs with a published key", token.SignatureAlgorithm)
 		}
-		return keys.Key(context.Background(), token.KeyID, string(token.SignatureAlgorithm))
+		return keys.Key(ctx, token.KeyID, string(token.SignatureAlgorithm))
 	}
+}
+
+// exchangeKeysContext is ctx, an exchange's, carrying the keys deadline every key lookup of its
+// JWT types waits by (oidc.WithKeysDeadline): exchangeReadLimit from now, or exchangeReadReserve
+// before ctx's own deadline, whichever comes first, as for a read of Dispatch
+// (projectaccess.ReadDeadline). It is read once per exchange, so the lookups of a person's trade,
+// for its actor token and its subject token, share it. A wait it ends leaves ctx itself live, so
+// the key source answers from its cached set where that set holds the key, however stale.
+func exchangeKeysContext(ctx context.Context) context.Context {
+	deadline, _ := projectaccess.ReadDeadline(ctx, exchangeReadLimit, exchangeReadReserve)
+	return oidc.WithKeysDeadline(ctx, deadline)
+}
+
+// exchangeTypes is the RFC 8693 configuration the library's handler that checks a JWT subject or
+// actor token reads (rfc8693.CustomJWTTypeHandler, which customJWTTypeFactory composes): the
+// provider's own, but for its token types, which it builds for each exchange (tokenTypes) on that
+// exchange's context, the one the handler reads them with, so their key lookups wait on the
+// request's keys deadline (exchangeKeysContext). The library's jwt.Keyfunc takes no context, and
+// this is where one exchange's context reaches it.
+type exchangeTypes struct {
+	oauth2.RFC8693ConfigProvider
+	exchange ExchangeConfig
+}
+
+// GetRFC8693TokenTypes is the exchange's token types, each JWT type's key lookup waiting on ctx.
+func (c exchangeTypes) GetRFC8693TokenTypes(ctx context.Context) map[string]oauth2.RFC8693TokenType {
+	return c.exchange.tokenTypes(exchangeKeysContext(ctx))
+}
+
+// customJWTTypeFactory is compose.RFC8693CustomJWTTypeFactory reading its token types through
+// exchangeTypes. That handler is the only one that calls a type's ValidateFunc; every other
+// handler reads the types New registers, for a type's name and kind alone.
+func (c ExchangeConfig) customJWTTypeFactory(config oauth2.Configurator, storage, strategy any) any {
+	handler := compose.RFC8693CustomJWTTypeFactory(config, storage, strategy).(*rfc8693.CustomJWTTypeHandler)
+	handler.Config = exchangeTypes{RFC8693ConfigProvider: handler.Config, exchange: c}
+	return handler
 }
 
 // exchangeGrant is the token endpoint's RFC 8693 branch: a caller's platform identity for a
@@ -1303,6 +1373,9 @@ func approverUnreachable(err error) error {
 // member's machine from anyone else's then, and a guess would mint a token acting as its person
 // for one. The broker's own account token not working (refusedByDispatch) and a member kind it
 // does not know (unknownMemberKind) are refused server_error, as every trade that meets them is.
+// The read ends at exchangeReadLimit, or exchangeReadReserve before the request's deadline
+// (projectaccess.ReadContext), and one it cuts short is one Dispatch did not answer, so a kept
+// full member's trade goes on with time left for the hold check and the transaction.
 func (p *Provider) approverKind(ctx context.Context, approver string) (exchange.ApproverKind, error) {
 	if strings.TrimSpace(approver) == "" {
 		return exchange.ApproverUnknown, nil
@@ -1310,7 +1383,9 @@ func (p *Provider) approverKind(ctx context.Context, approver string) (exchange.
 	if p.exchange.Projects == nil {
 		return exchange.ApproverUnrestricted, nil
 	}
-	kind, err := p.exchange.Projects.MemberKind(ctx, approver)
+	read, cancel := projectaccess.ReadContext(ctx, exchangeReadLimit, exchangeReadReserve)
+	kind, err := p.exchange.Projects.MemberKind(read, approver)
+	cancel()
 	switch {
 	case errors.Is(err, dispatchread.ErrBrokerRefused):
 		return exchange.ApproverUnknown, refusedByDispatch(err)
@@ -1357,6 +1432,11 @@ func (p *Provider) approverKind(ctx context.Context, approver string) (exchange.
 // not know (unknownMemberKind) refuse every trade that meets them server_error: each is a
 // misconfiguration, never an outage to mint through.
 //
+// Each check ends at exchangeReadLimit, or exchangeReadReserve before the request's deadline
+// (projectaccess.ReadContext). One it cuts short is one Dispatch did not answer: a kept full member
+// kind or the unchecked mint decides an entry's empty list, and every other check is refused
+// temporarily_unavailable, each with time left for the transaction or for the answer.
+//
 // A token that names no person asks Dispatch nothing. A machine's whose entry names no person and
 // a read entry's name no project, and a trade naming one is refused
 // (exchange.ErrProjectsNoPerson). An account entry's naming no person names no project either,
@@ -1392,7 +1472,9 @@ func (p *Provider) projectAccess(ctx context.Context, subjectTokenType string, s
 		if access == nil {
 			return nil
 		}
-		err := projectaccess.ListAllowed(ctx, access, person, projects)
+		read, cancel := projectaccess.ReadContext(ctx, exchangeReadLimit, exchangeReadReserve)
+		err := projectaccess.ListAllowed(read, access, person, projects)
+		cancel()
 		var unseen *projectaccess.NotVisibleError
 		switch {
 		case err == nil:
@@ -1419,7 +1501,9 @@ func (p *Provider) projectAccess(ctx context.Context, subjectTokenType string, s
 	if access == nil {
 		return oauth2.ErrInvalidRequest.WithHintf("The token names projects, and this broker checks no project against Dispatch: its operator sets BROKER_PROJECT_ACCESS_URL and BROKER_PROJECT_ACCESS_TOKEN_FILE to take a list of projects.")
 	}
-	err = projectaccess.Visible(ctx, access, person, projects)
+	read, cancel := projectaccess.ReadContext(ctx, exchangeReadLimit, exchangeReadReserve)
+	err = projectaccess.Visible(read, access, person, projects)
+	cancel()
 	var unseen *projectaccess.NotVisibleError
 	switch {
 	case err == nil:

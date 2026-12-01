@@ -2466,6 +2466,18 @@ own 45 seconds. A caller whose own timeout is shorter than its route's bound sti
 first: its request ends as its leaving, writes no line and is counted `cancelled`, as every
 request whose caller went away is.
 
+Each read of Dispatch a route makes under its bound ends at a limit of its own, or early enough to
+leave the rest of the request its reserve, whichever comes first. A read cut short is one Dispatch
+did not answer, decided as during an outage of Dispatch: by the answer the broker kept, where it
+keeps one (a person last answered a full member within the hour is served as one), and otherwise
+as that check decides while Dispatch is down. The request then goes on with its reserve left, and
+answers within its bound rather than failing at it. On
+`POST /v1/oauth/token` the token exchange's reads, the approver's member kind and the projects
+check, end 3 seconds after they start or 2 seconds before the route's 8, and so does its wait on
+the issuer's key set for a subject token, which a set the broker cached answers when the issuer
+does not. With the hold check's own ask of at most 3 seconds between them, every read has ended
+6 seconds into the request, and the last 2 are left for the kept answers and the transaction.
+
 The airlock's proxy port has no request bound of its own, since a call it carries to a service, a
 streamed answer or a tunnel, runs for as long as the service answers. Its grant reads and its hold
 check take the release route's bound, since what the proxy reads is that same release: those of
