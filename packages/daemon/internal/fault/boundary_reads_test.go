@@ -185,7 +185,7 @@ func planted(err error, status meta.Status, reply *web.Response) bool {
 }
 `, []string{"Kubernetes: errors.IsNotFound", "Kubernetes: errors.ReasonForError", "Kubernetes: v1.Status.Reason",
 			"NATS: nats.ErrNoServers", "NATS: jetstream.ErrConsumerNotFound", "Envoy: http.Response.StatusCode", "Envoy: http.Response.StatusCode",
-			"Envoy: http.StatusAccepted", "Envoy: http.Response.StatusCode", "Envoy: listenerwire.Outage"})
+			"Envoy: http.Response.StatusCode", "Envoy: http.StatusAccepted", "Envoy: http.Response.StatusCode", "Envoy: listenerwire.Outage"})
 	})
 
 	cmd := exec.Command("go", "list", "-f", "{{.ImportPath}}\t{{.Dir}}", "../../...")
