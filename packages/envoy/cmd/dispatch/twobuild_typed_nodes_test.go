@@ -188,7 +188,7 @@ func TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuil
 	current := builds.current()
 	ctx := context.Background()
 
-	project := uniqueProjectKey(t, "TYPED")
+	project := uniqueProjectKey(t, "TYP")
 	current.createProject(t, project, "Typed nodes two builds write")
 	created := current.send(t, http.MethodPost, "/api/v1/issues", jsonBody(t, map[string]any{
 		"project": project, "title": "A spec of decisions two builds write", "spec": typedNodesSpec, "force": true, "actor": typedNodesActor(),
