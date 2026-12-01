@@ -466,12 +466,20 @@ func newRig(t *testing.T) *rig {
 		Now: func() time.Time { return testNow.Add(time.Duration(r.tick.Add(1)) * time.Millisecond) },
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
-	r.loop = New(r.cfg)
+	r.restart()
 	return r
 }
 
-// restart is a new loop over the same store, as a daemon restart builds it.
-func (r *rig) restart() { r.loop = New(r.cfg) }
+// restart is a new loop over the same store, as a daemon restart builds it; a config New refuses
+// fails the test.
+func (r *rig) restart() {
+	r.t.Helper()
+	loop, err := New(r.cfg)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.loop = loop
+}
 
 // answered is a reply in the form, from one model call, as the engine returns it.
 func answered(_ answer.Request, text string) answer.Reply {
