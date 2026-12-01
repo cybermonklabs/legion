@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
 import { AGENT_LIST_REFILLING, isAgentListRefilling } from "../api/client";
-import { dangerText, textSecondaryOnSurface } from "../theme/classes";
+import { dangerText, textSecondaryOnSurface } from "../theme/shell-classes";
 import { heldPress } from "./held-press";
 
 export interface QueryErrorProps {
