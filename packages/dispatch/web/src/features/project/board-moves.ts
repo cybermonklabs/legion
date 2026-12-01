@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useState } from "react";
 
 import { ApiError, issuePatchRequest } from "../../api/client";
-import { boardMoveMutationKey, projectIssuesQuery } from "../../api/queries";
+import { boardMoveMutationKey, projectIssuesQuery, projectIssuesQueryKey } from "../../api/queries";
 import type { Issue, IssueSummary, StatusChangeAnswer, UpdateIssueInput } from "../../api/types";
 import { useMountedRef } from "../../hooks/useMountedRef";
 import {
@@ -24,7 +24,6 @@ import {
   type PressedCard,
   placeAttempt,
 } from "./board-place";
-import { projectIssuesQueryKey } from "./issue-filters";
 
 // The place of a card a move makes is a write kind of its own, loaded with the app's shell
 // (`board-place.ts`): the board says what it says of a place it did not write, and so does the

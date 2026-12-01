@@ -11,7 +11,8 @@ import { heldField } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { compareTimestamps } from "../../lib/timestamps";
-import { borderDefault, textMutedOnCanvas } from "../../theme/classes";
+import { textMutedOnCanvas } from "../../theme/classes";
+import { borderDefault } from "../../theme/shell-classes";
 import {
   ownerRepoPattern,
   settingsFieldLabel,

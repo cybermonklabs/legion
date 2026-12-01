@@ -16,14 +16,13 @@ import { unsettledLine, useListReadBound } from "../../api/read-bound";
 import type { Actor, UserState } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import { pageHeaderControl, pageRowAct } from "../../theme/classes";
 import {
-  pageHeaderControl,
   pageInkText,
   pageLineBorder,
   pageMutedText,
   pageQuietText,
-  pageRowAct,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { storedMessages } from "../agent-view/stored-messages";
 import { AskEditHistory } from "../ask-body/AskCompletionCard";
 import { AskHandOn } from "../ask-body/AskHandOn";

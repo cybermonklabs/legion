@@ -17,7 +17,7 @@ import {
   STATE_LINES,
   wordsIn,
 } from "../web/src/features/issue-page/page-words";
-import { buildIssuePath } from "../web/src/features/refs/routes";
+import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { KEYED_SEND_LATE_TEXT, STOP_TRYING_LABEL } from "../web/src/features/writes/write-words";
 import { compareTimestamps } from "../web/src/lib/timestamps";

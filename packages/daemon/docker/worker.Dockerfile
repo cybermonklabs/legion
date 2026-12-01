@@ -49,7 +49,8 @@
 # util-linux (flock), postgresql-client-18 (psql), redis-tools (redis-cli), sqlite3,
 # netcat-openbsd (nc), bind9-dnsutils (dig) and chromium (the browser Oh My Pi finds on PATH);
 # the PostgreSQL 18 server with pgvector and /usr/local/bin/legion-testpg, the pod's own test
-# database on a pod-lifetime emptyDir (the runtime-base stage says why);
+# database on a pod-lifetime emptyDir, or on a pod-lifetime disk of its own where
+# runtime.kubernetes.test_postgres_disk sizes one (the runtime-base stage says why);
 # and a generic toolchain for the
 # repositories the workers work, specific to none of them: uv and uvx, Node LTS with npm and
 # corepack's pnpm and yarn, the AWS CLI v2, the Google Cloud SDK at /opt/google-cloud-sdk with its
@@ -182,11 +183,7 @@ ARG LEAK_CHECK_TAG=leak-check-v33
 # from there again.
 ARG GO_VERSION=1.27.3
 ARG GO_SHA256=65efbc80fdc1fa2cd2631cad5b481777a68e8725f34e89f50fc6ac714e379b40
-# gopls, which the gopls stage builds static from golang.org/x/tools/gopls at this tag (gopls/v<version>).
 ARG GOPLS_VERSION=0.23.0
-# The toolchain stage's pins: each is a release version and the SHA-256 of the linux/amd64 download the
-# stage fetches for it (an archive, or a single binary as kubectl's and yq's are), which the build
-# checks before unpacking or installing anything.
 ARG UV_VERSION=0.13.5
 ARG UV_SHA256=f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f
 # Node 24 LTS.
@@ -391,8 +388,6 @@ COPY packages/pi-shared packages/pi-shared
 COPY packages/pi-envoy packages/pi-envoy
 COPY packages/pi-legion packages/pi-legion
 COPY skills skills
-# Each plugin's prepack (scripts/pi-plugin-prepack.sh) builds its one bundle, stages its skills from
-# skills/ into dist/skills, and writes its dist/THIRD_PARTY_NOTICES with scripts/third-party-notices.ts.
 COPY scripts/pi-plugin-prepack.sh scripts/pi-plugin-prepack.sh
 COPY scripts/third-party-notices.ts scripts/third-party-notices.ts
 # The contract number pi-legion's manifest declares, which its committed manifest does not:
@@ -947,7 +942,8 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 # the wrapper resolves.
 # postgresql-18 and postgresql-18-pgvector (the server and the vector extension): the pod's own test
 # database, which /usr/local/bin/legion-testpg starts under LEGION_TESTPG_DIR
-# (/var/run/legion/roles/testpg, the emptyDir the daemon mounts there) and LEGION_TEST_PG_DSN names.
+# (/var/run/legion/roles/testpg, the emptyDir the daemon mounts there, or a disk of its own where
+# runtime.kubernetes.test_postgres_disk sizes one) and LEGION_TEST_PG_DSN names.
 # Without a server in the image, a role that needs Postgres either unpacks debs onto the issue volume
 # for twenty minutes or points its test at the deployment's sessions database, whose login drops
 # databases on the instance the whole fleet's sessions live in. 18 is the major the deployment's
@@ -1340,8 +1336,6 @@ COPY --from=toolchain /opt/azure-cli /opt/azure-cli
 COPY --from=toolchain /out/bin/ /usr/local/bin/
 COPY --from=toolchain /out/chromium /opt/chromium
 COPY --from=gopls /out/gopls /usr/local/bin/gopls
-# Pinned Bun: the bun stage's binary, which the plugin stages build and pack with (the copy of
-# oven/bun:${BUN_VERSION}-slim).
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 RUN ln -s bun /usr/local/bin/bunx
 COPY --from=tools /opt/tools/jj /usr/local/bin/jj
@@ -1358,8 +1352,6 @@ COPY --from=tools /opt/tools/gh-extensions /opt/legion/gh-extensions
 # installs the pin into the role's own MISE_DATA_DIR at its first run, which downloads it from
 # GitHub (mise reads MISE_GITHUB_TOKEN when it is set).
 COPY --from=tools /usr/local/bin/mise /usr/local/bin/mise
-# CodeGraph CLI (@colbymchenry/codegraph): the self-contained per-platform bundle alone (bundled
-# Node runtime + app), never the npm package's own launcher shim — see the plugin-deps stage's comment.
 COPY --from=plugin-deps /out/codegraph /opt/codegraph
 # The Oh My Pi plugins' frozen install (the plugin-deps stage's), root's like the plugins below, so no
 # role can change the CodeGraph plugin code the profile's link (step 3 below) resolves to.
@@ -1826,6 +1818,11 @@ ARG GH_STACK_TOOL
 # It needs the natives step 3 extracted, which the cached probe layer above carries. The step leaves no
 # residue: Oh My Pi's logs, and the Go telemetry counters the capability check's `go version` writes
 # under HOME (the toolchain step's XDG_CONFIG_HOME does not reach a probe that runs as a pod would).
+# It keeps one file Oh My Pi writes: `legion probe-image`'s Oh My Pi run creates the legion
+# profile's agent/agent.db, which the image must keep while Oh My Pi holds its create race on that
+# file (18 failures in 300 starts in a fresh home, 0 in 300 when the file exists;
+# dispatch://INFRA-4226/artifact/open-items-md). So the step's last command fails a build whose
+# image lacks that file or holds it empty.
 # Each plugin root's package.json must name the version of this checkout's manifest (bind-mounted
 # from the build context, so the image keeps no copy), or the release version a release passes
 # (PI_ENVOY_VERSION, PI_LEGION_VERSION): an image whose plugin roots name any other version, or no
@@ -1918,7 +1915,8 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     test "$(printf '%s\n' "$contracts" | awk 'NR > 2 && NF == 3 { print $1, $2; next } 1')" = "$expected"; \
     legion probe-image --plugin-root /opt/legion/pi-legion --envoy-plugin-root /opt/legion/pi-envoy --claude-root /opt/legion/claude-envoy --claude-code-pin /opt/legion/claude-code --skip-agent-models; \
     agent-secrets --help >/dev/null; \
-    rm -rf /home/legion/.omp/profiles/legion/logs /home/legion/.config/go
+    rm -rf /home/legion/.omp/profiles/legion/logs /home/legion/.config/go; \
+    test -s /home/legion/.omp/profiles/legion/agent/agent.db
 # The Kubernetes runtime sets every container's command explicitly
 # (packages/daemon/internal/runtime/sandbox/manifest.go, podkind.go): the init container runs
 # `legion workspace-init provision …`, and the main container (`roles` in an issue pod,

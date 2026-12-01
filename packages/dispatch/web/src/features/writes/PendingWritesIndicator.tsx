@@ -18,11 +18,12 @@ import {
   dangerText,
   secondaryButtonCompact,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { focusOnDocument } from "../shell/roving";
 import { conflictWords } from "./conflicts";
 import { retryNote, SendInterruptedError, SendStoppedError, WriteRefusedHere } from "./keyed-write";
 import { StopTrying } from "./StopTrying";
+import { heldForSignOut, uploadedPercent, waitingToSend } from "./shown-writes";
 import { useWriteSelection, useWrites, type Write, writeDraft } from "./write-store";
 
 /** Why `refusal` left a write unsaved, in the reader's words. One the page refused itself carries
@@ -80,27 +81,6 @@ function shown(rows: readonly Write[]): readonly Write[] {
       row.status !== "made" &&
       !(row.status === "refused" && row.claimed)
   );
-}
-
-/** Whether `row` waits its turn behind an earlier write to its target and was never sent. */
-export function waitingToSend(row: Write): boolean {
-  return row.status === "queued" && !row.sent;
-}
-
-/** Whether `row` waits for its person's sign-out in another tab of this browser: none of its
- *  attempts starts until that tab says how it ended (`Writes.holdFor`). A refused one waits for
- *  nothing. */
-export function heldForSignOut(row: Write): boolean {
-  return row.signingOutElsewhere && row.status !== "refused";
-}
-
-/** How much of `row`'s upload has gone up, while its body is still going up on its first try;
- *  `undefined` for any other write. Until an attempt of it has failed, it is uploading, not being
- *  tried again. */
-export function uploadedPercent(row: Write): number | undefined {
-  return (row.status === "sending" || row.status === "late") && !row.retried
-    ? row.uploaded
-    : undefined;
 }
 
 /** Focuses the first of `candidates` that takes the focus, without scrolling; says whether one

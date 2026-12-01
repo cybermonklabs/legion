@@ -25,19 +25,20 @@ import {
   useAddressNavigate,
   usePageAddress,
 } from "../../lib/page-address";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   dangerText,
   focusVisibleRing,
-  textMutedOnCanvas,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { useAgentRegistry } from "../refs/agent-registry";
 import { setSelectedIssues } from "../search/bar-scope";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { EpicNameDialog } from "./EpicNameDialog";
 import { useIssueFilters } from "./issue-filters";
+import { tableStorageKey } from "./issues-table-action-storage";
 import { ISSUES_NOT_LOADED, useIssueTableActions } from "./issues-table-actions";
 import {
   type IssueTableColumnId,
@@ -69,7 +70,6 @@ import {
   NOBODY_FACET,
   narrowsNothing,
   PAGE_SIZES,
-  tableStorageKey,
   UNCLAIMED_FACET,
 } from "./issues-table-model";
 import { IssueTableSelection, IssueTableStatus, IssueTableToolbar } from "./issues-table-page";

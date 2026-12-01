@@ -20,9 +20,10 @@ import {
   OutlineTargetLine,
 } from "../conversation/MentionComposer";
 import { type StatementAnchor, sameStatement } from "../conversation/send-request";
-import { AgentName, type AgentStateWords } from "../refs/AgentName";
+import { AgentName } from "../refs/AgentName";
 import type { RefPickerWords } from "../refs/ref-picker";
 import { EVENT_FRESH } from "../refs/reference-target";
+import type { AgentStateWords } from "../refs/SessionName";
 import { useMediaQuery } from "../shell/useDialog";
 import { DetailsErrorLine } from "./details-error";
 import {
