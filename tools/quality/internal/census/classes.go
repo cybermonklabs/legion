@@ -48,6 +48,7 @@ var table = []Class{
 	{Name: "markdown", Tools: []string{Markdownlint}},
 	{Name: "python", Reason: "The report runs no Python tool and installs no Python: each Python file is to be deleted, and no change is to add one, so a Python linter would measure only files on their way out."},
 	{Name: "lean", Reason: "The airlock-lean job builds the model with warnings as errors."},
+	{Name: "graphql", Reason: "The GraphQL queries the quality tool's gh shim allows, which a test holds equal to the CI scripts' queries. Biome checks their formatting in the lint job."},
 	{Name: "jq", Reason: "No standard jq linter. Each program runs under the test of the script that calls it."},
 	{Name: "toml", Reason: "Bun and tool settings. The report pins no TOML linter."},
 	{Name: "dockerfile", Reason: "The report pins no Dockerfile linter."},

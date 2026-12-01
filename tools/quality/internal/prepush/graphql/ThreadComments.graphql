@@ -3,8 +3,18 @@ query ThreadComments($thread: ID!, $after: String) {
     ... on PullRequestReviewThread {
       comments(first: 100, after: $after) {
         totalCount
-        pageInfo { hasNextPage endCursor }
-        nodes { fullDatabaseId body authorAssociation author { __typename } }
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+        nodes {
+          fullDatabaseId
+          body
+          authorAssociation
+          author {
+            __typename
+          }
+        }
       }
     }
   }

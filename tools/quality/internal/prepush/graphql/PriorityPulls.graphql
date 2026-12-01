@@ -1,8 +1,17 @@
 query PriorityPulls($owner: String!, $repo: String!, $after: String) {
   repository(owner: $owner, name: $repo) {
     pullRequests(states: OPEN, labels: ["priority"], first: 100, after: $after) {
-      pageInfo { hasNextPage endCursor }
-      nodes { number title headRefOid reviewDecision isInMergeQueue }
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
+      nodes {
+        number
+        title
+        headRefOid
+        reviewDecision
+        isInMergeQueue
+      }
     }
   }
 }
