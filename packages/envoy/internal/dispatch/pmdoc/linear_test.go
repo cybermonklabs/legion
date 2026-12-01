@@ -192,6 +192,7 @@ func delimiterAndOpenerShapes() []countedShape {
 }
 
 // delimiterAndOpenerReadings records the counts at the chosen sizes (2026-11-28, pod legion-infra-infra-6314, Go 1.27.3).
+// The a_/ParseRendering reading was measured in the issue pod on 2026-12-01 with Go 1.27.3.
 var delimiterAndOpenerReadings = map[string]linearReading{
 	"**a …a*a…/Parse":          {292, countedReading{past: 1709.5308219178082, most: 1722.541095890411, scanMost: 7}},
 	"**a …a*a…/ParseRendering": {292, countedReading{past: 1517.0308219178082, most: 1529.7705479452054, scanMost: 7}},
@@ -205,7 +206,7 @@ var delimiterAndOpenerReadings = map[string]linearReading{
 	"a typed block of spaced items in a list item/ParseForWrite": {2, countedReading{past: 124479, most: 131490.5, scanMost: 263}},
 	"a**a*a …a*a**a…/Parse":                                      {19, countedReading{past: 3473.7894736842104, most: 3679.1052631578946, scanMost: 13}},
 	"a**a*a …a*a**a…/ParseRendering":                             {19, countedReading{past: 3098.1954887218044, most: 3297.2105263157896, scanMost: 13}},
-	"a_/ParseRendering":                                          {128, countedReading{past: 515, most: 541.546875, scanMost: 2}},
+	"a_/ParseRendering":                                          {256, countedReading{past: 515, most: 528.2734375, scanMost: 2}},
 	"a_b&/Render":                                                {32, countedReading{past: 129, most: 143.78125}},
 	"a_b*/ParseRendering":                                        {1024, countedReading{past: 1267.015625, most: 1270.1640625, scanMost: 4}},
 	"a~b_/ParseRendering":                                        {1024, countedReading{past: 1247.515625, most: 1250.8251953125, scanMost: 5}},
