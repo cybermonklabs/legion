@@ -68,10 +68,14 @@ var liveSteps = map[string]bool{
 	"Check the title, body, branch name, commits, comments and reviews": true,
 }
 
+// liveScripts are the scripts whose steps read GitHub's state as it is now, whatever a tree names
+// the step: the daemon API contract check reads main's tip through the API.
+var liveScripts = []string{"check-daemon-api-contract.sh"}
+
 // isLive reports whether a local step reads GitHub's state as it is now.
 func isLive(r run.StepResult) bool {
 	_, name, _ := strings.Cut(r.Name, "/")
-	return liveJobs[r.Job] || liveSteps[name]
+	return liveJobs[r.Job] || liveSteps[name] || slices.ContainsFunc(liveScripts, func(s string) bool { return strings.Contains(r.Command, s) })
 }
 
 // CompareParity holds a local run's checks and completions, each a step of a job (a local
@@ -1043,4 +1047,42 @@ func draftAt(ctx context.Context, gh, repo string, number int, at string) (bool,
 		draft = e.Event == "convert_to_draft"
 	}
 	return draft, nil
+}
+
+// missFindings is a finding for each read of GitHub the records could not answer, one line each
+// of the misses file ("<job>\t<arguments>"), but a live job's (liveJobs), which is compared on
+// today's pull requests and never with a record.
+func missFindings(raw string) []string {
+	var out []string
+	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+		if line == "" {
+			continue
+		}
+		job, args, ok := strings.Cut(line, "\t")
+		if !ok {
+			job, args = "", line
+		}
+		if liveJobs[job] {
+			continue
+		}
+		if job == "" {
+			job = "an unnamed job"
+		}
+		out = append(out, fmt.Sprintf("UNKNOWN: a step of %s read gh %s, which the records do not hold", job, args))
+	}
+	return out
+}
+
+// routerUnreplayable names the router job's (changes') step that failed only because the records
+// cannot replay it: the run's selection is then unknown.
+func routerUnreplayable(res run.CIResult) (string, bool) {
+	for _, r := range res.Steps {
+		if r.Job != "changes" || r.Status != run.StepFailed {
+			continue
+		}
+		if why := unreplayable(r); why != "" {
+			return fmt.Sprintf("UNKNOWN: the router's step %s failed because %s, so the run's selection, and every check it would select, is unknown", r.Name, why), true
+		}
+	}
+	return "", false
 }

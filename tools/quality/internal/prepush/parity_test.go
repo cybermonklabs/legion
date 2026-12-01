@@ -627,3 +627,44 @@ func TestDraftAtReplaysTheDraftEvents(t *testing.T) {
 		}
 	}
 }
+
+// A read the records do not hold is a finding of the run, but a live job's (pr-title,
+// priority-conflicts), which is compared on today's pull requests and never with a record: each
+// miss line names the job that made it.
+func TestMissFindingsLeaveOutTheLiveJobs(t *testing.T) {
+	got := missFindings("pr-title\tapi rate_limit\npriority-conflicts\tapi graphql --input -\nlint\tapi repos/o/r/commits/main\n")
+	if len(got) != 1 || got[0] != "UNKNOWN: a step of lint read gh api repos/o/r/commits/main, which the records do not hold" {
+		t.Fatalf("missFindings = %q", got)
+	}
+}
+
+// A router step the records cannot replay (the recorded tree's script fetches the local merge
+// from GitHub, which never holds it) leaves the run's whole selection unknown: the run is one
+// UNKNOWN naming it, not a finding for every job the failed router did not select.
+func TestAnUnreplayableRouterStepIsTheRunsOneUnknown(t *testing.T) {
+	dir := t.TempDir()
+	merge := filepath.Join(dir, "merge.log")
+	if err := os.WriteFile(merge, []byte("fatal: remote error: upload-pack: not our ref 0f3e3c38390b6588115be68b1e02f9def2390227\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res := run.CIResult{Steps: []run.StepResult{{Job: "changes", Name: "changes/Find the commit", Status: run.StepFailed, Log: merge}, {Job: "lint", Name: "lint/Check", Status: run.StepIncomplete}}}
+	if got, ok := routerUnreplayable(res); !ok || !strings.Contains(got, "changes/Find the commit") || !strings.Contains(got, "fetches the local merge") {
+		t.Fatalf("routerUnreplayable = %q, %v", got, ok)
+	}
+	res.Steps[0].Job = "lint"
+	if got, ok := routerUnreplayable(res); ok {
+		t.Fatalf("a step outside the router gives %q", got)
+	}
+}
+
+// A live check is known by the script it runs, not by its name alone: a recorded tree names the
+// daemon API contract check otherwise, and it still reads main's tip through the API as it is now.
+func TestALiveCheckIsKnownByItsScript(t *testing.T) {
+	r := run.StepResult{Job: "lint", Name: "lint/Check a change that touches the daemon API contract declares a number above the base's", Command: ".github/scripts/check-daemon-api-contract.sh"}
+	if !isLive(r) {
+		t.Fatal("the daemon API contract check under an older name is not live")
+	}
+	if isLive(run.StepResult{Job: "lint", Name: "lint/Check Go formatting", Command: "gofmt -l ."}) {
+		t.Fatal("a formatting check is live")
+	}
+}

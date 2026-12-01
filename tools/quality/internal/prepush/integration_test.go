@@ -213,6 +213,9 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 	// which is UNKNOWN when the head has none. A part with no step is not compared in the secret
 	// mode, where the pull request's workflows can hold none.
 	compareRun := func(res run.CIResult) []string {
+		if why, ok := routerUnreplayable(res); ok {
+			return []string{why}
+		}
 		files := map[string]bool{}
 		for _, f := range res.TargetWorkflows {
 			files[f] = true
@@ -630,8 +633,8 @@ func wpullBase(p *PullRequest, base string) string {
 	return base
 }
 
-// readMisses is a finding for each read of GitHub the records could not answer, from the misses
-// file the records gh wrote ("" is none).
+// readMisses is a finding for each read of GitHub the records could not answer but a live job's
+// (missFindings), from the misses file the records gh wrote ("" is none).
 func readMisses(t *testing.T, path string) []string {
 	t.Helper()
 	if path == "" {
@@ -644,11 +647,5 @@ func readMisses(t *testing.T, path string) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out []string
-	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
-		if line != "" {
-			out = append(out, "UNKNOWN: a step read gh "+line+", which the records do not hold")
-		}
-	}
-	return out
+	return missFindings(string(raw))
 }

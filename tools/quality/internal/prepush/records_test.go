@@ -83,7 +83,7 @@ func recordedGHMain(args []string, stdin io.Reader, stdout, stderr io.Writer) in
 		if path := os.Getenv(recordsMissesEnv); path != "" {
 			f, ferr := os.OpenFile(path, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o644)
 			if ferr == nil {
-				_, ferr = fmt.Fprintln(f, strings.Join(args, " "))
+				_, ferr = fmt.Fprintln(f, os.Getenv("GITHUB_JOB")+"\t"+strings.Join(args, " "))
 				ferr = errors.Join(ferr, f.Close())
 			}
 			if ferr != nil {
@@ -159,13 +159,14 @@ func TestRecordedGHAnswersAsTheRecordedOne(t *testing.T) {
 	}
 	for _, args := range [][]string{{"api", "repos/acme/repo/actions/variables?per_page=100"}, {"api", "repos/acme/repo/unrecorded"}} {
 		c := exec.Command(gh, args...)
-		c.Env = append(os.Environ(), recordsEnv+"="+records, recordsMissesEnv+"="+misses)
+		c.Env = append(os.Environ(), recordsEnv+"="+records, recordsMissesEnv+"="+misses, "GITHUB_JOB=lint")
 		if err := c.Run(); err == nil {
 			t.Errorf("gh %v replays with exit 0", args)
 		}
 	}
-	if raw, err := os.ReadFile(misses); err != nil || strings.Count(string(raw), "\n") != 2 {
-		t.Errorf("the misses file holds %q, %v; want two misses", raw, err)
+	// Each miss names the job whose step made it, so a live job's can be left out.
+	if raw, err := os.ReadFile(misses); err != nil || strings.Count(string(raw), "\n") != 2 || !strings.HasPrefix(string(raw), "lint\tapi repos/acme/repo/actions/variables") {
+		t.Errorf("the misses file holds %q, %v; want two misses of the job lint", raw, err)
 	}
 	// A misses file that cannot be written is said on stderr, so the miss is never lost unsaid.
 	c0 := exec.Command(gh, "api", "repos/acme/repo/unrecorded")
