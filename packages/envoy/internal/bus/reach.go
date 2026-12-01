@@ -30,6 +30,9 @@ const AllowRemoteEnvVar = "ENVOY_ALLOW_REMOTE_NATS"
 // ErrRemoteNATS is what a connect refuses a NATS server this machine does not run with.
 var ErrRemoteNATS = errors.New("bus: refusing a NATS server that is not this machine's")
 
+// ErrUnreadableNATSURL marks a refusal before dialing a server URL nats.go would not read as written.
+var ErrUnreadableNATSURL = errors.New("cannot be read")
+
 // refuseRemoteNATS reports the first of urls, the list as it was configured, that names another
 // machine, unless the run opted in through lookup (the connect's environment, WithEnvironment). An
 // empty urls is nats.go's own default, this machine's server, and passes, and so does a blank
@@ -68,7 +71,7 @@ func refuseRemoteNATS(urls []string, lookup func(string) (string, bool)) error {
 func checkedNATSURLs(urls []string) ([]string, error) {
 	trimmed, position, why := natsurl.Check(urls)
 	if why != "" {
-		return nil, fmt.Errorf("bus: NATS server URL %d of %d cannot be read: %s", position, len(urls), why)
+		return nil, fmt.Errorf("bus: NATS server URL %d of %d %w: %s", position, len(urls), ErrUnreadableNATSURL, why)
 	}
 	return trimmed, nil
 }

@@ -128,6 +128,7 @@ func TestARegistrationWritesTheKnownSessionRecordWithTheRegisteredTopics(t *test
 // failed write was answered 200 with a WARN; since #4194 a refused write that leaves no record is
 // the store's refusal, since a 200 would tell the session it is registered with no record of it.
 func TestARegistrationWhoseRecordWriteFailsWithTheBucketThereIsNotReadAsTheBucketMissing(t *testing.T) {
+	t.Parallel()
 	const sessionID = "ses_record_refused"
 	rig := newKnownSessionRig(t)
 	js := rig.harness.client.JS()

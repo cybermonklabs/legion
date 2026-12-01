@@ -122,10 +122,10 @@ func requestPrincipal(r *http.Request) string {
 // recorded with its principal yet. The claim stands, and the claim route answers 503 with
 // Retry-After: 1, as for a handover record that did not store, so the client claims again and the
 // handover is judged then, rather than refused on a read that did not answer. A bucket that is
-// not open is no such read: it opens only once an attempt of the store's own succeeds
-// (session.KnownSessions says how often it attempts), which on a listener whose NATS grant
-// does not carry the bucket is not before the grant does, so the claim is refused instead
-// (handoverRefusal) rather than answered a 503 its client would retry for as long as that lasts.
+// not open is no such read. The store retries an open that failed (session.KnownSessions), but
+// needs a grant that carries the bucket. A bucket deleted under the running store stays not
+// open until an operator creates it with `envoy-infra buckets create`. Every claim meanwhile
+// is refused its handover (handoverRefusal), rather than answered a 503 its client would retry.
 var errHandoverUnjudged = errors.New("the claim landed, but whether this claim may hand over the messages of the session it replaces could not be read, so claim again")
 
 // handoverReadBound bounds each read of a known-session record a handover is judged by
@@ -168,13 +168,14 @@ const handoverReadBound = roleHolderReadTimeout
 // through a listener whose bucket was not open), and a store that cannot answer
 // (principalUnavailable: its bucket is not open, a listener with no known-session store at all
 // among them). The refused claim is answered 200 with a warning, and its client does not name
-// replaced again, so replaced's messages stay on its own subject. On a listener with a store, a
-// bucket that is not open is no lasting state: the store attempts it again on its own
-// (session.KnownSessions says how often), and picks up a grant that lands later with no restart,
-// so a claim refused in the window before an attempt opens it loses a handover a later claim
-// would have made. What only a later claim can read is the error, wrapping errHandoverUnjudged: a
-// read the leader did not answer, and a claimant whose own registration is not recorded with its
-// principal - a registration whose record did not store, or one an earlier build took - which its
+// replaced again, so replaced's messages stay on its own subject. A store that could not open
+// the bucket retries on its own (session.KnownSessions) and picks up a grant that lands later
+// with no restart. A claim refused before that grant can lose a handover a later claim could
+// make. A bucket deleted under the running store stays not open until an operator creates it
+// with `envoy-infra buckets create`. Every claim meanwhile is refused its handover. What only a
+// later claim can read is the error, wrapping errHandoverUnjudged: a read the leader did not
+// answer, and a claimant whose own registration is not recorded with its principal - a
+// registration whose record did not store, or one an earlier build took - which its
 // next registration writes.
 // Dispatch lets a session answer a delivery attempt of the session it replaced only where a
 // handover record names it and the two still register as one principal (sessionSuccessorsHandler),
@@ -221,9 +222,10 @@ const knownBucketNotOpenRefusal = "this listener's known-session bucket (envoy_k
 const knownBucketNotOpenWarning = "this registration's principal is not recorded, since this listener's known-session bucket (envoy_known_sessions) is not open: until it opens, no claim through this listener is handed the unread messages of the session it replaces"
 
 // knownBucketNotOpenWarnings holds back warnKnownBucketNotOpen's line for a minute after each one,
-// counting what it held back: the bucket stays shut until an attempt of the store's own opens it,
-// which on a listener whose NATS grant does not carry the bucket is not before the grant does, and
-// every registration and heartbeat meets it meanwhile.
+// counting what it held back. If the store never opened the bucket, it retries but needs a
+// grant that carries the bucket. A bucket deleted under the running store stays not open until
+// an operator creates it with `envoy-infra buckets create`. Every registration and heartbeat
+// meets the closed bucket meanwhile, and every claim is refused its handover.
 var knownBucketNotOpenWarnings struct {
 	mu   sync.Mutex
 	last time.Time
@@ -382,8 +384,10 @@ type principalRecord uint8
 const (
 	// principalUnavailable: the store cannot answer, since its bucket is not open
 	// (session.ErrKnownSessionsUnavailable), a nil store among them: whether the bucket holds a
-	// record of the session was not read. It lasts until an attempt of the store's own opens the
-	// bucket (session.KnownSessions), and on a nil store for good.
+	// record of the session was not read. On a nil store that state lasts for good. A bucket that
+	// never opened needs a successful retry (session.KnownSessions). A bucket deleted under the
+	// running store stays not open until an operator creates it with `envoy-infra buckets create`.
+	// Every claim meanwhile is refused its handover.
 	principalUnavailable principalRecord = iota
 	// principalAbsent: the bucket holds no record of the session, none registered within the
 	// retention.

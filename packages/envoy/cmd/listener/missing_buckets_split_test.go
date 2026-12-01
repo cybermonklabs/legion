@@ -28,6 +28,7 @@ import (
 // bucket was missing: /healthz answered 200 degraded over the dead watcher, and no rewatch reached
 // it, so after a reconnect the interest copy of a bucket that exists stopped following.
 func TestAMissingRoleBucketLeavesTheInterestWatcherInEveryCheck(t *testing.T) {
+	t.Parallel()
 	client := setupTestNATS(t)
 	const consumer = "listener-split-caches"
 	bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })

@@ -1100,6 +1100,8 @@ func TestARegistrationThroughAListenerWhoseKnownSessionBucketIsNotOpenIsAdmitted
 // principal nobody can confirm (session.ErrPrincipalUnrecorded, errHandoverUnjudged) - or the claim
 // writes a handover record; the role cases fail where two sessions hold the role at once.
 func TestAListenerWhoseKnownSessionBucketWasDeletedUnderItServesAndHandsNothingOver(t *testing.T) {
+	// Not parallel: warnKnownBucketNotOpen updates the package's knownBucketNotOpenWarnings,
+	// which another test resets and checks.
 	rig := newGateRig(t)
 	replacedToken := rig.personToken(gateReplaced, gatePerson)
 	token := rig.personToken(gateClaimant, gatePerson)
@@ -1140,17 +1142,9 @@ func TestAListenerWhoseKnownSessionBucketWasDeletedUnderItServesAndHandsNothingO
 		}
 	})
 	t.Run("case: a claim naming the session it replaces stands, warns why, and hands nothing over", func(t *testing.T) {
-		claim, err := json.Marshal(map[string]any{"session_id": gateClaimant, "role": gateRole, "previous_session_id": gateReplaced})
-		if err != nil {
-			t.Fatal(err)
-		}
-		recorder := rig.postOn(t, token, "/v1/roles/set", string(claim))
-		var answer roleSetResponse
-		if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), &answer) != nil {
-			t.Fatalf("%s claims %s naming %s over the deleted bucket: status %d %s; want 200", gateClaimant, gateRole, gateReplaced, recorder.Code, recorder.Body.String())
-		}
-		if warning, warned := gateWarning(answer.Warnings); !warned || !strings.Contains(warning, knownBucketNotOpenRefusal) {
-			t.Errorf("the claim's warnings are %q; want one naming %s and saying %q", answer.Warnings, gateReplaced, knownBucketNotOpenRefusal)
+		warnings := rig.claimOn(t, token)
+		if warning, warned := gateWarning(warnings); !warned || !strings.Contains(warning, knownBucketNotOpenRefusal) {
+			t.Errorf("the claim's warnings are %q; want one naming %s and saying %q", warnings, gateReplaced, knownBucketNotOpenRefusal)
 		}
 		if n := rig.handoverRecords(t, gateRole, gateReplaced, gateClaimant); n != 0 {
 			t.Errorf("role %s holds %d handover records from %s to %s; want none", gateRole, n, gateReplaced, gateClaimant)

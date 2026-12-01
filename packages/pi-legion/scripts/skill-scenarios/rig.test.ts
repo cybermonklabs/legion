@@ -2130,24 +2130,35 @@ describe("tester_pane", () => {
   // included, since a write onto a file that is there keeps that file's mode.
   test("the tester's pane file is its owner's alone, holding the services file's lines", () => {
     const run = freshDir("tester-pane");
+    const { token, url } = natsWithToken();
     writeFileSync(path.join(run, "worker.env"), "LEGION_ROLE=tester\n");
-    writeFileSync(path.join(run, "services.env"), "ENVOY_NATS_URL=nats://127.0.0.1:4222\n");
-    writeFileSync(path.join(run, "pane.env"), "an earlier pane\n", { mode: 0o644 });
+    writeFileSync(path.join(run, "services.env"), `ENVOY_NATS_URL=${url}\n`);
+    writeFileSync(path.join(run, "pane.env"), "an earlier pane\n");
+    chmodSync(path.join(run, "pane.env"), 0o644);
     const result = bash(
-      `${fn("owner_only")}\n${fn("tester_pane")}\nR=$1 services_env=$1/services.env dispatch_port=1 work=$1 worker_repo=example/widgets\ntester_pane`,
+      [
+        "umask 022",
+        defs("owner_only", "tester_pane"),
+        "R=$1 services_env=$1/services.env dispatch_port=1 work=$1 worker_repo=example/widgets",
+        "tester_pane",
+      ].join("\n"),
       [run]
     );
     const pane = readFileSync(path.join(run, "pane.env"), "utf8");
     expect({
       code: result.code,
+      stderr: result.stderr.replaceAll(token, "<token>"),
       mode: (statSync(path.join(run, "pane.env")).mode & 0o777).toString(8),
-      lines: pane.split("\n").slice(0, 3),
+      namesTheURL: pane.includes(token),
+      lines: pane.replaceAll(token, "<token>").split("\n").slice(0, 3),
     }).toEqual({
       code: 0,
+      stderr: "",
       mode: "600",
+      namesTheURL: true,
       lines: [
         "LEGION_ROLE=tester",
-        "ENVOY_NATS_URL=nats://127.0.0.1:4222",
+        `ENVOY_NATS_URL=${url.replaceAll(token, "<token>")}`,
         "DISPATCH_URL=http://127.0.0.1:1",
       ],
     });
@@ -3062,43 +3073,6 @@ describe("owner_launch", () => {
         "texts/launch-answer.json": { mode: "600", namesTheURL: true },
         "pane.env": { mode: "600", namesTheURL: true },
       },
-    });
-  });
-});
-
-describe("tester_pane", () => {
-  // Catches: a tester's pane readable by other users while it names the batch's NATS URL, which
-  // the services file gives it. The pane starts as an earlier run's file at 0644, under umask 022.
-  test("the tester's pane is its owner's alone, and carries the services' NATS URL", () => {
-    const R = freshDir("tester-pane");
-    const { token, url } = natsWithToken();
-    const services = path.join(R, "services-env");
-    writeFileSync(services, `ENVOY_NATS_URL=${url}\n`);
-    writeFileSync(path.join(R, "worker.env"), "LEGION_ROLE=tester\n");
-    writeFileSync(path.join(R, "pane.env"), "an earlier run's\n");
-    chmodSync(path.join(R, "pane.env"), 0o644);
-    const result = bash(
-      [
-        "umask 022",
-        defs("owner_only", "tester_pane"),
-        "R=$1 services_env=$2 dispatch_port=1 work=/rig/work worker_repo=example/widgets",
-        "tester_pane",
-      ].join("\n"),
-      [R, services]
-    );
-    const pane = readFileSync(path.join(R, "pane.env"), "utf8");
-    expect({
-      code: result.code,
-      stderr: result.stderr.replaceAll(token, "<token>"),
-      mode: (statSync(path.join(R, "pane.env")).mode & 0o777).toString(8),
-      namesTheURL: pane.includes(token),
-      first: pane.split("\n")[0],
-    }).toEqual({
-      code: 0,
-      stderr: "",
-      mode: "600",
-      namesTheURL: true,
-      first: "LEGION_ROLE=tester",
     });
   });
 });
