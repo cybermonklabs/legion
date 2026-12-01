@@ -53,6 +53,33 @@ func faultConcurrency(jobs, workers, tasks int) int {
 // runFaults checks the planted faults that have a task, and records them in manifest order. It
 // starts the faults waits names after every other, so a fault that waits for a baseline holds no
 // pool worker another fault could have run in.
+// runFaultsWhenReady checks the planted faults that have a task, each once ready closes for it,
+// and records them in manifest order.
+func (s *session) runFaultsWhenReady(ctx context.Context, m manifest.Model, tasks faultTasks, ready map[string]<-chan struct{}, workers int) {
+	var ordered []faultTask
+	var when []<-chan struct{}
+	for _, f := range m.Faults {
+		if task := tasks[f.Name]; task != nil {
+			ordered, when = append(ordered, task), append(when, ready[f.Name])
+		}
+	}
+	runCheckPoolWhenReady(ctx, s.options.Jobs, workers, when, func(ctx context.Context, i int) []faultCheck {
+		return ordered[i](ctx)
+	}, unfinishedChecks, s.recordFaultChecks(m))
+}
+
+// recordFaultChecks records a fault's rows, each with its own usage; the pool's spans the whole
+// task, its waits and tree included.
+func (s *session) recordFaultChecks(m manifest.Model) func(int, []faultCheck, report.Usage) {
+	return func(_ int, checks []faultCheck, _ report.Usage) {
+		for _, c := range checks {
+			c.used.Go = c.row.Go
+			s.time(m.ID, c.row.Stage+" fault "+c.row.Fault, c.row.Bounds, c.row.Elapsed, c.used)
+			s.record(c.row)
+		}
+	}
+}
+
 func (s *session) runFaults(ctx context.Context, m manifest.Model, tasks faultTasks, workers int, waits map[string]bool) {
 	ordered := make([]faultTask, 0, len(tasks))
 	var ready, later []int
@@ -71,14 +98,7 @@ func (s *session) runFaults(ctx context.Context, m manifest.Model, tasks faultTa
 	}
 	runCheckPoolInOrder(ctx, s.options.Jobs, workers, len(ordered), append(ready, later...), func(ctx context.Context, i int) []faultCheck {
 		return ordered[i](ctx)
-	}, unfinishedChecks, func(_ int, checks []faultCheck, _ report.Usage) {
-		// Each check has its own usage; the pool's spans the whole task, its waits and tree included.
-		for _, c := range checks {
-			c.used.Go = c.row.Go
-			s.time(m.ID, c.row.Stage+" fault "+c.row.Fault, c.row.Bounds, c.row.Elapsed, c.used)
-			s.record(c.row)
-		}
-	})
+	}, unfinishedChecks, s.recordFaultChecks(m))
 }
 
 func (s *session) faultTree(ctx context.Context, m manifest.Model, f manifest.Fault, opts treeOptions) (string, error) {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"slices"
 	"sync"
-	"sync/atomic"
 
 	"github.com/sjawhar/legion/tools/models/internal/report"
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
@@ -28,6 +27,60 @@ func runCheckPool[T any](ctx context.Context, jobs, workers, tasks int, run func
 // runCheckPoolInOrder is runCheckPool that starts the tasks in the order order gives, every
 // index once, or in declaration order where order is nil; it still collects in declaration order.
 func runCheckPoolInOrder[T any](ctx context.Context, jobs, workers, tasks int, order []int, run func(context.Context, int) T, unfinished func(T) bool, collect func(int, T, report.Usage)) {
+	queue := make(chan int, tasks)
+	for i := range tasks {
+		if order != nil {
+			i = order[i]
+		}
+		queue <- i
+	}
+	close(queue)
+	runCheckPoolFrom(ctx, jobs, workers, tasks, queue, run, unfinished, collect)
+}
+
+// runCheckPoolWhenReady is runCheckPool that starts task i once ready[i] is closed: each time one
+// more task is ready, it starts the ready ones in declaration order. It still collects in
+// declaration order. After an interrupt it starts no task, so one that was not ready never starts.
+func runCheckPoolWhenReady[T any](ctx context.Context, jobs, workers int, ready []<-chan struct{}, run func(context.Context, int) T, unfinished func(T) bool, collect func(int, T, report.Usage)) {
+	tasks := len(ready)
+	queue := make(chan int, tasks)
+	changed := make(chan struct{}, 1)
+	for _, r := range ready {
+		go func() {
+			<-r
+			select { // A signal already waiting covers this one: the next scan sees r closed.
+			case changed <- struct{}{}:
+			default:
+			}
+		}()
+	}
+	go func() {
+		defer close(queue)
+		pending := make([]int, tasks)
+		for i := range pending {
+			pending[i] = i
+		}
+		for len(pending) != 0 && interruptErr(ctx) == nil {
+			waiting := make([]int, 0, len(pending))
+			for _, i := range pending {
+				select {
+				case <-ready[i]:
+					queue <- i
+				default:
+					waiting = append(waiting, i)
+				}
+			}
+			if pending = waiting; len(pending) != 0 {
+				<-changed
+			}
+		}
+	}()
+	runCheckPoolFrom(ctx, jobs, workers, tasks, queue, run, unfinished, collect)
+}
+
+// runCheckPoolFrom runs the tasks queue gives, in that order, on as many workers as the --jobs
+// pool holds for them, and collects in declaration order.
+func runCheckPoolFrom[T any](ctx context.Context, jobs, workers, tasks int, queue <-chan int, run func(context.Context, int) T, unfinished func(T) bool, collect func(int, T, report.Usage)) {
 	if tasks == 0 {
 		return
 	}
@@ -39,16 +92,11 @@ func runCheckPoolInOrder[T any](ctx context.Context, jobs, workers, tasks int, o
 	parallel := faultConcurrency(jobs, workers, tasks)
 	results := make(chan result, parallel)
 	var pool sync.WaitGroup
-	var next atomic.Int64
 	for range parallel {
 		pool.Go(func() {
-			for interruptErr(ctx) == nil {
-				i := int(next.Add(1) - 1)
-				if i >= tasks {
-					return
-				}
-				if order != nil {
-					i = order[i]
+			for i := range queue {
+				if interruptErr(ctx) != nil {
+					continue // Start nothing after an interrupt; drain the queue.
 				}
 				value, used := measure(ctx, func(ctx context.Context) T { return run(ctx, i) })
 				results <- result{i, value, used}

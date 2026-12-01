@@ -249,8 +249,9 @@ func (s *session) runChecks(ctx context.Context, model selection.Model, depth ma
 // quintChecks typechecks a Quint model, then runs its scripted tests, simulation, exhaustive stage
 // (with its families), Go tests and planted faults side by side on the model's one --jobs pool,
 // and records them in that order. A fault waits only for the baselines it is checked against: a
-// Quint fault starts once the simulate and exhaustive stages have ended, beside the Go tests, and
-// a Go fault once the Go stage has.
+// Quint fault starts once each stage that checks its property has decided that property, beside
+// the checks still running, and a Go fault once the Go stage has ended. With --jobs 1 the faults
+// start after both search stages, as each checker runs alone.
 func (s *session) quintChecks(ctx context.Context, model selection.Model, depth manifest.Depth, checks modelChecks) error {
 	m := model.Model
 	if slices.Contains(model.Stages, "typecheck") {
@@ -325,30 +326,38 @@ func (s *session) quintChecks(ctx context.Context, model selection.Model, depth 
 			return c.stage("go-tests", func() error { return c.goTests(ctx, m, "", "", depth, false, goTasks) })
 		},
 		func(c *session) error {
-			searched.Wait()
-			if simulateErr != nil || exhaustiveErr != nil {
-				return nil // The stage that failed returns its error.
+			// With one slot, every checker runs one after another: the faults start after both
+			// search stages, in manifest order, the Go faults last, as they always have.
+			sequential := s.options.Jobs <= 1
+			if sequential {
+				searched.Wait()
+				if simulateErr != nil || exhaustiveErr != nil {
+					return nil // The stage that failed returns its error.
+				}
+			}
+			st, err := stages()
+			if err != nil {
+				return nil // The stages that read it return the error.
 			}
 			if err := interruptErr(ctx); err != nil {
 				return err
 			}
-			st, _ := stages()
-			tasks, workers := make(faultTasks), 1
+			tasks, ready, workers := make(faultTasks), map[string]<-chan struct{}{}, 1
 			if st != nil {
-				st.faults(c, tasks)
+				st.faults(c, tasks, ready)
 				if st.tlc != nil && !st.tlc.unavailable() {
 					workers = st.tlc.workers
 				}
 			}
-			// A Go fault's task exists once its Go test has passed; until the Go stage ends the
-			// fault waits in the pool, behind every Quint fault.
+			// A Go fault's task exists once its Go test has passed, so it is ready once the Go
+			// stage ends.
 			waits := map[string]bool{}
 			if checks.goTests {
 				for _, f := range m.Faults {
 					if _, quint := tasks[f.Name]; quint || !slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.Name == f.Violates && p.GoTest != "" }) {
 						continue
 					}
-					waits[f.Name] = true
+					waits[f.Name], ready[f.Name] = true, goTested
 					tasks[f.Name] = func(ctx context.Context) []faultCheck {
 						<-goTested
 						if task := goTasks[f.Name]; task != nil {
@@ -361,7 +370,18 @@ func (s *session) quintChecks(ctx context.Context, model selection.Model, depth 
 			if len(tasks) == 0 {
 				return nil
 			}
-			return c.stage("faults", func() error { c.runFaults(ctx, m, tasks, workers, waits); return interruptErr(ctx) })
+			if sequential {
+				return c.stage("faults", func() error { c.runFaults(ctx, m, tasks, workers, waits); return interruptErr(ctx) })
+			}
+			// Otherwise a fault starts once the baselines it reads are decided, beside the checks
+			// of other properties still running; the stage starts with the first.
+			first := make(chan struct{})
+			started := sync.OnceFunc(func() { close(first) })
+			for _, r := range ready {
+				go func() { <-r; started() }()
+			}
+			<-first
+			return c.stage("faults", func() error { c.runFaultsWhenReady(ctx, m, tasks, ready, workers); return interruptErr(ctx) })
 		},
 	)
 	if st, _ := stages(); st != nil {

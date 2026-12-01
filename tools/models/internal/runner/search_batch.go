@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
@@ -129,9 +130,36 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 		}
 		held += batch.held
 	}
+	// finish gives a row the form the stage records: a simulated sample TLC follows is deferred
+	// where it missed, and a simulated pass that only TLC can end awaits it.
+	finish := func(p manifest.Property, row report.Row) report.Row {
+		if follows && p.ChecksStage("exhaustive") {
+			row = deferSample(row)
+			// A simulated pass of a hold, or of a check another entry decides, ends no property.
+			row.AwaitingTLC = row.Verdict.Status == verdict.Pass && (p.Kind == "hold" || q.backed == nil || !q.backed(p))
+		}
+		return row
+	}
+	// publish tells decided each row a batch decided as soon as the batch returns, before the
+	// stage's other checks end; a hold a combined violation left undecided waits for its rerun.
+	publish := func(batch searchBatch) searchBatch {
+		if q.decided == nil {
+			return batch
+		}
+		for _, row := range batch.rows {
+			if i := slices.IndexFunc(props, func(p manifest.Property) bool { return p.Name == row.Property }); i >= 0 {
+				final := finish(props[i], row)
+				q.decided(row.Property, &final)
+			}
+		}
+		if batch.settled != "" {
+			q.decided(batch.settled, nil)
+		}
+		return batch
+	}
 	workers := max(1, q.workers)
 	unfinished := func(batch searchBatch) bool { return batch.settled == "" && unfinishedRows(batch.rows) }
-	runCheckPool(ctx, q.options.Jobs, workers, len(tasks), func(ctx context.Context, i int) searchBatch { return tasks[i](ctx) }, unfinished, collect)
+	runCheckPool(ctx, q.options.Jobs, workers, len(tasks), func(ctx context.Context, i int) searchBatch { return publish(tasks[i](ctx)) }, unfinished, collect)
 	// A combined violation can leave holds undecided; only these need a second wave.
 	var unresolved []manifest.Property
 	for _, p := range props {
@@ -143,17 +171,13 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 	if q.tlc() && len(unresolved) != 0 {
 		rerun = q.holdReruns(unresolved, held, one)
 	}
-	runCheckPool(ctx, q.options.Jobs, workers, len(unresolved), rerun, unfinished, collect)
+	runCheckPool(ctx, q.options.Jobs, workers, len(unresolved), func(ctx context.Context, i int) searchBatch { return publish(rerun(ctx, i)) }, unfinished, collect)
 	for _, p := range props {
 		row, ok := rows[p.Name]
 		if !ok {
 			continue
 		} // A plain interruption does not start queued checks.
-		if follows && p.ChecksStage("exhaustive") {
-			row = deferSample(row)
-			// A simulated pass of a hold, or of a check another entry decides, ends no property.
-			row.AwaitingTLC = row.Verdict.Status == verdict.Pass && (p.Kind == "hold" || q.backed == nil || !q.backed(p))
-		}
+		row = finish(p, row)
 		rows[p.Name] = row
 		q.record(row)
 	}
