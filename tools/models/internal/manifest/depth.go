@@ -190,6 +190,7 @@ func (v validator) depths(value any, facts modelFacts) error {
 	if err != nil {
 		return err
 	}
+	inTLC := make(set) // The properties a depth that checks them runs in TLC.
 	for _, name := range depths.keys {
 		field := "depths." + name
 		if name == "sim" {
@@ -236,6 +237,9 @@ func (v validator) depths(value any, facts modelFacts) error {
 			if !p.routing().ChecksAt(name) {
 				continue
 			}
+			if d.has("exhaustive") && p.routing().ChecksStage("exhaustive") {
+				inTLC[p.name] = true
+			}
 			if p.stage != "" && !d.has(p.stage) {
 				return v.error(fmt.Sprintf("properties[%d].stage", i), field+" has no "+p.stage+" bounds, so this check would not run at that depth")
 			}
@@ -264,6 +268,16 @@ func (v validator) depths(value any, facts modelFacts) error {
 			if err := v.stage(d.get(stage), facts, name, stage, field+"."+stage); err != nil {
 				return err
 			}
+		}
+	}
+	for i, p := range facts.props {
+		if p.timeout != "" && !inTLC[p.name] {
+			return v.error(fmt.Sprintf("properties[%d].timeout", i), "no depth that checks this property runs it in TLC")
+		}
+	}
+	for j, f := range facts.faults {
+		if f.timeout != "" && !inTLC[f.violates] {
+			return v.error(fmt.Sprintf("faults[%d].timeout", j), "no depth that checks this fault runs it in TLC")
 		}
 	}
 	return nil
