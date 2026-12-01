@@ -235,8 +235,20 @@ func putBasisRecord(t *testing.T, h *harness, at phase.Phase) {
 // the scratch Dispatch rig holds its own cases to. Each case is the world k2's negative control
 // names with that one case put in, so each refusal comes from its case and not from the world;
 // TestBasisGateOpenings opens the step on that same world.
+//
+// An unapproved root whose basis names P's version approved by a session, or by a person's plan
+// review (kind plan_review), is refused BASIS_NOT_BY_PERSON, whose message names the kind where the
+// kind is the cause, and the daemon logs the one approval it passed over: one
+// NotAPersonsApprovalLine naming P's review, as the ancestor's approval read showed it, and not
+// R's.
 func TestBasisGateRefusals(t *testing.T) {
 	h, facts, statuses, architect := basisHarness(t, nil)
+	// ancestorsLine is the line that names P's version 3 approved by by, of kind, as the read of
+	// the ancestor's approval showed it.
+	ancestorsLine := func(by dispatch.Actor, kind string) []map[string]string {
+		return []map[string]string{{"issue": basisP, "artifact": pSpec, "version": "3", "actor": by.Name(), "review_kind": kind, "read": "ancestor"}}
+	}
+	elsewhere := dispatch.Actor{Kind: "session", ID: "ses-elsewhere"}
 	for index, tc := range []struct {
 		name   string
 		change func(world *statusRecorder, body map[string]any)
@@ -245,6 +257,9 @@ func TestBasisGateRefusals(t *testing.T) {
 		status int
 		code   string
 		says   []string
+		// lines, where set, is every NotAPersonsApprovalLine the call logs, one for each entry,
+		// each holding every field of its entry.
+		lines []map[string]string
 	}{
 		// The call.
 		{name: "a basis with no reason", change: func(_ *statusRecorder, body map[string]any) { delete(body, "reason") },
@@ -403,6 +418,21 @@ func TestBasisGateRefusals(t *testing.T) {
 		{name: "a failed read of R's documents", change: func(world *statusRecorder, _ map[string]any) {
 			world.artifactFails = map[string]error{basisR: errors.New("connection reset")}
 		}, status: http.StatusBadGateway, code: "DISPATCH_FAILED", says: []string{"the documents of LEGION-208"}},
+
+		// Who approved P's version: R holds no review, and the basis names P's latest version 3,
+		// which Dispatch shows approved by one that is no person.
+		{name: "an unapproved root on P's version approved by a session", change: func(world *statusRecorder, _ map[string]any) {
+			world.approvals[pSpec] = dispatch.Approval{State: "approved", LatestVersion: 3, Version: new(3), By: elsewhere, Seq: 21, At: basisApprovedAt,
+				Kind: new("person"), CarryKnown: true}
+			world.reviews[pSpec] = []dispatch.Review{{Version: 3, State: "approved", Actor: elsewhere, At: basisApprovedAt, Kind: new("person"), CarryKnown: true}}
+		}, status: http.StatusConflict, code: "BASIS_NOT_BY_PERSON", says: []string{"given by session:ses-elsewhere, not by a person"},
+			lines: ancestorsLine(elsewhere, "person")},
+		{name: "an unapproved root on P's version approved by a person's plan review", change: func(world *statusRecorder, _ map[string]any) {
+			world.approvals[pSpec] = dispatch.Approval{State: "approved", LatestVersion: 3, Version: new(3), By: basisAlice, Seq: 21, At: basisApprovedAt,
+				Kind: new("plan_review"), CarryKnown: true}
+			world.reviews[pSpec] = []dispatch.Review{{Version: 3, State: "approved", Actor: basisAlice, At: basisApprovedAt, Kind: new("plan_review"), CarryKnown: true}}
+		}, status: http.StatusConflict, code: "BASIS_NOT_BY_PERSON", says: []string{"plan_review"},
+			lines: ancestorsLine(basisAlice, "plan_review")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			*statuses = basisWorld(int64(100 + index))
@@ -419,7 +449,11 @@ func TestBasisGateRefusals(t *testing.T) {
 			if kept == nil {
 				t.Fatalf("%s is not recorded, so its record cannot be held to the refusal", basisR)
 			}
+			logged := h.serverLog.Len()
 			refusal := refused(t, h.request(http.MethodPost, "/legion/v1/gates/register", body, nil), tc.status, tc.code)
+			if tc.lines != nil {
+				assertNotAPersonsLines(t, h.serverLog.String()[logged:], tc.lines)
+			}
 			for _, want := range tc.says {
 				if !strings.Contains(refusal, want) {
 					t.Errorf("refusal = %q, want it naming %q", refusal, want)
@@ -801,7 +835,7 @@ func pendingP(world *statusRecorder) {
 // basisEngineHarness serves the routes over world with the daemon's workflow deciding each fact
 // they apply, beside the recorder of every fact, and holds R as a recorded tree root of generation
 // 1, the run a pending basis's seed names, with its live architect. seam, nil for none, is the
-// route's GateRegistrationRead.
+// route's GateRegistrationRead. The server logs to the harness's serverLog, which a test reads.
 func basisEngineHarness(t *testing.T, world *statusRecorder, seam func(context.Context, string)) (*harness, *factRecorder, liveClaim) {
 	t.Helper()
 	h := newHarness(t)
@@ -812,7 +846,7 @@ func basisEngineHarness(t *testing.T, world *statusRecorder, seam func(context.C
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Steps: steps, Grants: credential.New(nil), Pool: h.store.Pool(), Record: record.NewStore(),
-		Handlers: []intake.Handler{engine, facts}, Dispatch: world, GateRegistrationRead: seam,
+		Handlers: []intake.Handler{engine, facts}, Dispatch: world, GateRegistrationRead: seam, Log: slog.New(slog.NewTextHandler(h.serverLog, nil)),
 	}).Handler
 	seedTree(t, h, basisR)
 	if _, err := h.store.Pool().Exec(context.Background(), "update issues set generation = 1 where key = $1", basisR); err != nil {

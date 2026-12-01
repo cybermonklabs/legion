@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -355,7 +356,7 @@ func newArchitectHarness(t *testing.T, grants *credential.Grants, refusal *intak
 
 // newArchitectHarnessGating is newArchitectHarness for a deployment gating steps, which is what
 // register_gate resolves a registration's step against; nil steps take the shipped default, the
-// one step spec.
+// one step spec. The server logs to the harness's serverLog, which a test reads.
 func newArchitectHarnessGating(t *testing.T, steps []record.DesignStep, grants *credential.Grants, refusal *intake.Refusal) (*harness, *factRecorder, *statusRecorder) {
 	t.Helper()
 	h := newHarness(t)
@@ -377,6 +378,7 @@ func newArchitectHarnessGating(t *testing.T, steps []record.DesignStep, grants *
 		Record:        record.NewStore(),
 		Handlers:      []intake.Handler{facts},
 		Dispatch:      statuses,
+		Log:           slog.New(slog.NewTextHandler(h.serverLog, nil)),
 	}).Handler
 	return h, facts, statuses
 }
@@ -1000,6 +1002,13 @@ func setIssue(t *testing.T, h *harness, key string, change func(*record.Issue)) 
 // root's own document. A document another issue carries is refused naming both, as the shipped
 // daemon refuses it (routes/issues.ts seedGateFromDispatch), and so is a gate on a child, whose
 // gate would advance the whole tree; neither reaches the workflow.
+//
+// Another issue's document whose approval Dispatch does not record as a person's (by a session, an
+// App, Dispatch itself, an actor of the empty kind, nobody, a user with no id, a person's plan
+// review or Dispatch's carry of one) is refused ARTIFACT_NOT_ON_ISSUE as well, and the daemon logs
+// the approval its one read of the document passed over, once, right after that read and before
+// the refusal (read approval). Another issue's document a person approved is refused with no such
+// line, and so is a document Dispatch does not have, whose read shows no review.
 func TestGateRegistrationRefusesAnotherIssuesDocumentAndAChildIssue(t *testing.T) {
 	h, facts, statuses := newArchitectHarness(t, nil, nil)
 	seedTree(t, h, "LEGION-208", "LEGION-209")
@@ -1033,6 +1042,53 @@ func TestGateRegistrationRefusesAnotherIssuesDocumentAndAChildIssue(t *testing.T
 		t.Fatalf("sub-architect refusal %s does not say the root architect registers the gate", body)
 	}
 	refused(t, refusal, http.StatusForbidden, "GATE_ROOT_ONLY")
+	if statuses.approvals == nil {
+		statuses.approvals = map[string]dispatch.Approval{}
+	}
+	person := dispatch.Actor{Kind: "user", ID: "alice"}
+	for index, tc := range []struct {
+		name  string
+		by    dispatch.Actor
+		kind  string
+		carry bool
+		// unknown is a document Dispatch does not have.
+		unknown bool
+		// logs says the read's approval is no person's, so one line names it.
+		logs bool
+	}{
+		{name: "another issue's document approved by a session", by: dispatch.Actor{Kind: "session", ID: "ses-outsider"}, kind: "person", logs: true},
+		{name: "another issue's document approved by a github_app", by: dispatch.Actor{Kind: "github_app", ID: "acme-checks"}, kind: "person", logs: true},
+		{name: "another issue's document approved by Dispatch itself", by: dispatch.SettlementActor, kind: "person", logs: true},
+		{name: "another issue's document approved by an actor of the empty kind", by: dispatch.Actor{ID: "shared-token"}, kind: "person", logs: true},
+		{name: "another issue's document approved by nobody", kind: "person", logs: true},
+		{name: "another issue's document approved by a user with an empty id", by: dispatch.Actor{Kind: "user"}, kind: "person", logs: true},
+		{name: "another issue's document approved by a person's plan review", by: person, kind: "plan_review", logs: true},
+		{name: "another issue's document approved by Dispatch's carry of a person's plan review", by: person, kind: "plan_review", carry: true, logs: true},
+		{name: "another issue's document approved by a person", by: person, kind: "person"},
+		{name: "a document Dispatch does not have", unknown: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			document := fmt.Sprintf("0b7e6a2c-4f1d-4c8e-9a35-2d6f1e8b7d%02d", index)
+			if !tc.unknown {
+				statuses.documents[document] = "LEGION-777"
+				approval := dispatch.Approval{State: "approved", LatestVersion: 2, Version: new(2), By: tc.by, Seq: 12, Kind: new(tc.kind), CarryKnown: true}
+				if tc.carry {
+					// Dispatch's carry onto version 2 of the plan review of version 1.
+					approval.CarriesVersion = new(1)
+				}
+				statuses.approvals[document] = approval
+			}
+			logged := h.serverLog.Len()
+			refused(t, h.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
+				"grantId": architect.grant(t), "issue": "LEGION-208", "artifactId": document, "version": 1,
+			}, nil), http.StatusNotFound, "ARTIFACT_NOT_ON_ISSUE")
+			var want []map[string]string
+			if tc.logs {
+				want = []map[string]string{{"artifact": document, "version": "2", "actor": tc.by.Name(), "review_kind": tc.kind, "read": "approval"}}
+			}
+			assertNotAPersonsLines(t, h.serverLog.String()[logged:], want)
+		})
+	}
 	if got := facts.recorded(); len(got) != 0 {
 		t.Fatalf("facts = %#v, want no gate registered", got)
 	}

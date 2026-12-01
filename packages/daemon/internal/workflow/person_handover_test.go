@@ -110,15 +110,23 @@ func TestAPersonsApprovalOfAnUnrecordedParkedRootsSpecIsQueuedByTheDaemon(t *tes
 
 // Only a person's own approval of a parked labelled root's primary document queues it. A session's
 // review is not a person's act (Dispatch refuses a bearer's review, and the daemon checks the actor
-// as well); a carried approval is Dispatch's bookkeeping of an earlier approval, not a new act; a
-// changes request approves nothing; a fact with no view of the issue — the gate seed's, the boot
+// as well), nor is an App's (`github_app`), a person's plan review (kind `plan_review`, which
+// Dispatch records apart from a person's approval whoever made it) or an approval that names
+// nobody: only an approval Dispatch records as a person's (dispatch.ByPerson) is one. A carried
+// approval (carries_version set) is Dispatch's bookkeeping of an earlier approval, not a new act;
+// a changes request approves nothing; a fact with no view of the issue — the gate seed's, the boot
 // catch-up's — was not prepared as a person's approval; and a child, an unlabelled root, a document
 // that is not the issue's primary one, or a root that is not parked is not Legion's handover to
-// queue. Each writes nothing and wakes nobody.
+// queue. Each writes nothing and wakes nobody, while the person's own approval queues the root.
 func TestOnlyAPersonsApprovalOfAParkedLabelledRootsPrimaryDocumentQueuesIt(t *testing.T) {
 	t.Parallel()
+	// Dispatch's carry of the person's approval of version 1 onto version 2, told by its
+	// carries_version; its reason holds the words Dispatch writes on a carry.
 	carried := approvalOf(askPerson, parkedRootView("backlog"))
-	carried.Reason = intake.CarriedApprovalReasonPrefix + " 2: the answer to the decision block was the whole change"
+	carried.Reason = "Carried forward from the approval of version 1: the answer to the decision block was the whole change"
+	carried.ReviewKind, carried.CarriesVersion, carried.CarryKnown = new("person"), new(1), true
+	planReview := approvalOf(askPerson, parkedRootView("backlog"))
+	planReview.ReviewKind, planReview.CarryKnown = new("plan_review"), true
 	changes := approvalOf(askPerson, parkedRootView("backlog"))
 	changes.Kind, changes.Reason = intake.DispatchArtifactChangesRequested, "tighten it"
 	child := parkedRootView("backlog")
@@ -130,15 +138,21 @@ func TestOnlyAPersonsApprovalOfAParkedLabelledRootsPrimaryDocumentQueuesIt(t *te
 	for _, tc := range []struct {
 		name string
 		fact intake.DispatchArtifact
+		// queues says the approval queues the root as the person's handover.
+		queues bool
 	}{
-		{"a session's approval", approvalOf(askArchitect, parkedRootView("backlog"))},
-		{"a carried approval", carried},
-		{"a person's changes request", changes},
-		{"a fact with no view of the issue", approvalOf(askPerson, nil)},
-		{"a child's document", approvalOf(askPerson, child)},
-		{"an unlabelled root", approvalOf(askPerson, unlabelled)},
-		{"a document that is not the primary one", approvalOf(askPerson, otherDocument)},
-		{"a root in todo", approvalOf(askPerson, parkedRootView("todo"))},
+		{name: "a session's approval", fact: approvalOf(askArchitect, parkedRootView("backlog"))},
+		{name: "a github_app's approval", fact: approvalOf(dispatch.Actor{Kind: "github_app", ID: "acme-checks"}, parkedRootView("backlog"))},
+		{name: "a person's plan review", fact: planReview},
+		{name: "an approval naming nobody", fact: approvalOf(dispatch.Actor{}, parkedRootView("backlog"))},
+		{name: "a carried approval", fact: carried},
+		{name: "a person's changes request", fact: changes},
+		{name: "a fact with no view of the issue", fact: approvalOf(askPerson, nil)},
+		{name: "a child's document", fact: approvalOf(askPerson, child)},
+		{name: "an unlabelled root", fact: approvalOf(askPerson, unlabelled)},
+		{name: "a document that is not the primary one", fact: approvalOf(askPerson, otherDocument)},
+		{name: "a root in todo", fact: approvalOf(askPerson, parkedRootView("todo"))},
+		{name: "a person's approval", fact: approvalOf(askPerson, parkedRootView("backlog")), queues: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -146,7 +160,14 @@ func TestOnlyAPersonsApprovalOfAParkedLabelledRootsPrimaryDocumentQueuesIt(t *te
 
 			apply("approval", tc.fact)
 
-			assertOutboxKinds(t, pool, []string{})
+			if !tc.queues {
+				assertOutboxKinds(t, pool, []string{})
+				return
+			}
+			assertOutboxKinds(t, pool, []string{"dispatch_status"})
+			if got, want := statusWrites(t, pool, "LEGION-208"), []record.StatusWrite{personHandoverWrite("backlog")}; !reflect.DeepEqual(got, want) {
+				t.Fatalf("status writes = %#v, want %#v", got, want)
+			}
 		})
 	}
 }
@@ -164,14 +185,17 @@ func lingeringRoot(status string) record.Issue {
 // new generation, as a person's todo does. The gate its earlier run registered records the approved
 // version and nothing else: no design-approved notice is written for a tree with no architect, and
 // the re-admission then keeps no stale approval pair before it clears the gate, while the new
-// architect's register_gate reads the approval from Dispatch.
+// architect's register_gate reads the approval from Dispatch. The step that goes from closed to
+// open on the approval logs the line applyArtifact logs of an opening, naming the approval's
+// sequence, so the opening is tied to the approval that made it.
 func TestAPersonsApprovalOfARecordedParkedRootsSpecQueuesItAndRecordsItQuietly(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedIssue(t, pool, lingeringRoot("backlog"))
 	gate := record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2}
 	seedGate(t, pool, gate)
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	var logged bytes.Buffer
+	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logged, nil))))
 
 	apply("approval", approvalOf(askPerson, parkedRootView("backlog")))
 
@@ -184,6 +208,15 @@ func TestAPersonsApprovalOfARecordedParkedRootsSpecQueuesItAndRecordsItQuietly(t
 	}
 	if kinds := noticeKinds(t, pool, "LEGION-208"); len(kinds) != 0 {
 		t.Fatalf("notices for a parked root with no architect = %v, want none", kinds)
+	}
+	var opened []string
+	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
+		if strings.Contains(line, `msg="workflow: design gate opened"`) {
+			opened = append(opened, line[strings.Index(line, "msg="):])
+		}
+	}
+	if want := []string{`msg="workflow: design gate opened" issue=LEGION-208 artifact=artifact-208 event=approved version=2 seq=9`}; !slices.Equal(opened, want) {
+		t.Fatalf("design gate opened lines = %q, want %q; the engine logged:\n%s", opened, want, logged.String())
 	}
 }
 
