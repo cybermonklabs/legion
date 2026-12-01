@@ -88,7 +88,7 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
     So it offers no Comment, Suggest or Ask on a selection and writes no mark from one, records no authorship on what a person types, and its `commentOnSelection` answers false; `CreateProofEditorOptions` and `commentOnSelection`'s comment say so.
     Dispatch sets it for a priority's description, which it saves as markdown; `tests/proof-marks.test.ts` holds both settings.
 
-29. `src/lib-headless.ts`'s parse processor installs `remarkKeepAddressesWhole` from `./whole-addresses` right after `remarkGfm`, and `src/lib.ts` installs that module's `libraryRemarkKeepAddressesWholePlugin` right after `gfm`, each with a comment saying why, so a bare `dispatch://` address is read whole by the headless engine and by the live editor's paste and `setMarkdown`.
+29. `src/lib-headless.ts`'s parse processor installs `remarkKeepAddressesWhole` from `./whole-addresses` right after `remarkGfm`, and then `remarkWholeEmailLinks` from `./whole-email-links`, and `src/lib.ts` installs that first module's `libraryRemarkKeepAddressesWholePlugin` right after `gfm`, and then the second's `libraryRemarkWholeEmailLinksPlugin`, each with a comment saying why, so a bare `dispatch://` address is read whole, and an email address is linked whole or not at all, by the headless engine and by the live editor's paste and `setMarkdown`, as Go's reader reads both.
 
 30. Annotations, casts and assertions that make a file type-check, each of which erases before runtime.
 

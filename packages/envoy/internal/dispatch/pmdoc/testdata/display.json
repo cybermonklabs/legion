@@ -608,6 +608,1434 @@
     }
   },
   {
+    "name": "email-links-whole-or-not-at-all",
+    "markdown": "Grant act-as on agent-hosts@example-project.iam.gserviceaccount.com.\n\nprojects/example-project/serviceAccounts/agent-hosts@example-project.iam.gserviceaccount.com\n\nserviceAccounts/000000000000-compute@developer.gserviceaccount.com\n\na/b.c@example.com, a/b+c@example.com and a/b_c@example.com\n\nserviceAccounts/agenthosts@example.com\n\nx agent\u0026#45;hosts@example.com\n\nprojects/p/serviceAccounts/agent-hosts\\@example.com\n\nxé-agent@example.com\n\nxé\u0026#45;hosts@example.com\n\nx $agent\u0026#45;hosts@example.com\n\na.b+c_d%e-f@example.com and agent\u0026amp;hosts@example.com\n\nx 'agent\u0026#45;hosts@example.com', x =agent\u0026#45;hosts@example.com, x #agent\u0026#45;hosts@example.com, x ?agent\u0026#45;hosts@example.com and x ^agent\u0026#45;hosts@example.com\n\nagent\u0026#45;hosts@example.com\n\nx\u003cbr\u003eprojects/p/serviceAccounts/agent-hosts@example.com\n\n`SA:`agent\u0026#45;hosts@example.com and \u003cspan data-proof=\"comment\" data-id=\"c1\" data-by=\"user:x\"\u003ea\u003c/span\u003egent\u0026#45;hosts@example.com\n\n*agent*-hosts@example.com, `agent`-hosts@example.com and *agent*\u0026#45;hosts@example.com\n\nwww\\.a'b@c.test and a@b.co+c@d.co\n\n- agent-hosts@example.com\n- x agent-hosts@example.com\n\n:::callout{kind=\"note\"}\n- agent-hosts@example.com\n- x agent-hosts@example.com\n:::\n\n\u003e projects/p/serviceAccounts/agent-hosts@example.com\n\n| Account |\n| --- |\n| projects/p/serviceAccounts/agent-hosts@example.com |\n| x agent\u0026#45;hosts@example.com |\n\nagent-[hosts@example-project.iam.gserviceaccount.com](mailto:hosts@example-project.iam.gserviceaccount.com), agent-\u003chosts@example.com\u003e, a/\u003chosts@example.com\u003e, [agent-hosts@example.com](mailto:agent-hosts@example.com) and \u003cagent-hosts@example.com\u003e\n",
+    "latest": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Grant act-as on "
+            },
+            {
+              "type": "text",
+              "text": "agent-hosts@example-project.iam.gserviceaccount.com",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:agent-hosts@example-project.iam.gserviceaccount.com"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "projects/example-project/serviceAccounts/agent-hosts@example-project.iam.gserviceaccount.com"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "serviceAccounts/000000000000-compute@developer.gserviceaccount.com"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "a/b.c@example.com, a/b+c@example.com and a/b_c@example.com"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "serviceAccounts/agenthosts@example.com"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "x "
+            },
+            {
+              "type": "text",
+              "text": "agent-hosts@example.com",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:agent-hosts@example.com"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "projects/p/serviceAccounts/agent-hosts@example.com"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "xé"
+            },
+            {
+              "type": "text",
+              "text": "-agent@example.com",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:-agent@example.com"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "xé"
+            },
+            {
+              "type": "text",
+              "text": "-hosts@example.com",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:-hosts@example.com"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "x $agent-hosts@example.com"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "a.b+c_d%e-f@example.com and agent\u0026hosts@example.com"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "x 'agent-hosts@example.com', x =agent-hosts@example.com, x #agent-hosts@example.com, x ?agent-hosts@example.com and x ^agent-hosts@example.com"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "agent-hosts@example.com",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:agent-hosts@example.com"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "x"
+            },
+            {
+              "type": "html",
+              "attrs": {
+                "value": "\u003cbr\u003e"
+              }
+            },
+            {
+              "type": "text",
+              "text": "projects/p/serviceAccounts/agent-hosts@example.com"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "SA:",
+              "marks": [
+                {
+                  "type": "inlineCode"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "agent-hosts@example.com",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:agent-hosts@example.com"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "text",
+              "text": "a",
+              "marks": [
+                {
+                  "type": "proofComment",
+                  "attrs": {
+                    "by": "user:x",
+                    "id": "c1"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "gent-hosts@example.com",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:gent-hosts@example.com"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "agent",
+              "marks": [
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "-hosts@example.com",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:-hosts@example.com"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "text",
+              "text": "agent",
+              "marks": [
+                {
+                  "type": "inlineCode"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "-hosts@example.com",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:-hosts@example.com"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "text",
+              "text": "agent",
+              "marks": [
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "-"
+            },
+            {
+              "type": "text",
+              "text": "hosts@example.com",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:hosts@example.com"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "www.a",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "http://www.a"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "'"
+            },
+            {
+              "type": "text",
+              "text": "b@c.test",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:b@c.test"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "text",
+              "text": "a@b.co",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:a@b.co"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "+c@d.co",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:+c@d.co"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "agent-hosts@example.com",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "mailto:agent-hosts@example.com"
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "x "
+                    },
+                    {
+                      "type": "text",
+                      "text": "agent-hosts@example.com",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "mailto:agent-hosts@example.com"
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "callout",
+          "attrs": {
+            "kind": "note",
+            "title": ""
+          },
+          "content": [
+            {
+              "type": "bullet_list",
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "spread": false
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "agent-hosts@example.com",
+                          "marks": [
+                            {
+                              "type": "link",
+                              "attrs": {
+                                "href": "mailto:agent-hosts@example.com"
+                              }
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "spread": false
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "x "
+                        },
+                        {
+                          "type": "text",
+                          "text": "agent-hosts@example.com",
+                          "marks": [
+                            {
+                              "type": "link",
+                              "attrs": {
+                                "href": "mailto:agent-hosts@example.com"
+                              }
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "projects/p/serviceAccounts/agent-hosts@example.com"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "table",
+          "content": [
+            {
+              "type": "table_header_row",
+              "content": [
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "alignment": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Account"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "alignment": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "projects/p/serviceAccounts/agent-hosts@example.com"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "alignment": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "x "
+                        },
+                        {
+                          "type": "text",
+                          "text": "agent-hosts@example.com",
+                          "marks": [
+                            {
+                              "type": "link",
+                              "attrs": {
+                                "href": "mailto:agent-hosts@example.com"
+                              }
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "agent-"
+            },
+            {
+              "type": "text",
+              "text": "hosts@example-project.iam.gserviceaccount.com",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:hosts@example-project.iam.gserviceaccount.com"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", agent-"
+            },
+            {
+              "type": "text",
+              "text": "hosts@example.com",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:hosts@example.com"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", a/"
+            },
+            {
+              "type": "text",
+              "text": "hosts@example.com",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:hosts@example.com"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "text",
+              "text": "agent-hosts@example.com",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:agent-hosts@example.com"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "text",
+              "text": "agent-hosts@example.com",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:agent-hosts@example.com"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "version": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Grant act-as on "
+            },
+            {
+              "type": "text",
+              "text": "agent-hosts@example-project.iam.gserviceaccount.com",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:agent-hosts@example-project.iam.gserviceaccount.com"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "projects/example-project/serviceAccounts/agent-hosts@example-project.iam.gserviceaccount.com"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "serviceAccounts/000000000000-compute@developer.gserviceaccount.com"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "a/b.c@example.com, a/b+c@example.com and a/b_c@example.com"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "serviceAccounts/agenthosts@example.com"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "x "
+            },
+            {
+              "type": "text",
+              "text": "agent-hosts@example.com",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:agent-hosts@example.com"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "projects/p/serviceAccounts/agent-hosts@example.com"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "xé"
+            },
+            {
+              "type": "text",
+              "text": "-agent@example.com",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:-agent@example.com"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "xé"
+            },
+            {
+              "type": "text",
+              "text": "-hosts@example.com",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:-hosts@example.com"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "x $agent-hosts@example.com"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "a.b+c_d%e-f@example.com and agent\u0026hosts@example.com"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "x 'agent-hosts@example.com', x =agent-hosts@example.com, x #agent-hosts@example.com, x ?agent-hosts@example.com and x ^agent-hosts@example.com"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "agent-hosts@example.com",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:agent-hosts@example.com"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "x"
+            },
+            {
+              "type": "html",
+              "attrs": {
+                "value": "\u003cbr\u003e"
+              }
+            },
+            {
+              "type": "text",
+              "text": "projects/p/serviceAccounts/agent-hosts@example.com"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "SA:",
+              "marks": [
+                {
+                  "type": "inlineCode"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "agent-hosts@example.com",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:agent-hosts@example.com"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "text",
+              "text": "a",
+              "marks": [
+                {
+                  "type": "proofComment",
+                  "attrs": {
+                    "by": "user:x",
+                    "id": "c1"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "gent-hosts@example.com",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:gent-hosts@example.com"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "agent",
+              "marks": [
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "-hosts@example.com",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:-hosts@example.com"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "text",
+              "text": "agent",
+              "marks": [
+                {
+                  "type": "inlineCode"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "-hosts@example.com",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:-hosts@example.com"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "text",
+              "text": "agent",
+              "marks": [
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "-"
+            },
+            {
+              "type": "text",
+              "text": "hosts@example.com",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:hosts@example.com"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "www.a",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "http://www.a"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "'"
+            },
+            {
+              "type": "text",
+              "text": "b@c.test",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:b@c.test"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "text",
+              "text": "a@b.co",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:a@b.co"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "+c@d.co",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:+c@d.co"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "agent-hosts@example.com",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "mailto:agent-hosts@example.com"
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "x "
+                    },
+                    {
+                      "type": "text",
+                      "text": "agent-hosts@example.com",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "mailto:agent-hosts@example.com"
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "callout",
+          "attrs": {
+            "kind": "note",
+            "title": ""
+          },
+          "content": [
+            {
+              "type": "bullet_list",
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "spread": false
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "agent-hosts@example.com",
+                          "marks": [
+                            {
+                              "type": "link",
+                              "attrs": {
+                                "href": "mailto:agent-hosts@example.com"
+                              }
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "spread": false
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "x "
+                        },
+                        {
+                          "type": "text",
+                          "text": "agent-hosts@example.com",
+                          "marks": [
+                            {
+                              "type": "link",
+                              "attrs": {
+                                "href": "mailto:agent-hosts@example.com"
+                              }
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "projects/p/serviceAccounts/agent-hosts@example.com"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "table",
+          "content": [
+            {
+              "type": "table_header_row",
+              "content": [
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "alignment": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Account"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "alignment": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "projects/p/serviceAccounts/agent-hosts@example.com"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "alignment": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "x "
+                        },
+                        {
+                          "type": "text",
+                          "text": "agent-hosts@example.com",
+                          "marks": [
+                            {
+                              "type": "link",
+                              "attrs": {
+                                "href": "mailto:agent-hosts@example.com"
+                              }
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "agent-"
+            },
+            {
+              "type": "text",
+              "text": "hosts@example-project.iam.gserviceaccount.com",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:hosts@example-project.iam.gserviceaccount.com"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", agent-"
+            },
+            {
+              "type": "text",
+              "text": "hosts@example.com",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:hosts@example.com"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", a/"
+            },
+            {
+              "type": "text",
+              "text": "hosts@example.com",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:hosts@example.com"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "text",
+              "text": "agent-hosts@example.com",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:agent-hosts@example.com"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "text",
+              "text": "agent-hosts@example.com",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:agent-hosts@example.com"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
     "name": "emails-after-a-link-address",
     "markdown": "Mail [w](dispatch://ACME-1)me@example.com, or \\[w](dispatch://ACME-1)me@example.com, now.\n",
     "latest": {

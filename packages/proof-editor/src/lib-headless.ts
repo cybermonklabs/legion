@@ -43,6 +43,7 @@ import remarkInlineLinks from 'remark-inline-links';
 import { remarkSoftBreakAsLine, remarkSoftBreakAsSpace } from './dispatch-soft-breaks.js';
 import { remarkHoistNestedLinks } from './nested-links.js';
 import { remarkKeepAddressesWhole } from './whole-addresses.js';
+import { remarkWholeEmailLinks } from './whole-email-links.js';
 import { remarkWithoutEmptyTexts } from './without-empty-texts.js';
 import { remarkContainerDirectives } from './lib-remark-directive-plugin.js';
 import { remarkHtmlBlockParagraphs, remarkStrictHtmlFlow } from './html-blocks.js';
@@ -231,6 +232,13 @@ export async function createHeadlessProof(options: HeadlessProofOptions = {}): P
       // inside a `dispatch://` address: each such link is text again, so the address is whole
       // (./whole-addresses.ts), as Go's reader keeps it.
       .use(remarkKeepAddressesWhole)
+      // Then an email link remark-gfm made from a bare address is linked whole, or not at all
+      // (./whole-email-links.ts), as Go's reader holds it right after it keeps a `dispatch://`
+      // address whole. Before every other transformer after the parse, so it reads remark-gfm's
+      // tree as Go reads its own: a mark span is still its inline HTML, a reference-style link is
+      // still a reference, and no hoisted copy of a label's link, which carries no position, is
+      // there yet.
+      .use(remarkWholeEmailLinks)
       .use(remarkContainerDirectives)
       .use(remarkStrictHtmlFlow)
       .use(remarkProofMarks)

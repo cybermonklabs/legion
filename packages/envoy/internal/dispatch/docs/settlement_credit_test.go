@@ -502,6 +502,23 @@ func editAsBrowser(t *testing.T, service *Service, artifactID string, browser *d
 // what removes that observer.
 func sendAsBrowser(t *testing.T, service *Service, artifactID string, browser *docstest.Peer, markdown string) (<-chan struct{}, func()) {
 	t.Helper()
+	return sendChangeAsBrowser(t, service, artifactID, browser, func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) error {
+		current, err := treeOfTransaction(txn, fragment)
+		if err != nil {
+			return fmt.Errorf("read the browser's copy of the document: %w", err)
+		}
+		target, err := parseReplacing(current, markdown)
+		if err != nil {
+			return fmt.Errorf("parse the browser's edit: %w", err)
+		}
+		return pmdoc.Update(txn, fragment, target)
+	})
+}
+
+// sendChangeAsBrowser is sendAsBrowser of any edit: change is handed the one transaction that
+// makes the update, under the copy's own lock, and the copy's fragment (typeAsBrowser).
+func sendChangeAsBrowser(t *testing.T, service *Service, artifactID string, browser *docstest.Peer, change func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) error) (<-chan struct{}, func()) {
+	t.Helper()
 	// These take the copy's lock themselves, so they are read before the transaction that holds it.
 	fragment := browser.Doc.GetXmlFragment(fragmentName)
 	client := browser.Doc.ClientID()
@@ -519,17 +536,7 @@ func sendAsBrowser(t *testing.T, service *Service, artifactID string, browser *d
 	})
 	var changeErr error
 	if _, err := browser.Send(func(txn *crdt.Transaction) {
-		current, err := treeOfTransaction(txn, fragment)
-		if err != nil {
-			changeErr = fmt.Errorf("read the browser's copy of the document: %w", err)
-			return
-		}
-		target, err := parseReplacing(current, markdown)
-		if err != nil {
-			changeErr = fmt.Errorf("parse the browser's edit: %w", err)
-			return
-		}
-		changeErr = pmdoc.Update(txn, fragment, target)
+		changeErr = change(txn, fragment)
 	}); err != nil || changeErr != nil {
 		unsubscribe()
 		t.Fatalf("send the browser's edit: %v %v", err, changeErr)

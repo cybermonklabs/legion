@@ -27,8 +27,9 @@ func linkifyParsers() []util.PrioritizedValue {
 	return []util.PrioritizedValue{util.Prioritized(linkifyGuard{}, 999), util.Prioritized(underscoreEmail{}, 450)}
 }
 
-// linkifyGuard reads a bare web address or email address wherever the browser editor's engine,
-// remark-parse with remark-gfm, reads one, and as it reads it. The engine has two readers of them.
+// linkifyGuard reads a bare web address or email address wherever the browser editor's engine reads
+// one, and as it reads it. That engine is remark-parse with remark-gfm, which has two readers of
+// them, and after them one rule of Dispatch's own for an email link.
 //
 // micromark-extension-gfm-autolink-literal's tokenizer reads the markdown as it is written, before
 // emphasis, code or links form, so an address it reads claims its bytes, a `*` or `_` among them.
@@ -52,6 +53,19 @@ func linkifyParsers() []util.PrioritizedValue {
 // nodes; autolink_transform.go holds it, and this file the tokenizer. After both have read a
 // block, an autolink either started inside a `dispatch://` address is text again
 // (keepAddressesWhole).
+//
+// Either reader can start an email link inside the address the writer wrote, so that the link
+// names another address: the tokenizer right after a character reference's `;`, which is no
+// local-part character (`x agent&#45;hosts@example.com` links `hosts@example.com`), and the
+// transform after a `-`, `.`, `+` or `_` once a `/` has refused the address's first character
+// (findEmails: `projects/p/serviceAccounts/agent-hosts@example.com` links `hosts@example.com`).
+// There the reading is Dispatch's own rather than remark-gfm's: once both readers have linked a
+// block and the autolinks inside a `dispatch://` address are text again (CloseBlock), each email
+// link a reader made from a bare address takes the whole address or goes, so the address reads as
+// written, except where markup, a link a reader made that would read on into the address were it
+// written bare or that the renderer can write only explicit, or a web address the transform links
+// splits the address, where the link stays as the reader made it: the rule wholeEmailLinks states
+// in full.
 //
 // Asking the guard at a character no other parser is asked at ends the text goldmark is building
 // there: a line asked at a `.` and nowhere else becomes two texts. The guard records the last such
@@ -83,6 +97,13 @@ func (linkifyGuard) Trigger() []byte { return linkifyTriggers }
 var (
 	linkifyBlockKey  = parser.NewContextKey()
 	literalDomainKey = parser.NewContextKey()
+	// baseEmailsKey marks a parse with the base's reading of email addresses
+	// (markdownReader.baseEmails), which CloseBlock leaves as both readers linked them.
+	baseEmailsKey = parser.NewContextKey()
+	// emailRuleMovedKey marks a parse in which Dispatch's rule moved or dropped a link a reader
+	// made (wholeEmailLinks): without it, a parse with the base's reading of the same source reads
+	// it to the same tree, which the renderer's judge reuses (inlineWithEscapes).
+	emailRuleMovedKey = parser.NewContextKey()
 )
 
 // linkifyBlock is what the guard knows of the textblock goldmark is reading.
@@ -177,14 +198,21 @@ func settleCut(pc parser.Context, parent ast.Node) {
 	}
 }
 
-// CloseBlock settles the guard's last cut and links the addresses the transform reads in parent's
-// text (linkTextAddresses), unless the write's markdown has passed its element limit, which leaves
-// the tree unread.
+// CloseBlock settles the guard's last cut, links the addresses the transform reads in parent's
+// text, puts back as text each literal autolink inside a `dispatch://` address, and then holds
+// each email link either reader made from a bare address there to Dispatch's rule
+// (wholeEmailLinks), all in one walk of parent's text (linkTextAddresses), unless the write's
+// markdown has passed its element limit, which leaves the tree unread. A parse with the base's
+// reading (baseEmailsKey) holds no link to the rule: each stays as the reader made it, as GFM
+// links an address. A parse in which the rule moved or dropped a link is marked so
+// (emailRuleMovedKey).
 func (linkifyGuard) CloseBlock(parent ast.Node, block text.Reader, pc parser.Context) {
 	settleCut(pc, parent)
 	pc.Set(linkifyBlockKey, nil)
 	if count := countedElements(pc); count == nil || !count.passed() {
-		linkTextAddresses(parent, block.Source())
+		if linkTextAddresses(parent, block.Source(), pc.Get(baseEmailsKey) == nil) {
+			pc.Set(emailRuleMovedKey, true)
+		}
 	}
 }
 
@@ -229,8 +257,8 @@ func readLiteralAddress(parent ast.Node, block text.Reader, pc parser.Context, s
 // href takes an `http://` before a www URL. Its position is the address's first byte: goldmark
 // gives a node it is handed without one the offset its parser was asked at, which for the guard is
 // where the text before the address begins, and for the transform no offset at all.
-// keepAddressesWhole tells a bare autolink from an angle one by the byte its position names
-// (literalAutolink), and puts it back as text from there.
+// keepAddressesWhole and wholeEmailLinks tell a bare autolink from an angle one by the byte its
+// position names (literalAutolink), and keepAddressesWhole puts it back as text from there.
 func bareAutolink(kind ast.AutoLinkType, www bool, start, end int) *ast.AutoLink {
 	link := ast.NewAutoLink(kind, ast.NewTextSegment(text.NewSegment(start, end)))
 	link.SetPos(start)

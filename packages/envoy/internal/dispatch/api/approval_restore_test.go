@@ -246,6 +246,17 @@ func storeRespelled(t *testing.T, database *store.Store, artifactID string, numb
 	storeVersionAs(t, database, artifactID, number, respelled, stamp)
 }
 
+// refuseVersion stores version number of artifactID as a build of another renderer version could
+// have stored markdown this build's parser refuses: the version's markdown after a link reference
+// definition, which pmdoc refuses (refusals.go), stamped stamp (storeVersionAs). It returns the
+// markdown it stored.
+func refuseVersion(t *testing.T, database *store.Store, artifactID string, number int, stamp *int) string {
+	t.Helper()
+	refused := "[spec]: https://example.com/spec\n\n" + versionText(t, database, artifactID, number)
+	storeVersionAs(t, database, artifactID, number, refused, stamp)
+	return refused
+}
+
 // A renderer change (pmdoc.RendererVersion) leaves every version stored before it in its
 // renderer's spelling of the document, so the restore compares an approved version that another
 // renderer version stored as this build renders it (docs.restoresVersionText). alice approves

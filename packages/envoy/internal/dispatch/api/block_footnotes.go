@@ -305,6 +305,9 @@ func calledFootnotes[K comparable](ctx context.Context, s *server, keys []K, tex
 // store's parent tuples: the document as it stands for version 0 (TextWithToken), and for any
 // other the markdown that version stored (versionsMarkdown), which the block index cut that
 // version's texts of its blocks from. A version the document does not hold is an error.
+// TextWithToken runs a room's owed settlement first where the document's email links do not read
+// back (docs' readBeforeAnswer), which writes the version the block index cuts the texts from
+// next; that repair changes links alone, so it moves no footnote definition and no nested block.
 func (s *server) documentMarkdownAt(ctx context.Context, artifactID string, version int) (string, error) {
 	if version == 0 {
 		markdown, _, err := s.deps.Docs.TextWithToken(ctx, artifactID)

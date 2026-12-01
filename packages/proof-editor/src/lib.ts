@@ -69,6 +69,7 @@ import { libraryRemarkDirectivePlugin } from './lib-remark-directive-plugin';
 import { libraryRemarkHtmlBlockPlugin, libraryRemarkHtmlFlowPlugin } from './html-blocks';
 import { libraryRemarkNestedLinksPlugin } from './nested-links';
 import { libraryRemarkKeepAddressesWholePlugin } from './whole-addresses';
+import { libraryRemarkWholeEmailLinksPlugin } from './whole-email-links';
 import { liveTypedBlocksRemarkPlugin } from './read-only-directives';
 import { brokenAskInputGuards, keepUnselectedAskBlocks, relaxAskContentCheck } from './ask-content';
 import { remarkProofMarksPlugin } from 'proof-sdk-upstream/src/editor/schema/remark-proof-marks-plugin';
@@ -452,6 +453,15 @@ export async function createProofEditor(
     // `dispatch://` address: each such link is text again, so a paste and `setMarkdown` keep the
     // address whole (./whole-addresses.ts), as the headless engine and Go's reader keep it.
     .use(libraryRemarkKeepAddressesWholePlugin)
+    // Then an email link remark-gfm made from a bare address is linked whole, or not at all
+    // (./whole-email-links.ts), as in the headless parser and in Go's reader, which hold it to the
+    // rule right after they keep a `dispatch://` address whole. Before every other remark
+    // transformer of this library, so it reads remark-gfm's tree as Go reads its own: a mark span
+    // is still its inline HTML, and no hoisted copy of a label's link, which carries no position,
+    // is there yet. The commonmark preset's remark-inline-links runs before it, so a
+    // reference-style link reaches it with no position, and the label's text, which keeps its own,
+    // tells it from the transform's.
+    .use(libraryRemarkWholeEmailLinksPlugin)
     // Frontmatter and typed directives register before their node schemas claim their AST nodes.
     .use(libraryRemarkFrontmatterPlugin)
     .use(libraryRemarkDirectivePlugin)

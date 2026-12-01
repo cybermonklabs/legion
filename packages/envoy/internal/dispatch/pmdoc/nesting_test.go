@@ -181,10 +181,10 @@ func TestParseRefusesAnUnsupportedDirectiveInTheDeepestQuoteForWhatItIs(t *testi
 func TestInlineReadBackRefusesDefinitionsNestedPastTheBound(t *testing.T) {
 	t.Parallel()
 	definitions := func(depth int) string { return "a\n\n" + strings.Repeat("[^a]: ", depth) + "x" }
-	if _, _, err := parseInlineWithDefinitions(definitions(expectedMaxNesting), []string{"a"}, inlineMarkdown); err != nil {
+	if _, _, _, err := parseInlineWithDefinitions(definitions(expectedMaxNesting), []string{"a"}, inlineMarkdown); err != nil {
 		t.Fatalf("a run before %d nested definitions: %v, want it read", expectedMaxNesting, err)
 	}
-	_, _, err := parseInlineWithDefinitions(definitions(expectedMaxNesting+1), []string{"a"}, inlineMarkdown)
+	_, _, _, err := parseInlineWithDefinitions(definitions(expectedMaxNesting+1), []string{"a"}, inlineMarkdown)
 	refusal := fmt.Sprintf("line 3 opens a block inside %d blocks", expectedMaxNesting)
 	if !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) {
 		t.Fatalf("a run before %d nested definitions: %v, want ErrSchema saying %q", expectedMaxNesting+1, err, refusal)
