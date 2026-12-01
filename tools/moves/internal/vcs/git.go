@@ -27,7 +27,7 @@ func (g *gitCheckout) DefaultTarget() string { return "origin/main" }
 // git runs git in the checkout as the person would, with their configuration: a write of the
 // work tree runs their filters, and a commit their identity, signing and hooks.
 func (g *gitCheckout) git(ctx context.Context, args ...string) (string, error) {
-	return run(ctx, g.root, nil, "git", append([]string{"-C", g.root}, args...)...)
+	return run(ctx, g.root, "git", append([]string{"-C", g.root}, args...)...)
 }
 
 func (g *gitCheckout) quotedRoot() string { return shellQuoted(g.root) }

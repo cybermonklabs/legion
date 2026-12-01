@@ -57,15 +57,5 @@ func Print(w io.Writer, err error) int {
 
 // Code is the exit code Print would return for err, without printing it.
 func Code(err error) int {
-	var refusal *Refusal
-	var failure *Failure
-	switch {
-	case err == nil:
-		return 0
-	case errors.As(err, &refusal):
-		return 1
-	case errors.As(err, &failure):
-		return 3
-	}
-	return 1
+	return Print(io.Discard, err)
 }
