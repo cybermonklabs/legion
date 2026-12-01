@@ -375,8 +375,9 @@ function growTheSheetAndReadTheEdges(page: Page, height: number): Promise<BarAnd
         const reading = new ResizeObserver(() => {
           reading.disconnect();
           const bar = document.querySelector(".dispatch-action-bar");
-          if (bar === null) {
-            reject(new Error("the selection bar is gone"));
+          // A bar the page hid (`display: none`) has a box at 0, which no edge rule refuses.
+          if (bar === null || !bar.checkVisibility()) {
+            reject(new Error("the selection bar is not on screen"));
             return;
           }
           resolve({
