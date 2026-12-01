@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
   act,
   type BoundFunctions,
-  // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for a blur while the window has no focus and an Escape that ends an IME composition, neither of which user-event has a form for
+  // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for a blur while the window has no focus, which user-event has no form for
   fireEvent,
   type queries,
   type RenderResult,
@@ -16,6 +16,7 @@ import { type ReactNode, useState } from "react";
 
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
+import { COMPOSING, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { panelOf, pickNamed, valuedRows } from "../../__tests__/list-picks";
 import { artifact as specDocument } from "../../__tests__/proof-document";
@@ -3683,13 +3684,17 @@ test("inside NoTooltips the repository row with no repository reads None and ope
 
 test("outside NoTooltips the empty Repository describes the badge and hints the format in its list", async () => {
   const user = userEvent.setup();
+  const noneName = `${CONTROL_LABELS.none}, Repository of CORE-1`;
   const view = draw(
     <RepoControl inRow issueKey="CORE-1" project="CORE" repo={null} resolvedRepo={null} />,
     "outside"
   );
   try {
     await settleReads();
-    const trigger = within(view.container).getByRole("button", {
+    const scope = within(view.container);
+    expect(scope.queryByRole("button", { name: noneName })).toBeNull();
+    expect(scope.queryByText(CONTROL_LABELS.none)).toBeNull();
+    const trigger = scope.getByRole("button", {
       name: "Repository of CORE-1 No repository",
     });
     expect(trigger).toHaveAccessibleDescription(CONTROL_LABELS.no_repository);
@@ -5829,7 +5834,9 @@ interface DraftControl {
 }
 
 /** Each control a reader types or picks a draft in that its own Escape closes: the route and
- *  parent editors, and the repository box opened from a row of Details. */
+ *  parent editors inside `NoTooltips`, and the shared Repository list outside it. The repository
+ *  box a row of Details draws inside `NoTooltips` takes the same keys in `RepoControl.test.tsx`,
+ *  marked either way. */
 const DRAFT_CONTROLS: readonly DraftControl[] = [
   ...FIELD_EDITORS.map(
     ([field, label]): DraftControl => ({
@@ -5851,22 +5858,23 @@ const DRAFT_CONTROLS: readonly DraftControl[] = [
   {
     draft: "acme/web",
     fieldOf: (view) =>
-      within(view.container).queryByRole("combobox", { name: "Repository of CORE-1" }),
-    node: <RepoControl inRow issueKey="CORE-1" project="CORE" repo={null} resolvedRepo={null} />,
+      within(view.baseElement).queryByRole("combobox", { name: "Search repositories" }),
+    node: <RepoControl issueKey="CORE-1" project="CORE" repo={null} resolvedRepo={null} />,
     open: async (view, user, draft) => {
-      const scope = within(view.container);
-      const none = scope.getByRole("button", {
-        name: `${CONTROL_LABELS.none}, Repository of CORE-1`,
+      const trigger = within(view.container).getByRole("button", {
+        name: pickNamed("Repository of CORE-1"),
       });
-      // The sheet's first focus lands on the row's text before the case presses anything.
-      await waitFor(() => expect(document.activeElement).toBe(none));
+      await waitFor(() => expect(document.activeElement).toBe(trigger));
       await settleReads();
       await user.keyboard("{Enter}");
-      const box = scope.getByRole("combobox", { name: "Repository of CORE-1" }) as HTMLInputElement;
+      const box = within(panelOf(trigger)).getByRole<HTMLInputElement>("combobox", {
+        name: "Search repositories",
+      });
+      expect(document.activeElement).toBe(box);
       await user.keyboard(draft);
       return box;
     },
-    surface: "inside",
+    surface: "outside",
   },
 ];
 
@@ -5899,8 +5907,7 @@ test("an Escape that ends an IME composition leaves each open control and its dr
       expect(field.value).toBe(control.draft);
       expect(document.activeElement).toBe(field);
 
-      // user-event has no form for this: it cannot mark a key as an IME composition.
-      fireEvent.keyDown(field, { isComposing: true, key: "Escape" });
+      pressInputMethodKey(field, "Escape", COMPOSING);
       await settleReads();
       expect(control.fieldOf(view)).toBe(field);
       expect(field.value).toBe(control.draft);

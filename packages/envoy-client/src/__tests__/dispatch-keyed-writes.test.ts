@@ -1265,8 +1265,9 @@ describe("DispatchClient's writes", () => {
     );
   });
 
-  // A PUT or a DELETE carries no key and goes once, but it is a write: whatever leaves it with no
-  // definitive answer may have reached Dispatch, while a read's failure is thrown as it came.
+  // A PUT or a DELETE carries no key and is sent again only after an answer that says nothing of it
+  // ran, but it is a write: whatever leaves it with no definitive answer may have reached Dispatch,
+  // while a read's failure is thrown as it came.
   test("an unkeyed write that fails in transport, at its deadline or with Dispatch's 5xx is unsettled", async () => {
     const follow = (fetchImpl: typeof fetch, signal?: AbortSignal) =>
       failure(client(fetchImpl, pacing().retry, signal).followAsk("ask-1", "session-1", actor));

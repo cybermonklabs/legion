@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 
 import {
   declarationsWithTrailingComment,
+  quotedEnd,
   ruleDeclarations,
   templateExpressions,
   topLevelBlocks,
@@ -26,10 +27,10 @@ describe("css-source", () => {
     expect(stripped).not.toContain("slate-900");
 
     expect(declarationsWithTrailingComment(css)).toEqual([
-      { comment: undefined, property: "content", value: '"/* keep"' },
-      { comment: undefined, property: "color", value: "#0f172b" },
-      { comment: undefined, property: "content", value: "'a \\' /* still string'" },
-      { comment: "slate-50", property: "color", value: "#f8fafc" },
+      { comment: undefined, line: 1, property: "content", value: '"/* keep"' },
+      { comment: undefined, line: 2, property: "color", value: "#0f172b" },
+      { comment: undefined, line: 4, property: "content", value: "'a \\' /* still string'" },
+      { comment: "slate-50", line: 4, property: "color", value: "#f8fafc" },
     ]);
   });
 
@@ -47,8 +48,8 @@ describe("css-source", () => {
     expect(stripped).toContain(".second");
 
     expect(declarationsWithTrailingComment(css)).toEqual([
-      { comment: "slate-900", property: "color", value: "#0f172b" },
-      { comment: "slate-50", property: "background", value: "#f8fafc" },
+      { comment: "slate-900", line: 1, property: "color", value: "#0f172b" },
+      { comment: "slate-50", line: 3, property: "background", value: "#f8fafc" },
     ]);
   });
 
@@ -66,9 +67,9 @@ describe("css-source", () => {
     ].join("\n");
 
     expect(declarationsWithTrailingComment(css)).toEqual([
-      { comment: "slate-100", property: "color", value: "#f1f5f9" },
-      { comment: undefined, property: "font-weight", value: "600" },
-      { comment: "slate-950", property: "background", value: "#020618" },
+      { comment: "slate-100", line: 4, property: "color", value: "#f1f5f9" },
+      { comment: undefined, line: 5, property: "font-weight", value: "600" },
+      { comment: "slate-950", line: 7, property: "background", value: "#020618" },
     ]);
   });
 
@@ -89,15 +90,17 @@ describe("css-source", () => {
     expect(declarationsWithTrailingComment(css)).toEqual([
       {
         comment: "tick-mask",
+        line: 2,
         property: "mask",
         value: 'url("data:image/svg+xml;base64,PHN2Zy8+") center / 100% no-repeat',
       },
       {
         comment: "unquoted",
+        line: 3,
         property: "background-image",
         value: "url(data:image/svg+xml;base64,QUJD/*keep*/)",
       },
-      { comment: "slate-900", property: "color", value: "#0f172b" },
+      { comment: "slate-900", line: 4, property: "color", value: "#0f172b" },
     ]);
   });
 
@@ -111,9 +114,9 @@ describe("css-source", () => {
     ].join("\n");
 
     expect(declarationsWithTrailingComment(css)).toEqual([
-      { comment: undefined, property: "content", value: '"}"' },
-      { comment: undefined, property: "--open", value: "'{'" },
-      { comment: "slate-900", property: "color", value: "#0f172b" },
+      { comment: undefined, line: 2, property: "content", value: '"}"' },
+      { comment: undefined, line: 3, property: "--open", value: "'{'" },
+      { comment: "slate-900", line: 4, property: "color", value: "#0f172b" },
     ]);
   });
 
@@ -140,14 +143,95 @@ describe("css-source", () => {
       ' font-family: "A;}"; /* c */ src: url(data:font/woff2;base64,AAAA) format("woff2"); unicode-range: U+0100 ';
 
     expect(ruleDeclarations(body)).toEqual([
-      { comment: "c", property: "font-family", value: '"A;}"' },
+      { comment: "c", line: 1, property: "font-family", value: '"A;}"' },
       {
         comment: undefined,
+        line: 1,
         property: "src",
         value: 'url(data:font/woff2;base64,AAAA) format("woff2")',
       },
-      { comment: undefined, property: "unicode-range", value: "U+0100" },
+      { comment: undefined, line: 1, property: "unicode-range", value: "U+0100" },
     ]);
+  });
+
+  test("gives each declaration the line its property starts on, past the comments ahead of it", () => {
+    const css = [
+      ".a {",
+      "  /* one",
+      "     two */ color: red;",
+      "  background:",
+      "    blue; /* b */",
+      "}",
+    ].join("\n");
+
+    expect(declarationsWithTrailingComment(css)).toEqual([
+      { comment: undefined, line: 3, property: "color", value: "red" },
+      { comment: "b", line: 4, property: "background", value: "blue" },
+    ]);
+  });
+
+  test("reads a property written with escapes, and an escaped ;, }, /* or quote as none", () => {
+    const body = [
+      " \\63 olor: red;",
+      " --\\31 x: 1;",
+      " --1x: 2;",
+      " --_bg: 3;",
+      " --foo\\:bar: 4;",
+      " Color: 5; --Mixed-Case: 6;",
+      " 1x: 7;",
+      " --note: it\\'s; --semi: a\\;b; --slash: a\\/*b; --brace: a\\}b",
+    ].join("\n");
+
+    expect(ruleDeclarations(body)).toEqual([
+      { comment: undefined, line: 1, property: "color", value: "red" },
+      { comment: undefined, line: 2, property: "--1x", value: "1" },
+      { comment: undefined, line: 3, property: "--1x", value: "2" },
+      { comment: undefined, line: 4, property: "--_bg", value: "3" },
+      { comment: undefined, line: 5, property: "--foo:bar", value: "4" },
+      { comment: undefined, line: 6, property: "color", value: "5" },
+      { comment: undefined, line: 6, property: "--Mixed-Case", value: "6" },
+      { comment: undefined, line: 8, property: "--note", value: "it\\'s" },
+      { comment: undefined, line: 8, property: "--semi", value: "a\\;b" },
+      { comment: undefined, line: 8, property: "--slash", value: "a\\/*b" },
+      { comment: undefined, line: 8, property: "--brace", value: "a\\}b" },
+    ]);
+  });
+
+  test("reads a ;, a { or a } inside parentheses as part of a value or a selector", () => {
+    const css = ".a { --x: f(a;b{c}d); color: red; } :is(.b, .c) { color: blue; }";
+
+    expect(declarationsWithTrailingComment(css)).toEqual([
+      { comment: undefined, line: 1, property: "--x", value: "f(a;b{c}d)" },
+      { comment: undefined, line: 1, property: "color", value: "red" },
+      { comment: undefined, line: 1, property: "color", value: "blue" },
+    ]);
+    expect(topLevelBlocks(css)).toEqual([
+      { body: " --x: f(a;b{c}d); color: red; ", prelude: ".a" },
+      { body: " color: blue; ", prelude: ":is(.b, .c)" },
+    ]);
+  });
+
+  test("reads an unquoted url(…) to its own ), past an escaped \\) and a /*", () => {
+    const css = ".a { background: url(a\\)b/*c;d{) no-repeat; color: red; }";
+
+    expect(withoutComments(css)).toBe(css);
+    expect(declarationsWithTrailingComment(css)).toEqual([
+      {
+        comment: undefined,
+        line: 1,
+        property: "background",
+        value: "url(a\\)b/*c;d{) no-repeat",
+      },
+      { comment: undefined, line: 1, property: "color", value: "red" },
+    ]);
+    expect(topLevelBlocks(css)).toEqual([
+      { body: " background: url(a\\)b/*c;d{) no-repeat; color: red; ", prelude: ".a" },
+    ]);
+  });
+
+  test("ends a string just past its closing quote, past an escaped one, or at a line break", () => {
+    expect(quotedEnd('"a\\"b" c', 0)).toBe(6);
+    expect(quotedEnd("'ab\ncd'", 0)).toBe(3);
   });
 
   test("balances a template expression against the braces and the templates inside it", () => {

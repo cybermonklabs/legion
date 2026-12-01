@@ -4,62 +4,37 @@ import "time"
 
 // counts is what one pass did, as its one log line reports it.
 type counts struct {
-	// queries counts the GraphQL queries the pass asked, points what GitHub charged them
-	// against the App's GraphQL budget (the answers' own rateLimit.cost), and restRequests the
-	// REST reads: a line's three numbers say how much of the pass GraphQL answered and how much
-	// it could not, and the two of them together are every request the pass sent, which is what
-	// the line reports as requests (report).
-	queries      int
-	points       int
+	// paced says the requests of this count are paced (Reconciler.pace): a pass's are, and the
+	// verify loop's, which answers a listener waiting on it, are not.
+	paced bool
+	// unread counts the heads the pass took up: open pull request heads an event left unread for
+	// CI (unreadHeads). recorded counts those of them whose record the listener's webhooks had
+	// made already, which the pass stamps with no GitHub read, and heads those it read from
+	// GitHub whole.
+	unread   int
+	recorded int
+	heads    int
+	// restRequests counts the REST reads the pass sent.
 	restRequests int
-	// restNotModified counts the REST reads GitHub answered 304, which cost the budget nothing.
-	restNotModified int
-	// restHeads counts the heads read over REST, which a query could not answer whole.
-	restHeads int
-	// graphQLTook is how long GitHub took over this pass's last query, which is what the wait
-	// before the next one is set from (graphQLPace).
-	graphQLTook time.Duration
-	// listPages counts the open pull request pages read over REST, heads the heads the pass
-	// read either way, and headRequests the requests the heads read over REST sent.
-	listPages    int
-	heads        int
-	headRequests int
-	// notModified counts the heads every page of whose listings answered 304: the check runs,
-	// the check suites, and the commit statuses where the pass read them.
-	notModified int
-	// unchanged counts the heads a query answered the very objects the pass had already
-	// recorded for, which are written nothing at all: the counterpart for a head read in a
-	// query of notModified for a head read over REST (walk.visitHead).
-	unchanged int
 	// records counts the records the pass changed, one for each head a write of the pass changed
-	// the record of: a head's runs, suites and statuses all write the one record cistore.Key
-	// names, so a head whose run, suite and status the pass all recorded counts once. An
-	// observation the store applied as no change, which is what every observation of a head the
-	// listener already recorded is, changes no record, so a pass that mended nothing reports none.
+	// the record of: a head's runs, suites and statuses all write the one record cistore.Key names.
 	records int
-	// defaultsSkipped counts the repositories the pass skipped, one for each canonical name it
-	// could not reconcile, so the names a rename joins into one repository are skipped once
-	// between them. A project's default repository the App is missing from is counted here, and
-	// so is every other skip of resolve, whoever names the repository (appAbsent). tooLarge
-	// counts the heads whose answer was past what githubapp reads.
-	defaultsSkipped int
-	tooLarge        int
-	// withoutApp counts the repositories only an issue names that the App is not installed on,
-	// which the pass passes over and which are no part of defaultsSkipped: nothing is there to
-	// mend, where a skipped repository is a fault (appAbsent).
-	withoutApp int
-	// pace is the gap the pass left between its requests, which it set from the work it expected
-	// before it read anything (Reconciler.gap).
-	pace time.Duration
+	// failed counts the heads whose read failed and which the pass left unread to read again
+	// after a wait, and gaveUp the heads it stamped though it could not read them, a failure no
+	// later read mends (permanentVerifyFailure).
+	failed int
+	gaveUp int
+	// waiting counts the heads the pass read whose record carries nothing after the read -- no
+	// webhook writes it, as for a fork's head, or it holds no check run -- which it left unread to
+	// read again after a wait (waits.go), and held the heads it left out of this pass because they
+	// wait still.
+	waiting int
+	held    int
 	// deadline says the pass's own bound ended it, so the heads it did not reach are the next
-	// pass's to read; cycle says it covered every head of the order and left the cursor back at
-	// the start of it.
+	// pass's to take up.
 	deadline bool
-	cycle    bool
-	// firstHead and lastHead are the first and the last head the pass read whole, which is the
-	// slice of the one order this pass took. They are kept as the head's own parts and spelled
-	// `owner/repo#number` for the line alone (report): the pass marks every head it reads, and
-	// building that name for each of them would be a string a head thrown away at once.
+	// firstHead and lastHead are the first and the last head the pass read from GitHub, kept as the
+	// head's own parts and spelled `owner/repo#number` for the line alone (report).
 	firstHead headName
 	lastHead  headName
 }
@@ -81,8 +56,8 @@ func (n headName) String() string {
 	return n.owner + "/" + n.repo + "#" + n.number
 }
 
-// mark records one head the pass read whole, which the line names when it is the first or the
-// last of them: two passes' lines side by side then say how far round the order each got.
+// mark records one head the pass read from GitHub, which the line names when it is the first or
+// the last of them.
 func (c *counts) mark(head pullHead) {
 	name := headName{owner: head.owner, repo: head.repo, number: head.number}
 	if c.firstHead.number == "" {
@@ -91,81 +66,44 @@ func (c *counts) mark(head pullHead) {
 	c.lastHead = name
 }
 
-// countHeads is the open pull requests of one page that have a head commit to read, which is
-// what the pass's line reports as the heads it knows there are. A page the REST listing
-// answered is counted here too, its pull requests carried in the same shape (walk.restPage), so
-// the heads the pass says it knows there are mean the same thing whichever way the page was
-// read.
-func countHeads(heads []queryHead) int {
-	known := 0
-	for _, head := range heads {
-		if head.sha != "" {
-			known++
-		}
-	}
-	return known
-}
-
-// known is the open heads this cycle's listings answered, which is what the pass's line reports
-// as the heads there are to read: each page is counted by the pass that first lists it and by
-// no other, so a page two passes share counts once (cursor.counted). A pull request GitHub
-// listed with no head commit is no head to read, and counts for nothing here either
-// (countHeads).
-func (r *Reconciler) known() int {
-	heads := 0
-	for _, listed := range r.listed {
-		heads += listed
-	}
-	return heads
-}
-
-// report writes the one INFO line a pass logs. Its field names are fixed: an alarm counts a
-// pass's records and its rate limits by them.
+// report writes the one INFO line a pass logs. Its records and rate limit fields keep their names:
+// an alarm counts a pass's records and its rate limits by them.
 //
-// Beside the counts of what the pass did, the line says how the pass read GitHub, how it paced
-// itself and how far round the cycle it reached: the heads it read of the heads it knows there
-// are (heads, heads_known), the first and the last of them (first_head, last_head), every
-// request it sent (requests) and how those split between the queries it asked and the points
-// they cost (graphql_queries, graphql_points) and the REST reads it made (rest_requests), how
-// many of those REST reads GitHub answered 304 (rest_not_modified) and how many heads took one
-// at all (heads_over_rest), how many heads a query answered the objects the pass had already
-// recorded for and so wrote nothing of (heads_unchanged), the gap it left between its REST
-// requests (pace), whether its own bound ended it (deadline_reached) and whether it reached the
-// end of the order and left the cursor at the start of it (cycle_complete). One line is then
-// enough to see a pass that no longer fits its interval, a pass whose queries have stopped
-// answering, and where the pass after it will take up. A field added to the line is written
-// after the fields already there, which leaves the order of those unchanged: the last of them
-// is repositories_without_app, the repositories only an issue names that the App is not
-// installed on, which defaults_skipped does not count.
+// The line says what the pass took up and what that cost GitHub: the unread heads it took up
+// (heads_unread), how many of them the webhooks had recorded already (heads_recorded) and how many
+// it read from GitHub (heads), the first and the last of those (first_head, last_head), the
+// requests it sent for them (requests), the records it changed (records), the heads whose read
+// failed and wait to be read again (heads_failed), the heads whose record carries nothing after
+// their read and wait to be read again (heads_waiting), the heads it left out because they wait
+// still (heads_held), the heads it gave up for a failure no later read mends (heads_given_up),
+// whether its own bound ended it (deadline_reached) and how long it took. Last, what this
+// process's verify loop spent on the listener's read requests since the line before
+// (read_requests_read, read_request_requests). Read requests another process answers are on that
+// process's verify lines ("ci verify read a held head from GitHub", requests), and the hourly
+// check of the App's installations (checkApp) is counted under the CI reconcile's caller kind in
+// the rate reading, not here.
 func (r *Reconciler) report(c *counts, at *stop, took time.Duration) {
 	attrs := []any{
-		"list_pages", c.listPages,
+		"heads_unread", c.unread,
+		"heads_recorded", c.recorded,
 		"heads", c.heads,
-		"head_requests", c.headRequests,
-		"heads_not_modified", c.notModified,
 		"records", c.records,
-		"defaults_skipped", c.defaultsSkipped,
-		"heads_too_large", c.tooLarge,
 		"rate_limited", at != nil,
 	}
 	if at != nil {
 		attrs = append(attrs, "rate_limit_scope", at.scope, "rate_limit_until", at.until.UTC().Format(time.RFC3339))
 	}
 	attrs = append(attrs,
-		"heads_known", r.known(),
-		"requests", c.queries+c.restRequests,
-		"pace", c.pace.String(),
+		"requests", c.restRequests,
+		"heads_failed", c.failed,
+		"heads_waiting", c.waiting,
+		"heads_held", c.held,
+		"heads_given_up", c.gaveUp,
 		"first_head", c.firstHead.String(),
 		"last_head", c.lastHead.String(),
-		"cycle_complete", c.cycle,
 		"deadline_reached", c.deadline,
-		"graphql_queries", c.queries,
-		"graphql_points", c.points,
-		"rest_requests", c.restRequests,
-		"rest_not_modified", c.restNotModified,
-		"heads_over_rest", c.restHeads,
-		"heads_unchanged", c.unchanged,
 		"duration", took.String(),
-		"repositories_without_app", c.withoutApp)
+		"read_requests_read", r.readRequestsRead.Swap(0),
+		"read_request_requests", r.readRequestCalls.Swap(0))
 	r.Logger.Info("ci reconcile pass", attrs...)
 }

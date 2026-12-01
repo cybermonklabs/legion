@@ -83,3 +83,12 @@ export async function tabTo(
     `Tab reaches ${what}; the focus is on ${await describeFocus(page)}`
   ).toBe(true);
 }
+
+/** The locator's label while it holds focus, or the tag of the element that holds it instead. */
+export function focusLabel(locator: Locator, label: string): Promise<string | undefined> {
+  return locator.evaluate(
+    (element, name) =>
+      document.activeElement === element ? name : document.activeElement?.tagName,
+    label
+  );
+}

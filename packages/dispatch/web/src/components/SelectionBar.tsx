@@ -14,8 +14,8 @@ import {
 
 import { focusOnDocument } from "../features/shell/roving";
 import { useMediaQuery } from "../features/shell/useDialog";
+import { inputMethodKey } from "../hooks/inputMethodKey";
 import { afterFootPass, footPassNow, useFootInset } from "../hooks/useFootInset";
-import { inputMethodKey } from "../lib/input-method-key";
 import { card, dangerText, focusVisibleRing, textPrimaryOnCanvas } from "../theme/classes";
 import { DOTS_GLYPH } from "./bar-look";
 import { CONTROL, type ControlSize } from "./control-names";
@@ -1243,11 +1243,7 @@ function armOnBarKey(
   event: KeyboardEvent<HTMLDivElement>,
   rows: (() => readonly Element[]) | undefined
 ): void {
-  if (
-    event.key === "Escape" &&
-    !inputMethodKey(event.nativeEvent) &&
-    event.target instanceof Element
-  ) {
+  if (event.key === "Escape" && !inputMethodKey(event) && event.target instanceof Element) {
     armHandOff(event.target, event.currentTarget, rows);
   } else {
     armOnPress(event, rows);

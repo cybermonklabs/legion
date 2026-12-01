@@ -6,6 +6,7 @@ import { CappedGroup, LAYOUT_GROUP_MAX } from "../../components/CappedGroup";
 import { heldPress } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { RefusableButton } from "../../components/RefusableButton";
+import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useFootInset } from "../../hooks/useFootInset";
 import {
   borderDefault,
@@ -169,6 +170,21 @@ export function BroadcastComposer({
   // line on screen shows it), so a refusal naming agents names them as `AgentName` does.
   const refusal = sendState.refusal === null ? null : sendState.refusal.map(text.part).join("");
   const noticeId = useId();
+  /** The same send for the button and Ctrl/Cmd+Enter, including when the host holds the write
+   *  or refuses the draft. This composer has no form to submit. */
+  const send = () => {
+    if (held || refusal !== null) return;
+    if (issueComment !== undefined) {
+      issueComment.onSend();
+    } else {
+      onSend({
+        input: composed.input,
+        key: composed.key,
+        picked: !defaulted,
+        selected: [...selected],
+      });
+    }
+  };
   // On a narrow or short screen this section is what sticks to the foot of the page's scroll
   // (`BroadcastFoot` has no box there), in the foot's page layer (`hooks/useFootInset.ts` lists
   // the foot's layers and the elements in each). Elsewhere that wrapper holds it and sticks
@@ -291,6 +307,7 @@ export function BroadcastComposer({
         labelClassName="mt-2 block w-full narrow-or-short:order-1 narrow-or-short:col-span-full narrow-or-short:mt-0 short:col-span-2"
         labelHidden
         onChange={(change) => onBody(change.body)}
+        onKeyDown={(event) => submitOnModifiedEnter(event, { onFormlessSubmit: send })}
         placeholder={
           issueComment === undefined
             ? "One message, sent to each selected agent"
@@ -326,17 +343,7 @@ export function BroadcastComposer({
         busy={held ? "Sending…" : undefined}
         className="mt-2 narrow-or-short:order-2 narrow-or-short:col-start-3 narrow-or-short:mt-0 narrow-or-short:justify-self-end short:col-start-4"
         describedBy={sendState.notice === null || sendState.refusalOnNotice ? undefined : noticeId}
-        onPress={() => {
-          if (issueComment !== undefined) issueComment.onSend();
-          else {
-            onSend({
-              input: composed.input,
-              key: composed.key,
-              picked: !defaulted,
-              selected: [...selected],
-            });
-          }
-        }}
+        onPress={send}
         refusal={refusal}
         refusalShownBy={sendState.refusalOnNotice ? noticeId : undefined}
       >

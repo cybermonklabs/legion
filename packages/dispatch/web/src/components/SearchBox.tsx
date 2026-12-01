@@ -9,17 +9,19 @@ import {
   hasFocusVisibleRing,
   inputClasses,
   kbdHint,
+  pageField,
 } from "../theme/classes";
 import { CONTROL, type ControlSize, controlPadding, controlSidePadding } from "./control-names";
+import { useTooltips } from "./tooltips";
 
 export interface SearchBoxProps {
   /** The caller's layout alone — a width, or how it shares its row. The fill, the border and the
    *  radius belong to the box, so one page's search never looks like another's. Where the box
    *  draws a `hint`, it is the layout of the box and its hint together. */
   readonly className?: string;
-  /** The rows the typing walks, for the one box that drives a list of its own: the command bar,
-   *  whose arrows move a highlight the box names in `aria-activedescendant` while focus stays
-   *  here. A box without it is a plain field and claims no list. */
+  /** The list this box drives. In the command bar, focus stays in the box while the arrows
+   *  move the highlight named by `aria-activedescendant`. New thread's agent filter narrows
+   *  an open list and highlights no row. A box without `combobox` claims no list. */
   readonly combobox?: {
     /** The highlighted row's id, or undefined while no row is highlighted. */
     readonly activeId?: string;
@@ -66,9 +68,9 @@ export const SEARCH_HINT_ROOM = "pr-8";
  * reader meets on the Inbox is the field they meet on a project (`MultiSelect`'s own option
  * search is the one other `type="search"`, and it belongs to that panel). It carries the focus
  * ring as well as the border, because a page whose shortcut lands the reader here must show
- * them where they are. A capped box tells its limit in its title whatever it holds; a query
- * longer than the box ends in an ellipsis while the reader is not in it, so the title's first
- * line is the whole query and its second the limit.
+ * them where they are. Outside `NoTooltips`, the title shows the whole query if present and
+ * the limit if capped, on separate lines when both are present. Inside `NoTooltips`, the box
+ * uses the issue page's field colours and sets no title.
  */
 export function SearchBox({
   className,
@@ -87,7 +89,10 @@ export function SearchBox({
   size = "comfortable",
   value,
 }: SearchBoxProps): ReactNode {
-  const own = `block min-w-0 rounded-lg border text-sm text-ellipsis outline-none focus-visible:ring-2 ${controlPadding[size]} ${inputClasses(true)} ${focusVisibleRing}`;
+  const tooltips = useTooltips();
+  // Without an explicit ring colour, the ring takes the field's ink from `pageField`.
+  const colours = tooltips ? `${inputClasses(true)} ${focusVisibleRing}` : pageField;
+  const own = `block min-w-0 rounded-lg border text-sm text-ellipsis outline-none focus-visible:ring-2 ${controlPadding[size]} ${colours}`;
   // The combobox's own attributes, which only a box driving a list may carry: a plain search
   // box has no rows to claim, and `aria-expanded` on one is an attribute its role refuses.
   const drives =
@@ -107,8 +112,9 @@ export function SearchBox({
     : wrapped
       ? `${own} w-full${hintRoom}`
       : `${own}${className === undefined ? "" : ` ${className}`}`;
-  const cap = maxLength === null ? undefined : `At most ${maxLength} characters`;
-  const title = value === "" ? cap : cap === undefined ? value : `${value}\n${cap}`;
+  // The title is built only where it is drawn: inside `NoTooltips` no control sets one.
+  const cap = !tooltips || maxLength === null ? undefined : `At most ${maxLength} characters`;
+  const title = !tooltips || value === "" ? cap : cap === undefined ? value : `${value}\n${cap}`;
   const box = (
     <input
       aria-keyshortcuts={hint}

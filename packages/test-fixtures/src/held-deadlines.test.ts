@@ -6,7 +6,6 @@ afterEach(() => {
   mock.restore();
 });
 
-/** Settles once `signal` aborts. */
 function aborted(signal: AbortSignal): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
   if (signal.aborted) resolve();

@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+    Once its consumers are open, each start of the daemon deletes the consumers of
+    `ENVOY_NOTIFICATIONS` that its earlier releases made for its project and this release no longer
+    opens, and no other consumer: today `legion-go-<project>-dispatch-server`, which v13.19.0 to
+    v19.29.3 opened. It sends one `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.<consumer>` request
+    per name, and a delete answered "consumer not found" counts as done. Give the daemon's NATS user
+    that delete for each project. Neither the `daemon: true` set of `gcp:NatsHub` and
+    `gcp:ClusteredNatsHub` nor the auth service's daemon grant holds it, so a user of either hub
+    that should delete sets `permissions` instead. Without it NATS refuses the delete, and the
+    daemon logs the refusal and `intake: an earlier release's durable consumer's delete was not
+    answered in time` at warn, and starts two seconds later with the consumer left on the stream.
+time: 2026-11-29T03:21:45Z
+custom:
+    Issue: daemon-deletes-earlier-consumers

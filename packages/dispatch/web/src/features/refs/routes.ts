@@ -27,6 +27,8 @@ import {
 import { countReferenceRead } from "./reference-reads";
 import { pageInBound, routeInBound } from "./target-id";
 
+type DocumentItem = { kind: "ask" | "comment"; id: string };
+
 export type IssueRoute =
   | { key: string; kind: "issue" }
   | ({ key: string; kind: "spec" } & BlockTarget)
@@ -39,9 +41,15 @@ export type IssueRoute =
   | { key: string; kind: "children" }
   | { key: string; kind: "artifacts" }
   | { key: string; kind: "collaborators" }
+  | { key: string; kind: "handoff"; handoffId: string }
   | { key: string; kind: "dashboard" }
   | { key: string; kind: "threads"; record?: string }
-  | ({ key: string; kind: "artifact"; slug: string; version?: number } & BlockTarget)
+  | ({
+      key: string;
+      kind: "artifact";
+      slug: string;
+      version?: number;
+    } & BlockTarget)
   | ({ key: string; kind: "ask"; id: string } & BlockTarget)
   | ({ key: string; kind: "comment"; id: string } & BlockTarget)
   | ({ key: string; kind: "message"; id: string } & BlockTarget);
@@ -59,7 +67,7 @@ export type ProjectRoute =
       project: string;
       slug: string;
       version?: number;
-      item?: { kind: "ask" | "comment"; id: string };
+      item?: DocumentItem;
     } & BlockTarget);
 
 export type DispatchRoute = IssueRoute | ProjectRoute;
@@ -516,6 +524,20 @@ export function parseIssuePath(pathname: string, search = ""): IssueRoute | unde
   if (target === "decisions") {
     return { key, kind: "decisions" };
   }
+  // A handoff's page address. It opens that handoff's entry in the history on the new page and
+  // its card on today's Conversation tab, and names nothing in text (`pageRoutes`), as the
+  // server's `text` reads no handoff. Its id is any one decoded segment, as an ask's, a comment's
+  // and a message's address takes: an id that is no handoff of the issue opens the issue's page
+  // too, whose history says that no such handoff exists. A segment that does not decode, decodes
+  // empty or holds a control character (`decodedSegment`) gives no route, and the page drawn
+  // there is the not-found page. The id is lower-cased, as the server writes a handoff's id, so a
+  // UUID in upper case names its handoff. The id is `handoffId`, not `id`, so no reader of an
+  // item's route takes it in.
+  const handoff = target.match(/^handoffs\/([^/?#\s]+)$/);
+  if (handoff !== null) {
+    const handoffId = decodedSegment(handoff[1] ?? "")?.toLowerCase();
+    return handoffId === undefined ? undefined : { handoffId, key, kind: "handoff" };
+  }
   // Dashboard's tab is a page of the web alone, out of `PLAIN_ISSUE_TABS`: its path opens the tab,
   // and no reader of text reads `dispatch://<KEY>/dashboard` or this path as a reference
   // (`pageRoutes`), as the server's `text` reads neither.
@@ -718,6 +740,10 @@ function pageRoutes(
   if (route === undefined || (isProjectRoute(route) && route.kind !== "document")) {
     return undefined;
   }
+  // A handoff's page names nothing in text, as the server's `text` reads it (`parseIssuePath`).
+  if (route.kind === "handoff") {
+    return undefined;
+  }
   // Dashboard's path names nothing in text, as the server's `text` reads it (`parseIssuePath`).
   if (route.kind === "dashboard") {
     return undefined;
@@ -802,6 +828,10 @@ export function buildDispatchReference(route: DispatchReferenceRoute): string {
   // verification, plan, steps, activity, children, artifacts, collaborators and the
   // conversation's `log` - were references the server refused to read.
   if (isPlainIssueRoute(route) || route.kind === "conversation") {
+    return issue;
+  }
+  // A handoff's page is the issue, as every tab is, though no reference names the handoff.
+  if (route.kind === "handoff") {
     return issue;
   }
   // Dashboard's tab is the issue, as every other tab is, though no reference names the tab.
@@ -1005,13 +1035,24 @@ export function itemRoute(
  *  fragment, which is how a decision block is focused, rather than by the ask's id. */
 export function documentItemPath(
   artifact: Pick<Artifact, "issue_key" | "kind" | "primary" | "project" | "session_id" | "slug">,
-  item: { blockID?: string; id: string; kind: "ask" | "comment" }
+  item: DocumentItem & { blockID?: string }
 ): string {
-  const path = buildReferencePath(documentRoute(artifact));
+  const route = documentRoute(artifact);
   if (item.blockID !== undefined) {
-    return `${path}${blockFragment(item.blockID)}`;
+    return `${buildReferencePath(route)}${blockFragment(item.blockID)}`;
   }
-  return `${path}?${item.kind}=${encodeURIComponent(item.id)}`;
+  return addressPath(buildReferencePath(route), new URLSearchParams({ [item.kind]: item.id }));
+}
+
+/** The path to an ask or comment on an issue artifact at the version it was anchored to. */
+export function issueArtifactItemPath(
+  key: string,
+  slug: string,
+  version: number,
+  item: DocumentItem
+): string {
+  const path = buildIssuePath({ key, kind: "artifact", slug });
+  return addressPath(path, new URLSearchParams({ v: String(version), [item.kind]: item.id }));
 }
 
 /** A reference's compact plain-text form: what its link shows until the target's title
@@ -1048,6 +1089,8 @@ export function shortForm(route: DispatchReferenceRoute): string {
       return `${route.key} spec${block}`;
     case "conversation":
       return `${route.key} log`;
+    case "handoff":
+      return `${route.key} handoff`;
     case "decisions":
       return `${route.key} decisions`;
     case "dashboard":
@@ -1146,9 +1189,9 @@ export function buildReferencePath(route: PagedReferenceRoute, specSlug?: string
   switch (route.kind) {
     case "agent-artifact": {
       const artifact = `/agents/${encodeURIComponent(route.session)}/artifacts/${encodeURIComponent(route.slug)}`;
-      // The version a document opens at is the document's own parameter, which R5 leaves as it
-      // is rather than moving into `lib/page-address.ts`.
-      return route.version === undefined ? artifact : `${artifact}?v=${route.version}`;
+      return route.version === undefined
+        ? artifact
+        : addressPath(artifact, new URLSearchParams({ v: String(route.version) }));
     }
     case "agent-session":
       return `/agents/${encodeURIComponent(route.session)}/live`;
@@ -1160,11 +1203,11 @@ export function buildReferencePath(route: PagedReferenceRoute, specSlug?: string
       // because `agentsAddress` answers `null` for a list it cannot carry.
       return agentsAddress({ roles: [route.role] }) ?? "/agents";
     case "component": {
-      // The Architecture page is outside the directories whose addresses move into
-      // `lib/page-address.ts` (`ADDRESS_FEATURES` in `components/one-definition.test.ts`), so its
-      // `?component=` is built here as that page reads it.
       const architecture = buildProjectPath({ kind: "architecture", project: route.project });
-      return `${architecture}?${ARCHITECTURE_COMPONENT_PARAM}=${encodeURIComponent(route.id)}`;
+      return addressPath(
+        architecture,
+        new URLSearchParams({ [ARCHITECTURE_COMPONENT_PARAM]: route.id })
+      );
     }
   }
   const path = isProjectRoute(route) ? buildProjectPath(route) : buildIssuePath(route);
@@ -1182,12 +1225,15 @@ export function buildReferencePath(route: PagedReferenceRoute, specSlug?: string
       project: route.project,
       slug: route.slug,
     });
-    return `${document}?version=${target.pin}`;
+    return addressPath(document, new URLSearchParams({ version: target.pin }));
   }
   const slug = route.kind === "artifact" ? route.slug : specSlug;
   return slug === undefined
     ? live
-    : `${buildIssuePath({ key: route.key, kind: "artifact", slug })}?v=${target.pin}`;
+    : addressPath(
+        buildIssuePath({ key: route.key, kind: "artifact", slug }),
+        new URLSearchParams({ v: target.pin })
+      );
 }
 
 export function buildIssuePath(route: IssueRoute): string {
@@ -1208,6 +1254,9 @@ export function buildIssuePath(route: IssueRoute): string {
   if (route.kind === "conversation") {
     return `${issue}/conversation`;
   }
+  if (route.kind === "handoff") {
+    return `${issue}/handoffs/${encodeURIComponent(route.handoffId)}`;
+  }
   if (route.kind === "decisions") {
     return `${issue}/decisions`;
   }
@@ -1221,7 +1270,9 @@ export function buildIssuePath(route: IssueRoute): string {
   }
   if (route.kind === "artifact") {
     const artifact = `${issue}/artifacts/${encodeURIComponent(route.slug)}`;
-    return route.version === undefined ? artifact : `${artifact}?v=${route.version}`;
+    return route.version === undefined
+      ? artifact
+      : addressPath(artifact, new URLSearchParams({ v: String(route.version) }));
   }
   const segment =
     route.kind === "ask" ? "asks" : route.kind === "comment" ? "comments" : "messages";

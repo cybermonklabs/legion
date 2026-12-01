@@ -94,8 +94,8 @@ test("a box that holds words still tells its cap in its title, under the whole q
   }
 });
 
-// The command bar is the one box a reader may overrun: it names the limit under the list
-// rather than cutting the words they typed, so it takes a query the server would refuse.
+// The command bar leaves its query uncapped. It reports an overlong query below the list
+// instead of cutting the text the reader typed.
 test("a null maxLength caps the box at nothing", () => {
   const view = render(
     <SearchBox label="Search" maxLength={null} onChange={() => undefined} value="" />
@@ -109,8 +109,8 @@ test("a null maxLength caps the box at nothing", () => {
   }
 });
 
-// The one box that drives a list of its own: focus stays here while the arrows move the
-// highlight, so the box is the combobox and names the highlighted row.
+// The command bar and New thread's agent filter both drive lists. This case models the
+// command bar, which names the highlighted row while focus stays in the box.
 test("a box given a list is that list's combobox, and says which row is highlighted", () => {
   const view = render(
     <SearchBox
@@ -130,7 +130,7 @@ test("a box given a list is that list's combobox, and says which row is highligh
   }
 });
 
-// Every other page's box claims no list, so a reader meets a plain search field there.
+// Unlike the command bar and New thread's agent filter, a plain search field claims no list.
 test("a box with no list is a plain search box, claiming no rows", () => {
   const view = render(<Host />);
   try {

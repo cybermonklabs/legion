@@ -23,6 +23,8 @@ The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
 
 - Search, sort and filter controls: a page draws these.
   `components/one-definition.test.ts` refuses a page's own search box, `<table>`, panel, hand-written control mark and value import of the table library, but not a `<select>`.
+  It also refuses a page's own list filter: an `<input>` with `role="combobox"` or `aria-autocomplete`, or a text-taking `<input>` with `aria-controls`.
+  It reads an `<input>`'s opening tag as text up to its first `<` or `>` outside a quoted string or a template literal, other than the `>` of an arrow (`=>`), so an attribute written after such a `<` or `>` inside a JSX expression is not seen.
   In the seven features it names in `ADDRESS_FEATURES`, it also refuses every read or write of the address that goes round `lib/page-address.ts`.
 
   - `components/ControlRow.tsx`: the one control bar a page's controls sit in, one line that never wraps and never grows.
