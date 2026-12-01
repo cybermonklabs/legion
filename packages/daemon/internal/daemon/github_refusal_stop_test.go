@@ -12,6 +12,7 @@ import (
 )
 
 func TestGitHubBoundaryRefusalIsWrittenOnlyAtTheStop(t *testing.T) {
+	t.Parallel()
 	t.Run("the conflict confirm row reads again", func(t *testing.T) {
 		rig := newReadRig(t, captureInImplementing, func(attempt int32) pullAnswer {
 			if attempt == 1 {
