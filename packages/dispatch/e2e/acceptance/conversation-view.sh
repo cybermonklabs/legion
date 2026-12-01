@@ -61,9 +61,9 @@
 #   child       the child issue's ask is a conversation node of the child's tree.
 #   declined    the person declines two asks an agent opened, one with a note of their own and one
 #               with none, and an agent replies under each: the read with no view answers both asks,
-#               the reply under the first as a node of the tree, since a decline with a note is
-#               writing in the ask's thread (R2), and not the reply under the second; the issue's
-#               comments hold both replies.
+#               the reply under the first as a node of the tree standing under that ask, since a
+#               decline with a note is writing in the ask's thread (R2), and not the reply under the
+#               second; the issue's comments hold both replies.
 #
 # A node the tree must leave out, if it is in the answer, is printed with its kind and its id, and
 # the run fails; a message of the daemon's thread with its root too; a missing node by its id.
@@ -912,6 +912,14 @@ for declined_ask in "$noted_ask" "$silent_ask"; do
 done
 conversation_view_present declined "$work/tree-declined.json" \
   "the read with no view answers the agent's reply under the ask the person declined with a note as a node of the tree" comment "$noted_reply" tree
+# That reply stands under the ask it was written in (ask_id): its parent in the read is that ask,
+# and not the issue or any other node.
+noted_parent="$(jq -c --arg r "$noted_reply" '[.nodes[] | select(.kind == "comment" and .id == $r) | .parent | {kind, id}]' \
+  "$work/tree-declined.json")"
+[[ "$noted_parent" == "$(jq -cn --arg a "$noted_ask" '[{kind: "ask", id: $a}]')" ]] ||
+  fail declined "the read with no view answers the agent's reply under the ask the person declined with a note under that ask" \
+    "the answer holds the comment node $noted_reply under $noted_parent, want it once under the ask $noted_ask"
+pass declined "the read with no view answers the agent's reply $noted_reply under the ask $noted_ask the person declined with a note"
 conversation_view_absent declined "$work/tree-declined.json" "the read answers no agent's reply under the ask the person declined with no note" \
   comment "$silent_reply" "under the ask $silent_ask"
 tree_keep declined "/api/v1/issues/$key/comments" "$work/comments-declined.json"
