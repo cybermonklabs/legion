@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The init container's sweep (RemoveStaleGitLocks) reads the clone through the same walk as the
@@ -389,14 +391,54 @@ func linkedAside(t *testing.T, path string) string {
 	return path
 }
 
+// fifoBound is how long a call over a planted fifo may take to answer: one that opens nothing it
+// can wait on answers in well under a millisecond, so 5 s is far past what a loaded machine adds
+// and far short of the test binary's deadline.
+const fifoBound = 5 * time.Second
+
+// answersWithin runs call, what it is, and fails the test when it has not returned within
+// fifoBound: a call that opened the fifo at fifo plainly would wait there for its other end for
+// as long as none came, and that wait is the failure. Before the row fails, the fifo gets both
+// ends for a moment, which lets such an open return, and the call is joined, so it is not left
+// waiting past its test. A path that is no fifo gets nothing.
+func answersWithin(t *testing.T, fifo, what string, call func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { defer close(done); call() }()
+	timer := time.NewTimer(fifoBound)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return
+	case <-timer.C:
+	}
+	if info, err := os.Lstat(fifo); err == nil && info.Mode()&os.ModeNamedPipe != 0 {
+		// For reading and writing, which on Linux opens a fifo at once and lets an open of it
+		// for either return.
+		if ends, err := os.OpenFile(fifo, os.O_RDWR|syscall.O_NONBLOCK, 0); err == nil {
+			_ = ends.Close()
+		}
+	}
+	testwait.Receive(t, what+" once the fifo "+fifo+" had had both ends", done)
+	t.Fatalf("%s did not return within %s while %s had no other end: it waited on the fifo", what, fifoBound, fifo)
+}
+
 // PackRefsCommand, the launcher's pack of the loose refs under refs/jj, answers its command only
 // once the layout guard holds the workspace and its clone to the layout, and a clone's .git to a
 // directory git made: a symlink at any of them is refused before anything is answered, so no pack
 // runs in a directory a role pointed it at. So is a symlink at .git/refs, at .git/refs/jj and at
 // any entry under refs/jj, which git would follow while it reads loose refs and through which its
-// prune would delete files. A sound layout answers the arguments after the program, the
-// environment git runs in (no configuration of the system's or the user's, and no lazy fetch), and
-// the clone.
+// prune would delete files. So is each other path git resolves for the pack that would lead it
+// outside the git directory or have it wait: a packed-refs, HEAD, config or
+// objects/info/alternates that is there and no regular file (each symlink names a missing path
+// outside, which a check that followed it would take for no file at all), a commondir of any
+// kind, and a configuration with a line that names refstorage other than as "\trefstorage =
+// files", git's own reftable configuration among them; each refusal names the path, and the line
+// for a configuration, and comes within fifoBound, so no check waits on a fifo there. A sound
+// layout answers the arguments after the program, the environment git runs in (no configuration
+// of the system's or the user's, and no lazy fetch), and the clone; so does one with no config,
+// one whose config sets refstorage to files, and a clone git made, with a regular packed-refs and
+// alternates beside its HEAD and config.
 func TestPackRefsCommandRefusesASymlinkedLayout(t *testing.T) {
 	t.Parallel()
 
@@ -452,6 +494,151 @@ func TestPackRefsCommandRefusesASymlinkedLayout(t *testing.T) {
 		})
 	}
 
+	gitPath := func(ws Workspace, name string) string {
+		return filepath.Join(ws.Clone, ".git", filepath.FromSlash(name))
+	}
+	// at makes the directory name is in under the clone's .git, and answers its path.
+	at := func(t *testing.T, ws Workspace, name string) string {
+		path := gitPath(ws, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	symlinkAt := func(name string) func(*testing.T, Workspace) (string, string) {
+		return func(t *testing.T, ws Workspace) (string, string) {
+			path := at(t, ws, name)
+			if err := os.Symlink(filepath.Join(t.TempDir(), "missing"), path); err != nil {
+				t.Fatal(err)
+			}
+			return path, path + " is a symlink"
+		}
+	}
+	fifoAt := func(name string) func(*testing.T, Workspace) (string, string) {
+		return func(t *testing.T, ws Workspace) (string, string) {
+			path := at(t, ws, name)
+			if err := syscall.Mkfifo(path, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return path, path + " is a fifo"
+		}
+	}
+	directoryAt := func(name string) func(*testing.T, Workspace) (string, string) {
+		return func(t *testing.T, ws Workspace) (string, string) {
+			path := at(t, ws, name)
+			if err := os.Mkdir(path, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			return path, path + " is a directory"
+		}
+	}
+	configLine := func(config string, line int) func(*testing.T, Workspace) (string, string) {
+		return func(t *testing.T, ws Workspace) (string, string) {
+			path := at(t, ws, "config")
+			if err := os.WriteFile(path, []byte(config), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return path, "line " + strconv.Itoa(line) + " of " + path + " names refstorage"
+		}
+	}
+	for _, row := range []struct {
+		name string
+		// plant leaves what the guard refuses in a sound layout, and answers the path the call
+		// may wait on and what the refusal must say.
+		plant func(t *testing.T, ws Workspace) (path, want string)
+	}{
+		{"a packed-refs that is a symlink", symlinkAt("packed-refs")},
+		{"a packed-refs that is a fifo", fifoAt("packed-refs")},
+		{"a packed-refs that is a directory", directoryAt("packed-refs")},
+		{"a HEAD that is a symlink", symlinkAt("HEAD")},
+		{"a HEAD that is a fifo", fifoAt("HEAD")},
+		{"a config that is a symlink", symlinkAt("config")},
+		{"a config that is a fifo", fifoAt("config")},
+		{"an objects/info/alternates that is a symlink", symlinkAt("objects/info/alternates")},
+		{"an objects/info/alternates that is a fifo", fifoAt("objects/info/alternates")},
+		{"a commondir that is a file", func(t *testing.T, ws Workspace) (string, string) {
+			path := at(t, ws, "commondir")
+			if err := os.WriteFile(path, []byte(t.TempDir()+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return path, path + " is a file"
+		}},
+		{"a commondir that is a directory", directoryAt("commondir")},
+		{"a commondir that is a symlink", symlinkAt("commondir")},
+		{"a config naming reftable under [extensions]", configLine("[extensions]\n\trefstorage = reftable\n", 2)},
+		{"a config naming reftable on its section's line", configLine("[extensions]refstorage=reftable\n", 1)},
+		{"a config naming reftable in another case and quoted", configLine("[core]\n\tbare = false\n[extensions]\n\trefStorage = \"reftable\"\n", 4)},
+		{"a config naming files with a comment after it", configLine("[extensions]\n\trefstorage = files ; x\n", 2)},
+		{"a clone git made with the reftable store", func(t *testing.T, ws Workspace) (string, string) {
+			fixturegit.Isolated(t, t.TempDir()).Run(ws.Clone, slices.Concat(fixturegit.InitWorkTree("", ""), []string{"--ref-format=reftable", ws.Clone})...)
+			path := gitPath(ws, "config")
+			config, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			line := slices.Index(strings.Split(string(config), "\n"), "\trefstorage = reftable")
+			if line < 0 {
+				t.Fatalf("git init --ref-format=reftable wrote no line naming the reftable store:\n%s", config)
+			}
+			return path, "line " + strconv.Itoa(line+1) + " of " + path + " names refstorage"
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ws := packLayout(t)
+			path, want := row.plant(t, ws)
+			var args, env []string
+			var dir string
+			var err error
+			answersWithin(t, path, "PackRefsCommand over "+path, func() { args, env, dir, err = PackRefsCommand(ws) })
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("PackRefsCommand over %s answered %v, want a refusal saying %q", path, err, want)
+			}
+			if args != nil || env != nil || dir != "" {
+				t.Fatalf("a refused PackRefsCommand answered %q, %q, %q beside its refusal", args, env, dir)
+			}
+		})
+	}
+
+	for _, row := range []struct {
+		name  string
+		plant func(t *testing.T, ws Workspace)
+	}{
+		{"a config that sets refstorage to files", func(t *testing.T, ws Workspace) {
+			if err := os.WriteFile(gitPath(ws, "config"), []byte("[core]\n\trepositoryformatversion = 1\n[extensions]\n\trefstorage = files\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a clone git made, with a regular packed-refs and alternates", func(t *testing.T, ws Workspace) {
+			fixturegit.Isolated(t, t.TempDir()).Run(ws.Clone, fixturegit.InitWorkTree(ws.Clone, "")...)
+			for name, content := range map[string]string{
+				"packed-refs":             "# pack-refs with: peeled fully-peeled sorted \n",
+				"objects/info/alternates": t.TempDir() + "\n",
+			} {
+				if err := os.WriteFile(at(t, ws, name), []byte(content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}},
+	} {
+		t.Run(row.name+" answers the command", func(t *testing.T) {
+			t.Parallel()
+			ws := packLayout(t)
+			row.plant(t, ws)
+			for _, name := range []string{"HEAD", "config", "packed-refs", "objects/info/alternates"} {
+				if info, err := os.Lstat(gitPath(ws, name)); err == nil && !info.Mode().IsRegular() {
+					t.Fatalf("the row's %s is a %v, want a regular file or none", name, info.Mode())
+				}
+			}
+			var dir string
+			var err error
+			answersWithin(t, gitPath(ws, "config"), "PackRefsCommand", func() { _, _, dir, err = PackRefsCommand(ws) })
+			if err != nil || dir != ws.Clone {
+				t.Fatalf("PackRefsCommand answered %q, %v; want the clone %q", dir, err, ws.Clone)
+			}
+		})
+	}
+
 	t.Run("no workspace at all", func(t *testing.T) {
 		t.Parallel()
 		if _, _, _, err := PackRefsCommand(Workspace{}); err == nil {
@@ -462,8 +649,11 @@ func TestPackRefsCommandRefusesASymlinkedLayout(t *testing.T) {
 
 // KeepPackDirectories makes refs, refs/jj and refs/jj/keep where they are missing and writes the
 // dot-file in refs/jj/keep, leaves a dot-file already there with its content, and writes nothing
-// through a link: a refs/jj/keep, or a dot-file, that is a symlink is refused and what it names
-// stays as it was.
+// through a link: a .git, a refs, a refs/jj, a refs/jj/keep, or a dot-file, that is a symlink is
+// refused and what it names stays as it was, a directory moved aside behind the link getting no
+// dot-file. A dot-file that is a fifo or a directory is refused too, and stays what it was; the
+// fifo's refusal comes within fifoBound, since a plain open of it for writing would wait for a
+// reader for as long as none came.
 func TestKeepPackDirectoriesFollowsNoLink(t *testing.T) {
 	t.Parallel()
 	keepOf := func(ws Workspace) string { return filepath.Join(ws.Clone, ".git", "refs", "jj", "keep") }
@@ -476,6 +666,55 @@ func TestKeepPackDirectoriesFollowsNoLink(t *testing.T) {
 		}
 		if info, err := os.Lstat(filepath.Join(keepOf(ws), PackKeepFile)); err != nil || !info.Mode().IsRegular() {
 			t.Fatalf("KeepPackDirectories left no regular %s (%v)", PackKeepFile, err)
+		}
+	})
+
+	t.Run("a refs/jj with no keep gets keep and the dot-file", func(t *testing.T) {
+		t.Parallel()
+		ws := packLayout(t)
+		if err := os.MkdirAll(filepath.Dir(keepOf(ws)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := KeepPackDirectories(ws); err != nil {
+			t.Fatal(err)
+		}
+		if info, err := os.Lstat(filepath.Join(keepOf(ws), PackKeepFile)); err != nil || !info.Mode().IsRegular() {
+			t.Fatalf("KeepPackDirectories left no regular %s (%v)", PackKeepFile, err)
+		}
+	})
+
+	t.Run("a dot-file that is a fifo is refused at once and stays a fifo", func(t *testing.T) {
+		t.Parallel()
+		ws := packLayout(t)
+		dot := filepath.Join(keepOf(ws), PackKeepFile)
+		if err := os.MkdirAll(filepath.Dir(dot), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Mkfifo(dot, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		answersWithin(t, dot, "KeepPackDirectories over the fifo "+dot, func() { err = KeepPackDirectories(ws) })
+		if err == nil || !strings.Contains(err.Error(), dot+" is a fifo") {
+			t.Fatalf("KeepPackDirectories over the fifo %s answered %v, want a refusal naming it", dot, err)
+		}
+		if info, err := os.Lstat(dot); err != nil || info.Mode()&os.ModeNamedPipe == 0 {
+			t.Fatalf("after KeepPackDirectories the fifo %s is not one (%v, %v)", dot, info, err)
+		}
+	})
+
+	t.Run("a dot-file that is a directory is refused and stays an empty one", func(t *testing.T) {
+		t.Parallel()
+		ws := packLayout(t)
+		dot := filepath.Join(keepOf(ws), PackKeepFile)
+		if err := os.MkdirAll(dot, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := KeepPackDirectories(ws); err == nil || !strings.Contains(err.Error(), dot+" is a directory") {
+			t.Fatalf("KeepPackDirectories over the directory %s answered %v, want a refusal naming it", dot, err)
+		}
+		if entries, err := os.ReadDir(dot); err != nil || len(entries) != 0 {
+			t.Fatalf("after KeepPackDirectories the directory %s holds %v (%v), want it empty", dot, entries, err)
 		}
 	})
 
@@ -497,7 +736,30 @@ func TestKeepPackDirectoriesFollowsNoLink(t *testing.T) {
 		}
 	})
 
+	// aside moves the directory at path, made where it is missing, aside behind a link, and
+	// answers the link and the directory it names.
+	aside := func(t *testing.T, path string) (string, string) {
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		link := linkedAside(t, path)
+		named, err := os.Readlink(link)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return link, named
+	}
+
 	for name, plant := range map[string]func(t *testing.T, ws Workspace) (link, named string){
+		"a .git that is a symlink": func(t *testing.T, ws Workspace) (string, string) {
+			return aside(t, filepath.Join(ws.Clone, ".git"))
+		},
+		"a refs that is a symlink": func(t *testing.T, ws Workspace) (string, string) {
+			return aside(t, filepath.Join(ws.Clone, ".git", "refs"))
+		},
+		"a refs/jj that is a symlink": func(t *testing.T, ws Workspace) (string, string) {
+			return aside(t, filepath.Join(ws.Clone, ".git", "refs", "jj"))
+		},
 		"a refs/jj/keep that is a symlink": func(t *testing.T, ws Workspace) (string, string) {
 			named := filepath.Join(t.TempDir(), "named")
 			if err := os.Mkdir(named, 0o755); err != nil {

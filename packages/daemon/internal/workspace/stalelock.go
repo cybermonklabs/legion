@@ -8,8 +8,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
 )
 
 // GitLocksOf is every git lock file in workspace's clone that git or jj could take: the
@@ -166,17 +169,30 @@ func RemoveStaleGitLocks(workspace Workspace, now time.Time, log func(string)) e
 // the caller's to append to.
 //
 // It answers only once the layout guard has held the workspace and its clone to the directories
-// Location names (guardWorkspace, refuseSymlinkedLayout) and found the clone's .git a directory
-// that is no symlink, which git never creates (as GitLocksOf's walk refuses one,
-// gitWorktreeEntries): git follows --git-dir wherever it points, and a pack removes every loose
-// ref it packed. It also refuses while .git/refs, .git/refs/jj or any entry under .git/refs/jj is
-// a symlink (refusePackLinks): git follows a symlinked directory under refs while it reads the
-// loose refs, and as it prunes it deletes each ref-like file it packed, so a link a role put there
-// would point that deletion at files outside the clone. This is the only way to the command, for
-// the reason GitLocksOf is the only way to the walk, and the launcher asks here right before each
-// start, so the guard holds the path at that start and not only at its pass's walk. What is left
-// open runs from this guard to git's own opens, the limit GitLocksOf names: a link made after
-// this check and before git reads that directory.
+// Location names (guardWorkspace, refuseSymlinkedLayout) and every path git resolves for the pack
+// is held inside the clone's git directory, none of them one git would wait on (guardPackClone):
+// git follows --git-dir wherever it points, and a pack removes every loose ref it packed. So it
+// refuses, each for its own reason:
+//
+//   - a .git that is a symlink, which git never creates, or no directory (as GitLocksOf's walk
+//     refuses one, gitWorktreeEntries);
+//   - a symlink at .git/refs, .git/refs/jj or any entry under .git/refs/jj (refusePackLinks): git
+//     follows a symlinked directory under refs while it reads the loose refs, and as it prunes it
+//     deletes each ref-like file it packed, so a link a role put there would point that deletion
+//     at files outside the clone;
+//   - a packed-refs, HEAD, config or objects/info/alternates that is there and no regular file
+//     (refusePackFiles): through a symlinked packed-refs git writes the new file where the link
+//     points, and git waits on a fifo at any of the four until the pack's bound ends it;
+//   - a commondir of any kind (refusePackFiles): with one, git reads and prunes the refs of the
+//     directory it names;
+//   - a configuration that names a ref storage other than files (refusePackRefStorage): with the
+//     reftable store, git rewrites the tables under reftable/, which can be a link.
+//
+// This is the only way to the command, for the reason GitLocksOf is the only way to the walk, and
+// the launcher asks here right before each start, so the guard holds the path at that start and
+// not only at its pass's walk. What is left open runs from this guard to git's own opens, the
+// limit GitLocksOf names: a link, a fifo or a configuration line made after this check and before
+// git opens what it names.
 func PackRefsCommand(workspace Workspace) (args, env []string, dir string, err error) {
 	gitDir, err := guardPackClone(workspace)
 	if err != nil {
@@ -195,39 +211,73 @@ const PackKeepFile = ".keep"
 // then empty (it leaves refs/jj). jj makes that directory again before it writes a keep ref there,
 // but the prune can remove it between jj's making of it and the creation of jj's lock file in it,
 // which then fails. The file keeps the directory from emptying, and git and jj read no ref whose
-// name begins with a dot. Each
-// directory is made with no link followed (os.Mkdir, then a read of what is there without following
-// it), and the file is opened with O_NOFOLLOW and without O_TRUNC, so an existing file keeps its
-// content and a link in its place is refused, as the guard refuses every link under refs/jj.
+// name begins with a dot.
+//
+// Every role can write the clone's .git, and the launcher that calls this is its container's PID
+// 1, so nothing here follows a link or waits. Each directory is opened from the git directory
+// down, one name at a time under the descriptor of the one above it (rolefile.OpenDirectory,
+// which follows no link), and made there with mkdirat where it is missing, then opened again the
+// same way. The file is created or opened under refs/jj/keep's descriptor as rolefile.OpenRegular
+// opens one, and without O_TRUNC, so an existing file keeps its content. A link at any of them is
+// refused, as the guard refuses every link under refs/jj, and so is what is no directory where a
+// directory belongs, and what is no regular file at the file: a fifo there among them, whose
+// write-only open answers at once while no reader holds it (O_NONBLOCK) rather than waiting for
+// one. Nothing is written at or through what is refused, and every descriptor is closed before
+// it answers.
 func KeepPackDirectories(workspace Workspace) error {
 	gitDir, err := guardPackClone(workspace)
 	if err != nil {
 		return err
 	}
-	keep := filepath.Join(gitDir, "refs", "jj", "keep")
-	for _, dir := range []string{filepath.Dir(filepath.Dir(keep)), filepath.Dir(keep), keep} {
-		if err := os.Mkdir(dir, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
+	// rolefile words a refusal of what stands at a name (a link, a kind) as an error of its own and
+	// a call that failed as an *fs.PathError; each is said as what it is.
+	failed := func(err error) error {
+		if errors.As(err, new(*fs.PathError)) {
 			return fmt.Errorf("keep the refs directories of %s: %w", workspace.Clone, err)
 		}
-		switch info, err := os.Lstat(dir); {
-		case err != nil:
-			return fmt.Errorf("keep the refs directories of %s: %w", workspace.Clone, err)
-		case info.Mode()&fs.ModeSymlink != 0:
-			return fmt.Errorf("refusing to keep the refs directories of %s: %s is a symlink, which git never creates", workspace.Clone, dir)
-		case !info.IsDir():
-			return fmt.Errorf("refusing to keep the refs directories of %s: %s is no directory", workspace.Clone, dir)
-		}
+		return fmt.Errorf("refusing to keep the refs directories of %s: %w", workspace.Clone, err)
 	}
-	file, err := os.OpenFile(filepath.Join(keep, PackKeepFile), os.O_WRONLY|os.O_CREATE|syscall.O_NOFOLLOW, 0o644)
+	dir, err := rolefile.OpenDirectory(unix.AT_FDCWD, gitDir, gitDir)
 	if err != nil {
-		return fmt.Errorf("keep the refs directories of %s: %w", workspace.Clone, err)
+		return failed(err)
+	}
+	path := gitDir
+	for _, name := range []string{"refs", "jj", "keep"} {
+		path = filepath.Join(path, name)
+		next, err := rolefile.OpenDirectory(dir, name, path)
+		if errors.Is(err, fs.ErrNotExist) {
+			if err := unix.Mkdirat(dir, name, 0o755); err != nil && !errors.Is(err, unix.EEXIST) {
+				_ = unix.Close(dir)
+				return failed(&fs.PathError{Op: "mkdir", Path: path, Err: err})
+			}
+			next, err = rolefile.OpenDirectory(dir, name, path)
+		}
+		_ = unix.Close(dir)
+		if err != nil {
+			return failed(err)
+		}
+		dir = next
+	}
+	defer unix.Close(dir)
+	file, err := rolefile.OpenRegular(dir, PackKeepFile, filepath.Join(path, PackKeepFile), unix.O_WRONLY|unix.O_CREAT, 0o644)
+	if err != nil {
+		return failed(err)
 	}
 	return file.Close()
 }
 
-// guardPackClone is the clone's git directory once the layout guard has held the workspace and its
-// clone to the directories Location names, the git directory is a directory that is no symlink,
-// and no symlink stands at refs, refs/jj or under refs/jj (refusePackLinks); otherwise a refusal.
+// guardPackClone is the clone's git directory once every path git resolves for the pack is held
+// inside it and none is one git would wait on, or a refusal naming the first that is not. Each
+// check reads without following a link at what it reads and without an open that can wait, and
+// they run in this order: the layout guard holds the workspace and its clone to the directories
+// Location names (guardWorkspace); the git directory is a directory that is no symlink, since git
+// follows --git-dir wherever it points; HEAD, config, packed-refs and objects/info/alternates are
+// each missing or a regular file, since git writes packed-refs through a link there and waits on a
+// fifo at any of them, and there is no commondir, through which git would take the refs of another
+// directory (refusePackFiles); the configuration names no ref storage but files, since git would
+// rewrite a reftable store's tables wherever reftable/ points (refusePackRefStorage); and no
+// symlink stands at refs, refs/jj or under refs/jj, through which git's prune would delete files
+// outside the clone (refusePackLinks).
 func guardPackClone(workspace Workspace) (string, error) {
 	if workspace.Dir == "" || workspace.Clone == "" {
 		return "", errors.New("refusing to pack the refs of no workspace and clone: no layout guard can hold an empty path")
@@ -245,10 +295,100 @@ func guardPackClone(workspace Workspace) (string, error) {
 	case !info.IsDir():
 		return "", fmt.Errorf("refusing to pack the refs of %s: %s is no directory", workspace.Clone, gitDir)
 	}
+	if err := refusePackFiles(workspace.Clone, gitDir); err != nil {
+		return "", err
+	}
+	if err := refusePackRefStorage(workspace.Clone, gitDir); err != nil {
+		return "", err
+	}
 	if err := refusePackLinks(workspace.Clone, gitDir); err != nil {
 		return "", err
 	}
 	return gitDir, nil
+}
+
+// refusePackFiles is a refusal naming the first of gitDir's HEAD, config, packed-refs and
+// objects/info/alternates that is there and no regular file, or gitDir's commondir, whatever it
+// is, or nil where there is none of them. git waits on a fifo at any of the four until the pack's
+// bound ends it, and through a symlinked packed-refs it writes the new packed-refs where the link
+// points (both measured with git 2.47.3). A clone git made holds each of them as a regular file,
+// so the pack takes nothing else there: a symlink, a fifo, a directory, a socket or a device. git
+// writes a commondir only in a worktree's git directory, and with one it takes refs and
+// packed-refs from the directory the commondir names, prunes the loose refs there and writes its
+// packed-refs there, so one in a clone's own git directory is refused whatever it is. Each is read
+// with os.Lstat, which follows no link at the name and opens nothing, so a fifo is named rather
+// than waited on. A missing one is no refusal; any other read that fails is one, naming what it
+// read.
+func refusePackFiles(clone, gitDir string) error {
+	for _, name := range []string{"HEAD", "config", "packed-refs", filepath.Join("objects", "info", "alternates")} {
+		path := filepath.Join(gitDir, name)
+		info, err := os.Lstat(path)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
+			return fmt.Errorf("refusing to pack the refs of %s: %w", clone, err)
+		case !info.Mode().IsRegular():
+			return fmt.Errorf("refusing to pack the refs of %s: %s is a %s, not a regular file", clone, path, rolefile.Kind(info.Mode()))
+		}
+	}
+	commondir := filepath.Join(gitDir, "commondir")
+	switch info, err := os.Lstat(commondir); {
+	case err == nil:
+		return fmt.Errorf("refusing to pack the refs of %s: %s is a %s, and git writes a commondir only in a worktree's git directory", clone, commondir, rolefile.Kind(info.Mode()))
+	case !errors.Is(err, fs.ErrNotExist):
+		return fmt.Errorf("refusing to pack the refs of %s: %w", clone, err)
+	}
+	return nil
+}
+
+// packConfigLimit bounds how much of the clone's .git/config refusePackRefStorage reads: git
+// writes a clone's configuration in a few hundred bytes, and one past a MiB is no configuration
+// anyone keeps, so it is refused rather than read whole into the memory of the container's PID 1.
+const packConfigLimit = 1 << 20
+
+// filesRefStorageLine is the one line of a configuration naming refstorage that the pack runs
+// beside (refusePackRefStorage).
+const filesRefStorageLine = "\trefstorage = files"
+
+// refusePackRefStorage is a refusal naming the first line of gitDir's config that can set a ref
+// storage other than files, or nil where no line can. With extensions.refStorage = reftable git
+// keeps the refs in tables under reftable/ rather than under refs and in packed-refs, and a pack
+// rewrites those tables, wherever a link at reftable/ points. git reads extensions from this one
+// file, with no include followed.
+//
+// git can set that key only on a line that holds the key's own letters, in any case: a key never
+// spans lines and has no escape. So a line that, in lower case, does not hold "refstorage" sets no
+// ref storage. A line exactly "\trefstorage = files" holds no quote, comment or continuation, so
+// at most it sets the value files, whatever its section; every other line that names refstorage
+// is refused, and git's own files repositories carry no such line (`git init
+// --ref-format=reftable` writes "\trefstorage = reftable" under [extensions], and a files
+// repository gets no line naming it). A missing config is no refusal: git then keeps the files
+// store. The file is opened as rolefile.OpenRegular opens one, which follows no link, cannot wait
+// and refuses anything but a regular file, and read to at most packConfigLimit bytes, a larger one
+// refused in words.
+func refusePackRefStorage(clone, gitDir string) error {
+	path := filepath.Join(gitDir, "config")
+	file, err := rolefile.OpenRegular(unix.AT_FDCWD, path, path, unix.O_RDONLY, 0)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return fmt.Errorf("refusing to pack the refs of %s: %w", clone, err)
+	}
+	defer file.Close()
+	config, err := rolefile.ReadBounded(file, path, packConfigLimit)
+	if err != nil {
+		return fmt.Errorf("refusing to pack the refs of %s: %w", clone, err)
+	}
+	n := 0
+	for line := range strings.Lines(string(config)) {
+		n++
+		line = strings.TrimSuffix(line, "\n")
+		if strings.Contains(strings.ToLower(line), "refstorage") && line != filesRefStorageLine {
+			return fmt.Errorf("refusing to pack the refs of %s: line %d of %s names refstorage and is not %q, so git can take a ref storage other than files from it", clone, n, path, filesRefStorageLine)
+		}
+	}
+	return nil
 }
 
 // refusePackLinks is a refusal naming the first symlink among gitDir/refs, gitDir/refs/jj and
