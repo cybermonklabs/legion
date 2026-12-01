@@ -43,9 +43,52 @@ func TestWithShownDeadlineShowsADeadlineOnlyWhereTheContextReportsNone(t *testin
 	}
 }
 
-// WithShownTimeout's one cancel releases the clock's own deadline as well as the shown one: on a
-// fake, the context is shown a deadline and the fake holds the timeout's, and once the cancel has
-// run the context has ended and the fake holds nothing armed.
+// A shown context ends at the moment the test moves the fake past its deadline, as the fake's own
+// deadline context does, so a test that reads it right after the move sees it ended: both the
+// view WithShownDeadline gives a fake's context and WithShownTimeout's context on a fake.
+func TestAShownContextEndsAtTheMoveOfTheFake(t *testing.T) {
+	t.Parallel()
+	for _, form := range []struct {
+		name string
+		show func(fake *clocktest.Fake) (context.Context, context.CancelFunc)
+	}{
+		{"WithShownDeadline of a fake's context", func(fake *clocktest.Fake) (context.Context, context.CancelFunc) {
+			hidden, cancelHidden := fake.WithTimeout(context.Background(), time.Minute)
+			shown, release := clock.WithShownDeadline(hidden)
+			return shown, func() { release(); cancelHidden() }
+		}},
+		{"WithShownTimeout on a fake", func(fake *clocktest.Fake) (context.Context, context.CancelFunc) {
+			return clock.WithShownTimeout(fake, context.Background(), time.Minute)
+		}},
+	} {
+		t.Run(form.name, func(t *testing.T) {
+			t.Parallel()
+			epoch := time.Date(2026, 11, 22, 9, 0, 0, 0, time.UTC)
+			fake := clocktest.New(epoch)
+			shown, cancel := form.show(fake)
+			defer cancel()
+			if _, has := shown.Deadline(); !has {
+				t.Fatal("the context was shown no deadline; want one shown")
+			}
+			if err := shown.Err(); err != nil {
+				t.Fatalf("control: the shown context ended before the fake moved: %v", err)
+			}
+			fake.Set(epoch.Add(time.Minute))
+			if err := shown.Err(); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("right after the fake reached the deadline the shown context's error is %v, want context.DeadlineExceeded", err)
+			}
+			select {
+			case <-shown.Done():
+			default:
+				t.Fatal("right after the fake reached the deadline the shown context's Done is open")
+			}
+		})
+	}
+}
+
+// WithShownTimeout's one cancel releases the clock's own deadline: on a fake, the context is shown
+// a deadline and the fake holds the timeout's, and once the cancel has run the context has ended
+// and the fake holds nothing armed.
 func TestWithShownTimeoutsCancelReleasesTheClocksDeadline(t *testing.T) {
 	epoch := time.Date(2026, 11, 22, 9, 0, 0, 0, time.UTC)
 	fake := clocktest.New(epoch)
