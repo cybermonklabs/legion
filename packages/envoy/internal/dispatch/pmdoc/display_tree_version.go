@@ -27,7 +27,7 @@ import "sync/atomic"
 // background fill (texttreefill) runs one pass per version, and only a version's first pass reads
 // every stored text, so the raise is what gives the texts stored before the mode their trees in
 // it.
-const DisplayTreeVersion = 6
+const DisplayTreeVersion = 7
 
 // displayTreeVersionNow is the version this process keys a stored tree by. It is a variable
 // seeded from the constant rather than the constant itself because a test has to stand the
