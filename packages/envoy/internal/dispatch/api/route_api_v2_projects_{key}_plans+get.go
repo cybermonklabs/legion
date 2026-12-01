@@ -24,8 +24,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"no record holds one, and duration_seconds null too where that end is before that start, a time " +
 			"Dispatch cannot count; failed_steps counts its step records of kind step that failed; experiment and " +
 			"variant are the experiment a draw put the issue in and the variant it drew there, as the step records " +
-			"of its newest run name them, each null where they name none. It writes nothing, and a read-only token " +
-			"may call it. limit 1 to 200 (default 50) and offset. 404 " +
+			"of its newest run name them, each null where they name none. planned_or_rated=true keeps only an " +
+			"issue with a plan or at least one rating, and total then counts those alone. It writes nothing, and a " +
+			"read-only token may call it. limit 1 to 200 (default 50) and offset. 404 " +
 			"PROJECT_NOT_FOUND for a project that does not exist.",
 		Handler:  s.listProjectPlansV2,
 		Resource: "plans", Kind: kindCollection, TimeFields: []string{"closed_at"},
