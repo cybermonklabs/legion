@@ -16,6 +16,8 @@ import (
 	"unicode"
 
 	gooidc "github.com/coreos/go-oidc/v3/oidc"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // The class of every Verify failure. A caller logs the class and answers 401;
@@ -116,6 +118,19 @@ type Verifier struct {
 	// itself. classify then reports no failure as ErrExpired: an exp it reads is from a payload
 	// whose signature, issuer or audience failed, and says nothing about a token's age.
 	skipExpiry bool
+	// clock is the present a token's exp is judged against, by go-oidc's check
+	// (gooidc.Config.Now) and by classify: nil is the real clock, which is every process's, and
+	// a test sets a fake (NewWithKeysOn).
+	clock clock.Clock
+}
+
+// now is the present the verifier judges a token's exp against: its clock's, or the real clock's
+// when it has none.
+func (v *Verifier) now() time.Time {
+	if v.clock == nil {
+		return time.Now()
+	}
+	return v.clock.Now()
 }
 
 // audienceVerifier is one audience a Verifier lists and go-oidc's verifier of the tokens issued
@@ -148,7 +163,14 @@ func New(ctx context.Context, issuer, audience string) (*Verifier, error) {
 // one per MinRefresh while reads succeed, and one per FailureSpacing while they
 // fail, across both of them.
 func NewWithKeys(issuer, audience string, keys *Keys) *Verifier {
-	return newWithKeys(issuer, []string{audience}, keys)
+	return NewWithKeysOn(issuer, audience, keys, nil)
+}
+
+// NewWithKeysOn is NewWithKeys judging a token's exp against c's present: nil is the real clock,
+// as NewWithKeys's, and a test's clocktest.Fake names the moment a token is judged at, so a row
+// moves it past a token's exp rather than waiting for the wall clock to pass it.
+func NewWithKeysOn(issuer, audience string, keys *Keys, c clock.Clock) *Verifier {
+	return newWithKeys(issuer, []string{audience}, keys, c)
 }
 
 // NewWithKeysFor is NewWithKeys for tokens issuer issued to any of audiences, all checked against
@@ -168,27 +190,30 @@ func NewWithKeysFor(issuer string, audiences []string, keys *Keys) (*Verifier, e
 	if len(audiences) == 0 {
 		return nil, errors.New("oidc: a verifier needs one or more audiences")
 	}
-	return newWithKeys(issuer, audiences, keys), nil
+	return newWithKeys(issuer, audiences, keys, nil), nil
 }
 
-// newWithKeys is the verifier NewWithKeys and NewWithKeysFor return, and the code flow's ID-token
-// verifier (discoverCodeFlow), of audiences, which holds one or more: one go-oidc verifier of each
-// audience, in the order listed, all on keys.
-func newWithKeys(issuer string, audiences []string, keys *Keys) *Verifier {
+// newWithKeys is the verifier NewWithKeys, NewWithKeysOn and NewWithKeysFor return, and the code
+// flow's ID-token verifier (discoverCodeFlow), of audiences, which holds one or more: one go-oidc
+// verifier of each audience, in the order listed, all on keys, judging exp against the verifier's
+// now, as classify does.
+func newWithKeys(issuer string, audiences []string, keys *Keys, c clock.Clock) *Verifier {
+	v := &Verifier{byAudience: make([]audienceVerifier, len(audiences)), issuer: issuer, clock: c}
 	set := keySet{keys: keys}
 	// SupportedSigningAlgs is set because gooidc.NewVerifier, unlike the verifier a discovered
 	// provider builds, defaults to RS256 alone: the pair named here is the pair keySet parses and
 	// the pair a cluster signs its projected tokens with, so an ES256 cluster's tokens go on
 	// verifying.
 	algs := supportedSigningAlgs()
-	byAudience := make([]audienceVerifier, len(audiences))
 	for i, audience := range audiences {
-		byAudience[i] = audienceVerifier{audience: audience, verifier: gooidc.NewVerifier(issuer, set, &gooidc.Config{
+		config := &gooidc.Config{
 			ClientID:             audience,
 			SupportedSigningAlgs: algs,
-		})}
+			Now:                  v.now,
+		}
+		v.byAudience[i] = audienceVerifier{audience: audience, verifier: gooidc.NewVerifier(issuer, set, config)}
 	}
-	return &Verifier{byAudience: byAudience, issuer: issuer}
+	return v
 }
 
 // supportedSigningAlgs names keySetAlgorithms as go-oidc's configuration takes them.
@@ -335,7 +360,7 @@ func (v *Verifier) classify(ctx context.Context, raw string, err, keySetErr erro
 			listed[i] = each.audience
 		}
 		return fmt.Errorf("%w: %q, want one of %q", ErrAudience, []string(claims.Audience), listed)
-	case !v.skipExpiry && claims.Expiry != 0 && time.Unix(int64(claims.Expiry), 0).Before(time.Now()):
+	case !v.skipExpiry && claims.Expiry != 0 && time.Unix(int64(claims.Expiry), 0).Before(v.now()):
 		return fmt.Errorf("%w at %s", ErrExpired, time.Unix(int64(claims.Expiry), 0).UTC().Format(time.RFC3339))
 	case errors.Is(keySetErr, ErrKeySet):
 		return fmt.Errorf("%w: %w", ErrIssuerUnavailable, keySetErr)

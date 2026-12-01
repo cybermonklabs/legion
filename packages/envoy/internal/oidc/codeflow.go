@@ -162,7 +162,7 @@ func discoverCodeFlow(ctx context.Context, issuer, clientID, clientSecret string
 	}
 	endpoint.AuthStyle = tokenAuthStyle(metadata.TokenAuthMethods)
 	return &codeFlowIssuer{
-		verifier: newWithKeys(issuer, []string{clientID}, keys),
+		verifier: newWithKeys(issuer, []string{clientID}, keys, nil),
 		config: oauth2.Config{
 			ClientID:     clientID,
 			ClientSecret: clientSecret,
