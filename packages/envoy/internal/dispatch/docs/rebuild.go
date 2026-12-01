@@ -37,10 +37,11 @@ type RebuildReport struct {
 // supplied markdown, which changes the document), a latest version holding an element this build
 // does not know (ErrDocNewerContent, as every read of it answers), and markdown that is not a
 // Proof document, drops an open ask block, introduces a check block that breaks a rule of a check
-// CI proves (refuseCICheckText, refuseCICheckBlocks) or a block pointer at a block the attribute
-// may not name (refuseBlockPointers), each against the latest version. Supplied markdown is caller
-// text: it is parsed as an upload is, and its rendering is weighed as a new document's is
-// (SeedText). The latest version is the server's own rendering of the document, read back as
+// CI proves or of `ci_repo` (refuseCICheckText, refuseCICheckBlocks) or a block pointer at a block
+// the attribute may not name (refuseBlockPointers), each against the latest version. Supplied
+// markdown is caller text: it is parsed as an upload is, and its rendering is weighed as a new
+// document's is (SeedText).
+// The latest version is the server's own rendering of the document, read back as
 // every stored rendering is (pmdoc.ParseRendering), so a document whose version is past what one
 // write may make - stored before that bound, or grown past it by browser edits - still rebuilds,
 // and so does one holding an element this build reads but may not create yet, which the seed puts

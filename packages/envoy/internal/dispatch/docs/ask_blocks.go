@@ -227,8 +227,8 @@ func (r *settlementReconciliation) claimCopies(ctx context.Context, tx pgx.Tx, a
 
 // blockRepair is one attribute repair settlement made to the block of type blockType carrying
 // blockID in the tree it read, which set makes again on that block in the live document
-// (repairLive): a server-owned attribute of an ask, or the ci_check of a check that breaks a rule
-// (reconcileCICheckBlocks).
+// (repairLive): a server-owned attribute of an ask, or the ci_check or ci_repo of a check that
+// breaks a rule (reconcileCICheckBlocks).
 type blockRepair struct {
 	blockID   string
 	blockType string
@@ -262,8 +262,8 @@ func (r *settlementReconciliation) logCopiedBlocks(logger *slog.Logger, artifact
 }
 
 // repair runs set on node, the block carrying blockID in the tree settlement read (an ask, or a
-// check whose ci_check breaks a rule), and records it for repairLive, under node's block type,
-// when it changed the block.
+// check whose ci_check or ci_repo breaks a rule), and records it for repairLive, under node's
+// block type, when it changed the block.
 func (r *settlementReconciliation) repair(node *pmdoc.Node, blockID string, set func(*pmdoc.Node) bool) bool {
 	if !set(node) {
 		return false
@@ -426,8 +426,8 @@ func (r *settlementReconciliation) returnAnswersWithRoom(tree *pmdoc.Node, befor
 
 // changedTree reports whether settlement changed the tree it reconciled. Every change
 // reconcileAskBlocks and reconcileCICheckBlocks make in place is recorded in repairs - by repair,
-// which the deletion of a broken ci_check goes through too, by repairAsk, and by the write of a
-// decided ask's wording - so changedTree is true whenever the tree was touched.
+// which the deletion of a broken ci_check or ci_repo goes through too, by repairAsk, and by the
+// write of a decided ask's wording - so changedTree is true whenever the tree was touched.
 func (r *settlementReconciliation) changedTree() bool {
 	return len(r.repairs) > 0
 }

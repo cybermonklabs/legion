@@ -8,8 +8,9 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/checks", Auth: authAny, Versions: onlyV2,
 		Read: declaredRead("GET /api/v1/issues/{key}/results"),
-		Description: "The checks of the issue's Verification document in document order, each with its attributes, " +
-			"serves (the references of the statements its " +
+		Description: "The checks of the issue's Verification document in document order, each with its attributes " +
+			"(ci_repo, the repository, owner/repo, whose CI runs the check's ci_check, served as written and absent " +
+			"where the block names none), serves (the references of the statements its " +
 			"block's serves attribute names, each as the block writes it, in the block's order; absent where the block " +
 			"names none), its text - a link's text, never its target, and each dispatch:// address as written - the version " +
 			"its words last changed in and their digest, and results, the results recorded against it from any issue, " +
@@ -52,7 +53,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"the issue, each in that pull request's own repository, or with none open at the final head of the " +
 			"newest merged one: ci is the read of the open pull request of the highest number, each subject carries " +
 			"the read at its own head, and a result is derived from the run at each head on every read, standing at " +
-			"the head it was read at. at=<commit> compares the " +
+			"the head it was read at. Where Dispatch holds no head of the issue (the case no_head), ci names no " +
+			"commit, and names the check's ci_repo as repo where the check carries one. at=<commit> compares the " +
 			"checks with that one commit, 40 lowercase hex characters (400 INVALID_QUERY " +
 			"otherwise), and a check CI proves then carries as ci the read at the head that commit is, or where it " +
 			"is none of them no_result for the case not_derived_at, whose commit is that commit and whose detail " +

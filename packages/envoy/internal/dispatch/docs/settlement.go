@@ -593,14 +593,14 @@ func (st *settlement) commitStamp(ctx context.Context) (settleStep, settleOutcom
 }
 
 // planRepairs reconciles the document's ask blocks on the tree the settlement read, which says
-// what each block's row and the document owe each other, and holds its check blocks to the four
-// rules (reconcileCICheckBlocks): the repairs to write into the room, the events to append, and
-// the copies to arm. On a closed issue the reconciliation changes no ask (reconcileAskBlocks), and
-// each event it appends - a block.repaired or a block.invalid, of an ask block or a check block -
-// is the settlement's own (SettlementActor), not the person whose edit the version saves: a
-// system actor's event notifies nobody (events.Broker.Notify), and a closed issue's settlement
-// wakes nobody. The person is still named in the event's payload (DisturbedBy) and in the
-// version's authors.
+// what each block's row and the document owe each other, and holds its check blocks to the rules
+// of `ci_check` and `ci_repo` (reconcileCICheckBlocks): the repairs to write into the room, the
+// events to append, and the copies to arm. On a closed issue the reconciliation changes no ask
+// (reconcileAskBlocks), and each event it appends - a block.repaired or a block.invalid, of an
+// ask block or a check block - is the settlement's own (SettlementActor), not the person whose
+// edit the version saves: a system actor's event notifies nobody (events.Broker.Notify), and a
+// closed issue's settlement wakes nobody. The person is still named in the event's payload
+// (DisturbedBy) and in the version's authors.
 func (st *settlement) planRepairs(ctx context.Context) (settleStep, settleOutcome) {
 	s := st.service
 	reconciliation, err := s.reconcileAskBlocks(ctx, st.tx, st.room, st.owner, st.reconciled, st.credit, st.issueClosed)
