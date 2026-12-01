@@ -78,12 +78,15 @@ type rig struct {
 	clock *clocktest.Fake
 	// ask is the clock the gate bounds each ask of Dispatch on (hold.Config.Clock), on a rig
 	// built askingOn it, and nil, the wall clock, on every other.
-	ask      *clocktest.Fake
+	ask *clocktest.Fake
+	// call is the clock the client bounds each call to Dispatch on (projectaccess.NewOn), on a
+	// rig built callingOn it, and nil, the real clock, on every other.
+	call     *clocktest.Fake
 	logs     *logs
 	registry *metrics.Registry
 }
 
-// rigOption is what a rig's gate is built with beyond newRigWith's own settings.
+// rigOption is what a rig's client and gate are built with beyond newRigWith's own settings.
 type rigOption func(r *rig, cfg *hold.Config)
 
 // askingOn is the rig option whose gate bounds each ask of Dispatch on ask (hold.Config.Clock), a
@@ -96,6 +99,14 @@ func askingOn(ask *clocktest.Fake) rigOption {
 	return func(r *rig, cfg *hold.Config) { r.ask, cfg.Clock = ask, ask }
 }
 
+// callingOn is the rig option whose client bounds each call to Dispatch on calls
+// (projectaccess.NewOn), a fake of its own beside the rig's clock and ask clock, so a row that
+// tests behavior while a call to Dispatch hangs keeps that call in flight by never moving calls
+// rather than racing the client's real requestTimeout.
+func callingOn(calls *clocktest.Fake) rigOption {
+	return func(r *rig, _ *hold.Config) { r.call = calls }
+}
+
 func newRig(dispatchURL string, account ciphertoken.Account, st *store.Store, options ...rigOption) *rig {
 	return newRigWith(dispatchURL, account, st, false, options...)
 }
@@ -104,16 +115,23 @@ func newRig(dispatchURL string, account ciphertoken.Account, st *store.Store, op
 // BROKER_HOLD_REQUIRES_DEADLINE sets it on an IAP deployment's broker.
 func newRigWith(dispatchURL string, account ciphertoken.Account, st *store.Store, requireDeadline bool, options ...rigOption) *rig {
 	clock := clocktest.New(rigStart)
-	client := projectaccess.New(dispatchURL, account, nil)
-	client.UseClock(clock.Now)
 	logged := &logs{}
 	registry := metrics.New()
-	client.Keep(st, slog.New(logged), registry)
-	r := &rig{client: client, clock: clock, logs: logged, registry: registry}
-	cfg := hold.Config{Access: client, Log: slog.New(logged), Metrics: registry, Now: clock.Now, RequireDeadline: requireDeadline}
+	r := &rig{clock: clock, logs: logged, registry: registry}
+	cfg := hold.Config{Log: slog.New(logged), Metrics: registry, Now: clock.Now, RequireDeadline: requireDeadline}
 	for _, option := range options {
 		option(r, &cfg)
 	}
+	var client *projectaccess.Client
+	if r.call != nil {
+		client = projectaccess.NewOn(r.call, dispatchURL, account, nil)
+	} else {
+		client = projectaccess.New(dispatchURL, account, nil)
+	}
+	client.UseClock(clock.Now)
+	client.Keep(st, slog.New(logged), registry)
+	r.client = client
+	cfg.Access = client
 	r.gate = hold.New(cfg)
 	return r
 }
@@ -598,39 +616,50 @@ func TestADispatchThatAnswersNoHeldIsLoggedOnceAMinuteForEveryone(t *testing.T) 
 // answered from the kept row at once, and asks Dispatch no second question. ada, kept not held, is
 // served both times.
 //
-// The fault: no in-flight short-circuit (projectaccess.personAnswer), so the later check joins the
-// hanging call and waits its whole bound; this test's second check then takes about its bound, not
-// the moment it takes now.
+// Three fake clocks stay apart: the rig's clock times the client's failureTTL, the ask clock
+// (hold.Config.Clock, set a century on) bounds each check's ask of Dispatch, and the call clock
+// (projectaccess.NewOn, never moved) bounds the client's requestTimeout so the hanging call stays
+// in flight while the row runs. Each check's deadline is a real context's, calloutBudget on from
+// the ask clock's present, so the wall clock never reaches it and the gate reads calloutBudget
+// left. The first check ends once its question reaches Dispatch and the ask clock advances to its
+// deadline less hold.ReadReserve; awaiting the call clock's arm proves the hanging call's timeout
+// is on that clock. After moving the rig's clock past failureTTL, the later check is received with
+// no clock moved.
+//
+// Control: with the failureTTL case removed from projectaccess.personAnswer, the later check joins
+// the hanging call, whose timeout stands on a clock nothing moves and whose ask bound stands on an
+// ask clock nothing moves, so it never returns and the row fails at its receive.
 func TestAHangingDispatchServesALaterCheckAtOnce(t *testing.T) {
 	databaseURL := storetest.URL(t)
 	asOf := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
 	_ = newRig(answering(t, http.StatusOK, fmt.Sprintf(`{"person":%q,"member_kind":"full","held":false,"as_of":%q}`, ada, asOf.Format(time.RFC3339Nano))),
 		projectaccesstest.StaticAccount("token"), openStore(t, databaseURL)).gate.Check(t.Context(), ada)
 	url, calls := never(t)
-	r := newRig(url, projectaccesstest.StaticAccount("token"), openStore(t, databaseURL))
+	r := newRig(url, projectaccesstest.StaticAccount("token"), openStore(t, databaseURL),
+		askingOn(clocktest.New(rigStart.AddDate(100, 0, 0))),
+		callingOn(clocktest.New(rigStart)))
+	callout := func() <-chan error {
+		ctx, cancel := context.WithDeadline(t.Context(), r.ask.Now().Add(calloutBudget))
+		t.Cleanup(cancel)
+		return r.checking(ctx, ada)
+	}
 
-	// The first check starts the one hanging call. Its bound is its deadline less the gate's
-	// half-second read reserve, so 0.8 s leaves it 0.3 s to wait before the kept row answers it.
-	first, cancelFirst := context.WithTimeout(t.Context(), 800*time.Millisecond)
-	defer cancelFirst()
-	if err := r.gate.Check(first, ada); err != nil {
+	// The first check starts the one hanging call and ends at its deadline less the gate's read
+	// reserve, while the hanging call stays in flight on the unmoved call clock.
+	if err := r.askEndsAfter(t, "the first check of "+ada+" while Dispatch hangs, at the callout's deadline less the gate's read reserve",
+		calloutBudget-hold.ReadReserve, calls, callout); err != nil {
 		t.Fatalf("Check(%s) while Dispatch hangs = %v, want nil, served from the kept row", ada, err)
 	}
 	if got := calls(); got != 1 {
 		t.Fatalf("the first check asked the hanging Dispatch %d times, want 1", got)
 	}
+	r.call.AwaitArmed(t, "the hanging call's requestTimeout on the call clock", 1)
 	// The call has now run longer than the client's failureTTL by the gate's clock, so the next
 	// check does not join it: it is answered at once, well within its budget, and asks nothing.
 	// projectaccess.failureTTL is two seconds; three passes it.
 	r.clock.Advance(3 * time.Second)
-	second, cancelSecond := context.WithTimeout(t.Context(), calloutBudget)
-	defer cancelSecond()
-	start := time.Now()
-	if err := r.gate.Check(second, ada); err != nil {
+	if err := testwait.Receive(t, "the later check of "+ada+" once the call has hung past failureTTL, with no clock moved", callout()); err != nil {
 		t.Fatalf("Check(%s) once the call has hung past failureTTL = %v, want nil, served at once", ada, err)
-	}
-	if took := time.Since(start); took > 300*time.Millisecond {
-		t.Fatalf("the later check took %s, want it answered at once rather than waiting its bound", took)
 	}
 	if got := calls(); got != 1 {
 		t.Fatalf("the later check asked the hanging Dispatch again (%d calls in all), want it answered from the kept row with no new call", got)
