@@ -485,6 +485,67 @@ func TestASearchSnippetThatWouldDrawNewCodeIsWholeLinesOfItsSource(t *testing.T)
 	}
 }
 
+// A search snippet draws as code only a text its source draws as code, in every branch of
+// SearchSnippet, the one for a cut inside a code block included. CommonMark reads each source
+// below with its fence line inside an HTML block, which runs to the next blank line (an HTML
+// comment's block runs to its `-->`), so the fence opens no code block and the prose after it is
+// a paragraph: the display read of the source draws no code but `b`. The snippet must not prepend
+// that fence line to the lines it cuts, which would draw them as a code block. Each headline is
+// what PostgreSQL 18.7 answered for zqai with headlineOptions.
+func TestASearchSnippetDrawsNoCodeBlockAFenceInsideHTMLDoesNotOpen(t *testing.T) {
+	t.Parallel()
+	const (
+		words = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen"
+		more  = "seventeen eighteen nineteen twenty twentyone twentytwo twentythree twentyfour twentyfive twentysix"
+		cut   = "eight nine ten eleven twelve thirteen fourteen fifteen sixteen alpha `b` " + snippetStart + "zqai" +
+			snippetStop + " beta gamma " + more
+	)
+	for _, test := range []struct{ name, source, headline string }{
+		{
+			name:     "a fence line in an HTML comment's block",
+			source:   "<!-- note\n```\n-->\n\n" + words + " alpha `b` zqai beta gamma " + more,
+			headline: cut,
+		},
+		{
+			name:     "a fence line in an HTML block that a blank line ends",
+			source:   "<div>\n```\n\n" + words + " alpha `b` zqai beta gamma " + more,
+			headline: cut,
+		},
+		{
+			name:   "a fenced block in a details block with no blank line",
+			source: "<details>\n```\n" + words + " alpha zqai beta gamma " + more + "\n```\n</details>",
+			headline: "seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen alpha " + snippetStart +
+				"zqai" + snippetStop + " beta gamma " + more,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got := SearchSnippet(test.headline, test.source, snippetStart, snippetStop)
+			if !strings.Contains(got, snippetStart+"zqai"+snippetStop) {
+				t.Errorf("SearchSnippet(%q, %q) = %q, which does not mark zqai", test.headline, test.source, got)
+			}
+			held := codeTextsDrawn(test.source)
+			for _, code := range codeTextsDrawn(got) {
+				if !slices.ContainsFunc(held, func(source string) bool { return strings.Contains(source, code) }) {
+					t.Errorf("SearchSnippet(%q, %q) = %q, which draws %q as code where its source draws only %q",
+						test.headline, test.source, got, code, held)
+				}
+			}
+		})
+	}
+}
+
+// codeTextsDrawn is each text the display read of markdown draws as code, without the sentinels:
+// each text of a code block, and each text an inline code mark marks.
+func codeTextsDrawn(markdown string) []string {
+	var codes []string
+	for _, text := range snippetTexts(markdown) {
+		if text.parent == "code_block" || slices.Contains(text.marks, "inlineCode") {
+			codes = append(codes, text.text)
+		}
+	}
+	return codes
+}
+
 // inCodeSpan checks that word reads as code text in an inline code mark, and is no link.
 func inCodeSpan(word string) func(*testing.T, string) {
 	return func(t *testing.T, snippet string) {
