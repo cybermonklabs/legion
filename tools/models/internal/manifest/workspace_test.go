@@ -400,6 +400,38 @@ func TestTreePointsAMembersAbsoluteReplacementsAtTheTree(t *testing.T) {
 	}
 }
 
+// go mod edit -replace of a path without a version rewrites every line of
+// that path (measured: replace M v1.2.3 => ../exact beside replace M =>
+// /abs/wild left only the rewritten wildcard). So a member's exact line for
+// a module whose wildcard is absolute, and the wildcard beside an absolute
+// exact line, must reach the tree's copy as they are, and the tree resolve
+// M v1.2.3 as the checkout does.
+func TestTreeKeepsEachLineOfAModuleBesideAnAbsoluteReplacement(t *testing.T) {
+	env, sums := fileProxy(t)
+	for _, tc := range []struct{ name, exact, wildcard, want string }{
+		{"a relative exact line beside an absolute wildcard", "../exact", "{root}/wild", "value exact"},
+		{"a module-version exact line beside an absolute wildcard", "example.com/fork v1.2.3", "{root}/wild", "value fork"},
+		{"an absolute exact line beside a relative wildcard", "{root}/exact", "../wild", "value exact"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			expand := strings.NewReplacer("{root}", root).Replace
+			put(t, root, "go.work", "go 1.23\n\nuse ./app\n")
+			put(t, root, "app/go.mod", "module example.com/app\ngo 1.23\nrequire example.com/lib v1.2.3\nreplace example.com/lib v1.2.3 => "+expand(tc.exact)+"\nreplace example.com/lib => "+expand(tc.wildcard)+"\n")
+			put(t, root, "app/go.sum", sums)
+			put(t, root, "app/app_test.go", libTest)
+			for _, name := range []string{"exact", "wild"} {
+				put(t, root, name+"/go.mod", "module example.com/lib\ngo 1.23\n")
+				put(t, root, name+"/lib.go", libSource(name))
+			}
+			resolvesAsCheckout(t, root, tc.want, env...)
+		})
+	}
+}
+
 // Go joins a member's relative replacement path to the path its use line
 // names (makeMainModules in cmd/go/internal/modload): with pk -> deep/real and
 // ./pk/mod a member, ../../lib is lib, where from deep/real/mod, where the

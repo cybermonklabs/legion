@@ -33,9 +33,9 @@ type GoWorkspace struct {
 	// the checkout does, and Go reports it in both exactly when it reads it.
 	Missing      []string
 	Go           string
-	members      []string                   // the use lines, in the order Go looks replacements up in
-	workReplaces []goReplacement            // the root go.work's own replacements
-	absolute     map[string][]goReplacement // each member's local replacements by an absolute path
+	members      []string            // the use lines, in the order Go looks replacements up in
+	workReplaces []goReplacement     // the root go.work's own replacements
+	rewrites     map[string][]goEdit // per member, each replace line of a module whose absolute local replacement the tree's copy must rewrite
 	links        map[string]string
 	left         map[string]bool // directories a ".." in link text goes up from
 	root         string
@@ -51,6 +51,22 @@ type goReplacement struct {
 	path, version string     // the module replaced; an empty version replaces every version
 	directory     string     // the repository-relative directory a local replacement names
 	module        modVersion // the module version it is replaced by, when not local
+}
+
+// goEdit is one replace line of a member's go.mod as Mirror writes it back in
+// the tree's copy: to is the new side as the line has it, or else directory,
+// the repository-relative directory an absolute path names, under the tree.
+type goEdit struct {
+	path, version string
+	to, directory string
+}
+
+// old is the left side as go mod edit takes it, by the line's exact key.
+func (e goEdit) old() string {
+	if e.version == "" {
+		return e.path
+	}
+	return e.path + "@" + e.version
 }
 
 // goCommand runs a go metadata command at dir and returns its output. GOWORK=off
@@ -356,7 +372,7 @@ func (w *GoWorkspace) Resolve(name string) (string, error) {
 // checkout it was copied from and reached the directories the walk reached
 // there, whose copies the tree holds as the copy plan made them.
 func workspace(ctx context.Context, root, original string, reached []string, fill func(string) ([]string, error), modules ...string) (GoWorkspace, error) {
-	result := GoWorkspace{absolute: map[string][]goReplacement{}, links: map[string]string{}, left: map[string]bool{}, fill: fill, roots: modules}
+	result := GoWorkspace{rewrites: map[string][]goEdit{}, links: map[string]string{}, left: map[string]bool{}, fill: fill, roots: modules}
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return result, err
@@ -503,17 +519,35 @@ func workspace(ctx context.Context, root, original string, reached []string, fil
 			return local, err
 		}
 		followed[local] = true
-		for _, replace := range mods[resolved].Replace {
+		replaces := mods[resolved].Replace
+		rewritten := map[string]bool{} // the module paths an absolute local replacement names
+		declared := make([]string, len(replaces))
+		for i, replace := range replaces {
 			if replace.New.Version != "" {
 				continue
 			}
-			declared, err := target(resolved, replace.New.Path)
-			if err != nil {
+			if declared[i], err = target(resolved, replace.New.Path); err != nil {
 				return "", err
 			}
 			if filepath.IsAbs(replace.New.Path) {
-				result.absolute[local] = append(result.absolute[local], goReplacement{path: replace.Old.Path, version: replace.Old.Version, directory: declared})
+				rewritten[replace.Old.Path] = true
 			}
+		}
+		// go mod edit -replace of a path without a version rewrites every
+		// line of that path, so each line of a rewritten path is recorded:
+		// Mirror drops them all and writes each back by its exact key.
+		for i, replace := range replaces {
+			if !rewritten[replace.Old.Path] {
+				continue
+			}
+			edit := goEdit{path: replace.Old.Path, version: replace.Old.Version, to: replace.New.Path}
+			switch {
+			case replace.New.Version != "":
+				edit.to += "@" + replace.New.Version
+			case filepath.IsAbs(replace.New.Path):
+				edit.to, edit.directory = "", declared[i]
+			}
+			result.rewrites[local] = append(result.rewrites[local], edit)
 		}
 		return local, nil
 	}
@@ -626,20 +660,31 @@ func (w GoWorkspace) Write(tree, base string) error {
 // Mirror points a scratch tree's copies of the members' go.mod files at the
 // tree. Go reads a relative replacement path from the member's directory,
 // which the tree holds where the checkout does, so the copy leads where the
-// checkout does. An absolute one names the checkout, so go mod edit -replace
-// rewrites each such replacement in the copy to the same repository-relative
-// path under tree; the walk refused any that leaves the repository. GOFLAGS
-// is cleared for the edit, since an entry such as -json would print the
-// go.mod instead of writing it.
+// checkout does. An absolute one names the checkout, so each such replacement
+// is rewritten in the copy to the same repository-relative path under tree;
+// the walk refused any that leaves the repository. go mod edit -replace of a
+// path without a version rewrites every line of that path, exact versions
+// too (addReplace in golang.org/x/mod/modfile), so for each path it rewrites
+// it drops every line of the path and writes each back by its exact key, the
+// line without a version first, since one written after an exact line would
+// overwrite it. GOFLAGS is cleared for the edit, since an entry such as -json
+// would print the go.mod instead of writing it.
 func (w GoWorkspace) Mirror(ctx context.Context, tree string) error {
-	for _, member := range slices.Sorted(maps.Keys(w.absolute)) {
+	for _, member := range slices.Sorted(maps.Keys(w.rewrites)) {
+		edits := slices.Clone(w.rewrites[member])
+		slices.SortStableFunc(edits, func(a, b goEdit) int {
+			return strings.Compare(a.version, b.version)
+		})
 		args := []string{"mod", "edit"}
-		for _, replace := range w.absolute[member] {
-			old := replace.path
-			if replace.version != "" {
-				old += "@" + replace.version
+		for _, edit := range edits {
+			args = append(args, "-dropreplace="+edit.old())
+		}
+		for _, edit := range edits {
+			to := edit.to
+			if to == "" {
+				to = filepath.Join(tree, edit.directory)
 			}
-			args = append(args, "-replace="+old+"="+filepath.Join(tree, replace.directory))
+			args = append(args, "-replace="+edit.old()+"="+to)
 		}
 		directory := filepath.Join(tree, member)
 		if _, err := goCommand(ctx, directory, append(args, filepath.Join(directory, "go.mod")), "GOFLAGS="); err != nil {
