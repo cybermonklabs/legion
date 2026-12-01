@@ -538,13 +538,16 @@ stays while **⋯** is open. The item's words start right under the strip, also 
 is up. The keys reach the controls under **⋯**: `h` and `y` open it first, and `f` opens the
 search box.
 
-While rows are ticked, the selection bar stands at the top in place of the Inbox's bar, or of an
-opened item's strip, 44 px tall, and nothing stands at the foot of the window: the count of
-ticked rows, **✕** to clear the selection, and **More selection actions**, which holds **Select
-all**. On the list it also holds **Snooze** and **Dismiss** in its line. Over an opened item it
-keeps the strip's **←**, **‹**, **›** and **⋯**, so you can still move to the next item with the
-rows ticked, and then **Snooze** and **Dismiss** are under **More selection actions**, beside
-**Select all**; `h` opens that menu at **Snooze**. Clearing the selection, or unticking the last
-row, brings back the Inbox's bar or the strip.
+While rows are ticked, the 44 px selection bar replaces the Inbox's bar or the opened item's
+strip at the top of the window, not at the foot.
+The bar shows the selection count or **Every row selected**, and **✕** clears the selection.
+On the list, **Snooze** and **Dismiss** are in the bar's line.
+Over an opened item, the bar keeps **←**, **‹**, **›** and **⋯**, so you can still move to the
+next item with rows ticked. Its **Snooze** and **Dismiss** actions are under **More selection
+actions**. When an ask is ticked, `h` opens that menu at **Snooze**.
+Choose **Select all** in **More selection actions** to tick every loaded row. The menu then
+no longer offers **Select all**. On the list it disappears unless it has a **Snooze** notice.
+Over an opened item, the menu then offers only **Snooze** and **Dismiss**.
+Clearing the selection or unticking the last row restores the Inbox's bar or the item's strip.
 
 The [keyboard shortcuts](/legion/dispatch/keyboard/#inbox) page lists the Inbox's keys.
