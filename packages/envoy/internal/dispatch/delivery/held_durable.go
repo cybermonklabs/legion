@@ -725,15 +725,15 @@ func (d *heldDurable) check(ctx context.Context) {
 // names the durable rather than the consumer: one that reached the server after a standby had taken
 // the durable over, and recreated it under the same name, would move that message's pending entry on
 // the standby's consumer and have it delivered a second time. So the hold keeps renewing on a
-// goroutine of its own (finalizeHandBacks) until that hand-back lands and a flush on its own
-// connection confirms it, or the intake client's connection closes. A socket that carries an
+// goroutine of its own (finalizeHandBacks) until that hand-back lands and a flush on the connection
+// that carries it confirms it, or that connection closes. A socket that carries an
 // unconfirmed hand-back is reset as it closes (bus.Client.MarkUnconfirmed), so at Close the
 // hand-back is dropped with it, whether it was still in nats.go's buffer or in the kernel's send
 // queue; only then is the hold released. The renewal ends with the process, together with the
 // connection, so the row cannot lapse while the hand-back can still be sent.
 // A hold lost before the hand-back is confirmed -- its renewals failing, as when the
-// database is out of reach -- cannot be kept, so the intake client's connection is severed instead
-// (severHandBacks), before the row lapses and a standby can take the durable over.
+// database is out of reach -- cannot be kept, so the connection that carries the hand-back is
+// severed instead (severHandBacks), before the row lapses and a standby can take the durable over.
 func (d *heldDurable) stop(ctx context.Context) {
 	d.StopDelivering(ctx)
 	if d.hold == nil {
@@ -768,9 +768,9 @@ func (d *heldDurable) stop(ctx context.Context) {
 const intakeHoldFinalizing = "dispatch delivery: a hand-back has not reached NATS by the stop's deadline, so the intake's hold stays renewing until it does"
 
 // finalizeHandBacks keeps hold renewing while a hand-back of the stopped delivery is pending, and
-// releases it once that hand-back has landed and a flush on the connection the delivery published
-// it on answers, or once that connection has closed (handBacksSettled). A connection that carries a
-// hand-back no flush on it has confirmed resets its sockets as it closes
+// releases it once that hand-back has landed and a flush on the connection that carries it
+// (handBackCarrier) answers, or once that connection has closed (handBacksSettled). A connection
+// that carries a hand-back no flush on it has confirmed resets its sockets as it closes
 // (bus.Client.MarkUnconfirmed): at Close, which StartIntakes' stop makes, nats.go's final flush of
 // its outbound buffer and whatever the kernel still holds of the hand-back are discarded rather than
 // sent, and when nats.go gives a socket up as stale and reconnects, a flush on the new socket
@@ -782,6 +782,7 @@ const intakeHoldFinalizing = "dispatch delivery: a hand-back has not reached NAT
 // lapses, as after any loss of the hold, and the hand-back must not reach the durable that holder
 // recreates.
 func (d *heldDurable) finalizeHandBacks(delivery *intakeDelivery, hold *duty.Hold, lapse bool) {
+	carrier := d.handBackCarrier(delivery)
 	select {
 	case <-delivery.handBacksLanded():
 	case <-hold.Lost():
@@ -791,7 +792,7 @@ func (d *heldDurable) finalizeHandBacks(delivery *intakeDelivery, hold *duty.Hol
 	retry := time.NewTicker(intakeFlushWait)
 	defer retry.Stop()
 	for {
-		if d.handBacksSettled(delivery) {
+		if d.handBacksSettled(carrier) {
 			if before := finalizerBeforeRelease.Load(); before != nil {
 				(*before)()
 			}
@@ -818,12 +819,17 @@ const intakeHandBacksSevered = "dispatch delivery: the intake's hold is lost wit
 // severHandBacks makes sure that no hand-back of this intake's stopped delivery reaches NATS, for a
 // caller whose hold is lost while one may still reach the server: a publish NATS has not taken
 // (intakeDelivery.handBacksLanded), or one nats.go took whose arrival no flush has confirmed. The
-// delivery is sealed already (intakeDelivery.seal), so no hand-back begins any more. It severs the
-// intake client's connection (bus.Client.Sever): every hand-back is a publish on that connection, or
-// on one the client already closed, which sends nothing, since the client replaces only a closed
-// connection. Sever resets the connection's sockets without waiting for nats.go's lock, which a write
-// to a stalled socket holds until its write deadline, so a publish waiting behind that write never
-// goes out, nor what the kernel had not sent yet; the client then dials a connection afresh.
+// delivery is sealed already (intakeDelivery.seal), so no hand-back begins any more. It severs
+// client's connection (bus.Client.Sever), client being the one the delivery subscribed on
+// (intakeDelivery.nats, lostWith): every hand-back of the delivery is a publish on that connection,
+// or on one the client already closed, which sends nothing, since the client replaces only a closed
+// connection. In the fixed mode that is the intake client; in the fresh mode it is the connection of
+// the generation the delivery was made for (subscribeOn), which is not heldDurable.nats while that
+// generation's take-over is under way, nor after it failed: nats is then the connection of the
+// generation before, or nil before the first take-over (nameFreshly). Sever resets the connection's
+// sockets without waiting for nats.go's lock, which a write to a stalled socket holds until its write
+// deadline, so a publish waiting behind that write never goes out, nor what the kernel had not sent
+// yet; the client then dials a connection afresh.
 //
 // The hold reports itself lost intakeHoldMargin before its row lapses (duty.Hold), and no standby
 // takes the durable over before the row lapses, so a sever made within that margin comes before any
@@ -831,9 +837,9 @@ const intakeHandBacksSevered = "dispatch delivery: the intake's hold is lost wit
 // this process could not renew, or one the database already names another holder in. The messages
 // the hand-backs named stay outstanding, and the next holder's take-over recreates the durable at
 // its ack floor and is handed them once (takeOverConfig).
-func (d *heldDurable) severHandBacks() {
+func (d *heldDurable) severHandBacks(client *bus.Client) {
 	slog.Warn(intakeHandBacksSevered, "name", d.name)
-	d.nats.Sever()
+	client.Sever()
 }
 
 // watchLoss is a delivery's loss watcher, which subscribe starts for every delivery made under a
@@ -925,17 +931,18 @@ func (d *heldDurable) lostWith(delivery *intakeDelivery, confirming <-chan bool)
 		}
 	case <-wait.C:
 	}
-	d.severHandBacks()
+	d.severHandBacks(delivery.nats)
 }
 
 // confirmHandBacks answers, on the channel it returns, whether every hand-back delivery made has
-// reached the server: once each has landed (handBacksLanded), whether a flush confirms them
-// (handBacksSettled). It runs on a goroutine of its own, which a sever ends.
+// reached the server: once each has landed (handBacksLanded), whether a flush on the connection
+// delivery published them on confirms them (handBacksSettled). It runs on a goroutine of its own,
+// which a sever ends.
 func (d *heldDurable) confirmHandBacks(delivery *intakeDelivery) <-chan bool {
 	confirmed := make(chan bool, 1)
 	go func() {
 		<-delivery.handBacksLanded()
-		confirmed <- d.handBacksSettled()
+		confirmed <- d.handBacksSettled(delivery.nats)
 	}()
 	return confirmed
 }
@@ -972,16 +979,17 @@ func (d *heldDurable) releaseHold(hold *duty.Hold, lapse bool) {
 // begin afterwards: a subscription callback the stop's unsubscribe went on without is either counted
 // here or withheld.
 //
-// A delivery that handed nothing back reports true at once only while the connection carries no
-// hand-back a flush has not confirmed (bus.Client.CarriesUnconfirmed). A take-over the intake made
-// again under the same hold -- after a create or a token write that failed, or a check that found the
-// durable elsewhere -- leaves an earlier, stopped delivery, whose hand-back can still sit in the
-// socket's kernel send queue; the release waits for it as for the latest delivery's own, since the
-// flush confirms only once every marked hand-back of every delivery has been taken and reached the
-// server (bus.Client.ConfirmMarked).
+// A delivery that handed nothing back reports true at once only while the intake's connection
+// carries no hand-back a flush has not confirmed (bus.Client.CarriesUnconfirmed, handBackCarrier). A
+// take-over the intake made again under the same hold -- after a create or a token write that
+// failed, or a check that found the durable elsewhere -- leaves an earlier, stopped delivery, whose
+// hand-back can still sit in the socket's kernel send queue; the release waits for it as for the
+// latest delivery's own, since the flush confirms only once every marked hand-back of every delivery
+// on that connection has been taken and reached the server (bus.Client.ConfirmMarked).
 func (d *heldDurable) handBacksReached(ctx context.Context, delivery *intakeDelivery, hold *duty.Hold) bool {
+	carrier := d.handBackCarrier(delivery)
 	if delivery == nil || !delivery.handedBack() {
-		return !d.nats.CarriesUnconfirmed() || d.flushHandBacks()
+		return carrier == nil || !carrier.CarriesUnconfirmed() || d.flushHandBacks(carrier)
 	}
 	landed := delivery.handBacksLanded()
 	select {
@@ -994,28 +1002,46 @@ func (d *heldDurable) handBacksReached(ctx context.Context, delivery *intakeDeli
 	default:
 		return false
 	}
-	return d.flushHandBacks(delivery)
+	return d.flushHandBacks(carrier)
+}
+
+// handBackCarrier is the connection a stop's release waits on (handBacksReached, finalizeHandBacks):
+// delivery's own (intakeDelivery.nats), which carries every hand-back it published; or, when there
+// is no delivery or it handed nothing back, the intake's (heldDurable.nats), which carries the
+// hand-backs of the earlier deliveries made on it. In the fixed mode both are the intake client. In
+// the fresh mode the intake's is the connection of the generation its last take-over bound, nil
+// before the first, which carries nothing. The connection of an earlier delivery made on neither --
+// a generation's before that one, or a candidate's that never became the current -- needs no wait:
+// the take-over closed it on the run loop, before this stop -- the generation before's once the next
+// one delivers, a candidate's when its take-over fails (takeOverFresh, dropCandidates) -- and a close
+// resets each socket that carries an unconfirmed hand-back (bus.Client.MarkUnconfirmed). So what
+// such a hand-back had not sent by that close was discarded, and nothing of it is sent after the
+// close returned.
+func (d *heldDurable) handBackCarrier(delivery *intakeDelivery) *bus.Client {
+	if delivery == nil || !delivery.handedBack() {
+		return d.nats
+	}
+	return delivery.nats
 }
 
 // flushHandBacks is handBacksSettled within intakeFlushWait, on a bound of its own as the release
 // that follows it is: both are part of what follows the stop's deadline (intakeStopBudget), and a
 // healthy link answers the flush in a round trip. A flush that has not answered by then is false.
-func (d *heldDurable) flushHandBacks(delivery *intakeDelivery) bool {
+func (d *heldDurable) flushHandBacks(client *bus.Client) bool {
 	flushing, cancel := context.WithTimeout(context.Background(), intakeFlushWait)
 	defer cancel()
-	settled, _, _ := bus.Bounded(flushing, func() (bool, error) { return d.handBacksSettled(delivery), nil })
+	settled, _, _ := bus.Bounded(flushing, func() (bool, error) { return d.handBacksSettled(client), nil })
 	return settled
 }
 
-// handBacksSettled reports whether no hand-back of delivery that nats.go had taken can reach the
-// server later (bus.Client.ConfirmMarked): a flush answered within intakeFlushWait on the socket each
-// was written to, or on a newer one after the older was reset, so each has reached the server or was
-// discarded; or the connection has closed, which reset every socket that carried an unconfirmed
-// hand-back. It is the client delivery published its hand-backs on, not the intake's: in the fresh
-// mode each generation delivers on a connection of its own, and an intake whose take-over failed
-// after its candidate delivered holds none (heldDurable.nats is nil).
-func (d *heldDurable) handBacksSettled(delivery *intakeDelivery) bool {
-	return delivery.nats.ConfirmMarked(intakeFlushWait)
+// handBacksSettled reports whether no hand-back on client's connection that nats.go had taken can
+// reach the server later (bus.Client.ConfirmMarked): a flush answered within intakeFlushWait on the
+// socket each was written to, or on a newer one after the older was reset, so each has reached the
+// server or was discarded; or the connection has closed, which reset every socket that carried an
+// unconfirmed hand-back. client is the connection that carries the hand-backs (handBackCarrier,
+// intakeDelivery.nats); nil, a fresh-mode intake that delivers from no generation, carries none.
+func (d *heldDurable) handBacksSettled(client *bus.Client) bool {
+	return client == nil || client.ConfirmMarked(intakeFlushWait)
 }
 
 // intakeFlushWait bounds each flush that confirms a stop's hand-backs reached the server before its

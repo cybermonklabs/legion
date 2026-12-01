@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -666,7 +667,7 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 	if !earlier.handedBack() {
 		t.Fatalf("control: the first delivery withheld its hand-back; logged %q", loggedMessages(logs()))
 	}
-	if !durable.handBacksSettled() || client.CarriesUnconfirmed() {
+	if !durable.handBacksSettled(client) || client.CarriesUnconfirmed() {
 		t.Fatal("control: a flush on the moving link did not confirm the first delivery's hand-back")
 	}
 
@@ -706,5 +707,216 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 	if loggedMessage(logs(), intakeHandBacksSevered) || holderConn.IsClosed() {
 		t.Fatalf("the stop released its hold with every hand-back confirmed, and the earlier delivery's loss watcher read the release as a loss and severed the connection (status %v); logged %q",
 			holderConn.Status(), loggedMessages(logs()))
+	}
+}
+
+// A lost hold severs the fresh generation's own connection that carries its unconfirmed hand-back,
+// and the hand-back never reaches the durable the next holder delivers from.
+//
+// In the fresh mode each generation delivers on a connection of its own (subscribeOn), and while its
+// take-over is under way the intake's (heldDurable.nats) is another one, nil before the first
+// take-over. A take-over cut off between its candidate's create and the record's publish leaves that
+// candidate to the next holder, which adopts it and delivers from it under that same name
+// (consumernames.Names, heldDurable.adopt): the consumer a late hand-back of the cut-off holder names.
+// The row's holder takes the hold by hand and runs its first take-over, with every connection of its
+// generations through a relay it can freeze (testnats.StallRelay.Freeze), and holds the take-over
+// once the candidate's create has answered (stepCreated). The candidate's delivery is handed one
+// message, which its handler leaves unanswered. The row freezes the link, fills the relay's window,
+// and has that delivery hand the message back, so the -NAK goes into the socket's own kernel send
+// queue. It then refuses the holder's every database statement, so its hold is lost, and requires
+// that the loss severs the candidate's connection; it lets the take-over go, which stops there, and
+// requires that the next holder delivers from the candidate it adopted. Then it lets the link move,
+// waits until the server has handled everything the relay forwarded, and requires that the server
+// was sent no -NAK on the candidate (ackWatch), a watch whose control is a -NAK the admin sends. The
+// negative control is the loss watcher that confirms and severs on heldDurable.nats, as before the
+// fresh mode: it reads that nil client, and the test binary panics.
+func TestALostHoldSeversTheFreshGenerationsOwnConnectionSoItsHandBackNeverReachesTheNextHolder(t *testing.T) {
+	logs := captureLogs(t)
+	kind := durableKinds[0]
+	hub, pool := freshRig(t, 0)
+	acks := watchAcks(t, hub)
+	relay := testnats.StartStallRelay(t, hub.url)
+	reader, err := hub.connect(intakeConnectionName)
+	if err != nil {
+		t.Fatalf("connect the holder's intake: %v", err)
+	}
+	t.Cleanup(reader.Close)
+	handed := make(chan *natsgo.Msg, 1)
+	leases := &cuttableLeases{pool: deliveryTestLeases(t, pool)}
+	key := func(*natsgo.Msg) (string, *contracts.Envelope, bool) { return "all", nil, true }
+	durable := newHeldDurable(reader, leases, kind.config, key, func(_ *intakeDelivery, message intakeMessage) {
+		select {
+		case handed <- message.msg:
+		default:
+		}
+	})
+	records := &cuttableStore{inner: dispatchRecords(t, pool)}
+	if err := durable.nameFreshly(records, func(name string) (*bus.Client, error) {
+		return hub.connectTo([]string{relay.URL()}, name)
+	}, nil); err != nil {
+		t.Fatalf("name %s freshly: %v", kind.logical, err)
+	}
+	type createdCandidate struct {
+		name     string
+		client   *bus.Client
+		delivery *intakeDelivery
+	}
+	created := make(chan createdCandidate, 1)
+	var reached sync.Once
+	letGo := make(chan struct{})
+	release := sync.OnceFunc(func() { close(letGo) })
+	durable.freshHook = func(point, name string) error {
+		if point != stepCreated {
+			return nil
+		}
+		reached.Do(func() {
+			candidate := durable.fresh.candidates[name]
+			created <- createdCandidate{name: name, client: candidate.client, delivery: candidate.delivery}
+		})
+		<-letGo
+		return errKilled
+	}
+	if !durable.takeHold(t.Context()) {
+		t.Fatal("control: the holder did not take the durable's hold")
+	}
+	tookOver := make(chan struct{})
+	go func() {
+		defer close(tookOver)
+		durable.takeOverFresh(context.Background())
+	}()
+	// Run in reverse: the take-over is let go and has returned, and the link moves, before the
+	// holder stops and its finalizer is waited for.
+	t.Cleanup(durable.waitFinalizers)
+	t.Cleanup(func() {
+		release()
+		<-tookOver
+		relay.Move()
+		durable.stop(cancelled())
+	})
+	next := startDurableProcess(t, hub, pool, kind, freshNames)
+
+	var candidate createdCandidate
+	select {
+	case candidate = <-created:
+	case <-time.After(60 * time.Second):
+		t.Fatalf("control: the holder's take-over never created its candidate; logged %q", loggedMessages(logs()))
+	}
+	if durable.nats != nil || candidate.delivery == nil || candidate.delivery.nats != candidate.client {
+		t.Fatal("control: the candidate does not deliver on a connection of its own while the intake holds none")
+	}
+	sequences := hub.publish(t, kind, 1)
+	var msg *natsgo.Msg
+	select {
+	case msg = <-handed:
+	case <-time.After(30 * time.Second):
+		t.Fatalf("control: the candidate's delivery was not handed the message at %d", sequences[0])
+	}
+
+	relay.Freeze()
+	holderConn := candidate.client.Connection()
+	if err := writeFiller(holderConn); err != nil {
+		t.Fatalf("control: the candidate's connection did not write the filler into its socket: %v", err)
+	}
+	relay.AwaitParked(t)
+	candidate.delivery.handBack(msg)
+	select {
+	case <-candidate.delivery.handBacksLanded():
+	case <-time.After(30 * time.Second):
+		t.Fatal("control: the candidate's hand-back did not return within 30 s on the frozen link")
+	}
+	if !candidate.delivery.handedBack() {
+		t.Fatalf("control: the candidate's delivery withheld its hand-back; logged %q", loggedMessages(logs()))
+	}
+	if err := writtenIntoTheSocket(holderConn); err != nil {
+		t.Fatalf("control: nats.go did not write the hand-back into the socket: %v", err)
+	}
+	requireHandBackStillOnTheHolder(t, relay)
+
+	leases.cut.Store(true)
+	records.cut.Store(true)
+	waitFor(t, 60*time.Second, func() bool { return loggedMessage(logs(), intakeHandBacksSevered) && holderConn.IsClosed() }, func() string {
+		return fmt.Sprintf("the holder's hold was lost with the candidate's hand-back unconfirmed, and the candidate's connection is not severed (status %v); logged %q",
+			holderConn.Status(), loggedMessages(logs()))
+	})
+	release()
+	select {
+	case <-tookOver:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the holder's take-over did not return within 30 s of its stop at the create")
+	}
+	if current := awaitDelivering(t, hub, pool, kind.logical); current != candidate.name {
+		t.Fatalf("control: the next holder delivers from %s, not from the candidate %s it adopts, which the -NAK names", current, candidate.name)
+	}
+	relay.Move()
+	relay.AwaitEnded(t)
+	if naks := acks.handBacksTo(t, candidate.name); naks != 0 {
+		t.Fatalf("%d -NAK(s) of the candidate's reached the server after its hold was lost, on the consumer the next holder delivers from (handed the message %d time(s)); logged %q",
+			naks, next.times(sequences[0]), loggedMessages(logs()))
+	}
+	// Control: the watch reads a -NAK the admin sends now, so its empty answer above is no blind spot.
+	if err := acks.conn.Publish(ackSubject(ackWatchControl)+".1.1.1.1.0", []byte("-NAK")); err != nil {
+		t.Fatalf("control: publish a -NAK for the watch: %v", err)
+	}
+	if naks := acks.handBacksTo(t, ackWatchControl); naks != 1 {
+		t.Fatalf("control: the watch read %d of the -NAK the admin sent, want 1", naks)
+	}
+}
+
+// ackWatch records, on the admin's connection to a fresh hub, every answer the server is sent to a
+// consumer of the stream ($JS.ACK...), in the order the server sent them, on one channel that also
+// takes the watch's own barrier messages (handBacksTo).
+type ackWatch struct {
+	conn    *natsgo.Conn
+	arrived chan *natsgo.Msg
+}
+
+// ackWatchBarrier is the subject of the watch's barrier messages, and ackWatchControl the consumer
+// its control -NAK names, which the stream has none of.
+const (
+	ackWatchBarrier = "testdelivery.ack-watch.barrier"
+	ackWatchControl = "ack-watch-control"
+)
+
+// ackSubject is the prefix of the answers to consumer.
+func ackSubject(consumer string) string { return "$JS.ACK." + bus.Stream + "." + consumer }
+
+// watchAcks starts the watch on hub until the test ends.
+func watchAcks(t *testing.T, hub *freshHub) *ackWatch {
+	t.Helper()
+	conn, _ := hub.admin(t)
+	watch := &ackWatch{conn: conn, arrived: make(chan *natsgo.Msg, 4096)}
+	for _, subject := range []string{"$JS.ACK." + bus.Stream + ".>", ackWatchBarrier} {
+		if _, err := conn.ChanSubscribe(subject, watch.arrived); err != nil {
+			t.Fatalf("subscribe to %s: %v", subject, err)
+		}
+	}
+	if err := conn.Flush(); err != nil {
+		t.Fatalf("flush the answers' watch: %v", err)
+	}
+	return watch
+}
+
+// handBacksTo counts the -NAKs to consumer the watch read since the last call, up to a barrier of
+// its own: the server sends the watch each answer as it handles the publish, and handles the
+// barrier after, so the count holds every -NAK it had handled when the call began.
+func (w *ackWatch) handBacksTo(t *testing.T, consumer string) int {
+	t.Helper()
+	id := natsgo.NewInbox()
+	if err := w.conn.Publish(ackWatchBarrier, []byte(id)); err != nil {
+		t.Fatalf("publish the answers' watch's barrier: %v", err)
+	}
+	naks := 0
+	for {
+		select {
+		case msg := <-w.arrived:
+			switch {
+			case msg.Subject == ackWatchBarrier && string(msg.Data) == id:
+				return naks
+			case strings.HasPrefix(msg.Subject, ackSubject(consumer)+".") && bytes.HasPrefix(msg.Data, []byte("-NAK")):
+				naks++
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatal("the answers' watch did not read its barrier within 30 s")
+		}
 	}
 }
