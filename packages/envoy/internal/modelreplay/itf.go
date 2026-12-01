@@ -133,14 +133,12 @@ func decodeValue(raw any) (Value, error) {
 		list, err := decodeElements(value)
 		return List(list), err
 	case map[string]any:
-		if len(value) == 2 {
+		tag, isTag := value["tag"].(string)
+		item, hasValue := value["value"]
+		if len(value) == 2 && isTag && hasValue {
 			// ITF uses this same shape for a record with exactly these two fields.
-			if tag, ok := value["tag"].(string); ok {
-				if item, ok := value["value"]; ok {
-					decoded, err := decodeValue(item)
-					return Variant{Tag: tag, Value: decoded}, err
-				}
-			}
+			decoded, err := decodeValue(item)
+			return Variant{Tag: tag, Value: decoded}, err
 		}
 		for key, item := range value {
 			if strings.HasPrefix(key, "#") {

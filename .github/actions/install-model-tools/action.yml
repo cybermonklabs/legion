@@ -12,6 +12,7 @@ runs:
       env:
         MODEL_TOOLS_JAVA: ${{ inputs.java }}
       run: |
+        set -euo pipefail
         args=()
         case "$MODEL_TOOLS_JAVA" in
           true) args+=(--java) ;;
@@ -19,5 +20,10 @@ runs:
           *) echo 'install-model-tools: java must be true or false' >&2; exit 2 ;;
         esac
         tools_dir="$RUNNER_TEMP/model-tools"
-        "$GITHUB_ACTION_PATH/install.sh" "${args[@]}" "$tools_dir" >> "$GITHUB_ENV"
-        printf 'MODELS_TOOLS_DIR=%s\n' "$tools_dir" >> "$GITHUB_ENV"
+        installed=$(bash "$GITHUB_ACTION_PATH/install.sh" "${args[@]}" "$tools_dir")
+        printf '%s\n' "$installed" >> "$GITHUB_ENV"
+        while IFS='=' read -r name value; do
+          if [[ $name == QUINT ]]; then
+            printf '%s\n' "${value%/*}" >> "$GITHUB_PATH"
+          fi
+        done <<< "$installed"

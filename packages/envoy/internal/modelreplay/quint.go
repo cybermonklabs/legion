@@ -1,8 +1,9 @@
 package modelreplay
 
-//ci:reads .github/ci-tools.yaml readPin reads the Quint and evaluator versions when the installer environment is absent
+//ci:reads .github/ci-tools.yaml readQuintPins reads the Quint and evaluator versions
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -16,7 +17,8 @@ import (
 )
 
 const pinsPath = ".github/ci-tools.yaml"
-const installHint = "run python3 tests/models/models.py run <model> --depth ci (or use .github/actions/install-model-tools/install.sh <tools dir>)"
+const installHint = "Install with `bash .github/actions/install-model-tools/install.sh <tools dir>`. " +
+	"Add the directory of the printed QUINT to PATH. Export the printed QUINT_HOME."
 
 // QuintRunner runs the pinned Quint in the repository containing the test package.
 type QuintRunner struct {
@@ -26,39 +28,47 @@ type QuintRunner struct {
 // Quint finds and checks the pinned CLI and evaluator. Missing tools are test failures.
 func Quint(t testing.TB) QuintRunner {
 	t.Helper()
+	runner, err := findQuint(t.Context())
+	if err != nil {
+		t.Fatalf("model replay unavailable: %v. %s", err, installHint)
+	}
+	return runner
+}
+
+func findQuint(ctx context.Context) (QuintRunner, error) {
 	binary, err := exec.LookPath("quint")
 	if err != nil {
-		t.Fatalf("model replay unavailable: pinned quint not on PATH: %v; %s", err, installHint)
+		return QuintRunner{}, fmt.Errorf("pinned quint not on PATH: %w", err)
 	}
 	root, err := repoRoot()
 	if err != nil {
-		t.Fatalf("model replay unavailable: %v; %s", err, installHint)
+		return QuintRunner{}, err
 	}
-	version, err := readPin(root, "LEGION_MODELS_QUINT_VERSION", "quint")
+	version, evaluator, err := readQuintPins(filepath.Join(root, pinsPath))
 	if err != nil {
-		t.Fatalf("model replay unavailable: %v; %s", err, installHint)
+		return QuintRunner{}, err
 	}
-	out, err := exec.CommandContext(t.Context(), binary, "--version").CombinedOutput()
-	if got := strings.TrimSpace(string(out)); err != nil || got != version {
-		t.Fatalf("model replay unavailable: %s --version gave %q (%v), want pinned Quint %s; %s", binary, got, err, version, installHint)
+	out, err := exec.CommandContext(ctx, binary, "--version").CombinedOutput()
+	got := strings.TrimSpace(string(out))
+	if err != nil {
+		return QuintRunner{}, fmt.Errorf("%s --version: %w: %q", binary, err, got)
+	}
+	if got != version {
+		return QuintRunner{}, fmt.Errorf("%s --version gave %q, want pinned Quint %s", binary, got, version)
 	}
 	home := os.Getenv("QUINT_HOME")
 	if home == "" {
-		t.Fatalf("model replay unavailable: QUINT_HOME is unset; %s", installHint)
+		return QuintRunner{}, errors.New("QUINT_HOME is unset")
 	}
 	home, err = filepath.Abs(home)
 	if err != nil {
-		t.Fatalf("model replay unavailable: resolve QUINT_HOME: %v; %s", err, installHint)
-	}
-	evaluator, err := readPin(root, "QUINT_EVALUATOR_VERSION", "quint-evaluator")
-	if err != nil {
-		t.Fatalf("model replay unavailable: %v; %s", err, installHint)
+		return QuintRunner{}, fmt.Errorf("resolve QUINT_HOME: %w", err)
 	}
 	path := filepath.Join(home, "rust-evaluator-v"+evaluator, "quint_evaluator")
 	if _, err := exec.LookPath(path); err != nil {
-		t.Fatalf("model replay unavailable: QUINT_HOME lacks the executable pinned evaluator %s: %v; %s", path, err, installHint)
+		return QuintRunner{}, fmt.Errorf("QUINT_HOME lacks the executable pinned evaluator %s: %w", path, err)
 	}
-	return QuintRunner{root: root, binary: binary, home: home}
+	return QuintRunner{root: root, binary: binary, home: home}, nil
 }
 
 func repoRoot() (string, error) {
@@ -80,28 +90,35 @@ func repoRoot() (string, error) {
 	}
 }
 
-// readPin uses the installer's version when set, or reads the named row of ci-tools.yaml.
-func readPin(root, env, row string) (string, error) {
-	if version := os.Getenv(env); version != "" {
-		return version, nil
-	}
-	path := filepath.Join(root, pinsPath)
-	content, err := os.ReadFile(path)
+func readQuintPins(path string) (version, evaluator string, err error) {
+	data, err := os.ReadFile(path)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	var pins struct {
-		Tools []struct{ Name, Version string }
+		Tools []struct {
+			Name    string `yaml:"name"`
+			Version string `yaml:"version"`
+		} `yaml:"tools"`
 	}
-	if err := yaml.Unmarshal(content, &pins); err != nil {
-		return "", fmt.Errorf("read %s: %w", path, err)
+	if err := yaml.Unmarshal(data, &pins); err != nil {
+		return "", "", fmt.Errorf("read %s: %w", path, err)
 	}
 	for _, tool := range pins.Tools {
-		if tool.Name == row && tool.Version != "" {
-			return tool.Version, nil
+		switch tool.Name {
+		case "quint":
+			version = tool.Version
+		case "quint-evaluator":
+			evaluator = tool.Version
 		}
 	}
-	return "", fmt.Errorf("%s has no version for %s", path, row)
+	if version == "" {
+		return "", "", fmt.Errorf("%s has no version for quint", path)
+	}
+	if evaluator == "" {
+		return "", "", fmt.Errorf("%s has no version for quint-evaluator", path)
+	}
+	return version, evaluator, nil
 }
 
 // RunOptions sets the seed and bounds of a single-threaded Quint simulation.
