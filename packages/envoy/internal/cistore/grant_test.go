@@ -24,7 +24,7 @@ func TestTheHeldLineUnderTheWebhookListenersGrantNamesWhatHoldsTheHead(t *testin
 	storeSeed, storePublic := testnats.User(t)
 	adminSeed, adminPublic := testnats.User(t)
 	listener := natsgrant.WebhookListener("cistore-grant")
-	dispatch := natsgrant.Dispatch("cistore-grant-dispatch")
+	dispatch := natsgrant.Dispatch("cistore-grant-dispatch", natsgrant.DispatchIntake{})
 	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: storePublic, Publish: listener.Publish, Subscribe: listener.Subscribe},
 		testnats.StaticUser{NKey: adminPublic, Publish: dispatch.Publish, Subscribe: dispatch.Subscribe},

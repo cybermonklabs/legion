@@ -715,7 +715,8 @@ func ListenerCleanupConnection(machineID, generation string) string {
 // maxGenerationLen letters and digits and
 // an old generation other than the new one. Any other name, Dispatch's publisher's and the fixed
 // mode's intakes' included, asks for nothing (the zero DispatchIntake), so no name reaches past
-// Dispatch's own two durables and its own listener's or holds a wildcard, a dot or a space.
+// Dispatch's own durables (DispatchDurables) and its own listener's or holds a wildcard, a dot or
+// a space.
 func ParseDispatchConnection(name string) DispatchIntake {
 	parts := strings.Split(name, "/")
 	if len(parts) < 3 || len(parts) > 4 || !generationToken(parts[2]) {

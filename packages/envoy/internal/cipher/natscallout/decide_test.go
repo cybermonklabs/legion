@@ -397,7 +397,7 @@ func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []config.NATSService{{Kind: config.NATSEdgeListener, MachineID: machineID, Account: edgeAccount, Projects: []string{"PRIV"}, Text: text}}, services)
 	require.Equal(t, "edge-listener/"+machineID, services[0].Name())
-	grant := serviceGrant(services[0])
+	grant := serviceGrant(services[0], "")
 	require.Equal(t, []string{
 		"_INBOX_envoy_edge_host%2Eexample%2Einternal.>",
 		"notifications.envoy.deliver.*",

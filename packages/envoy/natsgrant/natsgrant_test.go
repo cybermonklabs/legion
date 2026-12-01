@@ -774,7 +774,7 @@ func TestTheLastSeenRecordsAreGrantedInTheirOwnBucketAlone(t *testing.T) {
 	for _, id := range []string{"m", "example-hub"} {
 		require.Len(t, natsgrant.ListenerState(id), 9, "ListenerState(%q)", id)
 		for name, grant := range map[string]natsgrant.Permissions{
-			"Listener": natsgrant.Listener(id), "ListenerHost": natsgrant.ListenerHost(id), "Dispatch": natsgrant.Dispatch(id), "Host": natsgrant.Host(id),
+			"Listener": natsgrant.Listener(id), "ListenerHost": natsgrant.ListenerHost(id), "Dispatch": natsgrant.Dispatch(id, natsgrant.DispatchIntake{}), "Host": natsgrant.Host(id),
 		} {
 			for _, subject := range []string{
 				"$JS.API.STREAM.INFO.KV_envoy_last_seen",

@@ -27,7 +27,7 @@ import (
 func grantHub(t *testing.T) (server *testnats.Server, listenerURL, dispatchURL string) {
 	t.Helper()
 	const machine = "grant-hub"
-	dispatch := natsgrant.Dispatch(machine).Publish
+	dispatch := natsgrant.Dispatch(machine, natsgrant.DispatchIntake{}).Publish
 	var denied []string
 	for _, subject := range natsgrant.Listener(machine).Publish {
 		if !slices.Contains(dispatch, subject) {
