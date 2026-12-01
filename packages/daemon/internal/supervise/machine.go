@@ -3057,6 +3057,27 @@ func (m *Machine) releaseHeld(ctx context.Context, row int64, task *RequestDeliv
 	return m.sendPending(ctx)
 }
 
+// CyberPolicyRefused records session as one whose content OpenAI refused under its cyber policy
+// (Claim.CyberPolicySessions), as the daemon's answer loop met it in an answer's Oh My Pi
+// (internal/daemon's answerGate, answerloop.Gate.CyberPolicyRefused), so SessionHeldForCyberPolicy
+// reads it from the published view on, and no later question sends that content to OpenAI again.
+// It records nothing for an empty session or one the list holds. The list is clipped first, as
+// holdCyberPolicySession clips it, and the claim store writes the union of the stored list and
+// this one (internal/store's upsertClaim). A write the rule refuses is answered as EntryGiven's is:
+// the section ends by reading the claim's row again (unlock, settleRefusal).
+func (m *Machine) CyberPolicyRefused(ctx context.Context, session string) error {
+	m.mu.Lock()
+	defer m.unlock()
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if session == "" || slices.Contains(m.claim.CyberPolicySessions, session) {
+		return nil
+	}
+	m.claim.CyberPolicySessions = append(slices.Clip(m.claim.CyberPolicySessions), session)
+	return m.persist(ctx)
+}
+
 // EntryGiven records that this claim was given the work of phase entry entry (Claim.GivenEntry)
 // where no delivery of that entry records it. Its one caller is the outbox, on the branch that
 // holds a start's task back because the claim already holds its phase's task (internal/daemon's

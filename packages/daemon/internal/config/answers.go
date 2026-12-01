@@ -52,7 +52,7 @@ type Answers struct {
 	// deployment's agents read, an absolute path: an absolute one kept as written, and a relative
 	// one resolved against the file's directory, and against the working directory too where the
 	// file was named by a relative path. The loader read it for the names of its providers, which
-	// Providers is keyed by; no daemon code reads it after the load yet.
+	// Providers is keyed by. The answer engine reads it to build its own model routes.
 	RoutesFile string
 	// Providers are the model providers the loop may call, each by the name RoutesFile gives it,
 	// with its endpoint and its key. A provider of RoutesFile that is not here is not called.
@@ -80,7 +80,7 @@ type AnswerWebSearch struct {
 
 // WebSearchOff is why the loop offers no web_search tool, "" where it offers one: the file sets no
 // answers.web_search block, or answers.providers names no anthropic, the provider every search runs
-// on. No daemon code calls it yet; nothing else of the block changes for it.
+// on.
 func (a Answers) WebSearchOff() string {
 	if a.WebSearch == nil {
 		return "no " + webSearchKey + " block (set its model and price_per_search)"

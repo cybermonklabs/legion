@@ -124,6 +124,9 @@ type State struct {
 	// NATS at the request after the state's transaction commits, so no NATS read holds the
 	// snapshot open. Never null: a daemon with no workflow has none (contract 43).
 	Consumers []ConsumerLagView `json:"consumers"`
+	// QuestionsForController lists questions passed to the controller, newest first,
+	// within QuestionsForControllerWindow and up to QuestionsForControllerLimit.
+	QuestionsForController []QuestionForController `json:"questionsForController"`
 	// LowestPluginContract is the lowest plugin contract among the claims of the project whose
 	// locator names a pod and that record one — the claims that hold a process, which are the
 	// ones a plugin reads this daemon's answers from (api's lowestPluginContract). Absent where
@@ -158,6 +161,37 @@ type State struct {
 	// intakeGiveUpsHidden is the same for IntakeGiveUps, set on the copy the route serves a caller
 	// below shaping.go's intakeGiveUpsContract (api's withoutIntakeGiveUps).
 	intakeGiveUpsHidden bool
+	// questionsForControllerHidden is the same for QuestionsForController, which callers below its
+	// contract entry refuse even when empty (withoutQuestionsForController).
+	questionsForControllerHidden bool
+}
+
+// QuestionsForControllerWindow and QuestionsForControllerLimit bound the state listing.
+const (
+	QuestionsForControllerWindow = 7 * 24 * time.Hour
+	QuestionsForControllerLimit  = 100
+)
+
+// QuestionForController records a question that the answer loop passed to the controller.
+type QuestionForController struct {
+	ID       string                      `json:"id"`
+	Issue    string                      `json:"issue"`
+	Role     claim.Role                  `json:"role"`
+	Session  string                      `json:"session"`
+	Asker    string                      `json:"asker"`
+	Ref      string                      `json:"ref"`
+	Reason   string                      `json:"reason"`
+	PassedAt time.Time                   `json:"passedAt"`
+	Writes   []record.AgentQuestionWrite `json:"writes"`
+}
+
+// MarshalJSON keeps writes an array on the wire.
+func (q QuestionForController) MarshalJSON() ([]byte, error) {
+	type wire QuestionForController
+	if q.Writes == nil {
+		q.Writes = []record.AgentQuestionWrite{}
+	}
+	return json.Marshal(wire(q))
 }
 
 // ClaimsToRefreshField is the name ClaimsToRefresh carries on the wire, read from here by the
@@ -600,14 +634,18 @@ func (s State) MarshalJSON() ([]byte, error) {
 	if out.WakesWaiting == nil {
 		out.WakesWaiting = []WakeWaiting{}
 	}
-	if !s.wakesWaitingHidden && !s.claimsToRefreshHidden && !s.intakeGiveUpsHidden {
+	if out.QuestionsForController == nil {
+		out.QuestionsForController = []QuestionForController{}
+	}
+	if !s.wakesWaitingHidden && !s.claimsToRefreshHidden && !s.intakeGiveUpsHidden && !s.questionsForControllerHidden {
 		return json.Marshal(out)
 	}
 	shadow := struct {
 		wire
-		WakesWaiting    *[]WakeWaiting     `json:"wakesWaiting,omitempty"`
-		ClaimsToRefresh *int               `json:"claimsToRefresh,omitempty"`
-		IntakeGiveUps   *IntakeGiveUpsView `json:"intakeGiveUps,omitempty"`
+		WakesWaiting           *[]WakeWaiting           `json:"wakesWaiting,omitempty"`
+		ClaimsToRefresh        *int                     `json:"claimsToRefresh,omitempty"`
+		IntakeGiveUps          *IntakeGiveUpsView       `json:"intakeGiveUps,omitempty"`
+		QuestionsForController *[]QuestionForController `json:"questionsForController,omitempty"`
 	}{wire: out}
 	if !s.wakesWaitingHidden {
 		shadow.WakesWaiting = &shadow.wire.WakesWaiting
@@ -617,6 +655,9 @@ func (s State) MarshalJSON() ([]byte, error) {
 	}
 	if !s.intakeGiveUpsHidden {
 		shadow.IntakeGiveUps = &shadow.wire.IntakeGiveUps
+	}
+	if !s.questionsForControllerHidden {
+		shadow.QuestionsForController = &shadow.wire.QuestionsForController
 	}
 	return json.Marshal(shadow)
 }

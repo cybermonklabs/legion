@@ -19,11 +19,11 @@
 // configuration loads on a machine that has none of those files; `legion config check`
 // then reads them as boot does (daemon.CheckStart). The daemon reads an instructions file again
 // at each launch, so an edit of one needs no restart. `answers.conversation_store.dsn_file` and
-// `runtime.tmux.session_dsn_file` are resolved and kept as paths too, and no daemon code reads
-// them yet. `answers.routes_file`, the agents' Oh My Pi model-routes file, is resolved the same
+// `runtime.tmux.session_dsn_file` are kept as paths and checked at boot.
+// `answers.routes_file`, the agents' Oh My Pi model-routes file, is resolved the same
 // way and read by Load and LoadForValidation alike, for the names of its providers, which every
 // key of `answers.providers` must be (resolveAnswers): a configuration that sets it loads only
-// where that file is, and no other daemon code reads it yet. A model provider's key
+// where that file is. The answer engine reads it again to build its routes. A model provider's key
 // (`answers.providers.<provider>`'s `api_key_file` or `api_key_command`) is read at none of these.
 // For an answer, Oh My Pi reads it at the answer's first model call and again after a 401, and runs
 // `api_key_command` under its own environment in an empty directory of the answer engine's own, so
@@ -32,8 +32,7 @@
 // The load keeps `api_key_file`, as it keeps `answers.routes_file`,
 // `answers.conversation_store.dsn_file` and `runtime.tmux.session_dsn_file`, as an absolute path:
 // an absolute one as written, and a relative one resolved against the file's directory, and
-// against the working directory too where the file is named by a relative path. No daemon code
-// reads the key yet.
+// against the working directory too where the file is named by a relative path.
 package config
 
 import (

@@ -12,8 +12,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/answer"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // daemonTools are the binaries Legion itself runs on the host, or hands a pane: the git and jj of
@@ -173,4 +179,154 @@ func envValue(environ []string, name string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+func answersGH(lookupEnv func(string) (string, bool), resolved map[string]string) (string, error) {
+	if gh := resolved["gh"]; gh != "" {
+		return gh, nil
+	}
+	gh, err := resolveTool(lookupEnv, "gh")
+	if err != nil {
+		return "", err
+	}
+	if gh == "" {
+		return "", fmt.Errorf("answers needs gh on the daemon's host, which the answer loop's gh tool runs, and none was found: set %s to an absolute executable path, or put gh on PATH", toolEnv("gh"))
+	}
+	return gh, nil
+}
+
+const dispatchInstall = "/opt/legion/pi-envoy/bin/dispatch"
+
+type dispatchFound struct {
+	dispatch, bunDir, tokenFile string
+	absent                      string
+}
+
+// answersDispatch finds the pane's Dispatch command and the Bun its shim runs.
+// Under broker login the daemon cannot post in a stopped agent's name.
+func answersDispatch(lookupEnv func(string) (string, bool), dispatchURL, tokenFile, install string) dispatchFound {
+	if dispatchURL == "" {
+		return dispatchFound{absent: "no dispatch_url, so no Dispatch to run it against"}
+	}
+	if tokenFile == "" {
+		return dispatchFound{absent: "no dispatch_token_file, so no Dispatch token for an agent's session"}
+	}
+	dispatch, err := resolveTool(lookupEnv, "dispatch")
+	if err != nil {
+		return dispatchFound{absent: err.Error()}
+	}
+	if dispatch == "" && isExecutable(install) {
+		dispatch = install
+	}
+	if dispatch == "" {
+		return dispatchFound{absent: fmt.Sprintf("no dispatch command on PATH or at %s (set %s)", install, toolEnv("dispatch"))}
+	}
+	bun, err := resolveTool(lookupEnv, "bun")
+	if err != nil {
+		return dispatchFound{absent: err.Error()}
+	}
+	if bun == "" {
+		return dispatchFound{absent: fmt.Sprintf("no bun for %s, which runs on it (set %s, or put bun on PATH)", dispatch, toolEnv("bun"))}
+	}
+	token, err := filepath.Abs(tokenFile)
+	if err != nil {
+		return dispatchFound{absent: fmt.Sprintf("dispatch_token_file %s: %v", tokenFile, err)}
+	}
+	return dispatchFound{dispatch: dispatch, bunDir: filepath.Dir(bun), tokenFile: token}
+}
+
+type loopTools struct {
+	offered []string
+	absent  [][2]string
+}
+
+func loopToolsOf(dispatch dispatchFound, answers config.Answers) loopTools {
+	tools := loopTools{offered: []string{store.ToolGH}}
+	if dispatch.dispatch != "" {
+		tools.offered = append(tools.offered, store.ToolDispatch)
+	} else {
+		tools.absent = append(tools.absent, [2]string{store.ToolDispatch, dispatch.absent})
+	}
+	if off := answers.WebSearchOff(); off == "" {
+		tools.offered = append(tools.offered, store.ToolWebSearch)
+	} else {
+		tools.absent = append(tools.absent, [2]string{store.ToolWebSearch, off})
+	}
+	return tools
+}
+
+const answersToolsLine = "answers: tools"
+
+func (t loopTools) attrs() []any {
+	attrs := []any{"tools", t.offered}
+	for _, absent := range t.absent {
+		attrs = append(attrs, absent[0], absent[1])
+	}
+	return attrs
+}
+
+func (t loopTools) String() string {
+	line := fmt.Sprintf("%s [%s]", answersToolsLine, strings.Join(t.offered, " "))
+	for _, absent := range t.absent {
+		line += fmt.Sprintf("; %s: %s", absent[0], absent[1])
+	}
+	return line
+}
+
+// AnswersToolsLine reports the tools the configured answer loop can offer.
+func AnswersToolsLine(cfg config.Config, lookup func(string) (string, bool)) (string, bool) {
+	if cfg.Answers == nil {
+		return "", false
+	}
+	return loopToolsOf(answersDispatch(lookup, cfg.DispatchURL, cfg.DispatchTokenFile, dispatchInstall), *cfg.Answers).String(), true
+}
+
+// AnswersOMPLine reports the host release. Config check has no worker image
+// probe, so Kubernetes defers the release comparison to boot.
+func AnswersOMPLine(ctx context.Context, cfg config.Config, getenv func(string) string) (string, bool) {
+	if cfg.Answers == nil {
+		return "", false
+	}
+	host, err := answer.ReadHostOMP(ctx, cfg.OmpInvocation, getenv, procgroup.NoReaper)
+	if err != nil {
+		return "answers: off: " + err.Error(), true
+	}
+	if cfg.Runtime.Name == "kubernetes" {
+		return fmt.Sprintf("answers: Oh My Pi %s (%s) on the daemon's host; the boot holds it to the worker image's release, which its image probe reads, and offers no answer loop when they differ", host.Release, host.Invocation), true
+	}
+	return fmt.Sprintf("answers: Oh My Pi %s (%s), the release every pane runs", host.Release, host.Invocation), true
+}
+
+// answersLeakCheck resolves the machine's check under tmux, or the deployment's
+// setting and the worker image's tag under Kubernetes.
+func answersLeakCheck(runtimeName string, setting leakguard.Setting, lookupEnv func(string) (string, bool)) (check, tag string, err error) {
+	if runtimeName == "kubernetes" {
+		const needs = "answers needs the shared public leak check, which the answer loop's gh tool runs before every call"
+		if !setting.Configured() {
+			return "", "", errors.New(needs + ", and a Kubernetes daemon reads it from the repository the deployment's leak check setting names, " +
+				"which names none: set " + leakguard.RepositoryVar + " and " + leakguard.ManifestVar + " in the daemon's environment, " +
+				"or leak_check.repository and leak_check.manifest_sha256 in legion.yaml")
+		}
+		const pin = needs + ", and a Kubernetes daemon installs it at the tag " + leakguard.TagVariable + " names"
+		tag, _ = lookupEnv(leakguard.TagVariable)
+		switch {
+		case tag == "":
+			return "", "", errors.New(pin + ", which the daemon's environment does not set: run the daemon from the worker image, " +
+				"which sets it to the image's pin, or set it to the tag runtime.kubernetes.image pins (its ARG LEAK_CHECK_TAG)")
+		case !shimwire.ValidLeakCheckTag(tag):
+			return "", "", fmt.Errorf("%s, which is %q, not of the published shape leak-check-v<n>", pin, tag)
+		}
+		return "", tag, nil
+	}
+	env := []string{}
+	for _, name := range []string{leakguard.CheckVar, "PATH", "XDG_CONFIG_HOME", "HOME"} {
+		if value, ok := lookupEnv(name); ok {
+			env = append(env, name+"="+value)
+		}
+	}
+	if check, err = leakguard.New(leakguard.Options{Env: env}).Resolve(); err != nil {
+		return "", "", fmt.Errorf("answers needs the shared public leak check on the daemon's host, which the answer loop's gh tool runs before every call, "+
+			"and none was found: %w: install it with the check's own installer, or set %s to its path", err, leakguard.CheckVar)
+	}
+	return check, "", nil
 }

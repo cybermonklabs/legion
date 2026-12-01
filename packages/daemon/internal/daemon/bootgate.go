@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -161,6 +162,8 @@ type pluginGate struct {
 	// skipAgentModels leaves the prompt-named task agents' models unresolved (ImageProbe's
 	// SkipAgentModels); every other gate holds each agent to its own model.
 	skipAgentModels bool
+	// sessionDSN is the database URL every pane uses under tmux postgres.
+	sessionDSN string
 	// stdin is each probe's standard input; nil is /dev/null. When it is a terminal this process
 	// holds the foreground of, each attempt runs as the terminal's foreground job, and its stderr
 	// is also copied to echo, so a launch prefix's prompt is seen and can be answered (terminalJob).
@@ -258,6 +261,31 @@ func (g pluginGate) verify(ctx context.Context) error {
 	g.log.Info("boot gate: pi-legion speaks this daemon's contract and loads with pi-envoy",
 		"lane", lane.described, "manifest", lane.manifest, "version", plugin.version, "daemonApiVersion", g.contract,
 		"envoyInterface", from.envoyInterface, "envoyFrom", from.envoy)
+	return nil
+}
+
+// verifyPanes checks the SQL setting and the session table when panes use Postgres.
+func (g pluginGate) verifyPanes(ctx context.Context) error {
+	if err := g.verify(ctx); err != nil || g.sessionDSN == "" {
+		return err
+	}
+	if err := g.verifySessionStorage(ctx); err != nil {
+		return err
+	}
+	return g.verifySessionTable(ctx)
+}
+
+func (g pluginGate) verifySessionTable(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, g.timeout)
+	defer cancel()
+	conn, err := ompsessions.ConnectURL(ctx, g.sessionDSN)
+	if err != nil {
+		return fmt.Errorf("%s: the session database runtime.tmux.session_dsn_file names does not answer: %w", g.label(), err)
+	}
+	defer conn.Close(context.Background())
+	if _, err := ompsessions.Titles(ctx, conn); err != nil {
+		return fmt.Errorf("%s: the session database runtime.tmux.session_dsn_file names: %w", g.label(), err)
+	}
 	return nil
 }
 

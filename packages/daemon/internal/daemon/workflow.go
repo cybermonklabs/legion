@@ -103,6 +103,7 @@ type workflowRuntime struct {
 	dispatchProject string
 	stateDir        string
 	log             *slog.Logger
+	answers         *answering // nil unless the host check enables it
 	// conn is the Envoy NATS connection. It is written only on run's own goroutine while the
 	// daemon boots, once per connect attempt: connect runs there, inside bootprobe.Run, which
 	// retries it, and a failed attempt stores nil (daemon.go). Every one of those writes is
@@ -1583,17 +1584,26 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	servesNone := len(w.repositories.liveNames()) == 0
 	// The give-up bound takes intake's production values (ConsumerSpec's defaults), and a give-up's
 	// notice wakes its outbox lane through the records' own lane wake once it commits.
-	w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, intake.ConsumerSpec{
+	spec := intake.ConsumerSpec{
 		Project: cfg.Project, Repositories: heard, Renames: cfg.RepositoryRenames,
 		AckWait: cfg.WorkerRPCTimeout, NakDelay: time.Second, Logger: w.log,
 		ReviewPermission: w.reviewerCanWrite, ReviewBody: w.reviewBody,
 		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
 		WakeOutbox: w.wakeOutbox,
-	})
+	}
+	w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, spec)
 	if err != nil {
 		conn.Close()
 		w.conn.Store(nil)
 		return natsauth.WithLastError(err, conn)
+	}
+	if w.answers != nil {
+		w.answers.handoffs, err = intake.OpenHandoffs(ctx, js, w.pool, spec)
+		if err != nil {
+			conn.Close()
+			w.conn.Store(nil)
+			return natsauth.WithLastError(err, conn)
+		}
 	}
 	if servesNone {
 		w.log.Info("workflow: no live record of the project names a repository, so the daemon serves no repository until an issue names one",
@@ -3056,6 +3066,11 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		w.outbox.Run(store.ForConcurrentWorker(running))
 		return nil
 	})
+	if w.answers != nil {
+		group.Go(func() error {
+			return w.answers.run(running, func(err error) error { return natsauth.WithLastError(err, w.conn.Load()) })
+		})
+	}
 	group.Go(func() error {
 		w.pollHoldRelease(store.ForConcurrentWorker(running))
 		return nil

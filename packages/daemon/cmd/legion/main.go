@@ -362,6 +362,12 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 	if line, derived := daemon.IntakeHandlerLimitLine(cfg); derived {
 		fmt.Fprintln(stdout, line)
 	}
+	if line, ok := daemon.AnswersOMPLine(context.Background(), cfg, os.Getenv); ok {
+		fmt.Fprintln(stdout, line)
+	}
+	if line, ok := daemon.AnswersToolsLine(cfg, os.LookupEnv); ok {
+		fmt.Fprintln(stdout, line)
+	}
 	if cfg.Runtime.Name == "kubernetes" {
 		if line := deployment.BurstableLine(); line != "" {
 			fmt.Fprintln(stdout, "resources: "+line)
@@ -740,6 +746,7 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	if wakes := wakesWaitingSummary(state.WakesWaiting); wakes != "" {
 		fmt.Fprintln(stdout, wakes)
 	}
+	fmt.Fprint(stdout, questionsSummary(state.QuestionsForController))
 	for _, line := range repositoryLines(state.Repositories.Live) {
 		fmt.Fprintln(stdout, line)
 	}
@@ -1914,4 +1921,19 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	os.Exit(run(ctx, os.Args, os.Stdout, os.Stderr))
+}
+
+// questionsSummary lists the recent questions the answer loop sent to the controller.
+func questionsSummary(questions []api.QuestionForController) string {
+	days := int(api.QuestionsForControllerWindow / (24 * time.Hour))
+	if len(questions) == 0 {
+		return fmt.Sprintf("questions for the controller: none in the last %d days\n", days)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "questions for the controller: %d in the last %d days, newest first\n", len(questions), days)
+	for _, q := range questions {
+		fmt.Fprintf(&b, "  %s %s %s %q: from %q at %s, %s (question %s)\n",
+			q.PassedAt.UTC().Format(time.RFC3339), q.Issue, q.Role, q.Session, q.Asker, q.Ref, q.Reason, q.ID)
+	}
+	return b.String()
 }

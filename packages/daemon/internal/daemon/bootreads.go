@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 
 	"github.com/sjawhar/envoy/pgdsn"
@@ -31,6 +32,7 @@ type bootReads struct {
 	hookPrompts                           map[string]string // the words of each hook whose prompt_file names a file, by hook name; nil while no hook names one
 	tmux                                  tmuxReads         // runtime: tmux
 	sandbox                               sandboxReads      // runtime: kubernetes
+	answers                               answersReads
 }
 
 // variantInstructions is one declared variant's instructions file as boot read it: the experiment
@@ -180,7 +182,54 @@ func readBoot(cfg config.Config, lookup func(string) (string, bool), getenv func
 	if err != nil {
 		return bootReads{}, err
 	}
+	if cfg.Answers != nil {
+		r.answers, err = readAnswersBoot(*cfg.Answers, cfg.Runtime.Name, cfg.LeakCheck, r.tmux, lookup)
+		if err != nil {
+			return bootReads{}, err
+		}
+		r.answers.dispatch = answersDispatch(lookup, cfg.DispatchURL, cfg.DispatchTokenFile, dispatchInstall)
+	}
 	return r, nil
+}
+
+type answersReads struct {
+	gh                      string
+	leakCheck, leakCheckTag string
+	backfillDSN             string
+	dispatch                dispatchFound
+}
+
+func readAnswersBoot(answers config.Answers, runtimeName string, setting leakguard.Setting, tmux tmuxReads, lookup func(string) (string, bool)) (answersReads, error) {
+	var r answersReads
+	var err error
+	if r.gh, err = answersGH(lookup, tmux.tools); err != nil {
+		return answersReads{}, err
+	}
+	if r.leakCheck, r.leakCheckTag, err = answersLeakCheck(runtimeName, setting, lookup); err != nil {
+		return answersReads{}, err
+	}
+	r.backfillDSN = tmux.sessionDSN
+	if file := answers.ConversationStore.DSNFile; r.backfillDSN == "" && file != "" {
+		r.backfillDSN, err = readPostgresURL("answers.conversation_store.dsn_file", file)
+		if err != nil {
+			return answersReads{}, err
+		}
+	}
+	return r, nil
+}
+
+func readPostgresURL(key, file string) (string, error) {
+	dsn, err := config.ReadSecretPointer(key, file)
+	if err != nil {
+		return "", err
+	}
+	if parsed, err := url.Parse(dsn); err != nil || (parsed.Scheme != "postgres" && parsed.Scheme != "postgresql") {
+		return "", fmt.Errorf("%s names %s, which holds no postgres:// URL", key, file)
+	}
+	if err := pgdsn.Refusal(key+" names "+file+", whose URL", dsn); err != nil {
+		return "", err
+	}
+	return dsn, nil
 }
 
 // natsConnection is the NATS credential the daemon's own connection presents, as
@@ -229,8 +278,9 @@ func (c natsConnection) log(log *slog.Logger) {
 // roles run on (resolveLaunchers), and the host's git and jj its own provisioning runs
 // (daemonTools), which no pane is told.
 type tmuxReads struct {
-	launches map[runtime.Backend]launchReads // Oh My Pi's absent when boot does not run the host's Oh My Pi
-	tools    map[string]string               // nil without a repository
+	launches   map[runtime.Backend]launchReads // Oh My Pi's absent when boot does not run the host's Oh My Pi
+	tools      map[string]string               // nil without a repository
+	sessionDSN string                          // "" under the files store
 }
 
 // readTmux is tmux's share of readBoot: each backend's launch (resolveLaunchers), Oh My Pi's only
@@ -248,6 +298,11 @@ func readTmux(cfg config.Config, lookup func(string) (string, bool), getenv func
 	}
 	if _, ok := cfg.Projects[cfg.Project]; ok {
 		if r.tools, err = resolveTools(lookup); err != nil {
+			return tmuxReads{}, err
+		}
+	}
+	if file := cfg.Runtime.Tmux.SessionDSN(); file != "" {
+		if r.sessionDSN, err = readPostgresURL("runtime.tmux.session_dsn_file", file); err != nil {
 			return tmuxReads{}, err
 		}
 	}

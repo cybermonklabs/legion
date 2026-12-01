@@ -540,6 +540,9 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 			if !tc.giveUps {
 				delete(want, "intakeGiveUps")
 			}
+			if tc.contract < entryNumber(questionsForControllerContract) {
+				delete(want, "questionsForController")
+			}
 			delete(want, "contract")
 			// A pod below p0BoundContract is served the admission without `p0Holders` and
 			// `p0Bound`, and every issue without `resolvedPriority` and `priorityFrom`, the keys

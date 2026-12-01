@@ -1141,6 +1141,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 			}
 			// Every row that reaches here is below intakeGiveUpsContract too.
 			delete(want, "intakeGiveUps")
+			delete(want, "questionsForController")
 			delete(want, "contract")
 			delete(want, "dispatchCredential")
 			delete(want["daemon"].(map[string]any), "stateSeq")
@@ -1297,6 +1298,9 @@ func withoutLowestContract(t *testing.T, body []byte) string {
 // ServingFloor, which is below fixAttemptsContract as every number this is called with is.
 func servedShape(want map[string]any, contract int) {
 	settings := want["settings"].(map[string]any)
+	if contract < entryNumber(questionsForControllerContract) {
+		delete(want, "questionsForController")
+	}
 	if contract < entryNumber(p0BoundContract) {
 		if admission, carries := want["admission"].(map[string]any); carries {
 			delete(admission, "p0Holders")

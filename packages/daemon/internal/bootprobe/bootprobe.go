@@ -291,7 +291,7 @@ func OKLine(omp string, contract int, sessionStorage, agentModels, capabilities,
 		capabilitiesMark, capabilities, modelFallbackMark, modelFallback, ompVersionMark, ompVersion, sessionIDFlagMark, sessionIDFlag, contract)
 }
 
-// ImageReport is what the daemon keeps of a passed probe: its OK line's model-fallback mark, and
+// ImageReport is what the daemon keeps of a passed probe: marks from its OK line and
 // what the run itself saw of the pool on the way to that line.
 type ImageReport struct {
 	// ModelFallback is the line's model-fallback mark, ModelFallbackOn, ModelFallbackOff, or
@@ -299,6 +299,8 @@ type ImageReport struct {
 	// Oh My Pi, under the operator's configuration, falls back to another model when an agent's
 	// own is unavailable, or that it could not say.
 	ModelFallback string
+	// OmpVersion is the worker image's Oh My Pi release as read by OmpVersion.
+	OmpVersion string
 	// CapacityWaits is how many attempts ended waiting on capacity (Outcome.Waiting: a probe pod
 	// the pool had no room for) before one scheduled and passed; zero when the first attempt's pod
 	// scheduled. Not the OK line's: the run that reads the line counts them itself

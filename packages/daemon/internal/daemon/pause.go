@@ -525,6 +525,9 @@ func (p *projectPause) Resumed(ctx context.Context, ended store.Pause) {
 		r.wakeUnfinished(ctx)
 	}
 	p.applyResumePass(ctx, ended)
+	if a := p.workflow.answers; a != nil && a.loop != nil {
+		a.loop.Poke()
+	}
 }
 
 // resumeOwedSpawns resumes by rule each operator's spawn whose stop ended `stopped` owing a launch
