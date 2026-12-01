@@ -154,11 +154,7 @@ func TestTheRelayRefusesAStreamItCannotRead(t *testing.T) {
 // with one hold in force, and the row fails naming it.
 func TestAHoldWhoseWaitGivesUpReleasesItself(t *testing.T) {
 	t.Parallel()
-	r := &relay{clientPort: true, joins: map[*joined]struct{}{}}
-	r.moved = sync.NewCond(&r.mu)
-	j := &joined{upstream: addressedConn{}, drop: map[int64]bool{}}
-	j.sent.wrote([]byte("CONNECT {\"verbose\":false}\r\nPUB partway 2\r\na"))
-	r.joins[j] = struct{}{}
+	r, j := relayWithConn(addressedConn{}, "CONNECT {\"verbose\":false}\r\nPUB partway 2\r\na")
 
 	failed := &fatalRecorder{TB: t}
 	returned := false
@@ -196,6 +192,17 @@ func TestAHoldWhoseWaitGivesUpReleasesItself(t *testing.T) {
 	if passed != len(ping) {
 		t.Errorf("enter let %d of the %d bytes of a PING through at the end of an operation, want all of them", passed, len(ping))
 	}
+}
+
+// relayWithConn is a client port's relay with no server behind it, for a row that runs none, and
+// its one connection, to upstream, whose client has sent sent.
+func relayWithConn(upstream net.Conn, sent string) (*relay, *joined) {
+	r := &relay{clientPort: true, joins: map[*joined]struct{}{}}
+	r.moved = sync.NewCond(&r.mu)
+	j := &joined{upstream: upstream, drop: map[int64]bool{}}
+	j.sent.wrote([]byte(sent))
+	r.joins[j] = struct{}{}
+	return r, j
 }
 
 // addressedConn stands in for the relay's connection to the server in a row that runs no server:

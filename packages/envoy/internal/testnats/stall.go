@@ -289,11 +289,12 @@ func (r *StallRelay) toServer(c *stallConn) {
 			break
 		}
 	}
-	// What kept holds now is part of an operation the client's side ended inside, since each
-	// operation is forwarded once it is whole; it is dropped. nats-server acts on an operation only
-	// once it has read it to its end, and drops the part of one a stream ends inside, so the server
-	// handles the same operations either way, and the relay in front of it reads the stream's end
-	// between two operations.
+	// What kept holds now is dropped: part of an operation the client's side ended inside, since
+	// each operation is forwarded once it is whole, or, when a write to the server failed, what that
+	// write carried, which the server never reads. nats-server acts on an operation only once it has
+	// read it to its end, and drops the part of one a stream ends inside, so the server handles the
+	// same operations either way, and the relay in front of it reads the stream's end between two
+	// operations.
 	_ = c.server.(*net.TCPConn).CloseWrite()
 }
 
@@ -308,7 +309,12 @@ func (r *StallRelay) toServer(c *stallConn) {
 func wholeOperations(stream *protocolStream, kept []byte, from int) int {
 	whole := 0
 	for at := from; at < len(kept) && stream.broken == nil; {
-		step := stream.toBoundary(kept[at:])
+		step := len(kept) - at
+		if stream.payload > 0 {
+			step = min(stream.payload, step)
+		} else if end := bytes.IndexByte(kept[at:], '\n'); end >= 0 {
+			step = end + 1
+		}
 		stream.wrote(kept[at : at+step])
 		at += step
 		if stream.atBoundary() {

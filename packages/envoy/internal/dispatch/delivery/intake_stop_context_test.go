@@ -67,8 +67,8 @@ type stopContextRow struct {
 // the callback of its context.AfterFunc, which the row's callback runs.
 func newStopContextRow(t *testing.T) stopContextRow {
 	t.Helper()
-	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
-	row := stopContextRow{parent: newEndedByHand(), clock: clocktest.New(start), deadline: start.Add(stopContextBudget)}
+	clock := fakeIntakeClock()
+	row := stopContextRow{parent: newEndedByHand(), clock: clock, deadline: clock.Now().Add(stopContextBudget)}
 	row.stopping, row.arm, row.release = stopContext(row.parent, row.clock, stopContextBudget)
 	if n := len(row.parent.scheduled); n != 1 {
 		t.Fatalf("stopContext scheduled %d functions at its ctx's end, want one: the callback of its context.AfterFunc", n)

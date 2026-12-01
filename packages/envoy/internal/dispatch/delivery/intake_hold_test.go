@@ -371,8 +371,8 @@ func startIntakeProcessWith(t *testing.T, pool *store.Pool, natsURL string, bloc
 // starts the intake whose tries it reads once no other intake of the row's tries any more: a run
 // loop tries only while it delivers nothing.
 type holdTries struct {
-	clock *clocktest.Fake
-	ended testwait.Stream[bool]
+	clock    *clocktest.Fake
+	outcomes testwait.Stream[bool]
 }
 
 // newHoldTries is a holdTries whose clock stands at fakeIntakeClock's moment until the row moves it.
@@ -383,7 +383,7 @@ func newHoldTries() *holdTries { return &holdTries{clock: fakeIntakeClock()} }
 // an intake a row builds itself (newIntake).
 func (h *holdTries) on(intake *Intake) {
 	intake.holdClock = h.clock
-	tried := func() { h.ended.Add(intakeDelivers(intake)) }
+	tried := func() { h.outcomes.Add(intakeDelivers(intake)) }
 	intake.tuning.attempted.Store(&tried)
 }
 
@@ -402,11 +402,18 @@ func firstTryEnded(intake *Intake) <-chan struct{} {
 	return ended
 }
 
+// ended waits for the intake's next try for the hold to end, and reports whether that try left it
+// delivering.
+func (h *holdTries) ended(t *testing.T, what string) bool {
+	t.Helper()
+	return testwait.Next(t, what, &h.outcomes, func(bool) bool { return true })
+}
+
 // first waits for the try the intake makes as its run starts, before the row has moved its clock,
 // and reports whether that try left it delivering.
 func (h *holdTries) first(t *testing.T, what string) bool {
 	t.Helper()
-	return testwait.Next(t, what, &h.ended, func(bool) bool { return true })
+	return h.ended(t, what)
 }
 
 // next moves the clock one durableBindInterval to the intake's next try, waits for that try to end,
@@ -417,7 +424,7 @@ func (h *holdTries) first(t *testing.T, what string) bool {
 func (h *holdTries) next(t *testing.T, what string) bool {
 	t.Helper()
 	h.clock.Advance(durableBindInterval)
-	return testwait.Next(t, what, &h.ended, func(bool) bool { return true })
+	return h.ended(t, what)
 }
 
 // untilDelivering moves the intake to each next try in turn, as next does, until one leaves it

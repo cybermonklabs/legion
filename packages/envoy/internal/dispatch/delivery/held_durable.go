@@ -656,7 +656,7 @@ const (
 // pending until its ack wait. The delete step lets a create into that gap when a try gives up
 // waiting for its delete's answer and the next try answers ErrConsumerNotFound while the first
 // delete still runs. So the create step deletes a durable whose answer reports a delivery
-// (Delivered.Consumer), waits for that delete's answer within the try, and fails, naming what the
+// (deliveredNothing), waits for that delete's answer within the try, and fails, naming what the
 // durable resumed, and retryHeld's next try creates it again. The one edge: a durable that an
 // earlier try of this same take-over made, whose answer that try did not get, and that has
 // delivered since, is made again too, and redelivers from create's start what it had delivered:
@@ -664,16 +664,19 @@ const (
 // (TestATakeOverWhoseCreateResumesADeletedDurablesStateCreatesItAgain).
 func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst bool, pastEnd uint64) {
 	js := d.nats.JS()
+	// deleteDurable is the delete the delete step and the create step share: a durable already gone
+	// (ErrConsumerNotFound) counts as deleted.
+	deleteDurable := func(call context.Context) error {
+		if err := js.DeleteConsumer(bus.Stream, d.name, natsgo.Context(call)); err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
+			return err
+		}
+		return nil
+	}
 	// nats.go is shown a deadline it can read: a fake's is its own (clock.WithShownTimeout).
 	finish, cancel := clock.WithShownTimeout(d.holdClock, context.Background(), takeOverFinishWithin)
 	defer cancel()
 	if deleteFirst {
-		if d.retryHeld(finish, "delete NATS consumer to take it over", func(call context.Context) error {
-			if err := js.DeleteConsumer(bus.Stream, d.name, natsgo.Context(call)); err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
-				return err
-			}
-			return nil
-		}) != nil {
+		if d.retryHeld(finish, "delete NATS consumer to take it over", deleteDurable) != nil {
 			return
 		}
 	}
@@ -685,7 +688,7 @@ func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst b
 	}
 	if d.retryHeld(finish, "create NATS consumer", func(call context.Context) error {
 		created, err := d.tuning.createDurable(js, &create, natsgo.Context(call))
-		if err != nil || created.Delivered.Consumer == 0 {
+		if err != nil || deliveredNothing(created) {
 			return err
 		}
 		resumed := fmt.Sprintf("the NATS consumer created resumed state the take-over did not give it: delivered %d (stream sequence %d), ack floor %d (stream sequence %d), ack pending %d",
@@ -696,7 +699,7 @@ func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst b
 		// which a delete under way does before it removes the directory (consumer.go:6852, :6887),
 		// so that create can resume the same state again. Either way a durable that create resumes
 		// answers its delivery, and is deleted again.
-		if err := js.DeleteConsumer(bus.Stream, d.name, natsgo.Context(call)); err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
+		if err := deleteDurable(call); err != nil {
 			return fmt.Errorf("%s; its delete failed: %w", resumed, err)
 		}
 		return errors.New(resumed + "; it was deleted to be created again")

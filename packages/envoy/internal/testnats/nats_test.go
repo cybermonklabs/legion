@@ -1040,11 +1040,7 @@ func TestAReloadLetsItsClientsSendWhileAnotherReloadHoldsTheFlagsLock(t *testing
 // own release: the relay is left with one hold in force, and the row fails naming it.
 func TestAReloadWhoseBarrierGivesUpLeavesNoHoldInForce(t *testing.T) {
 	t.Parallel()
-	r := &relay{clientPort: true, joins: map[*joined]struct{}{}}
-	r.moved = sync.NewCond(&r.mu)
-	j := &joined{upstream: unansweredConn{}, drop: map[int64]bool{}}
-	j.sent.wrote([]byte("CONNECT {\"verbose\":false}\r\n"))
-	r.joins[j] = struct{}{}
+	r, j := relayWithConn(unansweredConn{}, "CONNECT {\"verbose\":false}\r\n")
 	server := &Server{relay: r}
 
 	failed := &fatalRecorder{TB: t}

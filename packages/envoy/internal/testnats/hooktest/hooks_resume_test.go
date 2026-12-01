@@ -3,7 +3,6 @@
 package hooktest
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
@@ -178,53 +177,33 @@ func durableWithState(t *testing.T, conn *natsgo.Conn, js natsgo.JetStreamContex
 	return &create, sub
 }
 
-// deleteAnswer sends the delete of stream's durable resumedName to srv as a request whose answer it
-// does not wait for, and hands back that answer on a goroutine of its own (answer): nil for the
-// server's success, its error otherwise. The answer's one bound is the test's deadline
-// (testwait.Context), as every held request's is. The request goes on a connection of its own:
-// nats-server v2.10.29 serves a client's JetStream API request in that client's read loop
-// (jetstream_api.go:815-822), so a delete held at deleteClosed parks the reads of the connection
-// that sent it, and a create sent on that connection would wait behind the hold.
+// deleteAnswer sends the delete of stream's durable resumedName to srv on a goroutine of its own
+// (answer) and hands back its answer there: nil for the server's success, its error otherwise. The
+// answer's one bound is the test's deadline (testwait.Context, testnats.MaxWait), as every held
+// request's is. The request goes on a connection of its own: nats-server v2.10.29 serves a
+// client's JetStream API request in that client's read loop (jetstream_api.go:815-822), so a
+// delete held at deleteClosed parks the reads of the connection that sent it, and a create sent on
+// that connection would wait behind the hold.
 func deleteAnswer(t *testing.T, srv *testnats.Server, stream string) <-chan error {
 	t.Helper()
 	conn := testnats.Connect(t, srv.URL())
 	t.Cleanup(conn.Close)
-	reply, err := conn.SubscribeSync(natsgo.NewInbox())
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
-		t.Fatalf("subscribe to the delete's answer: %v", err)
+		t.Fatalf("JetStream for the delete: %v", err)
 	}
-	if err := conn.PublishRequest(fmt.Sprintf("$JS.API.CONSUMER.DELETE.%s.%s", stream, resumedName), reply.Subject, nil); err != nil {
-		t.Fatalf("send the delete: %v", err)
-	}
-	ctx := testwait.Context(t)
 	return answer(func() error {
-		defer func() { _ = reply.Unsubscribe() }()
-		msg, err := reply.NextMsgWithContext(ctx)
-		if err != nil {
-			return err
-		}
-		var response struct {
-			Error   *natsgo.APIError `json:"error"`
-			Success bool             `json:"success"`
-		}
-		if err := json.Unmarshal(msg.Data, &response); err != nil {
-			return fmt.Errorf("decode the delete's answer %q: %w", msg.Data, err)
-		}
-		if response.Error != nil {
-			return response.Error
-		}
-		if !response.Success {
-			return fmt.Errorf("the delete answered no success: %s", msg.Data)
-		}
-		return nil
+		return js.DeleteConsumer(stream, resumedName, natsgo.Context(testwait.Context(t)))
 	})
 }
 
-// resumes reports whether info, the answer of a create at stream sequence 2, carries the deleted
-// durable's numbering: an ack floor past 0, or a delivery past consumer sequence 1. A fresh durable
-// created there has acknowledged nothing and, its answer read as it is made, delivered at most once.
+// resumes reports whether info, the answer of a create, reports a delivery or an acknowledgement:
+// the deleted durable's numbering. nats-server takes the answer of a durable it makes afresh before
+// that durable's delivery loop starts (v2.15.1 consumer.go:1910, the loop at :1921; v2.10.29
+// consumer.go:1299), so a fresh durable's answer reports neither, and the take-over's create step
+// (heldDurable.finishTakeOver) treats any delivery an answer reports as resumed.
 func resumes(info *natsgo.ConsumerInfo) bool {
-	return info.AckFloor.Consumer > 0 || info.Delivered.Consumer > 1
+	return info.Delivered.Consumer != 0 || info.AckFloor.Consumer != 0
 }
 
 // position is a durable's numbering, for a log line or a failure.

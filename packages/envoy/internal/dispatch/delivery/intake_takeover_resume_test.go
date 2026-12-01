@@ -151,7 +151,7 @@ func TestATakeOverWhoseCreateResumesADeletedDurablesStateCreatesItAgain(t *testi
 		return fmt.Sprintf("the message the holder handed back, pull request %d at stream sequence %d, never reached the standby that took the durable over: creates %d; the standby's hold clock stands at %s, with %v armed; %s",
 			inFlight, sequences[len(sequences)-1], creates.Load(), tries.clock.Now(), tries.clock.Armed(), consumerState(publisher))
 	})
-	if !testwait.Next(t, "the standby's try that took the durable over to end", &tries.ended, func(bool) bool { return true }) {
+	if !tries.ended(t, "the standby's try that took the durable over to end") {
 		t.Fatalf("the standby handled the message, but its try did not leave it delivering: %s", consumerState(publisher))
 	}
 	requireDeliveredOnceAfterTakeOver(t, publisher, sequences)
