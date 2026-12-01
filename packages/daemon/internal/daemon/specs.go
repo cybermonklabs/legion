@@ -367,13 +367,10 @@ func (s specs) roleIdentities(ctx context.Context, c supervise.Claim, repository
 		otherApp = appauth.Review
 	}
 	for _, role := range roles {
-		roleApp, err := appauth.AppRoleFor(role, s.deployed)
-		switch {
-		case err != nil:
-			continue
-		case roleApp == app:
+		// roles are Legion's and the keys of s.deployed, each of which AppRoleFor answers.
+		if roleApp, _ := appauth.AppRoleFor(role, s.deployed); roleApp == app {
 			identities[role] = own
-		default:
+		} else {
 			others = append(others, role)
 		}
 	}

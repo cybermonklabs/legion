@@ -606,13 +606,11 @@ func (r *Runtime) movedGhDirs(pod *corev1.Pod, role claim.Role) (movedAddress, b
 	return moved, ok
 }
 
-// movedGhDirsOfKind is movedGhDirs with the kind of drift each of its four reasons is: the two
+// movedGhDirsOfKind is movedGhDirs with the kind of drift each of its three reasons is: the two
 // layouts from before contract 152 break (runtime.DriftGhRepositoryDir, runtime.DriftGhNoPairs),
-// since the pod's wrappers answer a moved repository with the wrong token and its pushes fail; a
-// role of the pod that acts as no GitHub App breaks (runtime.DriftGhApps), since nobody can say
-// which owner directories its gh volume should hold; and an owner the daemon newly serves and the
-// pod lacks drains (runtime.DriftGhOwner), since every repository the pod already works keeps its
-// token.
+// since the pod's wrappers answer a moved repository with the wrong token and its pushes fail, and
+// an owner the daemon newly serves and the pod lacks drains (runtime.DriftGhOwner), since every
+// repository the pod already works keeps its token.
 func (r *Runtime) movedGhDirsOfKind(pod *corev1.Pod, role claim.Role) (movedAddress, runtime.DriftKind, bool) {
 	name := roleVolume(ghVolume, role)
 	projected, found := ghProjectionOf(pod, role)
@@ -640,10 +638,11 @@ func (r *Runtime) movedGhDirsOfKind(pod *corev1.Pod, role claim.Role) (movedAddr
 	repo, _ := fetchRepository(pod)
 	apps, err := podAppRoles(r, podKindFor(role))
 	if err != nil {
-		// A pod holding a role that acts as no App cannot be told what it lacks: it is read as
-		// moved, naming why, rather than kept on a set of directories nobody can compute, and of a
-		// kind that breaks (runtime.DriftGhApps).
-		return movedAddress{where: name, held: ghDirsName(held), handed: err.Error()}, runtime.DriftGhApps, true
+		// No pod reaches this: a kind's roles are Legion's and the keys of the runtime's
+		// deploymentApps (issueRolesOf), each of which AppRoleFor answers. Were one to, the error
+		// would be the daemon's own and not the pod's, read alike for every pod of the kind, so it
+		// moves no pod.
+		return movedAddress{}, "", false
 	}
 	served := ghOwnerDirs(r.gitHubDirs(repo, apps))
 	lacking := slices.ContainsFunc(served, func(dir string) bool {

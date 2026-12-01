@@ -14,7 +14,7 @@ var (
 	}
 	breakingKinds = []DriftKind{
 		DriftAccount, DriftGhRepositoryDir, DriftGhNoPairs, DriftEnrollment, DriftExchangeIdentity,
-		DriftSessionStore, DriftUnreadableShape, DriftFloor, DriftRepository, DriftGhApps,
+		DriftSessionStore, DriftUnreadableShape, DriftFloor, DriftRepository,
 	}
 )
 
@@ -24,8 +24,7 @@ var (
 // the pod lacks and an exchange identity its roles are still served a credential under drain; the
 // account, the two gh layouts from before contract 152, the enrollment, the exchange identity a
 // launch into the pod is refused for (R7 of #5285, spec v26), the session store, a recorded shape
-// that cannot be read, the floor, a repository the issue's record has left (R3 of #3712) and a
-// role of the pod that acts as no GitHub App break.
+// that cannot be read, the floor and a repository the issue's record has left (R3 of #3712) break.
 // A kind no declaration names breaks, since nothing shows its roles can keep working under it.
 func TestTheDriftKindDeclarations(t *testing.T) {
 	seen := map[DriftKind]bool{}
