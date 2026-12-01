@@ -93,8 +93,9 @@ func (q *search) jar() string {
 }
 
 // transpiled returns the directory holding the TLA+ of one entry, transpiling it on first use.
-// The entry is keyed by its tree, so a fault's patched tree is transpiled on its own.
-func (s *session) transpiled(ctx context.Context, q *search, dir, file, module string) (*tlaModule, error) {
+// The entry is keyed by its tree, so a fault's patched tree is transpiled on its own. The output of
+// the transpile goes to the one check that ran it, whose time includes it.
+func (s *session) transpiled(ctx context.Context, q *search, dir, file, module string) (*tlaModule, checker.Output, error) {
 	key, cache := tlaKey{dir, file, module}, s.transpiles()
 	cache.mu.Lock()
 	m, ok := cache.modules[key]
@@ -106,8 +107,9 @@ func (s *session) transpiled(ctx context.Context, q *search, dir, file, module s
 		cache.modules[key] = m
 	}
 	cache.mu.Unlock()
-	m.once.Do(func() { m.dir, m.err = q.transpile(ctx, dir, file, module) })
-	return m, m.err
+	var ran checker.Output
+	m.once.Do(func() { m.dir, ran, m.err = q.transpile(ctx, dir, file, module) })
+	return m, ran, m.err
 }
 
 // removeTree removes a scratch tree and the TLA+ transpiled from it. Every check on the tree has
@@ -127,13 +129,13 @@ func (s *session) removeTree(tree string) {
 	os.RemoveAll(tree)
 }
 
-func (q *search) transpile(ctx context.Context, dir, file, module string) (string, error) {
+func (q *search) transpile(ctx context.Context, dir, file, module string) (string, checker.Output, error) {
 	if ctx.Err() != nil {
-		return "", fmt.Errorf("%s", limitDetail(ctx, "interrupted"))
+		return "", checker.Output{}, fmt.Errorf("%s", limitDetail(ctx, "interrupted"))
 	}
 	endpoint, release, err := tlcPorts.reserve(ctx)
 	if err != nil {
-		return "", err
+		return "", checker.Output{}, err
 	}
 	defer release()
 	timeout, _ := time.ParseDuration(cmp.Or(q.bounds.Timeout, manifest.DefaultTLCTimeout))
@@ -142,20 +144,20 @@ func (q *search) transpile(ctx context.Context, dir, file, module string) (strin
 	out := q.session.capture(ctx, checker.Command{Args: args, Dir: dir, Env: q.env, Timeout: timeout, SplitStderr: true})
 	// Quint writes this notice to stdout at any verbosity, before the TLA+.
 	if tool := verdict.Fetched(out); tool != "" {
-		return "", fmt.Errorf("quint compile --target=tlaplus %s: Quint tried to fetch %s", module, tool)
+		return "", out, fmt.Errorf("quint compile --target=tlaplus %s: Quint tried to fetch %s", module, tool)
 	}
 	if out.Problem != "" || out.Code != 0 || !strings.HasPrefix(out.Text, "----") {
 		detail := out.Problem
 		if detail == "" {
 			detail = manifest.OneLine(cmp.Or(strings.TrimSpace(out.Stderr), strings.TrimSpace(out.Text), "no TLA+ on stdout"))
 		}
-		return "", fmt.Errorf("quint compile --target=tlaplus %s: %s", module, detail)
+		return "", out, fmt.Errorf("quint compile --target=tlaplus %s: %s", module, detail)
 	}
 	target, err := os.MkdirTemp(q.work, "tla-")
 	if err != nil {
-		return "", err
+		return "", out, err
 	}
-	return target, os.WriteFile(filepath.Join(target, module+".tla"), []byte(out.Text), 0o644)
+	return target, out, os.WriteFile(filepath.Join(target, module+".tla"), []byte(out.Text), 0o644)
 }
 
 // runTLC runs one check against an already transpiled entry.

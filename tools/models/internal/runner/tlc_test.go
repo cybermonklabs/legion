@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
@@ -255,5 +256,49 @@ func TestTranspileStoppedByModelLimitOrInterrupt(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// A transpile is a checker command of the check that ran it, so its time counts once: in that
+// check's row and in the model's total, as quint verify's own transpile counted in each check.
+func TestTranspileTimeCountsOnceInTheCheckThatRanIt(t *testing.T) {
+	s, m := searchFixture(t)
+	m.Properties = []manifest.Property{{Name: "mutex", Kind: "hold"}, {Name: "expected", Kind: "violate"}, {Name: "live", Kind: "hold", Temporal: true}}
+	m.Depths["ci"].Exhaustive.TemporalModule = "live"
+	transpiles := 0
+	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		if c.Args[0] == "git" {
+			return checker.Capture(ctx, c)
+		}
+		if isTranspile(c) {
+			transpiles++
+			out := transpiledFrom(t, c)
+			out.Elapsed = new(10 * time.Second)
+			return out
+		}
+		if tlcCheckOf(t, c) == "q_inv == expected" {
+			return checker.Output{Text: tlcBad, Code: 12, Elapsed: new(time.Second)}
+		}
+		return checker.Output{Text: tlcOK, Elapsed: new(time.Second)}
+	}
+	s.runSearchForTest(t, *m, []string{"exhaustive"})
+	var rows []time.Duration
+	for _, row := range s.results.Rows {
+		if row.Elapsed == nil {
+			t.Fatalf("%s has no time", row.Property)
+		}
+		rows = append(rows, *row.Elapsed)
+	}
+	// The combined hold run transpiles main, the violate run reuses it, and the temporal run
+	// transpiles live.
+	if want := []time.Duration{11 * time.Second, time.Second, 11 * time.Second}; transpiles != 2 || !slices.Equal(rows, want) {
+		t.Fatalf("transpiles=%d row times %v, want 2 and %v", transpiles, rows, want)
+	}
+	var total time.Duration
+	for _, timing := range s.results.Timings[m.ID] {
+		total += timing.Elapsed
+	}
+	if total != 23*time.Second {
+		t.Fatalf("model total %s, want 23s: two transpiles and three TLC runs", total)
 	}
 }

@@ -96,11 +96,13 @@ func (q *search) capture(ctx context.Context, cwd, file, module string, c check,
 		return checker.Output{Code: -1, Problem: limitDetail(ctx, "interrupted")}, ""
 	}
 	if q.tlc() {
-		m, err := q.session.transpiled(ctx, q, cwd, file, module)
+		m, transpile, err := q.session.transpiled(ctx, q, cwd, file, module)
 		if err != nil {
-			return checker.Output{Code: -1, Problem: limitDetail(ctx, manifest.OneLine(err.Error()))}, ""
+			return checker.Output{Code: -1, Problem: limitDetail(ctx, manifest.OneLine(err.Error())), Elapsed: transpile.Elapsed}, ""
 		}
-		return q.runTLC(ctx, m, module, c.tlc, timeout), ""
+		out := q.runTLC(ctx, m, module, c.tlc, timeout)
+		out.Elapsed = checker.Elapsed(transpile, out) // The check that transpiled the entry also ran that command.
+		return out, ""
 	}
 	seed := q.simulationSeed(q.bounds.Seed)
 	args := append(slices.Clone(q.args), "--seed="+seed, "--verbosity=3", file)
