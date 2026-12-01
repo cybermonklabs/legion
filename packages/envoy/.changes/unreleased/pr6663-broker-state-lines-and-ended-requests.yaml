@@ -1,0 +1,23 @@
+kind: Fixed
+body: |-
+  The broker logs a GitHub profile's left-out permission when it starts being left out and
+  when it stops, not on every release.
+  `broker: a profile's permission was left out, since the installation does not hold it` is
+  written once in each broker process for each profile, account and entry, and the new
+  `broker: a profile's permission is no longer left out` once when a release that mints for
+  that account no longer leaves the entry out. A release that asks for less than its profile,
+  as a read-only `github_app` field does, says nothing of an entry it did not ask for. Each
+  release's `github_left_out` still names every entry it left out.
+
+  A request that ended before the broker answered it, because its caller went away or it
+  reached the 45-second bound, writes no failure line and is counted `cancelled`. A release of
+  a grant's values whose store read or mint the end cut short answers `503 REQUEST_ENDED` in
+  place of `500 INTERNAL` or `502 MINT_FAILED`, and writes neither
+  `broker: read grant values failed` nor `broker: mint failed`. A read of the pending list
+  answers `503 REQUEST_ENDED` and writes no `broker: list pending requests failed`, and an
+  OAuth request writes no `broker: OAuth request failed`. A mint failure of that kind is
+  classed `cancelled` (`secrets.ErrMintCancelled`), as `broker_mint_attempts_total` already
+  counted its attempt.
+time: 2026-12-01T11:46:53.000000000Z
+custom:
+    Issue: pr6663
