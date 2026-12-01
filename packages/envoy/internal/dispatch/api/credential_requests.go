@@ -6,7 +6,9 @@
 // relays a person's revoke of a grant or a machine login. Every handler does the same five things:
 // require a human caller, require the broker to be configured, resolve or read its input, call
 // the matching cipher.Client method, and forward the broker's exact status and body — the
-// broker decides. The pending list alone answers null rather than 404 FEATURE_OFF without a broker.
+// broker decides. Without a broker, /api/v1's pending list answers null and the capabilities read
+// of both versions answers machine_code_page false (getCredentialCapabilities), rather than 404
+// FEATURE_OFF.
 // The one thing Dispatch supplies is who acts: a machine login's approve and deny, a dismissal, a
 // revoke and the machine-login list send the login actingPerson resolved, in Dispatch's canonical
 // lowercase form, as the approver, which the broker takes on Dispatch's word, and never forward
@@ -21,10 +23,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 
+	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -47,24 +52,24 @@ func noteActingAgent(r *http.Request, actor model.Actor) {
 }
 
 // requireAgentSecrets answers 404 FEATURE_OFF when this Dispatch has no broker configured
-// (DISPATCH_AGENT_SECRETS_URL unset); every credential-request route but the pending list needs it
-// after actingPerson.
-func (s *server) requireAgentSecrets(w http.ResponseWriter) (*cipher.Client, bool) {
+// (DISPATCH_AGENT_SECRETS_URL unset); every credential route of both versions needs it after
+// actingPerson but /api/v1's pending list, which answers null, and the capabilities read, which
+// answers for a Dispatch with no broker (getCredentialCapabilities).
+func (s *server) requireAgentSecrets(w http.ResponseWriter, r *http.Request) (*cipher.Client, bool) {
 	if s.deps.AgentSecrets == nil {
-		writeError(w, "FEATURE_OFF", http.StatusNotFound, "agent-secrets is not configured on this Dispatch")
+		writeError(w, r, apicode.FeatureOff, "agent-secrets is not configured on this Dispatch")
 		return nil, false
 	}
 	return s.deps.AgentSecrets, true
 }
 
-// relayBrokerResponse writes the broker's answer verbatim: its raw JSON body on success, its
-// exact status and body for a *cipher.Error (the browser must see the broker's own status
-// and code, e.g. 409 RECORD_TERMINAL — Dispatch never re-wraps it), 500
-// AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE for a call that stopped at Dispatch's own ServiceAccount
-// token, or 503 AGENT_SECRETS_UNAVAILABLE for anything else (a transport failure). The token
-// gets its own code because the broker was never asked: the fix is in Dispatch's deployment, and
-// the log line naming the file is the operator's only pointer to it.
-func relayBrokerResponse(w http.ResponseWriter, body json.RawMessage, err error) {
+// relayBrokerResponse writes the broker's answer as /api/v1 relays it: its raw JSON body on
+// success, its exact status and body for a *cipher.Error (the browser must see the broker's own
+// status and code, e.g. 409 RECORD_TERMINAL — /api/v1 never re-wraps it), and a call the broker
+// never answered as writeBrokerUnanswered answers it. /api/v2 writes a broker's success body
+// through it too, and a refusal through relayBrokerRefusalV2 (v2_credentials.go), which writes it
+// under the code the call declares.
+func relayBrokerResponse(w http.ResponseWriter, r *http.Request, body json.RawMessage, err error) {
 	if err != nil {
 		var brokerErr *cipher.Error
 		if errors.As(err, &brokerErr) {
@@ -73,17 +78,34 @@ func relayBrokerResponse(w http.ResponseWriter, body json.RawMessage, err error)
 			_, _ = w.Write(brokerErr.Body)
 			return
 		}
-		var tokenErr *cipher.AccountTokenError
-		if errors.As(err, &tokenErr) {
-			slog.Error("dispatch: cannot read its ServiceAccount token for the secrets broker", "path", tokenErr.Path, "error", tokenErr.Err)
-			writeError(w, "AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE", http.StatusInternalServerError, "Dispatch cannot read its own ServiceAccount token for the secrets broker")
-			return
-		}
-		writeError(w, "AGENT_SECRETS_UNAVAILABLE", http.StatusServiceUnavailable, "the secrets broker is unreachable")
+		writeBrokerUnanswered(w, r, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(body)
+}
+
+// writeBrokerUnanswered answers, in both versions, a call of the broker that failed before the
+// broker answered it: 500 AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE for a call that stopped at
+// Dispatch's own ServiceAccount token, or 503 AGENT_SECRETS_UNAVAILABLE for anything else (a
+// transport failure). The token gets its own code because the broker was never asked: the fix is
+// in Dispatch's deployment. The log line names the setting that holds the file,
+// DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE, and why it could not be read, never the path, which
+// can be a token pasted where the path goes: the operator reads the path from Dispatch's own
+// configuration by that name.
+func writeBrokerUnanswered(w http.ResponseWriter, r *http.Request, err error) {
+	var tokenErr *cipher.AccountTokenError
+	if errors.As(err, &tokenErr) {
+		reason := tokenErr.Err.Error()
+		var pathErr *fs.PathError
+		if errors.As(tokenErr.Err, &pathErr) {
+			reason = fileerr.Class(tokenErr.Err)
+		}
+		slog.Error("dispatch: cannot read its ServiceAccount token for the secrets broker", "setting", tokenErr.Setting, "reason", reason)
+		writeError(w, r, apicode.AgentSecretsAccountTokenUnreadable, "Dispatch cannot read its own ServiceAccount token for the secrets broker")
+		return
+	}
+	writeError(w, r, apicode.AgentSecretsUnavailable, "the secrets broker is unreachable")
 }
 
 // resolveApproverMe reads ?approver=, which the UI only ever sends as the literal string "me" —
@@ -91,7 +113,7 @@ func relayBrokerResponse(w http.ResponseWriter, body json.RawMessage, err error)
 // caller's canonical login. Anything else is refused before it ever reaches the broker.
 func resolveApproverMe(w http.ResponseWriter, r *http.Request, actor model.Actor) (string, bool) {
 	if approver := r.URL.Query().Get("approver"); approver != "me" {
-		writeError(w, "APPROVER_ME_ONLY", http.StatusBadRequest, `approver must be the literal value "me"`)
+		writeError(w, r, apicode.ApproverMeOnly, `approver must be the literal value "me"`)
 		return "", false
 	}
 	return model.CanonicalLogin(actor.ID), true
@@ -105,11 +127,11 @@ func resolveApproverMe(w http.ResponseWriter, r *http.Request, actor model.Actor
 func (s *server) readRelayBody(w http.ResponseWriter, r *http.Request) (json.RawMessage, bool) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxJSONRequestBytes))
 	if err != nil {
-		writeError(w, "REQUEST_TOO_LARGE", http.StatusRequestEntityTooLarge, "request body exceeds the size limit")
+		writeError(w, r, apicode.RequestTooLarge, "request body exceeds the size limit")
 		return nil, false
 	}
 	if refusal := unstorableJSON("", body); refusal != nil {
-		s.writeHandlerError(w, refusal)
+		s.writeHandlerError(w, r, refusal)
 		return nil, false
 	}
 	return json.RawMessage(body), true
@@ -119,13 +141,22 @@ func (s *server) readRelayBody(w http.ResponseWriter, r *http.Request) (json.Raw
 // POST /api/v1/credential-requests/{id}/deny.
 type credentialDecisionInput struct {
 	Code *string `json:"code"`
+	// The Dispatch scopes the person approves for a Dispatch sign-in, none or more, each one the
+	// sign-in asked for: required on the approval of a Dispatch sign-in, and absent on a machine
+	// login's approval. A denial never forwards it, whatever the browser sends, since a denial
+	// grants nothing. The broker refuses a scope the sign-in did not ask for (400
+	// SCOPE_NOT_ASKED), a scope no sign-in may hold (400 SCOPE_NOT_CONSENTABLE), a Dispatch
+	// sign-in's approval without this field (400 SCOPES_REQUIRED), and any sign-in's approval on a
+	// broker that serves none (400 DISPATCH_SIGNIN_OFF).
+	Scopes *[]string `json:"scopes,omitempty"`
 }
 
 // decisionFor builds the broker's decision body for an approve or deny: the approver is the
-// caller's canonical login, and the one field read from the browser's body is a machine login's
-// typed code. Any other field the browser sends, an approver among them, is ignored, never
-// forwarded. An empty body is a decision with no code.
-func (s *server) decisionFor(w http.ResponseWriter, r *http.Request, actor model.Actor) (cipher.Decision, bool) {
+// caller's canonical login, and the fields read from the browser's body are a machine login's
+// typed code and, on an approval alone (approve), the Dispatch scopes the person approves for a
+// Dispatch sign-in. Any other field the browser sends, an approver among them, and the scopes of a
+// denial, are ignored, never forwarded. An empty body is a decision with no code.
+func (s *server) decisionFor(w http.ResponseWriter, r *http.Request, actor model.Actor, approve bool) (cipher.Decision, bool) {
 	body, ok := s.readRelayBody(w, r)
 	if !ok {
 		return cipher.Decision{}, false
@@ -133,11 +164,15 @@ func (s *server) decisionFor(w http.ResponseWriter, r *http.Request, actor model
 	var input credentialDecisionInput
 	if len(body) > 0 {
 		if err := json.Unmarshal(body, &input); err != nil {
-			writeError(w, "INVALID_DECISION", http.StatusBadRequest, "request body must be a JSON object")
+			writeError(w, r, apicode.InvalidDecision, "request body must be a JSON object")
 			return cipher.Decision{}, false
 		}
 	}
-	return cipher.Decision{Approver: model.CanonicalLogin(actor.ID), Code: input.Code}, true
+	decision := cipher.Decision{Approver: model.CanonicalLogin(actor.ID), Code: input.Code}
+	if approve {
+		decision.Scopes = input.Scopes
+	}
+	return decision, true
 }
 
 // --- GET /api/v1/credential-requests ---
@@ -162,7 +197,7 @@ func (s *server) listCredentialPending(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, err := s.deps.AgentSecrets.Pending(r.Context(), login)
-	relayBrokerResponse(w, body, err)
+	relayBrokerResponse(w, r, body, err)
 }
 
 // --- POST .../{id}/approve, .../{id}/deny, .../machine-lookup ---
@@ -177,16 +212,16 @@ func (s *server) approveCredentialRecord(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	noteActingAgent(r, actor)
-	client, ok := s.requireAgentSecrets(w)
+	client, ok := s.requireAgentSecrets(w, r)
 	if !ok {
 		return
 	}
-	decision, ok := s.decisionFor(w, r, actor)
+	decision, ok := s.decisionFor(w, r, actor, true)
 	if !ok {
 		return
 	}
 	body, err := client.Approve(r.Context(), r.PathValue("id"), decision)
-	relayBrokerResponse(w, body, err)
+	relayBrokerResponse(w, r, body, err)
 }
 
 func (s *server) denyCredentialRecord(w http.ResponseWriter, r *http.Request) {
@@ -195,16 +230,16 @@ func (s *server) denyCredentialRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	noteActingAgent(r, actor)
-	client, ok := s.requireAgentSecrets(w)
+	client, ok := s.requireAgentSecrets(w, r)
 	if !ok {
 		return
 	}
-	decision, ok := s.decisionFor(w, r, actor)
+	decision, ok := s.decisionFor(w, r, actor, false)
 	if !ok {
 		return
 	}
 	body, err := client.Deny(r.Context(), r.PathValue("id"), decision)
-	relayBrokerResponse(w, body, err)
+	relayBrokerResponse(w, r, body, err)
 }
 
 func (s *server) lookupMachineCredential(w http.ResponseWriter, r *http.Request) {
@@ -213,7 +248,7 @@ func (s *server) lookupMachineCredential(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	noteActingAgent(r, actor)
-	client, ok := s.requireAgentSecrets(w)
+	client, ok := s.requireAgentSecrets(w, r)
 	if !ok {
 		return
 	}
@@ -222,7 +257,7 @@ func (s *server) lookupMachineCredential(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	body, err := client.MachineLookup(r.Context(), relayBody)
-	relayBrokerResponse(w, body, err)
+	relayBrokerResponse(w, r, body, err)
 }
 
 // --- POST .../{id}/dismiss ---
@@ -239,12 +274,12 @@ func (s *server) dismissCredentialRecord(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	noteActingAgent(r, actor)
-	client, ok := s.requireAgentSecrets(w)
+	client, ok := s.requireAgentSecrets(w, r)
 	if !ok {
 		return
 	}
 	body, err := client.Dismiss(r.Context(), r.PathValue("id"), model.CanonicalLogin(actor.ID))
-	relayBrokerResponse(w, body, err)
+	relayBrokerResponse(w, r, body, err)
 }
 
 // --- GET /api/v1/credential-grants, POST .../{id}/revoke ---
@@ -254,7 +289,7 @@ func (s *server) listCredentialGrants(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	client, ok := s.requireAgentSecrets(w)
+	client, ok := s.requireAgentSecrets(w, r)
 	if !ok {
 		return
 	}
@@ -263,7 +298,7 @@ func (s *server) listCredentialGrants(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, err := client.Grants(r.Context(), login)
-	relayBrokerResponse(w, body, err)
+	relayBrokerResponse(w, r, body, err)
 }
 
 // revokeCredentialGrant ends a grant as the caller: the broker allows it only when the caller's
@@ -277,12 +312,12 @@ func (s *server) revokeCredentialGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	noteActingAgent(r, actor)
-	client, ok := s.requireAgentSecrets(w)
+	client, ok := s.requireAgentSecrets(w, r)
 	if !ok {
 		return
 	}
 	body, err := client.RevokeByApprover(r.Context(), r.PathValue("id"), model.CanonicalLogin(actor.ID))
-	relayBrokerResponse(w, body, err)
+	relayBrokerResponse(w, r, body, err)
 }
 
 // --- GET /api/v1/machine-logins, POST .../{id}/revoke ---
@@ -297,12 +332,12 @@ func (s *server) listMachineLogins(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	client, ok := s.requireAgentSecrets(w)
+	client, ok := s.requireAgentSecrets(w, r)
 	if !ok {
 		return
 	}
 	body, err := client.MachineLogins(r.Context(), model.CanonicalLogin(actor.ID))
-	relayBrokerResponse(w, body, err)
+	relayBrokerResponse(w, r, body, err)
 }
 
 // revokeMachineLogin ends a machine login, expired or not, and with it every session that login
@@ -317,12 +352,12 @@ func (s *server) revokeMachineLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	noteActingAgent(r, actor)
-	client, ok := s.requireAgentSecrets(w)
+	client, ok := s.requireAgentSecrets(w, r)
 	if !ok {
 		return
 	}
 	body, err := client.RevokeMachineLogin(r.Context(), r.PathValue("id"), model.CanonicalLogin(actor.ID))
-	relayBrokerResponse(w, body, err)
+	relayBrokerResponse(w, r, body, err)
 }
 
 // --- GET /api/v1/signins, POST .../{id}/revoke ---
@@ -336,12 +371,12 @@ func (s *server) listSignIns(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	client, ok := s.requireAgentSecrets(w)
+	client, ok := s.requireAgentSecrets(w, r)
 	if !ok {
 		return
 	}
 	body, err := client.SignIns(r.Context(), model.CanonicalLogin(actor.ID))
-	relayBrokerResponse(w, body, err)
+	relayBrokerResponse(w, r, body, err)
 }
 
 // revokeSignIn ends one of the caller's own sign-ins: that machine trades no token for them
@@ -355,15 +390,15 @@ func (s *server) revokeSignIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	noteActingAgent(r, actor)
-	client, ok := s.requireAgentSecrets(w)
+	client, ok := s.requireAgentSecrets(w, r)
 	if !ok {
 		return
 	}
 	body, err := client.RevokeSignIn(r.Context(), r.PathValue("id"), model.CanonicalLogin(actor.ID))
-	relayBrokerResponse(w, body, err)
+	relayBrokerResponse(w, r, body, err)
 }
 
-// --- GET /api/v1/credentials/capabilities ---
+// --- GET /api/v1/credentials/capabilities, GET /api/v2/settings/credential-broker ---
 
 // credentialCapabilities is what the credential pages may offer against the broker this Dispatch
 // is configured with. It relays facts Dispatch reads from the broker rather than settings of its
@@ -372,12 +407,18 @@ func (s *server) revokeSignIn(w http.ResponseWriter, r *http.Request) {
 type credentialCapabilities struct {
 	// Whether the page where a person types a machine's code is worth serving: whether, that
 	// is, this broker still serves RFC 8628's device grant, read from its RFC 8414 metadata
-	// (cipher.Client.ServesDeviceGrant). False for a Dispatch with no broker at all,
+	// (cipher.Client.Capabilities). False for a Dispatch with no broker at all,
 	// where no code is ever printed for anyone to type.
 	MachineCodePage bool `json:"machine_code_page"`
+	// Whether this broker serves a Dispatch sign-in (BROKER_DISPATCH_SIGNIN=on), read from the
+	// same metadata (its scopes_supported names the scope dispatch): the pages offer the sign-in's
+	// guidance only where this and machine_code_page are both true. False for a Dispatch with no
+	// broker, for a broker that serves none or predates them, and for one never read; a Dispatch
+	// from before this field sends none, which a reader takes as false.
+	DispatchSignIn bool `json:"dispatch_sign_in"`
 }
 
-// getCredentialCapabilities answers that one fact. Unlike every other route here it answers for
+// getCredentialCapabilities answers those facts. Unlike every other route here it answers for
 // a Dispatch with no broker rather than 404 FEATURE_OFF, because the question it answers is
 // exactly "what can this deployment do": a 404 would leave the page unable to tell a Dispatch
 // with no broker from a route it failed to reach.
@@ -387,7 +428,8 @@ func (s *server) getCredentialCapabilities(w http.ResponseWriter, r *http.Reques
 	}
 	capabilities := credentialCapabilities{}
 	if s.deps.AgentSecrets != nil {
-		capabilities.MachineCodePage = s.deps.AgentSecrets.ServesDeviceGrant(r.Context())
+		served := s.deps.AgentSecrets.Capabilities(r.Context())
+		capabilities.MachineCodePage, capabilities.DispatchSignIn = served.DeviceGrant, served.DispatchSignIn
 	}
 	WriteJSON(w, http.StatusOK, capabilities)
 }

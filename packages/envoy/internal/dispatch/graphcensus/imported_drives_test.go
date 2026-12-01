@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -24,6 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // This file is the package's external test: its drives reach the API and the document service,
@@ -58,21 +62,23 @@ type writersRig struct {
 	arrived chan struct{}
 	release func()
 	// The issue and its spec, the issue's notes document and the slug an anchor names it by, the
-	// comment whose held send the settle settles, and the ask the follower follows.
-	issue, spec, notes, notesSlug, mentioned, ask string
+	// comment whose held send the settle settles, the ask the follower follows, the targeted message
+	// the session's reply answers, and the untouched document the removal removes.
+	issue, spec, notes, notesSlug, mentioned, ask, message, removable string
 }
 
 func newWritersRig(t *testing.T) *writersRig {
 	t.Helper()
 	ctx := context.Background()
 	rig := &writersRig{arrived: make(chan struct{}, 1)}
+	clock := clocktest.Held()
 	released := make(chan struct{})
 	var once sync.Once
 	rig.release = func() { once.Do(func() { close(released) }) }
 	record := func(session string) map[string]any {
 		return map[string]any{
 			"session_id": session, "title": session, "capabilities": []string{"btw", "steer"},
-			"state": envoy.StateLive, "last_seen": time.Now().UnixMilli(),
+			"state": envoy.StateLive, "last_seen": clock.Now().UnixMilli(),
 		}
 	}
 	known := []string{heldSession, refusedSession, messageSession}
@@ -128,7 +134,7 @@ func newWritersRig(t *testing.T) *writersRig {
 
 	rig.database = storetest.Open(t)
 	broker := events.NewBroker()
-	rig.documents = docs.New(docs.Deps{Store: rig.database, Events: broker, ServerURL: writersServerURL, Settle: time.Hour})
+	rig.documents = docs.New(docs.Deps{Store: rig.database, Events: broker, Origins: text.NewOrigins(writersServerURL), Settle: time.Hour})
 	t.Cleanup(func() {
 		if err := rig.documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut down the document service: %v", err)
@@ -144,17 +150,17 @@ func newWritersRig(t *testing.T) *writersRig {
 	}
 	deps, err := api.NewDeps(api.DepsInput{
 		Store:       rig.database,
-		Identity:    identity.HeaderIdentity{Header: "X-Dispatch-User", People: people},
+		Identity:    identity.HeaderIdentity{People: people},
 		AgentTokens: tokens,
 		ServerURL:   writersServerURL,
 		EnvoyURL:    listener.URL,
-		// The held send waits on the test longer than the client's own window would let it.
-		EnvoyTimeout: time.Minute,
-		// A refused send settles failed once the take-over window has passed, which a test
-		// need not wait the production twelve seconds for.
-		ListenerTakeoverWindow: 100 * time.Millisecond,
-		Docs:                   rig.documents,
-		Events:                 broker,
+		// The API's timers and the listener client's window run on a held fake clock whose
+		// timers never fire on their own, so the held send waits on the test for as long as the
+		// test holds it. The refused session's stand-in answers 500, which a sender does not
+		// retry, so no take-over window runs and production's twelve-second window stays.
+		Clock:  clock,
+		Docs:   rig.documents,
+		Events: broker,
 	})
 	if err != nil {
 		t.Fatalf("build the API's dependencies: %v", err)
@@ -220,33 +226,33 @@ func decoded[T any](t *testing.T, body []byte) T {
 // sessionActor is a body's actor for the session id.
 func sessionActor(id string) map[string]any { return map[string]any{"kind": "session", "id": id} }
 
-// awaitTrue waits until query, a select of one boolean over args, answers true, and fails the test
-// naming what once it has waited longer than any of the drives' work takes.
+// awaitTrue waits through the shared wait until query, a select of one boolean over args, answers
+// true.
 func (r *writersRig) awaitTrue(t *testing.T, what, query string, args ...any) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
+	testwait.Until(t, what, func() (bool, bool) {
 		var done bool
 		if err := r.database.Pool.QueryRow(context.Background(), query, args...).Scan(&done); err != nil {
 			t.Fatalf("read whether %s: %v", what, err)
 		}
-		if done {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s did not happen within 30s", what)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return done, done
+	})
 }
 
-// settledAttempts waits until no attempt of the comment is pending and one of them is in state.
-func (r *writersRig) settledAttempts(t *testing.T, comment, state string) {
+// settledAttempts waits through the shared wait until no attempt of the comment or message id is
+// pending and one of them is in state. of is "comment" or "message", which names the table its
+// attempts are in (<of>_deliveries) and the column that names id there (<of>_id). The wait's
+// reading is the attempt states, so a give-up prints the ones it read last.
+func (r *writersRig) settledAttempts(t *testing.T, of, id, state string) {
 	t.Helper()
-	r.awaitTrue(t, "comment "+comment+"'s attempt settling "+state, `
-		select not exists (select 1 from comment_deliveries where comment_id = $1::uuid and state = 'pending')
-		   and exists (select 1 from comment_deliveries where comment_id = $1::uuid and state = $2)
-	`, comment, state)
+	query := fmt.Sprintf(`select coalesce(array_agg(state order by attempt), '{}'::text[]) from %s_deliveries where %s_id = $1::uuid`, of, of)
+	testwait.Until(t, of+" "+id+"'s attempt settling "+state, func() ([]string, bool) {
+		var states []string
+		if err := r.database.Pool.QueryRow(context.Background(), query, id).Scan(&states); err != nil {
+			t.Fatalf("read %s %s's attempt states: %v", of, id, err)
+		}
+		return states, !slices.Contains(states, model.DeliveryStatePending) && slices.Contains(states, state)
+	})
 }
 
 // importedDrives are the drives of every site the register of the store's writers lists in api,
@@ -260,7 +266,8 @@ func (r *writersRig) settledAttempts(t *testing.T, comment, state string) {
 // spec's approval request renewed on a retry and handed back, a settlement opening an ask a
 // session wrote as a block, and the tick indexing a version a build without the block index
 // wrote. The comment path's drives name the sites the path runs in turn (comment): the path
-// itself, which writes the comment's node and its tuples under its event, and who wrote it.
+// itself, which writes the comment's node before its row (queueCommentRow) and its tuples under its
+// event (queueCommentCreated), and who wrote it.
 func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	t.Helper()
 	r := newWritersRig(t)
@@ -269,8 +276,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		return append([]string{name, "graphstore/people.go#QueueAuthored"}, sites...)
 	}
 	return []graphcensus.StoreDrive{{
-		Name: "api/issue_create.go#createIssue", Database: r.database,
-		Sites: []string{"api/issue_create.go#createIssue", "refs/blocks.go#Queue"},
+		Name: "api/issue_create.go#createIssueFrom", Database: r.database,
+		Sites: []string{"api/issue_create.go#createIssueFrom", "refs/blocks.go#Queue"},
 		Drive: func(t *testing.T) {
 			created := decoded[struct {
 				Key     string `json:"key"`
@@ -280,10 +287,10 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			}, "alice", http.StatusCreated))
 			r.issue, r.spec = created.Key, created.Primary
 		},
-		Counts: newBlockCounted,
+		Counts: merged(newBlockCounted, objectNodeCounted(graphstore.KindIssue), objectNodeCounted(graphstore.KindArtifact)),
 	}, {
 		Name: "api/artifacts.go#storeArtifact", Database: r.database,
-		Sites: []string{"api/artifacts.go#storeArtifact", "refs/blocks.go#Queue"},
+		Sites: []string{"api/artifacts.go#storeArtifact", "docs/new_document.go#QueueNewArtifact", "refs/blocks.go#Queue"},
 		Drive: func(t *testing.T) {
 			notes := decoded[struct {
 				Artifact model.Artifact `json:"artifact"`
@@ -292,7 +299,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			}, "alice", http.StatusCreated)).Artifact
 			r.notes, r.notesSlug = notes.ID, notes.Slug
 		},
-		Counts: newBlockCounted,
+		Counts: merged(newBlockCounted, objectNodeCounted(graphstore.KindArtifact)),
 	}, {
 		Name: "api/artifacts.go#commitArtifactVersionEvent", Database: r.database,
 		Sites: []string{"api/artifacts.go#commitArtifactVersionEvent", "refs/blocks.go#Queue"},
@@ -303,8 +310,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: newBlockCounted,
 	}, {
-		Name: "api/comment_create.go#createCommentFor, on an issue", Database: r.database,
-		Sites: comment("api/comment_create.go#createCommentFor"),
+		Name: "api/comment_create.go#queueCommentRow, on an issue", Database: r.database,
+		Sites: comment("api/comment_create.go#queueCommentRow", "api/comment_create.go#queueCommentCreated"),
 		Drive: func(t *testing.T) {
 			r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/comments",
 				map[string]any{"body": "A remark on the issue."}, "alice", http.StatusCreated)
@@ -314,6 +321,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Counts: map[graphcensus.StoredKind][]string{
 			{graphstore.KindComment, graphstore.AttributeVisibility}: {"comment"},
 			{graphstore.KindComment, graphstore.AttributeState}:      {"comment"},
+			{graphstore.KindComment, graphstore.AttributeProject}:    {"comment"},
 			{graphstore.KindComment, graphstore.TupleAuthoredBy}:     {graphstore.TupleAuthoredBy},
 			{graphstore.KindPerson, graphstore.AttributeVisibility}:  {graphstore.KindPerson},
 			{graphstore.KindPerson, graphstore.AttributeState}:       {graphstore.KindPerson},
@@ -322,22 +330,19 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// A comment anchored to the notes, whose mention resolves to the held session: the
 		// listener holds that send, so what the comment's create appends is read before its settle
 		// runs.
-		Name: "api/comment_create.go#createCommentFor, anchored to a document, mentioning a session", Database: r.database,
-		Sites: comment("api/comment_create.go#createCommentFor"),
+		Name: "api/comment_create.go#queueCommentRow, anchored to a document, mentioning a session", Database: r.database,
+		Sites: comment("api/comment_create.go#queueCommentRow", "api/comment_create.go#queueCommentCreated"),
 		Drive: func(t *testing.T) {
 			r.mentioned = decoded[model.Comment](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/comments", map[string]any{
 				"body": "Does this ship, @" + heldSession + "?", "mentions": []map[string]any{{"target": "session:" + heldSession}},
 				"anchor": map[string]any{"artifact": r.notesSlug, "quote": "the upload indexes"},
 			}, "alice", http.StatusCreated)).ID
-			select {
-			case <-r.arrived:
-			case <-time.After(30 * time.Second):
-				t.Fatalf("the mention of %s sent nothing to the listener within 30s", heldSession)
-			}
+			testwait.Receive(t, "the mention of "+heldSession+" to reach the listener", r.arrived)
 		},
 		Counts: map[graphcensus.StoredKind][]string{
 			{graphstore.KindComment, graphstore.AttributeVisibility}: {"comment"},
 			{graphstore.KindComment, graphstore.AttributeState}:      {"comment"},
+			{graphstore.KindComment, graphstore.AttributeProject}:    {"comment"},
 			{graphstore.KindComment, graphstore.TupleAuthoredBy}:     {graphstore.TupleAuthoredBy},
 			{graphstore.KindComment, graphstore.TupleAnchoredTo}:     {graphstore.TupleAnchoredTo},
 		},
@@ -347,20 +352,20 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			"graphstore/people.go#QueueSessionRecorded"},
 		Drive: func(t *testing.T) {
 			r.release()
-			r.settledAttempts(t, r.mentioned, model.DeliveryStateSent)
+			r.settledAttempts(t, "comment", r.mentioned, model.DeliveryStateSent)
 		},
 		Counts: sessionNodeCounted,
 	}, {
 		// The reply answers an attempt the listener refused, which the answer flips to sent: a
 		// delivery its session is owed a node for, and the one write that states it delivered.
-		Name: "api/comment_delivery.go#replyComment", Database: r.database,
-		Sites: comment("api/comment_delivery.go#replyComment",
+		Name: "api/comment_delivery.go#answerCommentDelivery", Database: r.database,
+		Sites: comment("api/comment_delivery.go#answerCommentDelivery",
 			"api/comment_delivery.go#queueAnsweredDelivery", "graphstore/people.go#QueueSessionRecorded"),
 		Ready: func(t *testing.T) {
 			refused := decoded[model.Comment](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/comments", map[string]any{
 				"body": "Can you take this, @" + refusedSession + "?", "mentions": []map[string]any{{"target": "session:" + refusedSession}},
 			}, "alice", http.StatusCreated)).ID
-			r.settledAttempts(t, refused, "failed")
+			r.settledAttempts(t, "comment", refused, model.DeliveryStateFailed)
 			r.mentioned = refused
 		},
 		Drive: func(t *testing.T) {
@@ -374,34 +379,84 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Counts: map[graphcensus.StoredKind][]string{
 			{graphstore.KindComment, graphstore.AttributeVisibility}: {"comment"},
 			{graphstore.KindComment, graphstore.AttributeState}:      {"comment"},
+			{graphstore.KindComment, graphstore.AttributeProject}:    {"comment"},
 			{graphstore.KindComment, graphstore.TupleAuthoredBy}:     {graphstore.TupleAuthoredBy},
 			{graphstore.KindComment, graphstore.TupleDeliveredTo}:    {"delivery"},
 			{graphstore.KindSession, graphstore.AttributeVisibility}: {graphstore.KindSession},
 			{graphstore.KindSession, graphstore.AttributeState}:      {graphstore.KindSession},
 		},
 	}, {
+		// A message the request stores on the issue, targeted at a session the listener takes the
+		// send of at once: the message's node, in the issue's project, and the session's node the
+		// settle of its attempt records.
 		Name: "api/message_delivery.go#completeMessageDelivery", Database: r.database,
-		Sites: []string{"api/message_delivery.go#completeMessageDelivery", "graphstore/people.go#QueueReached",
-			"graphstore/people.go#QueueSessionRecorded"},
+		Sites: []string{"api/message_delivery.go#completeMessageDelivery", "api/messages.go#createStoredMessage",
+			"graphstore/people.go#QueueReached", "graphstore/people.go#QueueSessionRecorded"},
 		Drive: func(t *testing.T) {
-			message := decoded[model.Message](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/messages", map[string]any{
+			r.message = decoded[model.Message](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/messages", map[string]any{
 				"body": "Over to you.", "target": "session:" + messageSession, "delivery": "steer",
 			}, "alice", http.StatusCreated)).ID
-			r.awaitTrue(t, "message "+message+"'s attempt settling sent", `
-				select not exists (select 1 from message_deliveries where message_id = $1::uuid and state = 'pending')
-				   and exists (select 1 from message_deliveries where message_id = $1::uuid and state = 'sent')
-			`, message)
+			r.settledAttempts(t, "message", r.message, model.DeliveryStateSent)
 		},
-		Counts: sessionNodeCounted,
+		Counts: merged(sessionNodeCounted, objectNodeCounted(graphstore.KindMessage)),
 	}, {
-		Name: "api/asks.go#createAskFor", Database: r.database,
-		Sites: []string{"api/asks.go#createAskFor", "asks/followers.go#queueFollow"},
+		// The session's reply to that message, a message of the same issue's project.
+		Name: "api/message_delivery.go#insertSessionReply", Database: r.database,
+		Sites: []string{"api/message_delivery.go#insertSessionReply", "api/server.go#appendCausingEvent"},
+		Drive: func(t *testing.T) {
+			r.request(t, http.MethodPost, "/api/v1/messages/"+r.message+"/reply", map[string]any{
+				"actor": sessionActor(messageSession), "attempt": 1, "body": "On it.",
+			}, "", http.StatusCreated)
+		},
+		Counts: objectNodeCounted(graphstore.KindMessage),
+	}, {
+		// A broadcast to the message's session: the copy it stores for that session, a message on
+		// no issue, between alice and the session, whose node names those parties.
+		Name: "api/broadcasts.go#writeBroadcast", Database: r.database,
+		Sites: []string{"api/broadcasts.go#writeBroadcast", "api/server.go#appendCausingEvent"},
+		Drive: func(t *testing.T) {
+			broadcast := decoded[struct {
+				Recipients []struct {
+					SessionID string        `json:"session_id"`
+					Message   model.Message `json:"message"`
+				} `json:"recipients"`
+			}](t, r.request(t, http.MethodPost, "/api/v1/broadcasts", map[string]any{
+				"body": "To everyone.", "delivery": "btw", "session_ids": []string{messageSession},
+			}, "alice", http.StatusCreated))
+			if len(broadcast.Recipients) != 1 || broadcast.Recipients[0].SessionID != messageSession {
+				t.Fatalf("broadcast answered recipients %+v, want one copy for %s", broadcast.Recipients, messageSession)
+			}
+			r.settledAttempts(t, "message", broadcast.Recipients[0].Message.ID, model.DeliveryStateSent)
+		},
+		Counts: map[graphcensus.StoredKind][]string{
+			{graphstore.KindMessage, graphstore.AttributeVisibility}: {graphstore.KindMessage},
+			{graphstore.KindMessage, graphstore.AttributeState}:      {graphstore.KindMessage},
+			{graphstore.KindMessage, graphstore.AttributeParties}:    {graphstore.KindMessage},
+		},
+	}, {
+		Name: "api/asks.go#openAsk", Database: r.database,
+		Sites: []string{"api/asks.go#openAsk", "asks/followers.go#queueFollow"},
 		Drive: func(t *testing.T) {
 			r.ask = decoded[model.Ask](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/asks", map[string]any{
 				"question": "Which store do the writers take?", "actor": sessionActor("ses_asker"),
 			}, "", http.StatusCreated)).ID
 		},
-		Counts: sessionNodeCounted,
+		Counts: merged(sessionNodeCounted, objectNodeCounted(graphstore.KindAsk)),
+	}, {
+		// The removal of an untouched document of the issue, made just before by typing a title:
+		// its node stated gone, which the term artifact_removed counts.
+		Name: "api/artifact_removal.go#removeArtifact", Database: r.database,
+		Sites: []string{"api/artifact_removal.go#removeArtifact", "api/server.go#appendCausingEvent"},
+		Ready: func(t *testing.T) {
+			r.removable = decoded[struct {
+				Artifact model.Artifact `json:"artifact"`
+			}](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts",
+				map[string]any{"name": "scratch.md"}, "alice", http.StatusCreated)).Artifact.ID
+		},
+		Drive: func(t *testing.T) {
+			r.request(t, http.MethodDelete, "/api/v1/artifacts/"+r.removable, nil, "alice", http.StatusNoContent)
+		},
+		Counts: map[graphcensus.StoredKind][]string{{graphstore.KindArtifact, graphstore.AttributeState}: {"artifact_removed"}},
 	}, {
 		Name: "api/server.go#appendCausingEvent", Database: r.database,
 		Sites: []string{"api/server.go#appendCausingEvent", "asks/followers.go#queueFollow"},
@@ -411,14 +466,20 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: sessionNodeCounted,
 	}, {
-		// The spec's approval request, which a session opens, renewed by another while it waits on
-		// the person: a retry, which appends no event.
-		Name: "api/reviews.go#renewApprovalAsk, on a retry", Database: r.database,
-		Sites: []string{"api/reviews.go#renewApprovalAsk", "asks/followers.go#queueFollow"},
-		Ready: func(t *testing.T) {
+		// The spec's approval request, which a session opens: the request's node, in the spec's
+		// project, and the requester's follow.
+		Name: "api/reviews.go#openApprovalAsk", Database: r.database,
+		Sites: []string{"api/reviews.go#openApprovalAsk", "asks/followers.go#queueFollow"},
+		Drive: func(t *testing.T) {
 			r.request(t, http.MethodPost, "/api/v1/artifacts/"+r.spec+"/approval-requests",
 				map[string]any{"actor": sessionActor("ses_requester")}, "", http.StatusCreated)
 		},
+		Counts: merged(sessionNodeCounted, objectNodeCounted(graphstore.KindAsk)),
+	}, {
+		// That request renewed by another session while it waits on the person: a retry, which
+		// appends no event.
+		Name: "api/reviews.go#renewApprovalAsk, on a retry", Database: r.database,
+		Sites: []string{"api/reviews.go#renewApprovalAsk", "asks/followers.go#queueFollow"},
 		Drive: func(t *testing.T) {
 			r.request(t, http.MethodPost, "/api/v1/artifacts/"+r.spec+"/approval-requests",
 				map[string]any{"actor": sessionActor("ses_retry")}, "", http.StatusOK)
@@ -444,7 +505,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// A session writes an ask as a block of the notes through the edits route, which writes
 		// the version holding it, and the settlement opens the ask and follows it for that session.
 		Name: "docs/settlement.go#appendEvents", Database: r.database,
-		Sites: []string{"docs/settlement.go#appendEvents", "asks/followers.go#queueFollow"},
+		Sites: []string{"docs/settlement.go#appendEvents", "docs/ask_blocks.go#createAskBlock", "asks/followers.go#queueFollow"},
 		Ready: func(t *testing.T) {
 			r.request(t, http.MethodPost, "/api/v1/artifacts/"+r.notes+"/edits", map[string]any{
 				"actor": sessionActor("ses_editor"),
@@ -457,7 +518,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 				select exists (select 1 from asks where block_artifact_id = $1::uuid and block_id = 'sizing-ask')
 			`, r.notes)
 		},
-		Counts: sessionNodeCounted,
+		Counts: merged(sessionNodeCounted, objectNodeCounted(graphstore.KindAsk)),
 	}, {
 		// A person's live edit of the notes, which a build without the block index then wrote as a
 		// version of its own: the version's insert owes the document its index (migration 0122's
@@ -516,6 +577,7 @@ var (
 	newBlockCounted = map[graphcensus.StoredKind][]string{
 		{refs.BlockNodeKind, graphstore.AttributeVisibility}: {"block"},
 		{refs.BlockNodeKind, graphstore.AttributeState}:      {"block"},
+		{refs.BlockNodeKind, graphstore.AttributeProject}:    {"block"},
 		{refs.BlockNodeKind, refs.TupleInDocument}:           {"block"},
 		{refs.BlockNodeKind, graphstore.TuplePartOf}:         {"block"},
 	}
@@ -524,3 +586,29 @@ var (
 		{graphstore.KindSession, graphstore.AttributeState}:      {graphstore.KindSession},
 	}
 )
+
+// objectNodeCounted is what a create of an issue, a document, an ask or a message of a project
+// appends of the object's node: its visibility, its state and its project, which the term of its
+// kind counts.
+func objectNodeCounted(kind string) map[graphcensus.StoredKind][]string {
+	return map[graphcensus.StoredKind][]string{
+		{kind, graphstore.AttributeVisibility}: {kind},
+		{kind, graphstore.AttributeState}:      {kind},
+		{kind, graphstore.AttributeProject}:    {kind},
+	}
+}
+
+// merged is every kind each of counts holds, its terms joined where two hold one kind.
+func merged(counts ...map[graphcensus.StoredKind][]string) map[graphcensus.StoredKind][]string {
+	joined := map[graphcensus.StoredKind][]string{}
+	for _, count := range counts {
+		for kind, terms := range count {
+			for _, term := range terms {
+				if !slices.Contains(joined[kind], term) {
+					joined[kind] = append(joined[kind], term)
+				}
+			}
+		}
+	}
+	return joined
+}

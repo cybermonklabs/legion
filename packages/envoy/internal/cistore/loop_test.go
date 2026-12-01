@@ -103,19 +103,14 @@ func waitCacheSuites(t *testing.T, s *Store, owner, repo, number, sha string, n 
 	}
 }
 
+// waitCacheStateMissing polls the cache until it holds no row of the commit's record: an eviction
+// of the row itself, not a row whose revision the bucket has replaced (List).
 func waitCacheStateMissing(t *testing.T, s *Store, owner, repo, number, sha string) {
 	t.Helper()
 	key := Key(owner, repo, number, sha)
 	deadline := time.After(5 * time.Second)
 	for {
-		found := false
-		for _, st := range s.List() {
-			if Key(st.Owner, st.Repo, st.Number, st.SHA) == key {
-				found = true
-				break
-			}
-		}
-		if !found {
+		if _, found := s.cached(key); !found {
 			return
 		}
 		select {

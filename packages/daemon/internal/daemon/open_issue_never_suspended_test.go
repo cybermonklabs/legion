@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -218,8 +219,8 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 
 	apply("running-reentry", intake.DispatchIssue{Key: running, ResolvedRepo: "acme/widgets", Seq: 20, Type: "issue.updated", Status: "todo", Title: "running", Parent: root, Rank: "D"})
 	apply("check-reentry", intake.DispatchIssue{Key: checking, ResolvedRepo: "acme/widgets", Seq: 21, Type: "issue.updated", Status: "todo", Title: "checking", Parent: root, Rank: "E"})
-	if got := readProductionCheck(t, pool, records, checking); got.Open() || got.Outcome != record.CheckNotRun {
-		t.Fatalf("production check after re-entry = %+v, want closed not_run", got)
+	if got := readProductionCheck(t, pool, records, checking); !got.Open() || got.Looks != check.Looks || !got.LookOpen || got.CurrentLookID() != check.LookID {
+		t.Fatalf("production check after re-entry = %+v, want it open at look %d with its look and its look id: a check outlives a re-entry", got, check.Looks)
 	}
 	assertOpen("child re-entry")
 
@@ -244,11 +245,11 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 		t.Fatalf("seed the listener's report: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `update claims set plugin_contract = $1, activity_at = now(),
-		activity_background = false, activity_kinds = '', activity_next_reminder_at = null`, api.DaemonAPIVersion); err != nil {
+		activity_background = false, activity_kinds = '', activity_next_reminder_at = null`, api.DaemonAPIVersion()); err != nil {
 		t.Fatalf("report what the pods are doing: %v", err)
 	}
 	idle := &workflowRuntime{pool: pool, projectID: "legion", log: quietLogger(), idleStore: trees,
-		idleRuntime: &releaseRuntime{Runtime: fake.NewRuntime(), onImage: true}, idlePeriod: time.Minute}
+		idleRuntime: &releaseRuntime{Runtime: fake.NewRuntime(), image: runtime.PodImageConfigured}, idlePeriod: time.Minute}
 	if !idle.listenerLive(ctx) {
 		t.Fatal("the listener's report is not live, so the tick below would decide no pod at all")
 	}
@@ -398,7 +399,7 @@ func TestOpenIssueSuspensionInvariantKeepsTheExceptions(t *testing.T) {
 
 		queued := rig.queuedBy(t, func() { rig.w.releaseIdlePods(ctx) })
 		if want := []string{"issue_bundle", "supervise:release", "issue_release"}; !slices.Equal(queued, want) {
-			t.Fatalf("queued rows = %v, want the save, the role stop and the teardown and nothing else", queued)
+			t.Fatalf("queued rows = %v, want the workspace check, the role stop and the teardown and nothing else", queued)
 		}
 		rig.drain(t)
 		if got := rig.machine.Claim(); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByReleased {

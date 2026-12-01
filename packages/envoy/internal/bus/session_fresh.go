@@ -384,7 +384,7 @@ func (s *SessionConsumers) published(ctx context.Context, sel consumernames.Sele
 	}
 	start.StartSeq = sel.Info.Config.OptStartSeq
 	start.AckFloor = ackFloor(sel.Info)
-	changed, err := s.update(ctx, sel.Record.Current, sel.Info.Config, filters)
+	changed, err := s.update(ctx, sel.Logical, sel.Record.Current, sel.Info, filters)
 	start.Updated = changed
 	return start, err
 }
@@ -411,7 +411,7 @@ func (s *SessionConsumers) freshEnsure(ctx context.Context, sessionID string, su
 	if created {
 		return s.published(ctx, sel, result, filters)
 	}
-	changed, err := s.update(ctx, sel.Record.Current, sel.Info.Config, filters)
+	changed, err := s.update(ctx, sessionID, sel.Record.Current, sel.Info, filters)
 	return SessionConsumerStart{Name: sel.Record.Current, StartSeq: sel.Info.Config.OptStartSeq, AckFloor: ackFloor(sel.Info), Updated: changed}, err
 }
 
@@ -441,7 +441,7 @@ func (s *SessionConsumers) freshUpdateFilter(ctx context.Context, sessionID stri
 	if err != nil {
 		return err
 	}
-	_, err = s.update(ctx, sel.Record.Current, sel.Info.Config, filters)
+	_, err = s.update(ctx, sessionID, sel.Record.Current, sel.Info, filters)
 	return err
 }
 
@@ -481,7 +481,7 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 		}
 		name, info := sel.Record.Current, sel.Info
 		if info.NumAckPending == 0 {
-			start, kept, err := s.keepAtFloor(ctx, name, info, filters, stream)
+			start, kept, err := s.keepAtFloor(ctx, sessionID, name, info, filters, stream)
 			if err != nil || kept {
 				start.Name = name
 				return start, err
@@ -531,7 +531,7 @@ func (s *SessionConsumers) freshKeepListed(ctx context.Context, sessionID string
 	if startSeq > state.lastSeq+1 {
 		return SessionConsumerStart{}, false, nil
 	}
-	return SessionConsumerStart{Name: info.Name, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id}, true, nil
+	return SessionConsumerStart{Name: info.Name, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1}, true, nil
 }
 
 // freshDelete is Delete in the fresh mode: the delete through the session's record, which records

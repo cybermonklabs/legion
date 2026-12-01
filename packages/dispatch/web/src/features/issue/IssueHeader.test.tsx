@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
 import { hashKey, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -6,14 +6,32 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { settle } from "../../__tests__/fake-clock";
+import {
+  COMPOSING,
+  KEY_CODE_229,
+  pressAsInputMethod,
+  pressInputMethodKey,
+} from "../../__tests__/input-method-keys";
+import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
+import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { answerIssuePatches } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { IssueDetails, UserIssueState, UserState } from "../../api/types";
+import { patchAnswer } from "../issue-page/issue-fixtures";
 import { MarginProvider } from "../margin/margin-context";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { IssueHeader } from "./IssueHeader";
+import { issuePriority } from "./issue-priority";
 import { stateForIssue } from "./pins";
 import type { IssuePriorityWrite } from "./useIssuePriority";
+
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 /** The issue the header draws: unclaimed, at the root of its project, with no document. */
 const issue: IssueDetails = {
@@ -42,6 +60,8 @@ const issue: IssueDetails = {
   plan_artifact_id: "",
   primary_artifact_id: "",
   priority: null,
+  priority_from: null,
+  resolved_priority: null,
   progress: { tasks: null, children: null },
   project: "CORE",
   rank: "U",
@@ -64,7 +84,7 @@ const idlePriorityWrite: IssuePriorityWrite = {
   failed: false,
   pending: false,
   retry: () => undefined,
-  shown: null,
+  shown: issuePriority({ priority: null }),
   stopped: undefined,
   submit: () => undefined,
 };
@@ -243,3 +263,94 @@ test("a read of the state asked while the header's pin is out waits for its answ
     stopListening();
   }
 });
+
+// A reader typing Chinese, Japanese or Korean drops a candidate with Escape: that Escape is the
+// input method's, marked `isComposing`, or sent unmarked with keyCode 229 after the composition's
+// end, as Safari sends it (WebKit bug 165004). In the route's and the parent's boxes, which
+// Details holds (`HeaderDetails`), it drops nothing and closes nothing; a plain Escape after it
+// drops the draft and closes the box. The title's box takes the same keys in the rows below.
+test("an input method's Escape in the route's or the parent's box keeps the edit, and a plain Escape ends it", async () => {
+  const client = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const view = renderHeader(client, <Header state={unpinnedState} />);
+  try {
+    await openIssueDetails(view.user);
+    for (const [opener, name] of [
+      [
+        () => view.q.getAllByRole("button", { name: "Messages default to no route" })[0],
+        "Message route",
+      ],
+      [() => view.q.getByRole("button", { name: "None, set parent issue" }), "Parent"],
+    ] as const) {
+      const control = opener();
+      if (control === undefined) throw new Error(`the header draws no control that opens ${name}`);
+      await view.user.click(control);
+      const box = view.q.getByRole("textbox", { name }) as HTMLInputElement;
+      await view.user.type(box, "x");
+      const draft = box.value;
+      pressAsInputMethod(box, "Escape", {
+        beforePlain: () => {
+          expect(view.q.queryByRole("textbox", { name }), `${name} closed`).toBe(box);
+          expect(box.value, `${name} dropped its draft`).toBe(draft);
+        },
+      });
+      expect(view.q.queryByRole("textbox", { name }), `${name} stayed open`).toBeNull();
+    }
+  } finally {
+    view.unmount();
+    window.localStorage.removeItem(ALICE_DETAILS_KEY);
+  }
+});
+
+// The Enter that ends an input method's composition - of Japanese, Chinese or Korean - takes the
+// word being composed, and the Escape that cancels one drops it: each is the input method's key
+// and no key of the reader's, so the title's editor stays open with its draft and writes nothing.
+// Chromium and Firefox mark such a key `isComposing`; Safari sends it after the composition's end,
+// unmarked, with keyCode 229 (`inputMethodKey`). A plain key after it still ends the edit: Escape
+// puts the issue's title back and writes nothing, and Enter writes the title, once.
+test.each([
+  ["Enter", "isComposing"],
+  ["Enter", "keyCode 229"],
+  ["Escape", "isComposing"],
+  ["Escape", "keyCode 229"],
+] as const)(
+  "an %s that ends a composition in the title's editor, marked by %s, leaves the editor open with its draft and writes nothing, and a plain one ends the edit",
+  async (key, mark) => {
+    const client = new QueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    });
+    const patchIssue = answerIssuePatches().mockImplementation(async (_key, input) =>
+      patchAnswer(issue, input)
+    );
+    const view = renderHeader(client, <Header state={unpinnedState} />);
+    try {
+      await view.user.click(view.q.getByRole("heading", { level: 1, name: issue.title }));
+      const title = view.q.getByRole("textbox", { name: "Issue title" });
+      await view.user.clear(title);
+      await view.user.paste("Pin it from the header");
+      pressInputMethodKey(title, key, mark === "isComposing" ? COMPOSING : KEY_CODE_229);
+      expect(title).toBeInTheDocument();
+      expect(title).toHaveValue("Pin it from the header");
+      expect(title).toHaveFocus();
+      expect(patchIssue).not.toHaveBeenCalled();
+
+      await view.user.keyboard(`{${key}}`);
+      expect(view.q.queryByRole("textbox", { name: "Issue title" })).toBeNull();
+      if (key === "Escape") {
+        expect(view.q.getByRole("heading", { level: 1, name: issue.title })).toBeInTheDocument();
+        expect(patchIssue).not.toHaveBeenCalled();
+      } else {
+        await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+        expect(patchIssue).toHaveBeenCalledWith(
+          "CORE-1",
+          { title: "Pin it from the header" },
+          keyedAttempt
+        );
+      }
+    } finally {
+      view.unmount();
+      patchIssue.mockRestore();
+    }
+  }
+);

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"sync"
 	"time"
 
@@ -20,11 +19,13 @@ import (
 // (OpenConsumers), again before each open after the daemon's connection reconnected (rereadMarker),
 // and from a watch beside Run (watch).
 type fixedNaming struct {
-	js      jetstream.JetStream
-	stream  jetstream.Stream
-	pool    Pool
-	project string
-	logger  *slog.Logger
+	js     jetstream.JetStream
+	stream jetstream.Stream
+	pool   Pool
+	spec   ConsumerSpec
+	// remade is the open failures of the durables openConsumer made again at a stored position in
+	// this boot (remadeFailures), which the consumers' deliveries read.
+	remade *remadeFailures
 
 	// marker is what the fixed names know of the cutover marker (rereadMarker): the count of the
 	// connection's reconnects at its last read, and the refusal once a read found the store
@@ -38,8 +39,8 @@ type fixedNaming struct {
 
 // newFixedNaming is the fixed names of spec's project on stream, whose marker the boot has just
 // read at the connection's present count of reconnects.
-func newFixedNaming(js jetstream.JetStream, stream jetstream.Stream, pool Pool, spec ConsumerSpec) *fixedNaming {
-	f := &fixedNaming{js: js, stream: stream, pool: pool, project: spec.Project, logger: spec.Logger}
+func newFixedNaming(js jetstream.JetStream, stream jetstream.Stream, pool Pool, spec ConsumerSpec, remade *remadeFailures) *fixedNaming {
+	f := &fixedNaming{js: js, stream: stream, pool: pool, spec: spec, remade: remade}
 	f.marker.reconnects = js.Conn().Stats().Reconnects
 	return f
 }
@@ -50,7 +51,7 @@ func (f *fixedNaming) open(ctx context.Context, config jetstream.ConsumerConfig)
 	if err := f.rereadMarker(ctx); err != nil {
 		return nil, err
 	}
-	return openConsumer(ctx, f.js, f.stream, f.pool, f.logger, config)
+	return openConsumer(ctx, f.js, f.stream, f.pool, f.spec, f.remade, config)
 }
 
 // info is the info of the durable named name, read fresh through a handle of its own.
@@ -111,7 +112,7 @@ func (f *fixedNaming) rereadMarker(ctx context.Context) error {
 	if reconnects == seen {
 		return nil
 	}
-	err := refuseConvertedStore(ctx, f.pool, f.project)
+	err := refuseConvertedStore(ctx, f.pool, f.spec.Project)
 	f.marker.Lock()
 	defer f.marker.Unlock()
 	switch {

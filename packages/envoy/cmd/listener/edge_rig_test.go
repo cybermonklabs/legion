@@ -179,9 +179,12 @@ func newEdgeRig(t *testing.T) *edgeRig {
 
 // newEdgeRigServing is the rig of a listener serving projects, whatever the test's environment
 // says: none is a listener in no edge mode, which the rows that hold every listener use.
-func newEdgeRigServing(t *testing.T, projects []string) *edgeRig {
+func newEdgeRigServing(t *testing.T, projects []string, configureRelay ...func(*sessionRelays)) *edgeRig {
 	t.Helper()
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	for _, configure := range configureRelay {
+		configure(rig.relays)
+	}
 	// The publish route forwards a role message to its holder through the delivery config main
 	// wires and records each confirmation, so the rows that publish to a held role need both.
 	withPublishRoute(t, rig.deps)
@@ -241,8 +244,8 @@ func (r *edgeRig) tick(t *testing.T) {
 	before := r.reader.passes.Load()
 	select {
 	case r.ticks <- time.Now():
-	case <-time.After(10 * time.Second):
-		t.Fatal("the repository refresh loop took no tick within 10 s")
+	case <-time.After(listenerWaitBound(t)):
+		t.Fatal("the repository refresh loop took no tick in time")
 	}
 	testwait.Eventually(t, "the repository refresh pass to finish", func() bool { return r.reader.passes.Load() > before })
 }
@@ -516,6 +519,14 @@ func edgeLogLines(output, level, prefix string) []map[string]any {
 		}
 	}
 	return lines
+}
+
+// edgeSessionLogLines is each line of edgeLogLines(output, level, prefix) whose session_id is
+// sessionID.
+func edgeSessionLogLines(output, level, prefix, sessionID string) []map[string]any {
+	return slices.DeleteFunc(edgeLogLines(output, level, prefix), func(line map[string]any) bool {
+		return line["session_id"] != sessionID
+	})
 }
 
 // requireLoggedTime fails the test unless the attribute key of line, a decoded log line

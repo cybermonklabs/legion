@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"slices"
@@ -21,7 +20,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	tcnats "github.com/testcontainers/testcontainers-go/modules/nats"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/consumernames/pgstore"
@@ -46,11 +44,24 @@ const (
 	// wakeGrantSubject is intake's legionWakeSubject, the third durable's whole filter, which
 	// this package cannot read from there.
 	wakeGrantSubject = "notifications.legion.wake"
+	// earlierGrantConsumer is the consumer earlier releases made for the project (intake's
+	// previousConsumerNames, which this package cannot read from there), and
+	// earlierDeleteGrantSubject the delete each start sends for it. natsgrant.Daemon() does not
+	// hold that delete, so the server refuses it at every start, and the daemon logs that and
+	// starts.
+	earlierGrantConsumer      = "legion-go-CAPTURE-dispatch-server"
+	earlierDeleteGrantSubject = "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS." + earlierGrantConsumer
 )
+
+func withoutEarlierDelete(lines []string) []string {
+	return slices.DeleteFunc(lines, func(line string) bool { return strings.Contains(line, earlierDeleteGrantSubject) })
+}
 
 // The deployment and this proof share natsgrant.Daemon: core wraps the same values as the
 // NATS server grant, while this test drives the daemon's real connection, durable consumers,
-// acknowledgements, and exceptions subscription through it.
+// acknowledgements, and exceptions subscription through it. The one call the grant refuses is
+// each start's delete of the consumer earlier releases made (earlierDeleteGrantSubject): the
+// daemon logs it at warn and starts.
 func TestDaemonPermissionsOnRealServers(t *testing.T) {
 	t.Parallel()
 	for _, image := range testnatsimages.Images {
@@ -90,7 +101,12 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 					fmt.Sprintf(`{"kind":"listener_ready","at":%d}`, time.Now().UnixMilli()))
 				// Before the consumers run, each has its one event waiting, so the state's lag read
 				// makes every request it can under the grant: each consumer's info and its oldest
-				// waiting message's stored-message get.
+				// waiting message's stored-message get. A publish's ack says the stream stored the
+				// event, and nats-server counts it for each consumer only after that ack, so the read
+				// waits for the server to count each consumer's event first (awaitWaiting).
+				for _, name := range []string{dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer} {
+					awaitWaiting(t, stream, name, 1)
+				}
 				for _, lag := range restarted.consumers.Lag(t.Context()) {
 					if lag.Waiting != 1 || lag.OldestAt.IsZero() || lag.Unavailable != "" {
 						t.Fatalf("lag of %s under the daemon grant = %+v, want its one event waiting with its time and nothing unavailable", lag.Name, lag)
@@ -124,13 +140,17 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 					return handler.calls.Load() >= 4
 				})
 				requireDaemonGrantAcknowledged(t, stream, dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer)
-				if strings.Contains(logs.String(), "NATS refused the daemon a permission") {
-					t.Fatalf("the daemon logged a permission refusal:\n%s", logs.String())
+				if lines := withoutEarlierDelete(linesNaming(logs.String(), "NATS refused the daemon a permission")); len(lines) > 0 {
+					t.Fatalf("the daemon logged a permission refusal other than its earlier consumer's delete:\n%s", strings.Join(lines, "\n"))
 				}
-				if serverLog := daemonGrantServerLogs(t, server); strings.Contains(serverLog, "Permissions Violation") {
-					t.Fatalf("the server logged a permissions violation:\n%s", serverLog)
+				serverLog := daemonGrantServerLogs(t, server)
+				if lines := withoutEarlierDelete(slices.Concat(linesNaming(serverLog, "Publish Violation"), linesNaming(serverLog, "Subscription Violation"))); len(lines) > 0 {
+					t.Fatalf("the server refused a permission other than the earlier consumer's delete:\n%s", strings.Join(lines, "\n"))
 				}
-				t.Log("restarted daemon created the three consumers, read their lag, NAKed then acknowledged every event kind, and received the role-lane exception without a permission refusal")
+				if matchingLogLine(logs.String(), "level=WARN", "an earlier release's durable consumer's delete was not answered in time", earlierDeleteGrantSubject) == "" {
+					t.Fatalf("the daemon logged no warn line naming its refused delete of its earlier consumer:\n%s", logs.String())
+				}
+				t.Log("restarted daemon created the three consumers, read their lag, NAKed then acknowledged every event kind, and received the role-lane exception with no permission refused but its earlier consumer's delete, which it logged and started past")
 			})
 
 			t.Run("without the dispatch consumer-create permission, the daemon and server report it", func(t *testing.T) {
@@ -164,7 +184,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 				var serverLogErr error
 				testwait.Eventually(t, "the server log naming the refused JetStream API publish", func() bool {
 					var serverLog string
-					serverLog, serverLogErr = readDaemonGrantServerLogs(server)
+					serverLog, serverLogErr = server.Logs(context.Background())
 					serverLine = matchingLogLine(serverLog, "Publish Violation", denied)
 					return serverLine != ""
 				})
@@ -274,7 +294,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 					return daemonLine != ""
 				})
 				testwait.Eventually(t, "the server log naming the refused create of a fresh name", func() bool {
-					serverLog, err := readDaemonGrantServerLogs(server)
+					serverLog, err := server.Logs(context.Background())
 					serverLine = matchingLogLine(serverLog, "Publish Violation", denied)
 					return err == nil && serverLine != ""
 				})
@@ -519,7 +539,39 @@ func createDaemonNotificationStream(t *testing.T, js jetstream.JetStream) jetstr
 	return stream
 }
 
-func startDaemonGrantServer(t *testing.T, image string, grant natsgrant.Permissions) (string, *nats.Conn, jetstream.JetStream, *tcnats.NATSContainer, string) {
+// awaitWaiting waits until the server counts n messages waiting for the consumer named name of
+// stream, as the daemon's lag read counts them (JetStream's NumPending plus NumAckPending). A
+// publish's ack says the stream stored the message, and nats-server counts it for each consumer
+// only afterwards, so a lag read the moment the publish returns can find nothing waiting yet. The
+// wait, and each read in it, is bounded by the row's hang guard alone (testwait.Remaining), never
+// by a span of its own. A count past n is a message from outside the row, and fails at once, and so
+// does a read that fails. It is a copy of internal/intake's awaitWaiting and ConsumerWaiting
+// (consumer_lag_test.go), which this package's tests cannot import: keep the two in step.
+func awaitWaiting(t *testing.T, stream jetstream.Stream, name string, n uint64) {
+	t.Helper()
+	requests, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
+	defer cancel()
+	consumer, err := stream.Consumer(requests, name)
+	if err != nil {
+		t.Fatalf("read the %s consumer: %v", name, err)
+	}
+	var waiting uint64
+	if testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
+		info, err := consumer.Info(requests)
+		if err != nil {
+			t.Fatalf("read the %s consumer's info: %v", name, err)
+		}
+		if waiting = info.NumPending + uint64(info.NumAckPending); waiting > n {
+			t.Fatalf("the server counts %d messages waiting for %s, more than the %d the row published", waiting, name, n)
+		}
+		return waiting == n
+	}) {
+		return
+	}
+	t.Fatalf("the server counts %d message(s) waiting for %s at the row's hang guard, want %d", waiting, name, n)
+}
+
+func startDaemonGrantServer(t *testing.T, image string, grant natsgrant.Permissions) (string, *nats.Conn, jetstream.JetStream, *testnats.Container, string) {
 	t.Helper()
 	daemonSeed, daemonPublic := testnkeys.User(t)
 	adminSeed, adminPublic := testnkeys.User(t)
@@ -547,23 +599,13 @@ func startDaemonGrantServer(t *testing.T, image string, grant natsgrant.Permissi
 	return daemonSeed, admin, js, server, uri
 }
 
-func daemonGrantServerLogs(t *testing.T, server *tcnats.NATSContainer) string {
+func daemonGrantServerLogs(t *testing.T, server *testnats.Container) string {
 	t.Helper()
-	text, err := readDaemonGrantServerLogs(server)
+	text, err := server.Logs(context.Background())
 	if err != nil {
 		t.Fatalf("read the server log: %v", err)
 	}
 	return text
-}
-
-func readDaemonGrantServerLogs(server *tcnats.NATSContainer) (string, error) {
-	logs, err := server.Logs(context.Background())
-	if err != nil {
-		return "", err
-	}
-	defer logs.Close()
-	text, err := io.ReadAll(logs)
-	return string(text), err
 }
 
 func matchingLogLine(text string, terms ...string) string {

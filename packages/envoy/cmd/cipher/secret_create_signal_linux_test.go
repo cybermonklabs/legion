@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -26,11 +27,16 @@ import (
 	"golang.org/x/sys/unix"
 	"google.golang.org/grpc/codes"
 
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestCreateSignalHelper is the process the tests below signal. It creates on GCP's fake Secret
-// Manager, or, with AGENT_SECRETS_CREATE_STORE=aws, on secrets.Local through the AWS backend.
+// Manager, or, with AGENT_SECRETS_CREATE_STORE=aws, on awstest.Local through the AWS backend, or,
+// with AGENT_SECRETS_CREATE_STORE=memory, on the memory store's file AGENT_SECRETS_CREATE_FILE
+// names, printing APPLIED <call> once a memory write has changed the file.
 // AGENT_SECRETS_CREATE_ADD makes the GCP store answer AddSecretVersion "unavailable" without
 // storing the value, or "lost" (Unavailable) once it has stored it. AGENT_SECRETS_CREATE_HOLD,
 // <method>:<duration>, holds each call of that method that long before the store answers it, so a
@@ -39,20 +45,22 @@ import (
 // (self-INT, self-HUP) sends this process that signal as the call begins and holds the call until
 // the signal is received and from then on, never answering it, so the call ends only at its own
 // deadline, which the signal is sure to come before. AGENT_SECRETS_CREATE_DEADLINE
-// is the deadline on each store call (storeCallDeadline). It prints READING at its first read of
+// is the deadline on each store call (testStores.callDeadline). It prints READING at its first read of
 // the value, CALL <method> at each store call (on AWS, CreateSecret alone), CREATED once a held GCP
 // CreateSecret has made the secret, SIGNALLED <signal> each time it receives a signal it does not
 // ignore, REREAD <name> at each broker reread, and RETURNED <exit code> when the create returns.
 func TestCreateSignalHelper(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (a signal to this process (unix.Kill) at secret_create_signal_linux_test.go:77); it sets a package variable the package's other tests read (secretStdin set at secret_create_signal_linux_test.go:141).
 	if os.Getenv("AGENT_SECRETS_CREATE_HELPER") == "" {
 		t.Skip("subprocess helper")
 	}
+	stores := newTestStores(t)
 	if d := os.Getenv("AGENT_SECRETS_CREATE_DEADLINE"); d != "" {
 		deadline, err := time.ParseDuration(d)
 		if err != nil {
 			t.Fatal(err)
 		}
-		storeCallDeadline = deadline
+		stores.callDeadline = secretstore.CallDeadline(deadline)
 	}
 	signalled := acknowledgeSignals()
 	held, holdFor, _ := strings.Cut(os.Getenv("AGENT_SECRETS_CREATE_HOLD"), ":")
@@ -79,42 +87,51 @@ func TestCreateSignalHelper(t *testing.T) {
 		}
 		hold = func() { time.Sleep(d) }
 	}
-	if os.Getenv("AGENT_SECRETS_CREATE_STORE") == "aws" {
-		local := secrets.NewLocal()
+	switch os.Getenv("AGENT_SECRETS_CREATE_STORE") {
+	case "aws":
+		local := awstest.NewLocal()
 		served := servedBy(local)
 		startSecretBroker(t, func(name string) Reread {
 			fmt.Println("REREAD", name)
 			return served(name)
 		})
-		useAWS(t, announcedCreate{Local: local, held: held == "CreateSecret", hold: hold}, testAccount, adaSignIn)
-	} else {
-		fake := newFakeSecretManager()
+		awstest.Use(t, &stores.aws, announcedCreate{Local: local, held: held == "CreateSecret", hold: hold}, testAccount, adaSignIn)
+	case "memory":
+		path := os.Getenv("AGENT_SECRETS_CREATE_FILE")
+		served := memoryServedBy(path)
+		startSecretBrokerWith(t, memorySettings(path), func(name string) Reread {
+			fmt.Println("REREAD", name)
+			return served(name)
+		})
+		stores.memory.Applied = func(call string) { fmt.Println("APPLIED", call) }
+	default:
+		fake := gcptest.NewFakeSecretManager()
 		switch os.Getenv("AGENT_SECRETS_CREATE_ADD") {
 		case "unavailable":
-			fake.refuseMethods = map[string]codes.Code{"AddSecretVersion": codes.Unavailable}
+			fake.RefuseMethods = map[string]codes.Code{"AddSecretVersion": codes.Unavailable}
 		case "lost":
-			fake.answerAfter = map[string]codes.Code{"AddSecretVersion": codes.Unavailable}
+			fake.AnswerAfter = map[string]codes.Code{"AddSecretVersion": codes.Unavailable}
 		}
 		if os.Getenv("AGENT_SECRETS_CREATE_LOST_INITIAL_ANSWER") != "" {
-			if fake.answerAfter == nil {
-				fake.answerAfter = map[string]codes.Code{}
+			if fake.AnswerAfter == nil {
+				fake.AnswerAfter = map[string]codes.Code{}
 			}
-			fake.answerAfter["CreateSecret"] = codes.Unavailable
+			fake.AnswerAfter["CreateSecret"] = codes.Unavailable
 		}
-		fake.beforeCall = func(method string) {
+		fake.BeforeCall = func(method string) {
 			fmt.Println("CALL", method)
 			if method == held && method != "CreateSecret" {
 				hold()
 			}
 		}
-		fake.afterCall = func(method string) {
+		fake.AfterCall = func(method string) {
 			if method == "CreateSecret" && method == held {
 				fmt.Println("CREATED")
 				hold()
 			}
 		}
-		startFakeSecretManager(t, fake)
-		useGCPIdentity(t, "authorized_user", "ada@example.com")
+		gcptest.UseFake(t, &stores.gcp, fake)
+		gcptest.UseIdentity(t, &stores.gcp, "authorized_user", "ada@example.com")
 		served := gcpServedBy(fake, gcpTestSettings())
 		startSecretBrokerWith(t, gcpTestSettings(), func(name string) Reread {
 			fmt.Println("REREAD", name)
@@ -122,7 +139,7 @@ func TestCreateSignalHelper(t *testing.T) {
 		})
 	}
 	secretStdin = &onFirstRead{r: os.Stdin, first: func() { fmt.Println("READING") }}
-	code := cmdSecret([]string{"create", "NEW_TEST", "--owner", "me", "--tier", "agent"}, os.Stdout, os.Stderr)
+	code := runSecretForms(stores.env(), []string{"create", "NEW_TEST", "--owner", "ada@example.com", "--tier", "agent"}, os.Stdout, os.Stderr)
 	fmt.Println("RETURNED", code)
 }
 
@@ -154,11 +171,11 @@ func acknowledgeSignals() <-chan struct{} {
 	return signalled
 }
 
-// announcedCreate is secrets.Local printing CALL CreateSecret at each CreateSecret, and, where held,
+// announcedCreate is awstest.Local printing CALL CreateSecret at each CreateSecret, and, where held,
 // answering it only once hold returns, or with its context's error once that ends first, as the AWS
 // SDK does.
 type announcedCreate struct {
-	*secrets.Local
+	*awstest.Local
 	held bool
 	hold func()
 }
@@ -242,7 +259,7 @@ func helperCommand() *exec.Cmd {
 // these tests give up has passed (waitsGaveUp).
 func (p *createProcess) waitFor(want string) {
 	p.t.Helper()
-	if !heldBeforeGiveUp(p.t, func() bool { return strings.Contains(p.out.String(), want) }) {
+	if !testwait.HeldBeforeGiveUp(p.t, func() bool { return strings.Contains(p.out.String(), want) }) {
 		p.t.Fatalf("the create never printed %q, %s before the test binary's deadline: %q", want, waitMargin, p.out.String())
 	}
 }
@@ -262,7 +279,7 @@ func (p *createProcess) signal(sig syscall.Signal) {
 // show (endsAtOnceBy).
 func (p *createProcess) endedBy(sig syscall.Signal) string {
 	p.t.Helper()
-	if _, ok := received(p.t, p.waited); !ok {
+	if _, ok := testwait.Received(p.t, p.waited); !ok {
 		_ = p.cmd.Process.Kill()
 		<-p.waited
 		p.t.Fatalf("the create had not ended %s before the test binary's deadline, output %q; want it ended by %s by then", waitMargin, p.out.String(), sig)
@@ -286,7 +303,7 @@ const heldDeadline = "AGENT_SECRETS_CREATE_DEADLINE=1h"
 // (requireCommandOnTime), so a path that waits for anything first fails at once, not at the give-up.
 func (p *createProcess) endsAtOnceBy(sig syscall.Signal) string {
 	p.t.Helper()
-	meter := startStallMeter(p.t)
+	meter := testwait.StartStallMeter(p.t)
 	sent := time.Now()
 	p.signal(sig)
 	out := p.endedBy(sig)
@@ -298,6 +315,7 @@ func (p *createProcess) endsAtOnceBy(sig syscall.Signal) string {
 // for that answer and delete the container, just as a signal while reading the value does. The
 // store holds its answer until the process has received the signal.
 func TestCreateSignalBeforeTheCreateAnswerDeletesTheEmptySecret(t *testing.T) {
+	t.Parallel()
 	p := startCreate(t, helperCommand(), "AGENT_SECRETS_CREATE_HOLD=CreateSecret:signal")
 	p.waitFor("CREATED")
 	p.signal(syscall.SIGTERM)
@@ -311,6 +329,7 @@ func TestCreateSignalBeforeTheCreateAnswerDeletesTheEmptySecret(t *testing.T) {
 // process at once, naming the empty secret that may stay and the command that clears it. The
 // second is sent only once the process has received the first, so the two cannot merge.
 func TestCreateSecondSignalBeforeTheCreateAnswerNamesWhatMayStay(t *testing.T) {
+	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past ((*createProcess).endsAtOnceBy, main.requireCommandOnTime, onTimeWithin at waits_test.go:70).
 	p := startCreate(t, helperCommand(), "AGENT_SECRETS_CREATE_HOLD=CreateSecret:1h", heldDeadline)
 	p.waitFor("CREATED")
 	p.signal(syscall.SIGINT)
@@ -325,6 +344,7 @@ func TestCreateSecondSignalBeforeTheCreateAnswerNamesWhatMayStay(t *testing.T) {
 // which deletes the empty secret it made and rereads once. The read back is held until the process
 // has received the signal.
 func TestCreateSignalDuringInitialRecoveryDeletesTheEmptySecret(t *testing.T) {
+	t.Parallel()
 	p := startCreate(t, helperCommand(), "AGENT_SECRETS_CREATE_LOST_INITIAL_ANSWER=1", "AGENT_SECRETS_CREATE_HOLD=GetSecret:signal")
 	p.waitFor("CALL GetSecret")
 	p.signal(syscall.SIGHUP)
@@ -335,20 +355,45 @@ func TestCreateSignalDuringInitialRecoveryDeletesTheEmptySecret(t *testing.T) {
 }
 
 // TestCreateSignalWhileReadingDeletesTheEmptySecret: a hang-up, an interrupt, a quit or a
-// termination while the create reads a value piped in deletes the empty secret it made, asks the
-// broker to reread the name, and then ends the process by that signal, the value never added.
+// termination while the create reads a value piped in ends the process by that signal, the value
+// never stored: on GCP, whose create made the empty secret first, after deleting it and asking
+// the broker to reread the name; on the memory store, whose create makes nothing before the
+// value, with no write at all.
 func TestCreateSignalWhileReadingDeletesTheEmptySecret(t *testing.T) {
-	for _, sig := range []syscall.Signal{syscall.SIGHUP, syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTERM} {
-		t.Run(unix.SignalName(sig), func(t *testing.T) {
-			p := startCreate(t, helperCommand())
-			p.waitFor("READING")
-			p.signal(sig)
-			out := p.endedBy(sig)
-			if strings.Count(out, "CALL DeleteSecret") != 1 || !strings.Contains(out, "REREAD NEW_TEST") || strings.Contains(out, "CALL AddSecretVersion") {
-				t.Fatalf("output %q; want the empty secret deleted once and reread, and no value added", out)
-			}
-		})
+	t.Parallel()
+	for _, store := range []string{"gcp", "memory"} {
+		for _, sig := range []syscall.Signal{syscall.SIGHUP, syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTERM} {
+			t.Run(store+"/"+unix.SignalName(sig), func(t *testing.T) {
+				env, file := createStoreEnv(t, store)
+				p := startCreate(t, helperCommand(), env...)
+				p.waitFor("READING")
+				p.signal(sig)
+				out := p.endedBy(sig)
+				switch store {
+				case "gcp":
+					if strings.Count(out, "CALL DeleteSecret") != 1 || !strings.Contains(out, "REREAD NEW_TEST") || strings.Contains(out, "CALL AddSecretVersion") {
+						t.Fatalf("output %q; want the empty secret deleted once and reread, and no value added", out)
+					}
+				case "memory":
+					if strings.Contains(out, "APPLIED") || len(readMemoryFile(t, file)) != 0 {
+						t.Fatalf("output %q, file %v; want no write: the create made nothing before the value", out, readMemoryFile(t, file))
+					}
+				}
+			})
+		}
 	}
+}
+
+// createStoreEnv is the helper's environment for a create on store, gcp or memory, and for memory
+// the empty secrets file it writes.
+func createStoreEnv(t *testing.T, store string) (env []string, file string) {
+	t.Helper()
+	if store != "memory" {
+		return nil, ""
+	}
+	file = filepath.Join(t.TempDir(), "secrets.json")
+	writeMemoryFile(t, file, nil)
+	return []string{"AGENT_SECRETS_CREATE_STORE=memory", "AGENT_SECRETS_CREATE_FILE=" + file}, file
 }
 
 // TestCreateSignalWhileTheAddIsInFlightWaitsForItsAnswer: a signal that arrives while the add of
@@ -362,6 +407,7 @@ func TestCreateSignalWhileReadingDeletesTheEmptySecret(t *testing.T) {
 // ends as it should prints, and asks the broker to reread the name. The process then ends by that
 // signal.
 func TestCreateSignalWhileTheAddIsInFlightWaitsForItsAnswer(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name, add string
 		sig       syscall.Signal
@@ -402,6 +448,7 @@ func TestCreateSignalWhileTheAddIsInFlightWaitsForItsAnswer(t *testing.T) {
 // the secret with its value, so the create says it was stored, on the line a create that ends as
 // it should prints, asks the broker to reread the name, and only then ends by the signal.
 func TestCreateSignalDuringAnAWSCreateThatSucceedsSaysItWasStored(t *testing.T) {
+	t.Parallel()
 	p := startCreate(t, helperCommand(), "AGENT_SECRETS_CREATE_STORE=aws", "AGENT_SECRETS_CREATE_HOLD=CreateSecret:signal")
 	p.waitFor("READING")
 	_, _ = io.WriteString(p.stdin, "shh")
@@ -421,6 +468,7 @@ func TestCreateSignalDuringAnAWSCreateThatSucceedsSaysItWasStored(t *testing.T) 
 // signal as the call begins (self-HUP), so the signal comes inside the deadline however loaded the
 // machine.
 func TestCreateFirstSignalDuringAnAWSCreateSaysWhatTheStoreMayHold(t *testing.T) {
+	t.Parallel()
 	p := startCreate(t, helperCommand(), "AGENT_SECRETS_CREATE_STORE=aws", "AGENT_SECRETS_CREATE_HOLD=CreateSecret:self-HUP", "AGENT_SECRETS_CREATE_DEADLINE=5s")
 	p.waitFor("READING")
 	_, _ = io.WriteString(p.stdin, "shh")
@@ -439,13 +487,14 @@ func TestCreateFirstSignalDuringAnAWSCreateSaysWhatTheStoreMayHold(t *testing.T)
 
 // TestCreateSignalWaitsOnAnAddTheStoreNeverAnswersNoLongerThanItsDeadline: a signal that comes
 // while the store holds the add of the value without answering waits for that add no longer than
-// the deadline on each store call (storeCallDeadline, here five seconds): the add then ends as one
+// the deadline on each store call (AGENT_SECRETS_CREATE_DEADLINE, here five seconds): the add then ends as one
 // that ran out of time, which may have stored the value or may still, so the create lists the
 // secret's versions, finds none, keeps the secret, says a late add may still land, asks the broker
 // to reread the name, and ends by the signal, though the store never answers the add. The helper
 // sends itself the signal as the add begins (self-INT), so the signal comes inside the deadline
 // however loaded the machine.
 func TestCreateSignalWaitsOnAnAddTheStoreNeverAnswersNoLongerThanItsDeadline(t *testing.T) {
+	t.Parallel()
 	p := startCreate(t, helperCommand(), "AGENT_SECRETS_CREATE_HOLD=AddSecretVersion:self-INT", "AGENT_SECRETS_CREATE_DEADLINE=5s")
 	p.waitFor("READING")
 	_, _ = io.WriteString(p.stdin, "shh")
@@ -471,6 +520,7 @@ func TestCreateSignalWaitsOnAnAddTheStoreNeverAnswersNoLongerThanItsDeadline(t *
 // one CreateSecret is in flight, the store may hold the secret with its value or nothing at all,
 // which `secret show` tells apart. The same signal twice and two different ones both do.
 func TestCreateSecondSignalEndsAtOnceNamingWhatMayStay(t *testing.T) {
+	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past ((*createProcess).endsAtOnceBy, main.requireCommandOnTime, onTimeWithin at waits_test.go:70).
 	for _, row := range []struct {
 		name          string
 		env           []string
@@ -521,26 +571,38 @@ func TestCreateSecondSignalEndsAtOnceNamingWhatMayStay(t *testing.T) {
 // TestCreateSignalInheritedIgnoredStaysIgnored: a hang-up or an interrupt the process inherited as
 // ignored, as under nohup or a shell trap that ignores it, stays ignored while the create reads a
 // value piped in: the read goes on, nothing is deleted, and the whole value is stored once the
-// pipe closes.
+// pipe closes, on GCP and on the memory store.
 func TestCreateSignalInheritedIgnoredStaysIgnored(t *testing.T) {
-	p := startCreate(t, exec.Command("bash", "-c", `trap '' HUP INT; exec "$0" -test.run='^TestCreateSignalHelper$'`, os.Args[0]))
-	p.waitFor("READING")
-	// The create's watch on the signals is in place by the read: a signal it watched would have a
-	// handler of its own and be ignored no longer.
-	pid := p.cmd.Process.Pid
-	for _, sig := range []syscall.Signal{syscall.SIGHUP, syscall.SIGINT} {
-		if !ignores(t, pid, sig) || catches(t, pid, sig) {
-			t.Fatalf("while the create reads, %s is ignored %t and caught %t; want it ignored, as inherited, and not caught", unix.SignalName(sig), ignores(t, pid, sig), catches(t, pid, sig))
-		}
-	}
-	p.signal(syscall.SIGHUP)
-	p.signal(syscall.SIGINT)
-	_, _ = io.WriteString(p.stdin, "piped-value")
-	_ = p.stdin.Close()
-	if _, ok := received(t, p.waited); !ok {
-		t.Fatalf("the create had not ended after its value came, %s before the test binary's deadline; output %q", waitMargin, p.out.String())
-	}
-	if out := p.out.String(); p.waitErr != nil || !strings.Contains(out, "RETURNED 0") || !strings.Contains(out, "created NEW_TEST") || strings.Contains(out, "CALL DeleteSecret") {
-		t.Fatalf("the create ended %v, output %q; want the value stored and nothing deleted", p.waitErr, out)
+	t.Parallel()
+	requireSignalDispositions(t)
+	for _, store := range []string{"gcp", "memory"} {
+		t.Run(store, func(t *testing.T) {
+			env, file := createStoreEnv(t, store)
+			p := startCreate(t, exec.Command("bash", "-c", `trap '' HUP INT; exec "$0" -test.run='^TestCreateSignalHelper$'`, os.Args[0]), env...)
+			p.waitFor("READING")
+			// The create's watch on the signals is in place by the read: a signal it watched would
+			// have a handler of its own and be ignored no longer.
+			pid := p.cmd.Process.Pid
+			for _, sig := range []syscall.Signal{syscall.SIGHUP, syscall.SIGINT} {
+				if !ignores(t, pid, sig) || catches(t, pid, sig) {
+					t.Fatalf("while the create reads, %s is ignored %t and caught %t; want it ignored, as inherited, and not caught", unix.SignalName(sig), ignores(t, pid, sig), catches(t, pid, sig))
+				}
+			}
+			p.signal(syscall.SIGHUP)
+			p.signal(syscall.SIGINT)
+			_, _ = io.WriteString(p.stdin, "piped-value")
+			_ = p.stdin.Close()
+			if _, ok := testwait.Received(t, p.waited); !ok {
+				t.Fatalf("the create had not ended after its value came, %s before the test binary's deadline; output %q", waitMargin, p.out.String())
+			}
+			if out := p.out.String(); p.waitErr != nil || !strings.Contains(out, "RETURNED 0") || !strings.Contains(out, "created NEW_TEST") || strings.Contains(out, "CALL DeleteSecret") {
+				t.Fatalf("the create ended %v, output %q; want the value stored and nothing deleted", p.waitErr, out)
+			}
+			if store == "memory" {
+				if secrets := readMemoryFile(t, file); len(secrets) != 1 || secrets[0].Value != "piped-value" {
+					t.Fatalf("the memory file holds %v; want NEW_TEST with the whole value", secrets)
+				}
+			}
+		})
 	}
 }

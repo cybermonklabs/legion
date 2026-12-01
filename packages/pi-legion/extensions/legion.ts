@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { daemonContract } from "@legion/contracts/daemon-contract";
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config";
-import { resolveIssueDocumentId } from "@legion/envoy-client/dispatch-execute";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { sessionDirectory as dispatchSessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { writeSessionTitle } from "@legion/envoy-client/dispatch-session-state";
@@ -12,9 +13,13 @@ import {
   sessionEnvoySettings,
 } from "@legion/envoy-client/session-settings";
 import { createEnvoyClient } from "@legion/envoy-client/transport";
-import { createLegionDaemonClient, type LegionDaemonClient } from "@legion/pi-shared/daemon-client";
+import {
+  createFailureLogGate,
+  createLegionDaemonClient,
+  type LegionDaemonClient,
+} from "@legion/pi-shared/daemon-client";
 import { currentSessionID } from "@legion/pi-shared/dispatch-session-id";
-import { nextFallbackModel } from "@legion/pi-shared/fallback-chain";
+import { fallbackModels, nextFallbackModel } from "@legion/pi-shared/fallback-chain";
 import {
   fallbackCooldownLimits,
   LEGION_FALLBACK_ENTRY,
@@ -29,18 +34,30 @@ import {
   LEGION_PLUGIN_LOADED_KEY,
   readEnvoyPluginInterface,
 } from "@legion/pi-shared/interface";
-import { createPhaseReminder, type EnvoyPublish } from "@legion/pi-shared/phase-reminder";
+import {
+  createPhaseReminder,
+  type EnvoyPublish,
+  OWED_READ_BOUND_MS,
+} from "@legion/pi-shared/phase-reminder";
 import {
   assistantRanTool,
-  inboundKind,
+  isInbound,
   PHASE_STALL_ENTRY,
   restorePhaseStallEntry,
   turnEndOf,
 } from "@legion/pi-shared/phase-stall";
-import type { CommandContext, PiApi, SessionContext } from "@legion/pi-shared/pi-types";
+import type {
+  AgentEndEvent,
+  CommandContext,
+  PiApi,
+  SessionContext,
+  SessionStopEventResult,
+} from "@legion/pi-shared/pi-types";
 import { legionRoleClaimBridge } from "@legion/pi-shared/role-claim-bridge";
 import {
   asyncJobKinds,
+  reportActivityBetweenTurns,
+  reportActivityWithin,
   type SessionActivityReport,
   sameSessionActivity,
   sessionActivity,
@@ -70,9 +87,11 @@ import {
 import { createClaimSession } from "../src/claim-session";
 import { classifySession, type LegionSessionKind, requiredEnvironment } from "../src/classify";
 import { createControllerSession } from "../src/controller-session";
-import { createModelFallback } from "../src/model-fallback";
+import { createCyberPolicyLadder, cyberPolicyLadderSettings } from "../src/cyber-policy-ladder";
+import { ompHostStop } from "../src/host-stop";
+import { createModelFallback, fallbackCheckRecord, fallbackClock } from "../src/model-fallback";
 import { applySessionTitle, legionSessionTitle } from "../src/session-title";
-import { daemonLaunchedController } from "../src/slack-channels";
+import { controllerProcess, daemonLaunchedController } from "../src/slack-channels";
 import { createStallAborter } from "../src/stall-abort";
 import { createStallTeller } from "../src/stall-evidence";
 import { createStallExits } from "../src/stall-exits";
@@ -86,6 +105,16 @@ import {
   workspaceRecreatedMessage,
   workspaceRecreatedNotice,
 } from "../src/workspace-recreated";
+
+/** What Dispatch requests this plugin makes name it as: the program and the release it
+ *  ships in. */
+const PI_LEGION_USER_AGENT = `pi-legion/${pkg.version}`;
+
+// The daemon API contract this build speaks, read once as the module loads (`daemonContract`):
+// the manifest of the module this process loaded names it once a pack has written it, and a
+// checkout's own fixtures decide it for a plugin run from the checkout. A bundle installed with
+// neither refuses to load here rather than speak a number it guessed.
+const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir);
 
 // Fatal bootstrap failures call this instead of `process.exit` directly, so a
 // test can substitute a throwing stand-in without killing the test runner. The stall watch's
@@ -184,13 +213,15 @@ export default function legionExtension(pi: PiApi): void {
     from: import.meta.url,
     envoyInterface: ENVOY_PLUGIN_INTERFACE_VERSION,
   };
-  // Whether this is the daemon-launched controller, whose Slack subscriptions its role owns: the
-  // Envoy entry's recovery of a resumed session's registered interests then drops every Slack
-  // topic before it restores the rest. Set here, at load, because that recovery runs in the Envoy
-  // entry's session_start, before this entry's claim.
+  // Whether this is the daemon-launched controller, whose Slack subscriptions its role owns, and
+  // whether it is a controller of either launch form, whose watched workflows' topics its role
+  // owns: the Envoy entry's recovery of a resumed session's registered interests then drops every
+  // such topic before it restores the rest. Set here, at load, because that recovery runs in the
+  // Envoy entry's session_start, before this entry's claim.
   if (daemonLaunchedController(process.env)) {
     legionRoleClaimBridge().slackRoleOwned = true;
   }
+  if (controllerProcess(process.env)) legionRoleClaimBridge().watchedWorkflowsRoleOwned = true;
 
   // Gates session_start and the session-change re-claim below, one call per hook; its settled
   // answer is kept, so it runs once per session.
@@ -203,14 +234,46 @@ export default function legionExtension(pi: PiApi): void {
   // before any capability exists). Restored from the transcript at session_start and appended to
   // it on every change.
   //
-  // The runner's timers and its record check run outside every hook, so the pane's own session
-  // context is kept here (`paneContext`, set at session_start and after every session change):
-  // one Oh My Pi process holds one claim for its whole life, and this is the session that claim
-  // is on.
+  // The runner's timers fire outside every hook, so the pane's own session context is kept here
+  // (`paneContext`, set at session_start and after every session change): the timers are armed
+  // on it, and the owed check they run reads the claim of the session it is on (`paneClaim`). One
+  // Oh My Pi process holds one claim for its whole life, and this is the session that claim is on.
   let paneContext: SessionContext | undefined;
   const phaseWorkerSession = (context: SessionContext): boolean => {
     const role = claimSession.capability(context.sessionManager.getSessionId())?.role;
     return role !== undefined && role !== "architect";
+  };
+  // An architect whose own issue stands in accepting is the owner of that acceptance: its session
+  // arms the phase reminder after a `WAITING` answer, as a phase worker's does, so its activity
+  // report holds the time of its next reminder (`nextReminderAt`), which the daemon reads before it
+  // tells the owner its acceptance again. The
+  // daemon's record of the claim's own issue says whether it stands there, read at each turn end
+  // of an architect (`readOwnerAccepting`) within the owed read's bound; a read that fails counts
+  // as no acceptance. At every other place an architect's report holds no such time. The owed
+  // check answers that an architect owes nothing, so no reminder is sent to it: the reminder's one
+  // use here is the time it reports.
+  let ownerAccepting = false;
+  const readOwnerAccepting = async (context: SessionContext): Promise<boolean> => {
+    const claim = claimSession.capability(context.sessionManager.getSessionId());
+    if (claim === undefined || claim.role !== "architect") return false;
+    try {
+      const record = await roleDaemon().record(claim.issue, {
+        signal: AbortSignal.timeout(OWED_READ_BOUND_MS),
+      });
+      return record?.phase === "accepting";
+    } catch {
+      return false;
+    }
+  };
+  // remindedSession is a session whose phase reminder runs: a phase worker's, and an architect's
+  // while its own issue stands in accepting (`ownerAccepting`). Each input of the reminder (a turn
+  // start, an inbound message, a tool call, an answered update) and its report read this one
+  // rule, so an architect's reminder sees the turns that follow its `WAITING` answer, as a
+  // worker's does, and stops waiting when one of them works.
+  const remindedSession = (context: SessionContext): boolean => {
+    if (phaseWorkerSession(context)) return true;
+    const claim = claimSession.capability(context.sessionManager.getSessionId());
+    return ownerAccepting && claim?.role === "architect";
   };
   // Every Legion role falls back down Oh My Pi's model chain when a provider's content filter
   // refuses its turn (INFRA-956 R1), the architect and the controller included, so the model
@@ -241,26 +304,25 @@ export default function legionExtension(pi: PiApi): void {
   // The Envoy listener this entry's own notices go to — the architect's reminder notice, and the
   // stall watch's notice of a stuck call — built once and only when a notice is due: this entry
   // reaches no listener of its own otherwise. Envoy off for the session leaves it undefined, and
-  // the reminder keeps coming without a notice.
-  let noticePublisher: { readonly publish: EnvoyPublish | undefined } | undefined;
-  const publisher = (): EnvoyPublish | undefined => {
-    if (noticePublisher === undefined) {
-      const envoy = sessionEnvoySettings(sessionConfigFile("omp", process.env), process.env, {
-        cwd: process.cwd(),
-        nats: false,
-        session: currentSessionID,
+  // the reminder keeps coming without a notice. The build is kept as it starts, so two notices
+  // due together wait for one; a build that failed is dropped, and the next notice tries again.
+  let noticePublisher: Promise<EnvoyPublish | undefined> | undefined;
+  const publisher = (): Promise<EnvoyPublish | undefined> => {
+    noticePublisher ??= sessionEnvoySettings(sessionConfigFile("omp", process.env), process.env, {
+      cwd: process.cwd(),
+      nats: false,
+      session: currentSessionID,
+    })
+      .then((envoy) =>
+        envoy.enabled
+          ? createEnvoyClient({ baseUrl: envoy.url, credential: envoy.credential, fetch }).publish
+          : undefined
+      )
+      .catch((error: unknown) => {
+        noticePublisher = undefined;
+        throw error;
       });
-      noticePublisher = {
-        publish: envoy.enabled
-          ? createEnvoyClient({
-              baseUrl: envoy.url,
-              credential: envoy.credential,
-              fetch,
-            }).publish
-          : undefined,
-      };
-    }
-    return noticePublisher.publish;
+    return noticePublisher;
   };
   const phaseReminder = createPhaseReminder({
     sendReminder: (reminder) =>
@@ -271,7 +333,19 @@ export default function legionExtension(pi: PiApi): void {
     armTimer: (callback, delayMs) => paneContext?.setTimeout(callback, delayMs),
     saveEntry: (entry) => pi.appendEntry(PHASE_STALL_ENTRY, entry),
     claim: paneClaim,
-    readRecord: (issue, signal) => roleDaemon().record(issue, { signal }),
+    readOwed: (input, signal) => roleDaemon().owed(input, { signal }),
+    // A timer whose check decided not to remind has cleared the wake, and no turn starts whose
+    // `session_stop` would report it, so the pane reports as the 5 s interval does: a report
+    // between turns, sent only when its content changed. It has changed from the wake the last
+    // report carried, so the report goes at once, unless a report between turns is still open:
+    // then `reportActivity` returns and nothing goes, and the change goes with the first 5 s
+    // reading after that report ends, or with a turn's `session_stop` report if one comes first.
+    // A report the daemon already holds is not sent twice. The rule that sends a report at every
+    // settle whatever it says is the daemon's, which releases no claim whose last report is older
+    // than its last turn, and a timer is no turn.
+    wakeChanged: () => {
+      if (paneContext !== undefined) void reportActivity(paneContext, { turnEnd: false });
+    },
     publisher,
     project: process.env.LEGION_PROJECT,
     limits,
@@ -284,23 +358,74 @@ export default function legionExtension(pi: PiApi): void {
   // transcript so a relaunched worker comes back with its due time and its doubling levels.
   // When the return is made is `ModelFallback.maybeRestore`'s to say; its timer runs on the pane's
   // own host timer, as the phase reminder's does, and the runner itself checks that the pane is
-  // still on the session whose state it holds when the timer fires.
+  // still on the session whose state it holds when the timer fires. A test that holds the
+  // fallback's clock (LEGION_FALLBACK_CLOCK_FILE, `fallbackClock`) sets both: the return reads
+  // its reading, and a timer runs on the pane's host timer once a reading of the test's reaches
+  // it. Unset, as every deployment runs, the return reads Date.now() and arms the host timer for
+  // the delay itself; so does a pane whose clock file's directory cannot be watched, and a clock
+  // whose file cannot be read reads the wall clock from then on, each with one warning on Oh My
+  // Pi's log.
+  const heldClock = fallbackClock(process.env, logger);
   const modelFallback = createModelFallback({
     setModel: async (model) => (await pi.setModel?.(model)) === true,
+    setThinkingLevel: (level) => pi.setThinkingLevel?.(level),
     saveState: (state) => pi.appendEntry(LEGION_FALLBACK_ENTRY, recordedFallbackCooldown(state)),
-    now: () => Date.now(),
+    now: heldClock?.now ?? (() => Date.now()),
     limits: fallbackCooldownLimits(process.env, logger),
     nextModel: nextFallbackModel,
+    fallbackModels,
     log: logger,
     armTimer: (callback, delayMs) => {
-      if (paneContext === undefined) return false;
-      paneContext.setTimeout(callback, delayMs);
+      const context = paneContext;
+      if (context === undefined) return false;
+      if (heldClock === undefined) context.setTimeout(callback, delayMs);
+      else heldClock.arm(() => context.setTimeout(callback, 0), delayMs);
       return true;
     },
     paneContext: async () =>
       paneContext !== undefined && (await modelFallbackSession(paneContext))
         ? paneContext
         : undefined,
+    // The tests' record of each check of a refusal's arming, written only where
+    // LEGION_FALLBACK_CHECK_RECORD_FILE names a file.
+    recordRestoreCheck: fallbackCheckRecord(process.env),
+  });
+
+  // The host's own classifier of a `cyber_policy` refusal, read as a string-literal import when
+  // the first refusal comes, since the module exists only inside Oh My Pi and `bun test` has no
+  // loader for it. The ladder below and the turn-outcome reporter both class with it.
+  const cyberPolicyRefusal = async (message: unknown): Promise<boolean> =>
+    (await import("@oh-my-pi/pi-ai/error")).isCyberPolicyRefusal(message);
+
+  // What a role does when OpenAI refuses its turn under `cyber_policy` (src/cyber-policy-ladder.ts):
+  // retry, retry with a message, compact and retry, then a weaker model of the same family from the
+  // model fallback above, each inside the turn so the daemon's prompt reads the last rung's
+  // outcome. The first request of each rung's continuation the host took sends input from outside
+  // the session, so Oh My Pi's hold ends for that request, and for no rung the host did not take.
+  // The hidden turn's pre-prompt compaction comes before that request, so the host holds each of
+  // that compaction's requests to OpenAI: a held method fails and the host tries the next one, and
+  // a local method or an armed speculative summary can still compact with no request. Either way
+  // the turn goes on, and its first request ends the hold (`CyberPolicyLadder.request`).
+  const cyberPolicyLadder = createCyberPolicyLadder<SessionContext>({
+    settings: cyberPolicyLadderSettings(process.env, logger),
+    cyberPolicyRefusal,
+    recordableRefusal: async (message) =>
+      (
+        await import("@oh-my-pi/pi-coding-agent/session/cyber-policy-closure")
+      ).isRecordableCyberPolicyRefusal(message),
+    // `pi`'s own method, called on `pi` as every other send of this entry is.
+    sendMessage: (message, options) => pi.sendMessage(message, options),
+    sameFamilyFallback: (context) => modelFallback.sameFamilyFallback(context),
+    stepDownTo: (context, model) => modelFallback.stepDownTo(context, model),
+    wait: (delayMs, signal) => delay(delayMs, true, { signal }).catch(() => false),
+    timeout: (ms) => AbortSignal.timeout(ms),
+    // At the ladder's first compaction only: with any handler registered Oh My Pi runs no
+    // background compaction, and it has no way to remove one.
+    registerBeforeCompact: (handler) =>
+      pi.on("session_before_compact", async (event, context) => {
+        if (await modelFallbackSession(context)) handler(event);
+      }),
+    log: logger,
   });
 
   // The fallback state of whatever session the pane is on: the record this plugin saved
@@ -331,23 +456,56 @@ export default function legionExtension(pi: PiApi): void {
    * that content changed, so the cost between turns is one object comparison, and five seconds
    * bounds how stale the daemon's view of a job that just started can be against a release rule
    * measured in minutes.
+   *
+   * The turn-end report is sent under `ACTIVITY_REPORT_BOUND_MS` (`reportActivityWithin`), because
+   * `session_stop` awaits it: a daemon that does not answer holds the turn end here for at most
+   * 3 s, so the handler stays inside Oh My Pi's 30 s limit. The `agent_end` path uses the same
+   * bound so a report the host does not await still cannot wait indefinitely. The turn-end report
+   * goes whether or not a report sent between turns is still open: the store keeps the newest
+   * report by its `at` (`PutClaimActivity`, `packages/daemon/internal/store/claims.go`), so a
+   * report that lands late after a newer one changes nothing.
+   *
+   * No handler waits for a report sent between turns, the reading's or the one after a timer
+   * clears the reminder wake (`wakeChanged`), so it is sent under `ACTIVITY_BETWEEN_TURNS_BOUND_MS`
+   * (`reportActivityBetweenTurns`), and one at a time: while one is open, no other is sent. A
+   * report the 3 s bound cut off between turns would be cut off again at every 5 s reading while
+   * the daemon stays slow, so none would land, and the daemon would log one warn line for each
+   * write cut off (`logRequestFailure`, `packages/daemon/internal/api/server.go`). So a slow
+   * daemon gets one request, which lands late, and the first reading after it ends sends what has
+   * changed since.
+   *
+   * A failed report is not what the daemon holds, so the next reading sends again whether or not
+   * its content moved. The failure clears `lastActivity` only while it is still the report that
+   * failed: a newer report may have been sent since, and that one may have landed.
    */
   const SESSION_ACTIVITY_PERIOD_MS = 5_000;
+  /**
+   * Whether a warn line about the failed activity reports of one claim may be written now, keyed
+   * by its claim token: one line per claim per hour, counted from the line written, through the
+   * gate the owed check's failed reads use too (`createFailureLogGate` in
+   * `packages/pi-shared/src/daemon-client.ts`). A daemon that refuses every report fails the one
+   * each 5 s reading sends again: one line per failure would be about 720 lines an hour, and one
+   * line an hour names the cause.
+   */
+  const mayLogActivityFailure = createFailureLogGate(Date.now);
   let lastActivity: SessionActivityReport | undefined;
+  /** Whether a report sent between turns is still waiting for the daemon's answer. */
+  let betweenTurnsOpen = false;
   const reportActivity = async (
     context: SessionContext,
-    options: { readonly onlyWhenChanged: boolean }
+    options: { readonly turnEnd: boolean }
   ): Promise<void> => {
+    if (!options.turnEnd && betweenTurnsOpen) return;
     const claim = claimSession.capability(context.sessionManager.getSessionId());
     if (claim === undefined) return;
-    // An architect arms no phase reminder, so it waits on no reminder of its own; what it
-    // reports is its background work.
+    // An architect arms no phase reminder but at its own acceptance (`ownerAccepting`), so
+    // elsewhere it waits on no reminder of its own; what it reports is its background work.
     const report = sessionActivity(
       asyncJobKinds(context.getAsyncJobSnapshot?.() ?? null),
-      phaseWorkerSession(context) ? phaseReminder.phaseWake() : { nextReminderAt: null }
+      remindedSession(context) ? phaseReminder.phaseWake() : { nextReminderAt: null }
     );
     if (
-      options.onlyWhenChanged &&
+      !options.turnEnd &&
       lastActivity !== undefined &&
       sameSessionActivity(lastActivity, report)
     ) {
@@ -360,27 +518,63 @@ export default function legionExtension(pi: PiApi): void {
     });
     if (request === undefined) return;
     lastActivity = report;
+    const bounded = options.turnEnd ? reportActivityWithin : reportActivityBetweenTurns;
+    if (!options.turnEnd) betweenTurnsOpen = true;
     try {
-      await roleDaemon().activity(request);
+      await bounded((body, signal) => roleDaemon().activity(body, { signal }), request);
     } catch (error) {
-      // The daemon did not take it, so it is not what the daemon holds: the next reading sends
-      // again whether or not its content moved.
-      lastActivity = undefined;
-      logger.warn("legion: this session's activity report did not reach the daemon", {
-        issue: claim.issue,
-        error: messageFor(error),
-      });
+      if (lastActivity === report) lastActivity = undefined;
+      if (mayLogActivityFailure(claim.claimToken)) {
+        logger.warn("legion: this session's activity report did not reach the daemon", {
+          issue: claim.issue,
+          error: messageFor(error),
+        });
+      }
+    } finally {
+      if (!options.turnEnd) betweenTurnsOpen = false;
     }
+  };
+
+  // What ends a claimed session's turn for the daemon, once a turn (`reportingStopPasses`, below,
+  // says which end does it). A phase worker settles its reminder first (src/phase-reminder.ts), so
+  // the report carries the wake that settle armed; an architect has no phase of its own to settle
+  // but its own acceptance (`ownerAccepting`, read at each of its turn ends), and its pod is
+  // released on the same rule as a worker's, so its turn ends with a report of its own. The report
+  // goes whatever it says: the daemon releases no claim whose last report is older than its last
+  // turn. The answer is the settle's own, undefined for a session that settles nothing: for
+  // `settleTurn`, the reminder `settle` gives as the run's continuation, which only a
+  // `session_stop` pass can hand back to the host; for `endClosedTurn`, whether `settleClosed`
+  // found that reminder due, which `agent_end` can hand to no one.
+  const endTurn = async <Settled>(
+    context: SessionContext,
+    settle: () => Promise<Settled>
+  ): Promise<Settled | undefined> => {
+    if (!phaseWorkerSession(context)) ownerAccepting = await readOwnerAccepting(context);
+    const settled = remindedSession(context) ? await settle() : undefined;
+    await reportActivity(context, { turnEnd: true });
+    return settled;
+  };
+
+  // The end of a turn by the phase reminder's `settle`: at the turn's `session_stop` pass, which
+  // answers the host with the run's first reminder as its continuation, and at the terminal
+  // `agent_end` of a turn whose pass answered a cyber_policy rung the host did not take, whose
+  // reply is the refused one: a refused turn earns no reminder of its own, so nothing is lost
+  // there by an answer the host does not read.
+  const settleTurn = async (
+    reply: unknown,
+    context: SessionContext
+  ): Promise<SessionStopEventResult | undefined> => {
+    const reminder = await endTurn(context, () => phaseReminder.settle(turnEndOf(reply)));
+    return reminder === undefined ? undefined : { continue: true, additionalContext: reminder };
   };
 
   let daemonClient: LegionDaemonClient | undefined;
   const roleDaemon = (): LegionDaemonClient => {
-    // This build's own `legion.daemonApiVersion`, read from the manifest of the module this
-    // process loaded, as the claim's registration reads it. The daemon serves each answer in
-    // the shape the contract the caller states describes.
+    // This build's own contract, as the claim's registration states it. The daemon serves each
+    // answer in the shape the contract the caller states describes.
     daemonClient ??= createLegionDaemonClient(
       requiredEnvironment(process.env, "LEGION_DAEMON_URL"),
-      { pluginContract: pkg.legion.daemonApiVersion }
+      { pluginContract: PLUGIN_CONTRACT }
     );
     return daemonClient;
   };
@@ -388,24 +582,29 @@ export default function legionExtension(pi: PiApi): void {
   // Reports every turn this pane's claim ends to the daemon, refused or not (`src/turn-outcome.ts`).
   // It runs for an architect's claim as well as a phase worker's: a provider that refuses turn
   // after turn ends either of them the same way, and a `task` subagent, whose instance registers
-  // no claim of its own, reports nothing.
+  // no claim of its own, reports nothing. A refused turn is classed with the host's own
+  // classifier (`cyberPolicyRefusal` above).
   const turnOutcomes = createTurnOutcomeReporter({
     daemon: roleDaemon,
     claim: (sessionID) => claimSession.capability(sessionID),
     log: logger,
+    cyberPolicyRefusal,
   });
 
-  // A root architect's or phase worker's claim, and the operator-launched controller's.
+  // A root architect's or phase worker's claim, and the operator-launched controller's. Each exit
+  // a failed claim makes waits for the host's stop where that stop has begun (`ompHostStop`).
   const claimSession = createClaimSession({
     daemon: roleDaemon,
     persistedTranscript,
     exitProcess: (code) => exitProcess(code),
+    hostStop: ompHostStop,
   });
   const controllerSession = createControllerSession({
     daemon: roleDaemon,
     persistedTranscript,
     pi,
     exitProcess: (code) => exitProcess(code),
+    hostStop: ompHostStop,
   });
 
   /**
@@ -458,7 +657,7 @@ export default function legionExtension(pi: PiApi): void {
         session: () => session,
         claim: paneClaim,
         project: process.env.LEGION_PROJECT,
-        readRecord: (issue, signal) => roleDaemon().record(issue, { signal }),
+        readOwed: (input, signal) => roleDaemon().owed(input, { signal }),
         publisher,
         appendEntry: (customType, data) => pi.appendEntry(customType, data),
         log: logger,
@@ -554,16 +753,35 @@ export default function legionExtension(pi: PiApi): void {
   });
   // The turn is over, so every call it held open is closed and no step runs for one of them, and
   // the turn's one abort goes with them so the next turn aborts for itself (`turnEnded` in
-  // `pi-shared/src/stall-watchdog.ts`). How that turn ended is read nowhere here: an aborted
-  // turn is readable from its last assistant message, which the `message_end` handler below
-  // already hands the watch, and `turnEnded` closes what an aborted message would close and
-  // clears what it would clear — so a call to `assistantMessage` here would be a second name
-  // for the same close in the log and nothing else. A subagent's turn is not this session's and
-  // closes none of its calls, the `task` call that is running it least of all; the case
-  // "the turn's end closes every call it held open" holds this line.
-  pi.on("turn_end", async (_event, context) => {
+  // `pi-shared/src/stall-watchdog.ts`). The stall watch reads nothing of how that turn ended: an
+  // aborted turn is readable from its last assistant message, which the `message_end` handler
+  // below already hands the watch, and `turnEnded` closes what an aborted message would close and
+  // clears what it would clear — so a call to `assistantMessage` here would be a second name for
+  // the same close in the log and nothing else. The cyber_policy ladder does read it, below. A
+  // subagent's turn is not this session's and closes none of its calls, the `task` call that is
+  // running it least of all; the case "the turn's end closes every call it held open" holds this
+  // line.
+  pi.on("turn_end", async (event, context) => {
     if (subagentEvent(context)) return;
     stallWatch?.turnEnded();
+    // A reply the provider gave, or an abort, ends a pass of the cyber_policy ladder
+    // (src/cyber-policy-ladder.ts): its stop reason says which.
+    cyberPolicyLadder.turnEnded(event.message);
+  });
+  // Whether the host holds a message to go on with at a run's end, read for the activity report's
+  // `agent_end` handler below and kept by the event: the runner hands every handler of one emit
+  // the same event object but a context of its own (`createHandlerContext`,
+  // `extensibility/extensions/runner.ts:2009-2013` at the pinned tag). The host takes that message
+  // for its next turn without waiting on this emit (`agent-session.ts:7218`), and the runner
+  // awaits each of this entry's handlers before it calls the next (`runner.ts:2119-2120`), so a
+  // read made once one of them has been awaited can find the message gone and take the end for a
+  // turn closed with no pass. This handler reads it before anything else, so it must stay the
+  // first `agent_end` handler this entry registers: one registered above it is awaited before
+  // the read. The case "an end whose held message the host takes once the entry's first
+  // agent_end handler yields sends no activity report" holds this line.
+  const pendingAtEnd = new WeakSet<AgentEndEvent>();
+  pi.on("agent_end", async (event, context) => {
+    if (context.hasPendingMessages?.() === true) pendingAtEnd.add(event);
   });
   // The run settled, or ended with the host going on: `turn_end` fires 3 ms before this for an
   // aborted run (measured), so this closes nothing that run left open; it is what closes a run
@@ -614,13 +832,14 @@ export default function legionExtension(pi: PiApi): void {
     // root/worker boot and its failure would exit the parent process. See isSubagentSession.
     if (await checkSubagentSession(context)) return;
     await titleSession(context);
-    // The session this pane's claim is on, for the reminder's timers and its record check, which
-    // run outside every hook.
+    // The session this pane's claim is on: the reminder's timers, which fire outside every hook,
+    // are armed on it, and the owed check they run reads its claim.
     paneContext = context;
     const branch = context.sessionManager.getBranch?.() ?? [];
-    // A worker the daemon relaunched with --resume keeps its phase: its next turn may start from
-    // an Envoy notice rather than a new assignment, and must find the phase still open. The
-    // transcript is this host's store for that record; the runner is handed the record alone.
+    // A worker the daemon relaunched with --resume keeps its reminder's rhythm and count, and the
+    // notice its run of reminders owes: the transcript is this host's store for that record, and
+    // the runner is handed the record alone. What the worker owes is the daemon's answer, asked
+    // afresh at every reminder, so nothing of the phase is restored.
     phaseReminder.restore(restorePhaseStallEntry(branch));
     // The model fallback's own restore waits for the claim below: its save writes an entry into
     // the session's transcript, and a session no Legion claim is on is nobody's role to move or
@@ -668,10 +887,10 @@ export default function legionExtension(pi: PiApi): void {
         });
       }
       await claimSession.bootstrap(context);
-      // The claim is registered. A phase worker relaunched into an open phase gets its reminder
-      // from a timer, since nothing else would wake it. The guard drops that timer when any turn
-      // started meanwhile, which is exactly the case to drop — the daemon re-sending an
-      // interrupted task arrives as a prompt.
+      // The claim is registered. A phase worker relaunched owing work gets its reminder from a
+      // timer, since nothing else would wake it; the daemon's answer when the timer is due says
+      // whether it is owed. The guard drops that timer when any turn started meanwhile, which is
+      // exactly the case to drop — the daemon re-sending an interrupted task arrives as a prompt.
       if (phaseWorkerSession(context)) phaseReminder.armResumeReminder();
       /**
        * INFRA-927: the session measures its six capability rows on this interval, while it is
@@ -725,7 +944,7 @@ export default function legionExtension(pi: PiApi): void {
       // its own interval, above.
       context.setInterval(() => {
         if (paneContext !== undefined) {
-          void reportActivity(paneContext, { onlyWhenChanged: true });
+          void reportActivity(paneContext, { turnEnd: false });
         }
         // Neither is awaited: a measurement that runs for up to 10 s never delays the activity
         // report the daemon reads to decide whether the pod may be released.
@@ -764,6 +983,9 @@ export default function legionExtension(pi: PiApi): void {
   pi.on("agent_start", async (_event, context) => {
     recreatedNotice = undefined;
     clearStartupTurn(context.sessionManager.getSessionId());
+    // Whether this run is a prompt of the daemon's is the turn-outcome report's to read
+    // (`src/turn-outcome.ts`, and its `input` handler below).
+    turnOutcomes.runStarted(context.sessionManager.getSessionId());
     // The operator moved on: a session change's re-claim outcome left in its widget comes down.
     controllerSession.handleAgentStart(context);
     // INFRA-1573: a turn of this session has started, whatever started it, so the claim boot
@@ -773,9 +995,23 @@ export default function legionExtension(pi: PiApi): void {
     // turn of this session (`subagentEvent`), and the controller's own claim is not this one's:
     // it sends its first turn and claims its role after it (`src/controller-session.ts`), and
     // this signal reaches a claim session that booted nothing there.
-    if (!subagentEvent(context)) claimSession.firstTurnStarted();
+    if (!subagentEvent(context)) {
+      claimSession.firstTurnStarted();
+      // This run's own token: a mark that a `session_stop` pass of an earlier run left with no end
+      // after it is that run's, and reports nothing of this one (`reportingStopPasses`, below,
+      // says when the host publishes no such end).
+      sessionRuns.set(context.sessionManager.getSessionId(), {});
+    }
+    // A run of a session whose ends the model fallback reads: no end after this start is the
+    // host's republish of an end before it (`src/turn-end.ts`).
+    if (await modelFallbackSession(context)) modelFallback.runStarted();
   });
   pi.on("session_shutdown", async (_event, context) => {
+    // The session's stop has begun: its claim boot claims nothing from here on, and a claim that
+    // fails says nothing and exits nothing (R24 of dispatch://INFRA-3589). The controller's claim
+    // does the same.
+    claimSession.stop();
+    controllerSession.stop();
     clearStartupTurn(context.sessionManager.getSessionId());
     // Whatever this session had open is not this watch's business any more.
     stallWatch?.sessionChanged();
@@ -787,10 +1023,22 @@ export default function legionExtension(pi: PiApi): void {
   // in the process's live context, so once it is sent again every later request of this process
   // would carry it twice: the first copy, where the history put it, is the one each request
   // keeps.
+  //
+  // The cyber_policy ladder reads every request first (src/cyber-policy-ladder.ts): its own
+  // messages and the refused replies come out of it, and the compacted rung starts its compaction
+  // here, which aborts this request before it is sent.
   pi.on("context", async (event, context) => {
-    if (await modelFallbackSession(context)) await modelFallback.maybeRestore(context);
-    if (resentNoticeId === undefined) return undefined;
-    const messages = withoutRepeatedWorkspaceRecreatedNotice(event.messages, resentNoticeId);
+    const legionRole = await modelFallbackSession(context);
+    const ladderKept = legionRole
+      ? await cyberPolicyLadder.request(event.messages, context)
+      : undefined;
+    if (legionRole) await modelFallback.maybeRestore(context);
+    if (resentNoticeId === undefined) {
+      return ladderKept === undefined ? undefined : { messages: ladderKept };
+    }
+    const messages =
+      withoutRepeatedWorkspaceRecreatedNotice(ladderKept ?? event.messages, resentNoticeId) ??
+      ladderKept;
     return messages === undefined ? undefined : { messages };
   });
 
@@ -810,7 +1058,17 @@ export default function legionExtension(pi: PiApi): void {
   // idle pane (`ModelFallback.maybeRestore`).
   pi.on("agent_end", async (event, context) => {
     if (!(await modelFallbackSession(context))) return;
-    await modelFallback.turnSettled(event, context);
+    const refused = cyberPolicyLadder.runEnded(event);
+    if (refused === undefined) {
+      await modelFallback.turnSettled(event, context);
+      return;
+    }
+    // The host took no rung, so settle the turn that `session_stop` left open, and record this end
+    // as reported, so the activity report's `agent_end` handler below sends no second report for
+    // it (`ladderReportedEnds`). Run the model fallback independently so it does not wait on the
+    // daemon's answer to the activity report.
+    ladderReportedEnds.add(event);
+    await Promise.all([modelFallback.turnSettled(event, context), settleTurn(refused, context)]);
   });
 
   // Mirrors envoy.ts: only a switch reports why the session changed; a branch or a tree
@@ -834,30 +1092,29 @@ export default function legionExtension(pi: PiApi): void {
     // pane was left on is a Legion role's at all: the controller's claim moves to it, and a
     // phase worker's stays on the session it was registered for.
     restoreModelFallback(context);
+    // A pass of the cyber_policy ladder belonged to the session the pane left.
+    cyberPolicyLadder.reset();
   };
   pi.on("session_switch", (_event, context) => afterSessionChange(context));
   pi.on("session_branch", (_event, context) => afterSessionChange(context));
   pi.on("session_tree", (_event, context) => afterSessionChange(context));
 
-  // The daemon's assignment (a user message) opens the phase; an Envoy delivery re-arms a stall
-  // whose reminders went unanswered or that a WAITING reply quieted. A person's direct message
-  // that envoy.ts sent in as the user's own turn is a user message too (a `skill-prompt` custom
-  // message for a `/skill:`), but it is an inbound event, as its Envoy card was: the record
-  // envoy.ts keeps of the turns it sent in says which message that is, whichever of the two
-  // extensions asks first. A turn that record misses falls through to `inboundKind` and counts as
-  // an assignment, which opens even a closed phase: a typed turn the host starts under a new
-  // session id, and, on a host without `sendUserInput`, a turn sent in after the run's last queue
-  // poll and before its `agent_end`, which the dashboard then shows twice. The `legion` tool's
-  // successful `handoff_complete`, and a successful backward move, close the phase
-  // (`onPhaseCompleted`, below). Every message, classified or not, says a turn is running and
-  // leaves every armed reminder timer stale.
+  // A message from outside the session — the daemon's task (a user message), an Envoy delivery, a
+  // person's direct message — starts the rhythm's count again and says nothing else: what the
+  // claim owes is the daemon's answer at the next reminder (`@legion/pi-shared/phase-stall`). A
+  // person's direct message that envoy.ts sent in as the user's own turn is a user message too,
+  // or a `skill-prompt` custom message for a `/skill:`, which `isInbound` does not know: the
+  // record envoy.ts keeps of the turns it sent in says which message that is, whichever of the
+  // two extensions asks first. The one turn that record misses is a `/skill:` the host starts
+  // under a new session id (queued across a branch or a session file's move-off, or a session
+  // change during its `sendUserInput`), which then puts no count back at zero. Every message,
+  // classified or not, says a turn is running and leaves every armed reminder timer stale.
   pi.on("message_start", async (event, context) => {
-    if (!phaseWorkerSession(context)) return;
+    if (!remindedSession(context)) return;
     phaseReminder.turnStarted();
     const injected =
       matchInjectedUserTurn(context.sessionManager.getSessionId(), event.message) !== undefined;
-    const kind = injected ? "inbound-event" : inboundKind(event.message);
-    if (kind !== undefined) phaseReminder.apply({ kind });
+    if (injected || isInbound(event.message)) phaseReminder.apply({ kind: "inbound" });
   });
 
   // An assistant message that settled: one that ended aborted closes every call the stall watch
@@ -878,49 +1135,226 @@ export default function legionExtension(pi: PiApi): void {
   // at all, and a green run after the first deletion is no licence for the second.
   pi.on("message_end", async (event, context) => {
     if (!subagentEvent(context)) stallWatch?.assistantMessage(event.message);
-    if (!phaseWorkerSession(context)) return;
+    if (!remindedSession(context)) return;
     if (assistantRanTool(event.message)) phaseReminder.apply({ kind: "tool-call" });
   });
 
-  // Every turn this pane's claim ends, as the daemon counts them: `agent_end` is the one event
-  // that says how a turn ended, so it is where the outcome is reported (`src/turn-outcome.ts`).
-  // The host does not await this handler and nothing of the turn waits on the report, but the
-  // report is awaited inside it all the same, so its failure is the handler's own promise rather
-  // than a floating one, and the reporter never rejects.
-  pi.on("agent_end", async (event, context) => {
-    await turnOutcomes.report(context.sessionManager.getSessionId(), event);
-  });
+  // Which end of a claimed session's turn sends its turn-end activity report (`endTurn`), once a
+  // turn:
+  //
+  // - A `session_stop` pass that answers no cyber_policy rung reports the turn itself
+  //   (`settleTurn`). Before that, in `session_stop` below, it sets its mark in this map, which
+  //   names its run, so that the run's `agent_end` sends nothing.
+  // - A pass that answers a rung reports nothing and leaves no mark. Where the host takes the rung,
+  //   the end goes on (`willContinue`), and the run it continues into reports as it ends. Where it
+  //   does not take it, on a route that refuses a continuation, at its cap on continuations, or
+  //   after an abort, a disposal or a moved prompt generation during the pass
+  //   (`session/agent-session.ts:7375-7396` at the pinned tag), the host publishes the run's end
+  //   with no `willContinue` and the refused reply (`:7261-7268, 7309-7321`): the model fallback's
+  //   `agent_end` handler, above, reports that end (`settleTurn`) and records it in
+  //   `ladderReportedEnds`, and the handler below sends nothing for it. An end that the ladder does
+  //   not take for its rung's (`CyberPolicyLadder.runEnded`) is not recorded, and the handler below
+  //   reports it, as it reports a turn closed with no pass, since no mark stands for it.
+  // - A turn the host closes with no pass, whose pass was aborted, or whose pass the runner stopped
+  //   waiting for, is reported at its `agent_end`, below (`endClosedTurn`). The pinned host runs
+  //   the pass at every end of a run it does not go on from (`STOP_CONTINUATION`, `:886-897`), a
+  //   reply that ended on tool calls and a compaction that blocked its own continuation among
+  //   them, but where an abort is in progress as the run settles (`:7235-7239`), and where, as the
+  //   pass is due, an abort is in progress, the session is disposed or the prompt generation moved
+  //   (`:7341-7349`).
+  // - At an end the host goes on from, and at a subagent's run's end, `agent_end` reports nothing.
+  //
+  // A mark names the run whose pass set it (`sessionRuns`). Only that run's `agent_end` takes it
+  // for a pass's report, and the session's next `agent_end` that is not a subagent's takes it
+  // off, whichever run it names. The host emits a turn's `agent_end` once the pass has returned
+  // (`:7261-7268`, and `:7309-7321` for a pass it deferred on a background job), unless the
+  // runner stopped waiting for the pass: it stops on an abort of the pass and at its timeout
+  // (`raceHandlerWithTimeout`, `extensibility/extensions/runner.ts:336`), and the end then
+  // reaches this entry while the pass still awaits the ladder. Such a pass reports nothing once
+  // its await returns (`endedRuns`). The end does not always come either: after the deferred pass
+  // of a run that waited on a background job, the host publishes the run's end only if no wake
+  // came during the pass and no run started (`:7316-7322`), and the mark such a pass left is that
+  // run's, so the next turn the host closes with no pass is still reported.
+  const reportingStopPasses = new Map<string, object>();
+  // The run each session is in, a new token at each of its `agent_start`s that is not a
+  // subagent's (a session whose start this entry did not see gets one at its first pass), and the
+  // runs that have had an end that sets no `willContinue`.
+  const sessionRuns = new Map<string, object>();
+  const endedRuns = new WeakSet<object>();
+  const runOf = (sessionID: string): object => {
+    const known = sessionRuns.get(sessionID);
+    if (known !== undefined) return known;
+    const run = {};
+    sessionRuns.set(sessionID, run);
+    return run;
+  };
+  // The ends of turns whose rung the host did not take, which the model fallback's `agent_end`
+  // handler reported. That handler is registered before the report's own, and the runner awaits
+  // each handler of this entry before it calls the next (`runner.ts:2119-2120`), so an end is
+  // recorded here before the report's handler reads it.
+  const ladderReportedEnds = new WeakSet<AgentEndEvent>();
 
-  // The run is about to settle with nothing left for the host to continue: a phase still open
-  // earns a reminder (src/phase-stall.ts), unless the provider refused the turn, which earns
-  // none. The first reminder of a run comes back as the host's own continuation, one more turn of
-  // this same session; every one after it is a timer, so the run settles and the daemon sees the
-  // turn end (src/phase-reminder.ts).
-  pi.on("session_stop", async (event, context) => {
-    if (event.signal.aborted) return undefined;
-    if (!phaseWorkerSession(context)) {
-      // An architect has no phase of its own to settle, and its pod is released on the same rule
-      // as a worker's, so its turn ends with a report of its own.
-      await reportActivity(context, { onlyWhenChanged: false });
-      return undefined;
-    }
-    const reminder = await phaseReminder.settle(turnEndOf(event.last_assistant_message));
-    // After the settle, so the report carries the wake that settle armed: the daemon releases no
-    // claim whose last report is older than its last turn, so this one goes whatever it says.
-    await reportActivity(context, { onlyWhenChanged: false });
-    return reminder === undefined ? undefined : { continue: true, additionalContext: reminder };
-  });
-
-  const onPhaseCompleted = (context: SessionContext): void => {
-    if (phaseWorkerSession(context)) phaseReminder.apply({ kind: "phase-closed" });
+  /**
+   * The end of a turn that no `session_stop` pass reported, made at its `agent_end` (the map of
+   * which end reports which turn, above `reportingStopPasses`, says at which ends): what a pass
+   * that reports its turn does, but for two steps `agent_end` cannot take, since it answers the
+   * host nothing and the host has already ended the run, the daemon's prompt with it.
+   *
+   * - **The cyber_policy ladder.** It climbs a rung only by answering `session_stop` with a
+   *   continuation, which keeps the run and the daemon's prompt open so that the prompt reads the
+   *   last rung's outcome (src/cyber-policy-ladder.ts). Here that prompt's result is already
+   *   written, so no rung is climbed, and the refusal reaches the daemon as the turn's outcome.
+   * - **The phase reminder's continuation.** The settle of a session whose phase reminder runs
+   *   happens here (`settleClosed`): a phase worker's, and an architect's whose own issue stands
+   *   in accepting (`remindedSession`, read in `endTurn`). It arms what `settle` arms at
+   *   `session_stop`: the timer after a refused turn, after a WAITING reply, or for a reminder
+   *   after the run's first, whose wake the report then carries. The run's first reminder, which
+   *   the pass would return as the host's continuation, is lost: this entry starts no turn of its
+   *   own in its place. Where the host closed the turn with no pass, or aborted the pass, it
+   *   declined to go on with the run, and a reminder steered in now would start the very turn it
+   *   declined, or land in a newer prompt's run; and this end does not tell a pass the runner
+   *   stopped waiting for from those. The settle (`settleClosed`, whose doc says what it leaves
+   *   undone) answers only whether that reminder was due, for the warning below, so the report
+   *   says no reminder is due, which is so: the daemon then does not read the worker's quiet as
+   *   explained (`ReportExplainsQuiet`), and its silence repair is what wakes a worker nothing
+   *   else does. A turn whose pass answered a cyber_policy rung the host did not take loses
+   *   nothing here: its reply is the refused one, and a refused turn earns the timer above and
+   *   never that reminder.
+   *
+   * The settle reads `reply`, the run's reply as the turn-outcome report read it (`runReply` in
+   * src/turn-outcome.ts), and not the event's last assistant message: the event carries the
+   * context's messages, so a run that appended no reply of its own ends on an earlier run's
+   * (src/turn-end.ts), and that reply's WAITING line, refusal and words are none of this turn's.
+   */
+  const endClosedTurn = async (reply: unknown, context: SessionContext): Promise<void> => {
+    const reminderDue = await endTurn(context, () => phaseReminder.settleClosed(turnEndOf(reply)));
+    if (reminderDue !== true) return;
+    logger.warn(
+      "legion: no session_stop pass continued this turn (none ran, it was aborted, or the runner stopped waiting for it), so the phase reminder it earned is not sent",
+      { issue: claimSession.capability(context.sessionManager.getSessionId())?.issue }
+    );
   };
 
+  // Every turn this pane's claim ends, as the daemon counts them: `agent_end` is where the
+  // outcome is reported, and `session_stop` tells whether the run produced a reply of its own
+  // (`src/turn-outcome.ts`).
+  // The host does not await this handler and nothing of the turn waits on the report, but the
+  // report is awaited inside it all the same, so its failure is the handler's own promise rather
+  // than a floating one, and the reporter never rejects. What it reads of which runs a prompt of
+  // the daemon's started comes from that prompt's RPC `input`, below, and the next `agent_start`
+  // (the handler above), so that a turn no prompt ran is reported as one, for the daemon to judge
+  // from the report (dispatch://INFRA-4508's R4). The input handler changes nothing of the input.
+  pi.on("input", async (event, context) => {
+    turnOutcomes.inputArrived(context.sessionManager.getSessionId(), event);
+    return undefined;
+  });
+  pi.on("agent_end", async (event, context) => {
+    // Whether the host held a message to go on with at this end: a steered run's non-terminal end
+    // sets no `willContinue` and reads as this instead (`AgentEndEvent` in
+    // `@legion/pi-shared/pi-types`). This entry's first `agent_end` handler reads it, not this
+    // one, which runs once the stall watch's and the model fallback's have been awaited:
+    // `pendingAtEnd`, above, says why a read here could miss the message. That read still comes
+    // after what the runner does before it reaches this entry: a handler of another extension the
+    // runner reaches first runs before it and can await, and so can the runner's own wait for this
+    // entry's delivery turn while an earlier event of this entry is still being handled
+    // (`extensibility/extensions/runner.ts:2104-2116` at the pinned tag).
+    const pendingMessages = pendingAtEnd.has(event);
+    const sessionID = context.sessionManager.getSessionId();
+    // A subagent's run is no turn of this session's: it takes no mark off and sends no activity
+    // report.
+    const subagent = subagentEvent(context);
+    const run = subagent ? undefined : sessionRuns.get(sessionID);
+    const passReported = run !== undefined && reportingStopPasses.get(sessionID) === run;
+    if (!subagent) reportingStopPasses.delete(sessionID);
+    // An end that sets no `willContinue`, whether the host goes on with nothing or with a message
+    // it holds: a pass of this run that the runner stopped waiting for reports nothing once its
+    // await returns (`session_stop`, below).
+    if (run !== undefined && event.willContinue !== true) endedRuns.add(run);
+    // The host closed the turn — it goes on with nothing, holds no message, and waits on no
+    // background job's result, which starts the next run, or, where the wait ends with no wake,
+    // gets the pass the host deferred until then (an end that waits on one sets `willContinue`
+    // too, with `awaitingAsyncWork`) — and no pass reported it, nor the model fallback's handler
+    // (`reportingStopPasses` and `ladderReportedEnds`, above, say which end reports which turn).
+    // An end at which the host holds a message is no turn's end: the host starts a run for that
+    // message, and that run's end reports the turn, by its pass or here. The pinned host starts
+    // none after an interrupt-reason abort that left only follow-ups or held steers queued, which
+    // no Legion pane queues.
+    const closedWithNoPass =
+      !subagent &&
+      !passReported &&
+      !ladderReportedEnds.has(event) &&
+      event.willContinue !== true &&
+      !pendingMessages;
+    // With the line session_stop logs, this tells a turn the host closed with no session_stop
+    // pass from one whose pass ran. `closedWithNoPass` says that this end reports the turn, a turn
+    // that no `session_stop` pass reported: the map of which end reports which turn, above
+    // `reportingStopPasses`, says at which ends.
+    logger.debug("legion: a turn ended", {
+      willContinue: event.willContinue === true,
+      awaitingAsyncWork: event.awaitingAsyncWork === true,
+      pendingMessages,
+      closedWithNoPass,
+    });
+    // Side by side: the outcome's send is retried for as long as the daemon restarts, and the
+    // activity report waits on nothing of it. The outcome takes its place in the count before
+    // its first await, and reads the run's reply there (`runReply`): `endClosedTurn` settles a
+    // turn that no `session_stop` pass reported on that reply.
+    const outcome = turnOutcomes.report(sessionID, event);
+    await Promise.all([
+      outcome,
+      closedWithNoPass ? endClosedTurn(turnOutcomes.runReply(), context) : undefined,
+    ]);
+  });
+
+  // The run is about to settle with nothing left for the host to continue: a turn the daemon
+  // answers still owes work earns a reminder (src/phase-stall.ts), unless the provider refused
+  // the turn, which earns none of its own. The first reminder of a run comes back as the host's
+  // own continuation, one more turn of this same session; every one after it is a timer, so the
+  // run settles and the daemon sees the turn end (src/phase-reminder.ts).
+  pi.on("session_stop", async (event, context) => {
+    logger.debug("legion: session_stop ran", { aborted: event.signal.aborted });
+    const sessionID = context.sessionManager.getSessionId();
+    // The run this pass is of, read before its first await: the runner can stop waiting for the
+    // pass, and the host can end the run and start the next one, while it awaits.
+    const run = runOf(sessionID);
+    // Even an aborted stop pass identifies whether the run has its own reply. The run's end can
+    // carry an older reply in its transcript (`src/turn-end.ts`).
+    turnOutcomes.stopPassed(sessionID, event.last_assistant_message);
+    const fallbackSession = await modelFallbackSession(context);
+    if (fallbackSession) modelFallback.stopPassed(event.last_assistant_message);
+    // An aborted pass (an interrupt, a shutdown) reports nothing, so it leaves the turn unmarked
+    // and the turn's `agent_end` reports it.
+    if (event.signal.aborted) return undefined;
+    // A cyber_policy refusal climbs the ladder's next rung inside this same turn
+    // (src/cyber-policy-ladder.ts), and only a refusal of its last rung settles the turn here,
+    // which the reminder then leaves alone, as it leaves every refused turn. A rung reports
+    // nothing and leaves no mark: where the host takes the rung, the turn it continues into
+    // reports as it ends, and where it does not, the run's terminal `agent_end` reports the turn,
+    // by the model fallback's handler (`ladderReportedEnds`), or by the activity report's own
+    // where the ladder does not take that end for its rung's.
+    if (fallbackSession) {
+      const rung = await cyberPolicyLadder.settle(event, context);
+      if (rung !== undefined) return rung;
+    }
+    // The runner stops waiting for this handler on an abort of the pass and at its timeout, and
+    // the host then publishes the run's end, which this entry's `agent_end` reports as a turn
+    // closed with no pass (`reportingStopPasses`, above). A pass whose await returns after an
+    // abort, after an end of its run that set no `willContinue`, or after the next run began
+    // reports nothing and leaves no mark, so its turn is reported once, and a ladder that throws
+    // leaves the turn unmarked too.
+    if (event.signal.aborted || endedRuns.has(run) || sessionRuns.get(sessionID) !== run) {
+      return undefined;
+    }
+    reportingStopPasses.set(sessionID, run);
+    return settleTurn(event.last_assistant_message, context);
+  });
+
   // A successful `ready_for_update`: the worker has pushed what it wants kept and waits for the
-  // process its claim runs in to be replaced. Its phase stays open, and the reminder must not
-  // continue the turn it answered in — the work that continuation did would go with the pod, and
-  // the daemon would see no turn end.
+  // process its claim runs in to be replaced. The reminder must not continue the turn it answered
+  // in — the work that continuation did would go with the pod, and the daemon would see no turn
+  // end.
   const onUpdateAnswered = (context: SessionContext): void => {
-    if (phaseWorkerSession(context)) phaseReminder.apply({ kind: "update-answered" });
+    if (remindedSession(context)) phaseReminder.apply({ kind: "update-answered" });
   };
 
   const activateLegionTool = async (): Promise<void> => {
@@ -952,7 +1386,6 @@ export default function legionExtension(pi: PiApi): void {
           throw new Error("legion is available only to this session's registered claim");
         },
         controllerGrant: (sessionId) => controllerSession.mintGrant(sessionId),
-        onPhaseCompleted,
         onUpdateAnswered,
         // The pane's own environment: its workspace and issue; PATH's jj, the one its shell runs;
         // and the Dispatch pi-envoy's session reads (Oh My Pi's rule, in the same process), which
@@ -962,33 +1395,25 @@ export default function legionExtension(pi: PiApi): void {
             sessionConfigFile("omp", process.env),
             process.env,
             process.cwd(),
-            currentSessionID()
+            currentSessionID(),
+            PI_LEGION_USER_AGENT
           )(phase, role),
         branchHead: () => findPushedBranchHead({ env: process.env }),
-        resolveDocument: async (issue, reference) => {
-          // The file pi-envoy's session reads: Oh My Pi's rule, in the same process.
+        // The file pi-envoy's session reads: Oh My Pi's rule, in the same process.
+        dispatch: async () => {
           const config = activeDispatchSettings(
-            sessionDispatchSettings(sessionConfigFile("omp", process.env), process.env, {
-              cwd: process.cwd(),
-              session: currentSessionID,
-            }).dispatch
+            (
+              await sessionDispatchSettings(sessionConfigFile("omp", process.env), process.env, {
+                cwd: process.cwd(),
+                session: currentSessionID,
+              })
+            ).dispatch
           );
-          if (config === null) {
-            throw new Error(
-              `register_gate cannot look up document "${reference}" on ${issue}: this pane has no Dispatch configured; pass the document's id`
-            );
-          }
-          try {
-            return await resolveIssueDocumentId(
-              new DispatchClient(config.url, config.credential, fetch),
-              issue,
-              reference
-            );
-          } catch (error) {
-            throw new Error(
-              `register_gate could not look up document "${reference}" on ${issue} in Dispatch: ${messageFor(error)}`
-            );
-          }
+          return config === null
+            ? undefined
+            : new DispatchClient(config.url, config.credential, fetch, {
+                userAgent: PI_LEGION_USER_AGENT,
+              });
         },
       })
     );

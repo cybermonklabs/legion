@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -51,7 +52,7 @@ func (r *durableRig) bind(t *testing.T) *natsgo.Subscription {
 		t.Fatalf("bind %s: %v", r.durable, err)
 	}
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	if err := awaitDurableBound(context.Background(), r.client, r.durable, 25*time.Millisecond, 10*time.Second); err != nil {
+	if err := awaitDurableBound(context.Background(), clock.Real(), r.client, r.durable, 25*time.Millisecond, 10*time.Second); err != nil {
 		t.Fatalf("wait for %s bound: %v", r.durable, err)
 	}
 	return sub
@@ -152,6 +153,9 @@ func createdTwice(names []string, removed map[string]bool) string {
 // <durable>~<random> each, and never the fixed name. Its control is the fixed mode's own rebuild, which
 // the spy sees create the fixed name again after its removal.
 func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
+	// Not parallel: it holds a 50 ms wall-clock bound (createSpy.settled): the spy's callback must
+	// record every create the server answered within 50 ms of its flush, which the load of the
+	// parallel tests could make it miss.
 	t.Run("control: the fixed mode's rebuild", func(t *testing.T) {
 		r := newDurableRig(t, consumernames.ModeFixed)
 		spy, spyConn := spyOnCreates(t, r.uri)
@@ -194,6 +198,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 // control is a reader of the fixed name, which finds nothing: a reader left on it would report the
 // durable gone.
 func TestEveryReaderFindsTheCurrentName(t *testing.T) {
+	t.Parallel()
 	r := newDurableRig(t, consumernames.ModeFresh)
 	r.bind(t)
 	first := r.current(t)
@@ -217,7 +222,7 @@ func TestEveryReaderFindsTheCurrentName(t *testing.T) {
 	if err := durableProbe(ctx, r.client, r.durable); err != nil {
 		t.Fatalf("the probe of the bound current = %v, want nil", err)
 	}
-	if err := awaitDurableBound(ctx, r.client, r.durable, 25*time.Millisecond, 5*time.Second); err != nil {
+	if err := awaitDurableBound(ctx, clock.Real(), r.client, r.durable, 25*time.Millisecond, 5*time.Second); err != nil {
 		t.Fatalf("the bound wait = %v, want the current bound", err)
 	}
 	consumers, err := bus.ConnectSessionConsumers([]string{r.uri}, 0, nil, bus.WithConsumerNames(consumernames.ModeFresh))

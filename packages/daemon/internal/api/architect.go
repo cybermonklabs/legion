@@ -35,12 +35,23 @@ type EmptyResponse struct{}
 // gates one step alone may leave out; the deployment's list says which steps it takes, with
 // criteria beside a list that names spec and not criteria (registeredStep), and each step binds
 // to a document of its own (gateRegister).
+//
+// BasisArtifactID, BasisVersion and Reason name a basis: the same step's document of an ancestor on
+// the issue's Dispatch child_of chain, at its latest version, where Dispatch reports a person's
+// approval standing for that version, whatever version the person approved (R5 of
+// dispatch://INFRA-6065), or where an open approval request asks a person to approve it, and the
+// architect's reason, which the daemon posts on the issue (dispatch://INFRA-3320, R1). The three
+// come together or not at all (refuseBasisInput), and the daemon checks the basis against what
+// Dispatch shows before it records it (registrationBasis).
 type GateRegisterRequest struct {
-	GrantID    string            `json:"grantId"`
-	Issue      string            `json:"issue"`
-	ArtifactID string            `json:"artifactId"`
-	Version    int               `json:"version"`
-	Step       record.DesignStep `json:"step,omitempty"`
+	GrantID         string            `json:"grantId"`
+	Issue           string            `json:"issue"`
+	ArtifactID      string            `json:"artifactId"`
+	Version         int               `json:"version"`
+	Step            record.DesignStep `json:"step,omitempty"`
+	BasisArtifactID string            `json:"basisArtifactId,omitempty"`
+	BasisVersion    int               `json:"basisVersion,omitempty"`
+	Reason          string            `json:"reason,omitempty"`
 }
 
 // GateRegisterResponse confirms the gate registration fact committed.
@@ -331,27 +342,30 @@ func requestFactID(route string) string {
 // applyFact applies one fact of a fact route and answers the empty object every fact route
 // answers (AnswerEmptyObject), or the refusal the workflow committed.
 func (s *server) applyFact(w http.ResponseWriter, r *http.Request, eventID string, fact intake.Fact, response any) {
-	s.applyFactAnswering(w, r, eventID, fact, AnswerEmptyObject, response)
+	if s.factTaken(w, r, eventID, fact) {
+		s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, response)
+	}
 }
 
-// applyFactAnswering is applyFact for a route whose answer is not the empty object: response is
-// written as the answer id names (register_plan's AnswerPlanRegister), so the route's body is
-// shaped and recorded as that answer and not as the empty object.
-func (s *server) applyFactAnswering(w http.ResponseWriter, r *http.Request, eventID string, fact intake.Fact, id AnswerID, response any) {
+// factTaken applies one fact of a fact route and says whether the workflow took it, or writes the
+// failure of the apply or the refusal the workflow committed and answers false. A route whose
+// answer is not the empty object, register_plan's (AnswerPlanRegister), reads what it answers once
+// the fact is taken and writes that itself.
+func (s *server) factTaken(w http.ResponseWriter, r *http.Request, eventID string, fact intake.Fact) bool {
 	if s.pool == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACTS_UNAVAILABLE", "fact intake is unavailable")
-		return
+		return false
 	}
 	result, err := s.apply(r.Context(), "api", eventID, fact)
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply fact")
-		return
+		return false
 	}
 	if result.Refusal != nil {
 		s.writeRefusal(w, r, result.Refusal)
-		return
+		return false
 	}
-	s.writeAnswer(w, r, id, http.StatusOK, response)
+	return true
 }
 
 func (s *server) gateRegister(w http.ResponseWriter, r *http.Request) {
@@ -375,6 +389,9 @@ func (s *server) gateRegister(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_VERSION", "version must be positive")
 		return
 	}
+	if s.refuseBasisInput(w, r, req) {
+		return
+	}
 	artifactID := strings.ToLower(req.ArtifactID)
 	grant, recorded, ok := s.architectForIssue(w, r, req.GrantID, req.Issue)
 	// The gate is the tree root's: its opening lets each issue of the whole tree start its task's
@@ -386,12 +403,16 @@ func (s *server) gateRegister(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// The issue's event sequence is read before the approval, so every review that read does not
-	// show has a later sequence: a review the gate applies after this read places after it.
-	since, ok := s.issueSequence(w, r, req.Issue)
+	// The issue is read before the approval, so every review that read does not show has a later
+	// event sequence: a review the gate applies after this read places after it. The same read
+	// names the issue's parent, which a basis and the view fact walk up from. The read's own time
+	// is taken before the approval too, so the verdict it carries is marked no earlier than the
+	// moment Dispatch gave it.
+	root, ok := s.gateIssue(w, r, req.Issue)
 	if !ok {
 		return
 	}
+	since, readAt := root.LastSeq, time.Now().UTC()
 	approval, ok := s.documentOfIssue(w, r, artifactID, req.Issue, "register_gate")
 	if !ok {
 		return
@@ -419,25 +440,104 @@ func (s *server) gateRegister(w http.ResponseWriter, r *http.Request) {
 	// and every act Dispatch records after the read carries a later sequence. The approval request
 	// the read found open, and whose turn it waits on, travel with it too, for the registration to
 	// mirror.
-	changes, reason := approval.ChangesRequestedLatest()
-	fact := intake.GateRegistered{Issue: req.Issue, Step: step, ArtifactID: artifactID, Version: req.Version, ApprovedVersion: approval.ApprovedLatest(),
-		ChangesRequestedVersion: changes, ChangesReason: reason, ReviewedBy: approval.LatestReviewer(),
+	//
+	// What the read records is the one rule the gate seed applies too (intake.ReadApproval), so the
+	// two record the same of one Dispatch body: with a Dispatch that sends digest_owed, the
+	// approval Dispatch shows at the version the person approved, which can be below the latest,
+	// with its reviewer, also while the digest is owed (R3 of dispatch://INFRA-6065), and, where
+	// no digest is owed, the verdict at the latest version, marked by the read: the root's sequence
+	// and the read's own time, each raised to the review's where Dispatch's runs ahead, so no review
+	// the read shows is marked after the verdict it gave (registeredVerdict in the workflow).
+	read := intake.ReadApproval(approval, since, readAt, false)
+	fact := intake.GateRegistered{Issue: req.Issue, Step: step, ArtifactID: artifactID, Version: req.Version, ReviewedBy: read.Actor,
 		DispatchVersion: approval.LatestVersion, Since: record.EventMark{Seq: since},
 		RequestAsk: approval.AskID, RequestWaitsOnAgent: approval.AskID != "" && approval.WaitingOn == "agent",
+		DigestOwed: read.DigestOwed, Verdict: read.Verdict, VerdictMark: read.VerdictMark, CurrentSHA256: read.CurrentSHA256,
 		By: grant.Claim, Generation: recorded.Generation}
-	review := record.EventMark{Seq: approval.Seq, At: approval.At}
-	if changes != 0 {
-		fact.ChangesRequestedMark = review
+	switch read.Kind {
+	case intake.DispatchArtifactApproved:
+		fact.ApprovedVersion, fact.ApprovedMark = read.Version, read.Mark
+	case intake.DispatchArtifactChangesRequested:
+		fact.ChangesRequestedVersion, fact.ChangesReason, fact.ChangesRequestedMark = read.Version, read.Reason, read.Mark
 	}
-	if fact.ApprovedVersion != 0 {
-		fact.ApprovedMark = review
+	// A basis is checked against everything Dispatch shows of it and of the root, and recorded with
+	// the registration, or the call is refused and records nothing. Every registration of the spec
+	// step records the view fact (R4): on a basis, the ancestor it rests on, which the basis check
+	// read the root as a view on; otherwise whatever viewFact reads.
+	if req.basisNamed() {
+		if fact.Basis, ok = s.registrationBasis(w, r, grant, req, step, root, artifactID, approval); !ok {
+			return
+		}
+	}
+	switch {
+	case step != record.DesignStepSpec:
+	case fact.Basis != nil:
+		fact.ViewOf = fact.Basis.Issue
+	default:
+		if fact.ViewOf, ok = s.viewFact(w, r, root); !ok {
+			return
+		}
 	}
 	// A re-admitted root's architect registers its spec again, often at the same version: each
 	// generation's registration is its own fact. The fact's id names the read as well as the
 	// version: a second registration at one version carries what Dispatch showed when it ran, so a
 	// retry of one read stays one fact while a new read — a review or a version since — is a new
-	// fact the handlers see.
-	s.applyFact(w, r, fmt.Sprintf("gate:%s:%d:%s:%s:%d:%d", req.Issue, recorded.Generation, step, artifactID, req.Version, since), fact, GateRegisterResponse{})
+	// fact the handlers see. It names what the read found of Dispatch's hash gate as well
+	// (dispatch.Approval.DigestFound), so a read whose only change is the digest Dispatch filled
+	// since is a new fact, while a read of a Dispatch that sends no digest field keeps the id it
+	// always had. The
+	// ancestor's document is read too, and moves on no event of the root's, so the id names what
+	// was read of it: the basis document, its version and the request a pending basis waits on,
+	// and the ancestor the view fact names. A registration with no basis
+	// after one with a basis at the same version and sequence is a new fact, not a duplicate that
+	// answers 200 and changes nothing. The record is read as well: the id names how many times the
+	// step's basis has moved (record.DesignGate.BasisMoves, stepBasisMoves), so a call made
+	// again over a step whose basis a registration has moved since, as a registration with no basis
+	// over a step a pending basis left waiting, or one on that pending basis again after the wait
+	// ended, is a new fact the handlers apply, while a call made again over a step whose basis its
+	// first attempt left as it was stays one.
+	var basisMoves int
+	if basisMoves, ok = s.stepBasisMoves(w, r, req.Issue, step); !ok {
+		return
+	}
+	id := fmt.Sprintf("gate:%s:%d:%s:%s:%d:%d", req.Issue, recorded.Generation, step, artifactID, req.Version, since) + approval.DigestFound()
+	if fact.Basis != nil {
+		id += fmt.Sprintf(":basis:%s:%d", fact.Basis.ArtifactID, fact.Basis.Version)
+		if fact.Basis.Pending != nil {
+			id += ":pending:" + fact.Basis.Pending.Ask
+		}
+	}
+	if fact.ViewOf != "" {
+		id += ":view-of:" + fact.ViewOf
+	}
+	if basisMoves > 0 {
+		id += fmt.Sprintf(":basis-moves:%d", basisMoves)
+	}
+	if s.gateRead != nil {
+		s.gateRead(r.Context(), req.Issue)
+	}
+	s.applyFact(w, r, id, fact, GateRegisterResponse{})
+}
+
+// stepBasisMoves is how many times the basis of step of issue has moved in its generation, as
+// the record shows it now (record.DesignGate.BasisMoves), zero for a step with no row, which a
+// register_gate fact's id names (gateRegister). A failed read refuses the call with
+// RECORD_UNAVAILABLE and records nothing.
+func (s *server) stepBasisMoves(w http.ResponseWriter, r *http.Request, issue string, step record.DesignStep) (int, bool) {
+	if s.pool == nil || s.records == nil {
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the design gate of "+issue)
+		return 0, false
+	}
+	var moves int
+	if err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		gates, err := s.records.GatesOf(ctx, tx, issue)
+		moves = gates[step].BasisMoves
+		return err
+	}); err != nil {
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the design gate of "+issue)
+		return 0, false
+	}
+	return moves, true
 }
 
 // registeredStep is the design-gate step a registration records, from the step the call named and
@@ -477,37 +577,45 @@ func stepNames(steps []record.DesignStep) string {
 	return strings.Join(record.StepNames(steps), ", ")
 }
 
-// stepDocument says whether document is the one the step records of its issue: the issue's
+// stepDocument says whether document is the one the step records of its issue (stepRecords).
+func stepDocument(step record.DesignStep, document dispatch.Approval) bool {
+	return stepRecords(step, document.Primary, document.Role, document.Slug)
+}
+
+// stepRecords says whether a document that is its issue's primary document or not (primary),
+// plays role beside it and is filed under slug is the one step records of its issue: the issue's
 // primary document for spec, its Verification document for criteria, and its decisions document
-// for decisions.
+// for decisions. It is the one statement of that binding, which a registration's document
+// (stepDocument) and the parts a view is read by (documentPart) both read.
 //
 // A decisions document stored before Dispatch knew the role carries none, so its slug answers for
 // it: that is what lets Dispatch and the daemon of this release deploy in either order.
-func stepDocument(step record.DesignStep, document dispatch.Approval) bool {
+func stepRecords(step record.DesignStep, primary bool, role, slug string) bool {
 	switch step {
 	case record.DesignStepSpec:
-		return document.Primary
+		return primary
 	case record.DesignStepCriteria:
-		return document.Role == dispatch.ArtifactRoleVerification
+		return role == dispatch.ArtifactRoleVerification
 	case record.DesignStepDecisions:
-		return document.Role == dispatch.ArtifactRoleDecisions || document.Slug == dispatch.DecisionsSlug
+		return role == dispatch.ArtifactRoleDecisions || slug == dispatch.DecisionsSlug
 	}
 	return false
 }
 
-// issueSequence reads the issue's latest Dispatch event sequence. A failed read records nothing,
-// so the architect's register_gate retries.
-func (s *server) issueSequence(w http.ResponseWriter, r *http.Request, issue string) (int64, bool) {
+// gateIssue reads the issue a registration is for as Dispatch shows it: its latest event sequence,
+// its parent and its documents. A failed read records nothing, so the architect's register_gate
+// retries.
+func (s *server) gateIssue(w http.ResponseWriter, r *http.Request, issue string) (dispatch.Issue, bool) {
 	if s.dispatch == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
-		return 0, false
+		return dispatch.Issue{}, false
 	}
 	current, err := s.dispatch.GetIssue(r.Context(), issue)
 	if err != nil {
-		s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_FAILED", fmt.Sprintf("Dispatch read of %s failed; retry register_gate", issue))
-		return 0, false
+		s.refuseFailedRead(w, r, &readFailure{what: issue, err: err})
+		return dispatch.Issue{}, false
 	}
-	return current.LastSeq, true
+	return current, true
 }
 
 // documentOfIssue refuses a document the issue does not carry, as the shipped daemon does: an
@@ -525,7 +633,7 @@ func (s *server) documentOfIssue(w http.ResponseWriter, r *http.Request, artifac
 		s.writeFailure(w, r, http.StatusNotFound, "ARTIFACT_NOT_ON_ISSUE", fmt.Sprintf("%s is not a document of %s", artifactID, issue))
 		return dispatch.Approval{}, false
 	case err != nil:
-		s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_FAILED", fmt.Sprintf("Dispatch read of %s failed; retry %s", artifactID, operation))
+		s.refuseDispatchRead(w, r, artifactID, operation)
 		return dispatch.Approval{}, false
 	}
 	return approval, true
@@ -1365,7 +1473,11 @@ func recordedOutside(tree string, children []releasedChild) []intake.AdoptedChil
 // architect's on an issue it owns (architectOwns, as sign_off), named by the request, from
 // accepting. The workflow decides whether the requester runs the phase (BACKWARD_REFUSED), so a
 // move it applies ends the requester's own step — the worker's phase, or accepting, the owning
-// architect's — which apply waits for the requester's stream before.
+// architect's — which apply waits for the requester's stream before. A phase worker's move carries
+// the entry its claim serves (intake.BackwardMove.PhaseEntry), which the workflow holds to the
+// worker's phases row under the fact's lock, since the phase can be handed to the role again
+// between the turn's decision and the fact; an architect's carries the run of accepting its read
+// found (intake.BackwardMove.Entry), which the workflow holds to the run that stands.
 func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 	var req PhaseBackwardRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
@@ -1412,8 +1524,12 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusBadRequest, "ISSUE_NOT_GRANTS", fmt.Sprintf("a phase worker moves only its own issue %s, not %s", grant.Issue, req.Issue))
 		return
 	}
+	var entry int64
+	if machine, running := s.supervisor.Machine(grant.Claim); running {
+		entry = machine.Claim().ServingEntry()
+	}
 	s.applyFact(w, r, requestFactID("phase/backward"),
-		intake.BackwardMove{Issue: grant.Issue, Requester: grant.Role, To: req.To, Reason: req.Reason}, PhaseBackwardResponse{})
+		intake.BackwardMove{Issue: grant.Issue, Requester: grant.Role, To: req.To, Reason: req.Reason, PhaseEntry: entry}, PhaseBackwardResponse{})
 }
 
 func (s *server) phaseRetry(w http.ResponseWriter, r *http.Request) {

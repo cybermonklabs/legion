@@ -17,11 +17,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 )
 
-// TestEveryBackfillBatchTakesTheStoreLockOrder is the backfill's half of the check
-// c-lock-order for the three batches backfill_fence_test.go does not prove: writeBlockRefBatch,
-// writeCommentBatch and writeRoleBatch, three of the store write call sites graphstore's
-// TestEveryStoreWriteCallSiteIsListed lists. graphstore's TestEveryStoreWriteTakesOneLockOrder
-// cannot run them, since this package imports graphstore.
+// TestEveryBackfillBatchTakesTheStoreLockOrder is the backfill's half of the check c-lock-order
+// for the batches backfill_fence_test.go and
+// TestTheBlockBatchTakesEveryOwnerRowBeforeAnyFenceRow do not prove: writeBlockRefBatch,
+// writeCommentBatch, writeRoleBatch and writeSessionBatch, and the two batches of the passes over
+// the project of every node, writeObjectBatch and writeScopeBatch (projects_lock_steps_test.go),
+// each a store write call site graphstore's TestEveryStoreWriteCallSiteIsListed lists.
+// graphstore's TestEveryStoreWriteTakesOneLockOrder cannot run them, since this package imports
+// graphstore.
 //
 // Each subtest seeds the rows one batch writes from, then holds, each in a transaction of its own,
 // a row of every step the batch takes and a row of every step it does not take, and runs the real
@@ -35,9 +38,12 @@ import (
 // then reads what the run wrote, so the run it followed is the one that committed.
 func TestEveryBackfillBatchTakesTheStoreLockOrder(t *testing.T) {
 	t.Run("writeBlockRefBatch takes the owner row, the fence, its block_refs rows, then the tuple append, and no node row", requireTheBlockRefBatchLockOrder)
-	t.Run("writeCommentBatch takes no owner row, then every node row ascending, then the tuple append and the comments rows", requireTheCommentBatchLockOrder)
+	t.Run("writeCommentBatch takes its comments' owner rows, then every node row ascending, then the tuple append and the comments rows", requireTheCommentBatchLockOrder)
 	t.Run("writeRoleBatch takes no owner row, then its node rows ascending and the part_of tuple", requireTheRoleBatchLockOrder)
 	t.Run("writeSessionBatch takes no owner row, then its node rows ascending", requireTheSessionBatchLockOrder)
+	t.Run("writeObjectBatch takes its documents' owner locks in ascending owner key, then each run's node rows ascending and its tuples, and no event", requireTheObjectBatchLockOrder)
+	t.Run("writeScopeBatch over block nodes takes the owner lock, the fence, then the node rows ascending and the project tuple, and no projection row", requireTheBlockScopeBatchLockOrder)
+	t.Run("writeScopeBatch over a comment node takes no owner lock and no fence, then the node row and the project tuple", requireTheCommentScopeBatchLockOrder)
 }
 
 // requireTheBlockRefBatchLockOrder holds writeBlockRefBatch to its steps. The batch is one of the
@@ -438,68 +444,29 @@ func holdWrite(t *testing.T, database *store.Store, hold *lockstep.Hold, nodes [
 	return hold
 }
 
-// followTheBackfill runs Backfill on a connection of its own while holds hold their rows, lets go
-// of each hold the run's backend queues behind, one at a time, holds the order the run queued
-// behind them in to the store's lock order (lockstep.RequireTheStoreLockOrder), and answers the
-// run's report. A statement waits on one lock at a time, so a run queued behind two holds at once
-// is a failure of the test's own reading, and a run that queues behind none and does not answer
-// is waiting on something the test does not hold. The order is read before a failed run fails the
-// test, since a batch that takes a step too early can fail on it: a projection row written before
-// its node is refused by the foreign key, and the order is what names the step.
+// followTheBackfill runs Backfill on a connection of its own while holds hold their rows, follows
+// the run through them with lockstep.Follow, whose doc says what it holds the run to, and answers
+// the run's report once Follow returns. Follow reads the order the run queued in before a failed
+// run fails the test, since a batch that takes a step too early can fail on it: a projection row
+// written before its node is refused by the foreign key, and the order is what names the step.
+//
+// The run's own pool is closed by a cleanup startBackfill registered, which waits for the run's
+// connection. Follow's cleanup, registered after it, runs before it and lets go of every hold, so a
+// failure never leaves that close waiting on a run queued behind a hold.
 func followTheBackfill(t *testing.T, database *store.Store, batch string, holds []*lockstep.Hold) BackfillReport {
 	t.Helper()
-	ctx := context.Background()
 	pid, answered := startBackfill(t, database)
-	// The run's own pool is closed by a cleanup startBackfill registered, which waits for the run's
-	// connection; this one runs before it and lets go of every hold, so a failure never leaves that
-	// close waiting on a run queued behind a hold.
-	t.Cleanup(func() {
-		for _, hold := range holds {
-			hold.Release()
-		}
-	})
-	var queued []*lockstep.Hold
-	deadline := time.Now().Add(lockstep.Wait)
-	for {
-		select {
-		case answer := <-answered:
-			lockstep.RequireTheStoreLockOrder(t, batch, holds, queued)
-			if answer.err != nil {
-				t.Fatalf("the backfill failed after %s queued behind %s: %v", batch, lockstep.HoldNames(queued), answer.err)
-			}
-			storetest.RequireNoMarkedCause(t, database, "the backfill's "+batch)
-			return answer.report
-		default:
-		}
-		var behind []*lockstep.Hold
-		for _, hold := range holds {
-			if hold.Released() {
-				continue
-			}
-			waits, err := storetest.QueuedBehind(ctx, hold.Tx, pid)
-			if err != nil {
-				t.Fatalf("read what %s waits on: %v", batch, err)
-			}
-			if waits {
-				behind = append(behind, hold)
-			}
-		}
-		switch len(behind) {
-		case 0:
-			if time.Now().After(deadline) {
-				t.Fatalf("%s queued behind none of the holds still held and the backfill did not answer within %s (it queued behind %s so far)",
-					batch, lockstep.Wait, lockstep.HoldNames(queued))
-			}
-			time.Sleep(2 * time.Millisecond)
-		case 1:
-			lockstep.RequireStoppedAt(t, ctx, database, pid, batch, behind[0])
-			queued = append(queued, behind[0])
-			behind[0].Release()
-			deadline = time.Now().Add(lockstep.Wait)
-		default:
-			t.Fatalf("%s queued behind %d holds at once (%s), which one statement cannot do", batch, len(behind), lockstep.HoldNames(behind))
-		}
-	}
+	// Follow takes the run's error alone, so the report is kept here. It is written before the
+	// error is sent, and read only after Follow has received that error and returned.
+	done := make(chan error, 1)
+	var report BackfillReport
+	go func() {
+		answer := <-answered
+		report = answer.report
+		done <- answer.err
+	}()
+	lockstep.Follow(t, database, "the backfill's "+batch, pid, done, holds)
+	return report
 }
 
 // reportedKind is one kind's line of a backfill report.

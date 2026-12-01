@@ -7,19 +7,21 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func newSchemaRepairService(database *store.Store) *Service {
 	return New(Deps{
-		Store:     database,
-		Events:    events.NewBroker(),
-		ServerURL: "https://dispatch.example",
-		Settle:    20 * time.Millisecond,
+		Store:   database,
+		Events:  events.NewBroker(),
+		Origins: testOrigins,
+		Settle:  20 * time.Millisecond,
 	})
 }
 
@@ -33,6 +35,7 @@ func writeSchemaInvalidElement(t *testing.T, service *Service, artifactID string
 // A crafted client can persist a tree outside the Proof schema. After a restart, replacing that
 // document from markdown repairs it instead of leaving every replacement permanently refused.
 func TestStoredTreeOutsideSchemaIsRepairedByReplacementAfterRestart(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First\n")
 	first := newSchemaRepairService(database)
@@ -41,13 +44,13 @@ func TestStoredTreeOutsideSchemaIsRepairedByReplacementAfterRestart(t *testing.T
 	if _, err := first.Text(context.Background(), artifactID); !errors.Is(err, ErrDocSchema) {
 		t.Fatalf("read crafted tree: %v, want ErrDocSchema", err)
 	}
-	if err := first.Shutdown(context.Background()); err != nil {
+	if err := docstest.Shutdown(t, context.Background(), first); err != nil {
 		t.Fatalf("shutdown first service: %v", err)
 	}
 
 	second := newSchemaRepairService(database)
-	t.Cleanup(func() {
-		if err := second.Shutdown(context.Background()); err != nil {
+	testcleanup.Add(t, func() {
+		if err := docstest.Shutdown(t, context.Background(), second); err != nil {
 			t.Errorf("shutdown second service: %v", err)
 		}
 	})
@@ -60,13 +63,13 @@ func TestStoredTreeOutsideSchemaIsRepairedByReplacementAfterRestart(t *testing.T
 	if text, err := second.Text(context.Background(), artifactID); err != nil || text != "repaired\n" {
 		t.Fatalf("read repaired document: %q (%v), want repaired markdown", text, err)
 	}
-	if err := second.Shutdown(context.Background()); err != nil {
+	if err := docstest.Shutdown(t, context.Background(), second); err != nil {
 		t.Fatalf("shutdown repaired service: %v", err)
 	}
 
 	third := newSchemaRepairService(database)
-	t.Cleanup(func() {
-		if err := third.Shutdown(context.Background()); err != nil {
+	testcleanup.Add(t, func() {
+		if err := docstest.Shutdown(t, context.Background(), third); err != nil {
 			t.Errorf("shutdown third service: %v", err)
 		}
 	})
@@ -81,18 +84,19 @@ func TestStoredTreeOutsideSchemaIsRepairedByReplacementAfterRestart(t *testing.T
 // unreadable document is left as it was; the repair that names none, the only way to fix such a
 // document, is taken after it.
 func TestSchemaRepairRefusesAReplacementThatNamesAToken(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First\n")
 	first := newSchemaRepairService(database)
 	seedServiceText(t, first, artifactID, "before\n")
 	writeSchemaInvalidElement(t, first, artifactID)
-	if err := first.Shutdown(context.Background()); err != nil {
+	if err := docstest.Shutdown(t, context.Background(), first); err != nil {
 		t.Fatalf("shutdown first service: %v", err)
 	}
 
 	second := newSchemaRepairService(database)
-	t.Cleanup(func() {
-		if err := second.Shutdown(context.Background()); err != nil {
+	testcleanup.Add(t, func() {
+		if err := docstest.Shutdown(t, context.Background(), second); err != nil {
 			t.Errorf("shutdown second service: %v", err)
 		}
 	})
@@ -115,6 +119,7 @@ func TestSchemaRepairRefusesAReplacementThatNamesAToken(t *testing.T) {
 // A repair has no readable previous tree to compare, so it preserves every open ask by its stored
 // block ID and refuses a replacement that drops one.
 func TestSchemaRepairKeepsOpenAskBlocks(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "")
 	first := newSchemaRepairService(database)
@@ -128,13 +133,13 @@ func TestSchemaRepairKeepsOpenAskBlocks(t *testing.T) {
 		t.Fatalf("read open ask: %v", err)
 	}
 	writeSchemaInvalidElement(t, first, artifactID)
-	if err := first.Shutdown(context.Background()); err != nil {
+	if err := docstest.Shutdown(t, context.Background(), first); err != nil {
 		t.Fatalf("shutdown first service: %v", err)
 	}
 
 	second := newSchemaRepairService(database)
-	t.Cleanup(func() {
-		if err := second.Shutdown(context.Background()); err != nil {
+	testcleanup.Add(t, func() {
+		if err := docstest.Shutdown(t, context.Background(), second); err != nil {
 			t.Errorf("shutdown second service: %v", err)
 		}
 	})
@@ -160,6 +165,7 @@ func TestSchemaRepairKeepsOpenAskBlocks(t *testing.T) {
 // given only a list is refused, and the unreadable document stays as it was rather than taking
 // an ask block the browser editor would drop.
 func TestSchemaRepairRefusesAnAskBlockTheContentRuleRefuses(t *testing.T) {
+	t.Parallel()
 	const broken = ":::ask{#ask-broken}\n- only a list\n- no question\n:::\n"
 	for _, test := range []struct {
 		name       string
@@ -169,11 +175,12 @@ func TestSchemaRepairRefusesAnAskBlockTheContentRuleRefuses(t *testing.T) {
 		{"repairing an unreadable document", true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			database := storetest.Open(t)
 			artifactID := createDocument(t, database, "")
 			service := newSchemaRepairService(database)
-			t.Cleanup(func() {
-				if err := service.Shutdown(context.Background()); err != nil {
+			testcleanup.Add(t, func() {
+				if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 					t.Errorf("shutdown document service: %v", err)
 				}
 			})
@@ -202,14 +209,15 @@ func TestSchemaRepairRefusesAnAskBlockTheContentRuleRefuses(t *testing.T) {
 // whose empty first paragraph precedes a heading has no markdown representation the browser reads
 // back as a task. It remains repairable instead of failing room creation.
 func TestStoredRenderOnlySchemaViolationLoadsForRepair(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "")
 	if err := AppendRenderOnlySchemaViolationForTest(context.Background(), database, artifactID); err != nil {
 		t.Fatal(err)
 	}
 	service := newSchemaRepairService(database)
-	t.Cleanup(func() {
-		if err := service.Shutdown(context.Background()); err != nil {
+	testcleanup.Add(t, func() {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown render-only service: %v", err)
 		}
 	})
@@ -234,6 +242,7 @@ func TestStoredRenderOnlySchemaViolationLoadsForRepair(t *testing.T) {
 			return err
 		}},
 	} {
+		// One after another: the reads share one service, and each reads that nothing was cached.
 		t.Run("cold/"+read.name, func(t *testing.T) {
 			if err := read.read(); !errors.Is(err, ErrDocOutsideSchema) {
 				t.Fatalf("cold read render-only violation: %v, want ErrDocOutsideSchema", err)

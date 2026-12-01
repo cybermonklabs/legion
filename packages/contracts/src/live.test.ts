@@ -55,7 +55,6 @@ import {
 // and DeliveryLive* contract key for key: each list below must name every key of its type, or the
 // type check fails, so a key the contract gains or loses fails here until the server matches it.
 
-/** `list`, which must hold every member of U. */
 function allOf<U extends string>() {
   return <const L extends readonly U[]>(
     list: L & ([Exclude<U, L[number]>] extends [never] ? unknown : never)
@@ -81,8 +80,6 @@ const DELTA_KEYS = allOf<keyof DeliveryLiveDelta>()([
   "counts",
   "revs",
 ]);
-/** Every frame Dispatch sends, by its type, with the keys it carries: a frame type without a row,
- *  or a row naming a key its type lacks or missing one it has, fails the type check. */
 const SERVER_FRAME_KEYS = {
   snapshot: SNAPSHOT_KEYS,
   delta: DELTA_KEYS,
@@ -94,7 +91,6 @@ const SERVER_FRAME_KEYS = {
   error: allOf<keyof LiveError>()(["type", "sub", "code", "message"]),
   heartbeat: allOf<keyof LiveHeartbeat>()(["type"]),
 } satisfies Record<LiveServerFrame["type"], readonly string[]>;
-/** Every frame a page sends, by its type, with the keys it carries. */
 const CLIENT_FRAME_KEYS = {
   subscribe: allOf<keyof LiveSubscribe>()(["type", "sub", "view", "resume"]),
   unsubscribe: allOf<keyof LiveUnsubscribe>()(["type", "sub"]),
@@ -104,6 +100,7 @@ const VIEW_KINDS = allOf<LiveView["kind"]>()([
   "measures",
   "pipeline",
   "legion",
+  "legion_issue",
   "events",
   "agent",
 ]);
@@ -112,7 +109,6 @@ const EVENTS_RESUME_KEYS = allOf<keyof EventsLiveResume>()(["since"]);
 const AGENT_EVENTS = allOf<LiveAgentFrame["event"]>()(["responder", "replay", "frame"]);
 const RESPONDER_KEYS = allOf<keyof AgentStreamResponder>()(["v", "responding"]);
 const ENDED_REASONS = allOf<LiveEnded["reason"]>()(["behind", "dropped"]);
-/** Every key of the event an event frame carries. */
 const EVENT_KEYS = allOf<keyof DispatchEvent>()([
   "id",
   "issue_key",
@@ -172,7 +168,6 @@ const REVISION = /^[0-9a-f]{16}$/;
 const sorted = (keys: readonly string[]) => [...keys].sort();
 const keysOf = (value: object) => sorted(Object.keys(value));
 
-/** Every leaf of a revisions section, `depth` levels of keys deep. */
 function leaves(section: unknown, depth: number): unknown[] {
   if (depth === 0) return [section];
   return Object.values(section as Record<string, unknown>).flatMap((value) =>
@@ -225,7 +220,6 @@ test("a delta frame carries lists by id, maps by key, counts two levels deep, an
   for (const count of leaves(delta.counts, 3)) {
     expect(count === null || Number.isInteger(count)).toBe(true);
   }
-  // This fixture's change moves at least one of each, so every section is exercised.
   expect(delta.maps.issue_titles).toEqual({ "ACME-2": null });
   // octocat's count holds at 2 (#1 left, #4 merged), so only hubot's, which fell to none, is sent.
   expect(delta.counts.facet_counts.author).toEqual({ hubot: null });
@@ -252,7 +246,7 @@ test("an error frame names its code and its message", () => {
     sub: "timeline-1",
     code: "DELIVERY_NOT_CONFIGURED",
     message:
-      "delivery is not configured; set delivery_settings through PUT /api/v1/settings/delivery",
+      "delivery is not configured; set delivery_settings through PUT /api/v2/settings/delivery",
   });
 });
 

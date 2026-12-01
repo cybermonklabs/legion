@@ -22,7 +22,7 @@ func TestAnEndedOpenLeavesAReaderFreeToClose(t *testing.T) {
 	cutover(t, pool, consumernames.CutoverDone)
 	js, _, _ := freshJetStream(t)
 	spec := freshSpec(t, &lockedBuffer{}, js)
-	d, err := newDurableNames(js, pool, spec)
+	d, err := newDurableNames(js, pool, spec, &remadeFailures{})
 	if err != nil {
 		t.Fatalf("the daemon's creator: %v", err)
 	}

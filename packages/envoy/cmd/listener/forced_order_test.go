@@ -24,10 +24,11 @@ import (
 // forced-order family), on the hooked server (scripts/forced-order.sh), on each of the plan's
 // topologies (forcedorder.Topologies): the start's bind and the monitor's rebuild, each after the
 // server removed the durable while its state write was held. In the fixed mode the durable is
-// created again under its one name, at deliver policy all, and the late write gives it the removed
-// one's state: every message it was created to deliver marked delivered and pending, none of which
-// it delivers within the ack wait. In the fresh mode it gets a name of its own. Each row runs the
-// raw same-name control first.
+// created again under its one name, at deliver policy new (ensureFixedDurable), so it delivers none
+// of the messages stored before its create, and the late write gives it the removed one's state as
+// well: the removed one's messages marked delivered and pending, none of which it delivers within
+// the ack wait. In the fresh mode it gets a name of its own. Each row runs the raw same-name
+// control first.
 
 const (
 	durableMessages = 30
@@ -231,8 +232,9 @@ func (r *durableForcedRig) createAfterTheHeldWrite(t *testing.T, held forcedorde
 }
 
 // requireListenerDelivered fails t unless got holds every message after the acked ones: a durable
-// created again at deliver policy all, or at its record's start, delivers earlier ones again, which
-// the listener's delivery handles, and missing one is what the row refuses.
+// created again at its record's start delivers earlier ones again, which the listener's delivery
+// handles, and missing one is what the row refuses. The fixed mode's, created again at deliver
+// policy new, delivers nothing stored before it.
 func requireListenerDelivered(t *testing.T, got, want []uint64, what string) {
 	t.Helper()
 	if len(want) == 0 {
@@ -249,6 +251,10 @@ func requireListenerDelivered(t *testing.T, got, want []uint64, what string) {
 // finds the durable gone, the bind creates it again, and the bound wait sees it bound. The removed
 // durable's held write must not reach what the rebuild created.
 func TestForcedOrderARebuildAfterTheDurablesRemovalUnderAHeldWriteDeliversEveryMessage(t *testing.T) {
+	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
+	// forcedorder.Start in forEachDurableTopology), a process-wide CompareAndSwap that refuses a
+	// second test hooking the server at once, and holds writes at that hook's hold points
+	// (HoldWrites, HoldNewer).
 	forEachDurableTopology(t, func(t *testing.T, r *durableForcedRig) {
 		r.sameNameControl(t)
 		physical, held, seqs := r.heldDurable(t)
@@ -269,6 +275,10 @@ func TestForcedOrderARebuildAfterTheDurablesRemovalUnderAHeldWriteDeliversEveryM
 // removed while the listener was away: the removed durable's held write must not reach the one the
 // start creates.
 func TestForcedOrderAStartAfterTheDurablesRemovalUnderAHeldWriteDeliversEveryMessage(t *testing.T) {
+	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
+	// forcedorder.Start in forEachDurableTopology), a process-wide CompareAndSwap that refuses a
+	// second test hooking the server at once, and holds writes at that hook's hold points
+	// (HoldWrites, HoldNewer).
 	forEachDurableTopology(t, func(t *testing.T, r *durableForcedRig) {
 		r.sameNameControl(t)
 		physical, held, seqs := r.heldDurable(t)

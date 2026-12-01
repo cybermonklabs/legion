@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -55,17 +56,16 @@ func (s *server) documentOwnerFromRequest(ctx context.Context, q queryer, r *htt
 	}
 	if artifact.IssueKey != nil {
 		return model.Artifact{}, owner{}, errorf(
-			http.StatusBadRequest,
-			"ARTIFACT_LINKED",
-			"artifact belongs to issue %s; use /api/v1/issues/%s/...",
+			apicode.ArtifactLinked,
+			"artifact belongs to issue %s; use %s/issues/%s/...",
 			*artifact.IssueKey,
+			versionPrefix(requestAPIVersion(r)),
 			*artifact.IssueKey,
 		)
 	}
 	if artifact.SessionID != nil {
 		return model.Artifact{}, owner{}, errorf(
-			http.StatusBadRequest,
-			"ARTIFACT_AGENT_OWNED",
+			apicode.ArtifactAgentOwned,
 			"artifact belongs to agent %s's conversation, which holds files and images only: it has no comments, asks, events or subscribers, which belong to an issue's or a project's documents",
 			*artifact.SessionID,
 		)
@@ -76,24 +76,33 @@ func (s *server) documentOwnerFromRequest(ctx context.Context, q queryer, r *htt
 // loadProject reads the project row, every column model.Project carries but the open-ask count,
 // which only the project list reads. A project.updated event carries what this answers, so its
 // payload is the whole row a reader of the project list sees. An unknown key is 404
-// PROJECT_NOT_FOUND.
+// PROJECT_NOT_FOUND (errProjectNotFound).
 func (s *server) loadProject(ctx context.Context, q queryer, key string) (model.Project, error) {
 	var project model.Project
 	if err := q.QueryRow(ctx, `
-		select key, name, gated_steps, default_repo, created_at from projects where key = $1
+		select key, name, gated_steps, default_repo, proven_sessions, created_at from projects where key = $1
 	`, key).Scan(
 		&project.Key,
 		&project.Name,
 		&project.GatedSteps,
 		&project.DefaultRepo,
+		&project.ProvenSessions,
 		&project.CreatedAt,
 	); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return model.Project{}, errorf(http.StatusNotFound, "PROJECT_NOT_FOUND", "project not found")
+			return model.Project{}, errorf(apicode.ProjectNotFound, "project not found")
 		}
 		return model.Project{}, err
 	}
 	return project, nil
+}
+
+// errProjectNotFound is the 404 PROJECT_NOT_FOUND of a project key that no project holds, which
+// the project routes answer (loadProject). The going POST answers it too, to a caller whose
+// credential names one project, for a private project that the credential does not name
+// (createGoingRequest), so the two answers are one.
+func errProjectNotFound() error {
+	return errorf(apicode.ProjectNotFound, "project not found")
 }
 
 // requireOpenOwner locks the owner before its collaboration rows are changed.
@@ -120,7 +129,7 @@ func (s *server) requireOpenOwnerStatus(ctx context.Context, tx pgx.Tx, owner ow
 }
 
 func ownerInvalid() error {
-	return errorf(http.StatusBadRequest, "OWNER_INVALID", "owner requires exactly one issue or artifact")
+	return errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
 }
 
 // ownerRead makes the read an owner check decides on: the statement, the arguments it takes and
@@ -176,7 +185,7 @@ const unlinkedArtifactRead = `select true from artifacts where id = $1 and issue
 // not exist is ARTIFACT_NOT_FOUND, any other failure err itself.
 func refuseMissingArtifact(err error) error {
 	if errors.Is(err, pgx.ErrNoRows) {
-		return errorf(http.StatusNotFound, "ARTIFACT_NOT_FOUND", "artifact not found")
+		return errorf(apicode.ArtifactNotFound, "artifact not found")
 	}
 	return err
 }
@@ -192,7 +201,7 @@ func refuseMissingArtifact(err error) error {
 // twice.
 func (s *server) refuseOwnerBeforeResolving(ctx context.Context, owner owner, write closedWrite) error {
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
-		return errorf(http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE", "database unavailable")
+		return errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}
 	_, open, err := ownerStatus(ctx, owner, pooledOwnerRead(s.deps.Store.Pool))
 	if err != nil {

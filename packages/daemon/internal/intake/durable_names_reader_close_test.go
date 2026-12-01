@@ -37,7 +37,7 @@ func newReaderCloseRig(t *testing.T) readerCloseRig {
 	pool := migratedPool(t)
 	cutover(t, pool, consumernames.CutoverDone)
 	spec := freshSpec(t, &lockedBuffer{}, js)
-	d, err := newDurableNames(js, pool, spec)
+	d, err := newDurableNames(js, pool, spec, &remadeFailures{})
 	if err != nil {
 		t.Fatalf("the daemon's creator: %v", err)
 	}

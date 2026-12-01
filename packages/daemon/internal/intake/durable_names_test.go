@@ -421,7 +421,7 @@ func TestACreateRefusedAtTheCapLeavesNoConnectionOpen(t *testing.T) {
 		t.Fatalf("create a consumer to fill the cap: %v", err)
 	}
 	spec := freshSpec(t, &lockedBuffer{}, js)
-	d, err := newDurableNames(js, pool, spec)
+	d, err := newDurableNames(js, pool, spec, &remadeFailures{})
 	if err != nil {
 		t.Fatalf("the daemon's creator: %v", err)
 	}
@@ -452,7 +452,7 @@ func TestAReadThatAbandonsACreateLeavesNoConnectionOpen(t *testing.T) {
 	cutover(t, pool, consumernames.CutoverDone)
 	js, _, _ := freshJetStream(t)
 	spec := freshSpec(t, &lockedBuffer{}, js)
-	d, err := newDurableNames(js, pool, spec)
+	d, err := newDurableNames(js, pool, spec, &remadeFailures{})
 	if err != nil {
 		t.Fatalf("the daemon's creator: %v", err)
 	}
@@ -497,7 +497,7 @@ func TestAFreshBootSettlesAConvertsReplaceOnItsOwnConnection(t *testing.T) {
 			js, stream, _ := freshJetStream(t)
 			spec := freshSpec(t, &lockedBuffer{}, js)
 			dispatch := dispatchConsumerName(spec.Project)
-			d, err := newDurableNames(js, pool, spec)
+			d, err := newDurableNames(js, pool, spec, &remadeFailures{})
 			if err != nil {
 				t.Fatalf("the daemon's creator: %v", err)
 			}

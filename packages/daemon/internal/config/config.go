@@ -9,11 +9,13 @@
 // also refuses what a pod could not run with: the `runtime.kubernetes` block's own values, and the
 // keys outside it every pod needs.
 //
-// Load reads the file and nothing it names: a path key (`instructions`, `envoy_token_file`,
-// `nats_nkey_seed_file`, `nats_daemon_nkey_seed_file`, `operator_token_file`,
-// `hooks[].prompt_file`, `runtime.kubernetes.kubeconfig`) is resolved
+// Load reads the file and nothing it names: a path key (`instructions`, `private_name_rules_file`,
+// `envoy_token_file`, `nats_nkey_seed_file`, `nats_daemon_nkey_seed_file`,
+// `nats_daemon_service_token_file`, `operator_token_file`, `hooks[].prompt_file`,
+// `runtime.kubernetes.kubeconfig`) is resolved
 // against the file's directory and kept as a path. What sits at that path is read at boot, by
-// ReadSecretPointer, ReadDeploymentInstructions, ReadHookPrompt, and the runtime's client, so a
+// ReadSecretPointer, Config.ReadInstructions, ReadHookPrompt, the daemon's read of the
+// private-name rule file (internal/daemon's launchSecrets), and the runtime's client, so a
 // configuration loads on a machine that has none of the files it names; `legion config check`
 // then reads them as boot does (daemon.CheckStart). The daemon reads an instructions file again
 // at each launch, so an edit of one needs no restart.
@@ -24,6 +26,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -36,12 +39,17 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/natsurl"
+	"github.com/sjawhar/envoy/pgdsn"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shim"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/yamlerr"
 )
 
 // Runtime is the `runtime` block: its name, under kubernetes the settled `runtime.kubernetes` block
@@ -88,6 +96,12 @@ type Config struct {
 	StateDir      string
 	Runtime       Runtime
 	AdmissionCap  int
+	// AdmissionP0Bound is `admission_p0_bound`: how many P0 issues may hold a slot at once outside
+	// the cap (R10 of dispatch://INFRA-3199), a whole number from 1 to 2147483647 (the most the
+	// store's integer column holds), or nil where the file gives none, which is no bound. It is the
+	// bound the daemon boots with; the controller or the operator sets another while the daemon
+	// runs, which stands until it is cleared (store.EffectiveP0Bound).
+	AdmissionP0Bound *int
 
 	// DaemonURL is the API address every pane is told (`LEGION_DAEMON_URL`), with no trailing
 	// slash; the loopback address on Port unless the file names another.
@@ -110,8 +124,24 @@ type Config struct {
 	// file the shim exports.
 	ProviderKeys []ProviderKey
 	// InstructionsPath is the operator's deployment instructions, "" when none; boot copies it to
-	// `<state_dir>/deployment-instructions.md` (MaterializeDeploymentInstructions).
+	// `<state_dir>/deployment-instructions.md` (WriteDeploymentInstructions) and reads it with
+	// ReadInstructions.
 	InstructionsPath string
+	// instructionsUnshaped is whether the file writes `instructions` in no path's shape
+	// (pathShape), so a refusal of the file names the key and never the path
+	// (readDeploymentInstructions). It is judged on the path as written, before it is joined to
+	// the file's directory, which is no value of the operator's.
+	instructionsUnshaped bool
+	// PrivateNameRulesFile is the deployment's private-name rule file, a gitleaks rule file the
+	// daemon reads and compiles at boot and hands every launch as the launch secret
+	// leakguard.RulesSecret, so that every role's leak guard runs it (internal/daemon's readBoot
+	// and launchSecrets): `private_name_rules_file`, resolved against the file's directory, else
+	// LEGION_PRIVATE_NAME_RULES_FILE (leakguard.RulesFileVar) in the daemon's environment, as
+	// written. "" names none, and every role's guard then runs no private-name rule.
+	// PrivateNameRulesNamedBy is which of the two named it, as the operator wrote it, so that a
+	// refusal of the file names the setting the operator has to change; "" when none is named.
+	PrivateNameRulesFile    string
+	PrivateNameRulesNamedBy string
 	// WorkerStreamPort is the worker stream listener's TCP port under a runtime that dials it by
 	// TCP; Port + 1 unless the file names another.
 	WorkerStreamPort int
@@ -145,6 +175,15 @@ type Config struct {
 	WorkerWakesPerMinute int
 	WorkerWakeBurst      int
 
+	// GitHubGraphQLShare is the share of the time this daemon's GraphQL queries of one GitHub App
+	// installation may keep GitHub at work (`github_graphql_share`, DefaultGitHubGraphQLShare
+	// when the file names none): after each query the next waits (1 - share) / share of the time
+	// it took (internal/daemon's queryGate). GitHub allows an installation 60 seconds of query
+	// processing time in 60 seconds, and every daemon that reads with the same installation
+	// spends that one allowance, so a deployment sets it near 1 divided by the number of daemons
+	// sharing the installation. It is at least MinGitHubGraphQLShare and at most 1 (readShare).
+	GitHubGraphQLShare float64
+
 	// OperatorTokenFile is the bearer the operator routes compare against, as a path; "" when
 	// the file sets none.
 	OperatorTokenFile string
@@ -154,21 +193,39 @@ type Config struct {
 	// a 0600 file of its own.
 	EnvoyTokenFile string
 	// NatsNkeySeedFile is the file holding the NATS nkey user seed every pane receives, and the
-	// daemon connects as when it has no seed of its own, "" when the file names none (natsauth.Seed
-	// then reads NATS_NKEY_SEED_FILE or NATS_NKEY_SEED from the daemon's environment).
+	// daemon connects as when it has neither a service token (NatsDaemonServiceTokenFile, else
+	// NATS_DAEMON_SERVICE_TOKEN_FILE) nor a seed of its own, "" when the file names none
+	// (natsauth.Seed then reads NATS_NKEY_SEED_FILE or NATS_NKEY_SEED from the daemon's environment).
 	NatsNkeySeedFile string
 	// NatsDaemonNkeySeedFile is the file holding the NATS nkey user seed the daemon's own connection
 	// authenticates with, never handed to a pane, "" when the file names none (natsauth.DaemonSeed
 	// then reads NATS_DAEMON_NKEY_SEED_FILE or NATS_DAEMON_NKEY_SEED from the daemon's environment).
 	NatsDaemonNkeySeedFile string
+	// NatsDaemonServiceTokenFile is the file holding the projected Kubernetes ServiceAccount token
+	// the daemon's own connection presents to a hub whose connections the NATS auth service admits
+	// (natsauth.ConnectService), read afresh at each connect and never handed to a pane, "" when the
+	// file names none (natsauth.DaemonCredential then reads NATS_DAEMON_SERVICE_TOKEN_FILE from the
+	// daemon's environment). A daemon seed setting beside it refuses boot naming both.
+	NatsDaemonServiceTokenFile string
 
 	// Stage 3's workflow dependencies. DispatchTokenFile remains a pointer here: boot reads the
 	// bearer only after every local configuration refusal has passed.
 	DispatchURL       string
 	DispatchTokenFile string
-	Projects          map[string]Project
-	Gates             Gates
-	GitHubApps        GitHubApps
+	// DispatchTokenBroker is `dispatch_token_broker`: the daemon's Dispatch credential is its own
+	// pod identity, traded at the secrets broker, rather than the bearer DispatchTokenFile names,
+	// which is "" whenever this is true (resolveDispatchTokenBroker). Only `runtime: kubernetes`
+	// takes it, and only beside DispatchURL and runtime.kubernetes.agent_secrets.exchange_audience.
+	// The loader reads no environment, so it decides nothing about that trade: boot makes it.
+	DispatchTokenBroker bool
+	// DispatchTokenTransitionFile is `dispatch_token_transition_file`, a path like
+	// DispatchTokenFile and "" when the file names none: the file holding the shared Dispatch
+	// token a launch into a pod built before DispatchTokenBroker was on gets. The daemon never
+	// calls Dispatch with it, and the loader takes it only beside DispatchTokenBroker.
+	DispatchTokenTransitionFile string
+	Projects                    map[string]Project
+	Gates                       Gates
+	GitHubApps                  GitHubApps
 	// Linger is how long a finished tree keeps its workspace before it closes (`linger_hours`).
 	Linger time.Duration
 	// ProductionCheckBound is how long a closed issue's production check stays open after the
@@ -209,15 +266,9 @@ type Config struct {
 	// number of minutes rather than of hours because the bound is tens of minutes (readMinutes),
 	// and no deployment may set it under its floor (minWorkerSilence, checkWorkerSilence).
 	WorkerSilence time.Duration
-	// WorkerBackground is how long the background work a phase worker's own session reports may
-	// stand before the daemon tells that worker's architect of it (`worker_background_hours`,
-	// four hours by default). A worker whose session reports background work running is left
-	// alone by the silence repair above, because a bound cannot tell a worker with a
-	// forty-minute job from one whose job hung; this is the other half of that, and it sends
-	// nothing at all — the daemon names the worker to its architect once and the architect
-	// decides (internal/daemon's tellSilentPhaseWorkers, workflow's workerBackgroundStalled).
-	// The key is a number of hours because that bound is hours, and no deployment may set it at
-	// or under WorkerSilence (checkWorkerBackground).
+	// WorkerBackground is the age that triggers an architect notice for a running activity
+	// report or a working-copy adoption hold (`worker_background_hours`, default four hours).
+	// The notice does not prompt a worker or release the hold. The key must exceed WorkerSilence.
 	WorkerBackground time.Duration
 	// PodUpdateMaxOpenRounds is how many issues may hold an open pod-update round at once
 	// (`pod_update_max_open_rounds`), and PodUpdateRoundsPerMinute how many rounds one sweep may
@@ -237,6 +288,19 @@ type Config struct {
 	// ControllerLaunch is who launches the project's controller (`controller`): the operator unless
 	// the file says the daemon does.
 	ControllerLaunch ControllerLaunch
+	// ControllerTurnBound is `controller_turn_bound_minutes`: how long a turn of the daemon's own
+	// controller (`controller: daemon`) may stay open before its keeper ends that launch, whether
+	// or not steps still arrive in the turn, and counts the end against the session
+	// (internal/daemon's controllerKeeper, dispatch://INFRA-2045 R2). Ninety minutes by default,
+	// above every turn of a measured week of INFRA's controller but one (defaultControllerTurnBound);
+	// 0 turns the rule off.
+	ControllerTurnBound time.Duration
+	// ControllerSessionMaxAge is `controller_session_max_age_hours`: how old the session of the
+	// daemon's own controller may grow, read from its id (a UUIDv7), before a relaunch the daemon
+	// makes of it starts a fresh session in its place (supervise.Deps.ControllerSessionMaxAge,
+	// dispatch://INFRA-2045 R3); the daemon stops no live controller for it. Seventy-two hours by
+	// default (defaultControllerSessionMaxAge); 0 turns the rule off.
+	ControllerSessionMaxAge time.Duration
 	// Capabilities is the `capabilities` block; the zero value with none.
 	Capabilities Capabilities
 	// WorkerBackends is `worker_backends`: the phase-worker roles that run on a backend other than
@@ -303,6 +367,13 @@ const (
 	defaultRuntimeName          = "tmux"
 	defaultEnvoyURL             = "http://127.0.0.1:9020"
 
+	// DefaultGitHubGraphQLShare is `github_graphql_share`'s default: half, so each query of an
+	// installation is followed by a pause as long as it took.
+	DefaultGitHubGraphQLShare = 0.5
+	// MinGitHubGraphQLShare is the smallest `github_graphql_share` the loader takes: one daemon in
+	// a hundred sharing an installation, a pause 99 times as long as each query.
+	MinGitHubGraphQLShare = 0.01
+
 	// maxTimerSeconds is the shipped bound on every duration key (config.ts MAX_TIMER_SECONDS):
 	// the largest whole number of seconds whose milliseconds fit a signed 32-bit timer. Go's
 	// timers are not so bounded; the bound is kept so a file one daemon accepts, the other
@@ -346,6 +417,17 @@ const (
 	// of a roll (dispatch://INFRA-2981 R2).
 	defaultPodUpdateGrace = 30 * time.Minute
 
+	// defaultControllerTurnBound is `controller_turn_bound_minutes`'s default
+	// (Config.ControllerTurnBound): of 3,037 turns INFRA's controller ran from 2026-11-18 to
+	// 2026-11-24, 99.9% ended in 70 minutes and one ran longer than 90, so a lower bound would end
+	// working turns (dispatch://INFRA-2045 R2).
+	defaultControllerTurnBound = 90 * time.Minute
+	// defaultControllerSessionMaxAge is `controller_session_max_age_hours`'s default
+	// (Config.ControllerSessionMaxAge): the youngest of the four measured controller sessions that
+	// failed at a resume was 4.6 days old, and 72 hours is below it by 38 hours
+	// (dispatch://INFRA-2045 R3).
+	defaultControllerSessionMaxAge = 72 * time.Hour
+
 	// DefaultReviewRoundCap is `review_round_cap`'s default (Config.ReviewRoundCap). It is exported
 	// for a test that builds its Config by hand: the daemon API contract takes a positive cap
 	// alone (packages/contracts/src/legion-api.ts), so a pane's `legion` tool refuses every state
@@ -371,7 +453,7 @@ var tossedKeys = map[string]string{
 // own text (Config.Warnings, readKeys), which boot logs and `legion config check`
 // prints, so the operator reads what the refusal would have said and the daemon runs.
 var warnedKeys = map[string]string{
-	"max_fix_attempts":        "nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml, where review_round_cap is the one cap left that blocks a pull request (dispatch://INFRA-956 R4)",
+	"max_fix_attempts":        "nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml. review_round_cap is the one cap left on an issue's review rounds, and it moves nothing: after that many counted review rounds (recordRound in internal/workflow/review.go counts them, less the conflict rounds) the daemon posts a message on the issue and sends the architect a pr-blocked notice, once for each value the cap holds, and the work goes on (dispatch://INFRA-956 R4)",
 	"pod_update_retask_hours": "no update round asks a worker again, since the round publishes its ask once to each role's topic rather than queueing it as a task, and the round ends at its bound whatever the roles answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
 	"pod_update_notice_hours": "the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
 }
@@ -402,6 +484,7 @@ type fileConfig struct {
 	PostgresDSN      *string
 	StateDir         *string
 	AdmissionCap     *int
+	AdmissionP0Bound *int
 	Kubernetes       *Kubernetes
 	Tmux             *Tmux
 	DaemonURL        *string
@@ -414,27 +497,39 @@ type fileConfig struct {
 	// key: 0 is a value an operator may set, and the count reader refuses it.
 	WorkerWakesPerMinute *int
 	OperatorTokenFile    *string
+	PrivateNameRulesFile *string
 	EnvoyURL             *string
 	NatsURLs             []string
 	EnvoyTokenFile       *string
 	NatsNkeySeedFile     *string
 	// NatsDaemonNkeySeedFile is `nats_daemon_nkey_seed_file`.
 	NatsDaemonNkeySeedFile *string
-	DispatchURL            *string
-	DispatchTokenFile      *string
-	Projects               map[string]Project
-	Gates                  *Gates
-	GitHubApps             *GitHubApps
-	Linger                 *time.Duration
-	ProductionCheckBound   *time.Duration
-	PodUpdateGrace         *time.Duration
-	StalledTreeNotice      *time.Duration
+	// NatsDaemonServiceTokenFile is `nats_daemon_service_token_file`.
+	NatsDaemonServiceTokenFile *string
+	DispatchURL                *string
+	DispatchTokenFile          *string
+	// DispatchTokenBroker is `dispatch_token_broker`, nil when the file leaves it out, and
+	// DispatchTokenTransitionFile `dispatch_token_transition_file`.
+	DispatchTokenBroker         *bool
+	DispatchTokenTransitionFile *string
+	Projects                    map[string]Project
+	Gates                       *Gates
+	GitHubApps                  *GitHubApps
+	Linger                      *time.Duration
+	ProductionCheckBound        *time.Duration
+	PodUpdateGrace              *time.Duration
+	StalledTreeNotice           *time.Duration
 	// WorkerSilence is `worker_silence_minutes` and WorkerBackground `worker_background_hours`,
 	// pointers as every other duration key here is: a file that leaves a key out is
 	// distinguishable from one that sets it, so resolve leaves the default standing for the
 	// first and carries the operator's number for the second.
 	WorkerSilence    *time.Duration
 	WorkerBackground *time.Duration
+	// ControllerTurnBound is `controller_turn_bound_minutes` and ControllerSessionMaxAge
+	// `controller_session_max_age_hours`, each read with 0 as the rule off (readMinutesOrOff,
+	// readHoursOrOff); nil for a file that names neither, which leaves the default standing.
+	ControllerTurnBound     *time.Duration
+	ControllerSessionMaxAge *time.Duration
 	// PodUpdateMaxOpenRounds is `pod_update_max_open_rounds` and PodUpdateRoundsPerMinute
 	// `pod_update_rounds_per_minute`; each stays nil when the file leaves its key out, which is
 	// how resolve tells an absent key from a number and leaves Config's own pointer nil.
@@ -451,6 +546,8 @@ type fileConfig struct {
 	WorkerStallBackstops     map[claim.Role]time.Duration
 	RepositoryRenames        []ghrepo.Rename
 	LeakCheck                *fileLeakCheck
+	// GitHubGraphQLShare is `github_graphql_share` (readShare).
+	GitHubGraphQLShare *float64
 	// Hooks is `hooks`, a pointer so the settle tells a file that names no key, which runs
 	// DefaultHooks(), from one that writes the empty list, which runs no hook.
 	Hooks *[]Hook
@@ -480,9 +577,11 @@ func load(path string, env func(string) string, resolveAppKeys bool) (Config, er
 	if err != nil {
 		return Config{}, fmt.Errorf("read %s: %w", path, err)
 	}
+	// yamlerr: the file holds postgres_dsn, URL userinfo and the Apps' private keys, and yaml.v3's
+	// text quotes the document.
 	var document yaml.Node
 	if err := yaml.Unmarshal(data, &document); err != nil {
-		return Config{}, fmt.Errorf("parse %s: %w", path, err)
+		return Config{}, fmt.Errorf("parse %s: %s", path, yamlerr.Reason(err))
 	}
 
 	root, err := rootMapping(&document)
@@ -537,7 +636,7 @@ func readKeys(root *yaml.Node) (fileConfig, error) {
 			file.Warnings = append(file.Warnings,
 				fmt.Sprintf("setting %s changes nothing: %s", key, warnedKeys[key]))
 		default:
-			err = classify(key)
+			err = classify(root.Content[i])
 		}
 		if err != nil {
 			return fileConfig{}, err
@@ -547,14 +646,144 @@ func readKeys(root *yaml.Node) (fileConfig, error) {
 }
 
 // classify refuses an unmodelled key, naming its class.
-func classify(key string) error {
+func classify(node *yaml.Node) error {
+	key := node.Value
 	if reason, ok := tossedKeys[key]; ok {
 		return fmt.Errorf("unknown key %s: %s", key, reason)
 	}
 	if message, ok := migrationKeys[key]; ok {
 		return errors.New(message)
 	}
+	if !keyShape(key) {
+		return errors.New(unknownKeyAt(node, ""))
+	}
 	return fmt.Errorf("unknown key %s", key)
+}
+
+// keyGrammar is the configuration's key grammar: lower-case letters, digits and "_", from a
+// letter, 40 characters at most.
+var keyGrammar = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}$`)
+
+// keyShape reports whether name has a key's shape: keyGrammar's, holding no token's run
+// (redact.TokenShaped). No key of the configuration holds a run of 8 hex digits, which a lower-case
+// hex token that fits keyGrammar does (an API key of 32 hex digits, a legacy GitHub token of 40),
+// a run of 10 letters and digits that holds a digit, as a lower-case base36 token does, or a run
+// of 16 letters and digits: its words are joined by "_", none of 10 letters holds a digit, and
+// none is 16 letters long. It decides only how a refusal names a name the loader refuses anyway:
+// an unknown key of that shape is named as written, so a typo keeps its help (`unknown key
+// dispach_url`); any other name, one holding an upper-case letter, a "-", a ":", a "/", an "@", a
+// space, a run of hex digits or a long run of letters and digits, as a token (`sk-ant-…`, `ghp_…`,
+// a hex key, a base36 token) or a URL does, is named by its line alone (unknownKeyAt). A typo
+// holding a "-" or an upper-case letter is named by its line too; a short token of the grammar's
+// letters (`abc_0123456`) is still named as written.
+func keyShape(name string) bool {
+	return keyGrammar.MatchString(name) && !redact.TokenShaped(name)
+}
+
+// tokenShaped reports whether name, read in any case, holds a token's run (redact.TokenShaped, the
+// daemon's one token rule): a run of 8 hex digits, or a run of 10 letters and digits that holds a
+// digit or is 16 long. No key of the configuration and no name of a role holds one. It decides only
+// how a refusal names a value: a reader names a value as written only when it fits that reader's
+// grammar too, the key grammar (keyShape) or the role grammar (roleWordShape), neither of which a
+// token holding an upper-case letter fits, or a grammar that takes capitals, a repository's
+// (repositoryShape), an owner's, a workflow's file (workflowFilePattern) or a provider_keys
+// variable (providerVarName), whose token of mixed case (`glpat-…`, an access key's id) shows only
+// its run. A real name holding such a run (`Python3Utilities`) is then named by its place too:
+// only the printing narrows, never what the reader takes.
+func tokenShaped(name string) bool {
+	return redact.TokenShaped(name)
+}
+
+// keyShapeWords is keyShape as a refusal says it.
+const keyShapeWords = "lower-case letters, digits and _, from a letter, 40 at most, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits"
+
+// unknownKeyAt is the refusal of an unknown key whose name has no key's shape (keyShape), under the
+// mapping under names ("" at the file's root): its line, never its text. Such a name is no typo of
+// a key; it can be a credential, or a URL holding one, pasted where a key goes, and the URL rule
+// the refusal is printed through (redact.URLCredentials) does not read such a URL whole when a
+// character that ends a URL in a text, a "'" among them, stands in its userinfo.
+func unknownKeyAt(node *yaml.Node, under string) string {
+	if under == "" {
+		return fmt.Sprintf("unknown key at line %d, whose name has no key's shape (%s)", node.Line, keyShapeWords)
+	}
+	return fmt.Sprintf("unknown key at line %d under %s, whose name has no key's shape (%s)", node.Line, under, keyShapeWords)
+}
+
+// shapelessWord is the refusal of a word of no key's shape (keyShape) written where a key takes
+// one of a few words, each of a key's shape (`off or tester`, `tree or issue`, want): its place,
+// never its text. place is the key and, where the reader holds it, its line (lineOf). Such a word
+// is no typo of one the key takes; it can be a token pasted where the word goes, which no rule
+// that reads a URL or a token's run finds whole, so it is named by its place alone. A word of a
+// key's shape that the key does not take is named as written, by the key's own refusal.
+func shapelessWord(place, want string) error {
+	return fmt.Errorf("%s has no key's shape (%s): it must be %s", place, keyShapeWords, want)
+}
+
+// lineOf is field and the line of node, the value the file writes there, as a refusal names its
+// place: `hooks[0].on at line 18`.
+func lineOf(field string, node *yaml.Node) string {
+	return fmt.Sprintf("%s at line %d", field, node.Line)
+}
+
+// wordNamed is field and word, the value a reader refuses there, as the refusal names them: field
+// and the word quoted where the word has a key's shape (keyShape), and field alone where it has
+// none. It names a value whose grammar a token can fit or miss alike (a project's key, a bucket's,
+// a ServiceAccount's, a claim's or a variant's name, a metadata member of GKE's form): a word a
+// reader refuses that has no key's shape can be a token pasted where the word goes, while one that
+// has it is a typo the operator reads back.
+func wordNamed(field, word string) string {
+	if keyShape(word) {
+		return field + " " + strconv.Quote(word)
+	}
+	return field
+}
+
+// entryNamed is wordNamed for word, the entry at index (from 0) of the list field: `field entry
+// "word"` where the word has a key's shape, and `field entry 2` where it has none.
+func entryNamed(field string, index int, word string) string {
+	if keyShape(word) {
+		return fmt.Sprintf("%s entry %q", field, word)
+	}
+	return fmt.Sprintf("%s entry %d", field, index+1)
+}
+
+// pathWord is the characters of a path a refusal may name as written: lower-case letters, digits,
+// ".", "_", "-" and "/".
+var pathWord = regexp.MustCompile(`^[a-z0-9._/-]+$`)
+
+// pathShape reports whether a refusal may name path, a path the file writes, as written: a path
+// of pathWord's characters that holds no token's run (tokenShaped). It is keyShape's rule for a
+// path. A token of mixed case (`ghp_…`, `sk-ant-…`), a base64 one (which holds a "+" or an "="
+// beside its capitals) and one holding white space each fall outside pathWord, and tokenShaped
+// refuses a lower-case one that fits it, such as a hex key; a path of capitals, white space or a
+// control character goes with them, and its refusal names its key alone. A key whose own grammar
+// a path must fit (a clean absolute path, cleanAbsolutePath) names no path that falls outside that
+// grammar, whatever its shape; pathShape is for the keys whose path the reader holds to no
+// grammar, read only once the file is loaded: `instructions` (readDeploymentInstructions) and a
+// hook's `prompt_file` (ReadHookPrompt).
+func pathShape(path string) bool {
+	return pathWord.MatchString(path) && !tokenShaped(path)
+}
+
+// nameShape reports whether a refusal may name name, the name of a thing the reader holds to no
+// grammar of its own (a hook's), as written: a name of a key's shape (keyShape) or of the role
+// grammar (roleWordShape), lower-case letters and digits joined by "_" or by "-", holding no
+// token's run. Any other name, one of capitals or another sign, can be a token pasted where the
+// name goes, and is named by its place.
+func nameShape(name string) bool {
+	return keyShape(name) || roleWordShape(name)
+}
+
+// memberField is the path a refusal names a member of the mapping or list key by: `key.name`, the
+// member's own name, or `key[n]` (place), its index in the file's order, where the reader names the
+// member by its place: a project whose key holds a token's run in any case (readProjects), and an
+// experiment or a variant whose name holds one (readExperiments, readVariants). The reader takes
+// such a name, since its grammar does; only the refusal's text leaves it out.
+func memberField(key, name, place string) string {
+	if place != "" {
+		return key + place
+	}
+	return key + "." + name
 }
 
 // readRuntime reads `runtime`: the `tmux` scalar (no block), or a one-key mapping, `{kubernetes:
@@ -600,6 +829,19 @@ func readString(value *yaml.Node, key string) (*string, error) {
 	return &read, nil
 }
 
+// readBool reads a key that is only true or false, as the controller's loader reads its own
+// `dispatch_token_broker`; nil for an unset one (absent from its mapping, or null).
+func readBool(value *yaml.Node, key string) (*bool, error) {
+	if value == nil || value.Tag == "!!null" {
+		return nil, nil
+	}
+	var read bool
+	if value.Tag != "!!bool" || value.Decode(&read) != nil {
+		return nil, fmt.Errorf("%s must be true or false", key)
+	}
+	return &read, nil
+}
+
 // readNonEmptyString is a string key whose blank value is a refusal rather than an unset key
 // (the shipped `requireNonEmpty`, config.ts).
 func readNonEmptyString(value *yaml.Node, key string) (*string, error) {
@@ -627,14 +869,16 @@ func stringOf(value *yaml.Node, key string) (string, error) {
 // starts, where a relative path resolves against no directory of the operator's. A key written
 // with no value at all never reaches it, since describedMembers leaves a null member out and the
 // key then reads as unset. The `memory` block's `instructions` and a variant's read through it
-// alike, so the two keys answer one refusal.
+// alike, so the two keys answer one refusal. The refusal names the key alone, never the value: a
+// value that is no clean absolute path need not be a path at all, and a token pasted where the
+// path goes is one.
 func cleanAbsolutePath(value *yaml.Node, key string) (string, error) {
 	path, err := stringOf(value, key)
 	if err != nil {
 		return "", err
 	}
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
-		return "", fmt.Errorf("%s %q must be a clean absolute path: the daemon reads it at boot from wherever it starts", key, path)
+		return "", fmt.Errorf("%s must be a clean absolute path: the daemon reads it at boot from wherever it starts", key)
 	}
 	return path, nil
 }
@@ -658,10 +902,19 @@ func requiredString(value *yaml.Node, key, why string) (string, error) {
 	return read, err
 }
 
-// unknownKeyError is describedMembers' refusal of a name the mapping may not carry.
-type unknownKeyError struct{ key, name string }
+// unknownKeyError is describedMembers' refusal of a name the mapping may not carry, by its line
+// alone when the name has no key's shape (unknownKeyAt).
+type unknownKeyError struct {
+	key  string
+	node *yaml.Node
+}
 
-func (e unknownKeyError) Error() string { return fmt.Sprintf("unknown key %s.%s", e.key, e.name) }
+func (e unknownKeyError) Error() string {
+	if !keyShape(e.node.Value) {
+		return unknownKeyAt(e.node, e.key)
+	}
+	return fmt.Sprintf("unknown key %s.%s", e.key, e.node.Value)
+}
 
 // describedMembers returns a mapping's members by name, refusing a name it does not know or names
 // twice. A member whose value is null is left out, as an unset key. It is the one reader of a
@@ -682,7 +935,7 @@ func describedMembers(value *yaml.Node, key, group string) (map[string]*yaml.Nod
 	for i := 0; i+1 < len(value.Content); i += 2 {
 		name, node := value.Content[i].Value, value.Content[i+1]
 		if !slices.ContainsFunc(described.Members, func(m member) bool { return m.Name == name }) {
-			return nil, unknownKeyError{key, name}
+			return nil, unknownKeyError{key, value.Content[i]}
 		}
 		if seen[name] {
 			return nil, fmt.Errorf("%s names %s twice", key, name)
@@ -707,22 +960,116 @@ func namesKey(value *yaml.Node, name string) bool {
 	return false
 }
 
-// readNatsURLs is `nats_urls`: valid URLs, in order, each once.
+// readNatsURLs is `nats_urls`: valid URLs, in order, each once. Each entry must be a non-empty
+// string, and an entry the NATS client would read other than as written once the entries are
+// joined with commas is refused too, with natsurl's reason (natsurl.EntryRefusal: a comma, an "@"
+// after its host, a websocket path that stops parsing once decoded), and so are:
+//
+//   - an entry whose host and port are not written as an address the NATS client dials
+//     (dialableAuthority): one net.SplitHostPort refuses, as an IPv6 address written with a port
+//     and no brackets is, or one with a port outside 1 to 65535. Such a list loaded and failed at
+//     boot, but for an IPv6 address with a zone written that way, which the client's lookup
+//     returns as it is and the client brackets and dials; it is refused too, so it is written in
+//     brackets;
+//   - an unquoted item of a flow list, `[...]`, plain or tagged (`!!str`), that carries a user name
+//     or password: YAML splits an unquoted flow item at every comma, so a credential holding a
+//     comma, `,nats://` among them, reaches here as two entries that each parse, and the daemon
+//     would dial the credential's head as a host and print it. A block list or a quoted item is
+//     never split: a comma in one is an entry that holds the comma, refused with natsurl's
+//     CommaReason;
+//   - a list that mixes websocket (ws, wss) and other schemes, which the NATS client refuses at
+//     boot, so `legion config check` and boot refuse the same list;
+//   - a list natsurl.Check refuses: its tail rule, which at load refuses only a later entry a
+//     person wrote with a user name or password and none of the schemes nats, tls, ws and wss,
+//     since the two rules above already refuse every list a comma in a credential split.
+//
+// Every refusal names its entry by its position alone (`nats_urls entry 2`), never by any of its
+// text: a credential holding a "/", "?", "#", space or comma ends url.Parse's authority early, so
+// the entry does not parse, or parses with a part of the credential as its host, and nothing that
+// reads a URL finds such a credential to cut; a query can hold a token too.
 func readNatsURLs(value *yaml.Node, key string) ([]string, error) {
-	read, err := readStrings(value, key)
-	if err != nil || read == nil {
-		return read, err
+	if value.Tag == "!!null" {
+		return nil, nil
 	}
-	urls := make([]string, 0, len(read))
-	for _, raw := range read {
-		if _, err := endpointURL(raw, key); err != nil {
-			return nil, fmt.Errorf("%s entry %q%s", key, raw, strings.TrimPrefix(err.Error(), key))
+	if value.Kind != yaml.SequenceNode {
+		return nil, fmt.Errorf("%s must be an array of non-empty strings", key)
+	}
+	flow := value.Style&yaml.FlowStyle != 0
+	read := make([]string, 0, len(value.Content))
+	urls := make([]string, 0, len(value.Content))
+	for index, item := range value.Content {
+		var raw string
+		if item.Kind != yaml.ScalarNode || item.Tag != "!!str" || item.Decode(&raw) != nil || raw == "" {
+			return nil, fmt.Errorf("%s entry %d must be a non-empty string", key, index+1)
 		}
+		// The quoting bits, not Style == 0: a plain item written with an explicit tag has
+		// yaml.TaggedStyle and is split at its commas all the same.
+		if flow && item.Style&(yaml.SingleQuotedStyle|yaml.DoubleQuotedStyle) == 0 && strings.Contains(raw, "@") {
+			return nil, fmt.Errorf("%s entry %d carries a user name or password in an unquoted [...] list item; quote it, or write the list as a block list", key, index+1)
+		}
+		// A comma first, so an entry that lists two servers, or a credential holding a comma, gets
+		// the comma's reason, which says how to write it, whatever else of it would not parse.
+		if strings.Contains(raw, ",") {
+			return nil, fmt.Errorf("%s entry %d cannot be read: %s", key, index+1, natsurl.CommaReason)
+		}
+		parsed, err := endpointURL(raw, key)
+		if err != nil {
+			return nil, fmt.Errorf("%s entry %d%s", key, index+1, strings.TrimPrefix(err.Error(), key))
+		}
+		if why := natsurl.EntryRefusal(raw); why != "" {
+			return nil, fmt.Errorf("%s entry %d cannot be read: %s", key, index+1, why)
+		}
+		if !dialableAuthority(parsed) {
+			return nil, fmt.Errorf("%s entry %d cannot be read: its host and port are no address the NATS client can dial; write an IPv6 host in brackets ([::1]:4222), and a port from 1 to 65535 or none", key, index+1)
+		}
+		read = append(read, raw)
 		if !slices.Contains(urls, raw) {
 			urls = append(urls, raw)
 		}
 	}
+	for index := 1; index < len(read); index++ {
+		if websocketURL(read[index]) != websocketURL(read[0]) {
+			return nil, fmt.Errorf("%s entry %d cannot be read: the list mixes websocket (ws, wss) and other (nats, tls) schemes, which the NATS client refuses; list servers of one kind", key, index+1)
+		}
+	}
+	// Every entry here is a URL endpointURL took, none blank, so Check drops none and its position
+	// is the entry's in the file.
+	if _, position, why := natsurl.Check(read); why != "" {
+		return nil, fmt.Errorf("%s entry %d cannot be read: %s", key, position, why)
+	}
 	return urls, nil
+}
+
+// dialableAuthority reports whether parsed, a nats_urls entry endpointURL read, names its host and
+// port as the NATS client dials them, reading the URL alone: nothing is looked up. The client dials
+// the URL's host and port as written (a host that is an IP address, or one whose lookup finds
+// nothing) or each address the host's lookup answers, joined with the port, adding the scheme's
+// default port where the URL names none (nats.go v1.55.0 addURLToPool and createConn), so the
+// authority must split as net.SplitHostPort splits one, an IPv6 host in brackets, and a port it
+// names must be 1 to 65535. The one form refused that the client would dial is an IPv6 address
+// with a zone, a port and no brackets: its lookup answers the address as it is, and the join
+// brackets it.
+func dialableAuthority(parsed *url.URL) bool {
+	authority, port := strings.TrimSuffix(parsed.Host, ":"), parsed.Port()
+	if port == "" {
+		// Any valid port stands in for the default the client adds.
+		authority += ":4222"
+	}
+	if _, _, err := net.SplitHostPort(authority); err != nil {
+		return false
+	}
+	if port == "" {
+		return true
+	}
+	number, err := strconv.Atoi(port)
+	return err == nil && number >= 1 && number <= 65535
+}
+
+// websocketURL reports whether raw, a nats_urls entry endpointURL accepted, names ws or wss, as the
+// NATS client reads a server's scheme (isWebsocketScheme).
+func websocketURL(raw string) bool {
+	parsed, err := url.Parse(raw)
+	return err == nil && (strings.EqualFold(parsed.Scheme, "ws") || strings.EqualFold(parsed.Scheme, "wss"))
 }
 
 // dispatchBase is `dispatch_url`: a base URL, never its clients' `/mcp` endpoint, which the clients
@@ -730,13 +1077,18 @@ func readNatsURLs(value *yaml.Node, key string) ([]string, error) {
 // by then, so `/mcp/` is caught too. Its scheme must be http or https: anything else — a typo such
 // as `htp` — is a misconfiguration `legion config check` should catch now, rather than reaching the
 // daemon's HTTP client as "unsupported protocol scheme", which the boot's readiness gate would
-// otherwise wait out forever as if Dispatch were merely unreachable (LEGION-580).
+// otherwise wait out forever as if Dispatch were merely unreachable (LEGION-580). A scheme of no
+// key's shape is refused by the key alone (shapelessWord): url.Parse takes a scheme of letters,
+// digits, "+", "-" and ".", which a lower-case token pasted before a `://` is.
 func dispatchBase(value, key string) (string, error) {
 	parsed, err := validURL(value, key)
 	if err != nil {
 		return "", err
 	}
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		if !keyShape(parsed.Scheme) {
+			return "", shapelessWord(key+"'s scheme", "http or https")
+		}
 		return "", fmt.Errorf("%s must be http or https, not %q", key, parsed.Scheme)
 	}
 	base, err := trimmedBase(parsed, key)
@@ -792,12 +1144,62 @@ var envVarName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // envNameRule is the refusal's words for a name envVarName does not match.
 const envNameRule = "must be an environment variable name (letters, digits, and underscores, not starting with a digit)"
 
+// envNameRefusal is the refusal of entry, the 1-based position in key's map of a variable name
+// envVarName does not match. It names the entry by its position, never its text: what stands where
+// a variable name goes can be a credential pasted into the wrong place, and the refusal is printed
+// as it is (`legion stop`, `legion config check`).
+func envNameRefusal(key string, entry int) error {
+	return fmt.Errorf("%s entry %d: its key %s", key, entry, envNameRule)
+}
+
+// providerVarName is the variable a provider_keys entry names: an envVarName in upper case, as every
+// provider's variable is (ANTHROPIC_API_KEY, GEMINI_API_KEY). The variable is the entry's name in
+// every refusal, log line, settings answer and file name, so a provider's key pasted in its place,
+// most of which hold a lowercase letter, is refused rather than printed under that name.
+var providerVarName = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
+
+// providerVarRule is the refusal's words for a name providerVarName does not match.
+const providerVarRule = "must be an upper-case environment variable name (upper-case letters, digits, and underscores, not starting with a digit)"
+
+// providerVarNamed is env, the variable of the provider_keys entry at entry (from 1), as a refusal
+// names it: as written where it holds no token's run in any case (tokenShaped), since
+// providerVarName takes capitals and an upper-case token, such as an access key's id, fits it, and
+// `the variable of entry n` otherwise.
+func providerVarNamed(env string, entry int) string {
+	if tokenShaped(env) {
+		return fmt.Sprintf("the variable of entry %d", entry)
+	}
+	return env
+}
+
 // spendAttributesRule is the refusal's words for an operator value of
 // runtime.SpendAttributesVariable that runtime.SpendAttributesRefusal refuses: one malformed
 // member is caught by the detector's caller with an empty hand, so it costs the launch the whole
 // variable. The two readers of that value (readPodEnv, readPaneEnv) share this clause and keep
 // their own verb before it, so each refusal reads as its own configuration key's sentence.
 const spendAttributesRule = "a value the agent's OpenTelemetry detector would throw on, which costs the launch every attribute of the variable, the operator's own among them"
+
+// spendAttributesRefusal is runtime.SpendAttributesRefusal of value, an operator's
+// runtime.SpendAttributesVariable, with the member it refuses named by its place among the value's
+// comma-separated members (`its member 2 …`), never as written: a member the detector would throw
+// on fits no grammar of the variable, and can be a credential pasted there. Each member is judged
+// alone, in order, as the runtime judges them, so the first it refuses is the one the runtime's
+// own reason quotes; "" where it refuses none.
+func spendAttributesRefusal(value string) string {
+	for index, member := range strings.Split(value, ",") {
+		why := runtime.SpendAttributesRefusal(member)
+		if why == "" {
+			continue
+		}
+		rest := strings.TrimPrefix(why, "its member ")
+		quoted, err := strconv.QuotedPrefix(rest)
+		if err != nil {
+			return fmt.Sprintf("its member %d is one the detector throws on", index+1)
+		}
+		return fmt.Sprintf("its member %d%s", index+1, strings.TrimPrefix(rest, quoted))
+	}
+	return ""
+}
 
 // ProviderKey is one `provider_keys` entry: Env, the variable Oh My Pi reads (GEMINI_API_KEY), and
 // where its value is held in this deployment, named apart because a deployment names its secrets per
@@ -832,8 +1234,9 @@ var paneGitHubEnv = []string{"GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN", "GH_HO
 // readProviderKeys is `provider_keys`: a mapping of the variable OMP reads to the key that holds
 // it, both sides environment variable names, or to `file:` and the absolute path of the file that
 // holds it, in file order. A variable named twice is refused rather than one entry silently
-// winning, as is one the daemon sets on every pane itself. Which runtime reads a file is resolve's
-// to check (checkProviderKeyFiles).
+// winning, as is one the daemon sets on every pane itself. Which runtime reads a file, and which
+// of the names runtime.PaneVariableRefusal refuses a tmux pane, are resolve's to check
+// (checkProviderKeyFiles, checkTmuxProviderKeyNames).
 func readProviderKeys(value *yaml.Node, key string) ([]ProviderKey, error) {
 	if value.Tag == "!!null" {
 		return nil, nil
@@ -842,36 +1245,46 @@ func readProviderKeys(value *yaml.Node, key string) ([]ProviderKey, error) {
 		return nil, errors.New(providerKeysShape)
 	}
 	keys := []ProviderKey{}
-	seen := map[string]bool{}
+	seen := map[string]int{}
 	for i := 0; i+1 < len(value.Content); i += 2 {
 		envNode, secretNode := value.Content[i], value.Content[i+1]
-		env := envNode.Value
-		if envNode.Kind != yaml.ScalarNode || !envVarName.MatchString(env) {
-			return nil, fmt.Errorf("%s key %q (the variable OMP reads) %s", key, env, envNameRule)
+		env, entry := envNode.Value, i/2+1
+		if envNode.Kind != yaml.ScalarNode || !providerVarName.MatchString(env) {
+			// By its position, not its text: what stands where a variable name goes can be a key
+			// pasted into the wrong place, and this refusal is printed as it is.
+			return nil, fmt.Errorf("%s entry %d: its key (the variable OMP reads) %s", key, entry, providerVarRule)
 		}
+		named := providerVarNamed(env, entry)
 		if strings.HasPrefix(env, "AGENT_SECRETS_") {
-			return nil, fmt.Errorf("%s names %s: an AGENT_SECRETS_* variable is the runtime's (AGENT_SECRETS_URL, AGENT_SECRETS_KEY_DIR) or the daemon's own agent-secrets machine login, and is never exported into an agent's environment", key, env)
+			return nil, fmt.Errorf("%s names %s: an AGENT_SECRETS_* variable is the runtime's (AGENT_SECRETS_URL, AGENT_SECRETS_KEY_DIR) or the daemon's own agent-secrets machine login, and is never exported into an agent's environment", key, named)
 		}
 		if slices.Contains(paneGitHubEnv, env) {
 			return nil, fmt.Errorf("%s names %s, which the daemon sets on every pane and pod (the role's GitHub App tokens are the gh files under LEGION_GH_OWNERS_DIR, GH_CONFIG_DIR its issue's owner's and LEGION_GH_PATH the real gh `legion gh` runs; GH_TOKEN, GITHUB_TOKEN and GH_HOST are emptied so nothing outranks them), so a provider key may not use that name", key, env)
 		}
-		if seen[env] {
+		if earlier, twice := seen[env]; twice {
+			if tokenShaped(env) {
+				return nil, fmt.Errorf("%s entry %d names the variable entry %d names: a variable is named once", key, entry, earlier)
+			}
 			return nil, fmt.Errorf("%s names %s twice", key, env)
 		}
-		seen[env] = true
+		seen[env] = entry
 		var secret string
 		if secretNode.Kind != yaml.ScalarNode || secretNode.Decode(&secret) != nil {
-			return nil, fmt.Errorf("%s value for %s (the key that holds it) must be a string", key, env)
+			return nil, fmt.Errorf("%s value for %s (the key that holds it) must be a string", key, named)
 		}
 		if path, isFile := strings.CutPrefix(secret, providerKeyFilePrefix); isFile {
 			if !filepath.IsAbs(path) {
-				return nil, fmt.Errorf("%s value %q for %s names a file by a path that is not absolute; write %s/abs/path", key, secret, env, providerKeyFilePrefix)
+				// By the variable alone: a value that is no path can be the provider's key itself,
+				// pasted after the `file:` where its path goes.
+				return nil, fmt.Errorf("%s value for %s names a file by a path that is not absolute; write %s/abs/path", key, named, providerKeyFilePrefix)
 			}
 			keys = append(keys, ProviderKey{Env: env, File: filepath.Clean(path)})
 			continue
 		}
 		if !envVarName.MatchString(secret) {
-			return nil, fmt.Errorf("%s value %q for %s (the key that holds it) %s, or %s and an absolute path", key, secret, env, envNameRule, providerKeyFilePrefix)
+			// By the variable it is for, not its text: a value that is no secretsd key's name can be
+			// the provider's key itself, pasted where its name goes.
+			return nil, fmt.Errorf("%s value for %s (the key that holds it) %s, or %s and an absolute path", key, named, envNameRule, providerKeyFilePrefix)
 		}
 		keys = append(keys, ProviderKey{Env: env, Secret: secret})
 	}
@@ -947,12 +1360,64 @@ func readUnit(value *yaml.Node, key string, unit time.Duration, most int) (*time
 	return &duration, nil
 }
 
+// readMinutesOrOff is readMinutes for a key whose 0 turns its rule off
+// (`controller_turn_bound_minutes`), and readHoursOrOff readHours for one in hours
+// (`controller_session_max_age_hours`): 0 reads as a zero duration, which the rule reads as off,
+// and every other value is read as readUnit reads it, so a negative value, one too small to hold a
+// nanosecond and one past the timer bound are still refused, each refusal saying that 0 is the
+// rule off.
+func readMinutesOrOff(value *yaml.Node, key string) (*time.Duration, error) {
+	return readUnitOrOff(value, key, time.Minute, maxTimerMinutes)
+}
+
+func readHoursOrOff(value *yaml.Node, key string) (*time.Duration, error) {
+	return readUnitOrOff(value, key, time.Hour, maxTimerSeconds/3600)
+}
+
+// readUnitOrOff is the body readMinutesOrOff and readHoursOrOff share (readUnit's, with 0 taken).
+func readUnitOrOff(value *yaml.Node, key string, unit time.Duration, most int) (*time.Duration, error) {
+	var read float64
+	if (value.Tag == "!!int" || value.Tag == "!!float") && value.Decode(&read) == nil && read == 0 {
+		off := time.Duration(0)
+		return &off, nil
+	}
+	duration, err := readUnit(value, key, unit, most)
+	if err != nil {
+		return nil, fmt.Errorf("%w, or 0 to turn the rule off", err)
+	}
+	return duration, nil
+}
+
+// readShare is a key written as a share of a whole (`github_graphql_share`): a finite number at
+// least MinGitHubGraphQLShare and at most 1, a decimal among them, and nil for a key the file
+// writes with no value at all. A share below the floor asks for a pause no deployment needs -
+// one of 0 would wait forever after the first query, and a share of 1e-12 a pause past what a
+// time.Duration holds - and one above 1 a pause below nothing, so both are refused, as are NaN,
+// the infinities and anything that is not a number (`1/4` among them, which YAML reads as a
+// string).
+func readShare(value *yaml.Node, key string) (*float64, error) {
+	if value.Tag == "!!null" {
+		return nil, nil
+	}
+	var read float64
+	if (value.Tag != "!!int" && value.Tag != "!!float") || value.Decode(&read) != nil {
+		return nil, fmt.Errorf("%s must be a number", key)
+	}
+	if math.IsNaN(read) || math.IsInf(read, 0) || read < MinGitHubGraphQLShare || read > 1 {
+		return nil, fmt.Errorf("%s must be at least %v and at most 1", key, MinGitHubGraphQLShare)
+	}
+	return &read, nil
+}
+
 // validURL is the shipped `validateUrl` (config.ts) for the URLs this daemon dials or
 // hands out: a scheme and a host, or the key is refused.
 func validURL(value, key string) (*url.URL, error) {
 	parsed, err := url.Parse(value)
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
 		return nil, fmt.Errorf("%s must be a valid URL", key)
+	}
+	if natsurl.UserinfoPastHost(parsed) {
+		return nil, fmt.Errorf("%s cannot be read: %s", key, natsurl.UserinfoPastHostReason)
 	}
 	return parsed, nil
 }
@@ -1017,6 +1482,7 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		Runtime:              Runtime{Name: defaultRuntimeName},
 		AdmissionCap:         defaultAdmissionCap,
 		WorkerWakesPerMinute: defaultWorkerWakesPerMinute,
+		GitHubGraphQLShare:   DefaultGitHubGraphQLShare,
 		EnvoyURL:             defaultEnvoyURL,
 		Gates:                Gates{Design: DesignGateRootIssues.Steps()},
 		Linger:               72 * time.Hour,
@@ -1026,24 +1492,66 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		WorkerSilence:        defaultWorkerSilence,
 		WorkerBackground:     defaultWorkerBackground,
 		ReviewRoundCap:       DefaultReviewRoundCap,
-		Warnings:             file.Warnings,
+		// The two controller replacement bounds take their defaults here and the file's number,
+		// 0 among them, below.
+		ControllerTurnBound:     defaultControllerTurnBound,
+		ControllerSessionMaxAge: defaultControllerSessionMaxAge,
+		Warnings:                file.Warnings,
 	}
 	if file.Project == nil || strings.TrimSpace(*file.Project) == "" {
 		return Config{}, errors.New("project is required")
+	}
+	// The key's shape is refused before any other setting is resolved (CheckProjectKey says why).
+	if err := CheckProjectKey(*file.Project); err != nil {
+		return Config{}, err
 	}
 	cfg.Project = *file.Project
 
 	if file.StateDir == nil || strings.TrimSpace(*file.StateDir) == "" {
 		return Config{}, errors.New("state_dir is required")
 	}
-	cfg.StateDir = underConfig(*file.StateDir, configDir)
+	// The state directory is absolute from the load on, made so against the configuration file's
+	// directory and then the working directory, and every reader takes this path: the start's
+	// registry, the worker stream socket, the panes' files and their home, and the tmux workspace
+	// directory each phase task's working copy line names. So the line break the line ends at is
+	// refused here, in the very path the daemon uses. Each refusal names the key alone, never the
+	// path: a path holding a line break is no clean path, and one may be a secret of several lines
+	// pasted where the path goes.
+	absolute, err := filepath.Abs(underConfig(*file.StateDir, configDir))
+	if err != nil {
+		return Config{}, fmt.Errorf("resolve state_dir: %w", err)
+	}
+	if strings.ContainsAny(absolute, "\n\r") {
+		return Config{}, errors.New("state_dir, as the daemon resolves it, holds a line break, which a state directory may not hold: under tmux the working copy line every phase task opens with names a workspace directory under it and ends at its line break")
+	}
+	cfg.StateDir = absolute
 
 	cfg.PostgresDSN = env("LEGION_POSTGRES_DSN")
+	postgresKey := "LEGION_POSTGRES_DSN"
 	if file.PostgresDSN != nil {
-		cfg.PostgresDSN = *file.PostgresDSN
+		cfg.PostgresDSN, postgresKey = *file.PostgresDSN, "postgres_dsn"
 	}
 	if strings.TrimSpace(cfg.PostgresDSN) == "" {
 		return Config{}, errors.New("postgres_dsn is required (or set LEGION_POSTGRES_DSN)")
+	}
+	// By the key alone (pgdsn.Refusal): an unencoded "@" after the user part is where a password
+	// holding an "@" or a "/" leaves part of itself, read as the host, the database or the query,
+	// which every connect error prints.
+	if err := pgdsn.Refusal(postgresKey, cfg.PostgresDSN); err != nil {
+		return Config{}, err
+	}
+
+	// The deployment's private-name rule file: the variable first and the file's key over it, as
+	// postgres_dsn is read. A variable set to the empty string names none, as a role's guard reads
+	// the same variable (leakguard.Guard.rules); a key set to it is refused by its reader, as every
+	// other path key's is. The variable is a setting of its own and not a fallback the key retires:
+	// a daemon of an earlier release refuses the key, so a deployment that may roll back names the
+	// file there.
+	if named := env(leakguard.RulesFileVar); named != "" {
+		cfg.PrivateNameRulesFile, cfg.PrivateNameRulesNamedBy = named, leakguard.RulesFileVar
+	}
+	if file.PrivateNameRulesFile != nil {
+		cfg.PrivateNameRulesFile, cfg.PrivateNameRulesNamedBy = underConfig(*file.PrivateNameRulesFile, configDir), "private_name_rules_file"
 	}
 
 	if file.Port != nil {
@@ -1065,6 +1573,9 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		}
 		cfg.AdvertiseHost = *file.AdvertiseHost
 	}
+	if err := resolveDispatchTokenBroker(file, configDir, &cfg); err != nil {
+		return Config{}, err
+	}
 
 	if file.Kubernetes != nil {
 		if err := resolveKubernetes(file, configDir, &cfg); err != nil {
@@ -1073,6 +1584,9 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	}
 	cfg.Runtime.Tmux = resolveTmux(file.Tmux, configDir)
 	if err := checkProviderKeyFiles(file); err != nil {
+		return Config{}, err
+	}
+	if err := checkTmuxProviderKeyNames(file); err != nil {
 		return Config{}, err
 	}
 
@@ -1089,6 +1603,12 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if cfg.AdmissionCap < 1 {
 		return Config{}, errors.New("admission_cap must be a positive integer")
 	}
+	if file.AdmissionP0Bound != nil {
+		if !store.ValidP0Bound(*file.AdmissionP0Bound) {
+			return Config{}, fmt.Errorf("admission_p0_bound must be %s, or left out for no bound", store.P0BoundRange)
+		}
+		cfg.AdmissionP0Bound = new(*file.AdmissionP0Bound)
+	}
 
 	if file.WorkerWakesPerMinute != nil {
 		cfg.WorkerWakesPerMinute = *file.WorkerWakesPerMinute
@@ -1097,6 +1617,16 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	// refuses it.
 	if cfg.WorkerWakesPerMinute < 0 {
 		return Config{}, errors.New("worker_wakes_per_minute must be 0 (the pacing off) or a positive integer")
+	}
+	if file.ControllerTurnBound != nil {
+		cfg.ControllerTurnBound = *file.ControllerTurnBound
+	}
+	if file.ControllerSessionMaxAge != nil {
+		cfg.ControllerSessionMaxAge = *file.ControllerSessionMaxAge
+	}
+
+	if file.GitHubGraphQLShare != nil {
+		cfg.GitHubGraphQLShare = *file.GitHubGraphQLShare
 	}
 
 	if err := resolveStage2(file, configDir, &cfg); err != nil {
@@ -1174,6 +1704,11 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 // operator's launch refuses the key wherever the file names it, an entry setting no field included,
 // rather than read a key that sizes nothing. The file's own block is read: the settled one holds
 // the controller's default reservation whether or not the file named it.
+// runtime.kubernetes.pod.controller_service_account names the ServiceAccount that same pod runs as,
+// so the operator's launch refuses it too, as a key that names the account of no pod; a named one
+// is never blank, since the loader refuses a blank value (optionalString). A word the key does not
+// take is named only where it has a key's shape, and refused by the key alone otherwise
+// (shapelessWord).
 func resolveControllerLaunch(file fileConfig, cfg *Config) error {
 	cfg.ControllerLaunch = ControllerLaunchOperator
 	if file.Controller != nil {
@@ -1185,11 +1720,17 @@ func resolveControllerLaunch(file fileConfig, cfg *Config) error {
 			}
 			cfg.ControllerLaunch = launch
 		default:
+			if !keyShape(*file.Controller) {
+				return shapelessWord("controller", "'operator' or 'daemon'")
+			}
 			return fmt.Errorf("controller must be 'operator' or 'daemon' (got %q)", *file.Controller)
 		}
 	}
 	if k := file.Kubernetes; k != nil && cfg.ControllerLaunch != ControllerLaunchDaemon && k.controllerNamed {
 		return errors.New("runtime.kubernetes.resources.controller sizes the pod of the controller the daemon launches, and controller: operator launches none: set controller: daemon or drop the key")
+	}
+	if k := file.Kubernetes; k != nil && cfg.ControllerLaunch != ControllerLaunchDaemon && k.Pod.ControllerServiceAccount != "" {
+		return errors.New("runtime.kubernetes.pod.controller_service_account names the ServiceAccount of the pod of the controller the daemon launches, and controller: operator launches none: set controller: daemon or drop the key")
 	}
 	return nil
 }
@@ -1217,9 +1758,34 @@ func checkProviderKeyFiles(file fileConfig) error {
 	if file.Kubernetes == nil {
 		return nil
 	}
-	for _, key := range file.ProviderKeys {
+	for index, key := range file.ProviderKeys {
 		if key.File != "" {
-			return fmt.Errorf("provider_keys.%s names the file %s, which only runtime tmux reads: under runtime kubernetes a provider key is a key of the providers Secret", key.Env, key.File)
+			// By the variable alone: the path can be the provider's key itself, pasted after `file:/`.
+			field := "provider_keys." + key.Env
+			if tokenShaped(key.Env) {
+				field = fmt.Sprintf("provider_keys entry %d", index+1)
+			}
+			return fmt.Errorf("%s names a file, which only runtime tmux reads: under runtime kubernetes a provider key is a key of the providers Secret", field)
+		}
+	}
+	return nil
+}
+
+// checkTmuxProviderKeyNames refuses, under runtime tmux, a `provider_keys` entry with a name
+// runtime.PaneVariableRefusal refuses with no value, naming the variable and that function's
+// reason. The shim exports a provider key into the agent's environment, where it acts as the pane
+// variable of that name, so the tmux runtime refuses the same name at its construction, at boot
+// (tmux's readProviderKeyNames, which also refuses names only the tmux runtime knows, such as one
+// every pane carries); refusing it here lets `legion config check` see it. Under runtime
+// kubernetes it refuses nothing: there sandbox.CheckPod holds each provider key to the variables a
+// pod sets (podVariables).
+func checkTmuxProviderKeyNames(file fileConfig) error {
+	if file.Kubernetes != nil {
+		return nil
+	}
+	for _, key := range file.ProviderKeys {
+		if why := runtime.PaneVariableRefusal(key.Env, ""); why != "" {
+			return fmt.Errorf("provider_keys names %s: %s", key.Env, why)
 		}
 	}
 	return nil
@@ -1238,30 +1804,51 @@ func checkSlackChannels(cfg Config) error {
 	}
 	for _, key := range slices.Sorted(maps.Keys(cfg.Projects)) {
 		if len(cfg.Projects[key].SlackChannels) > 0 {
-			return fmt.Errorf("projects.%s.slack_channels needs controller: daemon and runtime.kubernetes.agent_secrets: Slack replies need the daemon-launched controller enrolled with the secrets broker, which grants it the Slack bot token (LEGION_SLACK_BOT_TOKEN)", key)
+			return fmt.Errorf("%s.slack_channels needs controller: daemon and runtime.kubernetes.agent_secrets: Slack replies need the daemon-launched controller enrolled with the secrets broker, which grants it the Slack bot token (LEGION_SLACK_BOT_TOKEN)", projectField(key, cfg.Projects[key]))
 		}
 	}
 	return nil
 }
 
+// durationShown is d, a duration made from an operator's number, as a refusal prints it: its text
+// where that holds no token's run (tokenShaped), and otherwise name, the key or the variable that
+// set it. The text of a number of many digits or of a decimal of many places can hold one
+// (36000000000 milliseconds is `10000h0m0s`, 15.123456789 minutes `15m7.40740734s`).
+func durationShown(d time.Duration, name string) string {
+	if text := d.String(); !tokenShaped(text) {
+		return text
+	}
+	return name
+}
+
+// keyWithDuration is key and d, the duration the operator's number for it reads as, as a refusal
+// names the two: `key (d)`, or key alone where d's text holds a token's run (durationShown).
+func keyWithDuration(key string, d time.Duration) string {
+	if text := d.String(); !tokenShaped(text) {
+		return key + " (" + text + ")"
+	}
+	return key
+}
+
 // checkWorkerSilence refuses a `worker_silence_minutes` under the floor every deployment shares
 // (minWorkerSilence, whose comment holds the wait the floor is reckoned from), in the
 // register checkStallBackstops refuses a backstop bound in: the key, the value it read and the
-// floor, since the operator's own number is the only one of the three in the file being read.
+// floor, since the operator's own number is the only one of the three in the file being read. The
+// value is left out where its text holds a token's run (keyWithDuration).
 // The default is above the floor, so a file that names the key nowhere is refused nothing, and a
 // value exactly at the floor is taken.
 func checkWorkerSilence(cfg Config) error {
 	if cfg.WorkerSilence >= minWorkerSilence {
 		return nil
 	}
-	return fmt.Errorf("worker_silence_minutes (%s) is below the %s floor under it: a healthy phase worker that answers its reminder with a WAITING line is quiet for the 15m that reply buys before the reminder comes again (DEFAULT_STALL_LIMITS.waitingMs), so a shorter bound would send a second task for work the worker already holds, to a worker whose own reminder is about to start a turn",
-		cfg.WorkerSilence, minWorkerSilence)
+	return fmt.Errorf("%s is below the %s floor under it: a healthy phase worker that answers its reminder with a WAITING line is quiet for the 15m that reply buys before the reminder comes again (DEFAULT_STALL_LIMITS.waitingMs), so a shorter bound would send a second task for work the worker already holds, to a worker whose own reminder is about to start a turn",
+		keyWithDuration("worker_silence_minutes", cfg.WorkerSilence), minWorkerSilence)
 }
 
 // checkWorkerBackground refuses a `worker_background_hours` at or under `worker_silence_minutes`.
-// The floor is a relation rather than a number, so the refusal names both keys and both values:
-// which of the two the operator must move is theirs to choose, and neither number means anything
-// without the other.
+// The floor is a relation rather than a number, so the refusal names both keys and both values
+// (each value left out where its text holds a token's run, keyWithDuration): which of the two the
+// operator must move is theirs to choose, and neither number means anything without the other.
 //
 // Under the silence bound the telling would be about a background job that has barely begun, and
 // it would race the silence repair of the same worker: the one sweep reads both bounds over one
@@ -1273,8 +1860,8 @@ func checkWorkerBackground(cfg Config) error {
 	if cfg.WorkerBackground > cfg.WorkerSilence {
 		return nil
 	}
-	return fmt.Errorf("worker_background_hours (%s) is at or below worker_silence_minutes (%s): the bound on background work a worker reports must be above the bound on its silence, since a shorter one would name a job that has barely begun and would race the repair that sends the same worker its phase's task again",
-		cfg.WorkerBackground, cfg.WorkerSilence)
+	return fmt.Errorf("%s is at or below %s: the bound on background work a worker reports must be above the bound on its silence, since a shorter one would name a job that has barely begun and would race the repair that sends the same worker its phase's task again",
+		keyWithDuration("worker_background_hours", cfg.WorkerBackground), keyWithDuration("worker_silence_minutes", cfg.WorkerSilence))
 }
 
 // resolveStage2 settles the keys Stage 2 models. Each is read from the file alone: the shipped
@@ -1299,6 +1886,7 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 	cfg.ProviderKeys = file.ProviderKeys
 	if file.Instructions != nil {
 		cfg.InstructionsPath = underConfig(*file.Instructions, configDir)
+		cfg.instructionsUnshaped = !pathShape(*file.Instructions)
 	}
 
 	switch {
@@ -1357,6 +1945,9 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 	}
 	if file.NatsDaemonNkeySeedFile != nil {
 		cfg.NatsDaemonNkeySeedFile = underConfig(*file.NatsDaemonNkeySeedFile, configDir)
+	}
+	if file.NatsDaemonServiceTokenFile != nil {
+		cfg.NatsDaemonServiceTokenFile = underConfig(*file.NatsDaemonServiceTokenFile, configDir)
 	}
 	return nil
 }

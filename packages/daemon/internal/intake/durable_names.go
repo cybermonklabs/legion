@@ -100,8 +100,12 @@ type durableNames struct {
 	naming  consumernames.Naming
 	store   *pgstore.Store
 	pool    Pool
+	project string
 	logger  *slog.Logger
 	connect func(ctx context.Context, name string) (*nats.Conn, error)
+	// remade is the open failures of the logical names a create made again at a proven start in
+	// this boot (remadeFailures, create), which the consumers' deliveries read.
+	remade *remadeFailures
 	// own is JetStream on the daemon's own connection, whose grant holds the fixed names' info: a
 	// fixed name, which no generation's connection is granted, is read there (durableServer.Info).
 	own jetstream.JetStream
@@ -140,7 +144,7 @@ func daemonNaming(project string) (consumernames.Naming, error) {
 	return consumernames.FamilyNaming(family, dispatchConsumerName(project))
 }
 
-func newDurableNames(own jetstream.JetStream, pool Pool, spec ConsumerSpec) (*durableNames, error) {
+func newDurableNames(own jetstream.JetStream, pool Pool, spec ConsumerSpec, remade *remadeFailures) (*durableNames, error) {
 	store, err := daemonStore(pool, spec.Project)
 	if err != nil {
 		return nil, err
@@ -149,7 +153,8 @@ func newDurableNames(own jetstream.JetStream, pool Pool, spec ConsumerSpec) (*du
 	if err != nil {
 		return nil, err
 	}
-	d := &durableNames{naming: naming, store: store, pool: pool, logger: spec.Logger, connect: spec.Connect, own: own, generations: map[string]jetstream.JetStream{}, opening: map[string]int{}}
+	d := &durableNames{naming: naming, store: store, pool: pool, project: spec.Project, logger: spec.Logger, connect: spec.Connect, remade: remade,
+		own: own, generations: map[string]jetstream.JetStream{}, opening: map[string]int{}}
 	d.names = consumernames.New(consumernames.Config{
 		Store:             store,
 		Server:            durableServer{d},
@@ -495,7 +500,10 @@ func (d *durableNames) streamID(ctx context.Context) (string, error) {
 // create is the consumernames.CreateFunc of config's durable: a create of the physical name, on
 // that name's own connection, with config's filters and window, the logical name in its metadata,
 // at start: its native policy for a new project's first create, else by start sequence. A refusal
-// at the stream's max_consumers is consumernames.ErrConsumerLimit.
+// at the stream's max_consumers is consumernames.ErrConsumerLimit. A create at any start but the
+// next message makes the durable again: it delivers again, each with a delivery count of 1, the
+// messages after its start, so the open failures of its logical name are read into remade first,
+// as createConsumer reads a fixed name's (remadeFailures).
 func (d *durableNames) create(config jetstream.ConsumerConfig) consumernames.CreateFunc {
 	return func(ctx context.Context, name string, start consumernames.Start) (*jetstream.ConsumerInfo, error) {
 		js, err := d.on(ctx, name)
@@ -510,6 +518,11 @@ func (d *durableNames) create(config jetstream.ConsumerConfig) consumernames.Cre
 			physical.DeliverPolicy = jetstream.DeliverAllPolicy
 		default:
 			physical.DeliverPolicy, physical.OptStartSeq = jetstream.DeliverByStartSequencePolicy, start.Seq
+		}
+		if start.Native != consumernames.NativeNew {
+			if err := readRemadeFailures(ctx, d.pool, d.project, config.Durable, d.remade); err != nil {
+				return nil, err
+			}
 		}
 		consumer, err := js.CreateConsumer(ctx, notificationStream, physical)
 		if err != nil {

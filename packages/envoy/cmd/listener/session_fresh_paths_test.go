@@ -50,6 +50,7 @@ func registerFresh(t *testing.T, admin *natsgo.Conn, register func(string) (*del
 // test of the package green: the listener's rigs run the fixed mode, where the last floor is not
 // written.
 func TestARelayRestartThenARemovedCurrentResumesAtTheFirstUnackedMessage(t *testing.T) {
+	t.Parallel()
 	uri, admin := selectionHub(t)
 	delivery, register := freshDelivery(t, uri)
 	ctx := context.Background()
@@ -85,7 +86,7 @@ func TestARelayRestartThenARemovedCurrentResumesAtTheFirstUnackedMessage(t *test
 		t.Fatal(err)
 	}
 	var start bus.SessionConsumerStart
-	waitFor(t, 30*time.Second, "the relay's restart to keep the current at the second message", func() bool {
+	waitFor(t, "the relay's restart to keep the current at the second message", func() bool {
 		start, err = delivery.consumers.RestartAtFloor(ctx, sessionID, []string{subject})
 		return err == nil && !start.Created && start.StartSeq == seqs[1]
 	})
@@ -126,6 +127,7 @@ func (liveSessions) Lookup(string) (session.SessionEntry, session.State) {
 // CleanRetired, removes the current of every live session, and before this row left every test of
 // the package green: all six sweep rows run the fixed mode.
 func TestTheFreshSweepDeletesALiveSessionsRetiredNameAndKeepsItsCurrent(t *testing.T) {
+	t.Parallel()
 	uri, admin := selectionHub(t)
 	delivery, register := freshDelivery(t, uri)
 	ctx := context.Background()
@@ -168,6 +170,7 @@ func TestTheFreshSweepDeletesALiveSessionsRetiredNameAndKeepsItsCurrent(t *testi
 // and sends no write the server would refuse it at every pass. The control is a shared listener's
 // pass over the same bucket, which ends replay mode.
 func TestAnEdgeListenersSweepLeavesReplayModeToTheSharedListeners(t *testing.T) {
+	t.Parallel()
 	for _, edge := range []bool{true, false} {
 		t.Run(map[bool]string{true: "an edge listener's pass", false: "control: a shared listener's pass"}[edge], func(t *testing.T) {
 			_, uri := testnats.Start(t)

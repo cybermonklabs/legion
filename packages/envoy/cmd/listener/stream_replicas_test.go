@@ -7,6 +7,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/fixtureenv"
@@ -55,6 +56,8 @@ func startListenerStream(t *testing.T, cfg config.Service) *bus.Client {
 // in its subjects, its age or its duplicate window keeps the three copies, the byte limit and the
 // id, and corrects the subjects, the age, the window and discard, to DiscardNew.
 func TestAListenerStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsTheStream(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv in
+	// listenerSettings).
 	for _, drift := range bustest.StreamDrifts() {
 		t.Run(drift.Name, func(t *testing.T) {
 			cluster := testnats.StartCluster(t, 3)
@@ -77,6 +80,8 @@ func TestAListenerStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsThe
 // created, and the durable the listener's start created and bound on it (bindListenerDurable),
 // which sets no replica count of its own, moves to three copies with it.
 func TestRaisingTheStreamMovesTheListenersDurableToThreeCopies(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv in
+	// listenerSettings).
 	cluster := testnats.StartCluster(t, 3)
 	js := cluster.JetStream(t)
 	first := listenerSettings(t, cluster.URL(), nil)
@@ -88,7 +93,7 @@ func TestRaisingTheStreamMovesTheListenersDurableToThreeCopies(t *testing.T) {
 	// a moment after the stream is created that member can be one whose applied metadata does
 	// not hold the new stream's assignment yet, which is answered "stream not found". The start
 	// waits that out, so the test does; with nothing lagging it binds on the first attempt.
-	if _, err := bindListenerDurable(t.Context(), client, durable, func(*natsgo.Msg) {},
+	if _, err := bindListenerDurable(t.Context(), clock.Real(), client, durable, func(*natsgo.Msg) {},
 		listenerRigLogger(t, "durable bind"), durableBindInterval, durableBindDeadline); err != nil {
 		t.Fatalf("create and bind the listener's durable: %v", err)
 	}
@@ -110,6 +115,7 @@ func TestRaisingTheStreamMovesTheListenersDurableToThreeCopies(t *testing.T) {
 // opens CI state) at one copy, and its next start creates and updates
 // nothing.
 func TestADefaultListenerOnASingleServerCreatesEverythingAtOneCopyAndItsNextStartWritesNothing(t *testing.T) {
+	t.Parallel()
 	const machineID = "replicas-default"
 	uri := testnats.URL(t)
 	binary := cmdtest.Build(t, "envoy-listener")

@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The key pair behind the airlock: what the broker holds, and what the command holds in its
@@ -50,17 +51,21 @@ var (
 	awsSessionPlaceholder = placeholder.Prefix + "awsSessionAwsSessionAwsSession01"
 )
 
-// awsRules is the rules file of a key pair: one entry of kind aws, bound to the one host, with
-// no allow list, since what bounds an AWS call is the key the broker signs it with.
+// awsRules is the airlock's rules of a key pair: the aws kind on the one host, whose one way is
+// sign, with no allow list, since what bounds an AWS call is the key the broker signs it with, and
+// the pair's name bound to it by way of sign.
 func awsRules() proxyrules.Rules {
-	return proxyrules.Rules{Secrets: []proxyrules.SecretRule{{Name: awsName, Hosts: []string{boundHost}, Kind: "aws"}}}
+	return proxyrules.Rules{
+		Kinds: []proxyrules.Kind{{Name: "aws", Hosts: []string{boundHost}, Ways: []string{proxyrules.WaySign}}},
+		Names: []proxyrules.Binding{{Name: awsName, Kind: "aws", Way: proxyrules.WaySign}},
+	}
 }
 
 // newAWSRig is the rig with the key pair as the grant's one name. session says whether the pair
 // has a session token, which is the slot a stored pair fills only when its value holds one.
 func newAWSRig(t *testing.T, session bool) *rig {
 	t.Helper()
-	r := newRig(t, Options{Rules: awsRules()})
+	r := newRuledRig(t, awsRules(), Options{})
 	awsGrant(r, session)
 	return r
 }
@@ -367,14 +372,14 @@ func TestTheThreeAWSShapesTheAirlockRefuses(t *testing.T) {
 // through once that one ends - were the budget not given back, it never would - and a call
 // that carries its own X-Amz-Content-Sha256 holds no body and takes nothing from the budget.
 //
-// Every wait of the row is bounded by cutWait and a call that fails ends it, so a proxy that
-// carries none of the calls fails the row in seconds rather than leaving it waiting for a call
+// Every wait of the row is the shared one (testwait), and a call that fails ends it, so a proxy
+// that carries none of the calls fails the row at once rather than leaving it waiting for a call
 // that never reaches the service; and the stand-in's held calls are let go when the row ends,
 // however it ends.
 func TestTheAirlockHoldsOnlyItsBudgetOfBodiesToHash(t *testing.T) {
 	const body = "a body of thirty-two bytes, this"
 	// A budget of exactly one such body, so the second call of that size has to wait for it.
-	r := newRig(t, Options{Rules: awsRules(), HashBudget: int64(len(body))})
+	r := newRuledRig(t, awsRules(), Options{HashBudget: int64(len(body))})
 	awsGrant(r, false)
 
 	// The stand-in holds every call it is sent until the row lets them all answer, so a call
@@ -395,6 +400,7 @@ func TestTheAirlockHoldsOnlyItsBudgetOfBodiesToHash(t *testing.T) {
 	client := r.client(awsKeyPlaceholder)
 	status := make(chan int, 3)
 	send := func(request *http.Request) {
+		request = request.WithContext(testwait.Context(t))
 		go func() {
 			sent, err := client.Do(request)
 			if err != nil {
@@ -413,22 +419,23 @@ func TestTheAirlockHoldsOnlyItsBudgetOfBodiesToHash(t *testing.T) {
 	// next is the path of the next call the service is sent. While the stand-in holds every
 	// call it has, no call can end with an answer, so a status then is a call that failed on
 	// its way, and it ends the row; once the row has let them answer, the calls in flight end
-	// with their answers and only the wait itself is bounded.
+	// with their answers and only the wait itself goes on.
 	next := func(holding bool) string {
 		t.Helper()
 		failed := status
 		if !holding {
 			failed = nil
 		}
-		select {
-		case path := <-arrived:
-			return path
-		case got := <-failed:
-			t.Fatalf("a call ended %d while the stand-in held every call it had; want each call to reach the service", got)
-		case <-time.After(cutWait):
-			t.Fatalf("no further call reached the service within %v", cutWait)
-		}
-		return ""
+		return testwait.Until(t, "the next call to reach the service", func() (string, bool) {
+			select {
+			case path := <-arrived:
+				return path, true
+			case got := <-failed:
+				t.Fatalf("a call ended %d while the stand-in held every call it had; want each call to reach the service", got)
+			default:
+			}
+			return "no call yet", false
+		})
 	}
 
 	send(put("/first"))
@@ -443,11 +450,8 @@ func TestTheAirlockHoldsOnlyItsBudgetOfBodiesToHash(t *testing.T) {
 	if path := next(true); path != "/hashed" {
 		t.Fatalf("the service was sent %q next; want the call that carries its own hash, which holds no body", path)
 	}
-	select {
-	case path := <-arrived:
-		t.Fatalf("the service was sent %q while the whole budget was held; want it to wait for room", path)
-	case <-time.After(100 * time.Millisecond):
-	}
+	testwait.Quiet(t, "the call that has to wait for room to reach the service", arrived, 100*time.Millisecond,
+		"the budget is a semaphore.Weighted, which keeps no count this test can read: no state of the proxy says a call is parked on it, no later action's effect shows it, and the call is a real HTTP request, so synctest cannot see it either")
 
 	// Both calls in flight answer, which gives the first one's bytes back, and the waiting
 	// call goes through on them.
@@ -456,21 +460,39 @@ func TestTheAirlockHoldsOnlyItsBudgetOfBodiesToHash(t *testing.T) {
 		t.Fatalf("the service was sent %q once the budget was free; want the call that was waiting", path)
 	}
 	for range 3 {
-		select {
-		case got := <-status:
-			if got != http.StatusOK {
-				t.Fatalf("a call answered %d; want 200 from each of the three", got)
-			}
-		case <-time.After(cutWait):
-			t.Fatalf("a call had not answered %v after the stand-in let them all answer", cutWait)
+		if got := testwait.Receive(t, "a call to answer once the stand-in let them all answer", status); got != http.StatusOK {
+			t.Fatalf("a call answered %d; want 200 from each of the three", got)
 		}
 	}
 }
 
-// sendAWS sends a request a row built itself through the proxy and reads the answer.
+// TestAPlaceholderInAnAWSCallsQueryIsRefusedOnTheSignPath: the leftover scan reads the query of
+// an AWS call signed with the real key, so a whole placeholder the command wrote in its query is
+// refused 403 PLACEHOLDER_NOT_SWAPPED. This is a regression test: an SC14 draft blanked the query
+// for the sign path under the false assumption that the sign path rewrites it.
+func TestAPlaceholderInAnAWSCallsQueryIsRefusedOnTheSignPath(t *testing.T) {
+	r := newAWSRig(t, true)
+	verifyingStandIn(r, true)
+	target := "https://" + boundHost + "/v1/things?tag=" + placeholder.Prefix + "0123456789abcdef0123456789abcdef"
+	request := awsRequest(t, "GET", target, "", "execute-api", true)
+	answer, body := sendAWS(t, r.client(awsKeyPlaceholder), request)
+	if answer.StatusCode != http.StatusForbidden {
+		t.Fatalf("a signed AWS call with a placeholder in its query answered %d %q; want 403", answer.StatusCode, body)
+	}
+	lines := r.logs.refusals()
+	if len(lines) != 1 || lines[0].fields["code"] != codePlaceholderLeft {
+		t.Fatalf("the refusal logged %v; want one line coded %s", lines, codePlaceholderLeft)
+	}
+	if seen := r.requests(); len(seen) != 0 {
+		t.Fatalf("the service saw %d requests; want none", len(seen))
+	}
+}
+
+// sendAWS sends a request a row built itself through the proxy and reads the answer, bounded by
+// the shared wait (testwait.Context) whatever context the row built the request with.
 func sendAWS(t *testing.T, client *http.Client, request *http.Request) (*http.Response, string) {
 	t.Helper()
-	answer, err := client.Do(request)
+	answer, err := client.Do(request.WithContext(testwait.Context(t)))
 	if err != nil {
 		t.Fatalf("%s %s through the proxy: %v", request.Method, request.URL, err)
 	}

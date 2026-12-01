@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -122,7 +123,7 @@ func awaitFixedNaming(ctx context.Context, gated gatedConnection, logger *loggin
 			logger.Warn("the fixed naming mode waits to read the session consumers' selection bucket before it runs today's names",
 				slog.String("connection", gated.name), slog.String("bucket", consumernames.SessionBucket), slog.String("error", err.Error()), slog.String("retry", interval.String()))
 		}
-		if err := waitUnlessDone(ctx, interval); err != nil {
+		if err := clock.Real().Sleep(ctx, interval); err != nil {
 			return err
 		}
 	}

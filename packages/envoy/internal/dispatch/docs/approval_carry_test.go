@@ -15,11 +15,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // decisionBlockFixture reads one of the decision-block fixtures the browser's line-based cut and
@@ -59,6 +62,7 @@ func cutDecisionBlocks(t *testing.T, markdown string) string {
 // A re-answered block and a new answered block are the whole difference between the approved
 // fixture and the answered one, so the two cut to the same text; a changed paragraph does not.
 func TestCutDecisionBlocksEqualsAcrossAnswersAndDiffersOnAParagraph(t *testing.T) {
+	t.Parallel()
 	approved := cutDecisionBlocks(t, decisionBlockFixture(t, "approved.md"))
 	answered := cutDecisionBlocks(t, decisionBlockFixture(t, "answered.md"))
 	paragraphChanged := cutDecisionBlocks(t, decisionBlockFixture(t, "paragraph-changed.md"))
@@ -78,6 +82,7 @@ func TestCutDecisionBlocksEqualsAcrossAnswersAndDiffersOnAParagraph(t *testing.T
 // example changes the cut text. The browser's line-based cut (`decision-blocks.test.ts`) reads
 // the same fixture.
 func TestCutDecisionBlocksKeepsADecisionBlockWrittenInsideACodeFence(t *testing.T) {
+	t.Parallel()
 	fenced := decisionBlockFixture(t, "fenced-example.md")
 	cut := cutDecisionBlocks(t, fenced)
 	for _, kept := range []string{"```markdown\n:::ask{urgency=\"high\" multiple=\"false\"}\nWhich region goes first?", "- West: The busy one.\n:::\n```"} {
@@ -99,6 +104,7 @@ func TestCutDecisionBlocksKeepsADecisionBlockWrittenInsideACodeFence(t *testing.
 // The cut leaves out every ask block wherever it stands - at the top level, in a blockquote, in a
 // list item, inside a callout - and keeps the container that held it.
 func TestCutDecisionBlocksLeavesOutEveryAskBlockAndKeepsItsContainer(t *testing.T) {
+	t.Parallel()
 	cut := cutDecisionBlocks(t, decisionBlockFixture(t, "answered.md"))
 	if strings.Contains(cut, ":::ask") || strings.Contains(cut, "ask{") {
 		t.Fatalf("cut holds an ask block:\n%s", cut)
@@ -126,6 +132,7 @@ func TestCutDecisionBlocksLeavesOutEveryAskBlockAndKeepsItsContainer(t *testing.
 // A document with no ask block cuts to its own rendering, and one that is nothing but ask blocks
 // cuts to nothing; a container holding only a block is kept, holding an empty paragraph.
 func TestCutDecisionBlocksOfADocumentWithoutBlocksIsItsRendering(t *testing.T) {
+	t.Parallel()
 	plain := "# Title\n\nA paragraph.\n\n> A quote.\n\n- One.\n- Two.\n"
 	tree, err := pmdoc.Parse(plain)
 	if err != nil {
@@ -151,6 +158,7 @@ func TestCutDecisionBlocksOfADocumentWithoutBlocksIsItsRendering(t *testing.T) {
 // sorted order, from the rows of its blocks: one answerer under two spellings is one, two people
 // are two, and a version whose blocks are all open or resolved names nobody.
 func TestAnswerersNamesEachAnswererOfTheVersionOnce(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 10, 2, 10, 0, 0, 0, time.UTC)
 	answeredBy := func(by string, at time.Time) model.Ask {
 		return model.Ask{State: "answered", Answer: &model.AskAnswer{User: by, At: at}}
@@ -229,6 +237,7 @@ func ownAndOpenRows() map[string]model.Ask {
 // that settlement cannot read. A block holding the row's answer, and one without it, as
 // settlement leaves a withheld answer, are both as the row has it. An open row's body is free.
 func TestRowBackedBlocksReadRowsAndRefuseAForgedACopiedAndAnInvalidNode(t *testing.T) {
+	t.Parallel()
 	rows := ownAndOpenRows()
 	own := askNodeOf(t, ownDecided+ownBody)
 	open := askNodeOf(t, openDirective+openBody)
@@ -314,6 +323,7 @@ func TestRowBackedBlocksReadRowsAndRefuseAForgedACopiedAndAnInvalidNode(t *testi
 // on, or shows open where the row has since been answered is not; nor is a block under an id no
 // row of N backs. A version holding no block holds none.
 func TestAnApprovedVersionsBlocksAreHeldAsTheirRows(t *testing.T) {
+	t.Parallel()
 	rows := ownAndOpenRows()
 	held := heldAsItsRow(map[string]*pmdoc.Node{"own": askNodeOf(t, ownDecided+ownBody), "open": askNodeOf(t, openDirective+openBody)}, rows)
 	if want := map[string]bool{"own": true, "open": true}; !reflect.DeepEqual(held, want) {
@@ -345,6 +355,7 @@ func TestAnApprovedVersionsBlocksAreHeldAsTheirRows(t *testing.T) {
 // and the stored tree of the version he approved are both read through it; a tree that repeats a
 // block id, which settlement reads no block under, is not read at all.
 func TestAskNodesOfTheCarriedVersionReadEveryBlockOnceAndRefuseARepeatedID(t *testing.T) {
+	t.Parallel()
 	tree, err := pmdoc.Parse(decisionBlockFixture(t, "answered.md"))
 	if err != nil {
 		t.Fatal(err)
@@ -385,6 +396,7 @@ func TestAskNodesOfTheCarriedVersionReadEveryBlockOnceAndRefuseARepeatedID(t *te
 // other than its row has it is a change of N's whoever made it: it carries when H answered it
 // again since his approval, and nothing carries otherwise.
 func TestCarryVerdictOverTheBlocksOfTheApprovedAndTheNewVersion(t *testing.T) {
+	t.Parallel()
 	approvedAt := time.Date(2026, 10, 2, 12, 0, 0, 0, time.UTC)
 	answered := func(by string, at time.Time) model.Ask {
 		return model.Ask{State: "answered", Answer: &model.AskAnswer{User: by, At: at}}
@@ -481,6 +493,7 @@ func approveStoredVersion(t *testing.T, database *store.Store, artifactID string
 // created_at, its transaction's start, says the opposite. A request that carries a sequence is
 // after an approval that carries none, and the time and id decide only when neither does.
 func TestChangesRequestedSinceFollowsTheOrderTheReviewsCommitted(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "Context\n")
 	early := time.Date(2026, 10, 2, 12, 0, 0, 0, time.UTC)
@@ -528,15 +541,16 @@ func TestChangesRequestedSinceFollowsTheOrderTheReviewsCommitted(t *testing.T) {
 }
 
 // forgedAnsweredAsk appends to the document an ask block carrying the attributes only settlement
-// writes - answered, by login, now - as a peer on the document socket can write them, holding
-// body.
-func forgedAnsweredAsk(id, login string, body ...*pmdoc.Node) func(*pmdoc.Node) *pmdoc.Node {
+// writes - answered, by login, at answeredAt - as a peer on the document socket can write them,
+// holding body.
+func forgedAnsweredAsk(id, login string, answeredAt time.Time, body ...*pmdoc.Node) func(*pmdoc.Node) *pmdoc.Node {
+	answered := answeredAt.UTC().Format(time.RFC3339Nano)
 	return func(tree *pmdoc.Node) *pmdoc.Node {
 		tree.Children = append(tree.Children, &pmdoc.Node{
 			Type: "ask",
 			Attrs: pmdoc.Attrs{
 				pmdoc.BlockIDAttr: id, "urgency": "high", "multiple": false,
-				"state": "answered", "answered_by": login, "answered_at": time.Now().UTC().Format(time.RFC3339Nano),
+				"state": "answered", "answered_by": login, "answered_at": answered,
 			},
 			Children: body,
 		})
@@ -576,14 +590,28 @@ func storedVersionMarkdown(t *testing.T, database *store.Store, artifactID strin
 // approval stays at version 1. A forged block settlement can read is no door: it is indexed as the
 // room's own writer's and its row's `open` is written back over the forgery.
 func TestAForgedAnsweredBlockOnTheSocketCarriesNoApproval(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "Context\n")
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: 20 * time.Millisecond})
-	t.Cleanup(func() { _ = service.Shutdown(context.Background()) })
+	service.SetFormGate(formKept)
+	testcleanup.Add(t, func() {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
+			t.Errorf("shutdown document service: %v", err)
+		}
+	})
 	seedServiceText(t, service, artifactID, "Context\n")
 	approveStoredVersion(t, database, artifactID, 1, "alice")
+	// The forgery's moment must come after alice's approval: that is the moment that would make
+	// the forgery carry if the carry trusted the block rather than the rows. It is read on the
+	// database's clock, the clock that stamps the approval's created_at, so it is after the
+	// approval whatever the test process's clock reads.
+	var answeredAt time.Time
+	if err := database.Pool.QueryRow(context.Background(), `select clock_timestamp()`).Scan(&answeredAt); err != nil {
+		t.Fatalf("read the database's clock: %v", err)
+	}
 
-	editLiveTree(t, service, artifactID, forgedAnsweredAsk("forged", "alice", &pmdoc.Node{Type: "paragraph", Attrs: pmdoc.Attrs{}}))
+	editLiveTree(t, service, artifactID, forgedAnsweredAsk("forged", "alice", answeredAt, &pmdoc.Node{Type: "paragraph", Attrs: pmdoc.Attrs{}}))
 	waitForDocumentVersion(t, database, artifactID, 2)
 	markdown := storedVersionMarkdown(t, database, artifactID, 2)
 	if !strings.Contains(markdown, `:::ask{#forged urgency="high" multiple="false" state="answered" answered_by="alice" answered_at="`) {
@@ -628,13 +656,20 @@ func joined(t *testing.T, service *Service, op func(ctx context.Context, tx pgx.
 // attribute write, in one joined transaction.
 func answerBlockAs(t *testing.T, service *Service, artifactID, blockID, login string, selected []string) {
 	t.Helper()
-	at := time.Now().UTC()
-	answer := model.AskAnswer{User: login, Selected: selected, At: at}
-	encoded, err := json.Marshal(answer)
-	if err != nil {
-		t.Fatal(err)
-	}
 	joined(t, service, func(ctx context.Context, tx pgx.Tx) error {
+		// The carry holds the answer to after the approval (carryVerdict), whose moment is its
+		// row's created_at, which the database's clock stamps. The answer's moment is read from
+		// that same clock, so both moments are readings of the database's clock and their order is
+		// the order the test made them in, whatever the test process's clock reads.
+		var at time.Time
+		if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&at); err != nil {
+			return err
+		}
+		at = at.UTC()
+		encoded, err := json.Marshal(model.AskAnswer{User: login, Selected: selected, At: at})
+		if err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `update asks set state = 'answered', answer = $3 where block_artifact_id = $1 and block_id = $2`, artifactID, blockID, encoded); err != nil {
 			return err
 		}
@@ -644,29 +679,65 @@ func answerBlockAs(t *testing.T, service *Service, artifactID, blockID, login st
 	})
 }
 
+// formKept is a form gate that finds no break. This package's tests of the carry give it to the
+// services they build, so each carry decides by the carry's rules alone: the form is judged by
+// the api package's form (api.SpecForm, whose gate api.NewSpecForm sets), which these tests do
+// not build.
+func formKept(context.Context, pgx.Tx, *model.AskApproval, model.AskApprovalDocument) (bool, error) {
+	return false, nil
+}
+
 // regionSpec is the one-block document the repeated-block-id carry tests decide and then repeat:
 // a single ask under the block id region.
 const regionSpec = "Context\n\n:::ask{#region urgency=\"low\" multiple=\"false\"}\nWhich region goes first?\n\n- East: The quiet one.\n- West: The busy one.\n:::\n"
 
-// seededRegionDocument creates regionSpec as a document, starts a service that settles a live
-// write after settle, seeds the document's live text with the same markdown, and returns the
-// store, the service and the document's id once settlement has indexed the block as an ask of the
-// document - the row the carry reads.
-func seededRegionDocument(t *testing.T, settle time.Duration) (*store.Store, *Service, string) {
+// stagedAhead is a settle window, or a staged state such as a room's idle timeout or an issue's
+// close moment, that a test sets so that nothing it stages passes during the run: a day, longer
+// than any `go test -timeout` a CI job gives this package (60 minutes in envoy-go-race-docs,
+// .github/workflows/ci-job-envoy-go-race-docs.yaml), however slow the machine. No settlement armed
+// on the settle timer at this window (scheduleSettle), as a write or the resumption arms one, runs
+// before the test's cleanup. A settlement the service runs at once still runs - when a room's last
+// browser leaves (settleLastPeer), when an issue closes (SettleIssueDocuments), in Shutdown's
+// drain - and so does one the test runs itself (SettleNow, settleRoom).
+const stagedAhead = 24 * time.Hour
+
+// seededRegionDocument creates regionSpec as a document, starts a service that settles only when
+// the test asks (stagedAhead) and carries by the carry's rules alone (formKept), seeds the
+// document's live text with the same markdown, and returns the store, the service and the
+// document's id once settlement has indexed the block as an ask of the document - the row the
+// carry reads. That settlement runs at once (SettleNow), and it is the last one before the test's
+// cleanup: the test decides when settlement runs, and no clock does.
+func seededRegionDocument(t *testing.T) (*store.Store, *Service, string) {
+	t.Helper()
+	return seededRegionDocumentGated(t, formKept)
+}
+
+// seededRegionDocumentGated is seededRegionDocument with gate as the service's form gate, and no
+// gate at all when gate is nil.
+func seededRegionDocumentGated(t *testing.T, gate FormGate) (*store.Store, *Service, string) {
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, regionSpec)
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: settle})
-	t.Cleanup(func() { _ = service.Shutdown(context.Background()) })
+	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
+	if gate != nil {
+		service.SetFormGate(gate)
+	}
+	testcleanup.Add(t, func() {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
+			t.Errorf("shutdown document service: %v", err)
+		}
+	})
 	seedServiceText(t, service, artifactID, regionSpec)
-	// Settlement indexes the block as an ask of this document, the row the carry reads.
-	service.ScheduleSettlement(artifactID)
-	waitFor(t, 3*time.Second, "settlement to index the block", func() bool {
+	// Settlement indexes the block as an ask of this document, the row the carry reads. The wait
+	// has no minute of its own: its one bound is the test binary's deadline less testwait's margin
+	// (testwait.Until).
+	service.SettleNow(artifactID)
+	testwait.Until(t, "settlement to index the block", func() (int, bool) {
 		var rows int
 		if err := database.Pool.QueryRow(context.Background(), `select count(*) from asks where block_artifact_id = $1 and block_id = 'region'`, artifactID).Scan(&rows); err != nil {
 			t.Fatal(err)
 		}
-		return rows == 1
+		return rows, rows == 1
 	})
 	return database, service, artifactID
 }
@@ -688,10 +759,14 @@ func appendSecondRegionAsk(t *testing.T) func(*pmdoc.Node) *pmdoc.Node {
 // A version named from the live tree while it holds two ask nodes under one decided block id - a
 // second node a document-socket peer wrote with the id of the block the human answered - carries
 // nothing: one node per id is the first thing the carry holds a version to, before any node is
-// read. The same version without the repeat carries, so the repeat alone is what refuses.
+// read. The same version without the repeat carries, so the repeat alone is what refuses. No
+// settlement runs between the answer and the named version (seededRegionDocument), so the named
+// version is the first version after the answer: a settlement there would version the answer on
+// its own, and the named version would carry the approval a second time, from that version.
 func TestAVersionHoldingARepeatedBlockIDCarriesNothing(t *testing.T) {
+	t.Parallel()
 	run := func(t *testing.T, repeat bool) (reviews, approvals int) {
-		database, service, artifactID := seededRegionDocument(t, 20*time.Millisecond)
+		database, service, artifactID := seededRegionDocument(t)
 		approveStoredVersion(t, database, artifactID, 1, "alice")
 
 		answerBlockAs(t, service, artifactID, "region", "alice", []string{"East"})
@@ -704,11 +779,58 @@ func TestAVersionHoldingARepeatedBlockIDCarriesNothing(t *testing.T) {
 		})
 		return carriedReviews(t, database, artifactID)
 	}
-	if reviews, approvals := run(t, false); reviews != 2 || approvals != 1 {
-		t.Fatalf("without the repeat: reviews = %d, artifact.approved events = %d; want her answer to carry her approval", reviews, approvals)
+	t.Run("without the repeat", func(t *testing.T) {
+		t.Parallel()
+		if reviews, approvals := run(t, false); reviews != 2 || approvals != 1 {
+			t.Fatalf("without the repeat: reviews = %d, artifact.approved events = %d; want her answer to carry her approval", reviews, approvals)
+		}
+	})
+	t.Run("with the repeat", func(t *testing.T) {
+		t.Parallel()
+		if reviews, approvals := run(t, true); reviews != 1 || approvals != 0 {
+			t.Fatalf("with the repeat: reviews = %d, artifact.approved events = %d; want alice's approval of version 1 alone and no event", reviews, approvals)
+		}
+	})
+}
+
+// An approval that stands on a file version is an approval of no text, and carries nothing. A
+// document an upload made of a file (the api package's storeArtifact) holds the file's versions
+// before its first document version, each storing bytes and no markdown, and an approval of one
+// stands: a plan review approved version 1 of dispatch://BET-1328/artifact/plan-md while it was a
+// file. Here alice approved the file, and then answers the ask block of the document version
+// written after it: the version her answer reaches carries no approval, and the write that names
+// it is refused nothing.
+func TestAnApprovalOfAFileVersionCarriesNothing(t *testing.T) {
+	t.Parallel()
+	database, service, artifactID := seededRegionDocument(t)
+	ctx := context.Background()
+	// The document takes the shape the upload's conversion leaves: its text is version 2, and
+	// version 1 is the file it was.
+	if _, err := database.Pool.Exec(ctx, `update artifact_versions set number = 2 where artifact_id = $1 and number = 1`, artifactID); err != nil {
+		t.Fatalf("move the document's text to version 2: %v", err)
 	}
-	if reviews, approvals := run(t, true); reviews != 1 || approvals != 0 {
-		t.Fatalf("with the repeat: reviews = %d, artifact.approved events = %d; want alice's approval of version 1 alone and no event", reviews, approvals)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
+		values ($1, 1, $2::bytea, 'text/plain', octet_length($2::bytea), encode(sha256($2::bytea), 'hex'), '[{"kind":"user","id":"alice"}]')
+	`, artifactID, []byte("The plan, saved as a text file.\n")); err != nil {
+		t.Fatalf("store the file the document was as its version 1: %v", err)
+	}
+	approveStoredVersion(t, database, artifactID, 1, "alice")
+
+	answerBlockAs(t, service, artifactID, "region", "alice", []string{"East"})
+	joined(t, service, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := service.NamedVersion(ctx, artifactID, "Named by the agent", model.Actor{Kind: "session", ID: "session-0123456789abcdef"})
+		return err
+	})
+	var newest int
+	if err := database.Pool.QueryRow(ctx, `select max(number) from artifact_versions where artifact_id = $1`, artifactID).Scan(&newest); err != nil {
+		t.Fatalf("read the newest version: %v", err)
+	}
+	if markdown := storedVersionMarkdown(t, database, artifactID, newest); newest < 3 || !strings.Contains(markdown, `answered_by="alice"`) {
+		t.Fatalf("the newest version is %d holding %q; want a version after 2 holding alice's answer", newest, markdown)
+	}
+	if reviews, approvals := carriedReviews(t, database, artifactID); reviews != 1 || approvals != 0 {
+		t.Fatalf("reviews = %d, artifact.approved events = %d; want alice's approval of the file alone and no event", reviews, approvals)
 	}
 }
 
@@ -717,6 +839,7 @@ func TestAVersionHoldingARepeatedBlockIDCarriesNothing(t *testing.T) {
 // restoreReason themselves, so a change to either that the parser no longer reads fails here
 // rather than leaving every carried review to read as a person's own.
 func TestCarriedFromVersionReadsTheVersionEachCarrysReasonNames(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name    string
 		reason  string
@@ -748,11 +871,19 @@ func TestCarriedFromVersionReadsTheVersionEachCarrysReasonNames(t *testing.T) {
 // the carry for the first version, returning the latest version where the live text has not
 // moved, so the versions are named.
 func TestATransactionCannotCarryOneDocumentsApprovalTwice(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "Context\n")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Second})
-	t.Cleanup(func() { _ = service.Shutdown(ctx) })
+	// No settlement is asked for here, and none may settle the seed in the middle of the test: the
+	// settle window is a day (stagedAhead).
+	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
+	testcleanup.Add(t, func() {
+		if err := docstest.Shutdown(t, ctx, service); err != nil {
+			t.Errorf("shutdown document service: %v", err)
+		}
+	})
+	service.SetFormGate(formKept)
 	seedServiceText(t, service, artifactID, "Context\n")
 	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	// The approved version is one this service wrote, so the version named below restores its
@@ -783,7 +914,39 @@ func TestATransactionCannotCarryOneDocumentsApprovalTwice(t *testing.T) {
 	// The upload route writes its version itself and carries the restore alone (the api
 	// package's storeArtifact calls CarryRestoredApproval), so that route's own guard call is
 	// what refuses it here.
-	if err := CarryRestoredApproval(joinedCtx, tx, service.events, artifactID, restored.Version.Number, "Context\n", nil, service.serverURL); !errors.Is(err, errApprovalCarriedTwice) {
+	if err := CarryRestoredApproval(joinedCtx, tx, service.events, formKept, artifactID, restored.Version.Number, "Context\n", nil, service.origins); !errors.Is(err, errApprovalCarriedTwice) {
 		t.Fatalf("the upload route's restore over the same document in the same transaction = %v, want %v", err, errApprovalCarriedTwice)
 	}
+}
+
+// A document service built with no form gate - a store and a broker alone, which no process
+// builds, since the server and the backfill commands each set the gate (api.NewSpecForm) -
+// carries no approval: the person's answer to a decision block, the whole change since her
+// approval, leaves that approval at the version she gave it, and no review is written in her
+// name. The control: the same steps on a service with a gate that finds no break carry her
+// approval, so the steps can carry.
+func TestAServiceBuiltWithNoFormGateCarriesNoApproval(t *testing.T) {
+	t.Parallel()
+	run := func(t *testing.T, gate FormGate) (reviews, approvals int) {
+		database, service, artifactID := seededRegionDocumentGated(t, gate)
+		approveStoredVersion(t, database, artifactID, 1, "alice")
+		answerBlockAs(t, service, artifactID, "region", "alice", []string{"East"})
+		joined(t, service, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := service.NamedVersion(ctx, artifactID, "Named by the agent", model.Actor{Kind: "session", ID: "session-0123456789abcdef"})
+			return err
+		})
+		return carriedReviews(t, database, artifactID)
+	}
+	t.Run("control, with a gate", func(t *testing.T) {
+		t.Parallel()
+		if reviews, approvals := run(t, formKept); reviews != 2 || approvals != 1 {
+			t.Fatalf("control, with a gate: reviews = %d, artifact.approved events = %d; want her answer to carry her approval", reviews, approvals)
+		}
+	})
+	t.Run("with no gate", func(t *testing.T) {
+		t.Parallel()
+		if reviews, approvals := run(t, nil); reviews != 1 || approvals != 0 {
+			t.Fatalf("with no gate: reviews = %d, artifact.approved events = %d; want alice's approval of version 1 alone and no event", reviews, approvals)
+		}
+	})
 }

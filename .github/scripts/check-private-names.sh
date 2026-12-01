@@ -44,9 +44,10 @@
 #      (`-metadata.google.internal:80` and `x_metadata.google.internal` pass; no DNS name holds a
 #      `_`). A run over a tree reads no such ending: the tree holds those two names and its tests'
 #      own hosts of that shape, which name no private network. The bare reading is the CI check's
-#      alone, on purpose: the daemon's leak guard, which runs this script's port over the
-#      `legion gh` calls it checks and every text handed to `legion leak-check text`, does not
-#      read it, since it would refuse agents' own writes;
+#      alone, on purpose: this script's port, .github/private-names.toml, which runs where
+#      something names it (the port harness, release-push.sh's leak guard, and a deployment that
+#      names it as its leak guard's rule file), does not read it, since it would refuse agents'
+#      own writes;
 #   4. a Tailscale MagicDNS host — a DNS label then `.ts.net`, in any case, with no letter or
 #      digit after it. A reserved tailnet name (`example-tailnet`, under any machine name of its
 #      own in front) passes;
@@ -82,19 +83,30 @@
 # and the masking below by grep too, each with the same patterns, so a spelling one of them finds,
 # all of them find, and every hit they find is masked the same way.
 #
-# The jobs that run this script with that secret run no dependency code: each checks out the
-# repository, or downloads what another job built, and runs this script and system tools alone.
-# With the variable unset or empty (no term left after the dropping above) the fifth rule cannot
-# run, and GITHUB_EVENT_NAME decides what follows. On a pull_request or a pull_request_review event,
-# which GitHub runs with no secret for a fork's pull request, and with no event at all (a run
-# outside Actions), the check prints a warning that only the first four rules ran and keeps their
-# exit; a keys run with no `key:` line left checks nothing, and its warning and its last line say
-# so, with exit 0. On any other event (a merge_group, a push, a workflow_dispatch), where a job can
-# always map the secret, it fails with exit 2 before it scans anything.
+# The jobs that run this script with that secret run no dependency code and no code a pull request
+# can change: each checks out the repository, or downloads what another job built, and runs this
+# script and system tools alone, and each reads the list from a GitHub Environment that admits runs
+# from main only (`release` for the release workflows, `private-names` for docs-pages.yaml's site
+# scan and for .github/workflows/private-names.yaml, which checks a pull request with the base
+# branch's copy of this script). A job that runs a pull request's own workflow files holds no
+# secret, since that pull request could print it: it sets PRIVATE_NAME_PUBLIC_ONLY=yes, and the
+# check runs the rules it spells, on any event, says so in a notice, and fails with exit 2 if it was
+# handed a list anyway (a term or a `key:` line). Without it, with the variable unset or empty (no
+# term left after the dropping above) the fifth rule cannot run, and GITHUB_EVENT_NAME decides what
+# follows. On a pull_request or a pull_request_review event, which GitHub runs with no secret for a
+# fork's pull request, and with no event at all (a run outside Actions), the check prints a warning
+# that only the first four rules ran and keeps their exit; a keys run with no `key:` line left
+# checks nothing, and its warning and its last line say so, with exit 0. On any other event (a
+# pull_request_target, a merge_group, a push, a workflow_dispatch), it fails with exit 2 before it
+# scans anything: a job there that means to check the list and maps none would pass unread.
 #
 # With no arguments it scans the repository: every file git tracks, a file under an ignored path
 # included, plus every untracked file git does not ignore (git ls-files -z), so a new file is
-# caught before it is added. With arguments it scans each named directory or file instead,
+# caught before it is added. The repository is the one this script sits in, or the directory
+# PRIVATE_NAME_SCAN_ROOT names: private-names.yaml's job checks the base branch out beside the
+# pull request's head and runs the base's copy of this script over the head that way, so the head's
+# files are read as data and its own copy of this script never runs. With arguments it scans each
+# named directory or file instead,
 # tracked or not (find -print0); docs-site.yaml's private-names job passes it the built site
 # (docs/site/dist), whose generated reference pages and copied media captions exist only after
 # the build, and check-pr-text.sh a pull request's title, body, branch name, commits (each one's
@@ -111,30 +123,32 @@
 # line that carries a path, a named target or another command's message is masked the same way,
 # so the log repeats no name and no fragment of a term, and each annotation's file and message are
 # escaped as GitHub reads a workflow command (a "%", a newline, and in the file a ":" or ","). The
-# only non-zero exits are named hits (1), and a target or search that failed or a term list the
-# event requires and the job did not map (2).
+# only non-zero exits are named hits (1), and a target or search that failed, a term list the
+# event requires and the job did not map, or one a public-only run was handed (2).
 #
 # The rules below are spelled so that no line of this file is refused by them: a line a rule's raw
 # pattern matches, such as a reserved placeholder host, always clears that rule's own allow-list
 # too, which is why the check needs no exception for itself.
 #
 # Run from anywhere: .github/scripts/check-private-names.sh [path...]
-# CI runs it over the repository in ci-job-lint.yaml's private-names job, which ci.yaml's lint job
-# calls; over the built site in docs-site.yaml's private-names job, which ci.yaml's docs job and
-# docs-pages.yaml's build job call; over the packed Claude Code plugin's dist/ and legion/ through
-# .github/actions/private-names-packed-plugin, in ci-job-claude-envoy.yaml's private-names job and
-# release.yaml's claude_envoy_names job; over each release's rendered changelog entries, the file
-# its publish job writes into the GitHub release's body, through
-# .github/actions/private-names-release-notes, in release-notes-names.yaml's job (which
-# release.yaml's legion_names, pi_envoy_names and pi_legion_names and release-envoy-listener.yaml's
-# release_names call) and release.yaml's claude_envoy_names job;
-# over a pull request's title, body, branch name, commits
-# (each one's message, author and committer), issue comments, reviews and review comments through
-# check-pr-text.sh (ci.yaml's pr-title job at each push to a pull request that is not a draft, when
-# a draft is marked ready and on the merge queue's group, and pr-title.yaml when the pull request
-# is edited); and in its tests, in ci.yaml's test job and its private-names-port job, which run
-# with placeholder terms of their own and no secret. Each step that runs it with the secret maps
-# PRIVATE_NAME_TERMS.
+# CI runs it with the deployment's list over a pull request's head and its title, body, branch
+# name, commits, issue comments, reviews and review comments, with the base branch's copy of this
+# script and of check-pr-text.sh, in .github/workflows/private-names.yaml; over the built site
+# before it deploys, in docs-pages.yaml's site_names job; over the packed Claude Code plugin's
+# dist/ and legion/ through .github/actions/private-names-packed-plugin, in release.yaml's
+# claude_envoy_names job; and over each release's rendered changelog entries, the file its publish
+# job writes into the GitHub release's body, through .github/actions/private-names-release-notes,
+# in release-notes-names.yaml's job (which release.yaml's legion_names, pi_envoy_names and
+# pi_legion_names and release-envoy-listener.yaml's release_names call) and release.yaml's
+# claude_envoy_names job. Each of those steps maps PRIVATE_NAME_TERMS from its job's Environment.
+# CI runs it public-only (PRIVATE_NAME_PUBLIC_ONLY=yes, no list) over the repository in
+# ci-job-lint.yaml's private-names job, which ci.yaml's lint job calls; over the built site in
+# docs-site.yaml's private-names job, which ci.yaml's docs job and docs-pages.yaml's build job
+# call; over the packed plugin in ci-job-claude-envoy.yaml's private-names job; and over a pull
+# request's text through check-pr-text.sh (ci.yaml's pr-title job at each push to a pull request
+# that is not a draft, when a draft is marked ready and on the merge queue's group, and
+# pr-title.yaml when the pull request is edited); and in its tests, in ci.yaml's test job and its
+# private-names-port job, which run with placeholder terms of their own and no secret.
 set -euo pipefail
 # No tracing: a traced run (`bash -x`, or xtrace in SHELLOPTS) would print each term, and the forms
 # a test or a match makes of it, wherever the lines below expand one. This comes before the first.
@@ -146,7 +160,17 @@ set +x
 # caller's shell would, and a name starting with "-" gets a "./" so find does not read an option.
 # Each directory is read with an "x" after pwd's newline, since a command substitution drops every
 # trailing newline, a directory name's own included.
-repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd -P && printf x)
+# PRIVATE_NAME_SCAN_ROOT, when set, is the repository scanned instead of this script's own (the
+# header says who sets it). It is checked before the term list is read, so its error names no path.
+if [ -n "${PRIVATE_NAME_SCAN_ROOT:-}" ]; then
+  if [ ! -d "$PRIVATE_NAME_SCAN_ROOT" ]; then
+    echo "check-private-names: PRIVATE_NAME_SCAN_ROOT is no directory, so there is nothing to scan there" >&2
+    exit 2
+  fi
+  repo_root=$(CDPATH='' cd -- "$PRIVATE_NAME_SCAN_ROOT" && pwd -P && printf x)
+else
+  repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd -P && printf x)
+fi
 repo_root=${repo_root%$'\n'x}
 caller=$(pwd -P && printf x)
 caller=${caller%$'\n'x}
@@ -216,7 +240,7 @@ esac
 # says what it refuses): a host that ends in `.internal`, every label before it included, each
 # starting with a letter or a digit. Its whole matches that name no private host: the two
 # well-known names, with the trailing characters the rule may have captured. Neither is in the
-# variables the daemon's leak guard ports (private-names.toml), which read no such text.
+# variables .github/private-names.toml ports, which read no such text.
 bare_host_rule='([[:alnum:]][[:alnum:]-]*[.])*[[:alnum:]][[:alnum:]-]*[.]internal([^[:alnum:]._]|_+([^[:alnum:]]|$)|[.]([^[:alnum:]]|$)|$)'
 allowed_bare_host='(metadata[.]google|host[.]docker)[.]internal([^[:alnum:].]|[.][^[:alnum:]]?|_+[^[:alnum:]]?)?'
 bare_hosts=${PRIVATE_NAME_BARE_HOSTS:-no}
@@ -224,6 +248,16 @@ case $bare_hosts in
   yes | no) ;;
   *)
     echo "check-private-names: PRIVATE_NAME_BARE_HOSTS must be yes or no" >&2
+    exit 2
+    ;;
+esac
+# PRIVATE_NAME_PUBLIC_ONLY=yes: a run that holds no list on purpose, on any event (the header says
+# which jobs set it and why).
+public_only=${PRIVATE_NAME_PUBLIC_ONLY:-no}
+case $public_only in
+  yes | no) ;;
+  *)
+    echo "check-private-names: PRIVATE_NAME_PUBLIC_ONLY must be yes or no" >&2
     exit 2
     ;;
 esac
@@ -315,6 +349,15 @@ while IFS= read -r term; do
     term_patterns+=("$(term_pattern "$term")")
   fi
 done <<< "${PRIVATE_NAME_TERMS:-}"
+# A public-only run's job runs a pull request's own workflow files, which could print a list it
+# held, so a list there is a mapping to remove, and the run stops before it prints a count.
+if [ "$public_only" = yes ] && [ $((${#terms[@]} + ${#keys[@]})) -gt 0 ]; then
+  echo "::error::check-private-names: PRIVATE_NAME_PUBLIC_ONLY=yes, but PRIVATE_NAME_TERMS holds" \
+    "the deployment's list: a public-only run's job runs a pull request's own workflow files, so" \
+    "it maps no secret. Drop the mapping, or run the check where a pull request cannot change the" \
+    "code, from a GitHub Environment that admits main only" >&2
+  exit 2
+fi
 # The sixth rule's pattern: any of the keys, a "-" and a number, with no letter or digit on either
 # side (a GNU "\b" would pass a key beside a "_", as the tailnet rule's comment says).
 key_pattern=''
@@ -325,17 +368,22 @@ if [ ${#keys[@]} -gt 0 ]; then
 fi
 for i in "${!term_patterns[@]}"; do printf '%s\n' "${term_patterns[i]}" > "$pattern_dir/term.$i"; done
 # One line says how many terms and keys the run read, and never a term or a key: on a pull
-# request's own run, the proof that the job holds the list. An empty list prints the warning
-# below instead.
+# request's own run, the proof that the job holds the list. It counts a key as read only in a
+# `keys` run, the one run that checks it: a `names` run reads the `key:` lines too, since its
+# masking hides a key, but checks none, so its line says that its keys were not checked. An empty
+# list prints the warning below instead.
 if [ ${#terms[@]} -gt 0 ]; then
   printf '%s\n' "${term_patterns[@]}" > "$patterns_file"
   if [ ${#terms[@]} -eq 1 ]; then read_count="1 term"; else read_count="${#terms[@]} terms"; fi
-  if [ ${#keys[@]} -eq 1 ]; then
-    read_count+=" and 1 issue key"
-  elif [ ${#keys[@]} -gt 1 ]; then
-    read_count+=" and ${#keys[@]} issue keys"
+  if [ ${#keys[@]} -eq 1 ]; then key_count="1 issue key"; else key_count="${#keys[@]} issue keys"; fi
+  if [ ${#keys[@]} -eq 0 ]; then
+    read_count+=" read"
+  elif [ "$rules" = keys ]; then
+    read_count+=" and $key_count read"
+  else
+    read_count+=" read; $key_count not checked: rule 6 runs only with PRIVATE_NAME_RULES=keys"
   fi
-  echo "check-private-names: PRIVATE_NAME_TERMS: $read_count read"
+  echo "check-private-names: PRIVATE_NAME_TERMS: $read_count"
 fi
 
 # named_parts <part...>: the 1-based index of each part the first two rules match, one a line, by
@@ -428,7 +476,16 @@ for target in "${targets[@]}"; do
   fi
 done
 
-if [ ${#terms[@]} -eq 0 ]; then
+if [ ${#terms[@]} -eq 0 ] && [ "$public_only" = yes ]; then
+  if [ "$rules" = names ]; then
+    echo "::notice::check-private-names: a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checked only" \
+      "the rules this script spells; the deployment's own list is checked where a pull request" \
+      "cannot change the code (.github/workflows/private-names.yaml, the release and docs-pages jobs)" >&2
+  else
+    echo "::notice::check-private-names: a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checked no" \
+      "issue key of the deployment's own projects; .github/workflows/private-names.yaml checks them" >&2
+  fi
+elif [ ${#terms[@]} -eq 0 ]; then
   case ${GITHUB_EVENT_NAME:-} in
     '' | pull_request | pull_request_review)
       if [ "$rules" = names ]; then
@@ -442,8 +499,9 @@ if [ ${#terms[@]} -eq 0 ]; then
     *)
       echo "::error::check-private-names: PRIVATE_NAME_TERMS is unset or empty on a" \
         "$GITHUB_EVENT_NAME run, which must check the deployment's own list: map" \
-        "'PRIVATE_NAME_TERMS: \${{ secrets.PRIVATE_NAME_TERMS }}' into this step's env, and" \
-        "write that Actions secret if the repository has none" >&2
+        "'PRIVATE_NAME_TERMS: \${{ secrets.PRIVATE_NAME_TERMS }}' into this step's env, in a job" \
+        "whose GitHub Environment (release or private-names) holds that secret; a job that runs a" \
+        "pull request's own workflow files sets PRIVATE_NAME_PUBLIC_ONLY=yes instead" >&2
       exit 2
       ;;
   esac

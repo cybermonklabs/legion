@@ -55,6 +55,7 @@ func (r *countingReleaser) CleanupTree(context.Context, string) error {
 // cannot persist; confirming the empty cleanup lets only a fresh explicit workflow admission open
 // epoch two and write it.
 func TestCloseFencesADelayedRootClaimUntilAFreshAdmission(t *testing.T) {
+	t.Parallel()
 	store := migratedStore(t)
 	ctx := context.Background()
 	openLingeringTree(t, store)
@@ -83,6 +84,7 @@ func TestCloseFencesADelayedRootClaimUntilAFreshAdmission(t *testing.T) {
 // and is no error: the outbox's ordinary fences finish its row, so no boot census has to refuse
 // it, and the tree stays open for its claims.
 func TestACloseOfAGenerationTheRootNeverLingeredAtReservesNothing(t *testing.T) {
+	t.Parallel()
 	store := migratedStore(t)
 	ctx := context.Background()
 	openLingeringTree(t, store)
@@ -97,10 +99,58 @@ func TestACloseOfAGenerationTheRootNeverLingeredAtReservesNothing(t *testing.T) 
 	}
 }
 
+// An open retro after a close holds no other issue (INFRA-5602's P8, as its architect ruled), and it
+// keeps its agent and its pod: the linger's end applies at its deadline and closes every other
+// claim of the tree, but the tree's cleanup is not reserved while that retro is open, since a
+// reservation would refuse every launch into the tree and wait for the retro's agent to retire.
+// While it is open the retro's agent binds the tree's open epoch, as a woken agent or the root
+// architect a finding wakes must; once it has ended the next close reserves the cleanup, which then
+// refuses a start as any reservation does.
+func TestACloseReservesNoCleanupWhileARetroAfterTheCloseIsOpen(t *testing.T) {
+	t.Parallel()
+	store := migratedStore(t)
+	ctx := context.Background()
+	openLingeringTree(t, store)
+	exec := func(what, statement string, args ...any) {
+		t.Helper()
+		if _, err := store.Pool().Exec(ctx, statement, args...); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	exec("seed the child whose retro is open", `insert into issues
+		(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ($1, $2, 'LEGION', 'child', 'done', 1, 'done', 'B', 1)`, childIssue, rootIssue)
+	exec("open the child's retro after its close", `insert into run_retros
+		(issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent)
+		values ($1, 1, $2, now() - interval '2 hours', now() - interval '1 hour', now() - interval '1 hour',
+			now() + interval '23 hours', 'legion-legion-legion-209-implementer')`, childIssue, rootIssue)
+	agent := supervise.Claim{Token: claim.Token("legion-legion-legion-209-implementer"), Project: "legion", Tree: rootIssue, Issue: childIssue,
+		Role: claim.RoleImplementer, State: supervise.StateQueued}
+
+	if lifecycle, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1); err != nil || reserved {
+		t.Fatalf("reserve with a retro of the tree open = %+v, reserved %t, err %v; want nothing reserved and no error", lifecycle, reserved, err)
+	}
+	bound, err := store.AdmitClaim(ctx, agent)
+	if err != nil || bound.TreeEpoch != 1 {
+		t.Fatalf("the retro's agent while the retro is open = %+v, err %v; want it bound to the open epoch 1", bound, err)
+	}
+
+	exec("end the retro", `update run_retros set ended_at = now(), outcome = 'passed', ended_by = 'report' where issue = $1`, childIssue)
+	lifecycle, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1)
+	if err != nil || !reserved || lifecycle.Epoch != 1 {
+		t.Fatalf("reserve once the retro ended = %+v, reserved %t, err %v; want epoch 1 reserved", lifecycle, reserved, err)
+	}
+	if _, err := store.AdmitClaim(ctx, supervise.Claim{Token: claim.Token("legion-legion-legion-209-tester"), Project: "legion", Tree: rootIssue,
+		Issue: childIssue, Role: claim.RoleTester, State: supervise.StateQueued}); !errors.Is(err, treelifecycle.ErrCleanupReserved) {
+		t.Fatalf("a start after the reservation = %v, want the reservation's wait", err)
+	}
+}
+
 // A workflow close cannot select the explicit operator authority by passing a malformed lifecycle
 // input. The authority is stored when the authenticated root producer opened the tree, not inferred
 // from a zero/sentinel generation at cleanup.
 func TestMalformedWorkflowCloseCannotSelectOperatorAuthority(t *testing.T) {
+	t.Parallel()
 	store := migratedStore(t)
 	ctx := context.Background()
 	if _, err := store.OpenTreeLifecycle(ctx, "legion", rootIssue, treelifecycle.AuthorityOperator); err != nil {
@@ -127,6 +177,7 @@ func TestMalformedWorkflowCloseCannotSelectOperatorAuthority(t *testing.T) {
 // A reservation whose transaction commits while a start waits on the shared serializer wins: the
 // start is refused with the named cleanup wait once the reservation commits, and writes nothing.
 func TestAReservationThatCommitsFirstRefusesAWaitingStart(t *testing.T) {
+	t.Parallel()
 	store := migratedStore(t)
 	ctx := context.Background()
 	if _, err := store.OpenTreeLifecycle(ctx, "legion", rootIssue, treelifecycle.AuthorityWorkflow); err != nil {
@@ -167,6 +218,7 @@ func TestAReservationThatCommitsFirstRefusesAWaitingStart(t *testing.T) {
 // persistence, and its retry returns the original epoch rather than losing the cleanup marker in a
 // runtime-local cache.
 func TestRestartRetainsTreeCleanupReservation(t *testing.T) {
+	t.Parallel()
 	store := migratedStore(t)
 	ctx := context.Background()
 	openLingeringTree(t, store)
@@ -194,6 +246,7 @@ func TestRestartRetainsTreeCleanupReservation(t *testing.T) {
 // then no authority to launch a later tree lifetime: re-admission writes the same token only after
 // that confirmation, and its persisted TreeEpoch changes with the newly opened lifecycle.
 func TestReservedCleanupWaitsForEveryClaimAndTheNextEpochRebindsIt(t *testing.T) {
+	t.Parallel()
 	store := migratedStore(t)
 	ctx := context.Background()
 	openLingeringTree(t, store)
@@ -235,6 +288,7 @@ func TestReservedCleanupWaitsForEveryClaimAndTheNextEpochRebindsIt(t *testing.T)
 // cleanup step that locked a row first and then waited for the serializer would deadlock against
 // it and Postgres would abort one of the two.
 func TestCleanupStepsTakeTheSerializerBeforeTheirRows(t *testing.T) {
+	t.Parallel()
 	const lifecycleRow = `select 1 from tree_lifecycles where project = 'legion' and tree = $1 for update`
 	t.Run("reservation", func(t *testing.T) {
 		store := migratedStore(t)
@@ -278,14 +332,7 @@ func holdSerializerThenLock(t *testing.T, store *Store, lock string, step func()
 	}
 	done := make(chan error, 1)
 	go func() { done <- step() }()
-	if !testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool {
-		var waiting int
-		if err := store.Pool().QueryRow(ctx, `select count(*) from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'`).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		return waiting > 0
-	}) {
+	if !testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool { return waitingOnTheSerializer(t, store) }) {
 		t.Fatalf("the cleanup step never waited for the serializer (it returned %v)", <-done)
 	}
 	lockCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -309,6 +356,7 @@ func holdSerializerThenLock(t *testing.T, store *Store, lock string, step func()
 // taken off), a fence cancelled or naming a tree the record has moved from, a tree whose cleanup
 // confirmed, an issue never recorded.
 func TestIssueSandboxHomeIsATreeTheIssueIsInOrCanStillBeAdmittedInto(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := migratedStore(t)
 	const otherTree = "LEGION-300"
@@ -389,6 +437,7 @@ func TestIssueSandboxHomeIsATreeTheIssueIsInOrCanStillBeAdmittedInto(t *testing.
 // says of the issue waiting in its line, lingering or being handed over. The other project's
 // daemon reads its own record as before.
 func TestIssueSandboxHomeReadsNoRecordAnotherProjectKeepsOfTheIssue(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := migratedStore(t)
 	const other = "OTHER-7"
@@ -438,6 +487,7 @@ func TestIssueSandboxHomeReadsNoRecordAnotherProjectKeepsOfTheIssue(t *testing.T
 // opened it) reserves no cleanup at its linger's close: there is nothing for one to release, and
 // the outbox's ordinary fences finish the close.
 func TestAWorkflowCloseOfATreeNeverOpenedReservesNothing(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := migratedStore(t)
 	if _, err := store.Pool().Exec(ctx, `insert into issues
