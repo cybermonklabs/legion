@@ -32,8 +32,8 @@ import type {
 } from "../web/src/api/types";
 import { agentRoleWord } from "../web/src/features/issue-page/agent-role";
 import { isViewer } from "../web/src/features/refs/actor";
+import { partyOfAddress } from "../web/src/features/refs/party-mention";
 import { mentionOptions, stoppedRoleOptions } from "../web/src/features/refs/party-options";
-import { partyOfAddress } from "../web/src/features/refs/routes";
 import { compareTimestamps } from "../web/src/lib/timestamps";
 import { type FakeSession, legionAgentEntry, setLegionAgents, setLiveSessions } from "./agents";
 import {

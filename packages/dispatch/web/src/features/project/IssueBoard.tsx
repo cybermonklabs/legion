@@ -16,7 +16,7 @@ import type { CSSProperties, ReactNode, RefObject } from "react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { projectIssuesQuery, userStateQuery } from "../../api/queries";
+import { projectIssuesQuery, projectIssuesQueryKey, userStateQuery } from "../../api/queries";
 import type { IssueSummary, Marks } from "../../api/types";
 import { AttentionBadge } from "../../components/Badge";
 import { useOpenedGroups } from "../../components/CappedGroup";
@@ -32,27 +32,31 @@ import { SearchBox } from "../../components/SearchBox";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { copyText } from "../../lib/clipboard";
 import {
+  cardHoverBorder,
+  selectedCardBorder,
+  textMutedOnCanvas,
+  textPrimaryOnSurface,
+} from "../../theme/classes";
+import {
   borderDefault,
   borderStrong,
   card,
-  cardHoverBorder,
   focusVisibleRing,
   linkHoverText,
   linkText,
-  selectedCardBorder,
   surfaceMutedBg,
-  textMutedOnCanvas,
-  textPrimaryOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { ClaimChip } from "../issue/ClaimChip";
 import { issuePriority } from "../issue/issue-priority";
 import { PriorityControl } from "../issue/PriorityControl";
 import { ProgressChips } from "../issue/ProgressChips";
 import { ParentStatusDialog } from "../issue/parent-status/ParentStatusDialog";
 import { UnreachableRouteMarker } from "../issue/RouteReach";
-import { closeRefPreview, referenceTriggerProps } from "../refs/RefPreview";
-import { buildDispatchReference, buildIssuePath } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
+import { closeRefPreview } from "../refs/RefPreview";
+import { referenceTriggerProps } from "../refs/reference-trigger";
+import { buildDispatchReference } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { closestMatching, focusOnDocument } from "../shell/roving";
 import { useUserPreference } from "../shell/userPreference";
@@ -82,7 +86,7 @@ import {
 import { useBoardMoves } from "./board-moves";
 import { CollapsedColumn } from "./CollapsedColumn";
 import { IssueFlagChips, UnclaimedUnchecked } from "./IssueFlags";
-import { projectIssuesQueryKey, useIssueFilters } from "./issue-filters";
+import { useIssueFilters } from "./issue-filters";
 import { LabelsGroup, OpenedLabelsContext } from "./LabelsGroup";
 import { issueIsUnread, UnreadDot } from "./UnreadDot";
 
@@ -415,14 +419,15 @@ export function IssueBoard({
   );
   const noIdentityFiltersExpanded = labels.length > 0;
   // The saved preference is the only owner of the panel's open state: the Board reads it when it
-  // mounts and when the signed-in identity resolves, never because the filter count moved.
-  // Arriving from another page, tab or project mounts a new board, so that read covers the
-  // filters the route brings. On a board that is up the count moves when the reader filters in
-  // it, and when Back or Forward crosses entries of the Issues tab. A re-read would close the
-  // panel the moment the last filter goes (clearing the search box), taking the control being
-  // typed in with it, or open or close it against the reader's choice on the others, while its
-  // trigger and chips already show every filter. So it stays as they left it until they close it
-  // or leave the project or its Issues tab.
+  // mounts, when the signed-in identity resolves and when another browser tab stores it, never
+  // because the filter count moved. Arriving from another page, another of the project's tabs or
+  // another project mounts a new board, so the read as it mounts covers the filters the route
+  // brings. On a board that is up the count moves when the reader filters in it, and when Back or
+  // Forward crosses entries of the Issues tab. A re-read as the count moves would close the panel
+  // the moment the last filter goes (clearing the search box), taking the control being typed in
+  // with it, or open or close it against the reader's choice on the others, while its trigger and
+  // chips already show every filter. So it stays as they left it until they close it, another
+  // browser tab of theirs opens or closes it, or they leave the project or its Issues tab.
   const [filtersExpanded, setFiltersExpanded] = useUserPreference(
     "project.issue-filters",
     (stored) => activeFilterCount > 0 && stored !== "collapsed",

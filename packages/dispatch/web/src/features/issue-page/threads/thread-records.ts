@@ -25,7 +25,7 @@ import type {
   MessageWithTrees,
 } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
-import { buildIssuePath } from "../../refs/routes";
+import { buildIssuePath } from "../../refs/page-routes";
 import { historyIds, isThreadsOnly } from "../agents-only";
 
 /** One thread as a route answers it. An item of a page carries the thread's `last_activity_at`,

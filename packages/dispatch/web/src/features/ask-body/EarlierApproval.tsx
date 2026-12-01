@@ -6,14 +6,14 @@ import { api, artifactVersionPath } from "../../api/client";
 import type { AskApproval } from "../../api/types";
 import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
 import { useTooltips } from "../../components/tooltips";
+import { pageFailedText } from "../../theme/classes";
 import {
   dangerText,
   linkText,
-  pageFailedText,
   pageMutedText,
   pageQuietText,
   textMutedOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { formatArtifactBytes } from "../artifacts/ArtifactHeader";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { ChangeView } from "../doc/ChangeView";

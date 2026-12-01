@@ -3,11 +3,8 @@ import {
   type ThreadMessageLike,
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
-import {
-  type AgentStreamCommand,
-  isShellCommandReport,
-  type MessageDeliveryMode,
-} from "@legion/contracts";
+import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
+import { isShellCommandReport } from "@legion/contracts/agent-stream";
 import { type ReactNode, useCallback, useLayoutEffect, useMemo } from "react";
 
 import type { Message, MessageThreadV2 } from "../../api/types";

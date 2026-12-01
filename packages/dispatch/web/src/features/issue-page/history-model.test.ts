@@ -13,7 +13,8 @@ import type {
   StepRecord,
 } from "../../api/types";
 import { dayLabel } from "../activity/activity-model";
-import { buildIssuePath, parseNodeReference, referenceHref } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
+import { parseNodeReference, referenceHref } from "../refs/routes";
 import { stepRecord } from "../steps/step-record-fixture";
 import * as stepsModel from "../steps/steps-model";
 import { type StepTask, stepTasks } from "../steps/steps-model";

@@ -27,15 +27,17 @@ import type { ArtifactV2, DocumentRole, IssueDetails } from "../../api/types";
 import { addressPath } from "../../lib/page-address";
 import { issueDocuments } from "../issue/issue-documents";
 import {
-  buildDispatchReference,
   buildProjectPath,
-  buildReferencePath,
-  CONVERSATION_REFERENCE_SEGMENT,
   ISSUE_DOCUMENT_SEGMENTS,
   ISSUE_TABS,
   type IssueRoute,
   type IssueTab,
   parseIssuePath,
+} from "./page-routes";
+import {
+  buildDispatchReference,
+  buildReferencePath,
+  CONVERSATION_REFERENCE_SEGMENT,
   referencedArtifact,
   referenceRouteFromHref,
 } from "./routes";

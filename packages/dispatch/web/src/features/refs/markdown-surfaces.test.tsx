@@ -46,9 +46,10 @@ import { searchAnswer } from "../search/search-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import fixtures from "./__fixtures__/display-trees.json";
 import { warmMarkdownRenderer } from "./markdown-engine";
-import { closeRefPreview, RefPreviewHost, referenceTriggerProps } from "./RefPreview";
+import { closeRefPreview, RefPreviewHost } from "./RefPreview";
 import { REF_PREVIEW_OPEN_DELAY_MS } from "./ref-preview-timing";
 import { documentRow, issueSummary } from "./reference-fixture";
+import { referenceTriggerProps } from "./reference-trigger";
 import { Unfurl } from "./Unfurl";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in

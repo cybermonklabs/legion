@@ -24,7 +24,6 @@ export type {
   CommentEventPayload,
   CreateArtifactInput,
   CreatedProject,
-  DeliveryAttemptState,
   DeliveryCapability,
   DeliveryColorFacet,
   DeliveryFacet,

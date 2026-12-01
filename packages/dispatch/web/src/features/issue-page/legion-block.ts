@@ -2,7 +2,7 @@ import type { LegionPhase } from "@legion/contracts/legion-api";
 
 import type { LegionIssueResponse, LegionIssueWaitingOn } from "../../api/types";
 import { roleStateWord } from "../dashboard/role-words";
-import { buildIssuePath } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
 import { CONTROL_LABELS, PHASE_WORDS } from "./page-words";
 
 /**

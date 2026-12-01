@@ -14,6 +14,7 @@ import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill } from "../../components/Pill";
 import { useNavigationState } from "../../lib/page-address";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   card,
@@ -22,10 +23,9 @@ import {
   linkText,
   secondaryButtonBorder,
   secondaryButtonText,
-  textMutedOnCanvas,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import {
   capabilityLabel,
   deliveryMode,

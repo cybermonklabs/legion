@@ -1,16 +1,17 @@
-import { isLegionRole, type LegionRole } from "@legion/contracts";
+import type { LegionRole } from "@legion/contracts";
+import { isLegionRole } from "@legion/contracts/legion-roles";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode, RefObject } from "react";
 
 import { issueCollaboratorsQuery } from "../../api/queries";
 import type { CollaboratorV2 } from "../../api/types";
+import { pagePaperBg } from "../../theme/classes";
 import {
   pageInkText,
   pageLineBorder,
   pageMutedText,
-  pagePaperBg,
   pageQuietText,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { collaboratorSections, sessionRows } from "../issue/CollaboratorsTab";
 import { AgentName } from "../refs/AgentName";
 import { standsFailed } from "../refs/reference-target";

@@ -1,19 +1,18 @@
-import { signInScopes } from "@legion/contracts";
+import { signInScopes } from "@legion/contracts/dispatch-api-constants";
 import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
 import { api, apiErrorMessage } from "../../api/client";
 import type { RecordResponse } from "../../api/types";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
+import { primaryButtonDisabled, textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
   inputClasses,
   primaryButtonBg,
-  primaryButtonDisabled,
   primaryButtonEnabledHoverBg,
-  textMutedOnCanvas,
   textPrimaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { signInScopeStartsTicked, signInScopesText } from "../settings/dispatch-scope-choices";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";

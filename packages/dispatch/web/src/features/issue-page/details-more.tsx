@@ -12,10 +12,11 @@ import { useLocation, useNavigate } from "react-router-dom";
 
 import { primarySpec } from "../../api/issue-cache";
 import type { IssueDetails, Marks } from "../../api/types";
-import { pageInkText, pageRowBorder } from "../../theme/classes";
+import { pageRowBorder } from "../../theme/classes";
+import { pageInkText } from "../../theme/shell-classes";
 import { stateForIssue } from "../issue/pins";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
-import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/routes";
+import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { useKeymap } from "../shell/keymap";
 import { claimBox, overlaps, ownScrollMark, rewatch, watchedIn } from "../shell/ViewportAnchor";
 import { outlineItemRoute, useAddressFallback, useAddressTarget } from "./address-target";

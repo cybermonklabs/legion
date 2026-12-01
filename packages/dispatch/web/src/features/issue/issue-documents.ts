@@ -1,12 +1,12 @@
 import { artifactAtAddress, primarySpec, roleDocument } from "../../api/issue-cache";
 import type { ArtifactV2, IssueDetails } from "../../api/types";
 import {
-  DECISIONS_DOCUMENT_SLUG,
   type IssueRoute,
   type IssueTab,
   isPrimaryDocumentArtifactRoute,
   issueTabForRoute,
-} from "../refs/routes";
+} from "../refs/page-routes";
+import { DECISIONS_DOCUMENT_SLUG } from "../refs/routes";
 
 /** The tabs of the issue page that draw one document of the issue. */
 export type DocumentTab = Extract<

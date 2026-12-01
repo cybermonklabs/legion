@@ -7,7 +7,8 @@ import { isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
 import { artifactVersionsQuery, whoAmIQuery } from "../../api/queries";
 import type { AskV2 } from "../../api/types";
-import { textMutedOnCanvas, textPrimaryOnCanvas } from "../../theme/classes";
+import { textMutedOnCanvas } from "../../theme/classes";
+import { textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { formatArtifactBytes } from "../artifacts/ArtifactHeader";
 import { DownloadVersionLink } from "../artifacts/DownloadVersionLink";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -16,6 +17,7 @@ import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { AskBlockCard } from "./AskBlockCard";
 import { type ChangeBaseline, changeMarksAgainst } from "./change-marks";
+import { CHANGED_TEXT_SENTENCE } from "./changed-text";
 import { colorForLogin } from "./connection";
 import { DocumentReferences, useReferenceClick } from "./document-references";
 import { createDoc, type EditorHandle } from "./editor";
@@ -291,9 +293,7 @@ export function VersionView({
   return (
     <section aria-label={`Document version ${version}`} className="space-y-3">
       {heading}
-      {highlightMissing ? (
-        <p role="status">Text changed. The selected range no longer exists in this document.</p>
-      ) : null}
+      {highlightMissing ? <p role="status">{CHANGED_TEXT_SENTENCE}</p> : null}
       {renderError === undefined ? null : (
         <p role="alert">This version could not be rendered: {renderError}</p>
       )}

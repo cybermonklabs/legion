@@ -4,7 +4,8 @@ import { useNavigate } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import type { ArtifactV2, AskV2, AskWithThread, Comment, IssueDetails } from "../../api/types";
 import { addressPath } from "../../lib/page-address";
-import { buildIssuePath, documentItemPath } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
+import { documentItemPath } from "../refs/routes";
 import { KEEPS_DETAILS_ATTRIBUTE } from "./Margin";
 import { type DocumentBridge, useMargin } from "./margin-context";
 

@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  Dispatch's `/api/v2` serves a project's spec sources:
+  `GET /api/v2/projects/{key}/spec-sources`, which pages them in `{items, total, limit, offset}`,
+  and `PUT` and `DELETE /api/v2/projects/{key}/spec-sources/{owner}/{repo}`, each from the code
+  its `/api/v1` route runs: the proof that the GitHub App reads the repository and that the
+  branch is one of its branches (`409 SOURCE_ACCESS` otherwise), the person scope that a move to
+  another branch and a removal need (`403 OAUTH_SCOPE_REQUIRED` otherwise), and the
+  `settings.spec_source.updated` event. A project that does not exist is `404 PROJECT_NOT_FOUND`.
+  Each write takes an `Idempotency-Key`, and a `PUT` of the branch a source already has answers
+  the source as it stands and writes nothing. The three `/api/v1` routes link these as their
+  successors.
+time: 2026-12-01T09:00:00Z
+custom:
+    Issue: pr6467

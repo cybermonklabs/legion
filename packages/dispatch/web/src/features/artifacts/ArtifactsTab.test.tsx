@@ -14,8 +14,8 @@ import { ApiError, api, REQUEST_DEADLINE_MS, type WholeList } from "../../api/cl
 import { DispatchQueryClient } from "../../api/query-client";
 import type { ArtifactUploadV2, ArtifactV2, DisplayTree, ReferenceRowV2 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { buildIssuePath } from "../refs/page-routes";
 import { issueSummary, pageOf } from "../refs/reference-fixture";
-import { buildIssuePath } from "../refs/routes";
 import { ArtifactsTab } from "./ArtifactsTab";
 import { type DocumentFixture, documentRead } from "./artifact-fixture";
 

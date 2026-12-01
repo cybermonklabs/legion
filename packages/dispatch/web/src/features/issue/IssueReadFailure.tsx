@@ -9,7 +9,7 @@ import {
   linkText,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 
 /**
  * What an issue's page draws in its own place when the read of the issue failed: that the issue

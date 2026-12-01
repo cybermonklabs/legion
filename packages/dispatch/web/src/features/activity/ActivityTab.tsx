@@ -6,16 +6,15 @@ import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import type { Marks } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { PinButton } from "../../components/PinButton";
+import { newDividerLine, textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
   linkText,
-  newDividerLine,
   secondaryButtonBorder,
   secondaryButtonDisabledText,
   secondaryButtonHoverBorder,
   secondaryButtonText,
-  textMutedOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { AgentName, useAgentText } from "../refs/AgentName";

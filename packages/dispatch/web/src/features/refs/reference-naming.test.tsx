@@ -11,8 +11,8 @@ import { DismissControl, RowDismissContext } from "../inbox/DismissControl";
 import { ThreadTitle } from "../inbox/ThreadTitle";
 import { MarkdownBody } from "./MarkdownBody";
 import { useMarkdownHeadline, warmMarkdownRenderer } from "./markdown-engine";
+import { partyLink } from "./party-mention";
 import { PlainText, usePlainHeadline } from "./plain-text";
-import { partyLink } from "./ref-picker";
 import {
   askWithThread,
   documentRow,

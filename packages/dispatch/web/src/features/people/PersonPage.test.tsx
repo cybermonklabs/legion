@@ -8,9 +8,9 @@ import { answerRequests } from "../../__tests__/network";
 import { api } from "../../api/client";
 import type { PageOfPersonNode, PersonNode } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { PERSON_PATH } from "../refs/page-routes";
 import { issueSummary } from "../refs/reference-fixture";
 import { ReferenceNamesProvider } from "../refs/reference-names";
-import { PERSON_PATH } from "../refs/routes";
 import { PersonPage } from "./PersonPage";
 
 // The line draws through the shared renderer, whose Markdown engine loads lazily, and the rows

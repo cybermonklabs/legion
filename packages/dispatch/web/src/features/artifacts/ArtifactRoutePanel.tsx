@@ -2,9 +2,9 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { ArtifactV2 } from "../../api/types";
-import { dangerText, linkHoverText, linkText } from "../../theme/classes";
+import { dangerText, linkHoverText, linkText } from "../../theme/shell-classes";
 import type { DocumentToolbar } from "../doc/ProofDocument";
-import { buildIssuePath, type DispatchRoute } from "../refs/routes";
+import { buildIssuePath, type DispatchRoute } from "../refs/page-routes";
 import { ArtifactDetails } from "./ArtifactDetails";
 import { ArtifactBlobView, ArtifactHeader } from "./ArtifactHeader";
 import { ArtifactsTab } from "./ArtifactsTab";

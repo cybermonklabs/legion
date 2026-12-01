@@ -13,7 +13,7 @@ import { ApiError, api, NetworkError } from "../../api/client";
 import type { ArtifactApprovalWithTrees, ArtifactReview, ArtifactV2 } from "../../api/types";
 import { ArtifactHeader } from "../artifacts/ArtifactHeader";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { buildIssuePath, parseIssuePath } from "../refs/routes";
+import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { ApprovalChip } from "./ApprovalChip";

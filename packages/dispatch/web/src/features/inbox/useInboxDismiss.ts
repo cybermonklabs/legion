@@ -20,7 +20,7 @@
  * it is, and the read the answer triggers draws it again, unread.
  */
 
-import { inboxThreadRow } from "@legion/contracts";
+import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 

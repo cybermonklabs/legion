@@ -14,10 +14,11 @@ import { ApiError, api, type WholeList } from "../../api/client";
 import type { BlockPin, CommentReadV2, IssueDetails, IssueReadV2 } from "../../api/types";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
-import { closeRefPreview, RefPreviewHost, referenceTriggerProps } from "./RefPreview";
+import { closeRefPreview, RefPreviewHost } from "./RefPreview";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./ref-preview-card";
 import { REF_PREVIEW_CLOSE_DELAY_MS, REF_PREVIEW_OPEN_DELAY_MS } from "./ref-preview-timing";
 import { askWithThread, documentRow, issueSummary, referencesRead } from "./reference-fixture";
+import { referenceTriggerProps } from "./reference-trigger";
 import { shortForm } from "./routes";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in

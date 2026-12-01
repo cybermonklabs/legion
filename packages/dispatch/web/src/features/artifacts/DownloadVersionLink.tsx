@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
 import { artifactVersionPath } from "../../api/client";
-import { linkHoverText, linkText } from "../../theme/classes";
+import { linkHoverText, linkText } from "../../theme/shell-classes";
 
 const DOWNLOAD_LINK = `inline-flex min-h-11 items-center font-medium underline ${linkText} ${linkHoverText}`;
 

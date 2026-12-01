@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  The `dispatch` command names in plain words each member a `/api/v2` read at a past time leaves
-  out (`ABSENT_FIELD_WORDS`), and `docs/ci-results.md` names `POST
-  /api/v2/projects/{key}/spec-check-results` beside the `/api/v1` results write.
-time: 2026-11-30T20:25:20Z
-custom:
-    Issue: infra-6278-as-of-words

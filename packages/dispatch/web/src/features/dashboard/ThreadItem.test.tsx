@@ -13,9 +13,9 @@ import type {
   MyReplyRow,
   MyReplyThreadRow,
 } from "../../api/types";
+import { composerNameOf } from "../conversation/composer-names";
 import type { SentDraft } from "../conversation/send-request";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
-import { composerNameOf } from "../conversation/useKeptDrafts";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { DASHBOARD_WORDS } from "../issue-page/page-words";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";

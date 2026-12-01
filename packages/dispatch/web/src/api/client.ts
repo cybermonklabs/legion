@@ -1,23 +1,25 @@
+import type { IdempotencyLandedCode } from "@legion/contracts";
 import {
   AUTH_NO_IDENTITY,
   answerNotKept,
-  DISPATCH_ASKS_HEADER,
   DISPATCH_LOGIN_HEADER,
-  DISPATCH_WEB_BUILD_HEADER,
   ID_AMBIGUOUS,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
   IDEMPOTENCY_KEY_COMMITTED,
   IDEMPOTENCY_KEY_HEADER,
   IDEMPOTENCY_KEY_IN_FLIGHT,
   IDEMPOTENCY_REPLAYED_HEADER,
-  type IdempotencyLandedCode,
   NO_ROUTE_MESSAGE_PREFIX,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
   REFERENCE_TARGETS_MAX,
   retryNoRoute,
   type Sleep,
   sleep,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-constants";
+import {
+  DISPATCH_ASKS_HEADER,
+  DISPATCH_WEB_BUILD_HEADER,
+} from "@legion/contracts/dispatch-api-limits";
 
 import { runningBuild } from "./build";
 import { setDispatchOrigins } from "./origins";

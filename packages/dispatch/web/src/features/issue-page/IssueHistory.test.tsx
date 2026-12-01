@@ -44,14 +44,15 @@ import type {
   MessageWithTrees,
   StepRecord,
 } from "../../api/types";
-import { linkText, pageInkText } from "../../theme/classes";
+import { linkText, pageInkText } from "../../theme/shell-classes";
 import { dateKey, dayLabel } from "../activity/activity-model";
 import { marksOf } from "../agents/marks-fixture";
 import { pinnedItemMarker } from "../issue/pins";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { buildIssuePath } from "../refs/page-routes";
 import { type PublishedReferences, ReferenceNamesProvider } from "../refs/reference-names";
-import { buildDispatchReference, buildIssuePath } from "../refs/routes";
+import { buildDispatchReference } from "../refs/routes";
 import { defaultRuns, stepRecord } from "../steps/step-record-fixture";
 import type { StepTask } from "../steps/steps-model";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";

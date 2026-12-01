@@ -3,7 +3,7 @@ import { useCallback, useState } from "react";
 
 import { ApiError, issuePatchRequest } from "../../api/client";
 import type { IssuePatchAnswer } from "../../api/issue-cache";
-import { boardMoveMutationKey } from "../../api/queries";
+import { boardMoveMutationKey, projectIssuesQueryKey } from "../../api/queries";
 import type { IssueSummary, PatchIssueV2Input, StatusChangeAnswer } from "../../api/types";
 import {
   cardHasParentOrOpenChild,
@@ -14,7 +14,6 @@ import {
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { type IssueStatus, moveIssue, moveIssueToLane, type PriorityLane } from "./board-model";
-import { projectIssuesQueryKey } from "./issue-filters";
 
 export const staleBoardMessage =
   "The board changed while you were moving this card - refreshed, try again.";

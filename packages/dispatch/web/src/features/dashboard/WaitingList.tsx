@@ -2,13 +2,13 @@ import { type FocusEvent, type ReactNode, useMemo } from "react";
 
 import { primarySpec } from "../../api/issue-cache";
 import type { AskV2, Decision, IssueDetails } from "../../api/types";
+import { pageHairBorder } from "../../theme/classes";
 import {
-  pageHairBorder,
   pageInkText,
   pageLineBorder,
   pageMutedText,
   pageQuietText,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { cardPaths, fromDecision, withStatementTexts } from "../decision-card/adapters";
 import {
   type CardPalette,

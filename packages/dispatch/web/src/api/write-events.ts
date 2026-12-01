@@ -1,4 +1,3 @@
-import { isViewer } from "./event-refresh";
 import type { ReadHold } from "./query-client";
 import type { DispatchEvent } from "./types";
 
@@ -13,6 +12,15 @@ import type { DispatchEvent } from "./types";
  * one hold alone (`hearLiveEvent`).
  */
 type WriteEvent = NonNullable<ReadHold["endsOn"]>;
+
+/** Whether `login` is the signed-in viewer's, compared as the server compares logins. */
+export function isViewer(login: string | undefined, viewer: string | undefined): boolean {
+  return (
+    login !== undefined &&
+    viewer !== undefined &&
+    login.trim().toLowerCase() === viewer.trim().toLowerCase()
+  );
+}
 
 /** An agent's pin (`PATCH /api/v2/me/marks/agent/{session}`): that session's state, the viewer's.
  *  The event names the session, so a pin of another session leaves the hold; a read mark of the

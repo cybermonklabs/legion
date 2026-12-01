@@ -13,14 +13,13 @@ import { api, type WriteBounds } from "../../api/client";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
 import type { Actor, Marks } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
+import { pageHeaderControl, pageRowAct } from "../../theme/classes";
 import {
-  pageHeaderControl,
   pageInkText,
   pageLineBorder,
   pageMutedText,
   pageQuietText,
-  pageRowAct,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { storedMessages } from "../agent-view/stored-messages";
 import { AskEditHistory } from "../ask-body/AskCompletionCard";
 import { AskHandOn } from "../ask-body/AskHandOn";
