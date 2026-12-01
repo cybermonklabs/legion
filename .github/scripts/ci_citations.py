@@ -125,7 +125,6 @@ def token(path, name):
 
 
 def by_line(path):
-    """The refusal of a citation of path by a line number."""
     return f"cites {BACKTICK}{path}{BACKTICK} by a line number; write it as {token(path, 'Name')}"
 
 
@@ -188,15 +187,12 @@ PYTHON_TEXT = {getattr(tokenize, kind) for kind in ("COMMENT", "STRING", "FSTRIN
 
 
 class ScanFailed(Exception):
-    """A scanner program's run that failed, so no file it was given has code to hold a name in."""
+    pass
 
 
 # ---- the code of a cited file -----------------------------------------------------------------
 
 def held(name, code):
-    """Whether code holds name with neither end of it running on into a longer word: where the
-    name starts with a letter, a digit, an underscore or a hyphen, none of those stands right
-    before it, and where it ends with one, none stands right after it."""
     pattern = re.escape(name)
     if re.match(r"[\w-]", name):
         pattern = r"(?<![\w-])" + pattern
@@ -206,9 +202,6 @@ def held(name, code):
 
 
 class Code:
-    """The code of a cited file as its language's scanner reads it: the text a name is held
-    against, and for Python, TypeScript, JavaScript and Go the identifier tokens that an
-    identifier must be one of."""
 
     def __init__(self, text, identifiers=None):
         self.text = text
@@ -248,7 +241,6 @@ def string_end(body, i):
 
 
 def strip_hash(body):
-    """A # comment at a line's start or after whitespace, outside '...' and "..."."""
     out, i, n = [], 0, len(body)
     while i < n:
         ch = body[i]
@@ -266,8 +258,6 @@ def strip_hash(body):
 
 
 def python_code(body):
-    """A Python file's NAME tokens, and its text with every comment and string blanked; or why
-    tokenize reads no code in it."""
     try:
         tokens = list(tokenize.generate_tokens(io.StringIO(body).readline))
     except (tokenize.TokenError, SyntaxError) as error:
@@ -306,7 +296,6 @@ def scanned_code(runner, program, paths, **env):
 
 
 class Repo:
-    """The tracked files, the files a path word names among them, and the code of each cited one."""
 
     def __init__(self):
         out = subprocess.run(["git", "-C", ROOT, "ls-files", "-z"], capture_output=True, check=True).stdout
@@ -326,11 +315,9 @@ class Repo:
         self.code = {}
 
     def names(self, word):
-        """The tracked files a word names: the file at that path, or those whose path ends so."""
         return self.named.get(word, set())
 
     def shown(self, word):
-        """The root path of the one file a path word names, else the word as written."""
         found = self.names(word)
         return next(iter(found)) if len(found) == 1 else word
 
@@ -395,18 +382,14 @@ class Citing:
         return self.starts[number] - 1 if number < len(self.starts) else len(self.text)
 
     def span_at(self, offset):
-        """The index of the code span that holds offset, or None."""
         i = bisect.bisect_right(self.opens, offset) - 1
         return i if i >= 0 and offset < self.spans[i][1] else None
 
     def leads(self, i, start):
-        """Whether the path word at start, with any ./ before it, is the first word of code span i."""
         return SPAN_LEAD.fullmatch(self.text, self.bodies[i], start) is not None
 
 
 def token_problems(citing, repo):
-    """Each token whose path is no tracked file, whose name is a line number, or whose name its
-    file's code does not hold."""
     for m in citing.tokens:
         cited, name = m.group(1), m.group(2)
         here = citing.line(m.start())
@@ -421,7 +404,6 @@ def token_problems(citing, repo):
 
 
 def line_number_problems(citing, repo):
-    """Each line number written beside a path word, once a line for each file it names."""
     refused = set()
     for start, end, word in citing.words:
         shown = repo.shown(word)
@@ -480,8 +462,6 @@ def hash_problems(citing, repo):
 
 
 def beside_problems(citing, repo):
-    """Each backticked text that is no token right after a path word, or before in, of or from
-    and one."""
     spans, opens = citing.spans, citing.opens
     for start, end, word in citing.words:
         shown = repo.shown(word)
@@ -512,7 +492,6 @@ def beside_problems(citing, repo):
 # ---- the scan ---------------------------------------------------------------------------------
 
 def texts(repo, inside):
-    """Every tracked text file under .github/, or every one outside it: no symlink, and UTF-8."""
     for path in repo.files:
         full = os.path.join(ROOT, path)
         if path.startswith(SCOPE) != inside or os.path.islink(full) or not os.path.isfile(full):

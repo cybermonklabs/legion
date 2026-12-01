@@ -216,7 +216,8 @@ func readHTTPBody(t *testing.T, name string) []byte {
 	return body
 }
 
-// servedBy is a client of a stand-in Dispatch that answers every request with body.
+// servedBy is a client of a stand-in Dispatch that answers every request with body: IssueRow's row
+// read among them, GET /api/v2/issues/{key}?exclude=artifacts, the read it makes first.
 func servedBy(t *testing.T, body []byte) *dispatch.HTTPClient {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -238,8 +239,8 @@ func listedFact(t *testing.T, body []byte) DispatchIssue {
 	return ListedIssue(issues[0])
 }
 
-// detailFact is the fact a detail read makes of body, an issue Dispatch serves: the real client's
-// read (dispatch.HTTPClient.GetIssue), made a fact (ObservedIssue).
+// detailFact is the fact a read of the issue makes of body, an issue Dispatch serves: the real
+// client's read (dispatch.HTTPClient.IssueRow), made a fact (ObservedIssue).
 func detailFact(t *testing.T, body []byte) DispatchIssue {
 	t.Helper()
 	var served struct {
@@ -248,7 +249,7 @@ func detailFact(t *testing.T, body []byte) DispatchIssue {
 	if err := json.Unmarshal(body, &served); err != nil {
 		t.Fatalf("read the key of %s: %v", body, err)
 	}
-	issue, err := servedBy(t, body).GetIssue(context.Background(), served.Key)
+	issue, err := servedBy(t, body).IssueRow(context.Background(), served.Key)
 	if err != nil {
 		t.Fatalf("get %s: %v", served.Key, err)
 	}
@@ -256,11 +257,11 @@ func detailFact(t *testing.T, body []byte) DispatchIssue {
 }
 
 // Each read Dispatch serves decodes each priority field: an issue event (DecodeDispatchEvent), a
-// boot-listing row (the real client's ListIssues through ListedIssue) and a detail read (GetIssue
+// boot-listing row (the real client's ListIssues through ListedIssue) and a row read (IssueRow
 // through ObservedIssue), each with every own priority of 0 to 3 and null and every resolved
 // priority of 0 to 3, null and missing. A missing `resolved_priority` is unknown and a present null
 // a known none, never the other way round, and a present `priority_from` is kept. A resolved level
-// Dispatch never writes, 9, on the listing and the detail read is a known none. Each row is a
+// Dispatch never writes, 9, on the listing and the row read is a known none. Each row is a
 // captured file of the resolved shape with its priority fields written as the row says. The
 // older capture, whose own priority is unset, makes from each read a fact whose record would not
 // start outside the cap.
