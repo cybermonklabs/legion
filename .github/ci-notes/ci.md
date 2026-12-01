@@ -135,7 +135,7 @@ A file a test reads through `..` that go list does not see is in the filter only
 package the job builds holds - no package directory of the job's `go list -deps`, no file one of
 them embeds and no testdata of a package the job tests, as the delivery package's testdata, which
 packages/envoy/internal/dispatch/api/delivery_test.go reads, is for envoy-go-race-api. So
-check-ci-filters.sh (rule 27) fails on such a read that no `//ci:reads`, `//ci:reads-set` or
+check-ci-filters.sh (rule 29) fails on such a read that no `//ci:reads`, `//ci:reads-set` or
 `//ci:builds` line of the file names: a line taken out would drop the file from that job's
 filter in silence, and a change to it would then start no job that runs the test.
 

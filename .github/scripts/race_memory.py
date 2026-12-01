@@ -87,7 +87,6 @@ def status_field(text: str, field: str) -> str | None:
 
 
 def status_kb(text: str, field: str) -> int | None:
-    """One `/proc/<pid>/status` size in kB, or None when the kernel gives no such line."""
     value = status_field(text, field)
     if value is None:
         return None
