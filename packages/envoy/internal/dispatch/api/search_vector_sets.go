@@ -64,9 +64,20 @@ func meaningSetFrom(set vectorsets.Set, alias string) string {
 // and the parameter compared with the set's identity as a literal in place of a model column the
 // set's rows do not have: the parameter keeps its type and its number, so the statement binds what
 // main's binds, and a query that another embedder embedded matches no row of the set.
+//
+// The set's predicate also holds `embedded_hash is not null`, which selects no other row: every
+// caller reads beside `embedding is not null`, and no writer gives a row of embedding_set_rows a
+// vector without its hash (embedqueue's set-row write sets both; settledSetRowNothingToEmbed sets a
+// hash with no vector). It gives the planner main's estimate. main's `e.model = $11` is null on
+// the same rows as the vector, and the planner multiplies the two; without a second such column,
+// a set's estimate of a kind's rows with a vector is that factor higher, and on a set as covered
+// as dispatch-seed's (28% of its rows) the planner read every artifact before the set's rows,
+// 1,200 buffers of document_search where main's statement read 222
+// (TestSearchReadsNoMoreBuffersThanMain, cc-reads).
 func meaningSetMatch(set vectorsets.Set, alias, identity string) string {
 	if set.Store == vectorsets.SetRowsStore {
-		return alias + ".set_id = " + strconv.FormatInt(set.ID, 10) + " and " + identity + "::text = " + store.QuoteLiteral(set.Identity)
+		return alias + ".set_id = " + strconv.FormatInt(set.ID, 10) + " and " + alias + ".embedded_hash is not null and " +
+			identity + "::text = " + store.QuoteLiteral(set.Identity)
 	}
 	return alias + ".model = " + identity
 }

@@ -127,7 +127,7 @@ func meaningOnlyStatement(t testing.TB, set vectorsets.Set, scoped bool) string 
 	if set.Store == vectorsets.SetRowsStore {
 		for _, change := range [][2]string{
 			{"from embeddings e", "from embedding_set_rows e"},
-			{"e.model = $11", "e.set_id = " + strconv.FormatInt(set.ID, 10) + " and $11::text = " + store.QuoteLiteral(set.Identity)},
+			{"e.model = $11", "e.set_id = " + strconv.FormatInt(set.ID, 10) + " and e.embedded_hash is not null and $11::text = " + store.QuoteLiteral(set.Identity)},
 			{"e.embedding <=> $9::vector", vectorsets.OrderExpression(set, "e.embedding", "$9::vector")},
 		} {
 			if count := strings.Count(arms, change[0]); count != len(Kinds) {
