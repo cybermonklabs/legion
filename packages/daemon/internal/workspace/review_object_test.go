@@ -44,6 +44,14 @@ func TestReviewFileUsesTheRecordedCommitNotTheWorkingCopy(t *testing.T) {
 	fixture.Run(workspace.Clone, git, "add", "--", name)
 	fixture.Run(workspace.Clone, git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-m", "Record the review file")
 	head := fixture.Run(workspace.Clone, git, "rev-parse", "HEAD")
+	commit := []byte(fixture.Raw(workspace.Clone, git, "cat-file", "commit", head))
+	if err := verifyReviewObject(t.Context(), git, root, head, "commit", commit); err != nil {
+		t.Fatalf("verify the recorded commit: %v", err)
+	}
+	const wrongCommit = "1000000000000000000000000000000000000001"
+	if err := verifyReviewObject(t.Context(), git, root, wrongCommit, "commit", commit); err == nil {
+		t.Fatal("the recorded commit passed under the wrong digest")
+	}
 	fixture.Run(workspace.Clone, git, "worktree", "add", "--detach", workspace.Dir, head)
 	if err := os.WriteFile(filepath.Join(workspace.Dir, name), []byte("uncommitted\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -163,5 +171,60 @@ func TestReviewFetchFillsTheSharedStoreWithoutChangingRefsOrCheckout(t *testing.
 	}
 	if fixture.Out(ws.Clone, git, "for-each-ref") != refs || fixture.Run(ws.Dir, git, "rev-parse", "HEAD") != stale {
 		t.Fatal("the review fetch moved a shared ref or the implementer's checkout")
+	}
+}
+
+func TestReviewPreparationFillsMissingAncestry(t *testing.T) {
+	root := t.TempDir()
+	git := fixturegit.CompiledGit(t)
+	fixture := fixturegit.Isolated(t, root)
+	init := fixturegit.InitWorkTree("", "main")
+	init[0] = git
+	origin := filepath.Join(root, "origin")
+	fixture.Run(root, append(init, origin)...)
+	commit := func(message string) string {
+		t.Helper()
+		fixture.Run(origin, git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "--allow-empty", "-m", message)
+		return fixture.Run(origin, git, "rev-parse", "HEAD")
+	}
+	base := commit("base")
+	ws, err := Location(root, ghrepo.MustParse("example/review"), "LEGION-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.Run(root, git, "clone", "--no-local", origin, ws.Clone)
+	fixture.Run(ws.Clone, git, "worktree", "add", "--detach", ws.Dir, base)
+	parent := commit("parent")
+	head := commit("head")
+	fixture.Run(ws.Clone, git, "fetch", "--no-tags", "--no-write-fetch-head", "--depth=1", origin, head)
+	fixture.Run(ws.Clone, git, "cat-file", "-e", base)
+	fixture.Run(ws.Clone, git, "cat-file", "-e", head)
+	if _, err := fixture.Try(ws.Clone, git, "cat-file", "-e", parent); err == nil {
+		t.Fatal("fixture unexpectedly has the intermediary commit")
+	}
+	refs := fixture.Out(ws.Clone, git, "for-each-ref")
+	run := NewRunnerIn(fixture.Env, CommandTimeout, map[string]string{"git": git})
+	originRead := ReviewOrigin{URL: origin, credential: func() (remote, error) { return remote{}, nil }}
+	if err := PrepareReviewObjects(t.Context(), run, git, ws.Dir, base, head, originRead); err != nil {
+		t.Fatalf("prepare endpoints whose intermediary commit must be fetched: %v", err)
+	}
+	fixture.Run(ws.Clone, git, "cat-file", "-e", parent)
+	if fixture.Out(ws.Clone, git, "for-each-ref") != refs {
+		t.Fatal("the review fetch changed shared refs")
+	}
+
+	// A later fetch can negotiate from the complete, already held pinned tip.
+	next := commit("next head")
+	trace := filepath.Join(root, "negotiation.log")
+	run = NewRunnerIn(append(fixture.Env, "GIT_TRACE_PACKET="+trace), CommandTimeout, map[string]string{"git": git})
+	if err := PrepareReviewObjects(t.Context(), run, git, ws.Dir, head, next, originRead); err != nil {
+		t.Fatalf("prepare next head: %v", err)
+	}
+	data, err := os.ReadFile(trace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(data, []byte("> have "+head+"\n")) {
+		t.Errorf("fetch did not offer the complete pinned tip %s in negotiation", head)
 	}
 }

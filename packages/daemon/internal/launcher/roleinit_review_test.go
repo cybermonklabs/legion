@@ -33,17 +33,10 @@ const (
 // and the PATH whose git and jj role-init and the agents run.
 type reviewStagePlan struct{ Self, Mount, Path string }
 
-// In a pod the reviewer works in its own clone of the issue on the issue's volume, which no
-// other role's process sees or writes. Its role-init, in the reviewer's own namespace once it is
-// built, makes the clone from the pod's shared clone at the head the daemon gives it
-// (LEGION_REVIEW_HEAD), and starts the reviewer's shim in it; the next start of the reviewer
-// brings the clone to the new head it is given, though another role moved the shared clone's
-// record of the issue's branch elsewhere; and a start at a head the shared clone does not hold,
-// which the stage, with no network of its own, cannot fetch from GitHub either, is refused before
-// the shim runs, naming the head, and leaves the clone there as it was. Every other role's
-// role-init covers the volume's reviews directory with an empty filesystem of the role's own and
-// starts the role in the issue's workspace: the role sees no clone there, and what it writes there
-// never reaches the volume.
+// The reviewer starts in the issue workspace and reads each recorded head,
+// even if another role moves the local branch. A missing commit stops
+// role initialization before its shim starts. A non-reviewer still cannot
+// see any retired review clone kept on the volume.
 func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 	requireRoleNamespaces(t)
 	self, err := os.Executable()
@@ -243,7 +236,7 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 	roleInitLaunch = roleInitHelperLaunch(t, self)
 	cover := RoleCover{RolesDir: rolesDir, Home: home, HomeMounts: homeMounts, FixedRoot: fixedRoot}
 	generation := func(role, label, workspaceDir, head string) error {
-		roleEnv := append(slices.Clip(env), "LEGION_WORKSPACE="+workspaceDir, "LEGION_ISSUE=ACME-1", "LEGION_DEFAULT_BRANCH=main",
+		roleEnv := append(slices.Clip(env), "LEGION_WORKSPACE="+workspaceDir, "LEGION_ISSUE=ACME-1",
 			reviewAgentEnv+"="+label+" "+workspace.ReviewRoot(state))
 		if head != "" {
 			roleEnv = append(roleEnv, workspace.ReviewHeadEnv+"="+head, workspace.ReviewBaseEnv+"="+base)

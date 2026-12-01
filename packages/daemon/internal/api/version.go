@@ -9,10 +9,8 @@ package api
 // moved back, gets no floor kind. The rule for raising it is the floor rule in this file's header
 // below.
 //
-// It is the number this build gives the entry of the reviewer's own clone
-// (reviewerOwnCloneContract): a pod an older daemon made runs a role-init that makes no reviewer's
-// clone, so a reviewer starts only in a pod at or above that entry, and every pod below it takes
-// one paced round. No number is written here: the build numbers the entry (entryNumber).
+// The floor stays at the historical reviewer-own-clone contract. The build
+// numbers that entry. The shared reviewer workspace does not raise this floor.
 func DaemonAPIFloor() int { return entryNumber(reviewerOwnCloneContract) }
 
 // DaemonAPIFirstFloor is the first floor, the contract of the change that began the record

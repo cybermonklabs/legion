@@ -6085,8 +6085,7 @@ func (r *outbox) removeWorkspace(ctx context.Context, row record.OutboxRow, payl
 	if err := r.remove(ctx, working, store); err != nil {
 		return fmt.Errorf("remove workspace for %s: %w", row.Issue, err)
 	}
-	// The reviewer's own clone goes with the workspace, under the same turn: it is the issue's,
-	// and a reviewer relaunched after this provisions it again (ensureReviewClone).
+	// Remove a retired review clone under the same lock as the issue workspace.
 	review, err := workspace.ReviewLocation(r.stateDir, repo, row.Issue)
 	if err != nil {
 		return fmt.Errorf("locate the review clone of %s: %w", row.Issue, err)

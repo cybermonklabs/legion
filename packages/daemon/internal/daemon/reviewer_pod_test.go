@@ -146,6 +146,8 @@ func TestAReviewerInAPodBelowTheFloorIsHandedNothingThere(t *testing.T) {
 	t.Parallel()
 	contracts := sandbox.Contracts{Daemon: 300, Floor: 296, FirstFloor: 293}
 	below := sandbox.PodContract{Pod: "pod-a", Recorded: "295", Present: true}
+	oldImage := sandbox.PodContract{Pod: "pod-a", Recorded: "296", Present: true,
+		ReviewImage: runtime.DriftReason{Kind: runtime.DriftReviewerImage, Text: "reviewer needs the configured test image"}}
 	reviewer := supervise.Claim{Token: "legion-legion-legion-484-reviewer", Role: claim.RoleReviewer, Issue: podUpdateIssue,
 		Session: "s", State: supervise.StateReady, PluginContract: 1}
 	tester := reviewer
@@ -159,6 +161,8 @@ func TestAReviewerInAPodBelowTheFloorIsHandedNothingThere(t *testing.T) {
 	}{
 		{"a reviewer in a pod below the floor", below, true, reviewer, true},
 		{"a tester in that pod", below, true, tester, false},
+		{"a reviewer in a pod at the floor on the old image", oldImage, true, reviewer, true},
+		{"a tester in the pod on the old image", oldImage, true, tester, false},
 		{"a reviewer in a pod at the floor", sandbox.PodContract{Pod: "pod-a", Recorded: "296", Present: true}, true, reviewer, false},
 		{"a reviewer whose pod is not live", below, false, reviewer, false},
 	} {
@@ -178,6 +182,9 @@ func TestAReviewerInAPodBelowTheFloorIsHandedNothingThere(t *testing.T) {
 			}
 			if !routineWait(err) || !errors.Is(err, wait.ErrWaiting) {
 				t.Fatalf("the hold %v is not a routine wait", err)
+			}
+			if tc.pod.ReviewImage.Kind == runtime.DriftReviewerImage {
+				return
 			}
 			if want := fmt.Sprintf("the reviewer of %s starts only in a pod at or above the contract floor 296, and its pod pod-a was made at contract 295, below the floor 296", podUpdateIssue); !strings.HasPrefix(err.Error(), want) {
 				t.Fatalf("the hold says %q, want it to begin %q", err, want)
@@ -201,11 +208,24 @@ func TestAReviewerBelowTheFloorIsToldItsTaskAndItsHeldMessageOnlyInThePodThatRep
 	if !isBelow {
 		t.Fatalf("a pod recorded at %s is not below the floor %d, so this test holds nothing", below.Recorded, contracts.Floor)
 	}
+	checkReviewWaitsForReplacement(t, contracts, below, reason, true)
+}
+
+func TestAReviewerOnAnOldImageWaitsForAPacedRoundBeforeItsTaskAndMessage(t *testing.T) {
+	t.Parallel()
+	contracts := sandboxContracts()
+	reason := runtime.DriftReason{Kind: runtime.DriftReviewerImage, Text: "reviewer needs the configured test image"}
+	pod := sandbox.PodContract{Pod: podUpdatePod, Recorded: strconv.Itoa(contracts.Floor), Present: true, ReviewImage: reason}
+	checkReviewWaitsForReplacement(t, contracts, pod, reason, false)
+}
+
+func checkReviewWaitsForReplacement(t *testing.T, contracts sandbox.Contracts, oldPod sandbox.PodContract, reason runtime.DriftReason, unpaced bool) {
+	t.Helper()
 	reviewer := claim.RoleReviewer
 	rig := newPodUpdateRigWith(t, podUpdateRigOptions{reviewerPods: func(rt *fake.Runtime) func(string) (sandbox.PodContract, bool) {
 		return func(string) (sandbox.PodContract, bool) {
 			if len(rt.CallsOf("ReplacePod")) == 0 {
-				return below, true
+				return oldPod, true
 			}
 			return sandbox.PodContract{Pod: podUpdateReplacementPod, Recorded: strconv.Itoa(contracts.Daemon), Present: true}, true
 		}
@@ -229,19 +249,29 @@ func TestAReviewerBelowTheFloorIsToldItsTaskAndItsHeldMessageOnlyInThePodThatRep
 		message: hold.Message(podUpdateIssue, podUpdateRepo), attributes: []any{"row", row.ID},
 		claimEnded: "ended", delivered: "delivered"}
 	if err := rig.lane.deliverHeld(rig.ctx, row, held); !errors.Is(err, wait.ErrWaiting) || !routineWait(err) {
-		t.Fatalf("the held message's attempt in the pod below the floor = %v, want a routine wait", err)
+		t.Fatalf("the held message's attempt in the old pod = %v, want a routine wait", err)
 	}
 	if sent := old.Prompts(); len(sent) != 0 {
-		t.Fatalf("the reviewer in the pod below the floor was sent %+v, want nothing", sent)
+		t.Fatalf("the reviewer in the old pod was sent %+v, want nothing", sent)
 	}
 	if attempts, delivered := rig.listener.snapshot(); attempts != 0 || len(delivered) != 0 {
-		t.Fatalf("the held message was published %d times (%+v) to the reviewer in the pod below the floor, want none", attempts, delivered)
+		t.Fatalf("the held message was published %d times (%+v) to the reviewer in the old pod, want none", attempts, delivered)
 	}
 
 	rig.tick()
+	if !unpaced {
+		if c := rig.claimOf(reviewer); c.UpdateRound != "" {
+			t.Fatalf("the old-image pod opened a round under limits that hold every opening back: %s", c.UpdateRound)
+		}
+		if got := rig.rt.CallsOf("ReplacePod"); len(got) != 0 {
+			t.Fatalf("the old-image pod was replaced before the normal round: %+v", got)
+		}
+		rig.s.cfg.PodUpdateMaxOpenRounds, rig.s.cfg.PodUpdateRoundsPerMinute = new(1), new(1)
+		rig.tick()
+	}
 	rig.awaitPosted(reviewer)
 	if c := rig.claimOf(reviewer); c.UpdateRound != podUpdateRound {
-		t.Fatalf("under limits that hold every opening back, the reviewer's pod is in round %q, want %s opened outside them", c.UpdateRound, podUpdateRound)
+		t.Fatalf("the reviewer's pod is in round %q, want %s", c.UpdateRound, podUpdateRound)
 	}
 	rig.signal(reviewer, "a1b2c3d")
 	rig.awaitReplacement(1, "once the reviewer had answered")

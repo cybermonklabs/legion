@@ -395,15 +395,12 @@ func Location(stateDir string, repository ghrepo.Repository, issue string) (Work
 	}, nil
 }
 
-// ReviewRoot is the directory under stateDir that holds every reviewer's clone, each at
-// <owner>/<name>/<issue> below it (ReviewLocation): under tmux the daemon's state directory, and
-// in a pod the issue's volume, where every role but the reviewer has it covered
-// (internal/launcher's role-init).
+// ReviewRoot locates retired review clones under stateDir. Non-reviewer pod
+// roles still cannot see this directory on kept issue volumes.
 func ReviewRoot(stateDir string) string { return filepath.Join(stateDir, "reviews") }
 
-// ReviewLocation is the reviewer's own clone of issue's repository (ProvisionReviewClone),
-// <state>/reviews/<owner>/<name>/<issue>: beside the shared clone and the issue's workspace, and
-// under neither, so no other role's work reaches it. It refuses what Location refuses.
+// ReviewLocation locates a retired review clone for cleanup. New reviews use
+// the existing issue workspace.
 func ReviewLocation(stateDir string, repository ghrepo.Repository, issue string) (string, error) {
 	located, err := Location(stateDir, repository, issue)
 	if err != nil {

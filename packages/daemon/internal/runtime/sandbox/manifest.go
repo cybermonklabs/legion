@@ -154,14 +154,14 @@ var runtimeOwned = func() map[string]bool {
 		// What holds a resumed Oh My Pi to the session it resumes (mainEnvironment).
 		runtime.SessionExclusiveVariable: true,
 	}
-	// GIT_CONFIG_COUNT and each GIT_CONFIG_KEY_<n>/GIT_CONFIG_VALUE_<n> GitConfigEnv sets, and the
-	// reviewer's (gitConfigEnvFor): its two pairs more, no global or system configuration, and the
-	// head and the default branch its role-init checks its own clone out at (agentEnv).
+	// Reserve Git configuration and the pinned review inputs supplied by
+	// the runtime and role initialization.
 	for _, entry := range slices.Concat(GitConfigEnv(), gitConfigEnvFor(claim.RoleReviewer)) {
 		owned[entry.Name] = true
 	}
-	owned["LEGION_DEFAULT_BRANCH"] = true
 	owned[workspace.ReviewHeadEnv] = true
+	owned[workspace.ReviewBaseEnv] = true
+	owned[workspace.ReviewGitExecEnv] = true
 	return owned
 }()
 

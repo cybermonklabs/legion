@@ -1308,8 +1308,8 @@ line, until the record holds another head.
 When Dispatch moves an admitted issue onto another repository, the daemon corrects its record
 ([An issue's repository](kubernetes.md#operator-configuration)) and replaces nothing here, because
 a pane runs in no pod: each pane goes on in the workspace of the repository the issue left until
-its next launch, which provisions the new repository's workspace, as above, and the reviewer's
-own clone of it. Whatever that pane never pushed stays in the old workspace directory.
+its next launch, which provisions the new repository's workspace.
+Whatever that pane never pushed stays in the old workspace directory.
 
 ## Moving a project onto tmux
 

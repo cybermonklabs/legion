@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -17,6 +18,8 @@ const (
 	reviewDominated
 	reviewVisited
 )
+
+var errIncompleteReviewWalk = errors.New("incomplete review ancestry")
 
 // mergeBase uses Git only to order the walk. Only verified commit headers add
 // edges. Parents of a common commit cannot themselves be a best common commit.
@@ -91,7 +94,10 @@ func (store reviewObjectStore) mergeBase(ctx context.Context, left, right string
 	if err := lines.Err(); err != nil {
 		return "", err
 	}
-	if remaining != 0 || len(common) == 0 {
+	if remaining != 0 {
+		return "", fmt.Errorf("%w for %s and %s", errIncompleteReviewWalk, left, right)
+	}
+	if len(common) == 0 {
 		return "", fmt.Errorf("no verified common ancestor of %s and %s", left, right)
 	}
 	if len(common) == 1 {

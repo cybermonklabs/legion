@@ -445,11 +445,10 @@ func (issuePod) agentEnv(l launch) []corev1.EnvVar {
 	if l.spec.IssueTrailer != "" {
 		trailer = []corev1.EnvVar{{Name: "LEGION_ISSUE_TRAILER", Value: l.spec.IssueTrailer}}
 	}
-	if l.spec.Role == claim.RoleReviewer {
-		review = []corev1.EnvVar{{Name: "LEGION_DEFAULT_BRANCH", Value: l.spec.DefaultBranch}}
-		if l.spec.ReviewHead != "" {
-			review = append(review, corev1.EnvVar{Name: workspace.ReviewHeadEnv, Value: l.spec.ReviewHead},
-				corev1.EnvVar{Name: workspace.ReviewBaseEnv, Value: l.spec.ReviewBase})
+	if l.spec.Role == claim.RoleReviewer && l.spec.ReviewHead != "" {
+		review = []corev1.EnvVar{
+			{Name: workspace.ReviewHeadEnv, Value: l.spec.ReviewHead},
+			{Name: workspace.ReviewBaseEnv, Value: l.spec.ReviewBase},
 		}
 	}
 	return slices.Concat(
