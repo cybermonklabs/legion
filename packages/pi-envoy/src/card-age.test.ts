@@ -809,6 +809,7 @@ describe("a card's delivery the session records", () => {
 describe("the card age on the request's model", () => {
   const responses = {
     id: "gpt-6.2",
+    provider: "openai",
     api: "openai-responses",
     reasoning: true,
     thinking: { prefixBinding: true },
@@ -816,6 +817,7 @@ describe("the card age on the request's model", () => {
   } as const;
   const opus = {
     id: "claude-opus-5-5",
+    provider: "anthropic",
     api: "anthropic-messages",
     thinking: { prefixBinding: true },
   } as const;
@@ -881,6 +883,23 @@ describe("the card age on the request's model", () => {
     const resumed = session.resume();
     resumed.listenerReply();
     expect(textOf(resumed.request(responses, message), "evt-resume")).toBe(before);
+    expect(session.files.recorded(SESSION)).toEqual(recorded);
+  });
+
+  test("keeps an offset known at write time on append-only Responses after a resume", () => {
+    const session = setup();
+    const first = session.process();
+    first.listenerReply();
+    const message = card("evt-known-offset", SENT, LATE);
+    session.branch().push(cardEntry(message, LATE));
+    first.ages.written(message, SESSION, session.branch);
+
+    const before = textOf(first.request(responses, message), "evt-known-offset");
+    expect(before).toContain("clocks:");
+    const recorded = [{ event_id: "evt-known-offset", at: LATE, clock_offset: AHEAD }];
+    expect(session.files.recorded(SESSION)).toEqual(recorded);
+
+    expect(textOf(session.resume().request(responses, message), "evt-known-offset")).toBe(before);
     expect(session.files.recorded(SESSION)).toEqual(recorded);
   });
 

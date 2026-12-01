@@ -16,4 +16,4 @@ body: |-
     deployment already on that pin needs no owner run before this one.
 time: 2026-12-01T17:45:21Z
 custom:
-    Issue: INFRA-7028
+    Issue: pr6662

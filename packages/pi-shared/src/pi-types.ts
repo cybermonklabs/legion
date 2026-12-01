@@ -24,6 +24,13 @@ export interface HostModel {
    * v18.18.6-sami.20261201-172458). A model the host hands back carries it; one a caller names
    * by provider and id does not. */
   readonly identity?: { readonly class?: string };
+  /** Fields read by the append-only check in `packages/ai/src/providers/openai-shared.ts:1020-1024`.
+   * See `Model` in `packages/catalog/src/types.ts:1566` (`api` and `reasoning` at 1626 and 1635,
+   * `thinking` at 1825, `compat` at 1834) in Oh My Pi at v18.18.6-sami.20261201-172458. */
+  readonly api?: string;
+  readonly reasoning?: boolean;
+  readonly thinking?: { readonly prefixBinding?: boolean };
+  readonly compat?: { readonly supportsDeveloperRole?: boolean };
 }
 
 /** The host's `ModelRegistry`, as far as this package reads it: the two members a retry fallback

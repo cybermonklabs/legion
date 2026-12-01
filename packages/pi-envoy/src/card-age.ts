@@ -1,4 +1,5 @@
 import { inboundTimestamp } from "@legion/envoy-client/delivery";
+import type { HostModel } from "@legion/pi-shared/pi-types";
 import { encode } from "@toon-format/toon";
 import { customEntries } from "./custom-entries";
 import { REPLAY_DELIVERED_ENTRY, writtenCardIdentity } from "./missed-messages";
@@ -182,7 +183,7 @@ export class CardAges {
     messages: readonly unknown[],
     branch: () => readonly unknown[],
     sessionID: string,
-    model?: unknown
+    model?: HostModel
   ): unknown[] | undefined {
     const appendOnly = isAppendOnlyModel(model);
     const reads = sessionReads(branch);
@@ -273,24 +274,18 @@ export class CardAges {
 
 /**
  * Whether the model binds reasoning to append-only Responses input with a developer system role.
- * Matches Oh My Pi's `isAppendOnlyModel` (`openai-shared.ts:1020-1024` at
- * v18.18.6-sami.20261201-172458).
+ * Matches Oh My Pi's `isAppendOnlyModel` (`packages/ai/src/providers/openai-shared.ts:1020-1024`
+ * at v18.18.6-sami.20261201-172458).
  */
-function isAppendOnlyModel(model: unknown): boolean {
-  if (typeof model !== "object" || model === null || !("api" in model)) return false;
-  if (model.api !== "openai-responses" || !("reasoning" in model) || !model.reasoning) return false;
-  const thinking = "thinking" in model ? model.thinking : undefined;
-  const compat = "compat" in model ? model.compat : undefined;
-  return (
-    typeof thinking === "object" &&
-    thinking !== null &&
-    "prefixBinding" in thinking &&
-    thinking.prefixBinding === true &&
-    typeof compat === "object" &&
-    compat !== null &&
-    "supportsDeveloperRole" in compat &&
-    compat.supportsDeveloperRole === true
-  );
+function isAppendOnlyModel(model: HostModel | undefined): boolean {
+  if (
+    model?.api !== "openai-responses" ||
+    model.thinking?.prefixBinding !== true ||
+    !model.reasoning
+  ) {
+    return false;
+  }
+  return model.compat?.supportsDeveloperRole === true;
 }
 
 /**
