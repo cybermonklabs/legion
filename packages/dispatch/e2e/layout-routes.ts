@@ -26,6 +26,7 @@ import { expectTimeout } from "./expect-timeout";
 import { showPhoneOptions } from "./inbox-filter";
 import { openIssueDetails } from "./issue-details";
 import { withIssuePage } from "./issue-page-option";
+import { isLiveSocketUrl } from "./live-socket-watch";
 import { hasReadingPane } from "./reading-pane";
 import { type ReviewedRoute, type ReviewSeed, reviewRoutes } from "./review-routes";
 import { answerTo, type LiveClientFrame } from "./stub/live-frames";
@@ -629,7 +630,7 @@ const reconnecting: LayoutState = {
 async function setUpUnconfiguredDelivery(page: Page): Promise<void> {
   await page.route("**/api/v1/settings/delivery", (route) => route.fulfill({ json: null }));
   // Delivery opens the form on the live timeline refusal, not on a settings GET.
-  await page.routeWebSocket("**/ws/live", (socket) => {
+  await page.routeWebSocket(isLiveSocketUrl, (socket) => {
     socket.onMessage((message) => {
       if (typeof message !== "string") return;
       const sent = JSON.parse(message) as LiveClientFrame;
