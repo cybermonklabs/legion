@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // goingSchemaSet is one call a tool's schema takes: what it varies from the call of the required
@@ -243,7 +244,7 @@ func newGoingSchemaRig(t *testing.T) goingWritesRig {
 	live := true
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	database := storetest.Open(t)
 	sessions := store.NewPgSessionStore(database.Pool)
 	people := goingCookieOrHeader{

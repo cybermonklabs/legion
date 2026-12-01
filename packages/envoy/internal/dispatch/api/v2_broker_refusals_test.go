@@ -32,6 +32,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // v2BrokerCalls is each /api/v2 credential route, "<method> <pattern>", with the calls of the
@@ -329,7 +330,7 @@ func newRefusingBroker(t *testing.T) *refusingBroker {
 		w.WriteHeader(status)
 		_, _ = io.WriteString(w, body)
 	}))
-	t.Cleanup(broker.server.Close)
+	testcleanup.Add(t, broker.server.Close)
 	return broker
 }
 

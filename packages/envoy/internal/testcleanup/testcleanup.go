@@ -27,3 +27,11 @@ func Add(tb testing.TB, f func()) {
 		run()
 	})
 }
+
+// Keep registers f to run when tb and its subtests end, as tb.Cleanup(f) does, and so keeps f, and
+// all it captured, as long as testing keeps tb. It is the control of a test that shows a cleanup
+// registered with Add lets go of what it captured: the directories guard_test.go holds to Add
+// register such a control's cleanup with Keep, and every other cleanup with Add.
+func Keep(tb testing.TB, f func()) {
+	tb.Cleanup(f)
+}

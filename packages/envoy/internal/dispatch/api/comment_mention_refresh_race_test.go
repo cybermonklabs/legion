@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -238,7 +239,7 @@ type parkGate struct {
 
 func newParkGate(t *testing.T) *parkGate {
 	gate := &parkGate{arrived: make(chan struct{}), open: make(chan struct{})}
-	t.Cleanup(gate.release)
+	testcleanup.Add(t, gate.release)
 	return gate
 }
 
@@ -595,7 +596,7 @@ func TestAHandOffAfterTheRetryCheckIsNotDropped(t *testing.T) {
 			// goroutines are joined before the next subtest starts: its claim keeper would otherwise
 			// outlive the subtest. The stop and the join below run first on the passing path, so
 			// the tries are read once nothing can add one; a second stop and join do nothing.
-			t.Cleanup(func() {
+			testcleanup.Add(t, func() {
 				stop()
 				sender.wait()
 			})

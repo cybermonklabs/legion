@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -197,7 +198,7 @@ func newMentionListener(t *testing.T) (*httptest.Server, *mentionListener) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	return listener, state
 }
 
@@ -542,7 +543,7 @@ func TestMentionLookupsOfOneCommentRunAtOnce(t *testing.T) {
 		}
 	}))
 	// A cleanup, not a defer: it runs once the test's context has ended, which lets a held lookup go.
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, database, _ := newTestServer(t, testServerOptions{
 		envoyURL: listener.URL, envoyTimeout: pastAnyRun, mentionLookupBound: lookupBoundPastAnyRun,
 	})
@@ -1107,7 +1108,7 @@ func runOutboxBeside(t *testing.T, deps Deps, publisher outbox.Publisher) {
 			Listen: deps.Store.Pool.Listener,
 		}).Run(ctx)
 	}()
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		cancel()
 		<-stopped
 	})

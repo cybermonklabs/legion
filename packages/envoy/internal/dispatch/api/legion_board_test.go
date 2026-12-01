@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // nameLegionDaemon names project's daemon, which is what brings the board.
@@ -526,7 +527,7 @@ func newFakeLegionDaemon(t *testing.T, handler http.Handler, project string) *fa
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(body))
 	}))
-	t.Cleanup(daemon.Close)
+	testcleanup.Add(t, daemon.Close)
 	nameLegionDaemon(t, handler, project, daemon.URL)
 	return daemon
 }

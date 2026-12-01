@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -42,7 +43,7 @@ func secondProcess(t *testing.T, database *store.Store) (http.Handler, *eventStr
 	second := storetest.SecondProcess(t, database)
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{Store: second, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond})
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if err := documentService.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown the second process's document service: %v", err)
 		}
@@ -63,7 +64,7 @@ func secondProcess(t *testing.T, database *store.Store) (http.Handler, *eventStr
 	}
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
-	t.Cleanup(served.waitBackground)
+	testcleanup.Add(t, served.waitBackground)
 	return mux, served.eventRelay
 }
 
@@ -77,7 +78,7 @@ func TestEventCommittedOnAnotherProcessReachesAnOpenEventFeed(t *testing.T) {
 	first, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, first, "TEST", "Issue", "A spec")
 	second := httptest.NewServer(secondProcessHandler(t, database))
-	t.Cleanup(second.Close)
+	testcleanup.Add(t, second.Close)
 	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(second.URL, "http")+"/ws/live", withBearer("agent-token")).servedBy(database).read()
 	subscribeEvents(t, client, "events", nil)
 
@@ -105,7 +106,7 @@ func newCountedRelay(t *testing.T, deps Deps) (*eventStreamRelay, chan struct{})
 	relay.aroundPage = func() func() {
 		return func() { reads <- struct{}{} }
 	}
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		stop()
 		relay.wait()
 	})
@@ -119,7 +120,7 @@ func subscribeRelay(t *testing.T, relay *eventStreamRelay) (<-chan relayedEvent,
 	if err != nil {
 		t.Fatalf("subscribe to the relay: %v", err)
 	}
-	t.Cleanup(subscription.cancel)
+	testcleanup.Add(t, subscription.cancel)
 	return subscription.events, subscription.cancel, subscription.head
 }
 
@@ -382,7 +383,7 @@ func TestOutOfOrderCommitsOnAnotherProcessReachAnOpenSubscriptionInIDOrder(t *te
 	issue := createInteractionIssue(t, first, "TEST", "Issue", "A spec")
 	other := createInteractionIssue(t, first, "OTHER", "Other issue", "A spec")
 	second := httptest.NewServer(secondProcessHandler(t, database))
-	t.Cleanup(second.Close)
+	testcleanup.Add(t, second.Close)
 	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(second.URL, "http")+"/ws/live", withBearer("agent-token")).servedBy(database).read()
 	subscribeEvents(t, client, "events", nil)
 
@@ -579,7 +580,7 @@ func TestARelayReadOvertakenByAResetPublishesNothingOfTheNewLog(t *testing.T) {
 	}
 	// Cleanups run last first, so a test that fails while the read is held lets it go before the
 	// relay's cleanup waits for its goroutines.
-	t.Cleanup(releaseHeld)
+	testcleanup.Add(t, releaseHeld)
 	dials := recordRelayDials(relay, deps)
 	subscription, _, opened := subscribeRelay(t, relay)
 	committed := seedEvents(t, database, issue, 1, 0)
@@ -641,7 +642,7 @@ func TestEventLogResetClearsTheRelaysHorizon(t *testing.T) {
 	issue := createInteractionIssue(t, first, "TEST", "Issue", "A spec")
 	other := createInteractionIssue(t, first, "OTHER", "Other issue", "A spec")
 	second := httptest.NewServer(secondProcessHandler(t, database))
-	t.Cleanup(second.Close)
+	testcleanup.Add(t, second.Close)
 	dial := func() *socketClient {
 		t.Helper()
 		return openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(second.URL, "http")+"/ws/live", withBearer("agent-token")).servedBy(database).read()

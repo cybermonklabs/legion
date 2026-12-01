@@ -86,8 +86,7 @@ func (s *fakeServer) savedBytes() int {
 }
 
 // drawnCount draws a metric block that counts the rows of saved, the result of the saved step
-// numbered step, as the server draws one (internal/dispatch/api goingRunResults): a result the
-// step keeps only the first bytes of, or that the server cut, is not whole.
+// numbered step.
 func drawnCount(t *testing.T, step int, saved SavedResult) (string, error) {
 	t.Helper()
 	block, err := going.ParseRunBlock(json.RawMessage(fmt.Sprintf(
@@ -96,9 +95,6 @@ func drawnCount(t *testing.T, step int, saved SavedResult) (string, error) {
 		t.Fatal(err)
 	}
 	result := going.Result{Step: step, Call: saved.Call, Tool: saved.Tool, Arguments: saved.Arguments, Status: saved.Status, Body: saved.Body}
-	if saved.Shortened || saved.Cut {
-		result.NotWhole = "holds only the first bytes of it you were given"
-	}
 	drawn, err := block.Draw([]going.Result{result})
 	if err != nil {
 		return "", err
@@ -113,9 +109,8 @@ func drawnCount(t *testing.T, step int, saved SavedResult) (string, error) {
 // model call of the run is given the rest. The step is saved with the whole answer beside what the
 // model was told, its request within the step's limit, and a block over the saved step counts every
 // issue the answer lists. The run's history keeps the step as the model was told it, without the
-// whole answer, so the history's bound does not count it. The same step saved without the whole
-// answer, as a build before it saved every step, reads as the first bytes alone, and a block over
-// it is refused as not whole.
+// whole answer, so the history's bound does not count it. The same step with its whole answer
+// taken out, as a step that keeps none is saved, reads as the first bytes alone.
 func TestAReadPastTheModelsBoundIsSavedWholeForItsBlock(t *testing.T) {
 	t.Parallel()
 	for _, size := range []int{40 << 10, agentwire.CallBodyLimit} {
@@ -170,16 +165,13 @@ func TestAReadPastTheModelsBoundIsSavedWholeForItsBlock(t *testing.T) {
 			}
 
 			body.Whole = nil
-			old, err := json.Marshal(body)
+			stripped, err := json.Marshal(body)
 			if err != nil {
 				t.Fatal(err)
 			}
-			result, err = ReadSavedResult(old)
+			result, err = ReadSavedResult(stripped)
 			if err != nil || !result.Shortened || len(result.Body) > modelResultLimit {
 				t.Fatalf("the step without the whole answer reads as %d bytes, shortened %t (%v), want the first bytes alone", len(result.Body), result.Shortened, err)
-			}
-			if rows, err := drawnCount(t, saved.Step, result); err == nil || !strings.Contains(err.Error(), "the data was not whole") {
-				t.Errorf("a block over the step without the whole answer counts %s (%v), want it refused as not whole", rows, err)
 			}
 		})
 	}

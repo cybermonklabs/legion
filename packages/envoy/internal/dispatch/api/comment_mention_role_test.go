@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The API's road to a mention asks the rule for a role route an earlier event still owes by the
@@ -107,7 +108,7 @@ func TestAMentionHeldOnOneIssueHoldsNoMentionOfAnotherIssueToTheSameSession(t *t
 		func(context.Context, []mentionClaim) error { return nil },
 	)
 	parks := countParks(sender, false)
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		stop()
 		sender.wait()
 	})
@@ -258,7 +259,7 @@ func TestASendInFlightKeepsItsPlaceInTheQueue(t *testing.T) {
 	sender.capacity = 1
 	sender.mu.Unlock()
 	parks := countParks(sender, true)
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		stop()
 		sender.wait()
 	})
@@ -302,7 +303,7 @@ func TestEverySendOnAHeldLaneIsCounted(t *testing.T) {
 		func(context.Context, []mentionClaim) error { return nil },
 	)
 	parks := countParks(sender, true)
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		stop()
 		sender.wait()
 	})

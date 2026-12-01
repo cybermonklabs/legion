@@ -962,6 +962,7 @@ export const dispatchRouteToolSpecs = [
         .optional(),
       offset: z.number({ int: true, min: 0 }).describe("How many items to skip.").optional(),
     }),
+    narrows: { limit: "page", offset: "page" },
     strict: true,
     routes: get("/api/v1/people/{login}/nodes", {
       params: { login: "person" },
@@ -1410,6 +1411,7 @@ export const dispatchRouteToolSpecs = [
         .optional(),
       offset: z.number({ int: true, min: 0 }).describe("How many answers to skip.").optional(),
     }),
+    narrows: { limit: "page", offset: "page" },
     strict: true,
     routes: get("/api/v1/me/answers", { query: ["limit", "offset"] }),
   },
@@ -1545,6 +1547,7 @@ export const dispatchRouteToolSpecs = [
       from: z.string().describe(`Only checks at or after this time. ${RFC3339}`).optional(),
       to: z.string().describe(`Only checks before this time. ${RFC3339}`).optional(),
     }),
+    narrows: { project: "filter", source_kind: "filter", from: "filter", to: "filter" },
     strict: true,
     routes: get("/api/v1/related-checks", { query: ["project", "source_kind", "from", "to"] }),
   },
@@ -1570,6 +1573,7 @@ export const dispatchRouteToolSpecs = [
         .describe("How many checks a page holds, 1 to 1000; 1000 by default.")
         .optional(),
     }),
+    narrows: { from: "filter", to: "filter", after: "page", limit: "page" },
     strict: true,
     routes: get("/api/v1/near-copy-checks", { query: ["project", "from", "to", "after", "limit"] }),
   },
@@ -1998,6 +2002,7 @@ export const dispatchRouteToolSpecs = [
         .describe("How many events a page holds, 1 to 200; 200 by default.")
         .optional(),
     }),
+    narrows: { limit: "page" },
     validation: crossFieldRule(
       "after takes neither before nor order desc.",
       (input) =>
@@ -2468,6 +2473,7 @@ export const dispatchRouteToolSpecs = [
         .describe("How many events a page holds, 1 to 1000; 1000 by default.")
         .optional(),
     }),
+    narrows: { limit: "page" },
     strict: true,
     routes: get("/api/v1/events/log", { query: ["after", "limit"] }),
   },

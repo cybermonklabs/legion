@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // storeStepWait bounds how long a run waits for the write under test to queue behind a hold, and
@@ -1109,7 +1110,7 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	// The issue's spec and the project document settle an hour on, never inside the test: a
 	// settlement locks its owner's row and writes its blocks' nodes, and one that ran under a hold
 	// would stand in front of the write under test.
@@ -1127,7 +1128,7 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 	call := http.NewServeMux()
 	// Registered after the one-connection store, so this server's wait runs before that store
 	// closes.
-	t.Cleanup(Register(call, t.Context(), callDeps).Wait)
+	testcleanup.Add(t, Register(call, t.Context(), callDeps).Wait)
 	rig.call = call
 	rig.direct = directServer(callDeps)
 
@@ -1181,7 +1182,7 @@ func (r *storeWriterRig) beginHolder(t *testing.T, ctx context.Context) (pgx.Tx,
 		released = true
 		_ = holder.Rollback(context.Background())
 	}
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	return holder, release
 }
 

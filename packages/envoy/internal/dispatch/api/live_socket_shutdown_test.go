@@ -10,6 +10,7 @@ import (
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -57,7 +58,7 @@ func TestSocketsOpeningAsDispatchShutsDownCloseWithServiceRestart(t *testing.T) 
 	defer waitReturned()
 	pagesCtx, cancelPages := context.WithCancel(context.Background())
 	var workers sync.WaitGroup
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		cancelPages()
 		testwait.Returns(t, "every page's dialing goroutine to return once the pages were cancelled", workers.Wait)
 	})

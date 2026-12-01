@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -34,7 +35,7 @@ func agentsHandlerWithStore(t *testing.T, envoyURL string, database *store.Store
 	}
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
-	t.Cleanup(func() { waitBackgroundOf(t, served) })
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 	return mux
 }
 
@@ -399,7 +400,7 @@ func sessionsListener(t *testing.T, answer string) (url string, calls *atomic.In
 		calls.Add(1)
 		_, _ = w.Write([]byte(answer))
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	return listener.URL, calls
 }
 
@@ -634,7 +635,7 @@ func TestAgentsReportsARefillingListenerAsRefilling(t *testing.T) {
 		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			answerListRefilling(w, retryAfter)
 		}))
-		t.Cleanup(listener.Close)
+		testcleanup.Add(t, listener.Close)
 		response := dispatchRequest(t, agentsHandlerWithStore(t, listener.URL, database), http.MethodGet, "/api/v1/agents", nil, "alice")
 		requireEnvoyRefilling(t, response, want)
 	}
@@ -643,7 +644,7 @@ func TestAgentsReportsARefillingListenerAsRefilling(t *testing.T) {
 		w.Header().Set("Retry-After", "1")
 		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "service starting", "code": "starting"})
 	}))
-	t.Cleanup(plain.Close)
+	testcleanup.Add(t, plain.Close)
 	response := dispatchRequest(t, agentsHandlerWithStore(t, plain.URL, storetest.Open(t)), http.MethodGet, "/api/v1/agents", nil, "alice")
 	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {
 		t.Fatalf("a 503 without the refilling code: status %d: %s, want ENVOY_UNAVAILABLE", response.Code, response.Body.String())

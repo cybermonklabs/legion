@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testtmp"
 )
 
@@ -44,7 +45,7 @@ func (h *goingAgentHooks) set(t *testing.T, method, path string, hook goingAgent
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.hooks[method+" "+path] = hook
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		delete(h.hooks, method+" "+path)
@@ -100,7 +101,7 @@ func newGoingAgentRigOver(t *testing.T, rig goingWritesRig, adjust func(*AgentLi
 		adjust(agent)
 	}
 	agent.start()
-	t.Cleanup(func() { agent.Close(clock.Real(), time.Now().Add(time.Minute)) })
+	testcleanup.Add(t, func() { agent.Close(clock.Real(), time.Now().Add(time.Minute)) })
 	return goingAgentRig{goingWritesRig: rig, hooks: hooks, agent: agent,
 		client: agentwire.Client{Path: agent.Path(), Secret: agent.Secret()}, rows: &sync.Map{}}
 }
@@ -130,7 +131,7 @@ func listenGoingRuns(t *testing.T, database *store.Store, served *server) {
 		defer close(ran)
 		hub.Run(ctx)
 	}()
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		cancel()
 		<-ran
 	})
@@ -376,7 +377,7 @@ func TestTheAgentWireCalls(t *testing.T) {
 		var entered atomic.Int32
 		release := make(chan struct{})
 		releaseAll := sync.OnceFunc(func() { close(release) })
-		t.Cleanup(releaseAll)
+		testcleanup.Add(t, releaseAll)
 		rig.hooks.set(t, http.MethodGet, "/api/v1/whoami", func(w http.ResponseWriter, r *http.Request, inner http.Handler) {
 			entered.Add(1)
 			<-release

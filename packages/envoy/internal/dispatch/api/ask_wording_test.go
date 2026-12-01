@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // An ask's question and its options' labels and descriptions share one bound, held wherever the
@@ -77,7 +78,7 @@ func TestAnAnswerAResolutionAndAReviewAreBoundedByTheirField(t *testing.T) {
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "EVT", "Event bounds", "A spec")

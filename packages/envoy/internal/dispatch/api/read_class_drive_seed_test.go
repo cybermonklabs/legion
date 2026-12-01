@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 const (
@@ -332,7 +333,7 @@ func (w *driveWorld) seed(t *testing.T) {
 
 	// The Legion daemon setting, naming a daemon nothing samples here.
 	daemon := httptest.NewServer(http.NotFoundHandler())
-	t.Cleanup(daemon.Close)
+	testcleanup.Add(t, daemon.Close)
 	w.as(t, alice, http.MethodPut, "/api/v1/projects/"+driveProject+"/legion/daemon", map[string]any{"state_url": daemon.URL}, http.StatusOK)
 
 	// The drive issue, routed to S, with a child, and a finished issue with its plan and steps.

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // conversationRun records an ended run of login's, started age ago, following continues in its
@@ -161,7 +162,7 @@ func openGoingRunStream(t *testing.T, server *httptest.Server, run, login, last 
 			}
 		}
 	}()
-	t.Cleanup(cancel)
+	testcleanup.Add(t, cancel)
 	return http.StatusOK, "", goingRunStream{frames: frames, close: cancel}
 }
 
@@ -207,7 +208,7 @@ func TestTheRunStreamResumes(t *testing.T) {
 	rig := newGoingAgentRig(t, nil)
 	rig.served.deps.Identity = headerIdentity(rig.database)
 	server := httptest.NewServer(rig.mux)
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	// At a shape no build reads, so nothing claims it while the streams read it.
 	run := rig.queued(t, "alice", goingRunShape+1, "a run the streams read")
 	stored := 0

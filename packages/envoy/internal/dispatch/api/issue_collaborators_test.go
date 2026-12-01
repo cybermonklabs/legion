@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -111,7 +112,7 @@ func (l *legionRegistryListener) serve(t *testing.T) *httptest.Server {
 			http.NotFound(w, r)
 		}
 	}))
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	return server
 }
 
@@ -402,8 +403,8 @@ func TestIssueCollaboratorsAnswersWithoutTheRegistry(t *testing.T) {
 				case <-r.Context().Done():
 				}
 			}))
-			t.Cleanup(server.Close)
-			t.Cleanup(func() { close(release) })
+			testcleanup.Add(t, server.Close)
+			testcleanup.Add(t, func() { close(release) })
 			return testServerOptions{envoyURL: server.URL, envoyTimeout: 100 * time.Millisecond}
 		},
 		"no listener configured": func(t *testing.T) testServerOptions {

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -75,7 +76,7 @@ func claimListener(t *testing.T, live *liveRegistry, gate func(lookup int)) *htt
 			http.NotFound(w, r)
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	return listener
 }
 
@@ -511,7 +512,7 @@ func TestClaimSurvivesAFailingLegionLabelWalk(t *testing.T) {
 	// only for this test has no business in the claim path.
 	healthy := legionManagedStatusSQL
 	legionManagedStatusSQL = `select from no_such_relation_for_the_legion_walk`
-	t.Cleanup(func() { legionManagedStatusSQL = healthy })
+	testcleanup.Add(t, func() { legionManagedStatusSQL = healthy })
 
 	claimed := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
 		"actor": claimActorBody("session-one", "Implementer"),
@@ -557,7 +558,7 @@ func TestClaimSurvivesAHangingLegionLabelWalk(t *testing.T) {
 
 	healthy := legionManagedStatusSQL
 	legionManagedStatusSQL = `select count(*) > 0 from (select pg_sleep(5)) slow where $1 <> ''`
-	t.Cleanup(func() { legionManagedStatusSQL = healthy })
+	testcleanup.Add(t, func() { legionManagedStatusSQL = healthy })
 
 	claimed := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
 		"actor": claimActorBody("session-one", "Implementer"),

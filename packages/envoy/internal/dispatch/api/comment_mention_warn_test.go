@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -35,7 +36,7 @@ func TestEverySendHeldPastTheThresholdIsReportedOnce(t *testing.T) {
 	sender.mu.Lock()
 	sender.heldWarnAfter = 200 * time.Millisecond
 	sender.mu.Unlock()
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		stop()
 		sender.wait()
 	})
@@ -95,7 +96,7 @@ func TestASendWhoseWaitPassesTheThresholdInFlightIsReportedAsItGoes(t *testing.T
 	sender.mu.Lock()
 	sender.heldWarnAfter = 200 * time.Millisecond
 	sender.mu.Unlock()
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		stop()
 		sender.wait()
 	})
@@ -195,7 +196,7 @@ func TestAReparkedHeldLaneHasOneGoroutine(t *testing.T) {
 	sender.mu.Lock()
 	sender.after = func(_ time.Duration, f func()) { f() }
 	sender.mu.Unlock()
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		stop()
 		sender.wait()
 	})
@@ -271,7 +272,7 @@ func TestAParkedLanesTimerStartsOnceNoGoroutineServesIt(t *testing.T) {
 		}()
 	}
 	sender.mu.Unlock()
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		stop()
 		sender.wait()
 	})
@@ -338,7 +339,7 @@ func TestASendParkedForAFailedClaimReadIsNoHeldCopy(t *testing.T) {
 			// lane until its claim is unknown.
 			sender.serving = mentionSendLanes
 			sender.mu.Unlock()
-			t.Cleanup(func() {
+			testcleanup.Add(t, func() {
 				stop()
 				sender.wait()
 			})
@@ -440,7 +441,7 @@ func TestASendParkedForAFailedClaimReadLogsNoHeldWarnAsItGoes(t *testing.T) {
 			// No lane goroutine may take the send before its claim is unknown.
 			sender.serving = mentionSendLanes
 			sender.mu.Unlock()
-			t.Cleanup(func() {
+			testcleanup.Add(t, func() {
 				stop()
 				sender.wait()
 			})

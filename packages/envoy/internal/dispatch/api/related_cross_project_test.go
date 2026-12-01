@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -834,7 +835,7 @@ type heldCrossProjectRead struct {
 // before it releases the leg leaves no goroutine held.
 func newHeldCrossProjectRead(t *testing.T) *heldCrossProjectRead {
 	held := &heldCrossProjectRead{reads: make(chan heldRead, 1), released: make(chan struct{})}
-	t.Cleanup(held.release)
+	testcleanup.Add(t, held.release)
 	return held
 }
 

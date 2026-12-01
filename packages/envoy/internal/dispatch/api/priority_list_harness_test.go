@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The harness the listing's tests of dispatch://INFRA-5609 share: the request that reads back
@@ -65,7 +66,7 @@ func planCacheStore(t *testing.T, database *store.Store, mode string, connection
 		t.Fatalf("open a pool under plan_cache_mode = %s: %v", mode, err)
 	}
 	planned := &store.Store{Pool: store.NewPool(opened)}
-	t.Cleanup(planned.Pool.Close)
+	testcleanup.Add(t, planned.Pool.Close)
 	return planned
 }
 

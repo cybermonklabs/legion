@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/goingtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // goingCapabilityUnset is the capability of a deployment that configured nothing the bar uses.
@@ -55,7 +56,7 @@ func newSystemOneCalls(t *testing.T) *systemOneCalls {
 			`"display":{"type":"choice","choice":"prose","confidence":0.9}},`+
 			`"usage":{"input_tokens":100,"output_tokens":10}}`)
 	}))
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	standIn.url = server.URL
 	return standIn
 }

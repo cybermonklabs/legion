@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -90,8 +91,8 @@ func heldRosterListener(t *testing.T) (url string, calls *atomic.Int32, release 
 	var once sync.Once
 	release = func() { once.Do(func() { close(gate) }) }
 	// Release before the close, which waits for every request in flight to finish.
-	t.Cleanup(listener.Close)
-	t.Cleanup(release)
+	testcleanup.Add(t, listener.Close)
+	testcleanup.Add(t, release)
 	return listener.URL, calls, release
 }
 
@@ -288,8 +289,8 @@ func timedRosterServer(t *testing.T, delay time.Duration, hang bool, lifetime co
 		_, _ = w.Write([]byte(`[{"session_id":"ses-sre","title":"worker","roles":["sre"]}]`))
 	}))
 	// Cleanups run last first: the gate opens, then the close waits for the requests it freed.
-	t.Cleanup(listener.Close)
-	t.Cleanup(func() { close(gate) })
+	testcleanup.Add(t, listener.Close)
+	testcleanup.Add(t, func() { close(gate) })
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, envoyTimeout: time.Minute, lifetime: lifetime})
 	return served, calls
 }

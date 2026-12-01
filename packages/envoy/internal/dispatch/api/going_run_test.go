@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // goingDecisionModel is the measured model the decision tests configure: the one the committed
@@ -56,7 +57,7 @@ func newDecisionStandIn(t *testing.T) *decisionStandIn {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, reply)
 	}))
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	standIn.url = server.URL
 	return standIn
 }

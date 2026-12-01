@@ -50,6 +50,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // tourStep is one call of one /api/v2 route the tour makes: the route, what the call needs made
@@ -513,7 +514,7 @@ func brokerAnswers(method, path string, status int, body map[string]string) func
 		before, answered := secrets.answers[route]
 		secrets.mu.Unlock()
 		secrets.answer(method, called, status, body)
-		t.Cleanup(func() {
+		testcleanup.Add(t, func() {
 			secrets.mu.Lock()
 			defer secrets.mu.Unlock()
 			if answered {

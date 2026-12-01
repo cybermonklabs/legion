@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // roleMentionRegistry is the listener state a role-mention retry test moves between requests:
@@ -68,7 +69,7 @@ func roleMentionListener(t *testing.T, registry *roleMentionRegistry) *httptest.
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	return listener
 }
 

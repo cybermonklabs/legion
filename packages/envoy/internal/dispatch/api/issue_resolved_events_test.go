@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -828,7 +829,7 @@ func TestTwoPriorityWritesOnOneTreeEndWithRightEvents(t *testing.T) {
 	// Both writes run on goroutines of their own. The cleanup lets the held one go and waits for
 	// both, before the server's cleanups close its database under them.
 	var running sync.WaitGroup
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		let()
 		running.Wait()
 	})

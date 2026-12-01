@@ -42502,6 +42502,9 @@
           "name": {
             "type": "string"
           },
+          "narrows": {
+            "type": "string"
+          },
           "nullable": {
             "type": "boolean"
           },

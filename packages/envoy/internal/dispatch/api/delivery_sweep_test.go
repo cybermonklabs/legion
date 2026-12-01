@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -158,7 +159,7 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 			path := route.path(issue, document)
 			server := httptest.NewServer(handler)
 			// The hold first: closing the server waits for the held handler.
-			t.Cleanup(func() {
+			testcleanup.Add(t, func() {
 				listener.release()
 				server.Close()
 			})
@@ -286,7 +287,7 @@ func TestACommentsMentionFinishesWhenItsClientGivesUp(t *testing.T) {
 			issue := createTestIssue(t, handler, "GONE", "Clients that give up")
 			document := createProjectDocument(t, handler, "GONE", "Runbook", "# Runbook\n\nStep one.\n").ID
 			server := httptest.NewServer(handler)
-			t.Cleanup(func() {
+			testcleanup.Add(t, func() {
 				letProceed()
 				server.Close()
 			})

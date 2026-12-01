@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -63,7 +64,7 @@ func endSearchStatementsAt(t *testing.T, at time.Duration) {
 	t.Helper()
 	bound := searchStatementBound
 	searchStatementBound = at
-	t.Cleanup(func() { searchStatementBound = bound })
+	testcleanup.Add(t, func() { searchStatementBound = bound })
 }
 
 // holdMeaningStatements locks embeddings, the table every meaning statement reads its vectors
@@ -215,7 +216,7 @@ func TestMeaningScanRollsBackWhenASettingFails(t *testing.T) {
 	ctx := context.Background()
 	healthy := searchMeaningScan
 	searchMeaningScan = []string{`set local statement_timeout = 'not a duration'`}
-	t.Cleanup(func() { searchMeaningScan = healthy })
+	testcleanup.Add(t, func() { searchMeaningScan = healthy })
 
 	before := database.Pool.Stat().AcquiredConns()
 	tx, err := directServer(deps).beginMeaningScan(ctx)
@@ -385,7 +386,7 @@ func TestASearchWhoseClientLeftIsNotATimeout(t *testing.T) {
 	endSearchStatementsAt(t, time.Millisecond)
 	release := holdMeaningStatements(t, database)
 	ctx, leave := context.WithCancel(context.Background())
-	t.Cleanup(leave)
+	testcleanup.Add(t, leave)
 	answer := searchBeforeTheBinaryDeadline(t, handler,
 		aliceSearch(context.WithValue(ctx, leaveKey{}, leave), "/api/v1/search", "q=wibbleflorp"))
 	release()

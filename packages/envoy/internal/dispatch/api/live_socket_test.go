@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -51,7 +52,7 @@ func newLiveSocketRig(t *testing.T, options testServerOptions, listen func(net.L
 		httpServer.Listener = listen(httpServer.Listener)
 	}
 	httpServer.Start()
-	t.Cleanup(httpServer.Close)
+	testcleanup.Add(t, httpServer.Close)
 	host := strings.TrimPrefix(httpServer.URL, "http://")
 	return &liveSocketRig{handler: handler, database: database, served: served, host: host, url: "ws://" + host + "/ws/live", stop: stop}
 }
@@ -107,7 +108,7 @@ func openLiveSocketAt(t *testing.T, dialer *gws.Dialer, url string, header http.
 		}
 		t.Fatalf("open %s: %v (%s)", url, err, status)
 	}
-	t.Cleanup(func() { _ = conn.Close() })
+	testcleanup.Add(t, func() { _ = conn.Close() })
 	return &socketClient{conn: conn, frames: make(chan []byte, 4096), ended: make(chan struct{})}
 }
 
@@ -175,7 +176,7 @@ func dialLive(t *testing.T, dialer *gws.Dialer, url string, header http.Header) 
 		}
 		answered <- dialed{conn: conn, response: response, err: err}
 	}()
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		stop()
 		mu.Lock()
 		abandoned = true
@@ -579,7 +580,7 @@ func (held *heldWrites) hold(t *testing.T) {
 	if held.gate == nil {
 		held.gate = make(chan struct{})
 	}
-	t.Cleanup(held.release)
+	testcleanup.Add(t, held.release)
 }
 
 // release lets every waiting write through and opens the gate.

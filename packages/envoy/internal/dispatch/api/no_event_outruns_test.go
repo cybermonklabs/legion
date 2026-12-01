@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // commentCommitHold is the comment write's test seam (server.beforeCommentCommit). It hands the
@@ -27,7 +28,7 @@ type commentCommitHold struct {
 
 func newCommentCommitHold(t *testing.T) *commentCommitHold {
 	hold := &commentCommitHold{held: make(chan []model.Event), release: make(chan error), done: make(chan struct{})}
-	t.Cleanup(func() { close(hold.done) })
+	testcleanup.Add(t, func() { close(hold.done) })
 	return hold
 }
 

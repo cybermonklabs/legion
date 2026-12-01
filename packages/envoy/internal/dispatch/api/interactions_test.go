@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -65,7 +66,7 @@ func newInteractionServer(t testing.TB, makeDocs func(*store.Store) docs.API) (h
 	}
 	mux := http.NewServeMux()
 	srv := register(mux, t.Context(), deps)
-	t.Cleanup(srv.waitBackground)
+	testcleanup.Add(t, srv.waitBackground)
 	return mux, database, deps, srv
 }
 
@@ -671,7 +672,7 @@ func TestAnchorsCaptureAnUnnamedVersionWhenLiveTextChanged(t *testing.T) {
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() {
+		testcleanup.Add(t, func() {
 			if err := documentService.Shutdown(context.Background()); err != nil {
 				t.Errorf("shutdown document service: %v", err)
 			}
@@ -882,7 +883,7 @@ func TestCommentsSuggestionsAndArtifactFilter(t *testing.T) {
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Comments", "The quick brown fox")
@@ -973,7 +974,7 @@ func TestSuggestionAcceptAppliesLiveDocument(t *testing.T) {
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
-		t.Cleanup(func() {
+		testcleanup.Add(t, func() {
 			if err := documentService.Shutdown(context.Background()); err != nil {
 				t.Errorf("shutdown document service: %v", err)
 			}
@@ -1027,7 +1028,7 @@ func TestSuggestionAcceptEmitsAnchorRefreshEventsForChangedOpenRows(t *testing.T
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
-		t.Cleanup(func() {
+		testcleanup.Add(t, func() {
 			if err := documentService.Shutdown(context.Background()); err != nil {
 				t.Errorf("shutdown document service: %v", err)
 			}
@@ -1222,7 +1223,7 @@ func TestAcceptOrphanedSuggestionIs409(t *testing.T) {
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Orphaned suggestion", "The quick brown fox")
@@ -1262,7 +1263,7 @@ func TestResolveOrphanedSuggestionSucceeds(t *testing.T) {
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Orphaned suggestion", "The quick brown fox")
@@ -1307,7 +1308,7 @@ func TestReopenOrphanedSuggestionSucceeds(t *testing.T) {
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Orphaned suggestion", "The quick brown fox")
@@ -1367,7 +1368,7 @@ func TestSuggestionAcceptClearsPendingAuthorBeforeNextVersion(t *testing.T) {
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Accepted author", "before")
@@ -1408,7 +1409,7 @@ func TestAnUploadKeepsTheCreditOfAnEditItsUploaderMakesWhileItWrites(t *testing.
 	issue := createInteractionIssue(t, handler, "TEST", "Upload timing", "First.\n\nSecond.\n")
 	alice := model.Actor{Kind: "user", ID: "alice", Proven: true}
 	peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -1494,7 +1495,7 @@ func TestAnUploadClearsPendingCreditOnlyWhenItChangesTheDocument(t *testing.T) {
 				t.Fatal("uploaded document is missing")
 			}
 			browser := connectBrowserPeer(t, documentService, notes.ID)
-			t.Cleanup(browser.close)
+			testcleanup.Add(t, browser.close)
 			browser.appendParagraph(t, "Alice wrote this.")
 			browser.barrier(t)
 			upload(test.replacement)
@@ -1547,7 +1548,7 @@ func TestUploadClearsItsUploaderBeforeNextVersion(t *testing.T) {
 	}
 	// alice types in her browser before she uploads again: the room credits her with it.
 	browser := connectBrowserPeer(t, documentService, notes.ID)
-	t.Cleanup(browser.close)
+	testcleanup.Add(t, browser.close)
 	browser.appendParagraph(t, "Typed in the browser.")
 	browser.barrier(t)
 	upload("after\n")
@@ -1574,7 +1575,7 @@ func TestConcurrentSuggestionAcceptAppliesReplacementExactlyOnce(t *testing.T) {
 	var gate *firstReplaceGate
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 		gate = &firstReplaceGate{
 			API: documentService, firstEntered: make(chan struct{}), releaseFirst: make(chan struct{}), secondEntered: make(chan struct{}),
 		}
@@ -1584,7 +1585,7 @@ func TestConcurrentSuggestionAcceptAppliesReplacementExactlyOnce(t *testing.T) {
 	// pooled connection. A test that fails before then lets it go as it ends: the cleanups that run
 	// after this one, the pool's close among them, would otherwise wait on that connection for ever.
 	releaseFirst := sync.OnceFunc(func() { close(gate.releaseFirst) })
-	t.Cleanup(releaseFirst)
+	testcleanup.Add(t, releaseFirst)
 	issue := createInteractionIssue(t, handler, "TEST", "Concurrent accepts", "foo")
 	suggestion := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
 		"body": "Replace foo.", "anchor": map[string]any{"artifact": "spec", "quote": "foo"},
@@ -1634,7 +1635,7 @@ func TestSuggestionAcceptChecksClosureBeforeApplyingReplacement(t *testing.T) {
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Closed suggestion", "foo")
@@ -2138,7 +2139,7 @@ func TestEmptyArtifactEditDoesNotScheduleSettlement(t *testing.T) {
 	var tracked *scheduleTrackingDocs
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
 		service := docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() { _ = service.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 		tracked = &scheduleTrackingDocs{API: service}
 		return tracked
 	})

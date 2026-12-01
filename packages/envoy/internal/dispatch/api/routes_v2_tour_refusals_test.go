@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // tourRefusal is a refusal a route answers, its handler's or a layer's in front of it (the keyed
@@ -323,7 +324,7 @@ func withoutDeliverySettings(t *testing.T, tour *routeTour, request tourRequest)
 	if _, err := tour.database.Pool.Exec(t.Context(), `delete from delivery_settings`); err != nil {
 		t.Fatalf("delete the delivery settings: %v", err)
 	}
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if _, err := delivery.PutSettings(context.Background(), tour.database.Pool, settings, model.Actor{Kind: "system", ID: "tour"}); err != nil {
 			t.Errorf("write the delivery settings back: %v", err)
 		}

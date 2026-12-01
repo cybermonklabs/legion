@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // documentRead reads target as alice and keeps the answer as the equality harness keeps it.
@@ -101,7 +102,7 @@ func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 	// The browser's peer joins after the version, so the room it opens holds the version, and what
 	// it types is held in the room for the hour the service waits before it settles anything.
 	peer := connectBrowserPeer(t, documentService, notes.ID)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	peer.appendParagraph(t, "Typed after the cut and versioned by nobody.")
 	waitForLiveText(t, documentService, notes.ID, "versioned by nobody")
 	var present artifactText

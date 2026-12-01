@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/goingtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -257,11 +258,11 @@ func TestGoingAnswersFromWhatDispatchHoldsWhileTheModelIsStillWriting(t *testing
 		t.Fatalf("the seeded issue is %s, want %s: the model's reply links that href", seededKey, issueKey)
 	}
 	server := httptest.NewServer(rig.handler)
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	// Registered after the model, the rig and this server, so it runs before their cleanups: the
 	// rig's wait for its background work and the model's server both wait on the held reply, so a
 	// row that fails before it releases the model still ends.
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 
 	// Every word of the question that is not a stopword is one the seeded issue is indexed under,
 	// so search ranks the issue itself - the item with a body and an href the answer can link -

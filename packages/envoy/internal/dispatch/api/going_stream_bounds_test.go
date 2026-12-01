@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -97,7 +98,7 @@ func openGoingAnswerStream(t *testing.T, server *httptest.Server, id, login stri
 		cancel()
 		return response.StatusCode, refusal.Code, refusal.Error, func() {}
 	}
-	t.Cleanup(cancel)
+	testcleanup.Add(t, cancel)
 	return http.StatusOK, "", "", func() {
 		cancel()
 		_ = response.Body.Close()
@@ -148,7 +149,7 @@ func TestTheShortAnswerStreamRefusesTheFifthReaderOfARunAndTheTwentyFirstOfAPers
 		t.Helper()
 		rig := newGoingRoutesRig(t, nil)
 		server := httptest.NewServer(rig.handler)
-		t.Cleanup(server.Close)
+		testcleanup.Add(t, server.Close)
 		record := func(t *testing.T) string {
 			t.Helper()
 			run, err := rig.server.recordGoingRequest(context.Background(), goingAsker, "", "who is answering this?")

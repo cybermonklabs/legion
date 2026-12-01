@@ -114,7 +114,7 @@ func withDocumentService(t testing.TB, input DepsInput) DepsInput {
 	}
 	origins := text.ServerOrigins(input.ServerURL, input.ServedOrigins, input.FormerOrigins)
 	documents := docs.New(docs.Deps{Store: input.Store, Events: input.Events, Identity: input.Identity, Origins: origins})
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut the document service down: %v", err)
 		}
@@ -568,8 +568,9 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 // TestATestServerIsFreedAtItsTestsEnd: newRegisteredTestServer's cleanups let go of the server and
 // its document service once they have run, so a test server is freed at its test's end while the
 // test's *testing.T lives on, as a parallel test's does until the package's last test ends. The
-// subtest's T is held here as the run holds it. The control adds a cleanup that captures the
-// server, as the helper's own did, and that one keeps the server.
+// subtest's T is held here as the run holds it. The control registers a cleanup that captures the
+// server with testcleanup.Keep, which testing keeps as it keeps any cleanup registered with
+// t.Cleanup, and that cleanup keeps the server.
 func TestATestServerIsFreedAtItsTestsEnd(t *testing.T) {
 	t.Parallel()
 	for _, captured := range []bool{false, true} {
@@ -584,7 +585,7 @@ func TestATestServerIsFreedAtItsTestsEnd(t *testing.T) {
 			_, _, _, made := newRegisteredTestServer(t, testServerOptions{})
 			served = weak.Make(made)
 			if captured {
-				t.Cleanup(func() { _ = made.lifetime })
+				testcleanup.Keep(t, func() { _ = made.lifetime })
 			}
 		})
 		runtime.GC()
@@ -1067,7 +1068,7 @@ func TestDocumentTextReportsUnavailableService(t *testing.T) {
 		Persistence: failingLoadStore{VersionedStore: docs.NewPgVersioned(database)},
 		Events:      broker,
 	})
-	t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 	deps, err := NewDeps(DepsInput{
 		Store:    database,
 		Identity: headerIdentity(database),
@@ -1078,7 +1079,7 @@ func TestDocumentTextReportsUnavailableService(t *testing.T) {
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), deps).Wait)
+	testcleanup.Add(t, Register(mux, t.Context(), deps).Wait)
 
 	if response := dispatchRequest(t, mux, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -2414,7 +2415,7 @@ func newCookieServerOn(t *testing.T, database *store.Store, heartbeat time.Durat
 	documentService := docs.New(docs.Deps{
 		Store: database, Events: broker, Identity: cookieIdentity, Settle: time.Hour,
 	})
-	t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: cookieIdentity, AgentTokens: sharedAgentTokens(t, "agent-token"),
 		Docs: documentService, Events: broker, StreamHeartbeat: heartbeat,
@@ -2425,7 +2426,7 @@ func newCookieServerOn(t *testing.T, database *store.Store, heartbeat time.Durat
 	handler := http.NewServeMux()
 	// Every server mounts GET /ws/live, the event feed's socket, which a revoked cookie is refused
 	// too.
-	t.Cleanup(Register(handler, t.Context(), deps).Wait)
+	testcleanup.Add(t, Register(handler, t.Context(), deps).Wait)
 	generation, err := sessions.EnsureSession(context.Background(), "alice@d.example")
 	if err != nil {
 		t.Fatalf("establish alice's session: %v", err)
@@ -2485,7 +2486,7 @@ func TestRevokedCookieIsRejectedAcrossDispatchSurfaces(t *testing.T) {
 		t.Fatalf("revoked cookie issue read: status=%d body=%s", response.Code, response.Body.String())
 	}
 	httpServer := httptest.NewServer(handler)
-	t.Cleanup(httpServer.Close)
+	testcleanup.Add(t, httpServer.Close)
 	for _, path := range []string{"/ws/doc/" + issue.PrimaryArtifactID, "/ws/live"} {
 		wsURL := "ws" + strings.TrimPrefix(httpServer.URL, "http") + path
 		connection, response, err := dialLive(t, gws.DefaultDialer, wsURL, http.Header{"Cookie": []string{cookie.Name + "=" + cookie.Value}})
@@ -2516,7 +2517,7 @@ func TestTheDocumentSocketTakesACookieAndNotTheSharedAgentToken(t *testing.T) {
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}](t, created)
 	httpServer := httptest.NewServer(handler)
-	t.Cleanup(httpServer.Close)
+	testcleanup.Add(t, httpServer.Close)
 	wsURL := "ws" + strings.TrimPrefix(httpServer.URL, "http") + "/ws/doc/" + issue.PrimaryArtifactID
 
 	// The same token answers GET /api/v1/whoami as the shared agent, so the socket's refusal is

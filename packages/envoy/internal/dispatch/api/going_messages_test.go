@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/going/agent/agenttest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // goingListenedSession is one session the fake listener holds: its title, the delivery modes it
@@ -121,7 +122,7 @@ func newGoingMessageRig(t *testing.T) (goingPlanRig, *goingMessageListener) {
 	t.Helper()
 	listener := &goingMessageListener{sessions: map[string]goingListenedSession{}, roles: map[string]string{}}
 	served := httptest.NewServer(listener)
-	t.Cleanup(served.Close)
+	testcleanup.Add(t, served.Close)
 	agentRig := newGoingAgentRigOver(t, newGoingWritesRigOn(t, served.URL, func(database *store.Store) *store.Store { return database }), nil)
 	agentRig.served.deps.Identity = headerIdentity(agentRig.database)
 	return goingPlanRig{goingAgentRig: agentRig, loop: newGoingLoop(t, agentRig)}, listener

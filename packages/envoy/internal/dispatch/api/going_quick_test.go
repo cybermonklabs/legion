@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/goingtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -38,7 +39,7 @@ func newHeldAnswerer() *heldAnswerer {
 // freeAfter answers every question still held once the test ends, before the server's own
 // cleanup, which the test registered earlier and which then waits on none of them.
 func (h *heldAnswerer) freeAfter(t *testing.T) {
-	t.Cleanup(func() { close(h.release) })
+	testcleanup.Add(t, func() { close(h.release) })
 }
 
 func (h *heldAnswerer) Run(ctx context.Context, request going.Request, emit func(going.Event) error) error {
@@ -248,7 +249,7 @@ func TestTheShortAnswerAndJevAreBoundedInTheServer(t *testing.T) {
 			for i := range goingQuickSlots {
 				release, _ := served.quick.slot(context.Background())
 				once := sync.OnceFunc(release)
-				t.Cleanup(once)
+				testcleanup.Add(t, once)
 				if i == 0 {
 					releaseOne = once
 				}

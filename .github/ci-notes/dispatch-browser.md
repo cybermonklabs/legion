@@ -1385,9 +1385,9 @@ null leg and is passed over by reading one, exactly as multiprocess is.
 No budget measured on this file's own runs yet, so the embedder job's step budgets are derived from the
 multiprocess job's measured steps, which are the same steps on the same machine: its install
 step's 4 min, and 4 min for a browser step whose two rows run in about 90 s locally. The
-models step reuses the contracts and the dashboard the "Browser-test the bar's two tiers
-against a counting embedder" step has just built, as the multiprocess job's sign-in step
-reuses its neighbour's, and runs the four model spec files its two filters match
+models step uses the contracts the "Build contracts for dispatch e2e" step built and the
+dashboard the job downloaded and placed, as the multiprocess job's sign-in step does, and
+runs the four model spec files its two filters match
 (`going-answer` also matches `going-answer-cancel` and `going-answer-safety`) on this
 config's one worker. Its reading is an estimate made when the step ran six files, two since
 deleted with the writes they tested: the six ran their 21 and 16 rows in 1.6 and 1.7 min of
@@ -1400,7 +1400,9 @@ requires. Its Postgres then moved from a `services:` container to the harness's 
 the reason .github/ci-notes/dispatch-browser.md#what-the-two-process-job-runs gives, which
 added that job's two steps for it at that job's figures: the pull at 120 s and the
 connections read at its two-minute floor. The two dashboard download attempts add up to four
-minutes, and the job places the dashboard where it built it, in 136 s where the build took 135 s.
+minutes, and the step that places the dashboard has no budget of its own: counted at 1 s, as
+the multiprocess job counts its placement, it takes the 135 s of the steps that have none of
+their own to 136 s.
 
 The models step first ran without the agent's spec files: its two filters matched going-answer,
 going-answer-cancel, going-answer-safety and going-blocks, and none of the nine
@@ -1455,9 +1457,9 @@ the multiprocess job has a step that builds the same binary.
 The models lane: run-server.sh points the server at the two fake models the harness
 starts over TLS on loopback, and finds the server the "Build the Dispatch server for the
 embedder lane" step made current. Playwright directly, as the multiprocess job's sign-in
-step runs it: `bun run e2e:models` would build the contracts and the dashboard a second
-time, and the "Browser-test the bar's two tiers against a counting embedder" step before it
-built both from this checkout. `e2e:models` stays the command for a local run.
+step runs it: `bun run e2e:models` would build the contracts and the dashboard, and the job
+already holds both: the contracts the "Build contracts for dispatch e2e" step built, and the
+dashboard the job downloaded and placed. `e2e:models` stays the command for a local run.
 
 Its Postgres is the harness's own, from the image and with the connections the "Pull the
 embedder stack's Postgres image" and "Read the connections the embedder stack's Postgres must

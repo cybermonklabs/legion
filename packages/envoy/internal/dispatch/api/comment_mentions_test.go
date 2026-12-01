@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -790,7 +791,7 @@ func TestCommentRouteResolutionIsVerifiedAgainstTheLockedIssue(t *testing.T) {
 		if err != nil {
 			t.Fatalf("begin a route change: %v", err)
 		}
-		t.Cleanup(func() { _ = change.Rollback(context.Background()) })
+		testcleanup.Add(t, func() { _ = change.Rollback(context.Background()) })
 		return change
 	}
 	takeLock := func(change pgx.Tx) error {

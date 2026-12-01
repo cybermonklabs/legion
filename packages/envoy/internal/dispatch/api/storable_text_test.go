@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // nulText is caller text with U+0000 as its second character, which PostgreSQL's text and jsonb
@@ -649,7 +650,7 @@ func TestAnAnchorInABlockWhoseLiveIDHoldsANulIsUnpinned(t *testing.T) {
 	documentService, handler, _ := browserDocumentService(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Unsettled NUL id", "before\n")
 	peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		tree.Children[0].Attrs[pmdoc.BlockIDAttr] = "x" + nulText
 		return nil
@@ -694,7 +695,7 @@ func TestABlockIDHoldingANulIsServedAndVersionedAsAReplacementCharacter(t *testi
 			documentService, handler, _ := browserDocumentService(t)
 			issue := createInteractionIssue(t, handler, "TEST", "Unsettled NUL id", test.spec)
 			peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
-			t.Cleanup(peer.close)
+			testcleanup.Add(t, peer.close)
 			peer.edit(t, func(tree *pmdoc.Node) error {
 				tree.Children[test.block].Attrs[pmdoc.BlockIDAttr] = "x" + nulText
 				return nil

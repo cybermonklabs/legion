@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The words of the fixture's posts, each held by one post alone.
@@ -450,7 +451,7 @@ func TestARunStillWorkingAtTheDeleteSlipsNoFramePastIt(t *testing.T) {
 	rig := newWithdrawnRunRig(t)
 	rig.served.deps.Identity = headerIdentity(rig.database)
 	server := httptest.NewServer(rig.mux)
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	run, token := rig.quoted(t, "What does the comment say?", "comment", rig.comment, withdrawnCommentWord, "dispatch_read_comment",
 		map[string]any{"comment": rig.comment})
 	status, code, stream := openGoingRunStream(t, server, run, "alice", "")

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -354,7 +355,7 @@ func TestAnAgentViewHoldsFramesWithinTheViewersBudget(t *testing.T) {
 			_, _, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: source})
 			stream := newGatedStream()
 			running := served.startAgentSubscription(t.Context(), stream, "agent", plannerSessionID)
-			t.Cleanup(func() { testwait.Returns(t, "the agent view's goroutine to return once stopped", running.stop) })
+			testcleanup.Add(t, func() { testwait.Returns(t, "the agent view's goroutine to return once stopped", running.stop) })
 			waitUntil(t, "the view arms the session", func() bool { return source.Watches(plannerSessionID) >= 1 })
 
 			for index := range test.frames {
@@ -383,7 +384,7 @@ func TestAnAgentViewThatFallsPastItsBudgetEndsAsBehind(t *testing.T) {
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: source})
 	stream := newGatedStream()
 	running := served.startAgentSubscription(t.Context(), stream, "agent", plannerSessionID)
-	t.Cleanup(func() { testwait.Returns(t, "the agent view's goroutine to return once stopped", running.stop) })
+	testcleanup.Add(t, func() { testwait.Returns(t, "the agent view's goroutine to return once stopped", running.stop) })
 	waitUntil(t, "the view arms the session", func() bool { return source.Watches(plannerSessionID) >= 1 })
 
 	// The whole budget, and then one frame more than it holds.
@@ -614,7 +615,7 @@ func TestAnAgentViewAsksForItsReplayOffTheReadLoop(t *testing.T) {
 	memory.SetResponder(plannerSessionID, true)
 	memory.SetResponder(reviewerSessionID, true)
 	source := &heldReplaySource{Memory: memory, held: plannerSessionID, asked: make(chan *heldReplay, 4), release: make(chan struct{})}
-	t.Cleanup(func() { close(source.release) })
+	testcleanup.Add(t, func() { close(source.release) })
 	// The server's clock is held: the replay's wait (agentStreamReplayTimeout) never ends on it, and
 	// neither does any other timer of the server's, so a row that came to wait on one would reach
 	// the binary's deadline, where testwait ends it by name.
@@ -697,7 +698,7 @@ func TestAnAgentViewWhoseRelayFailsEndsAsDropped(t *testing.T) {
 				}
 			}
 			running := served.startAgentSubscription(t.Context(), stream, "agent", plannerSessionID)
-			t.Cleanup(func() { testwait.Returns(t, "the agent view's goroutine to return once stopped", running.stop) })
+			testcleanup.Add(t, func() { testwait.Returns(t, "the agent view's goroutine to return once stopped", running.stop) })
 			fake.AwaitArmedCountAt(t, "the failed view's retry", retry, before+1)
 			// The view waits out its retry having let go of the session's frames and sent nothing.
 			if got := source.Viewers(plannerSessionID); got != 0 {

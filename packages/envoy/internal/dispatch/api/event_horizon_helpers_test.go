@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -27,7 +28,7 @@ func appendOutOfOrder(t *testing.T, database *store.Store, broker *events.Broker
 	if err != nil {
 		t.Fatalf("begin the lower id's transaction: %v", err)
 	}
-	t.Cleanup(func() { _ = open.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = open.Rollback(context.Background()) })
 	lowEvent, err := broker.Append(ctx, open, model.Event{
 		IssueKey: new(first),
 		Type:     "test.concurrent",
@@ -133,7 +134,7 @@ func endHold(t *testing.T, end func()) (release func()) {
 			}
 		}
 	}()
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	return release
 }
 
@@ -170,7 +171,7 @@ func holdTransactionIDWithoutAnEvent(t *testing.T, database *store.Store) {
 	if err != nil {
 		t.Fatalf("begin the transaction that writes no event: %v", err)
 	}
-	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
 	for _, statement := range []string{
 		`select pg_current_xact_id()`,
 		`create temporary table no_event (id int) on commit drop`,

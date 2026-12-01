@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/going/goingtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // answerStoppedCode is the stop's own code on the wire, the code the card reads to say "You
@@ -155,7 +156,7 @@ func TestAStoppedRunsStreamEndsAtOnceWithItsOwnEnding(t *testing.T) {
 			)
 			recorded := newCauseRecordingAnswerer(answerer)
 			rig := newGoingRoutesRig(t, recorded)
-			t.Cleanup(release)
+			testcleanup.Add(t, release)
 			const words = "when do the pelicans arrive?"
 			id := askRun(t, rig, "alice", map[string]any{"words": words})
 			awaitGoing(t, "the answer's first text frame", func() bool {
@@ -243,7 +244,7 @@ func TestACancelWithAnUnknownReasonIsRefusedAndTheRunAnswers(t *testing.T) {
 	})
 	recorded := newCauseRecordingAnswerer(answerer)
 	rig := newGoingRoutesRig(t, recorded)
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	const words = "when do the pelicans arrive?"
 	id := askRun(t, rig, "alice", map[string]any{"words": words})
 	awaitGoing(t, "the answer's first text frame", func() bool {

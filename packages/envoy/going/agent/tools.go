@@ -1121,33 +1121,17 @@ func NarrowerRead(tool string) string {
 	return tool + " " + strings.Join(ways, ", or ")
 }
 
-// filterWords matches the description of an argument that filters what its tool answers, as
-// lowercase: it names a filter, or it starts by keeping only some rows, as "Only checks before
-// this time." and "Optional: only open issues whose route is in this state." do. pageWords
-// matches that of one that pages what its tool answers: it names a page of the answer, as "How
-// many items a page holds" and "The cursor a previous page answered." do.
-var (
-	filterWords = regexp.MustCompile(`\bfilter|^(?:optional[^;:.]*[;:] )?only\b`)
-	pageWords   = regexp.MustCompile(`\b(?:a|the|each|previous|next) page\b`)
-)
-
 // narrowingArguments are the arguments of the spec of tool, a tool of Dispatch, that filter what
-// it answers and those that page it, in the spec's order, of those a call may leave out that are
-// no switch (a boolean): limit, offset and each whose description pageWords matches page, and
-// each other whose description filterWords matches filters. A tool Dispatch has no spec of has
-// none.
+// it answers and those that page it, in the spec's order, as the spec marks each
+// (contracts.ToolField.Narrows). A tool Dispatch has no spec of has none.
 func narrowingArguments(tool string) (filters, pages []string) {
 	spec, _ := dispatchTool(tool)
 	for _, field := range spec.Arguments {
-		if field.Required || field.Kind == contracts.ToolFieldBoolean {
-			continue
-		}
-		description := strings.ToLower(field.Description)
-		switch {
-		case field.Name == "limit" || field.Name == "offset" || pageWords.MatchString(description):
-			pages = append(pages, field.Name)
-		case filterWords.MatchString(description):
+		switch field.Narrows {
+		case contracts.ToolFieldNarrowsFilter:
 			filters = append(filters, field.Name)
+		case contracts.ToolFieldNarrowsPage:
+			pages = append(pages, field.Name)
 		}
 	}
 	return filters, pages

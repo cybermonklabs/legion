@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -632,7 +633,7 @@ func TestIssueReferencesRefuseWhenALaterStatementReachesTheBound(t *testing.T) {
 		releaseRefs()
 	}()
 	// Cleanups run last first, so this wait ends before holdLock's own release of refs runs.
-	t.Cleanup(func() { testwait.Receive(t, "the release of refs", refsReleased) })
+	testcleanup.Add(t, func() { testwait.Receive(t, "the release of refs", refsReleased) })
 	span.arm()
 	started := time.Now()
 	response := issueReferencesRequest(t, handler, issue.Key, "")
@@ -1637,7 +1638,7 @@ func TestReferencesSinceWithholdsEveryMentionAboveAnOpenLowerEvent(t *testing.T)
 	if err != nil {
 		t.Fatalf("begin the lower event's transaction: %v", err)
 	}
-	t.Cleanup(func() { _ = open.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = open.Rollback(context.Background()) })
 	low := mention(open, firstIssue.Key, first)
 	committed, err := database.Pool.Begin(ctx)
 	if err != nil {

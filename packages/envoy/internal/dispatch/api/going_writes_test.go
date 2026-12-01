@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // goingCookieOrHeader names the person a session cookie names, as a browser's request is named,
@@ -72,7 +73,7 @@ func newGoingWritesRigServing(t *testing.T, serving func(*store.Store) *store.St
 	live := true
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	rig := newGoingWritesRigSettling(t, listener.URL, serving, settle)
 	rig.sent = &sent
 	return rig

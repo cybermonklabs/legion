@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -187,7 +188,7 @@ func newCadenceRelay(t *testing.T, deps Deps, database *store.Store, coalesce ti
 		horizon.dialed.CompareAndSwap(-1, horizon.observations.Load())
 		return deps.Store.Pool.Listener(ctx)
 	}
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		stop()
 		relay.wait()
 	})

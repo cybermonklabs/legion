@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/going/agent/agenttest"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // TestTheNewIssueLineFilesAtOnce: Enter on the line File as a new issue starts a Fast run that
@@ -30,7 +31,7 @@ func TestTheNewIssueLineFilesAtOnce(t *testing.T) {
 	rig := newGoingPlanRig(t)
 	const session = "0199e2a0-1111-7000-8000-00000000c10a"
 	rig.served.newIssueOverride.Store(&newIssueSettings{Label: "from-the-bar", Session: session})
-	t.Cleanup(func() { rig.served.newIssueOverride.Store(nil) })
+	testcleanup.Add(t, func() { rig.served.newIssueOverride.Store(nil) })
 
 	// start presses Enter on the line with words, on the page of issue page, and answers the run.
 	start := func(t *testing.T, words, page string) goingRun {
@@ -112,7 +113,7 @@ func TestTheNewIssueLineFilesAtOnce(t *testing.T) {
 
 	t.Run("with no session named for new issues, the issue takes no route", func(t *testing.T) {
 		rig.served.newIssueOverride.Store(&newIssueSettings{})
-		t.Cleanup(func() { rig.served.newIssueOverride.Store(&newIssueSettings{Label: "from-the-bar", Session: session}) })
+		testcleanup.Add(t, func() { rig.served.newIssueOverride.Store(&newIssueSettings{Label: "from-the-bar", Session: session}) })
 		const words = "new issue: show the upload size limit next to the button"
 		rig.loop.script.set(words, func(int) agenttest.Reply {
 			return proposing(goingChange(goingIssueCreateTool, map[string]any{"project": "DEMO", "title": "Show the upload size limit",
@@ -204,7 +205,7 @@ func TestTheNewIssueLineFilesAtOnce(t *testing.T) {
 		// stop is sent: the stop finds the run still working, with its issue filed.
 		stopped := make(chan struct{})
 		release := sync.OnceFunc(func() { close(stopped) })
-		t.Cleanup(release)
+		testcleanup.Add(t, release)
 		rig.hooks.set(t, http.MethodPost, "/api/v1/issues", func(w http.ResponseWriter, r *http.Request, inner http.Handler) {
 			inner.ServeHTTP(w, r)
 			<-stopped

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The status tests (c15): a status question is answered from what Dispatch stores, through the
@@ -59,7 +60,7 @@ func newStatusListener(t *testing.T, answer func(call int, w http.ResponseWriter
 		}
 		listener.answer(call, w)
 	}))
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	listener.url = server.URL
 	return listener
 }

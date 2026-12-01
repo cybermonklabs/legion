@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The environment of TestAsOfMeaningCostOnASyntheticCorpus: the database it builds the corpus in
@@ -282,7 +283,7 @@ func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the synthetic corpus's database: %v", err)
 	}
-	t.Cleanup(database.Pool.Close)
+	testcleanup.Add(t, database.Pool.Close)
 	database = storetest.Reopened(t, database, asOfJITOff)
 	asOfSyntheticCheckQueries(t, database, queries)
 	started := time.Now()

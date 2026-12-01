@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // mainPriorityNewestEventQuery is the whole text that priorityNewestEventQuery sent at commit
@@ -858,7 +859,7 @@ func TestPriorityNewestEventIsEarlierOnlyInsideItsBound(t *testing.T) {
 		}()
 		// B's end lets A's append through, and A's append ends before the cleanups roll A
 		// back, so the two never use A's connection at once.
-		t.Cleanup(func() {
+		testcleanup.Add(t, func() {
 			_ = b.tx.Rollback(context.Background())
 			<-done
 		})
@@ -933,7 +934,7 @@ func beginOverlapWrite(t *testing.T, database *store.Store) overlapWrite {
 	if err != nil {
 		t.Fatalf("begin a write: %v", err)
 	}
-	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
 	var began time.Time
 	if err := tx.QueryRow(ctx, `select now()`).Scan(&began); err != nil {
 		t.Fatalf("read the write's start: %v", err)

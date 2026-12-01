@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // readOnlyProbePath is routeProbePath with every wildcard it leaves filled too - a test hook's
@@ -528,7 +529,7 @@ func withRouteRegistry(t *testing.T, routes []routeDecl) {
 	t.Helper()
 	kept := routeRegistry
 	routeRegistry = routes
-	t.Cleanup(func() { routeRegistry = kept })
+	testcleanup.Add(t, func() { routeRegistry = kept })
 }
 
 // routeChange is one change a negative control makes to the declaration of route, named

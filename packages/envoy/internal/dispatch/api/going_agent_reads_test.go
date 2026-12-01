@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // TestTheServerReadsGitHubAndTheWeb: the agent's reads outside Dispatch, which the server makes
@@ -53,7 +54,7 @@ func TestTheServerReadsGitHubAndTheWeb(t *testing.T) {
 			_, _ = w.Write([]byte("a page of the web"))
 		}
 	}))
-	t.Cleanup(web.Close)
+	testcleanup.Add(t, web.Close)
 	loopback := netip.MustParseAddrPort(web.Listener.Addr().String()).Addr()
 	rig := newGoingAgentRig(t, func(agent *AgentListener) {
 		agent.web.admit = func(address netip.Addr) bool { return address == loopback || goingPublicAddress(address) }

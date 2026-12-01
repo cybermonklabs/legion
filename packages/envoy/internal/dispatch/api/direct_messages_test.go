@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // directConversation is a human's direct message to s1 on a fresh handler whose fake listener
@@ -42,7 +43,7 @@ func directConversationOn(t *testing.T, login string, options testServerOptions)
 	live := true
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	options.envoyURL = listener.URL
 	handler, database, _ := newTestServer(t, options)
 	created := postAgentMessage(t, handler, "s1", map[string]any{

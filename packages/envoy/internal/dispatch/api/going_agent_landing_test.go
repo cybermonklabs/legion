@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // goingReasonsOn is how many messages of issue say body.
@@ -93,7 +94,7 @@ func TestALandedRequestIsNotSentAgain(t *testing.T) {
 		var entered atomic.Int32
 		release := make(chan struct{})
 		releaseAll := sync.OnceFunc(func() { close(release) })
-		t.Cleanup(releaseAll)
+		testcleanup.Add(t, releaseAll)
 		rig.hooks.set(t, http.MethodPatch, "/api/v1/issues/"+issue, func(w http.ResponseWriter, r *http.Request, inner http.Handler) {
 			entered.Add(1)
 			<-release

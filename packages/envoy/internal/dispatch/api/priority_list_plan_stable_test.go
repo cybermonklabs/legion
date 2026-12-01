@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // What R3 of dispatch://INFRA-5609 holds a listing request to: no more than twice the shared
@@ -62,7 +63,7 @@ func TestNoListingRequestReadsMoreOnTheGenericPlan(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open %s: %v", benchtime.DatabaseURLEnv, err)
 		}
-		t.Cleanup(bench.Pool.Close)
+		testcleanup.Add(t, bench.Pool.Close)
 		var project string
 		var issues, open int
 		if err := bench.Pool.QueryRow(context.Background(), `

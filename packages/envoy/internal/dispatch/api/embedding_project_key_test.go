@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -168,7 +169,7 @@ func TestTheFillLabelsEveryEmbeddingRowStoredBeforeTheColumn(t *testing.T) {
 func fillRetryEvery(t *testing.T, every time.Duration) {
 	t.Helper()
 	previous := embeddingProjectKeyFillRetry
-	t.Cleanup(func() { embeddingProjectKeyFillRetry = previous })
+	testcleanup.Add(t, func() { embeddingProjectKeyFillRetry = previous })
 	embeddingProjectKeyFillRetry = every
 }
 
@@ -226,7 +227,7 @@ func TestTheEmbeddingProjectKeyFillIsFinishedByTheProcessThatSkippedWhenTheHolde
 	// The holder stands in its pass until this is called, and a failure above it calls it too:
 	// a test that left that goroutine standing would hold the package's whole binary open.
 	releaseHolder := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(releaseHolder)
+	testcleanup.Add(t, releaseHolder)
 	held := make(chan bool, 1)
 	go func() {
 		held <- duty.Exclusive(ctx, nil, dyingLeases, embeddingProjectKeyFillLease, time.Time{}, 0, func(context.Context) {

@@ -79,12 +79,26 @@ export interface DispatchToolLabel {
   readonly count?: string;
 }
 
+/** What an argument does to the rows its tool answers: keeps only some of them (`filter`), or
+ *  picks one page of them (`page`). */
+export const DISPATCH_TOOL_NARROWINGS = ["filter", "page"] as const;
+
+export type DispatchToolNarrowing = (typeof DISPATCH_TOOL_NARROWINGS)[number];
+
 export interface DispatchToolSpec {
   readonly name: string;
   /** The words the command bar shows for a call of this tool. */
   readonly label: DispatchToolLabel;
   readonly description: string;
   readonly arguments: <E extends SchemaNode<E>>(z: SchemaApi<E>) => ToolArgumentsShape;
+  /**
+   * The arguments that narrow what the tool answers, each by name with what it does
+   * (`DispatchToolNarrowing`); each is one a call may leave out and no boolean. A block's refusal
+   * of an answer too large to draw from names the tool again, filtered by those marked `filter`
+   * and in pages by those marked `page`, as a narrower read. `scripts/gen-go-tools.ts` writes each
+   * mark onto its argument (`ToolField.Narrows`).
+   */
+  readonly narrows?: Readonly<Record<string, DispatchToolNarrowing>>;
   readonly validation?: {
     readonly check: (value: unknown) => boolean;
     /** The whole rule, as the tool's reference states it. */
@@ -2365,6 +2379,7 @@ export const dispatchToolSpecs = [
         .optional(),
       images: imagesArgument(z, "the issue (or the project document's project)"),
     }),
+    narrows: { turn: "filter" },
     validation: commentValidation,
   },
   {
@@ -3520,6 +3535,7 @@ export const dispatchToolSpecs = [
         "It searches the text that each item had at that time, and it does not broaden a query that finds nothing. Dispatch refuses a time that its keyword table does not reach yet (409 AS_OF_SEARCH_NOT_FILLED), and names the time that it reaches."
       ),
     }),
+    narrows: { limit: "page", offset: "page" },
     // An empty project searches every project, as the server reads it; any other value is held
     // to the project-key rule.
     validation: {
@@ -3671,6 +3687,16 @@ export const dispatchToolSpecs = [
         )
         .optional(),
     }),
+    narrows: {
+      status: "filter",
+      parent: "filter",
+      label: "filter",
+      priority: "filter",
+      updated_since: "filter",
+      route_status: "filter",
+      limit: "page",
+      offset: "page",
+    },
   },
   {
     name: "dispatch_project",
@@ -4172,6 +4198,7 @@ export const dispatchToolSpecs = [
         .describe("Optional RFC 3339 time; only issues closed before it.")
         .optional(),
     }),
+    narrows: { until: "filter" },
     validation: projectKeyValidation,
     strict: true,
   },

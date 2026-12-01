@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -61,7 +62,7 @@ func newStatusChangeRig(t *testing.T, on bool) statusChangeRig {
 // afterStep sets the server's step hook to hook for the rest of the test.
 func (rig statusChangeRig) afterStep(t *testing.T, hook func(ctx context.Context, step int)) {
 	rig.served.statusChangeAfterStep = hook
-	t.Cleanup(func() { rig.served.statusChangeAfterStep = nil })
+	testcleanup.Add(t, func() { rig.served.statusChangeAfterStep = nil })
 }
 
 // quiet waits until no write the server left running and no document settlement is owed, so the
@@ -2401,7 +2402,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		const key = "repeat-cut-off"
 		write := statusChangeOf(named, map[string]any{"status": "done", "include_children": true})
 		rig.served.requestKeyRunLimit = 5 * time.Second
-		t.Cleanup(func() { rig.served.requestKeyRunLimit = 0 })
+		testcleanup.Add(t, func() { rig.served.requestKeyRunLimit = 0 })
 		var once sync.Once
 		rig.afterStep(t, func(ctx context.Context, _ int) { once.Do(func() { <-ctx.Done() }) })
 		if cut := rig.keyedStatusChange(t, write, key); cut.Code < http.StatusInternalServerError {
@@ -2800,10 +2801,10 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 
 	t.Run("a repeat judged once its body arrived is judged the same way", func(t *testing.T) {
 		server := httptest.NewServer(rig.handler)
-		t.Cleanup(server.Close)
+		testcleanup.Add(t, server.Close)
 		found := make(chan struct{}, 1)
 		rig.served.repeatFoundInFlight = func() { found <- struct{}{} }
-		t.Cleanup(func() { rig.served.repeatFoundInFlight = nil })
+		testcleanup.Add(t, func() { rig.served.repeatFoundInFlight = nil })
 		awaitFound := func(t *testing.T) {
 			t.Helper()
 			select {

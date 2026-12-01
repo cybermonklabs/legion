@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -253,7 +254,7 @@ func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 	ctx := context.Background()
 	fillCoverageCounts(t, database)
 	const bound = time.Second
-	t.Cleanup(embedqueue.ShortenCoverageBoundForTest(bound))
+	testcleanup.Add(t, embedqueue.ShortenCoverageBoundForTest(bound))
 	holdLock(t, database, "lock table search_coverage_counts in access exclusive mode")
 	blocked := func() int {
 		t.Helper()

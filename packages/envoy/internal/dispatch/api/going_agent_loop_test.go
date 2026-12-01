@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // goingScript is what a test's fake chat model answers, by the person's words of the run that
@@ -66,7 +67,7 @@ func newGoingLoop(t *testing.T, rig goingAgentRig) *goingLoop {
 		return agenttest.Reply{Text: "No row of this test asks that."}
 	})
 	loop.start(rig)
-	t.Cleanup(func() { loop.stop() })
+	testcleanup.Add(t, func() { loop.stop() })
 	return loop
 }
 
@@ -789,10 +790,10 @@ func (rig goingAgentRig) blockFrames(t *testing.T, run string) []going.BlockData
 // given and within the 1 MiB the server carries: the model is told its first 32 KiB with the note
 // that names the rest, the step keeps the whole answer in its column whole and a body that holds
 // none, and the server draws the block from the whole answer, every issue counted. The same step
-// without the whole answer, as a build before it saved every step, is refused as not whole, in
-// the words it was refused with before. An answer the server cut at 1 MiB is refused as not
-// whole, and the refusal names a narrower read of dispatch_issues, which answers fewer rows: the
-// tool filtered by its filters, or in pages.
+// with its whole answer taken out, as a step that keeps none is saved, is refused as not whole,
+// in words that say the step saved only the first bytes the model was given. An answer the server
+// cut at 1 MiB is refused as not whole, and the refusal names a narrower read of dispatch_issues,
+// which answers fewer rows: the tool filtered by its filters, or in pages.
 func TestARunsBlockIsDrawnFromTheWholeAnswerOfARead(t *testing.T) {
 	t.Parallel()
 	rig := newGoingAgentRig(t, nil)
@@ -855,7 +856,7 @@ func TestARunsBlockIsDrawnFromTheWholeAnswerOfARead(t *testing.T) {
 	})
 
 	t.Run("the same step without its whole answer is refused as not whole", func(t *testing.T) {
-		const words = "count the issues of DEMO's long list, saved as before"
+		const words = "count the issues of DEMO's long list, saved without its whole answer"
 		list, _ := goingIssueListOf(40 << 10)
 		_, results, blocks := work(t, words, list, func() {
 			if _, err := rig.database.Pool.Exec(context.Background(), `
@@ -867,7 +868,7 @@ func TestARunsBlockIsDrawnFromTheWholeAnswerOfARead(t *testing.T) {
 		})
 		if !strings.Contains(results[1], agentwire.CodeBlockRefused) || !strings.Contains(results[1], "the data was not whole") ||
 			!strings.Contains(results[1], "holds only the first bytes of it you were given, which is all the step saved") {
-			t.Errorf("the draw over the step without its whole answer was told %q, want it refused as not whole, as before", results[1])
+			t.Errorf("the draw over the step without its whole answer was told %q, want it refused as not whole, naming the first bytes the step saved", results[1])
 		}
 		if len(blocks) != 0 {
 			t.Errorf("the run's events hold %d block frames, want none", len(blocks))

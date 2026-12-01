@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -70,7 +71,7 @@ func holdRelayReads(t *testing.T, relay *eventStreamRelay) *relayReads {
 			reads.mu.Unlock()
 		}
 	}
-	t.Cleanup(reads.release)
+	testcleanup.Add(t, reads.release)
 	return reads
 }
 
@@ -650,7 +651,7 @@ func holdEventInsert(t *testing.T, database *store.Store) (id int64, release fun
 			}
 		})
 	}
-	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
 	return id, release
 }
 
@@ -688,7 +689,7 @@ func TestTheRelaysFirstStartReadsAboveThePersistedHorizonWhileAnEventInsertFromB
 	read := eventsTuplesRead(t, database)
 	handler, relay := secondProcess(t, database)
 	server := httptest.NewServer(handler)
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live", withBearer("agent-token")).servedBy(database).read()
 	sendEventsSubscribe(t, client, "events", nil)
 	awaitRelayStart(t, relay)

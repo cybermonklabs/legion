@@ -213,18 +213,21 @@ func TestGoingInProcessRequestsRefuseAMemberTheirRouteDoesNotDeclare(t *testing.
 // TestAServerLetsGoOfItsRouteTableOnceItsBackgroundWorkIsDone: the route table the bar calls
 // in-process (server.inProcess) holds every route's handler, each of which holds the server, so a
 // server something keeps after its background wait must keep no table: once waitBackground has
-// returned, the table is collected while the server is still held, and a call the bar makes then
-// is answered 503 SHUTTING_DOWN, writing nothing. Before that wait the table is kept, which is the
-// control.
+// returned and nothing else holds the table, the table is collected while the server is still
+// held, and a call the bar makes then is answered 503 SHUTTING_DOWN, writing nothing. The control
+// is a doer built before that wait: it holds the table, and the table is kept while the doer is
+// held, so the check sees a table that something holds.
 func TestAServerLetsGoOfItsRouteTableOnceItsBackgroundWorkIsDone(t *testing.T) {
 	t.Parallel()
 	rig := newGoingWritesRig(t)
 	table := weak.Make(rig.served.inProcess.Load())
+	held := rig.served.goingDoer(goingCallerOf(t, rig, false), testServerURL)
+	rig.served.waitBackground()
 	runtime.GC()
 	if table.Value() == nil {
-		t.Fatal("the route table was collected while its server serves")
+		t.Fatal("the route table was collected while a doer built before the background wait holds it")
 	}
-	rig.served.waitBackground()
+	runtime.KeepAlive(held)
 	runtime.GC()
 	if table.Value() != nil {
 		t.Error("the server still holds the route table the bar calls in-process after its background wait")

@@ -1,4 +1,5 @@
 import {
+  type DispatchToolNarrowing,
   type DispatchToolRoute,
   type DispatchToolSpec,
   dispatchToolSpecs,
@@ -87,15 +88,25 @@ const toolFieldKinds = {
   any: "ToolFieldAny",
 } satisfies Record<RecordedField["kind"], string>;
 
+const toolFieldNarrowings = {
+  filter: "ToolFieldNarrowsFilter",
+  page: "ToolFieldNarrowsPage",
+} satisfies Record<DispatchToolNarrowing, string>;
+
 // A Go string literal of text: JSON's escapes are Go's for every character JSON escapes.
 function goString(text: string) {
   return JSON.stringify(text);
 }
 
 // One field as a composite literal with its type elided, the form gofmt leaves alone inside a
-// []ToolField. An array's element is rendered with no name, since it is the array's shape
-// rather than an argument a call names.
-function renderToolField(name: string, field: RecordedField): string {
+// []ToolField, with what it narrows of its tool's answer where the spec marks it
+// (DispatchToolSpec.narrows). An array's element is rendered with no name, since it is the array's
+// shape rather than an argument a call names.
+function renderToolField(
+  name: string,
+  field: RecordedField,
+  narrows?: DispatchToolNarrowing
+): string {
   const parts = name === "" ? [] : [`Name: ${goString(name)}`];
   parts.push(`Kind: ${toolFieldKinds[field.kind]}`);
   if (!field.optional) parts.push("Required: true");
@@ -104,6 +115,7 @@ function renderToolField(name: string, field: RecordedField): string {
   if (field.values) parts.push(`Values: []string{${field.values.map(goString).join(", ")}}`);
   if (field.min !== undefined) parts.push(`Min: new(float64(${field.min}))`);
   if (field.max !== undefined) parts.push(`Max: new(float64(${field.max}))`);
+  if (narrows !== undefined) parts.push(`Narrows: ${toolFieldNarrowings[narrows]}`);
   if (field.item) parts.push(`Item: &ToolField${renderToolField("", field.item)}`);
   if (field.fields) {
     const nested = field.fields.map(([key, value]) => `${renderToolField(key, value)},`).join("\n");
@@ -154,8 +166,20 @@ export function renderDispatchTools() {
   const specs: readonly DispatchToolSpec[] = [...dispatchToolSpecs, ...personToolSpecs];
   const tools = specs
     .map((spec) => {
-      const fields = recordedFields(spec.arguments(recordingApi) as Record<string, RecordedNode>)
-        .map(([name, field]) => `${renderToolField(name, field)},`)
+      const recorded = recordedFields(
+        spec.arguments(recordingApi) as Record<string, RecordedNode>
+      );
+      const narrows: Readonly<Record<string, DispatchToolNarrowing>> = spec.narrows ?? {};
+      for (const name of Object.keys(narrows)) {
+        const field = recorded.find(([key]) => key === name)?.[1];
+        if (field === undefined || !field.optional || field.kind === "boolean") {
+          throw new Error(
+            `${spec.name} marks ${name} as narrowing what it answers, which is no argument of the tool a call may leave out that is no boolean`
+          );
+        }
+      }
+      const fields = recorded
+        .map(([name, field]) => `${renderToolField(name, field, narrows[name])},`)
         .join("\n");
       const parts = [
         `Name: ${goString(spec.name)}`,
@@ -201,20 +225,35 @@ const (
 	ToolFieldAny ToolFieldKind = "any"
 )
 
+// ToolFieldNarrowing is what an argument does to the rows its tool answers, as
+// dispatch-tools.ts's DispatchToolSpec.narrows marks it.
+type ToolFieldNarrowing string
+
+const (
+	// ToolFieldNarrowsFilter is an argument that keeps only some of the rows its tool answers.
+	ToolFieldNarrowsFilter ToolFieldNarrowing = "filter"
+	// ToolFieldNarrowsPage is an argument that picks one page of the rows its tool answers.
+	ToolFieldNarrowsPage ToolFieldNarrowing = "page"
+)
+
 // ToolField is one argument a tool takes: an element of an array carries no name, and an
 // object's own arguments hang from Fields. Min and Max are the bounds the spec states, nil for
-// none: a text's length in UTF-16 units, a list's count of items, or a number's value.
+// none: a text's length in UTF-16 units, a list's count of items, or a number's value. Narrows is
+// what the argument does to the rows its tool answers, empty for an argument that narrows none:
+// a block's refusal of an answer too large to draw from names the tool again with the arguments
+// that do as a narrower read.
 type ToolField struct {
-	Name        string        \`json:"name,omitempty"\`
-	Kind        ToolFieldKind \`json:"kind"\`
-	Required    bool          \`json:"required,omitempty"\`
-	Nullable    bool          \`json:"nullable,omitempty"\`
-	Description string        \`json:"description,omitempty"\`
-	Values      []string      \`json:"values,omitempty"\`
-	Min         *float64      \`json:"min,omitempty"\`
-	Max         *float64      \`json:"max,omitempty"\`
-	Item        *ToolField    \`json:"item,omitempty"\`
-	Fields      []ToolField   \`json:"fields,omitempty"\`
+	Name        string             \`json:"name,omitempty"\`
+	Kind        ToolFieldKind      \`json:"kind"\`
+	Required    bool               \`json:"required,omitempty"\`
+	Nullable    bool               \`json:"nullable,omitempty"\`
+	Description string             \`json:"description,omitempty"\`
+	Values      []string           \`json:"values,omitempty"\`
+	Min         *float64           \`json:"min,omitempty"\`
+	Max         *float64           \`json:"max,omitempty"\`
+	Narrows     ToolFieldNarrowing \`json:"narrows,omitempty"\`
+	Item        *ToolField         \`json:"item,omitempty"\`
+	Fields      []ToolField        \`json:"fields,omitempty"\`
 }
 
 // DispatchTool is one tool of the \`dispatch\` CLI as its spec states it: the name it is called

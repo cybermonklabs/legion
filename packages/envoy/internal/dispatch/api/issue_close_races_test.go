@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -130,7 +131,7 @@ func TestADecisionResolvedJustBeforeTheCloseTakesTheIssueLeavesItsCopyResolved(t
 		// An hour, so the only settlements are the ones this test runs: the one the resolution
 		// arms for the copy never fires while the test runs.
 		documents = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = documents.Shutdown(context.Background()) })
 		wrapper.API = documents
 		return wrapper
 	})
@@ -195,7 +196,7 @@ func TestADecisionAnsweredJustBeforeTheCloseTakesTheIssueLeavesItsCopyAnswered(t
 		// An hour, so the only settlements are the ones this test runs: the one the answer arms
 		// for the copy never fires while the test runs.
 		documents = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = documents.Shutdown(context.Background()) })
 		wrapper.API = documents
 		return wrapper
 	})
@@ -260,7 +261,7 @@ func TestClosingAnIssueLeavesTheSettledAnswerInADecisionsCopy(t *testing.T) {
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		// An hour, so the only settlements are the ones this test runs.
 		documents = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = documents.Shutdown(context.Background()) })
 		return documents
 	})
 	issue, decision, copied := decisionWithCopy(t, handler, documents)
@@ -416,10 +417,10 @@ func TestClosingAnIssueWaitsForTheSettlementOfItsDocumentInFlight(t *testing.T) 
 				<-release
 			}
 		})
-		t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = documents.Shutdown(context.Background()) })
 		// Registered after the shutdown, so it runs before it: a test that fails while the
 		// settlement is held still lets it finish.
-		t.Cleanup(releaseSettlement)
+		testcleanup.Add(t, releaseSettlement)
 		return documents
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "A decision settling as it closes", "Context\n")
@@ -525,7 +526,7 @@ func TestAClientHangingUpOnItsCloseStillLetsTheDocumentsSettle(t *testing.T) {
 				(*cancelClose.Load())()
 			}
 		})
-		t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = documents.Shutdown(context.Background()) })
 		return documents
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "A close its client hangs up on", "Context\n")
@@ -599,7 +600,7 @@ func holdLock(t *testing.T, database *store.Store, lock string, args ...any) (re
 			_ = tx.Rollback(context.Background())
 		}
 	}
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	return release
 }
 

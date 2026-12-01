@@ -1,5 +1,6 @@
 package testcleanup
 
+//ci:reads packages/envoy/internal/dispatch/api/** TestTheDocumentTestsRegisterEveryCleanupThroughAdd cleanupCalls walks ../../internal/dispatch/api and parses every Go file under it
 //ci:reads packages/envoy/internal/dispatch/docs/** TestTheDocumentTestsRegisterEveryCleanupThroughAdd cleanupCalls walks ../../internal/dispatch/docs and parses every Go file under it
 //ci:reads packages/envoy/internal/dispatch/store/storetest/** TestTheDocumentTestsRegisterEveryCleanupThroughAdd cleanupCalls walks ../../internal/dispatch/store/storetest and parses every Go file under it
 
@@ -19,19 +20,22 @@ import (
 )
 
 // guarded are the directories, from the module root, whose Go files register every cleanup through
-// Add: the document service's tests and the helpers they share. A cleanup registered there with
-// t.Cleanup is held by testing until the package's last parallel test ends, with all it captured,
-// and in internal/dispatch/docs that took the race binary past the 8 GB envoy-go-race-docs allows
-// it (docs/testing.md, "A test in internal/dispatch/api or internal/dispatch/docs runs beside the
-// others"). Each directory is read with every directory below it.
+// Add: the API's tests, the document service's tests and the helpers they share. A cleanup
+// registered there with t.Cleanup is held by testing until the package's last parallel test ends,
+// with all it captured, and in internal/dispatch/docs that took the race binary past the 8 GB
+// envoy-go-race-docs allows it (docs/testing.md, "A test in internal/dispatch/api or
+// internal/dispatch/docs runs beside the others"). Each directory is read with every directory
+// below it.
 var guarded = []string{
+	"internal/dispatch/api",
 	"internal/dispatch/docs",
 	"internal/dispatch/store/storetest",
 }
 
-// The document tests and their helpers use no Cleanup method: they register a cleanup with Add.
-// The check reads their Go files as the parser does, test files and the helpers' other files
-// alike, and fails on every selector named Cleanup - a call, or a method value such as
+// The tests of the guarded directories and their helpers use no Cleanup method: they register a
+// cleanup with Add, and a control's cleanup, which must keep what it captured, with Keep. The
+// check reads their Go files as the parser does, test files and the helpers' other files alike,
+// and fails on every selector named Cleanup - a call, or a method value such as
 // `register := t.Cleanup` that a later call registers through - whatever it is taken from (a
 // *testing.T, a *testing.B, a testing.TB, a field holding one, or a type wrapping one). A comment
 // that says t.Cleanup in English is prose rather than an offence, and a type that defines a Cleanup

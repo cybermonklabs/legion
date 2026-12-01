@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -1793,7 +1794,7 @@ func TestADecisionsViewParsesEachStoredVersionOnce(t *testing.T) {
 	}})
 	parsed := map[string]int{}
 	decisionCutsObserver = func(markdown string) { parsed[markdown]++ }
-	t.Cleanup(func() { decisionCutsObserver = nil })
+	testcleanup.Add(t, func() { decisionCutsObserver = nil })
 	live := versionText(t, database, id, version.Number)
 	written := readIssueDecisions(t, handler, key)
 	if parsed[live] != 1 {
