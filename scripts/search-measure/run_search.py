@@ -2,18 +2,17 @@
 # legion: tool - runs the committed cases against a Dispatch search route and records where each answer landed, for a person who changes keyword search and reads the rows with analyze.py.
 """Run the cases against a Dispatch search route and record where the right answer landed.
 
-usage: DISPATCH_TOKEN_FILE=<file> FIXTURE_DATABASE_URL=<url> run_search.py --cases cases.json \\
-         --url http://127.0.0.1:8799 --out $TMPDIR/out.jsonl [--only serial120.json] [--workers 1]
+usage: DISPATCH_TOKEN_FILE=<file> run_search.py --cases cases.json \\
+         --url <dispatch-url> --out $TMPDIR/out.jsonl [--mode full] [--workers 1] [--pace 1]
 
-The fixture's database URL, the one the server is serving, is read from FIXTURE_DATABASE_URL, and
-the bearer from the file DISPATCH_TOKEN_FILE names: both stay out of the command line every
-process on the machine can read, and psql is given the URL without its password (pg.py).
+If FIXTURE_DATABASE_URL is set, case texts come from that database; otherwise they come from
+the deployment's read API. The database URL and the bearer from DISPATCH_TOKEN_FILE stay out of
+the command line, and psql is given the URL without its password (pg.py).
 --token gives a bearer as an argument, for a fixture server's own fixed token alone.
 
-Each case's query is read back out of the fixture the server is serving (case_text.py) and
-checked against the descriptor's SHA-256: a case whose text has moved is refused, never guessed
-at and never run. The queries this run sent are never written to the output; only ranks are, so
-a row of the output carries no Dispatch text.
+Each case's query is extracted by case_text.py and checked against the descriptor's SHA-256.
+A case whose text has moved is refused, never guessed at and never run.
+Measured rows do not include the query.
 
 One request at a time (--workers 1) is the latency measurement: a person's search is served
 alone. More workers measure recall faster and say nothing about latency.
@@ -21,26 +20,33 @@ alone. More workers measure recall faster and say nothing about latency.
 
 import argparse
 import json
+import math
 import os
 import sys
 import threading
 import time
 import urllib.parse
+import uuid
+from functools import cache
 
 import pg
 from case_text import digest, extract_ask_span, extract_document_span
-from dispatch_read import ReadOnlyDispatch, pmap
+from dispatch_read import SEARCH_USER_AGENT, DispatchRefused, ReadOnlyDispatch, pmap
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cases", required=True)
-    parser.add_argument("--url", required=True, help="the search server, built from this tree")
+    parser.add_argument("--url", required=True, help="the Dispatch server to measure")
     parser.add_argument("--token", default="",
                         help="a fixture server's fixed bearer; else DISPATCH_TOKEN_FILE's contents")
     parser.add_argument("--out", required=True)
-    parser.add_argument("--only", default="", help="a JSON list of case ids to run")
+    parser.add_argument("--only", default="", help="path to a file holding a JSON list of case ids")
     parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--mode", choices=("keywords_only", "full"), default="keywords_only",
+                        help="measure the keyword path (default) or full search")
+    parser.add_argument("--pace", type=float, default=0.0,
+                        help="minimum seconds between search starts, including warmup")
     parser.add_argument("--limit", type=int, default=50, help="results per page; a rank past it is absent")
     parser.add_argument("--first-words", type=int, default=0,
                         help="send only each query's first N words: the probe of what a query's "
@@ -49,9 +55,9 @@ def main():
     parser.add_argument("--warmup", action="store_true",
                         help="run every case once, unrecorded, before the run that is recorded")
     arguments = parser.parse_args()
+    if not math.isfinite(arguments.pace) or arguments.pace < 0:
+        parser.error("--pace must be a finite, non-negative number")
     fixture_url = os.environ.get("FIXTURE_DATABASE_URL", "")
-    if not fixture_url:
-        parser.error("FIXTURE_DATABASE_URL must name the fixture's database, the one the server is serving")
 
     with open(arguments.cases) as handle:
         cases = json.load(handle)
@@ -60,7 +66,11 @@ def main():
             wanted = set(json.load(handle))
         cases = [case for case in cases if case["case_id"] in wanted]
 
-    queries, refused = resolve(cases, fixture_url)
+    dispatch = ReadOnlyDispatch(arguments.url, arguments.token or None, user_agent=SEARCH_USER_AGENT)
+    if fixture_url:
+        queries, refused = resolve(cases, fixture_url)
+    else:
+        queries, refused = resolve_deployment(cases, dispatch)
     print(f"{len(queries)} cases resolved, {len(refused)} refused", file=sys.stderr)
     for case_id, why in refused[:10]:
         print(f"  refused {case_id}: {why}", file=sys.stderr)
@@ -69,12 +79,29 @@ def main():
         queries = {case_id: " ".join(query.split()[: arguments.first_words])
                    for case_id, query in queries.items()}
 
-    dispatch = ReadOnlyDispatch(arguments.url, arguments.token or None)
-    limit = arguments.limit
+    mode, limit, pace = arguments.mode, arguments.limit, arguments.pace
+    pace_lock = threading.Lock()
+    last_start = None
+
+    def start_search():
+        nonlocal last_start
+        if not pace:
+            return time.monotonic()
+        with pace_lock:
+            if last_start is not None:
+                remaining = last_start + pace - time.monotonic()
+                if remaining > 0:
+                    time.sleep(remaining)
+            last_start = time.monotonic()
+            return last_start
+
+    def search(case):
+        return measure(dispatch, case, queries[case["case_id"]], limit, mode, start_search)
+
     if arguments.warmup:
         print("warming up", file=sys.stderr)
         for case in runnable:
-            measure(dispatch, case, queries[case["case_id"]], limit)
+            search(case)
     # Each row is written as its search answers, so a run that is stopped keeps what it measured
     # and a long run can be read while it is still going.
     handle = open(arguments.out, "w")
@@ -83,9 +110,14 @@ def main():
 
     def run(case):
         try:
-            row = measure(dispatch, case, queries[case["case_id"]], limit)
+            row = search(case)
         except Exception as error:  # noqa: BLE001 - one unanswered search is one row, not the run
-            row = {"case_id": case["case_id"], "kind": case["kind"], "error": repr(error)}
+            # The class and the HTTP status alone: the error's message quotes the request, and a
+            # row of the output carries no Dispatch text.
+            status = getattr(error, "status", None)
+            label = type(error).__name__ + ("" if status is None else f" {status}")
+            row = {"case_id": case["case_id"], "kind": case["kind"], "error": label}
+        row["mode"] = mode
         with lock:
             handle.write(json.dumps(row) + "\n")
             handle.flush()
@@ -94,7 +126,7 @@ def main():
 
     pmap(run, runnable, max(1, arguments.workers), "searches", every=50)
     for case_id, why in refused:
-        handle.write(json.dumps({"case_id": case_id, "refused": why}) + "\n")
+        handle.write(json.dumps({"case_id": case_id, "mode": mode, "refused": why}) + "\n")
     handle.close()
     print(f"{written[0]} runs -> {arguments.out}", file=sys.stderr)
 
@@ -120,29 +152,69 @@ def resolve(cases, dsn):
              where k.id = any(%s::uuid[])""" % literal(wanted_asks)):
             asks[row["id"]] = row["question"]
 
+    return resolve_queries(
+        cases,
+        lambda artifact_id, version: (documents.get((artifact_id, version)), None),
+        lambda ask_id: (asks.get(ask_id), None),
+        "fixture",
+    )
+
+
+def resolve_deployment(cases, dispatch):
+    """Read each document version and ask at most once, including refused reads."""
+    @cache
+    def read(path, kind):
+        try:
+            answer = dispatch.get(path)
+        except DispatchRefused as error:
+            return None, error.status
+        return (answer["markdown"] if kind == "document" else answer["ask"]["question"]), None
+
+    def document(artifact_id, version):
+        return read(f"/api/v1/artifacts/{path_uuid(artifact_id)}/versions/{version:d}", "document")
+
+    def ask(ask_id):
+        return read(f"/api/v1/asks/{path_uuid(ask_id)}", "ask")
+
+    return resolve_queries(cases, document, ask, "deployment")
+
+
+def resolve_queries(cases, document, ask, location):
+    """Extract and verify the case queries from either source."""
+
     queries, refused = {}, []
     for case in cases:
         source = case["source"]
         if source["kind"] == "document":
-            markdown = documents.get((source["artifact_id"], source["version"]))
-            if markdown is None:
-                refused.append((case["case_id"], "the fixture holds no such document version"))
-                continue
-            query = extract_document_span(markdown, source["offset"], source["length"])
+            text, status = document(source["artifact_id"], source["version"])
+            name, extract = "document version", extract_document_span
         elif source["kind"] == "ask":
-            question = asks.get(source["ask_id"])
-            if question is None:
-                refused.append((case["case_id"], "the fixture holds no such ask"))
-                continue
-            query = extract_ask_span(question, source["offset"], source["length"])
+            text, status = ask(source["ask_id"])
+            name, extract = "ask", extract_ask_span
         else:
             refused.append((case["case_id"], f"no rule reads a {source['kind']} source"))
             continue
+        if text is None:
+            if status is None or status == 404:
+                why = f"the {location} holds no such {name}"
+            else:
+                why = f"the {location} refused the {name} read (HTTP {status})"
+            refused.append((case["case_id"], why))
+            continue
+        query = extract(text, source["offset"], source["length"])
         if digest(query) != case["sha256"]:
             refused.append((case["case_id"], "the text has moved since the descriptor was built"))
             continue
         queries[case["case_id"]] = query
     return queries, refused
+
+
+def path_uuid(value):
+    """A UUID in canonical form, safe to put in a path."""
+    try:
+        return str(uuid.UUID(value))
+    except (AttributeError, ValueError, TypeError):
+        raise SystemExit(f"not a uuid: {value!r}") from None
 
 
 def literal(values):
@@ -153,32 +225,24 @@ def literal(values):
     return "'{" + ",".join(values) + "}'"
 
 
-def measure(dispatch, case, query, limit):
-    """One search, as the command bar's keystroke makes it.
+def measure(dispatch, case, query, limit, mode, start_search):
+    """Measure one search on the command bar's results route.
 
-    keywords_only=true is what the bar sends behind a keystroke, and it is what this measures:
-    the keyword leg alone, no embedding call, whatever embedder the server being measured was
-    configured with. A server with none runs the same statement either way, so the ranks of a run
-    against one are what they always were; what the parameter adds is that the measurement is the
-    keyword path by request rather than by the absence of a model service.
-
-    The request goes to /api/v1/search/results, as the command bar's does. The reason is a
-    Dispatch released before keywords_only, which answers /api/v1/search by meaning too, so the
-    run would report the hybrid path's numbers as the keyword path's; the results route refuses
-    that run, 404 no route, which dispatch_read raises as DispatchRefused.
-
-    It refuses every build released before the results route, not only those: a build between
-    keywords_only and that route reads the parameter correctly on /api/v1/search and is turned
-    away all the same. So this copy of the script measures a server built from this checkout,
-    which is what the README has you do, and a reading of an older build uses that build's own
-    copy of this script, which asks the path that build serves. That holds for the
-    base-against-head readings the README reports (its latency and floor sections) as much as
-    for a run against a deployment.
+    Keyword mode sends keywords_only=true, as a keystroke does, and makes no embedding call.
+    Full mode leaves the parameter out so the server can search by keyword and meaning.
+    A build that predates the results route refuses either mode rather than returning numbers
+    from a different route.
     """
-    path = "/api/v1/search/results?" + urllib.parse.urlencode(
-        {"q": query, "limit": limit, "keywords_only": "true"})
-    started = time.monotonic()
-    answer = dispatch.get(path, tries=2)
+    parameters = {"q": query, "limit": limit}
+    if mode == "keywords_only":
+        parameters["keywords_only"] = "true"
+    path = "/api/v1/search/results?" + urllib.parse.urlencode(parameters)
+    started = start_search()
+    try:
+        answer = dispatch.get(path, tries=1)
+    except RuntimeError:
+        started = start_search()
+        answer = dispatch.get(path, tries=1)
     wall = (time.monotonic() - started) * 1000
     results = answer.get("results") or []
     row = {

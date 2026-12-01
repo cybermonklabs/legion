@@ -8,6 +8,13 @@
 SEARCH_MEASURE_STEP = "Test the search-measure helpers"
 GATE = gate("search_measure_test", "test", step=SEARCH_MEASURE_STEP, reads=reads(
     ("scripts/search-measure/**", f"{at('test', SEARCH_MEASURE_STEP)}: pg_test.py imports pg.py; "
-                                  "stream_test.py imports harvest.py, load_fixture.py, corpus.py, dispatch_read.py and pg.py"),
+                                  "stream_test.py imports harvest.py, load_fixture.py, corpus.py, dispatch_read.py and pg.py; "
+                                  "measure_test.py runs run_search.py and analyze.py against a stand-in Dispatch; "
+                                  "quality_set_test.py checks score_set.py and the frozen-set reader; "
+                                  "quality_run_test.py checks saved runs against a stand-in Dispatch; "
+                                  "quality_score_test.py checks measures, comparisons and item exclusions; "
+                                  "quality_judge_test.py checks judge prompts, gateway calls and judgments versions; "
+                                  "quality_outcome_test.py checks the production command, baseline comparisons and date exclusions; "
+                                  "quality_gate_test.py checks both modes, verdict thresholds, rank losses and record history"),
     (f"{ENVOY}/scripts/fixtures/pg-url.json", f"{at('test', SEARCH_MEASURE_STEP)}: `scripts/search-measure/pg_test.py#CORPUS` reads it"),
 ))
