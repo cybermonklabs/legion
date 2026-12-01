@@ -398,12 +398,14 @@ func reopenedApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broke
 // else moving the ask's state: of the ask's state events (ask.opened, ask.answered, ask.resolved),
 // the last before the artifact.version that recorded that version is an ask.resolved of kind
 // withdrawn (model.AskResolutionWithdrawn), which only a close writes, or of kind document_deleted
-// (model.AskResolutionDocumentDeleted), which only a delete writes, and the one after it is the
-// ask.opened that opened it again, which for such an ask only the reopen's restore appends
-// (api.recordRestoredAsksTx), at the reopen or the ask repair's restore of one, or the document's
-// restore (api.restoreDocumentAsks). The carry takes the restore's opening as it takes the
-// reopen's: a delete on an open issue, a close and a restore on the closed issue write the asks'
-// blocks resolved, which a version saves, and the reopen that opens them writes them open again. A
+// (model.AskResolutionDocumentDeleted), which only a delete writes, and the one move after it,
+// leaving out an ask.resolved of either kind (a delete or a restore on a closed issue rewrites
+// one withdrawal into the other, and the ask stays closed), is the ask.opened that opened it
+// again, which for such an ask only the reopen's restore appends (api.recordRestoredAsksTx), at
+// the reopen or the ask repair's restore of one, or the document's restore
+// (api.restoreDocumentAsks). The carry takes the restore's opening as it takes the reopen's: a
+// delete on an open issue, a close and a restore on the closed issue write the asks' blocks
+// resolved, which a version saves, and the reopen that opens them writes them open again. A
 // settlement's ask fails it: the ask it opens for a block that had none has no event before that
 // version, and the ask it restores had an ask.resolved of kind retracted. The events are the
 // issue's, and every transaction appending one takes the issue's owner lock first and holds it
@@ -441,6 +443,7 @@ func reopenRestoredSince(ctx context.Context, tx pgx.Tx, artifactID string, appr
 			coalesce((
 				select array_agg(m.type order by m.id)
 				from moves m where m.ask = opened.ask and m.id > recorded.id
+					and not (m.type = 'ask.resolved' and m.kind in ('`+model.AskResolutionWithdrawn+`', '`+model.AskResolutionDocumentDeleted+`'))
 			), '{}'::text[])
 			|| case when opened.ask = any($5::text[]) then array['ask.opened'] else '{}'::text[] end
 		) = array['ask.opened']

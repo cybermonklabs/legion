@@ -399,10 +399,11 @@ var documentAsksOf = `
 // gives, naming actor, with one ask.resolved event each, to the document's owner
 // (ownerForArtifact), the delete's own artifact.removed's. An answered or resolved ask stays as it
 // is, and so does an ask on a passage of the document, as a comment does. An ask the close of the
-// document's issue withdrew becomes document_deleted with no event of its own beyond the delete's,
-// so the issue's reopen leaves it closed (restorableAsk) and the document's restore opens it. The
-// delete writes nothing into the document: its blocks keep showing each ask as it stood, for the
-// restore.
+// document's issue withdrew becomes document_deleted with an ask.resolved event of its own whose
+// thread_logins is [] (the ask stayed closed, so it moves no Inbox row, and the event keeps the
+// ask shadow at every cut equal to the live read), so the issue's reopen leaves it closed
+// (restorableAsk) and the document's restore opens it. The delete writes nothing into the
+// document: its blocks keep showing each ask as it stood, for the restore.
 //
 // Another document of the owner that shows a copy of an open block ask withdrawn here owes its
 // settlement, which the delete marks and arms once it commits (docs.SettleCopiesOf). That
@@ -436,12 +437,19 @@ func (s *server) withdrawDocumentAsks(ctx context.Context, tx pgx.Tx, ledger *do
 		if err != nil {
 			return nil, err
 		}
-		if ask.State != "open" {
-			continue
+		payload := model.NewAskEventPayload(withdrawn, model.ReferenceChanges{})
+		var logins *events.Logins
+		if ask.State == "open" {
+			logins = events.ThreadLoginsOf(withdrawn.ID)
+		} else {
+			// The ask stayed closed, so this rewrite moves no Inbox row: name [] rather than
+			// leaving thread_logins absent (which the web treats as an older server and refreshes
+			// every viewer's Replies for).
+			payload.ThreadLogins = []string{}
 		}
 		event, err := s.queueLoggedEvent(ledger, ownerForArtifact(artifact).event(
-			"ask.resolved", actor, model.NewAskEventPayload(withdrawn, model.ReferenceChanges{}),
-		), events.ThreadLoginsOf(withdrawn.ID), "", "")
+			"ask.resolved", actor, payload,
+		), logins, "", "")
 		if err != nil {
 			return nil, err
 		}
@@ -452,8 +460,11 @@ func (s *server) withdrawDocumentAsks(ctx context.Context, tx pgx.Tx, ledger *do
 
 // restoreDocumentAsks is the restore's half of the asks of artifact, the deleted document it
 // restores, by actor (restoreArtifact): the asks its delete withdrew (document_deleted), read in
-// tx, which ctx is joined to and ledger is the ledger of, under the document owner's lock and its
-// room's, in the restore's read phase. No other ask changes.
+// tx, which ctx is joined to and ledger is the ledger of, under the document owner's lock and
+// before the restore takes the room's lock, in the restore's read phase. Writing the document's
+// blocks here (docs.Service.WriteDocumentAskStates) therefore joins the document's live write and
+// flushes other processes' rooms before taking the writer slot and the document's advisory lock.
+// No other ask changes.
 //
 // On an open issue, and for a project document, each opens as the issue's reopen opens an ask its
 // close withdrew (prepareRestoration's statements): written back open with no answer and no
@@ -462,9 +473,11 @@ func (s *server) withdrawDocumentAsks(ctx context.Context, tx pgx.Tx, ledger *do
 // and left resolved where its text breaks it (openRestoredRequests), and one ask.opened each, or
 // ask.resolved for a request left resolved, to the document's owner (queueRestoredAskEvents). The
 // approval carry takes this opening as the reopen's (docs.reopenRestoredSince). On a closed issue
-// each becomes withdrawn, as the close leaves an ask, with the close's reason and no event, its
-// block written resolved as the close's sweep writes it, so the issue's reopen opens it
-// (restorableAsk). It answers the events, filled in once Commit has run the write phase.
+// each becomes withdrawn, as the close leaves an ask, with the close's reason, its block written
+// resolved as the close's sweep writes it, and one ask.resolved event each carrying
+// thread_logins [] (moving no Inbox row, while keeping the ask shadow at every cut equal to the
+// live read), so the issue's reopen opens it (restorableAsk). It answers the events, filled in
+// once Commit has run the write phase.
 func (s *server) restoreDocumentAsks(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, artifact model.Artifact, open bool, actor model.Actor) ([]*model.Event, error) {
 	withdrawn, err := s.readIssueAsks(ctx, tx, documentAsksOf+documentDeletedAsk+`
 		order by a.id
@@ -482,7 +495,23 @@ func (s *server) restoreDocumentAsks(ctx context.Context, tx pgx.Tx, ledger *doc
 			}
 			closed = append(closed, ask)
 		}
-		return nil, s.deps.Docs.WriteDocumentAskStates(ctx, artifact.ID, closed, actor)
+		if err := s.deps.Docs.WriteDocumentAskStates(ctx, artifact.ID, closed, actor); err != nil {
+			return nil, err
+		}
+		eventOwner := ownerForArtifact(artifact)
+		appended := make([]*model.Event, 0, len(closed))
+		for _, ask := range closed {
+			payload := model.NewAskEventPayload(ask, model.ReferenceChanges{})
+			// The ask stayed closed, so this rewrite moves no Inbox row: name [] rather than
+			// leaving thread_logins absent.
+			payload.ThreadLogins = []string{}
+			event, err := s.queueEvent(ledger, eventOwner.event("ask.resolved", actor, payload))
+			if err != nil {
+				return nil, err
+			}
+			appended = append(appended, event)
+		}
+		return appended, nil
 	}
 	requests, others := splitRestoredAsks(withdrawn)
 	if err := docs.WriteRestoredAsks(ctx, tx, others); err != nil {

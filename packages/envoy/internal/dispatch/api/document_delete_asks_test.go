@@ -2,15 +2,21 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"log/slog"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -359,10 +365,10 @@ func TestTheRestoreOnAClosedIssueLeavesTheAsksToTheReopen(t *testing.T) {
 }
 
 // A close, then a delete, then a reopen: the close withdraws every ask, the delete makes the
-// deleted document's ask document_deleted with no event of its own, and the reopen opens the asks
-// of the other document and none of the deleted one's; an ask of the deleted document a close by
-// an earlier release left withdrawn stays closed too. The restore on the reopened issue opens the
-// deleted document's ask.
+// deleted document's asks document_deleted with ask.resolved events carrying thread_logins [],
+// and the reopen opens the asks of the other document and none of the deleted one's; an ask of
+// the deleted document a close by an earlier release left withdrawn stays closed too. The restore
+// on the reopened issue opens the deleted document's ask.
 func TestTheReopenOpensNoAskOfADeletedDocument(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -382,8 +388,8 @@ func TestTheReopenOpensNoAskOfADeletedDocument(t *testing.T) {
 
 	removedDocument(t, handler, design.ID)
 	requireDeleteWithdrawn(t, handler, designAsk, "design.md's ask, which the close withdrew", "design.md")
-	if after := askEventIDs(t, database, issue, "", "ask.resolved", ""); !slices.Equal(after, resolvedBefore) {
-		t.Fatalf("the delete of a closed issue's document appended ask.resolved for %v, want none", after[len(resolvedBefore):])
+	if after := askEventIDs(t, database, issue, "", "ask.resolved", "")[len(resolvedBefore):]; !slices.Equal(sorted(after), sorted([]string{designAsk, earlier})) {
+		t.Fatalf("the delete of a closed issue's document appended ask.resolved for %v, want %v", after, []string{designAsk, earlier})
 	}
 	withdrawByHand(t, database, earlier, issue)
 
@@ -483,5 +489,195 @@ func TestAnEditTypedBeforeTheDeleteComesBackWithTheRestore(t *testing.T) {
 	}
 	if !strings.Contains(latest, typed) {
 		t.Fatalf("design.md's latest version after the restore is\n%s\nwant it to hold the edit typed before the delete", latest)
+	}
+}
+
+// requireAskMatchesAtCut takes a cut after settling served, reads askID both live and at that cut
+// through GET /api/v1/asks/{id}, and fails the test unless the two answers agree in state and in
+// every field of resolution.
+func requireAskMatchesAtCut(t *testing.T, handler http.Handler, database *store.Store, served *server, askID, what string) model.Ask {
+	t.Helper()
+	settleServed(t, served)
+	cut := databaseCut(t, database)
+	live := readBlockAsk(t, handler, askID)
+	response := dispatchRequest(t, handler, http.MethodGet, withAsOf(t, "/api/v1/asks/"+askID, cut), nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("%s: GET /api/v1/asks/%s at cut %s: status=%d body=%s", what, askID, cut, response.Code, response.Body.String())
+	}
+	if named := response.Header().Get(contracts.DispatchAsOfHeader); named != cut.String() {
+		t.Fatalf("%s: %s = %q, want %s", what, contracts.DispatchAsOfHeader, named, cut)
+	}
+	atCut := decodeBody[struct {
+		Ask model.Ask `json:"ask"`
+	}](t, response).Ask
+	if atCut.State != live.State {
+		t.Fatalf("%s (ask %s): state at cut = %q, live = %q", what, askID, atCut.State, live.State)
+	}
+	if (atCut.Resolution == nil) != (live.Resolution == nil) {
+		t.Fatalf("%s (ask %s): resolution at cut = %+v, live = %+v", what, askID, atCut.Resolution, live.Resolution)
+	}
+	if atCut.Resolution != nil && live.Resolution != nil {
+		a, b := *atCut.Resolution, *live.Resolution
+		if a.Kind != b.Kind || a.Reason != b.Reason || a.DispatchWords != b.DispatchWords || !reflect.DeepEqual(a.Actor, b.Actor) || !a.At.Equal(b.At) {
+			t.Fatalf("%s (ask %s): resolution at cut = %+v, live = %+v", what, askID, a, b)
+		}
+	}
+	return live
+}
+
+// requireNewestResolvedThreadLoginsEmpty fails the test unless the newest ask.resolved event for
+// askID carries thread_logins as an explicit empty array ([]), naming nobody so the web refreshes
+// no other viewer's Inbox Replies rows.
+func requireNewestResolvedThreadLoginsEmpty(t *testing.T, database *store.Store, askID, what string) {
+	t.Helper()
+	var raw []byte
+	if err := database.Pool.QueryRow(context.Background(), `
+		select payload->'thread_logins' from events
+		where type = 'ask.resolved' and payload->>'id' = $1
+		order by id desc limit 1
+	`, askID).Scan(&raw); err != nil {
+		t.Fatalf("%s: read newest ask.resolved thread_logins for %s: %v", what, askID, err)
+	}
+	if len(raw) == 0 {
+		t.Fatalf("%s (ask %s): newest ask.resolved omits thread_logins, want []", what, askID)
+	}
+	var logins []string
+	if err := json.Unmarshal(raw, &logins); err != nil {
+		t.Fatalf("%s (ask %s): decode thread_logins %s: %v", what, askID, raw, err)
+	}
+	if logins == nil || len(logins) != 0 {
+		t.Fatalf("%s (ask %s): newest ask.resolved thread_logins = %#v, want []", what, askID, logins)
+	}
+}
+
+// Across every order of an issue's close, a document's delete and its restore on a closed issue,
+// the ask read at a cut after each write equals the live read in state and in every field of
+// resolution, for both a block ask and an approval request; and each rewrite of an already-closed
+// ask records thread_logins [] so no other viewer's Replies rows refresh.
+func TestAnAskReadAtACutMatchesTheLiveReadAcrossDeleteAndRestore(t *testing.T) {
+	t.Parallel()
+	setup := func(t *testing.T, project string) (http.Handler, *store.Store, *server, string, model.Artifact, string, string) {
+		t.Helper()
+		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+		issue := createInteractionIssue(t, handler, project, "As-of delete and restore asks", "The spec.\n").Key
+		design := uploadDocument(t, handler, "/api/v1/issues/"+issue, "design.md", documentOf("The design",
+			askBlockText("cut_q", "Which store keeps the cut records?"))).Artifact
+		awaitSettled(t, database, design.ID)
+		blockAsk := requireBlockAsk(t, handler, issue, design.ID, "cut_q")
+		approval := requestApproval(t, handler, design.ID).ID
+		// Give alice a Replies row on blockAsk's thread so an event naming thread logins would
+		// name her, proving the closed-to-closed rewrites carry [] instead.
+		createThreadComment(t, handler, issue, map[string]any{"body": "Noted.", "ask_id": blockAsk}, "alice")
+		return handler, database, served, issue, design, blockAsk, approval
+	}
+
+	t.Run("close then delete", func(t *testing.T) {
+		t.Parallel()
+		handler, database, served, issue, design, blockAsk, approval := setup(t, "CUDL")
+		closeArtifactIssue(t, handler, issue)
+		time.Sleep(5 * time.Millisecond)
+		if response := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+design.ID, nil, "bob"); response.Code != http.StatusNoContent {
+			t.Fatalf("delete design.md as bob: status=%d body=%s", response.Code, response.Body.String())
+		}
+		for _, ask := range []struct{ name, id string }{{"block ask", blockAsk}, {"approval request", approval}} {
+			got := requireAskMatchesAtCut(t, handler, database, served, ask.id, "after close then delete, "+ask.name)
+			if got.State != "resolved" || got.Resolution == nil || got.Resolution.Kind != model.AskResolutionDocumentDeleted || got.Resolution.Actor.ID != "bob" {
+				t.Fatalf("after close then delete, %s reads %s %+v, want document_deleted by bob", ask.name, got.State, got.Resolution)
+			}
+		}
+		requireNewestResolvedThreadLoginsEmpty(t, database, blockAsk, "after close then delete")
+	})
+
+	t.Run("delete then close then restore", func(t *testing.T) {
+		t.Parallel()
+		handler, database, served, issue, design, blockAsk, approval := setup(t, "DCLR")
+		removedDocument(t, handler, design.ID)
+		closeArtifactIssue(t, handler, issue)
+		time.Sleep(5 * time.Millisecond)
+		if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+design.ID+"/restores", nil, "bob"); response.Code != http.StatusOK {
+			t.Fatalf("restore design.md as bob: status=%d body=%s", response.Code, response.Body.String())
+		}
+		for _, ask := range []struct{ name, id string }{{"block ask", blockAsk}, {"approval request", approval}} {
+			got := requireAskMatchesAtCut(t, handler, database, served, ask.id, "after delete then close then restore, "+ask.name)
+			if got.State != "resolved" || got.Resolution == nil || got.Resolution.Kind != model.AskResolutionWithdrawn || got.Resolution.Reason != withdrawnReason(issue) || got.Resolution.Actor.ID != "bob" {
+				t.Fatalf("after delete then close then restore, %s reads %s %+v, want withdrawn by bob", ask.name, got.State, got.Resolution)
+			}
+		}
+		requireNewestResolvedThreadLoginsEmpty(t, database, blockAsk, "after delete then close then restore")
+	})
+
+	t.Run("close then delete then restore", func(t *testing.T) {
+		t.Parallel()
+		handler, database, served, issue, design, blockAsk, approval := setup(t, "CDRS")
+		closeArtifactIssue(t, handler, issue)
+		time.Sleep(5 * time.Millisecond)
+		if response := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+design.ID, nil, "bob"); response.Code != http.StatusNoContent {
+			t.Fatalf("delete design.md as bob: status=%d body=%s", response.Code, response.Body.String())
+		}
+		time.Sleep(5 * time.Millisecond)
+		if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+design.ID+"/restores", nil, "carol"); response.Code != http.StatusOK {
+			t.Fatalf("restore design.md as carol: status=%d body=%s", response.Code, response.Body.String())
+		}
+		for _, ask := range []struct{ name, id string }{{"block ask", blockAsk}, {"approval request", approval}} {
+			got := requireAskMatchesAtCut(t, handler, database, served, ask.id, "after close then delete then restore, "+ask.name)
+			if got.State != "resolved" || got.Resolution == nil || got.Resolution.Kind != model.AskResolutionWithdrawn || got.Resolution.Reason != withdrawnReason(issue) || got.Resolution.Actor.ID != "carol" {
+				t.Fatalf("after close then delete then restore, %s reads %s %+v, want withdrawn by carol", ask.name, got.State, got.Resolution)
+			}
+		}
+		requireNewestResolvedThreadLoginsEmpty(t, database, blockAsk, "after close then delete then restore")
+	})
+}
+
+// Restoring a document with a withdrawn block ask on a two-process fleet must not ask the other
+// room-sync member for a flush while holding the document's advisory lock, on an open issue or a
+// closed one: the restore joins the document's live write before taking the room lock, so no ERROR
+// line names a skipped flush and the restored block shows the ask's state as it now stands.
+func TestTheRestoreAsksNoRoomFlushUnderTheDocumentsLock(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault).
+	for _, test := range []struct {
+		name   string
+		closed bool
+	}{
+		{name: "on an open issue"},
+		{name: "on a closed issue", closed: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			logs := &storetest.LockedLog{}
+			logtest.SetDefault(t, slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
+			handler, database, deps := newTestServer(t, testServerOptions{})
+			documentService, ok := deps.Docs.(*docs.Service)
+			if !ok {
+				t.Fatalf("the test server's document service is %T, want *docs.Service", deps.Docs)
+			}
+			runDocumentRoomSync(t, database, documentService)
+			// The second envoy-dispatch process: its own pool and room sync, so it is a room-sync
+			// member of this database and every flush is asked of it.
+			second := storetest.SecondProcess(t, database)
+			other := docs.New(docs.Deps{Store: second, Identity: headerIdentity(second), Settle: time.Hour})
+			t.Cleanup(func() { _ = other.Shutdown(context.Background()) })
+			runDocumentRoomSync(t, second, other)
+
+			issue := createInteractionIssue(t, handler, "FLSH", "Restore with a second room-sync member", "The spec.\n").Key
+			design := uploadDocument(t, handler, "/api/v1/issues/"+issue, "design.md", documentOf("The design",
+				askBlockText("restore_q", "Which store keeps the restored records?"))).Artifact
+			awaitSettled(t, database, design.ID)
+			askID := requireBlockAsk(t, handler, issue, design.ID, "restore_q")
+			removedDocument(t, handler, design.ID)
+			if test.closed {
+				closeArtifactIssue(t, handler, issue)
+			}
+
+			restoredDocument(t, handler, design.ID)
+			if logged := logs.String(); strings.Contains(logged, "flush was asked for while holding") || strings.Contains(logged, skippedFlushLog) {
+				t.Fatalf("the restore asked for a room flush while holding the document's advisory lock:\n%s", logged)
+			}
+			if test.closed {
+				requireAskReads(t, handler, askID, "the block ask on the closed issue after the restore", "resolved", model.AskResolutionWithdrawn)
+				requireLiveText(t, handler, design.ID, `#restore_q urgency="med" multiple="false" state="resolved"`)
+				return
+			}
+			requireAskReads(t, handler, askID, "the block ask on the open issue after the restore", "open", "")
+			requireLiveText(t, handler, design.ID, `#restore_q urgency="med" multiple="false" state="open"`)
+		})
 	}
 }

@@ -59,9 +59,9 @@ func (s *server) removeArtifactV2(w http.ResponseWriter, r *http.Request) {
 //
 // Under both locks, and before the mark, the delete withdraws the document's asks: each open block
 // ask and each open approval request of it is resolved document_deleted with an ask.resolved, and
-// each ask its issue's close withdrew becomes document_deleted with no event of its own
-// (withdrawDocumentAsks), which the restore opens again; another document showing a copy of an
-// open block ask owes the settlement that opens the copy's own ask.
+// each ask its issue's close withdrew becomes document_deleted with an ask.resolved carrying no
+// thread logins (withdrawDocumentAsks), which the restore opens again; another document showing a
+// copy of an open block ask owes the settlement that opens the copy's own ask.
 //
 // The transaction runs in two phases (Docs.Join): the locks and the reads first, holding no
 // transaction id, then one batch of every write in the order made - the asks' resolutions and
@@ -150,18 +150,20 @@ func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, suppli
 // the settlement the document owes, appends artifact.restored with {artifact}, the document's row
 // as the restore leaves it with no versions and no approval, the shape artifact.removed carries,
 // and answers that document with its versions and its approval, as GET /api/v1/artifacts/{id}
-// reads it. The caller, the locks and their order are the delete's (deleteArtifactAs), and so is
-// the refusal of a file, an image and a file of an agent's conversation. A live document is
-// answered as it stands, with nothing written and no event appended, from the row read under the
-// owner's lock and before the room's.
+// reads it. The caller, the locks and their order (owner's lock, then the document's room) are
+// the delete's (deleteArtifactAs), and so is the refusal of a file, an image and a file of an
+// agent's conversation. A live document is answered as it stands, with nothing written and no
+// event appended, from the row read under the owner's lock and before the room's.
 //
-// Under both locks, it runs in two phases as the delete does. The clear of the mark is the first
-// write it queues, so every write after it in the batch reads the document live. The asks its
-// delete withdrew (document_deleted) open on an open issue and for a project document, as the
-// issue's reopen opens the asks its close withdrew, and become withdrawn on a closed issue, for
-// its reopen (restoreDocumentAsks); no other ask moves. The document's blocks are written as those
-// asks now stand in the read phase, from the stored document, since no room of a deleted document
-// loads (docs.Service.WriteDocumentAskStates). Then the document is marked owing a settlement,
+// It runs in two phases as the delete does. The clear of the mark is the first write it queues,
+// so every write after it in the batch reads the document live. The asks its delete withdrew
+// (document_deleted) open on an open issue and for a project document, as the issue's reopen
+// opens the asks its close withdrew, and become withdrawn on a closed issue, for its reopen
+// (restoreDocumentAsks); no other ask moves. The document's blocks are written as those asks now
+// stand in the read phase (docs.Service.WriteDocumentAskStates), before the route takes the
+// room's lock, since that live write asks the other processes to flush any room they hold before
+// it takes the writer slot and the document's advisory lock (docs/livewrite.go). The room's lock
+// follows, re-entered where that write took it. Then the document is marked owing a settlement,
 // which is armed once the restore commits (docs.Service.SettleRestoredDocument): the settlement
 // its pending row names runs, so an edit typed before the delete that no settlement saved is in
 // the document again, and its blocks and the copies it holds of other documents' asks show those
@@ -191,10 +193,6 @@ func (s *server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusOK, artifact)
 		return
 	}
-	if err := docs.LockDocumentRoom(ctx, tx, artifact.ID); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
 	if err := queueExec(ledger, `update artifacts set deleted_at = null, deleted_by = null where id = $1`, artifact.ID); err != nil {
@@ -205,6 +203,10 @@ func (s *server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
 	restored.DeletedAt, restored.DeletedBy = nil, nil
 	events, err := s.restoreDocumentAsks(documentCtx, tx, ledger, restored, open, actor)
 	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := docs.LockDocumentRoom(ctx, tx, artifact.ID); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
