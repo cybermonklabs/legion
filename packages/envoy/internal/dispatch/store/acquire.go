@@ -549,3 +549,25 @@ func BoundAcquires(config *pgxpool.Config, bound time.Duration) {
 	}
 	configurePool(config, name, bound)
 }
+
+// TraceStatements re-configures config, a copy of an open pool's configuration (Pool.Config), so a
+// pool opened from it sends each statement through tracer in place of the tracer the configuration
+// carried before, under the same pool name, its connections named as that pool's are (the
+// connection string's own application_name, which that pool's acquire tracer kept, before the
+// pool's own), with the same acquire bound. A configuration that carries no acquire tracer is named
+// and bounded as Open names and bounds the request pool (RequestsPool, defaultAcquireBound). It and
+// BoundAcquires each keep what the other set, so a test may call them in either order. Tests
+// outside this package trace a pool with it (storetest.Traced): the traced pool's acquires are
+// counted as the pool's are (Use, Stats), and each pool opened from its configuration carries its
+// own name.
+func TraceStatements(config *pgxpool.Config, tracer pgx.QueryTracer) {
+	name, bound := RequestsPool, defaultAcquireBound(RequestsPool)
+	if configured := acquireTracerOf(config.ConnConfig.Tracer); configured != nil {
+		// Once tracer has replaced the acquire tracer that kept it, configurePool reads the
+		// connection string's own name from application_name, so it goes back there first.
+		name, bound = configured.name, configured.bound
+		config.ConnConfig.RuntimeParams["application_name"] = configured.client
+	}
+	config.ConnConfig.Tracer = tracer
+	configurePool(config, name, bound)
+}

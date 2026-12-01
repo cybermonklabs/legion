@@ -375,19 +375,16 @@ func (p *statementPools) all() []string {
 
 // poolTracer is a pool tracer that records, in the statementPools a statement's context carries,
 // the pool of the connection the statement runs on, and records nothing for a statement whose
-// context carries none. The pool is the connection's application_name after its last slash,
-// dispatch-<pool>: what comes before a slash is the client's own name (store's applicationName),
-// and on a traced server that is dispatch-requests for every separate pool, since the request
-// pool's configuration carries the test's tracer in place of the acquire tracer that keeps the
-// client's name (storetest.Traced, store's configurePool). It sees the statements sent on their
-// own (pgx.QueryTracer), not those of a batch.
+// context carries none. The pool is the connection's application_name, dispatch-<pool> (store's
+// applicationName). It sees the statements sent on their own (pgx.QueryTracer), not those of a
+// batch.
 type poolTracer struct{}
 
 func (poolTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
 	if pools, marked := ctx.Value(statementPoolsKey{}).(*statementPools); marked {
 		name := conn.PgConn().ParameterStatus("application_name")
 		pools.mu.Lock()
-		pools.pools = append(pools.pools, name[strings.LastIndex(name, "/")+1:])
+		pools.pools = append(pools.pools, name)
 		pools.mu.Unlock()
 	}
 	return ctx

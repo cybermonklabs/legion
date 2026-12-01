@@ -434,9 +434,10 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	if options.tracer != nil {
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, options.tracer, nil)}
 	}
-	// After the tracer's pool: Traced replaces the configuration's tracer, so a request pool
-	// reopened from its configuration keeps the tracer beside its acquire bound (store.BoundAcquires
-	// composes the two), where the other order would drop the bound.
+	// The request pool reopened here is copied from the traced pool's configuration, so it sends
+	// its statements through the test's tracer too, beside its acquire bound: BoundAcquires bounds
+	// the pool's own acquire tracer, which carries the tracer Traced put in place
+	// (store.TraceStatements).
 	if options.requestPoolSize != 0 || options.acquireBound != 0 || options.dialRequestPool != nil {
 		database = storetest.Reopened(t, database, func(config *pgxpool.Config) {
 			if options.requestPoolSize != 0 {

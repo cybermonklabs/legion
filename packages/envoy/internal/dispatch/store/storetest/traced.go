@@ -55,15 +55,19 @@ func SingleConnection(t testing.TB, database *store.Store) *store.Store {
 }
 
 // Traced opens a pool on pool's database whose every statement tracer sees, with params set on
-// each of its connections, closed after t ends. The lease and listener connections opened from its
-// configuration (store.Pool.Leases, store.Pool.Listener) are traced too. Only the code under test
-// is given it, so everything tracer sees is that code's. pgx reports one query start per statement
-// sent on its own and one batch start per batch, whatever that batch holds, so a tracer that also
-// implements pgx.BatchTracer counts a read's round trips.
+// each of its connections, closed after t ends. tracer takes the place of the tracer pool's
+// configuration carried, and the pool keeps the rest of pool's (store.TraceStatements): its name,
+// its connections' application_name and its acquire tracer, so its acquires are counted and bounded
+// as pool's are. Every pool opened from its configuration - the separate pools (store.Pool.Leases,
+// store.Pool.Background and the rest) and the listener's (store.Pool.Listener) - is traced too, and
+// names its connections as its own. Only the code under test is given it, so everything tracer
+// sees is that code's. pgx reports one query start per statement sent on its own and one batch
+// start per batch, whatever that batch holds, so a tracer that also implements pgx.BatchTracer
+// counts a read's round trips.
 func Traced(t testing.TB, pool *store.Pool, tracer pgx.QueryTracer, params map[string]string) *store.Pool {
 	t.Helper()
 	return reopenedPool(t, pool, func(config *pgxpool.Config) {
-		config.ConnConfig.Tracer = tracer
+		store.TraceStatements(config, tracer)
 		for name, value := range params {
 			config.ConnConfig.RuntimeParams[name] = value
 		}

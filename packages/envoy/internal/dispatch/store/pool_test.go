@@ -1372,6 +1372,59 @@ func TestAConnectionStringsApplicationNameStaysBeforeEachPoolsName(t *testing.T)
 	}
 }
 
+// A pool opened from a configuration TraceStatements re-configured sends its statements through the
+// tracer it was given and stays the pool the configuration was copied from: its connections are
+// named as that pool's, a separate pool opened from it names its connections as its own, and its
+// acquires are counted (Use). A tracer assigned to the configuration's Tracer in place of the old
+// one would leave the pool no acquire tracer, so nothing would count its acquires, and a separate
+// pool opened from it would read the request pool's name as the connection string's own,
+// dispatch-requests/dispatch-<pool>.
+func TestATracedPoolKeepsItsNameAndItsAcquireTracer(t *testing.T) {
+	ctx := context.Background()
+	counting := &countingTracer{}
+	config := openTestStore(t).Pool.Config()
+	TraceStatements(config, counting)
+	opened, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("open the traced pool: %v", err)
+	}
+	traced := NewPool(opened)
+	t.Cleanup(traced.Close)
+	background, err := traced.Background()
+	if err != nil {
+		t.Fatalf("open the traced pool's background pool: %v", err)
+	}
+	for _, pool := range []struct {
+		name    string
+		acquire func(context.Context) (*pgxpool.Conn, error)
+	}{
+		{RequestsPool, traced.Acquire},
+		{BackgroundPool, background.Acquire},
+	} {
+		conn := holdOne(t, pool.acquire)
+		var got string
+		if err := conn.QueryRow(ctx, `select application_name from pg_stat_activity where pid = pg_backend_pid()`).Scan(&got); err != nil {
+			t.Fatalf("read the %s connection's application_name: %v", pool.name, err)
+		}
+		if want := applicationNamePrefix + pool.name; got != want {
+			t.Errorf("a %s connection of the traced pool is %q in pg_stat_activity, want %q", pool.name, got, want)
+		}
+	}
+
+	queries, before := counting.queries.Load(), traced.Use(RequestsPool)
+	var one int
+	if err := traced.QueryRow(ctx, "select 1").Scan(&one); err != nil {
+		t.Fatalf("query the traced pool: %v", err)
+	}
+	if counting.queries.Load() == queries {
+		t.Error("the tracer saw no statement of a query on the traced pool")
+	}
+	if after := traced.Use(RequestsPool); after.Finished != before.Finished+1 {
+		t.Errorf("a query on the traced pool moved its finished connections %d->%d, want up by one: the pool's acquire tracer counts each connection handed back",
+			before.Finished, after.Finished)
+	}
+}
+
 // holdOne takes one connection with acquire and holds it until the test ends.
 func holdOne(t *testing.T, acquire func(context.Context) (*pgxpool.Conn, error)) *pgxpool.Conn {
 	t.Helper()
