@@ -105,11 +105,13 @@ func TestTheCompactionQueueFoldsTheOldRowsOfADocumentItsWritesNoted(t *testing.T
 // it exactly when it is due: at least compactMinRows rows older than the tail after its first row,
 // or any row after its first older than compactMaxTailAge. A document that is not due keeps its
 // rows as stored, and is checked again when it will be. Each case loads a document of its own, so
-// the cases run beside each other on the one service.
+// the cases run beside each other on the one service. The service runs on a fake that nothing
+// moves: the queue checks a noted document at once and checks a compacted one again at once, so
+// no step the cases read waits on the clock, and no bound of a load on it ends.
 func TestTheCompactionQueueCompactsALoadedDocumentOnlyWhenItIsDue(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	service := newQueueTestService(t, database, nil)
+	service := newQueueTestService(t, database, clocktest.New(queueClockStart))
 	steps := quickCompactionQueue(service, 50*time.Millisecond)
 	loads := map[string]func(t *testing.T, artifactID string){
 		"a room load": func(t *testing.T, artifactID string) { liveTree(t, service, artifactID) },

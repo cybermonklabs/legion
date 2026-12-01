@@ -15,6 +15,7 @@ import (
 
 	ygws "github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -198,10 +199,11 @@ func forkReadsDocument() string {
 // write at a pause point (ArmLiveWritePause); a hook nothing arms changes nothing. Its rooms stay
 // resident for the test's run (holdRoomsResident): the browser's edit is applied to the room
 // directly, and a warm case forks the room it loaded, so a room ygo's idle sweep retired on a slow
-// run would fail the edit or fork the write cold.
+// run would fail the edit or fork the write cold. It runs on a held clock that nothing moves, so
+// no bound of the service's clock, a cold read's among them, ends a case's read or write.
 func newForkReadsRoom(t *testing.T) (*Service, string) {
 	t.Helper()
-	service, artifactID := newTestService(t)
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 	holdRoomsResident(t, service)
 	service.hooks = newTestHooks()
 	service.settle = time.Hour

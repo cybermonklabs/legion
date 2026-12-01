@@ -14,6 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -24,10 +26,17 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// blockIndexService is a document service whose settle delay is an hour, so no timer settles a
-// document during a test, on a database holding project CORE and its issues CORE-1, where the
-// documents live unless a test puts one on CORE-2, and CORE-2, which they cite.
+// blockIndexService is blockIndexServiceOnClock on the real clock.
 func blockIndexService(t *testing.T) (*store.Store, *Service) {
+	t.Helper()
+	return blockIndexServiceOnClock(t, nil)
+}
+
+// blockIndexServiceOnClock is a document service whose settle delay is an hour, so no timer
+// settles a document during a test, on a database holding project CORE and its issues CORE-1,
+// where the documents live unless a test puts one on CORE-2, and CORE-2, which they cite. It runs
+// on serviceClock (blockIndexProcessOnClock).
+func blockIndexServiceOnClock(t *testing.T, serviceClock clock.Clock) (*store.Store, *Service) {
 	t.Helper()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -38,20 +47,26 @@ func blockIndexService(t *testing.T) (*store.Store, *Service) {
 	`); err != nil {
 		t.Fatalf("seed project CORE: %v", err)
 	}
-	return database, blockIndexProcess(t, database, "")
+	return database, blockIndexProcessOnClock(t, database, "", serviceClock)
 }
 
-// blockIndexProcess is one process's document service on database, serving the build of commit
-// (the empty string: an unstamped build's), whose settle delay is an hour, so no timer settles a
-// document during a test. A test that builds a second one on the same database has a second
-// process of that build start beside the first, or after it.
+// blockIndexProcess is blockIndexProcessOnClock on the real clock.
 func blockIndexProcess(t *testing.T, database *store.Store, commit string) *Service {
 	t.Helper()
-	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, BuildCommit: commit})
+	return blockIndexProcessOnClock(t, database, commit, nil)
+}
+
+// blockIndexProcessOnClock is one process's document service on database, serving the build of
+// commit (the empty string: an unstamped build's), whose settle delay is an hour, so no timer
+// settles a document during a test. It runs on serviceClock (Deps.Clock): a nil clock is the real
+// clock. Every bound and timer that runs on the service's clock runs on serviceClock. A test that
+// builds a second one on the same database has a second process of that build start beside the
+// first, or after it.
+func blockIndexProcessOnClock(t *testing.T, database *store.Store, commit string, serviceClock clock.Clock) *Service {
+	t.Helper()
+	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, BuildCommit: commit, Clock: serviceClock})
 	testcleanup.Add(t, func() {
-		stop, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = service.Shutdown(stop)
+		_ = docstest.Shutdown(t, context.Background(), service)
 	})
 	return service
 }

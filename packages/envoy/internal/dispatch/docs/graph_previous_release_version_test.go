@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -68,7 +70,7 @@ const (
 // saw it.
 func TestAVersionThePreviousReleaseWritesAfterTheDrainReachesTheStore(t *testing.T) {
 	t.Parallel()
-	database, service := blockIndexService(t)
+	database, service := blockIndexServiceOnClock(t, clocktest.Held())
 	ctx := context.Background()
 
 	// The log holds an event before this build first boots, as every deployed database's log
@@ -241,7 +243,7 @@ func TestAVersionThePreviousReleaseWritesBeforeTheNextBuildStartsReachesTheStore
 // then serves alone, and its first tick must mark the document and drain it, and the tick after
 // that must read the one event written since, which names no document, and mark nothing.
 func requireAVersionWrittenWhileNoBuildOfThisCodeServesReachesTheStore(t *testing.T, started string) {
-	database, stopped := blockIndexService(t)
+	database, stopped := blockIndexServiceOnClock(t, clocktest.Held())
 	ctx := context.Background()
 
 	// The log holds an event before this build first boots, as every deployed database's log does.
@@ -299,7 +301,7 @@ func requireAVersionWrittenWhileNoBuildOfThisCodeServesReachesTheStore(t *testin
 		t.Fatalf("the census passes over the version the previous release indexed, so this test proves nothing")
 	}
 	previousStops()
-	process := blockIndexProcess(t, database, started)
+	process := blockIndexProcessOnClock(t, database, started, clocktest.Held())
 	registerProcess(t, database, started)
 
 	// The new process's first tick finds its build serving alone, reads from where its cursor
@@ -349,7 +351,7 @@ func requireAVersionWrittenWhileNoBuildOfThisCodeServesReachesTheStore(t *testin
 // then runs the first tick of a second build, which holds no row.
 func TestASecondBuildsFirstTickReadsNoEventBelowTheCursorAnotherBuildLeft(t *testing.T) {
 	t.Parallel()
-	database, first := blockIndexService(t)
+	database, first := blockIndexServiceOnClock(t, clocktest.Held())
 	const slug = "second"
 	document := backfilledDocument(t, database, first, slug)
 	horizon := recordedBackfillHorizon(t, database, first.markingRule)
@@ -372,7 +374,7 @@ func TestASecondBuildsFirstTickReadsNoEventBelowTheCursorAnotherBuildLeft(t *tes
 			cursor, horizon, between)
 	}
 
-	second := blockIndexProcess(t, database, nextBuildCommit)
+	second := blockIndexProcessOnClock(t, database, nextBuildCommit, clocktest.Held())
 	tick = awaitedBlockIndexTick(t, second)
 	if read := tick.Events - countEventsAfter(t, database, cursor); read != 0 {
 		t.Errorf("the first tick of a build with no cursor of its own read %d event(s) at or below the cursor %d another build left, want none",
@@ -404,7 +406,7 @@ func TestASecondBuildsFirstTickReadsNoEventBelowTheCursorAnotherBuildLeft(t *tes
 // recordBackfillHorizon writes one, since this package cannot run a backfill of another rule.
 func TestABuildOfANewerMarkingRuleReadsFromTheBackfillHorizon(t *testing.T) {
 	t.Parallel()
-	database, older := blockIndexService(t)
+	database, older := blockIndexServiceOnClock(t, clocktest.Held())
 	const slug = "newer"
 	document := backfilledDocument(t, database, older, slug)
 	newerRule := older.markingRule + 1
@@ -422,7 +424,7 @@ func TestABuildOfANewerMarkingRuleReadsFromTheBackfillHorizon(t *testing.T) {
 	}
 	oweTheNewerRule(t, database, document)
 
-	newer := markingRuleBuild(t, database, nextBuildCommit, newerRule)
+	newer := markingRuleBuildOnClock(t, database, nextBuildCommit, newerRule, clocktest.Held())
 	tick = awaitedBlockIndexTick(t, newer)
 	if started := tickStart(t, database, tick); started != horizon {
 		t.Errorf("the first tick of a build of marking rule %d started at %d, the cursor a build of rule %d left, want the backfill's horizon %d",
@@ -445,7 +447,7 @@ func TestABuildOfANewerMarkingRuleReadsFromTheBackfillHorizon(t *testing.T) {
 // its backfill's horizon stand as in TestABuildOfANewerMarkingRuleReadsFromTheBackfillHorizon.
 func TestAHigherRuleStartsAtItsOwnHorizonAboveALowerRulesBackfill(t *testing.T) {
 	t.Parallel()
-	database, lower := blockIndexService(t)
+	database, lower := blockIndexServiceOnClock(t, clocktest.Held())
 	ctx := context.Background()
 	appendIssueEvent(t, database)
 	const slug = "between"
@@ -468,7 +470,7 @@ func TestAHigherRuleStartsAtItsOwnHorizonAboveALowerRulesBackfill(t *testing.T) 
 	}
 	oweTheNewerRule(t, database, document)
 
-	higher := markingRuleBuild(t, database, nextBuildCommit, higherRule)
+	higher := markingRuleBuildOnClock(t, database, nextBuildCommit, higherRule, clocktest.Held())
 	tick := awaitedBlockIndexTick(t, higher)
 	if started := tickStart(t, database, tick); started != higherHorizon {
 		t.Errorf("the first tick of a build of marking rule %d started at %d, want its own rule's horizon %d",
@@ -511,12 +513,18 @@ func TestABuildWithOnlyALowerRulesHorizonStartsAtItsSafeHorizon(t *testing.T) {
 	}
 }
 
-// markingRuleBuild is one process's document service on database, serving the build of commit,
-// that applies the block index's marking rule rule (Service.markingRule): a build of another rule
-// than this one's, beside it.
+// markingRuleBuild is markingRuleBuildOnClock on the real clock.
 func markingRuleBuild(t *testing.T, database *store.Store, commit string, rule int) *Service {
 	t.Helper()
-	service := blockIndexProcess(t, database, commit)
+	return markingRuleBuildOnClock(t, database, commit, rule, nil)
+}
+
+// markingRuleBuildOnClock is one process's document service on database, serving the build of
+// commit, that applies the block index's marking rule rule (Service.markingRule): a build of
+// another rule than this one's, beside it. It runs on serviceClock (blockIndexProcessOnClock).
+func markingRuleBuildOnClock(t *testing.T, database *store.Store, commit string, rule int, serviceClock clock.Clock) *Service {
+	t.Helper()
+	service := blockIndexProcessOnClock(t, database, commit, serviceClock)
 	service.markingRule = rule
 	return service
 }
@@ -658,7 +666,7 @@ func blockRowOf(t *testing.T, database *store.Store, document string) blockRowSt
 // runs between that release's version and its leaving.
 func TestAVersionThePreviousReleaseWritesThatOnlyDropsABlockReachesTheStore(t *testing.T) {
 	t.Parallel()
-	database, service := blockIndexService(t)
+	database, service := blockIndexServiceOnClock(t, clocktest.Held())
 	ctx := context.Background()
 
 	appendIssueEvent(t, database)
