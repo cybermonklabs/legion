@@ -57,14 +57,20 @@ func TestCarryIgnoresTheCallersGitConfig(t *testing.T) {
 		t.Fatalf("the isolated carry did not carry clean:\n%s", o)
 	}
 	hostile := history(t)
-	scratch := t.TempDir()
-	attributes := filepath.Join(scratch, "hostile.attributes")
-	config := filepath.Join(scratch, "hostile.gitconfig")
-	testrepo.Write(t, scratch, map[string]string{
+	// The person's own global configuration, read from $HOME as git reads it by default: the
+	// caller's GIT_CONFIG_GLOBAL is unset, so only the carry's own setting keeps it out.
+	home := t.TempDir()
+	attributes := filepath.Join(home, "hostile.attributes")
+	testrepo.Write(t, home, map[string]string{
 		"hostile.attributes": "* merge=evil\n",
-		"hostile.gitconfig":  "[core]\n\tattributesFile = " + attributes + "\n[merge \"evil\"]\n\tdriver = false\n",
+		".gitconfig":         "[core]\n\tattributesFile = " + attributes + "\n[merge \"evil\"]\n\tdriver = false\n",
 	})
-	t.Setenv("GIT_CONFIG_GLOBAL", config)
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("GIT_CONFIG_GLOBAL", "")
+	if err := os.Unsetenv("GIT_CONFIG_GLOBAL"); err != nil {
+		t.Fatal(err)
+	}
 	if out, err := testrepo.Try(hostile.dir, "git", "merge-tree", "--write-tree", hostile.head, hostile.upstream); err == nil {
 		t.Fatalf("plain git merge-tree merged clean under the hostile configuration, so it changes nothing here:\n%s", out)
 	}
