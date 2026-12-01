@@ -922,6 +922,24 @@ func (r *Runtime) awaitNotRunning(ctx context.Context, pane string, inc incarnat
 	}
 }
 
+// verifiedConn checks that pane still runs the recorded process and returns the claim's worker
+// stream connection: the one check shared by requests the daemon asks the pane's shim for
+// (AdoptWorkingCopy, StartAtBranch).
+func (r *Runtime) verifiedConn(ctx context.Context, loc runtime.Locator, pane string, inc incarnation) (runtime.Conn, error) {
+	v, err := r.verifyPane(ctx, pane, inc)
+	if err != nil {
+		return nil, err
+	}
+	if !v.verified() {
+		return nil, errors.New(describeVerdict(pane, inc, v))
+	}
+	conn, ok := r.conns.Conn(loc.Claim)
+	if !ok {
+		return nil, errors.New("the claim has no connection to ask over")
+	}
+	return conn, nil
+}
+
 // AdoptWorkingCopy has the agent's shim set the author of its working copy — the shared
 // `jj metaedit --update-author` run in the pane's own workspace — over the claim's connection,
 // bounded by the adoption timeout. The recorded process must still verify: the connection is its.
@@ -930,19 +948,32 @@ func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id 
 	if err != nil {
 		return err
 	}
-	v, err := r.verifyPane(ctx, pane, inc)
+	conn, err := r.verifiedConn(ctx, loc, pane, inc)
 	if err != nil {
 		return fmt.Errorf("adopt %s's working copy: %w", loc.Claim, err)
-	}
-	if !v.verified() {
-		return fmt.Errorf("adopt %s's working copy: %s", loc.Claim, describeVerdict(pane, inc, v))
-	}
-	conn, ok := r.conns.Conn(loc.Claim)
-	if !ok {
-		return fmt.Errorf("adopt %s's working copy: the claim has no connection to ask over", loc.Claim)
 	}
 	if err := conn.AdoptWorkingCopy(ctx, id, r.adoptTimeout); err != nil {
 		return fmt.Errorf("adopt %s's working copy for %s <%s>: %w", loc.Claim, id.Name, id.Email, err)
 	}
 	return nil
+}
+
+// StartAtBranch has the agent's shim start the working copy of the pane's own workspace at the
+// issue's branch (workspace.StartAtBranch, which the shim runs) over the claim's connection,
+// bounded by runtime.StartAtBranchTimeout. The recorded process must still verify, as for an
+// adoption: the connection is its.
+func (r *Runtime) StartAtBranch(ctx context.Context, loc runtime.Locator, at runtime.StartAt) (runtime.StartedAt, error) {
+	pane, inc, err := r.paneOf(loc)
+	if err != nil {
+		return runtime.StartedAt{}, err
+	}
+	conn, err := r.verifiedConn(ctx, loc, pane, inc)
+	if err != nil {
+		return runtime.StartedAt{}, fmt.Errorf("start %s's working copy at %s: %w", loc.Claim, at.Bookmark, err)
+	}
+	started, err := conn.StartAtBranch(ctx, at, runtime.StartAtBranchTimeout)
+	if err != nil {
+		return runtime.StartedAt{}, fmt.Errorf("start %s's working copy at %s: %w", loc.Claim, at.Bookmark, err)
+	}
+	return started, nil
 }

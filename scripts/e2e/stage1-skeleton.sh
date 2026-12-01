@@ -498,8 +498,8 @@ jq -e '.settings.review_round_cap == 5
 }
 # The configured P0 bound (INFRA-5636, C3): `legion state`'s `P0:` line names 3 as the bound in
 # force and in legion.yaml with none set while the daemon runs, and `legion project set-p0-bound
-# --bound 0` is refused by the daemon: it exits 1, not a CLI usage exit 2, with the daemon's 400 on
-# stderr, and the same set on the operator route is answered 400 INVALID_P0_BOUND below. Stage 1's
+# --bound 0` is refused by the daemon: it exits 1, not a CLI usage exit 2, with the daemon's
+# `400 Bad Request (INVALID_P0_BOUND)` on stderr. Stage 1's
 # daemon has no dispatch_url, so it runs no workflow and refuses every valid live change
 # P0_BOUND_UNAVAILABLE, and a bound of no whole number from 1 to 2147483647 INVALID_P0_BOUND first;
 # this step proves the configured bound and the floor of 1 on the real binary, so it reads the part
@@ -516,18 +516,8 @@ p0_rc=0
   --bound 0 --reason "stage 1 floor check" >"$work/p0-bound-out.log" 2>"$work/p0-bound-err.log" || p0_rc=$?
 [ "$p0_rc" = 1 ] ||
   fail "legion project set-p0-bound --bound 0 exited $p0_rc, want 1 (stderr: $(cat "$work/p0-bound-err.log"))"
-grep -q '400' "$work/p0-bound-err.log" ||
-  fail "legion project set-p0-bound --bound 0 stderr did not name the daemon's 400: $(cat "$work/p0-bound-err.log")"
-# The CLI prints the refusal's sentence without its code; read the code off the same operator route
-# with the bearer in a 0600 curl config file, never on curl's command line.
-(umask 077 && printf 'header = "Authorization: Bearer %s"\n' "$(<"$work/operator-token")" >"$work/p0-bound-curl.cfg")
-p0_http=$(curl -sS -K "$work/p0-bound-curl.cfg" -o "$work/p0-bound-refusal.json" -w '%{http_code}' \
-  -H 'Content-Type: application/json' -X POST \
-  -d '{"bound":0,"reason":"stage 1 floor check"}' \
-  "http://127.0.0.1:$port/legion/v1/operator/project/p0-bound")
-if [ "$p0_http" != 400 ] || ! jq -e '.code == "INVALID_P0_BOUND"' "$work/p0-bound-refusal.json" >/dev/null; then
-  fail "POST /legion/v1/operator/project/p0-bound with bound 0 answered $p0_http $(cat "$work/p0-bound-refusal.json"), want 400 INVALID_P0_BOUND"
-fi
+grep -qF 'the daemon answered 400 Bad Request (INVALID_P0_BOUND): ' "$work/p0-bound-err.log" ||
+  fail "legion project set-p0-bound --bound 0 stderr did not name the daemon's 400 INVALID_P0_BOUND: $(cat "$work/p0-bound-err.log")"
 "$work/legion" legions --json |
   jq -e --arg p "$project" --argjson port "$port" 'map(select(.team == $p and .port == $port)) | length == 1' || {
   echo "the legions registry does not carry exactly one entry for $project on $port"

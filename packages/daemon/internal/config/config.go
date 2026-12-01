@@ -12,10 +12,10 @@
 // Load reads the file and nothing it names: a path key (`instructions`, `private_name_rules_file`,
 // `envoy_token_file`, `nats_nkey_seed_file`, `nats_daemon_nkey_seed_file`,
 // `nats_daemon_service_token_file`, `operator_token_file`, `hooks[].prompt_file`,
-// `runtime.kubernetes.kubeconfig`) is resolved
+// `roles.<name>.prompt_file`, `runtime.kubernetes.kubeconfig`) is resolved
 // against the file's directory and kept as a path. What sits at that path is read at boot, by
-// ReadSecretPointer, Config.ReadInstructions, ReadHookPrompt, the daemon's read of the
-// private-name rule file (internal/daemon's launchSecrets), and the runtime's client, so a
+// ReadSecretPointer, Config.ReadInstructions, ReadHookPrompt, ReadRolePrompt, the daemon's read of
+// the private-name rule file (internal/daemon's launchSecrets), and the runtime's client, so a
 // configuration loads on a machine that has none of the files it names; `legion config check`
 // then reads them as boot does (daemon.CheckStart). The daemon reads an instructions file again
 // at each launch, so an edit of one needs no restart.
@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shim"
@@ -312,6 +313,12 @@ type Config struct {
 	ControllerSessionMaxAge time.Duration
 	// Capabilities is the `capabilities` block; the zero value with none.
 	Capabilities Capabilities
+	// Roles is `roles`: the roles the deployment defines of its own, in the file's order, each
+	// with its type, prompt file, model and GitHub App (Role); nil while the file defines none.
+	Roles []Role
+	// RoleTypes is `role_types`: the types of a step the deployment adds to Legion's five, in the
+	// file's order; nil while the file names none.
+	RoleTypes []plan.Type
 	// WorkerBackends is `worker_backends`: the phase-worker roles that run on a backend other than
 	// Oh My Pi, by role; a role it leaves out runs on Oh My Pi (BackendFor).
 	WorkerBackends map[claim.Role]runtime.Backend
@@ -542,6 +549,8 @@ type fileConfig struct {
 	Capabilities             *Capabilities
 	Durations                map[string]int
 	Counts                   map[string]int
+	Roles                    []Role
+	RoleTypes                []plan.Type
 	WorkerBackends           map[claim.Role]runtime.Backend
 	RoleConfigFiles          map[claim.Role][]string
 	WorkerStallBackstops     map[claim.Role]time.Duration
@@ -773,8 +782,8 @@ var pathWord = regexp.MustCompile(`^[a-z0-9._/-]+$`)
 // control character goes with them, and its refusal names its key alone. A key whose own grammar
 // a path must fit (a clean absolute path, cleanAbsolutePath) names no path that falls outside that
 // grammar, whatever its shape; pathShape is for the keys whose path the reader holds to no
-// grammar, read only once the file is loaded: `instructions` (readDeploymentInstructions) and a
-// hook's `prompt_file` (ReadHookPrompt).
+// grammar, read only once the file is loaded: `instructions` (readDeploymentInstructions), a
+// hook's `prompt_file` (ReadHookPrompt) and a role's `prompt_file` (ReadRolePrompt).
 func pathShape(path string) bool {
 	return pathWord.MatchString(path) && !tokenShaped(path)
 }
@@ -1655,6 +1664,9 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := resolveStage3(file, configDir, &cfg); err != nil {
 		return Config{}, err
 	}
+	if err := resolveRoles(file, configDir, &cfg); err != nil {
+		return Config{}, err
+	}
 	if err := resolveControllerLaunch(file, &cfg); err != nil {
 		return Config{}, err
 	}
@@ -1695,6 +1707,10 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		return Config{}, err
 	}
 	cfg.Hooks = settleHooks(file.Hooks, configDir)
+	// Every key whose names it judges is set by now.
+	if err := checkDeploymentRoleKeys(cfg); err != nil {
+		return Config{}, err
+	}
 	if cfg.Runtime.Name == "kubernetes" {
 		if err := checkPodReachable(cfg); err != nil {
 			return Config{}, err
