@@ -2,13 +2,16 @@
 // of the spec): the reads of GitHub a result is judged by, each held for the life of the process
 // (Reads), which are the check run a job's run names (Reads.CheckRun), what the spec files at a
 // commit hold (Reads.FilesAt) and whether the workflow file a job ran shows a check run to be a run
-// of a check's job (Reads.JobOfCheckRun); what a result keeps of what the job observed
+// of a check's job (Reads.JobOfCheckRun); whether a run's repository is its project's default
+// repository (IsProjectsDefaultRepository); what a result keeps of what the job observed
 // (CutObserved); the one writer of spec_check_results (Insert), which writes each result with the
-// recorder its row names; and the record of Dispatch's own reads of CI-results runs, one for each
-// run and attempt, with the results each read wrote or its refusal (ReadOf, RecordRead,
-// RefuseRead, reads.go). The results route, POST /api/v1/projects/{key}/results (package api's
-// spec_results.go), judges and writes a CI job's result by it. Each result is a new row of
-// spec_check_results, which nothing updates or deletes.
+// recorder its row names, and its read (Results); and the record of Dispatch's own reads of
+// CI-results runs, one for each run and attempt, with the results each read wrote or its refusal
+// (ReadOf, RecordRead, RefuseRead, reads.go). The results route, POST
+// /api/v1/projects/{key}/results (package api's spec_results.go), judges and writes a CI job's
+// result by it, and so does Dispatch's read of a CI-results run (package delivery's
+// ci_results.go). Each result is a new row of spec_check_results, which nothing updates or
+// deletes.
 package specresults
 
 import (
@@ -16,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 )
 
@@ -44,12 +49,13 @@ const (
 )
 
 // CheckFacts is what a recorder reads of one check of the spec files at a commit: its procedure
-// digest, and its test part, empty for a check with none.
+// digest, its procedure (program, query or agent), and its test part, empty for a check with none.
 type CheckFacts struct {
-	Digest   string `json:"digest"`
-	Runner   string `json:"runner"`
-	Selector string `json:"selector"`
-	Job      string `json:"job"`
+	Digest    string `json:"digest"`
+	Procedure string `json:"procedure"`
+	Runner    string `json:"runner"`
+	Selector  string `json:"selector"`
+	Job       string `json:"job"`
 }
 
 // Files is what a recorder reads of the spec files at a commit: how many problems the graph
@@ -61,6 +67,24 @@ type Files struct {
 	Problems int                   `json:"problems,omitempty"`
 	First    string                `json:"first,omitempty"`
 	Checks   map[string]CheckFacts `json:"checks,omitempty"`
+}
+
+// Tree is the checks of files as a specgraph.Tree that holds checks alone, sorted by id as a
+// tree's checks are, each with what a planner of a job's report reads of it
+// (specreport.PlanReports): its id, its procedure and its test part, none for a check whose facts
+// name no runner, selector or job, since the graph logic refuses a program check's test part that
+// names no runner or no selector.
+func (files Files) Tree() specgraph.Tree {
+	tree := specgraph.Tree{Checks: make([]specgraph.Check, 0, len(files.Checks))}
+	for _, id := range slices.Sorted(maps.Keys(files.Checks)) {
+		facts := files.Checks[id]
+		check := specgraph.Check{ID: id, Procedure: specgraph.Procedure(facts.Procedure)}
+		if facts.Runner != "" || facts.Selector != "" || facts.Job != "" {
+			check.Test = &specgraph.Test{Runner: facts.Runner, Selector: facts.Selector, Job: facts.Job}
+		}
+		tree.Checks = append(tree.Checks, check)
+	}
+	return tree
 }
 
 // workflowJobs is what a recorder reads of a workflow file at a commit: the name GitHub gives the
@@ -243,7 +267,7 @@ func judgeSpecFiles(read map[string][]byte) Files {
 	}
 	files := Files{Checks: make(map[string]CheckFacts, len(tree.Checks))}
 	for _, check := range tree.Checks {
-		facts := CheckFacts{Digest: check.Digest()}
+		facts := CheckFacts{Digest: check.Digest(), Procedure: string(check.Procedure)}
 		if check.Test != nil {
 			facts.Runner, facts.Selector, facts.Job = check.Test.Runner, check.Test.Selector, check.Test.Job
 		}
@@ -273,7 +297,8 @@ func (e *WorkflowReadError) Error() string { return "read " + e.What + ": " + e.
 func (e *WorkflowReadError) Unwrap() error { return e.Err }
 
 // JobOfCheckRun is the job and the leg that checkRun ran, checkRun being the check run of run (to
-// the results route, the run of the result's token) and reader the reader of run's repository,
+// the results route, the run of the result's token; to Dispatch's read of a CI-results run, the
+// run read, delivery.CIResults) and reader the reader of run's repository,
 // where the workflow file the job ran shows that job to be the one check names (check being the
 // facts the files give the check of that id), or the refusal: a *NotThisJobError saying why, or a
 // *WorkflowReadError for the file. That file is the run's workflow at run.JobWorkflowSHA, the
@@ -299,8 +324,8 @@ func (c *Reads) JobOfCheckRun(ctx context.Context, reader *Repository, run oauth
 			checkNames = fmt.Sprintf("names the job %q", check.Job)
 		}
 		return "", "", &NotThisJobError{Words: fmt.Sprintf(
-			"check %s %s, and this token's job is %q (check run %d): a job writes results only for the checks that name it",
-			id, checkNames, checkRun.Name, run.CheckRun)}
+			"check %s %s, and the run's check run %d is named %q: a job writes results only for the checks that name it",
+			id, checkNames, run.CheckRun, checkRun.Name)}
 	}
 	jobs, err := c.workflowAt(ctx, reader, run.JobWorkflowSHA, run.Workflow)
 	if err != nil {
@@ -330,7 +355,7 @@ func (c *Reads) JobOfCheckRun(ctx context.Context, reader *Repository, run oauth
 		}
 		if refusal == nil {
 			refusal = &NotThisJobError{Words: fmt.Sprintf(
-				"check %s names the job %q, and this token's check run %d is named %s, %s: a job writes results only for the checks that name it",
+				"check %s names the job %q, and the run's check run %d is named %s, %s: a job writes results only for the checks that name it",
 				id, check.Job, run.CheckRun, reading.of(checkRun.Name), why)}
 		}
 	}
@@ -661,4 +686,63 @@ func Insert(ctx context.Context, q RowQueryer, row Row) (model.SpecCheckResult, 
 	}
 	result.Kind = model.SpecCheckResultKindRun
 	return result, nil
+}
+
+// IsProjectsDefaultRepository answers whether repository, the repository GitHub names a run by,
+// is the default repository of project (projects.default_repo), the one repository Dispatch gives
+// a project: a project has one or none (package api's project_default_repository.go), so a project
+// with none is the project of no run. The stored default is read under the name its repository is
+// called today (refs.CanonicalRepoSQL over the column and renames, the pairs the boot read), as PUT
+// /api/v1/projects/{key}/default-repository stores the default, so a default that a build before
+// this one stored under a name its repository was renamed away from is still the run's
+// repository. The run's repository is compared as GitHub names it, in the broker's token of the
+// run or in GitHub's answer for the run, and never renamed: GitHub names a renamed repository's
+// runs by its new name, so a run named by an old name is a run of a repository made under that
+// name since the rename, which is not the project's. GitHub spells a repository as its owner does
+// and Dispatch stores the default lowercased, so both sides are compared lowercased, as every
+// comparison of a repository is. The results route asks it of the run its token names, and
+// Dispatch's read of a CI-results run of the run GitHub serves.
+func IsProjectsDefaultRepository(ctx context.Context, q RowQueryer, renames refs.Renames, project, repository string) (bool, error) {
+	var isDefault bool
+	if err := q.QueryRow(ctx, `
+		select exists (select 1 from projects where key = $1 and lower(`+refs.CanonicalRepoSQL(renames, "default_repo")+`) = lower($2))`,
+		project, repository).Scan(&isDefault); err != nil {
+		return false, fmt.Errorf("read whether %s is the default repository of %s: %w", repository, project, err)
+	}
+	return isDefault, nil
+}
+
+// Queryer is what Results reads rows through: a transaction (pgx.Tx) or a pool.
+type Queryer interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+// Results is the results read, GET /api/v1/projects/{key}/results's: every stored result of
+// project at commit, of check alone where check is not empty, newest first by record number, each
+// as Insert answered it.
+func Results(ctx context.Context, q Queryer, project, commit, check string) ([]model.SpecCheckResult, error) {
+	rows, err := q.Query(ctx, `
+		select id::text, seq, attestation from spec_check_results
+		where project_key = $1 and commit_sha = $2 and ($3 = '' or check_id = $3)
+		order by seq desc`, project, commit, check)
+	if err != nil {
+		return nil, fmt.Errorf("read spec check results: %w", err)
+	}
+	defer rows.Close()
+	results := []model.SpecCheckResult{}
+	for rows.Next() {
+		result := model.SpecCheckResult{Kind: model.SpecCheckResultKindRun}
+		var stored []byte
+		if err := rows.Scan(&result.ID, &result.Seq, &stored); err != nil {
+			return nil, fmt.Errorf("read a spec check result: %w", err)
+		}
+		if err := json.Unmarshal(stored, &result.Attestation); err != nil {
+			return nil, fmt.Errorf("decode a stored spec check result: %w", err)
+		}
+		results = append(results, result)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read spec check results: %w", err)
+	}
+	return results, nil
 }
