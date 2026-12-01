@@ -157,7 +157,8 @@ func keys(m map[string][]byte) []string {
 
 // The tool's own git never prompts: no terminal prompt for a credential, and no graphical askpass
 // for ssh (each git runs in a session of its own, so ssh has no terminal to prompt on). The ssh
-// it runs is the person's own: a core.sshCommand in their configuration is the one a fetch runs.
+// it runs is the person's own: a core.sshCommand in their global configuration is the one a fetch
+// runs.
 func TestGitNeverPromptsAndRunsThePersonsSSH(t *testing.T) {
 	for _, name := range []string{"GIT_SSH_COMMAND", "GIT_SSH"} {
 		if old, ok := os.LookupEnv(name); ok {

@@ -441,19 +441,13 @@ func TestOverlayMakesAnUnmatchedToolSetupAPreparation(t *testing.T) {
 	marked := routerWorkflow + "  lint:\n    needs: changes\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Lint\n        run: echo lint\n"
 	bare := strings.ReplaceAll(routerWorkflow, "      # prepush: prepare\n", "") + "  vet:\n    needs: changes\n    runs-on: x\n    steps:\n      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff\n      - name: Vet\n        run: go vet ./...\n"
 	_, markedPlan := fixture(t, map[string]string{".github/workflows/ci.yaml": marked})
-	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, ".github", "workflows", "ci.yaml"), []byte(bare), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	dir := tree(t, map[string]string{".github/workflows/ci.yaml": bare})
 	var unclassified []string
 	plan, err := overlayLoader(markedPlan, &unclassified)(context.Background(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := findStep(plan.Steps, ".github/workflows/ci.yaml", "vet", "")
+	var s *run.Step
 	for _, st := range plan.Steps {
 		if st.Job == "vet" && st.Uses != "" {
 			s = st
@@ -474,13 +468,7 @@ func TestOverlayMakesAnUnmatchedTransportOutOfScope(t *testing.T) {
 	marked := routerWorkflow + "  lint:\n    needs: changes\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Lint\n        run: echo lint\n"
 	bare := strings.ReplaceAll(routerWorkflow, "      # prepush: prepare\n", "") + "  build:\n    needs: changes\n    runs-on: x\n    steps:\n      - name: Cache the previous build\n        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809\n        with:\n          path: x\n          key: k\n"
 	_, markedPlan := fixture(t, map[string]string{".github/workflows/ci.yaml": marked})
-	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, ".github", "workflows", "ci.yaml"), []byte(bare), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	dir := tree(t, map[string]string{".github/workflows/ci.yaml": bare})
 	var unclassified []string
 	plan, err := overlayLoader(markedPlan, &unclassified)(context.Background(), dir)
 	if err != nil {
@@ -499,13 +487,7 @@ func TestOverlayMatchesAMovedStepByItsJobAndName(t *testing.T) {
 	called := "on:\n  workflow_call:\njobs:\n  lint:\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Check the rule\n        run: echo new\n"
 	_, markedPlan := fixture(t, map[string]string{".github/workflows/ci.yaml": marked, ".github/workflows/ci-job-lint.yaml": called})
 	bare := strings.ReplaceAll(routerWorkflow, "      # prepush: prepare\n", "") + "  lint:\n    needs: changes\n    runs-on: x\n    steps:\n      - name: Check the rule\n        run: echo old\n"
-	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, ".github", "workflows", "ci.yaml"), []byte(bare), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	dir := tree(t, map[string]string{".github/workflows/ci.yaml": bare})
 	var unclassified []string
 	plan, err := overlayLoader(markedPlan, &unclassified)(context.Background(), dir)
 	if err != nil {
@@ -524,13 +506,7 @@ func TestOverlayMatchesAMovedUnnamedStepByWhatItRuns(t *testing.T) {
 	called := "on:\n  workflow_call:\njobs:\n  lint:\n    runs-on: x\n    steps:\n      # prepush: prepare\n      - run: bun install --frozen-lockfile\n      # prepush: check\n      - name: Lint\n        run: echo lint\n"
 	_, markedPlan := fixture(t, map[string]string{".github/workflows/ci.yaml": marked, ".github/workflows/ci-job-lint.yaml": called})
 	bare := strings.ReplaceAll(routerWorkflow, "      # prepush: prepare\n", "") + "  lint:\n    needs: changes\n    runs-on: x\n    steps:\n      - run: bun install --frozen-lockfile\n"
-	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, ".github", "workflows", "ci.yaml"), []byte(bare), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	dir := tree(t, map[string]string{".github/workflows/ci.yaml": bare})
 	var unclassified []string
 	plan, err := overlayLoader(markedPlan, &unclassified)(context.Background(), dir)
 	if err != nil {
@@ -552,13 +528,7 @@ func TestOverlayTakesAnUnmatchedStepsClassFromTheCensus(t *testing.T) {
 	marked := routerWorkflow + "  lint:\n    needs: changes\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Lint\n        run: echo lint\n"
 	bare := strings.ReplaceAll(routerWorkflow, "      # prepush: prepare\n", "") + "  lint:\n    needs: changes\n    runs-on: x\n    steps:\n      - name: Gone since\n        run: echo old\n      - name: Not in the census\n        run: echo other\n"
 	_, markedPlan := fixture(t, map[string]string{".github/workflows/ci.yaml": marked})
-	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, ".github", "workflows", "ci.yaml"), []byte(bare), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	dir := tree(t, map[string]string{".github/workflows/ci.yaml": bare})
 	gone := &run.Step{File: ".github/workflows/ci.yaml", Job: "lint", Run: "echo old"}
 	census := map[string]run.Marker{censusKey(gone): {Class: run.ClassCheck}}
 	var unclassified []string

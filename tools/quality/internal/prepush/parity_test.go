@@ -213,9 +213,8 @@ func TestLabelsAtReplaysTheEventsBeforeTheRun(t *testing.T) {
 	}
 }
 
-// A run whose changes job checked nothing out (before it did, the paths filter read the change
-// through GitHub's API) names its merge in another job's log: the merge is read from the first
-// job, changes first, whose log holds it.
+// A run whose changes job checked nothing out names its merge in another job's log: the merge is
+// read from the first job, changes first, whose log holds it.
 func TestReadMergeTargetReadsAnyCheckedOutJob(t *testing.T) {
 	head, target := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	gh := fakeGH(t, map[string]string{
@@ -269,10 +268,10 @@ func TestLabelsAtReadsEveryPage(t *testing.T) {
 	}
 }
 
-// A step that differs from CI because the recorded run cannot be replayed is UNKNOWN, naming why,
-// never a failure: it read GitHub's state the records do not hold (main's tip through the API, as
-// it is now), or the recorded tree's script fetches the local merge from GitHub (the helper this
-// branch fixed to read it from the workspace).
+// A step that differs from CI because the recorded run cannot be replayed is an UNKNOWN finding,
+// naming why, not a disagreement of verdicts: it read GitHub's state the records do not hold
+// (main's tip through the API, as it is now), or the recorded tree's script fetches the local
+// merge from GitHub, which does not hold it. Like every finding, it fails the comparison.
 func TestAStepTheRecordsCannotReplayIsUnknown(t *testing.T) {
 	dir := t.TempDir()
 	for name, log := range map[string]string{

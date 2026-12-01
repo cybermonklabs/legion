@@ -31,8 +31,9 @@ type Options struct {
 	Out string
 	// Jobs bounds the step processes that run at once; 0 is this machine's CPUs, at most eight.
 	Jobs int
-	// GH is the gh program that reads the pull request and the repository's variables; "" reads
-	// nothing from GitHub.
+	// GH is the gh program that reads the pull request and the repository's variables, and that
+	// answers the steps' reads of GitHub through their gh shim (startStepShims); with "" nothing is
+	// read from GitHub, and a step that runs gh is incomplete.
 	GH string
 
 	// For the package's tests: repository is the GitHub repository, owner/name ("" is read from
@@ -220,7 +221,8 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 		return run.CIResult{}, err
 	}
 	// A GitHub runner's image holds programs that steps run with no setup step of their own. The
-	// ones the worker image pins (Node, yq, gh) come from those pins; the host prerequisites
+	// ones the worker image pins (Node, yq) come from those pins; gh is the run's shim of GH; the
+	// host prerequisites
 	// README.md lists come from this machine, each version recorded; any other the census names
 	// and this machine lacks is a shim that leaves its step incomplete (missing.go).
 	runnerBin := o.runnerBin
@@ -340,10 +342,9 @@ func movedHead(checked, now string, err error) string {
 	return fmt.Sprintf("the caller's HEAD moved from %s to %s while the checks ran, so they judged a head that is not the one to push", checked, now)
 }
 
-// localStepEnv adds to a step's environment, by the step (file#job/name), what keeps it within the
-// default issue pod's memory (2 CPU, 8Gi) with its verdict unchanged. A value adds to what the
-// step's own environment holds under that name (GOFLAGS keeps the step's flags); none changes
-// what a check finds.
+// localStepEnv sets in a step's environment, by the step (file#job/name), what keeps it within
+// the default issue pod's memory (2 CPU, 8Gi) with its verdict unchanged. GOFLAGS is added after
+// the step's own flags; any other name replaces the step's value. None changes what a check finds.
 var localStepEnv = map[string]map[string]string{
 	// One compile of this vet's live-test packages (pulumilive) holds about 5.5 GiB live. With two
 	// compiles at once and Go's default GC the vet's processes held 10.1 GiB at peak on a cold
@@ -600,7 +601,7 @@ func short(sha string) string {
 	return sha
 }
 
-// runnerTools installs the runner-image programs the worker image pins (Node, yq, gh) and
+// runnerTools installs the runner-image programs the worker image pins (Node, yq) and
 // returns their directories.
 func runnerTools(ctx context.Context, cache fetch.Cache, tree string) ([]string, error) {
 	dockerfile, err := workerDockerfile(tree)

@@ -171,17 +171,21 @@ open pull request's base, else `main`), builds the merge of HEAD into it in a tr
 for each checkout, under `${XDG_STATE_HOME:-~/.local/state}/legion/quality-prepush`, and reads
 CI's workflows from that merge: it runs the `changes` job's filter generation and the pinned
 `dorny/paths-filter` to select the jobs, then each selected job's steps as CI writes them, with the
-Go, Bun and Node the steps name, the worker image's yq and gh, and the pinned images' actionlint,
+Go, Bun and Node the steps name, the worker image's yq, and the pinned images' actionlint,
 ShellCheck and sqruff, run from the image's files without Docker. A slow lane CI holds back on the
 pull request runs its checks here too. Every step of a workflow a pull request reaches carries a
 `# prepush:` marker that says what it is to the command (`.github/ci-notes/ci.md`, "Local runs
 before a push"): the checks' own self-tests and the tools module's tests are checks and run;
 product test suites, builds and publication do not. It needs Linux, Git, Bash with coreutils,
 python3 with PyYAML, jq, curl, tar, xz, zstd and unzip (their versions go into the result), a Go of
-1.21 or later to fetch the exact toolchain, and the network; `gh` signed in reads the pull
-request's number and labels and the repository's variables, and `agent-secrets` hands the
-private-name check its term list. On macOS or Windows, run it in the Linux checkout you push from
-over SSH. The built program exits 0 when every selected check passed, 1 when one failed or the run
+1.21 or later to fetch the exact toolchain, and the network. `gh` signed in reads the pull
+request's number and labels and the repository's variables, and answers the steps' own reads of
+GitHub, read-only, through the run's `gh` shim; without it the pull request's text check and the
+priority-conflict check are incomplete. Fetches from origin use the ssh, URL rewrites and
+credential helper of the environment and the global git configuration, not of the checkout's own
+`.git/config`. `agent-secrets` hands the private-name check its term list. On macOS or Windows,
+run it in the Linux checkout you push from over SSH. The built program exits 0 when every
+selected check passed, 1 when one failed or the run
 is incomplete (a tool it could not get, a context it could not read, a HEAD that moved while it
 ran), and 2 for a usage error; `go run` reports any of them but 0 as 1. `--out` writes the result,
 which no run reads back. The tools it fetched are kept in

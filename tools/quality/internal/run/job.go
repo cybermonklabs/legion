@@ -366,35 +366,6 @@ func (e *executor) leftRunning(js *jobState) {
 	}
 }
 
-// jobClock is a job's timeout-minutes, spent only while one of its steps runs: a local run's
-// jobs share a few slots, so a job waits for one where CI's job has a runner of its own, and the
-// wait is not the job's time.
-type jobClock struct {
-	mu    sync.Mutex
-	left  time.Duration
-	cause error
-}
-
-func newJobClock(budget time.Duration, cause error) *jobClock {
-	return &jobClock{left: budget, cause: cause}
-}
-
-// step is the context a step runs in, which ends with the clock's cause once the job's time is
-// spent, and the func that ends the step and spends what it ran.
-func (c *jobClock) step(parent context.Context) (context.Context, func()) {
-	c.mu.Lock()
-	left := c.left
-	c.mu.Unlock()
-	start := time.Now()
-	ctx, cancel := context.WithTimeoutCause(parent, max(left, 0), c.cause)
-	return ctx, sync.OnceFunc(func() {
-		cancel()
-		c.mu.Lock()
-		c.left -= time.Since(start)
-		c.mu.Unlock()
-	})
-}
-
 // keepGroup records the process group of the step identity, which has just ended, for the job's
 // end to check, when work of it still runs; and drops each kept group that has ended since. A
 // number is kept only while its group lives, so the job's end never signals one the kernel may

@@ -281,7 +281,7 @@ func copyFile(src, dst string) error {
 }
 
 // workerDockerfile is the worker image's Dockerfile under tree, which pins the runner image's
-// Node, yq and gh.
+// Node and yq.
 func workerDockerfile(tree string) ([]byte, error) {
 	dockerfile, err := os.ReadFile(filepath.Join(tree, "packages", "daemon", "docker", "worker.Dockerfile"))
 	if err != nil {
