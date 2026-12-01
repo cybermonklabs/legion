@@ -162,7 +162,7 @@ def _judging_for(args, query_set, artifacts):
 
 def _grade_runs(args, query_set, artifacts, items, judging, *, groups, keep_item, baseline_runs=(), run_removals=None):
     if args.no_judge:
-        judged = read_known_grades(query_set, artifacts, judging, b"")
+        judged = read_known_grades(query_set, judging)
         if not (judged.refused or judged.unjudged):
             return judged
         candidates = _ranked_candidates(query_set, groups, keep_item, run_removals)
@@ -207,9 +207,9 @@ def _scoring_inputs(args, query_set, artifacts, client, judging):
         _attach_context(query_set, getattr(args, "context_file", None), artifacts, artifacts.issue)
     judging = prepare_judgments(artifacts, judging, args.judgments.read_bytes() if args.judgments else b"")
     cache = args.cache if args.cache is not None else Path(tempfile.gettempdir()) / "score-set-cache"
-    # Item reads create the directory lazily. Check its nearest existing ancestor without writing.
+    # Item reads create the directory lazily. Check the nearest existing path or symlink without writing.
     for directory in (cache, *cache.parents):
-        if directory.exists():
+        if directory.is_symlink() or directory.exists():
             if not directory.is_dir() or not os.access(directory, os.W_OK | os.X_OK):
                 raise SetRefused(f"--cache: cannot write to {directory}")
             break

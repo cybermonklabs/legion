@@ -14,12 +14,11 @@ from datetime import datetime, timezone
 from functools import cached_property
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.parse import urlsplit
 from urllib.request import Request, build_opener
 
 from dispatch_read import NoRedirect
 from quality_dispatch import write_artifact
-from quality_run import standing_request
+from quality_run import standing_request, valid_server_url
 from quality_score import TOP, ScoreRefused, merge_candidate, weighted_kappa
 from quality_set import item_key, jsonl_object_lines
 
@@ -276,15 +275,7 @@ class _Gateway:
 def _gateway_settings(gateway_url, key_env):
     url = gateway_url or os.environ.get("ANTHROPIC_BASE_URL", "")
     key = os.environ.get(key_env)
-    try:
-        parsed = urlsplit(url)
-        valid_url = (parsed.scheme in ("http", "https") and parsed.hostname and parsed.username is None
-                     and parsed.password is None and not parsed.query and not parsed.fragment
-                     and not any(character.isspace() for character in url)
-                     and (parsed.port is None or parsed.port > 0))
-    except ValueError:
-        valid_url = False
-    if not valid_url:
+    if not valid_server_url(url):
         raise ScoreRefused("give an HTTP(S) gateway URL with --gateway-url or ANTHROPIC_BASE_URL")
     if not key or not all("!" <= character <= "~" for character in key):
         raise ScoreRefused(f"set the gateway key environment variable {key_env}")
@@ -413,12 +404,8 @@ def prepare_judgments(artifacts, setup, extra):
     return replace(setup, inputs=inputs)
 
 
-def _input_for(setup, model):
-    return None if setup.inputs is None else setup.inputs[model]
-
-
-def _grade(judge, artifacts, items, queries, candidates, stored, gateway, workers, extra=b"", *, inputs=None):
-    local, judgments, token = inputs if inputs is not None else _judgment_input(judge, artifacts, extra)
+def _grade(judge, artifacts, items, queries, candidates, stored, gateway, workers, *, inputs):
+    local, judgments, token = inputs
     rows = _merge_judgments(local, judgments)
     # A later run retries an unjudged pair, but not a grade or a model refusal.
     missing = [pair for pair in candidates if pair not in stored and (pair not in rows or not _answered(rows[pair]))]
@@ -479,18 +466,17 @@ def _grade(judge, artifacts, items, queries, candidates, stored, gateway, worker
     return grades, calls, unjudged, refused
 
 
-def read_known_grades(query_set, artifacts, setup, extra):
+def read_known_grades(query_set, setup):
     """Load grades without contacting the gateway or writing judgments."""
     prompt_name = query_set.meta["judge_prompt"]
     model = setup.model
-    inputs = _input_for(setup, model)
+    local, saved, _ = setup.inputs[model]
     if setup.prompt is None:
-        rows = inputs[0] if inputs is not None else _read_judgments(extra, model)
+        rows = local
         prompt = next(iter(rows.values()))["prompt"] if rows else prompt_name
         judge_id = f"{model}@{prompt}"
     else:
         judge = Judge(model, setup.prompt)
-        local, saved, _ = inputs if inputs is not None else _judgment_input(judge, artifacts, extra)
         rows = _merge_judgments(local, saved)
         judge_id = judge.id
     original = pool_grades(query_set) if model == query_set.meta["judge_model"] else {}
@@ -503,7 +489,7 @@ def read_known_grades(query_set, artifacts, setup, extra):
     return JudgingResult(judge_id, grades, 0, unjudged, refused)
 
 
-def grade_runs(query_set, artifacts, items, candidates, setup, *, baseline_runs=(), extra_judgments=b""):
+def grade_runs(query_set, artifacts, items, candidates, setup, *, baseline_runs=()):
     """Grade scored candidates, plus the full stored pool and raw baseline top 10 for a new judge."""
     use_stored = setup.model == query_set.meta["judge_model"]
     original = pool_grades(query_set)
@@ -520,7 +506,7 @@ def grade_runs(query_set, artifacts, items, candidates, setup, *, baseline_runs=
                         merge_candidate(candidates, pair, hit)
     grades, calls, unjudged, refused = _grade(judge, artifacts, items, queries, candidates,
                                              original if use_stored else {}, setup.gateway, setup.workers,
-                                             extra=extra_judgments, inputs=_input_for(setup, setup.model))
+                                             inputs=setup.inputs[setup.model])
     if not sample:
         pairs = sorted(original)
         if len(pairs) > 200:
@@ -528,7 +514,7 @@ def grade_runs(query_set, artifacts, items, candidates, setup, *, baseline_runs=
         candidates = {pair: candidates.get(pair) for pair in pairs}
         sample, count, failures, refusals = _grade(Judge(setup.second_model, setup.prompt), artifacts, items, queries,
                                                    candidates, {}, setup.gateway, setup.workers,
-                                                   inputs=_input_for(setup, setup.second_model))
+                                                   inputs=setup.inputs[setup.second_model])
         sample = {pair: sample[pair] for pair in pairs}
         calls += count
         unjudged.update(failures)

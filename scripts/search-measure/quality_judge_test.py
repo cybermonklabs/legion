@@ -816,9 +816,12 @@ class GatewayDownTest(unittest.TestCase):
         query_set = read_set(data(agent()), ISSUE)
         candidates = {("A001", item): None for item in items}
         gateway = quality_judge._gateway_settings(self.url, KEY_ENV)
-        return quality_judge._grade(Judge(SET_MODEL, JudgePrompt.parse(PROMPT)), Artifacts(), Items(),
+        judge = Judge(SET_MODEL, JudgePrompt.parse(PROMPT))
+        artifacts = Artifacts()
+        inputs = quality_judge._judgment_input(judge, artifacts, b"")
+        return quality_judge._grade(judge, artifacts, Items(),
                                     {query.id: query for query in query_set.queries}, candidates, {},
-                                    gateway, workers)
+                                    gateway, workers, inputs=inputs)
 
     def test_a_call_that_fails_ends_the_run_with_its_error_while_other_calls_wait(self):
         # The gateway refuses every call. The run must not wait for the cancelled calls.

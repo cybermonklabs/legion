@@ -535,6 +535,8 @@ class EarlyRefusalTest(unittest.TestCase):
         invalid = root / "invalid"
         invalid.write_bytes(b"not a valid input\n")
         missing = root / "missing"
+        broken = root / "broken-cache"
+        broken.symlink_to(root / "absent-target")
         bearer = root / "bearer"
         bearer.write_text("fixture-token\n", encoding="utf-8")
         empty = root / "empty-bearer"
@@ -599,6 +601,8 @@ class EarlyRefusalTest(unittest.TestCase):
             case(command, "malformed judge prompt", "judge prompt", {"--no-judge": True}, fixture="bad prompt")
             case(command, "missing gateway URL", "gateway URL", variables={"ANTHROPIC_BASE_URL": ""})
             case(command, "invalid gateway URL", "gateway URL", {"--gateway-url": url + "?query=parcel"})
+            case(command, "control character in gateway URL", "gateway URL", {"--gateway-url": url + "/\x7f"})
+            case(command, "non-ASCII gateway URL", "gateway URL", {"--gateway-url": url + "/p\u00e4rcel"})
             case(command, "missing gateway key", "PARCEL_TEST_KEY", variables={"PARCEL_TEST_KEY": ""})
             case(command, "invalid gateway key", "PARCEL_TEST_KEY", variables={"PARCEL_TEST_KEY": "a\nb"})
             case(command, "missing set issue", absent_issue, {"--set-issue": absent_issue})
@@ -608,6 +612,7 @@ class EarlyRefusalTest(unittest.TestCase):
             case(command, "invalid local judgments", "judgments", {"--judgments": invalid})
             case(command, "invalid saved second-judge judgments", "judgments", fixture="bad second judgments")
             case(command, "invalid cache location", "--cache", {"--cache": invalid})
+            case(command, "broken symlink at cache", "--cache", {"--cache": broken})
         for command in ("score", "outcome"):
             case(command, "unreadable local set", missing.name, {"--set-file": missing})
             case(command, "invalid local set", "set", {"--set-file": invalid})
@@ -751,8 +756,6 @@ class EarlyRefusalTest(unittest.TestCase):
                         result = main(argv)
                     except SystemExit as error:
                         result = error.code
-                    except (KeyError, ValueError) as error:
-                        result = type(error).__name__
                 owner_root = f"/api/v1/issues/{REFERENCE_SET_ISSUE}"
                 item_reads = [path for path in client.reads
                               if path.startswith(item_path) or path in (item_issue, owner_root)]
