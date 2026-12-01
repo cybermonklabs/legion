@@ -51,16 +51,13 @@ type EventInputs struct {
 	// Title is the text the squash makes main's commit subject: the open pull request's title, or
 	// the head commit's subject while none is open.
 	Title string
-	// Token is github.token: the person's gh token, for the checks that read GitHub's state, or ""
-	// with no gh. ServerURL is github.server_url; "" is https://github.com.
-	Token, ServerURL string
 }
 
 // Event is the pull request event a push of in.Checked's head starts, as CI's runner holds it:
 // a pull request out of draft, its head H and base T, github.sha the checked merge C, its
 // number and labels as GitHub reports them (number 0 and no label before one exists), and the
-// action `synchronize` for a push to an open one, `opened` otherwise. github.token is the
-// person's gh token (in.Token), and github.run_id is empty. The payload is written to in.EventPath, which
+// action `synchronize` for a push to an open one, `opened` otherwise. A local run has no workflow
+// token and no run id, so both read as empty: a step reads GitHub through the run's gh. The payload is written to in.EventPath, which
 // GITHUB_EVENT_PATH names.
 func Event(in EventInputs) (run.CISelection, error) {
 	owner, name, ok := strings.Cut(in.Repository, "/")
@@ -104,10 +101,6 @@ func Event(in EventInputs) (run.CISelection, error) {
 	if in.PullRequest != nil && in.PullRequest.CreatedAt != "" {
 		pull["created_at"] = in.PullRequest.CreatedAt
 	}
-	server := in.ServerURL
-	if server == "" {
-		server = "https://github.com"
-	}
 	raw, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
 		return run.CISelection{}, err
@@ -129,8 +122,8 @@ func Event(in EventInputs) (run.CISelection, error) {
 				"sha": c.Merge, "ref": ref, "ref_name": strconv.Itoa(number) + "/merge", "ref_type": "branch",
 				"head_ref": in.Branch, "base_ref": c.TargetRef,
 				"repository": in.Repository, "repository_owner": owner,
-				"run_attempt": "1", "run_id": "", "run_number": "", "token": in.Token,
-				"workspace": in.Workspace, "server_url": server,
+				"run_attempt": "1", "run_id": "", "run_number": "", "token": "",
+				"workspace": in.Workspace, "server_url": "https://github.com",
 				"api_url": "https://api.github.com", "graphql_url": "https://api.github.com/graphql",
 			},
 			Absent: map[string]bool{

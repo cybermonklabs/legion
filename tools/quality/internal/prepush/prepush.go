@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/legion/tools/quality/internal/fetch"
 	"github.com/sjawhar/legion/tools/quality/internal/gitx"
-	"github.com/sjawhar/legion/tools/quality/internal/proc"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
@@ -50,8 +49,6 @@ type Options struct {
 	selectOnly   bool
 	mutate       func(*run.CIPlan) error
 	load         func(context.Context, string) (run.CIPlan, error)
-	// serverURL is github.server_url ("" is https://github.com): a test's file:// origin.
-	serverURL string
 }
 
 // runnerPath is the PATH of a GitHub-hosted Ubuntu runner before any step adds to it: no tool of
@@ -201,19 +198,10 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 	if pr != nil {
 		title = pr.Title
 	}
-	// github.token: the person's gh token, which the checks that read GitHub's state (the queue's
-	// priority pull requests) use, read-only.
-	ghToken := ""
-	if o.GH != "" {
-		raw, err := proc.Output(ctx, proc.Command{ID: "gh auth token", Args: []string{o.GH, "auth", "token"}, Timeout: time.Minute})
-		if ghToken = strings.TrimSpace(raw); err != nil || ghToken == "" {
-			unknown = append(unknown, fmt.Sprintf("gh holds no token (%v), so a check that reads GitHub's state cannot run", err))
-		}
-	}
 	sel, err := Event(EventInputs{
 		Checked: checked, Repository: repository, Branch: branch, DefaultBranch: defaultBranch, PullRequest: pr,
 		Vars: vars, VarsRead: varsRead, Workspace: tree.Dir, EventPath: filepath.Join(inv, "event.json"), Changed: len(changed),
-		Title: title, Token: ghToken, ServerURL: o.serverURL,
+		Title: title,
 	})
 	if err != nil {
 		return run.CIResult{}, err
@@ -255,9 +243,25 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 	actions := LocalActions(cache, tree.Dir, &Artifacts{Dir: filepath.Join(inv, "artifacts")})
 	actions["dorny/paths-filter"] = pinnedPathsFilter(cache, selectRepo, checked.MergeBase)
 	maps.Copy(actions, o.overrides)
-	bin, err := dockerShim(inv)
+	bin, err := stepShims(inv, o.GH != "")
 	if err != nil {
 		return run.CIResult{}, err
+	}
+	// A step reads GitHub through the caller's own gh, read-only, by the run's gh shim: a socket
+	// in a directory of its own, short enough for a socket's path.
+	ghSocket := ""
+	if o.GH != "" {
+		sockDir, err := os.MkdirTemp("", "qp-gh-")
+		if err != nil {
+			return run.CIResult{}, err
+		}
+		defer removeTree(sockDir, stderr)
+		ghSocket = filepath.Join(sockDir, "gh")
+		stop, err := serveGH(ctx, ghSocket, o.GH, os.Environ())
+		if err != nil {
+			return run.CIResult{}, err
+		}
+		defer stop()
 	}
 	var baseEnv []string
 	for _, k := range passed {
@@ -270,6 +274,9 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 		return run.CIResult{}, err
 	}
 	baseEnv = append(baseEnv, "LANG=C.UTF-8", "QUALITY_PREPUSH_TOOL_CACHE="+cache.Dir, MissingEnv+"="+missingBin, gitx.RunTokenEnv+"="+token)
+	if ghSocket != "" {
+		baseEnv = append(baseEnv, GHEnv+"="+ghSocket)
+	}
 	// The steps' TMPDIR, and the run's own captures and scripts, are the run's, beside the tree.
 	tmp := filepath.Join(inv, "tmp")
 	if err := os.MkdirAll(tmp, 0o755); err != nil {
@@ -461,9 +468,10 @@ func pinnedPathsFilter(cache fetch.Cache, selectRepo, base string) run.LocalActi
 	}
 }
 
-// dockerShim is a directory holding `docker`, this program under that name, which a step finds
-// first on its PATH: DockerMain.
-func dockerShim(inv string) (string, error) {
+// stepShims is a directory holding this program as `docker` (DockerMain) and, when the run has a
+// gh to read GitHub through, as `gh` (GHMain), which a step finds first on its PATH. With none, a
+// step's gh is not found, so the step is incomplete.
+func stepShims(inv string, gh bool) (string, error) {
 	self, err := os.Executable()
 	if err != nil {
 		return "", err
@@ -472,7 +480,16 @@ func dockerShim(inv string) (string, error) {
 	if err := os.MkdirAll(bin, 0o755); err != nil {
 		return "", err
 	}
-	return bin, os.Symlink(self, filepath.Join(bin, "docker"))
+	names := []string{"docker"}
+	if gh {
+		names = append(names, "gh")
+	}
+	for _, name := range names {
+		if err := os.Symlink(self, filepath.Join(bin, name)); err != nil {
+			return "", err
+		}
+	}
+	return bin, nil
 }
 
 // WriteJSON writes result to path whole: to a temporary file beside it, then renamed.
@@ -560,7 +577,7 @@ func runnerTools(ctx context.Context, cache fetch.Cache, tree string) ([]string,
 		install func(context.Context, string, string) (fetch.Tool, error)
 	}
 	var bins []string
-	for _, p := range []pinned{{"Node", fetch.NodePin, cache.Node}, {"yq", fetch.YqPin, cache.Yq}, {"gh", fetch.GhPin, cache.Gh}} {
+	for _, p := range []pinned{{"Node", fetch.NodePin, cache.Node}, {"yq", fetch.YqPin, cache.Yq}} {
 		version, digest, err := p.pin(dockerfile)
 		if err != nil {
 			return nil, err

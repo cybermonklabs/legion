@@ -19,8 +19,9 @@ import (
 const MissingEnv = "QUALITY_PREPUSH_MISSING_BIN"
 
 // runnerImageTools are the programs CI's scripts and workflows run by name that a GitHub runner's
-// image holds and no step sets up. The worker image pins node, yq and gh, which the run
-// installs; the host prerequisites README.md lists (hostTools) come from this machine; any other of these this machine lacks is a shim that makes
+// image holds and no step sets up. The worker image pins node and yq, which the run installs; gh
+// is the run's read-only shim of the caller's gh (GHMain); the host prerequisites README.md lists
+// (hostTools) come from this machine; any other of these this machine lacks is a shim that makes
 // its step, or its job's failed steps, incomplete with its name.
 var runnerImageTools = []string{
 	"actionlint", "cosign", "crane", "gcloud", "jj", "kubectl", "nats-server", "npx", "psql",
@@ -146,8 +147,9 @@ func hostVersions(ctx context.Context, path []string) (map[string]string, []stri
 }
 
 // ShimMain runs this program as the shim a prepush run put on its steps' PATH under the name it
-// was called by: `docker`, the runner of the pinned images CI's steps name (DockerMain), or a
-// runner-image tool this machine lacks (MissingMain). ok is false when argv names neither. A
+// was called by: `docker`, the runner of the pinned images CI's steps name (DockerMain), `gh`,
+// the run's read-only GitHub reader (GHMain), or a runner-image tool this machine lacks
+// (MissingMain). ok is false when argv names neither. A
 // shell runs a program found on PATH under the bare name it was called by, so a shim is known by
 // that name, and a missing tool's by the run's shim directory too, not by its path.
 func ShimMain(argv []string, stdout, stderr io.Writer) (code int, ok bool) {
@@ -155,6 +157,8 @@ func ShimMain(argv []string, stdout, stderr io.Writer) (code int, ok bool) {
 	switch {
 	case name == "docker":
 		return DockerMain(argv[1:], stdout, stderr), true
+	case name == "gh" && os.Getenv(GHEnv) != "":
+		return GHMain(argv[1:], os.Stdin, stdout, stderr), true
 	case os.Getenv(MissingEnv) != "" && IsMissingShim(name):
 		return MissingMain(name, argv[1:], stderr), true
 	}

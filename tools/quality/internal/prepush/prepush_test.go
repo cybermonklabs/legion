@@ -109,11 +109,12 @@ func TestThereIsNoCIOnlyClass(t *testing.T) {
 }
 
 // The pull request's text checks run before the push: the payload carries the title (the head
-// commit's subject while no pull request is open) and marks a local run, and github.token is the
-// person's gh token, for the checks that read GitHub's state.
+// commit's subject while no pull request is open) and marks a local run, and a step reads GitHub
+// through the run's gh, the caller's own, read-only.
 func TestGitHubStateChecksRunLocally(t *testing.T) {
 	jobs := "  pr-title:\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Check the title\n        run: |\n          jq -e '.quality_prepush.title_only and (.pull_request.title | test(\"^[a-z]+(\\\\(.+\\\\))?: \"))' \"$GITHUB_EVENT_PATH\"\n" +
-		"  priority:\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Read the queue\n        env:\n          GH_TOKEN: ${{ github.token }}\n        run: test \"$GH_TOKEN\" = person-token\n"
+		"  priority:\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Read the queue\n        env:\n          GH_TOKEN: ${{ github.token }}\n        run: test \"$(gh api 'repos/acme/repo/actions/variables?per_page=100')\" = '{\"total_count\":0,\"variables\":[]}'\n" +
+		"      # prepush: check\n      - name: Write a label\n        run: gh api -X POST repos/acme/repo/labels -f name=x\n"
 	for _, tc := range []struct {
 		subject string
 		want    string
@@ -130,7 +131,12 @@ func TestGitHubStateChecksRunLocally(t *testing.T) {
 			t.Errorf("%q: the title check is %s, want %s: %s", tc.subject, r.Status, tc.want, r.Reason)
 		}
 		if r := result(t, res, "Read the queue"); r.Status != run.StepPassed {
-			t.Errorf("%q: the queue read had no token: %+v", tc.subject, r)
+			t.Errorf("%q: the step's read through the run's gh: %+v", tc.subject, r)
+		}
+		if r := result(t, res, "Write a label"); r.Status != run.StepFailed {
+			t.Errorf("%q: a step's write through the run's gh is %s, want refused and failed", tc.subject, r.Status)
+		} else if log, _ := os.ReadFile(r.Log); !strings.Contains(string(log), "is refused") {
+			t.Errorf("%q: the write's log says no refusal:\n%s", tc.subject, log)
 		}
 	}
 }

@@ -164,8 +164,9 @@ that starts the step:
 
 * `# prepush: check`: a lint, type, repository-rule, text or document-layout verdict, which it
   runs. The self-test of a check's own script is a check too, and so are the priority-conflict
-  check and the pull request's title check: a local run gives github.token the person's gh
-  token, which the priority-conflict check reads the queue's priority pull requests with, and
+  check and the pull request's title check: a local run's steps read GitHub through the caller's
+  own gh, read-only (a REST call by GET, a GraphQL query, nothing else), which the
+  priority-conflict check reads the queue's priority pull requests with, and the title check
   checks the title alone, the open pull request's or else the head commit's subject, which the
   squash makes main's commit subject.
 * `# prepush: prepare`: a tool setup or an input a check needs, which it runs before its job's
@@ -197,8 +198,9 @@ A local run differs from CI's run in these ways:
   preparation runs once.
 * A failed check does not stop its job: the checks after it still run, so one run names every
   failing check. A failed preparation leaves the checks that need it incomplete.
-* `github.token` is the person's gh token (`gh auth token`), where CI's is the job's own with the
-  job's permissions, and `github.run_id` is empty, since a local run has no run.
+* `github.token` and `github.run_id` are empty, since a local run has no workflow token or run. A
+  step's `gh` is the run's shim of the caller's own gh, which reads GitHub and refuses any call
+  that could change it; CI's is the runner image's gh with the job's token.
 * The runner image's Node, which a step runs with no setup step of its own, is the Node the worker
   image pins (`packages/daemon/docker/worker.Dockerfile`); `actions/setup-node` with a major, such
   as `24`, gets that Node too, where CI gets the newest release of the major.
