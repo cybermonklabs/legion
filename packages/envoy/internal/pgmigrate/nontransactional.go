@@ -64,12 +64,16 @@ func concurrentIndex(sql string) (index indexStatement, err error) {
 }
 
 // ExecNonTransactional is the zero Locking's ExecNonTransactional, production's: the build's and
-// the drop's lock waits bounded by LockTimeout, and the runner's timers on the wall clock.
+// the drop's lock waits bounded by IndexBuildLockTimeout, and the runner's timers on the wall
+// clock.
 func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
 	return Locking{}.ExecNonTransactional(ctx, conn, migration, signIn)
 }
 
 // ExecNonTransactional runs a marked, single concurrent index build on an idle connection.
+// It takes no first lock: a concurrent index build cannot run inside a transaction that holds one.
+// Its own lock waits, and the drop's below, run under l's IndexBuildTimeout (IndexBuildLockTimeout
+// says why), which it sets for the session once the session is pinned (PinSession).
 // Its caller must hold the runner's session-level advisory lock until the version is recorded,
 // then close the connection: the build and that record cannot be one transaction. A build that
 // failed, or one still running, leaves an INVALID index of the migration's own name on the
@@ -78,17 +82,19 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // relation of that name that is not an index on the target table is refused instead, because the
 // runner did not build it and IF NOT EXISTS would skip over it.
 // The session takes the settings that Pin gives Exec's transaction (PinSession): lock_timeout at
-// l's Timeout, bounded exactly as Exec's transaction-local setting is, the text settings
+// l's Timeout, which the build's own lock_timeout then replaces, the text settings
 // (textSettings), so Postgres reads the build as the census read it, and session_authorization,
 // role and search_path at the values that RESET gives them (resetSettings), so the build resolves
 // its names as the census did. Each takes its value whatever the session, a connection option or
 // a database default set. Each of the seven is read first and given its value back on return,
 // under diagnosisCleanupTimeout on l's Clock, so a caller that pinned the session before it
-// (PinSession) has the pinned values on return too, whatever the build's own code set. The same
-// lock watch diagnoses failures, the drop's as well as the build's. signIn has Exec's meaning.
-// A Timeout that Postgres cannot take (timeoutRefusal) is refused first, before the settings are
-// read, the session is pinned, a leftover is dropped or a watch starts, so the session is left as
-// it was found and nothing is built.
+// (PinSession) has the pinned values on return too, lock_timeout at l's Timeout among them,
+// whatever the build's own code set. The same lock watch diagnoses failures, the drop's as well
+// as the build's, reading every watchInterval of l's IndexBuildTimeout, and a timed-out wait of
+// either comes back as a *LockTimeoutError naming that bound. signIn has Exec's meaning.
+// A Timeout or IndexBuildTimeout that Postgres cannot take (timeoutRefusal) is refused first,
+// before the settings are read, the session is pinned, a leftover is dropped or a watch starts, so
+// the session is left as it was found and nothing is built.
 func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) (err error) {
 	if err := l.timeoutRefusal(); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
@@ -103,9 +109,9 @@ func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 	if err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
-	// The settings are set before the leftover check so the drop below is bounded by l's Timeout
-	// for every caller, whatever bound the caller's session carries (the server's default is none
-	// at all), and resolves the index's names as the build does.
+	// The settings are set before the leftover check so the drop below is bounded by l's
+	// IndexBuildTimeout for every caller, whatever bound the caller's session carries (the
+	// server's default is none at all), and resolves the index's names as the build does.
 	pinned := l.pinSettings()
 	names := make([]string, 0, len(pinned)+len(resetSettings))
 	for _, s := range pinned {
@@ -143,7 +149,7 @@ func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 			err = errors.Join(err, fmt.Errorf("migration %s: restore session settings: %w", migration.Name, restoreErr))
 		}
 	}()
-	if err := l.PinSession(ctx, conn); err != nil {
+	if err := l.PinIndexBuildSession(ctx, conn); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
 	if err := l.dropOwnLeftover(ctx, conn, migration, index, signIn); err != nil {
@@ -154,8 +160,8 @@ func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 
 // dropOwnLeftover reads the one relation of the index's name in the target table's schema and
 // decides from the catalog alone (DropLeftoverIndex, for the migration's own index and table).
-// The caller must have bounded the session's lock_timeout already, at l's Timeout: the drop takes
-// locks too, and execWatched reports its timeout with that bound.
+// The caller must have bounded the session's lock_timeout already, at l's IndexBuildTimeout: the
+// drop takes locks too, and execWatched reports its timeout with that bound.
 func (l Locking) dropOwnLeftover(ctx context.Context, conn *pgx.Conn, migration Migration, index indexStatement, signIn func(context.Context, *pgx.ConnConfig) error) error {
 	table := pgx.Identifier{index.Relation.Relname}
 	if index.Relation.Schemaname != "" {
@@ -185,8 +191,8 @@ func MigrationIndexBuild(name string) IndexBuild {
 }
 
 // DropLeftoverIndex is the zero Locking's DropLeftoverIndex, production's: the drop's lock waits
-// bounded by the session's lock_timeout, which the caller set at LockTimeout (PinSession), and
-// the lock watch's timers on the wall clock.
+// bounded by the session's lock_timeout, which the caller set at IndexBuildLockTimeout
+// (PinIndexBuildSession), and the lock watch's timers on the wall clock.
 func DropLeftoverIndex(ctx context.Context, conn *pgx.Conn, build IndexBuild, table pgx.Identifier, index string, signIn func(context.Context, *pgx.ConnConfig) error) error {
 	return Locking{}.DropLeftoverIndex(ctx, conn, build, table, index, signIn)
 }
@@ -203,8 +209,9 @@ func DropLeftoverIndex(ctx context.Context, conn *pgx.Conn, build IndexBuild, ta
 // refused. An index of another name is neither dropped nor refused. build names the build in what
 // it logs and answers. The drop runs through execWatched as a migration named build.Name, so a
 // lock timeout of the drop is a *LockTimeoutError, whose own words name that migration.
-// The caller must have bounded the session's lock_timeout already, at l's Timeout: the drop takes
-// locks too, and execWatched reports its timeout with that bound.
+// The caller must have bounded the session's lock_timeout already, at l's IndexBuildTimeout
+// (PinIndexBuildSession): the drop takes locks too, and execWatched reports its timeout with that
+// bound.
 func (l Locking) DropLeftoverIndex(ctx context.Context, conn *pgx.Conn, build IndexBuild, table pgx.Identifier, index string, signIn func(context.Context, *pgx.ConnConfig) error) error {
 	target := table.Sanitize()
 	// At most one relation of the index's name exists in the target table's schema, since

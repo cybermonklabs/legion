@@ -214,7 +214,7 @@ func dropSetIndexes(ctx context.Context, database *store.Store, set Set) error {
 	if err := lockIndexBuilder(ctx, conn); err != nil {
 		return err
 	}
-	if err := pgmigrate.PinSession(ctx, conn); err != nil {
+	if err := pgmigrate.PinIndexBuildSession(ctx, conn); err != nil {
 		return fmt.Errorf("drop the indexes of %s: pin the session: %w", set, err)
 	}
 	for _, index := range indexes {
