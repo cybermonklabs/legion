@@ -59,10 +59,10 @@ function StripTitle({
  *  and name, and a title would draw a second tooltip over that card.
  *
  *  `fitStrip` is the phone reading view's strip (`PhoneReadingView.tsx`), where the link shares
- *  one line with the item's mark and four 44 px controls. The title wraps out of sight when
+ *  one line with a question's urgency and four 44 px controls. The title wraps out of sight when
  *  it cannot show a letter and an ellipsis. The key shortens to three characters and an ellipsis
- *  ("INF…"), or stays whole if it has five characters or fewer. If the mark reaches its minimum
- *  and the strip still needs room, the key can shorten to one character and an ellipsis.
+ *  ("INF…"), or stays whole if it has five characters or fewer. Where the strip still needs
+ *  room, the key can shorten to one character and an ellipsis.
  *  There the link carries its whole text as a native title because a touch press opens no hover
  *  card. A mouse or keyboard reader of a window below 768 px gets the card and the title both. */
 export function AskOwnerLink({
