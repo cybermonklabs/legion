@@ -72,6 +72,15 @@ export function IssueContentsPane(props: SlotProps): ReactNode {
  * head down, `tools` - the controls the view row moves here on a phone, which a later part
  * hands it - and `slots/contents.tsx`, whose list closes the sheet once an entry is chosen
  * (`contents-chosen.ts`'s `useContentsChosen`). Escape and its Close close it.
+ *
+ * The sheet is open at the place it was opened at, the address's path and fragment, and only
+ * there: a move to another view, a document or another node closes it in the render that draws
+ * the move, whatever in the sheet made it - a brief row, a link in the sentences or in an entry's
+ * words, a tool of the view row. Its dialog gives the focus back to the Outline control then, the
+ * view row's control the reader pressed, which a view opened keeps it on as it does for a press
+ * on the row's other controls, and a node landed on takes it from. A change of the search alone
+ * keeps it open: the words typed into the filter in the sheet, and a version picked under a view
+ * (`?v=`), unless the pick leaves the node the address's fragment named.
  */
 export function OutlineSheet({
   slot,
@@ -81,18 +90,26 @@ export function OutlineSheet({
   slot: SlotProps;
   tools?: ReactNode;
 }): ReactNode {
-  const [open, setOpen] = useState(false);
+  const { hash, pathname } = useLocation();
+  const place = `${pathname}${hash}`;
+  // Where the reader opened the sheet, or undefined while it is shut.
+  const [openAt, setOpenAt] = useState<string | undefined>(undefined);
+  const open = openAt === place;
   const closeButton = useRef<HTMLButtonElement>(null);
   const afterClose = useRef<(() => void) | undefined>(undefined);
   const close = useCallback((after?: () => void) => {
     afterClose.current = after;
-    setOpen(false);
+    setOpenAt(undefined);
   }, []);
   const dialog = useDialog<HTMLDivElement>({
     initialFocusRef: closeButton,
     onClose: () => close(),
     open,
   });
+  // A move away shut the sheet as it drew; it stays shut on a way back to where it was opened.
+  useEffect(() => {
+    if (openAt !== undefined && openAt !== place) setOpenAt(undefined);
+  }, [openAt, place]);
   useEffect(() => {
     if (open) return;
     const run = afterClose.current;
@@ -108,7 +125,7 @@ export function OutlineSheet({
         aria-expanded={open}
         aria-haspopup="dialog"
         className={`shrink-0 rounded-lg border px-3 py-1.5 text-sm leading-5 font-semibold ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`}
-        onClick={() => setOpen(true)}
+        onClick={() => setOpenAt(place)}
         type="button"
         {...pageChrome}
       >
