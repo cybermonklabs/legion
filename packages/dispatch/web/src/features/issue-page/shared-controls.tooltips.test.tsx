@@ -25,6 +25,7 @@ import { MultiSelect } from "../../components/MultiSelect";
 import { LabelPill, Pill, StatusPill } from "../../components/Pill";
 import { PinButton } from "../../components/PinButton";
 import { RefusableButton } from "../../components/RefusableButton";
+import { SearchBox } from "../../components/SearchBox";
 import { withoutEllipsis } from "../../components/tooltips";
 import * as theme from "../../theme/classes";
 import {
@@ -1382,6 +1383,18 @@ const EVERY_MOUNT: readonly Mount[] = [
   subscribersAtHeartbeat,
 ];
 
+/** These two states belong to the inside title and colour cases. `SearchBox.test.tsx` checks
+ *  the titles outside `NoTooltips`. */
+const searchBoxes: Mount = {
+  name: "SearchBox, empty and holding a query",
+  node: () => (
+    <>
+      <SearchBox label="Empty search" onChange={() => undefined} value="" />
+      <SearchBox label="Search holding a query" onChange={() => undefined} value="drift" />
+    </>
+  ),
+};
+
 /** The mount of `MOUNTS` named `name`. */
 function mountNamed(name: string): Mount {
   const mount = MOUNTS.find((candidate) => candidate.name === name);
@@ -2499,9 +2512,9 @@ test("outside NoTooltips each shared control sets the title that main sets", asy
 
 // Inside `NoTooltips` no shared control sets a `title` it sets on `main`,
 // the two the source kept (the stale chip and `AgentUnresponsiveNote`), an open
-// `MultiSelect`'s options and a repository row's "None" and its repository's text in Details among
-// them. `AskCard`'s own elements are read, the asker's name and the submit among them, and its
-// children of other files are not (`askCardChildren`).
+// `MultiSelect`'s options, a repository row's "None" and its repository's text in Details among
+// them. This case also reads both search boxes, and reads `AskCard`'s own elements but not its
+// children from other files (`askCardChildren`).
 test("inside NoTooltips no shared control sets a title", async () => {
   const scope = (view: RenderResult) => within(view.baseElement);
   const named = new Map<Mount, (view: RenderResult) => readonly Element[]>([
@@ -2540,10 +2553,17 @@ test("inside NoTooltips no shared control sets a title", async () => {
         scope(view).getByRole("button", { name: "acme/site, Repository of CORE-5" }),
       ],
     ],
+    [
+      searchBoxes,
+      (view) => [
+        scope(view).getByRole("searchbox", { name: "Empty search" }),
+        scope(view).getByRole("searchbox", { name: "Search holding a query" }),
+      ],
+    ],
   ]);
   const titled: string[] = [];
   const unread: string[] = [];
-  for (const mount of EVERY_MOUNT) {
+  for (const mount of [...EVERY_MOUNT, searchBoxes]) {
     await readDrawn(mount, "inside", (view, elements) => {
       for (const element of elements) {
         const title = element.getAttribute("title");
@@ -3205,7 +3225,7 @@ test("inside NoTooltips a stale chip draws its latest version", async () => {
 test("inside NoTooltips every colour is one of the page's colours", async () => {
   const offenders: string[] = [];
   const colourless: string[] = [];
-  for (const mount of EVERY_MOUNT) {
+  for (const mount of [...EVERY_MOUNT, searchBoxes]) {
     await readDrawn(mount, "inside", (_view, elements) => {
       const read = offPageColours(mount.name, elements);
       offenders.push(...read.offenders);
