@@ -115,8 +115,8 @@ const END = Number.MAX_SAFE_INTEGER;
 
 /** A block that scrolls its own content and keeps a tab stop of its own: each code block, table
  *  and diagram's preview of the focused row's words, and the box a row's read-only document
- *  scrolls in. It is known by the mark `KEPT_SCROLLER`, which whoever keeps the stop puts on the
- *  block and takes off wherever the stop goes. */
+ *  scrolls in while the document runs past it. It is known by the mark `KEPT_SCROLLER`, which
+ *  whoever keeps the stop puts on the block and takes off wherever the stop goes. */
 const KEPT_SCROLLER_SELECTOR = `[${KEPT_SCROLLER}]`;
 
 /** The keys of this keymap the browser also scrolls by: the arrows, Home and End. It scrolls the

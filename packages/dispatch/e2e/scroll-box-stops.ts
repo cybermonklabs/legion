@@ -87,8 +87,8 @@ interface SweptBox {
   /** The nearest element around it that carries an `id` or a `data-testid`, described. */
   readonly around: string | null;
   /** Whether the keys of a tree bring a reader to it while `tabindex="-1"` keeps it out of the
-   *  tab order: the page marks it `PARKED_SCROLLER`, as a scroller the row that draws it keeps
-   *  as a Tab stop once the row holds the focus, and the row does not hold the focus now
+   *  tab order: the page marks it `PARKED_SCROLLER`, a row (`[data-node-row]` or
+   *  `[data-spec-cell]`) is around it, and that row does not hold the focus now
    *  (`reachedByRowKeys`, in `askIn`). */
   readonly rowKeysReach: boolean;
 }
@@ -305,18 +305,11 @@ function askIn<K extends PageRequest>(target: Locator, request: K): Promise<Page
       while (active?.shadowRoot?.activeElement != null) active = active.shadowRoot.activeElement;
       return active;
     };
-    // Whether the keys of a tree bring a reader to `node` while it is out of the tab order. The
-    // page marks each scroller that `RowText.tsx`'s `useOutOfTabOrder` holds out for a row that
-    // passes its focus to the text, and that it keeps as a Tab stop once that row holds the
-    // focus (`PARKED_SCROLLER`, which goes where the scroller is kept or given back), and marks
-    // no scroller of a text drawn with no row focus wired to it. So a `-1` scroller is reached
-    // by a row's keys exactly where it carries the mark, whatever it sits in: the words of a
-    // row of the outline, of the Decisions view and of the Spec view (a statement, another node,
-    // `[data-node-row]`) or of a decision's cell of the Spec view (`[data-spec-cell]`, which `w`
-    // puts the focus on), an answer, a decline or a change of a row of the Decisions view, and
-    // not a box in a row's editor stage. In the row that holds the focus every such scroller
-    // that runs past its box is already kept, so a marked one there is no row's doing and is
-    // never reached.
+    // Whether the keys of a tree bring a reader to `node` while it is out of the tab order: it
+    // carries the mark `PARKED_SCROLLER`, a row (`[data-node-row]` or `[data-spec-cell]`) is
+    // around it, and that row does not hold the focus. A marked scroller outside such a row is
+    // never excused, and neither is one in the row that holds the focus: there every scroller
+    // that runs past its box is already kept, so a mark there is no row's doing.
     const reachedByRowKeys = (node: Element): boolean => {
       if (!node.hasAttribute(parked)) return false;
       const row = node.closest("[data-node-row], [data-spec-cell]");
@@ -561,10 +554,10 @@ export function expectMarkedBoxIsNamedStop(
  *
  *  A box with a `tabindex` of `-1` is out of the tab order, and its content has a keyboard path
  *  only through what it holds or through the keys of a tree: it passes where it holds a control
- *  Tab can reach, or where `rowKeysReach` says the page marked it as one the keys of its row
- *  bring back (`PARKED_SCROLLER`). One that holds no control and runs past its box is refused,
- *  since nothing then takes a reader to its end. Any other box passes only with a fitting role
- *  and a name. */
+ *  Tab can reach, or where `rowKeysReach` holds: the page marked it `PARKED_SCROLLER`, and a row
+ *  is around it that does not hold the focus. One that holds no control and runs past its box
+ *  is refused otherwise, since nothing then takes a reader to its end. Any other box passes only
+ *  with a fitting role and a name. */
 function refusal(box: SweptBox): string | null {
   if (box.keptOut) {
     if (box.holds !== null || box.rowKeysReach) return null;
@@ -589,8 +582,8 @@ function refusal(box: SweptBox): string | null {
  *   that overflows now passes only with a fitting role and an accessible name, and one that does
  *   not passes. It does not pass with `tabindex="-1"`: kept out of the tab order, it holds nothing
  *   a reader can reach and its content has no keyboard path. The one exception is a scroller the
- *   page marks as held out for a row that keeps it as a stop once it holds the focus, in a row
- *   that does not hold it now (`reachedByRowKeys`, in `askIn`'s `sweep`).
+ *   page marks `PARKED_SCROLLER` with a row (`[data-node-row]` or `[data-spec-cell]`) around it
+ *   that does not hold the focus now (`reachedByRowKeys`, in `askIn`'s `sweep`).
  *
  * It also counts the boxes that hold no control, run past their box now, stay in the tab order
  * and sit inside a node's words (`stopsInWords`), so a row that visits a page for such a box can

@@ -12,6 +12,7 @@ import {
   createQueryClient,
   documentSurfaceHandlers,
 } from "../../__tests__/proof-document";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import { KEPT_SCROLLER } from "../../components/scroll-box-names";
 import { STAGED_DOCUMENT_LABEL } from "../../components/scroller-labels";
 import type { EditorHandle } from "../doc/editor";
@@ -257,18 +258,15 @@ function editorBox(view: { container: HTMLElement }): HTMLElement {
 }
 
 /** Fails unless `box` is a region named `STAGED_DOCUMENT_LABEL` that keeps the stop the
- *  engine gives a box that scrolls (no `tabindex`) and carries the mark of a scroller that keeps
- *  its stop, so the keys the browser scrolls it by are the browser's. `when` says when, for the
- *  failure. */
+ *  engine gives a box that scrolls (no `tabindex`). It says nothing of the mark of a scroller
+ *  that keeps its stop (`KEPT_SCROLLER`): the box carries that only while its content runs past
+ *  it. `when` says when, for the failure. */
 function expectNamedRegion(box: HTMLElement, when: string): void {
   expect(box.getAttribute("role"), `${when}: the box is no region`).toBe("region");
   expect(box.getAttribute("aria-label"), `${when}: the box is not named`).toBe(
     STAGED_DOCUMENT_LABEL
   );
   expect(box.hasAttribute("tabindex"), `${when}: the box is kept out of the tab order`).toBe(false);
-  expect(box.hasAttribute(KEPT_SCROLLER), `${when}: the box does not carry the kept mark`).toBe(
-    true
-  );
 }
 
 /** Fails unless `box` is kept out of the tab order, says nothing of itself as a region and
@@ -359,5 +357,136 @@ test("the box of an editor opened on a closed issue is a named region", async ()
     expectNamedRegion(editorBox(staged.view), "on the closed issue");
   } finally {
     staged.view.unmount();
+  }
+});
+
+/** The heights of a box and of what it holds: happy-dom lays nothing out, so `clientHeight` and
+ *  `scrollHeight` read 0 and no box runs past itself until a test says so. A test may change
+ *  either afterwards, and then reports the change (`ResizeControl.resize`). */
+interface BoxHeights {
+  client: number;
+  scroll: number;
+}
+
+/** `box` reads its heights from `heights`. */
+function layOutHeights(box: HTMLElement, heights: BoxHeights): void {
+  Object.defineProperties(box, {
+    clientHeight: { configurable: true, get: () => heights.client },
+    scrollHeight: { configurable: true, get: () => heights.scroll },
+  });
+}
+
+// A box that fits its document is no Tab stop, and a link in a read-only document in it is a
+// control of its row, which the tree's own keys reach: the mark that hands a key the browser
+// scrolls by to the browser (`KEPT_SCROLLER`) would take those keys from the link and scroll
+// nothing. So the box carries it only while its content runs past it, and loses it as soon as
+// the content fits, whether the box or what it holds changed size.
+test("the box of a read-only document carries the kept mark only while its content runs past it", async () => {
+  const sizes = installResizeObserver();
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const staged = renderStaged(fake);
+  try {
+    const box = editorBox(staged.view);
+    const heights: BoxHeights = { client: 400, scroll: 300 };
+    layOutHeights(box, heights);
+    await admitAndSync(fake, 1, true);
+    await waitFor(() => expectNamedRegion(box, "once the room admitted read-only"));
+    expect(box.hasAttribute(KEPT_SCROLLER), "a document that fits its box carries the mark").toBe(
+      false
+    );
+    const content = box.firstElementChild;
+    if (content === null) throw new Error("the box holds nothing");
+    expect(sizes.observed(), "the box's size is not watched").toContain(box);
+    expect(sizes.observed(), "the size of what the box holds is not watched").toContain(content);
+
+    // The content grows past the box as the document draws: only what the box holds changes size.
+    heights.scroll = 900;
+    sizes.resize(content);
+    expect(box.hasAttribute(KEPT_SCROLLER), "a document that runs past its box has no mark").toBe(
+      true
+    );
+    expectNamedRegion(box, "while the document runs past the box");
+
+    // The content fits again as the window grows the box: only the box changes size.
+    heights.client = 1000;
+    sizes.resize(box);
+    expect(box.hasAttribute(KEPT_SCROLLER), "a document that fits again keeps the mark").toBe(
+      false
+    );
+    expectNamedRegion(box, "once the document fits the box again");
+
+    heights.client = 400;
+    sizes.resize(box);
+    expect(box.hasAttribute(KEPT_SCROLLER), "a document that runs past again has no mark").toBe(
+      true
+    );
+  } finally {
+    staged.view.unmount();
+    sizes.restore();
+  }
+});
+
+// The document in a box takes typing: the editor holds the caret and the box is out of the tab
+// order, so it carries no mark however far the content runs past it, and carries it again where
+// the document takes none and runs past the box.
+test("the box carries no kept mark while the document takes typing, however far its content runs past it", async () => {
+  const sizes = installResizeObserver();
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const staged = renderStaged(fake);
+  try {
+    const box = editorBox(staged.view);
+    layOutHeights(box, { client: 400, scroll: 900 });
+    sizes.resize(box);
+    await admitAndSync(fake, 1, true);
+    await waitFor(() => expectNamedRegion(box, "once the room admitted read-only"));
+    expect(
+      box.hasAttribute(KEPT_SCROLLER),
+      "a read-only document that runs past it has no mark"
+    ).toBe(true);
+
+    await act(async () => fake.admit(false));
+    await waitFor(() => expectKeptOut(box, "once the room admitted to write"));
+
+    await act(async () => fake.admit(true));
+    await waitFor(() => expect(box.hasAttribute(KEPT_SCROLLER)).toBe(true));
+    expectNamedRegion(box, "once the room admitted read-only again");
+  } finally {
+    staged.view.unmount();
+    sizes.restore();
+  }
+});
+
+// A closed issue's document takes no typing, so its box follows the same rule: the mark only
+// while the content runs past it.
+test("the box of a closed issue's document carries the kept mark only while its content runs past it", async () => {
+  const sizes = installResizeObserver();
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const staged = renderStaged(fake);
+  try {
+    const box = editorBox(staged.view);
+    const heights: BoxHeights = { client: 400, scroll: 300 };
+    layOutHeights(box, heights);
+    await admitAndSync(fake, 1, false);
+    await waitFor(() => expectKeptOut(box, "on the open issue"));
+
+    staged.redraw({ isClosed: true });
+    expectNamedRegion(box, "as the issue closed");
+    expect(
+      box.hasAttribute(KEPT_SCROLLER),
+      "a closed issue's document that fits has the mark"
+    ).toBe(false);
+
+    heights.scroll = 900;
+    sizes.resize(box);
+    expect(
+      box.hasAttribute(KEPT_SCROLLER),
+      "a closed issue's document that runs past its box has no mark"
+    ).toBe(true);
+
+    staged.redraw({ isClosed: false });
+    await waitFor(() => expectKeptOut(box, "as the issue reopened"));
+  } finally {
+    staged.view.unmount();
+    sizes.restore();
   }
 });

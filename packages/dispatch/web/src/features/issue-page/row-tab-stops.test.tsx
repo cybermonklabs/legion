@@ -7,6 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { installResizeObserver } from "../../__tests__/scroll-box";
+import type { RowFocus } from "../../components/scroll-box-names";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { CutWords } from "./CutWords";
@@ -282,12 +283,12 @@ test("useOutOfTabOrder takes an element that scrolls out of the tab order, a lat
 /** The issues `PlainWords` links, one for each of its 25 steps. */
 const PLAIN_STEPS = Array.from({ length: 25 }, (_unused, at) => `CORE-${at + 1}`);
 
-/** A box `useOutOfTabOrder` keeps out of the tab order, with `keepScrollers` as given, holding a
+/** A box `useOutOfTabOrder` keeps out of the tab order, with `rowFocus` as given, holding a
  *  row's words of 200 elements - paragraphs, spans, links, strong and emphasised words, lists and
  *  their items, eight for each step of `PLAIN_STEPS` - none of which scrolls. */
-function PlainWords({ keepScrollers }: { keepScrollers: boolean }): ReactNode {
+function PlainWords({ rowFocus }: { rowFocus: RowFocus }): ReactNode {
   const box = useRef<HTMLDivElement>(null);
-  useOutOfTabOrder(box, true, { keepScrollers });
+  useOutOfTabOrder(box, true, { rowFocus });
   return (
     <div data-plain-words="" ref={box}>
       {PLAIN_STEPS.map((key) => (
@@ -309,16 +310,16 @@ function PlainWords({ keepScrollers }: { keepScrollers: boolean }): ReactNode {
 // A row's words hold hundreds of elements, and a style read for each of them on every pass cost
 // seconds of a large issue's load. The pass reads the style only of an element that can scroll -
 // a code block, a table, a diagram's preview, one whose own style sets its overflow - so words
-// that hold none read no element's style, with `keepScrollers` and without, a late link's pass
+// that hold none read no element's style, the row holding the focus or not, a late link's pass
 // included, while every link still leaves the tab order.
 test("a row of 200 elements that scroll nothing reads no element's style", async () => {
   const styles = spyOn(window, "getComputedStyle");
-  const view = draw(<PlainWords keepScrollers={false} />);
+  const view = draw(<PlainWords rowFocus="elsewhere" />);
   try {
     const box = view.container.querySelector<HTMLElement>("[data-plain-words]");
     if (box === null) throw new Error("the box draws no words");
     expect(box.querySelectorAll("*")).toHaveLength(200);
-    view.redraw(<PlainWords keepScrollers />);
+    view.redraw(<PlainWords rowFocus="held" />);
     const late = document.createElement("a");
     late.href = "/issues/CORE-99";
     act(() => {
@@ -414,13 +415,13 @@ test("RowText with tabStops leaves its wide code block and table in the tab orde
   }
 });
 
-/** A box `useOutOfTabOrder` keeps out of the tab order, with `keepScrollers` as given: a code
+/** A box `useOutOfTabOrder` keeps out of the tab order, with `rowFocus` as given: a code
  *  block, a table's wrapper, a drawn diagram's preview (the class `mermaid-diagrams.ts`'s
  *  `drawBlock` gives it) and a box of another kind, each able to scroll sideways, and each with
  *  somewhere to scroll to where the test lays its content out past its box (`overflowKept`). */
-function KeptScrollers({ keepScrollers }: { keepScrollers: boolean }): ReactNode {
+function KeptScrollers({ rowFocus }: { rowFocus: RowFocus }): ReactNode {
   const box = useRef<HTMLDivElement>(null);
-  useOutOfTabOrder(box, true, { keepScrollers });
+  useOutOfTabOrder(box, true, { rowFocus });
   return (
     <div ref={box}>
       <pre data-code="" style={{ overflowX: "auto" }}>
@@ -474,9 +475,9 @@ function overflowKept(): () => void {
 // Decision 317: hiding every scroller from the keyboard leaves a reader on the keyboard no way to
 // scroll a wide code block or table sideways, so the focused row's scrollers keep their tab stop,
 // each named by what it scrolls. A `pre` and a wrapper may carry a name only with a role.
-test("useOutOfTabOrder with keepScrollers keeps a code block and a table's wrapper in the tab order, each named by what it scrolls", () => {
+test("useOutOfTabOrder with a held row focus keeps a code block and a table's wrapper in the tab order, each named by what it scrolls", () => {
   const restore = overflowKept();
-  const view = draw(<KeptScrollers keepScrollers />);
+  const view = draw(<KeptScrollers rowFocus="held" />);
   try {
     expect(keptState(view.container, ["[data-code]", "[data-table]"])).toEqual([
       { label: CONTROL_LABELS.scrolls_code, role: "region", tabIndex: "0" },
@@ -490,9 +491,9 @@ test("useOutOfTabOrder with keepScrollers keeps a code block and a table's wrapp
 
 // Decision 317 covers every scroller of the focused row, so none stays out of reach: a drawn
 // diagram's preview is named as a diagram, with a role, since a `div` takes a name only with one.
-test("useOutOfTabOrder with keepScrollers keeps a drawn diagram's preview in the tab order, named as a diagram", () => {
+test("useOutOfTabOrder with a held row focus keeps a drawn diagram's preview in the tab order, named as a diagram", () => {
   const restore = overflowKept();
-  const view = draw(<KeptScrollers keepScrollers />);
+  const view = draw(<KeptScrollers rowFocus="held" />);
   try {
     expect(keptState(view.container, ["[data-diagram]"])).toEqual([
       { label: CONTROL_LABELS.scrolls_diagram, role: "region", tabIndex: "0" },
@@ -506,9 +507,9 @@ test("useOutOfTabOrder with keepScrollers keeps a drawn diagram's preview in the
 // A scroller of a kind the page has no word of its own for takes the word for content, in the
 // form of the other names: "Content, scrolls sideways" (decision 317), and this one, like each of
 // the others, scrolls sideways.
-test("useOutOfTabOrder with keepScrollers keeps a scroller of any other kind in the tab order, named as content", () => {
+test("useOutOfTabOrder with a held row focus keeps a scroller of any other kind in the tab order, named as content", () => {
   const restore = overflowKept();
-  const view = draw(<KeptScrollers keepScrollers />);
+  const view = draw(<KeptScrollers rowFocus="held" />);
   try {
     expect(keptState(view.container, ["[data-other]"])).toEqual([
       { label: CONTROL_LABELS.scrolls_content, role: "region", tabIndex: "0" },
@@ -524,9 +525,9 @@ test("useOutOfTabOrder with keepScrollers keeps a scroller of any other kind in 
 // one included. So the focused row keeps only the scrollers whose content runs past their box, and
 // one whose content comes to fit leaves the tab order at the next change inside the box, with its
 // own name and role again.
-test("useOutOfTabOrder with keepScrollers keeps only a scroller whose content runs past its box", async () => {
+test("useOutOfTabOrder with a held row focus keeps only a scroller whose content runs past its box", async () => {
   let restore = overflowing("[data-code], [data-table]");
-  const view = draw(<KeptScrollers keepScrollers />);
+  const view = draw(<KeptScrollers rowFocus="held" />);
   try {
     expect(keptState(view.container, ["[data-code]", "[data-table]", "[data-diagram]"])).toEqual([
       { label: CONTROL_LABELS.scrolls_code, role: "region", tabIndex: "0" },
@@ -557,11 +558,11 @@ test("useOutOfTabOrder with keepScrollers keeps only a scroller whose content ru
 // name and role again. A width changes no child of the box, so only a size observer sees it: of
 // the box, which narrows with the window, and of the scroller itself. The observer stops with the
 // box.
-test("useOutOfTabOrder with keepScrollers judges a scroller again on every change of its width", () => {
+test("useOutOfTabOrder with a held row focus judges a scroller again on every change of its width", () => {
   const sizes = installResizeObserver();
   let restore = () => {};
   try {
-    const view = draw(<KeptScrollers keepScrollers />);
+    const view = draw(<KeptScrollers rowFocus="held" />);
     try {
       const box = view.container.firstElementChild;
       const code = view.container.querySelector("[data-code]");
@@ -598,11 +599,11 @@ test("useOutOfTabOrder with keepScrollers judges a scroller again on every chang
 // reports a target again each time it is watched, and each report runs the pass that watches
 // them, so a second watch would report the scrollers on every frame. A scroller that leaves the
 // box is let go, so the observer holds nothing the row no longer draws.
-test("useOutOfTabOrder with keepScrollers watches each scroller once, and lets go of one that leaves the box", async () => {
+test("useOutOfTabOrder with a held row focus watches each scroller once, and lets go of one that leaves the box", async () => {
   const sizes = installResizeObserver();
   const unobserve = spyOn(ResizeObserver.prototype, "unobserve");
   try {
-    const view = draw(<KeptScrollers keepScrollers />);
+    const view = draw(<KeptScrollers rowFocus="held" />);
     try {
       const box = view.container.firstElementChild;
       const other = view.container.querySelector("[data-other]");
@@ -640,11 +641,11 @@ test("useOutOfTabOrder with keepScrollers watches each scroller once, and lets g
   }
 });
 
-// A row that loses the focus stops passing `keepScrollers`, and its scrollers leave the tab order
+// A row that loses the focus passes "elsewhere" for "held", and its scrollers leave the tab order
 // again, with no name or role left of the ones they carried while it held the focus.
-test("useOutOfTabOrder takes every kept scroller out of the tab order, unnamed, once keepScrollers turns off", () => {
+test("useOutOfTabOrder takes every kept scroller out of the tab order, unnamed, once the row focus leaves held", () => {
   const restore = overflowKept();
-  const view = draw(<KeptScrollers keepScrollers />);
+  const view = draw(<KeptScrollers rowFocus="held" />);
   try {
     expect(keptState(view.container, KEPT_SCROLLERS).map((state) => state.tabIndex)).toEqual([
       "0",
@@ -652,7 +653,7 @@ test("useOutOfTabOrder takes every kept scroller out of the tab order, unnamed, 
       "0",
       "0",
     ]);
-    view.redraw(<KeptScrollers keepScrollers={false} />);
+    view.redraw(<KeptScrollers rowFocus="elsewhere" />);
     expect(keptState(view.container, KEPT_SCROLLERS)).toEqual(
       KEPT_SCROLLERS.map(() => ({ label: null, role: null, tabIndex: "-1" }))
     );
@@ -664,10 +665,10 @@ test("useOutOfTabOrder takes every kept scroller out of the tab order, unnamed, 
 
 // A tree's keys tell a kept scroller from the row's other controls by its mark, so each scroller
 // carries `data-kept-scroller` while it keeps its tab stop, no other element does, and none keeps
-// it once the row stops passing `keepScrollers`.
-test("useOutOfTabOrder marks each kept scroller with data-kept-scroller, and no scroller once keepScrollers turns off", () => {
+// it once the row's focus leaves `"held"`.
+test("useOutOfTabOrder marks each kept scroller with data-kept-scroller, and no scroller once the row focus leaves held", () => {
   const restore = overflowKept();
-  const view = draw(<KeptScrollers keepScrollers />);
+  const view = draw(<KeptScrollers rowFocus="held" />);
   try {
     expect(
       KEPT_SCROLLERS.map((selector) =>
@@ -675,7 +676,7 @@ test("useOutOfTabOrder marks each kept scroller with data-kept-scroller, and no 
       )
     ).toEqual(["", "", "", ""]);
     expect(view.container.querySelectorAll("[data-kept-scroller]")).toHaveLength(4);
-    view.redraw(<KeptScrollers keepScrollers={false} />);
+    view.redraw(<KeptScrollers rowFocus="elsewhere" />);
     expect(view.container.querySelectorAll("[data-kept-scroller]")).toHaveLength(0);
   } finally {
     view.unmount();

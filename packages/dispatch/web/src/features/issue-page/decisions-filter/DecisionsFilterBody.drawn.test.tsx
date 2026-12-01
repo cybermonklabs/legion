@@ -2505,10 +2505,8 @@ test("a focused row's wide code block keeps a tab stop, and another row's does n
 // The same for the words of a person's answer, which the row draws through `RowText` too
 // (`AskAnswer`): the row tells that text whether it holds the focus, so a wide code block of the
 // answer is a tab stop named by what it scrolls while its row holds the focus, and out of the tab
-// order while another row does. An answer drawn with no word of the row's focus took every block
-// to `tabindex="-1"` for good, and no key brought it back. The answer's words are no
-// `[data-node-words]` of the row, so the rule that makes the block scroll is written here for
-// them.
+// order while another row does. The answer's words are no `[data-node-words]` of the row, so the
+// rule that makes the block scroll is written here for them.
 test("a focused row's answer keeps its wide code block as a tab stop, and another row's does not", async () => {
   await warmMarkdownRenderer();
   const text = `Run it as one line.\n\n\`\`\`\n${"x".repeat(400)}\n\`\`\``;

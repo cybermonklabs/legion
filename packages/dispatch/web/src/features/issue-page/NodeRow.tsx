@@ -1116,9 +1116,8 @@ export function AskAnswer({
   tabStops = false,
 }: {
   answerer: string;
-  /** Whether the row holds the focus, passed by a row whose keys reach the answer's words and
-   *  left out where none does (`RowText`'s `focused`). */
-  focused?: boolean;
+  /** Whether the row holds the focus (`RowText`'s `focused`). */
+  focused: boolean;
   node: TreeNode;
   own: boolean;
   /** Whether a link in the answer keeps its place in the tab order (`NodeRow`'s `tabStops`). */

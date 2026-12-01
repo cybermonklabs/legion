@@ -12,7 +12,7 @@ import { overflowing, wordsScrollSheet } from "../features/issue-page/words-scro
 import { MarkdownBody } from "../features/refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { ReferenceNamesProvider } from "../features/refs/reference-names";
-import { PARKED_SCROLLER, useNamedScrollers } from "./scroll-box-names";
+import { PARKED_SCROLLER, type RowFocus, useNamedScrollers } from "./scroll-box-names";
 import { SCROLLER_LABELS } from "./scroller-labels";
 
 beforeAll(async () => {
@@ -265,16 +265,16 @@ test("RowText keeps a focused row's scrollers as named Tab stops and takes an un
  *  a row's words wherever a block body is drawn inside a box the row manages, as `NodeOptions` and
  *  `AnswerChoices` (`NodeRow.tsx`) draw their options. */
 function ManagedBody({
-  keepScrollers,
   markdown,
+  rowFocus,
   tree,
 }: {
-  readonly keepScrollers: boolean;
   readonly markdown: string;
+  readonly rowFocus: RowFocus;
   readonly tree: DisplayTree | undefined;
 }): ReactNode {
   const box = useRef<HTMLDivElement>(null);
-  useOutOfTabOrder(box, true, { keepScrollers });
+  useOutOfTabOrder(box, true, { rowFocus });
   return (
     <div data-node-words="" ref={box}>
       <MarkdownBody markdown={markdown} surface="node-row-words" tree={tree} />
@@ -282,15 +282,15 @@ function ManagedBody({
   );
 }
 
-test("a MarkdownBody that names its own scrollers yields them to the useOutOfTabOrder around it, with and without keepScrollers", async () => {
+test("a MarkdownBody that names its own scrollers yields them to the useOutOfTabOrder around it, whether its row holds the focus or not", async () => {
   const sheet = wordsScrollSheet();
   document.head.append(sheet);
   const restore = overflowing("[data-node-words] pre, [data-node-words] table");
   const markdown = "```sh\nlong command\n```\n\n| a | b |\n| - | - |\n| 1 | 2 |\n";
   const tree = displayTree(markdown);
-  const draw = (keepScrollers: boolean): ReactNode =>
-    wrap(<ManagedBody keepScrollers={keepScrollers} markdown={markdown} tree={tree} />);
-  const view = render(draw(false));
+  const draw = (rowFocus: RowFocus): ReactNode =>
+    wrap(<ManagedBody markdown={markdown} rowFocus={rowFocus} tree={tree} />);
+  const view = render(draw("elsewhere"));
   try {
     await waitFor(() => {
       expect(view.container.querySelector("[data-node-words] pre")).not.toBeNull();
@@ -303,7 +303,7 @@ test("a MarkdownBody that names its own scrollers yields them to the useOutOfTab
     expect(readScroller(pre)).toEqual({ kept: false, label: null, role: null, tabIndex: "-1" });
     expect(readScroller(table)).toEqual({ kept: false, label: null, role: null, tabIndex: "-1" });
 
-    view.rerender(draw(true));
+    view.rerender(draw("held"));
     await act(async () => {});
     expect(readScroller(pre)).toEqual({
       kept: true,
@@ -318,7 +318,7 @@ test("a MarkdownBody that names its own scrollers yields them to the useOutOfTab
       tabIndex: "0",
     });
 
-    view.rerender(draw(false));
+    view.rerender(draw("elsewhere"));
     await act(async () => {});
     expect(readScroller(pre)).toEqual({ kept: false, label: null, role: null, tabIndex: "-1" });
     expect(readScroller(table)).toEqual({ kept: false, label: null, role: null, tabIndex: "-1" });
@@ -497,7 +497,7 @@ test("a text drawn with no row focus wired to it takes its scrollers out of the 
 test("a parked scroller loses the mark where it stops scrolling", async () => {
   function ParkedPre({ scrolls, text }: { scrolls: boolean; text: string }): ReactNode {
     const box = useRef<HTMLDivElement>(null);
-    useOutOfTabOrder(box, true, { keepScrollers: false });
+    useOutOfTabOrder(box, true, { rowFocus: "elsewhere" });
     return (
       <div ref={box}>
         <pre data-code="" style={{ overflowX: scrolls ? "auto" : "visible" }}>

@@ -1,5 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, type Ref, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type Ref,
+  type RefObject,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
@@ -178,12 +186,16 @@ export function StagedDocument({
  *   `contenteditable="false"` with no `tabindex` (`@legion/proof-editor`'s `editable`), it holds
  *   no caret, and a document that runs past the box and draws no link has no control to Tab to.
  *   The box is then the keyboard reader's only way to scroll it, so it keeps the stop the engine
- *   gives it, as a region named `STAGED_DOCUMENT_LABEL`, and carries `KEPT_SCROLLER`: the keys
- *   the browser scrolls it by are the browser's, pressed on it or inside it, and move no row
- *   of the tree and leave the editing open. Before the editor is made,
- *   nothing takes typing yet either, and the box holds no more than the line that says the
- *   document is loading or the article its room has not yet answered for: should that ever run
- *   past the box, it has a named stop, not one with no name or none at all.
+ *   gives it, as a region named `STAGED_DOCUMENT_LABEL`. The engine gives the stop only while
+ *   the document runs past the box, and only then does the box carry `KEPT_SCROLLER` (set and
+ *   taken off as the box or its content changes size, `useMarkWhileScrolling`): the keys the
+ *   browser scrolls it by are the browser's, pressed on it or inside it, and move no row of the
+ *   tree and leave the editing open. A document that fits the box has no stop to keep, and a
+ *   link it draws is a control of its row, which the tree's own keys reach from that link.
+ *   Before the editor is made, nothing takes typing yet either, and the box holds no more than
+ *   the line that says the document is loading or the article its room has not yet answered
+ *   for: should that ever run past the box, it has a named stop, not one with no name or none
+ *   at all.
  *
  * `ref` takes the box itself, where `StagedDocument` reads the article's mark.
  */
@@ -198,11 +210,14 @@ export function EditorBox({
    *  marked read-only. `StagedDocument` reads it from that mark. */
   takesTyping: boolean;
 }): ReactNode {
+  const box = useRef<HTMLDivElement>(null);
+  useImperativeHandle(ref, () => box.current as HTMLDivElement, []);
+  useMarkWhileScrolling(box, !takesTyping);
   return (
     <div className="min-w-0 [overflow-anchor:none]">
       <div
         className="dispatch-edit-cue max-h-[calc(100dvh-var(--issue-identity-height,0px)-var(--issue-composer-height,0px))] overflow-y-auto overscroll-contain [&_.ProseMirror]:[overflow-wrap:anywhere]!"
-        ref={ref}
+        ref={box}
         {...(takesTyping ? KEPT_OUT : NAMED_REGION)}
         {...{ [EDITOR_BOX_ATTRIBUTE]: "" }}
       >
@@ -216,12 +231,58 @@ export function EditorBox({
 const KEPT_OUT = { tabIndex: -1 } as const;
 
 /** What it says of itself otherwise: a region with a name, which keeps the stop the engine gives
- *  a box that scrolls, marked as a scroller that keeps its stop (`KEPT_SCROLLER`). */
+ *  a box that scrolls. It carries no `KEPT_SCROLLER` here: that mark is the box's only while its
+ *  content runs past it, and `useMarkWhileScrolling` writes it. */
 const NAMED_REGION = {
   "aria-label": STAGED_DOCUMENT_LABEL,
-  [KEPT_SCROLLER]: "",
   role: "region",
 } as const;
+
+/**
+ * Marks `box` `KEPT_SCROLLER` while `enabled` holds and its content runs past it
+ * (`scrollHeight > clientHeight`), where the engine gives it a stop, and takes the mark off as
+ * soon as the content fits or `enabled` ends. It reads the box as it mounts and whenever the
+ * box, or a child of it, changes size: a document grows as its editor draws, and a window's
+ * resize changes the box's height. The box's children are watched as they come and go, since
+ * the line that says the document is loading is replaced by the document. The mark is written
+ * here and not by React, so a render of the box leaves it as it stands.
+ */
+function useMarkWhileScrolling(box: RefObject<HTMLElement | null>, enabled: boolean): void {
+  useLayoutEffect(() => {
+    const element = box.current;
+    if (element === null || !enabled) return;
+    const mark = (): void => {
+      if (element.scrollHeight > element.clientHeight) element.setAttribute(KEPT_SCROLLER, "");
+      else element.removeAttribute(KEPT_SCROLLER);
+    };
+    const sizes = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(mark);
+    const watched = new Set<Element>();
+    const watch = (): void => {
+      if (sizes !== undefined) {
+        const wanted = new Set<Element>([element, ...element.children]);
+        for (const target of watched) {
+          if (wanted.has(target)) continue;
+          sizes.unobserve(target);
+          watched.delete(target);
+        }
+        for (const target of wanted) {
+          if (watched.has(target)) continue;
+          sizes.observe(target);
+          watched.add(target);
+        }
+      }
+      mark();
+    };
+    const children = new MutationObserver(watch);
+    children.observe(element, { childList: true });
+    watch();
+    return () => {
+      children.disconnect();
+      sizes?.disconnect();
+      element.removeAttribute(KEPT_SCROLLER);
+    };
+  }, [box, enabled]);
+}
 
 /** `ProofDocument`'s mark on the article it draws the document in: whether the document takes
  *  typing, `"false"`, or is read-only, `"true"`. */

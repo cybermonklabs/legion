@@ -11,7 +11,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 
 import { dispatchOrigins } from "../../api/origins";
 import type { DisplayTree } from "../../api/types";
-import { KEPT_SCROLLER, observeScrollers } from "../../components/scroll-box-names";
+import { KEPT_SCROLLER, observeScrollers, type RowFocus } from "../../components/scroll-box-names";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { TextAskCard } from "../refs/markdown-cards";
@@ -90,9 +90,9 @@ export function RowText({
 }: {
   /** Whether the row drawing the text holds the focus: out of the tab order, its scrollers keep
    *  their tab stop, named, so the keyboard can scroll them (decision 317, `useOutOfTabOrder`'s
-   *  `keepScrollers`). A row whose keys bring the focus to these words passes it, true or
-   *  false; a text drawn with no such row leaves it out, and its scrollers are out of the tab
-   *  order with nothing to bring them back. */
+   *  `rowFocus`, which this gives as `"held"` or `"elsewhere"`). A row whose keys bring the
+   *  focus to these words passes it, true or false; a text drawn with no such row leaves it
+   *  out, and its scrollers are out of the tab order with nothing to bring them back. */
   focused?: boolean;
   /** The text as stored: parsed on the page where `tree` is absent. */
   markdown: string;
@@ -363,25 +363,25 @@ export const FOCUSABLE = "a[href], area[href], button, input, select, textarea, 
  * `out` false, leaving every control's tab index untouched while still naming overflowing
  * scrollers by the shared rule (`observeScrollers`).
  *
- * `keepScrollers` says how the focus of the row that draws `box` stands. True: the row holds
+ * `rowFocus` says how the focus of the row that draws `box` stands. `"held"`: the row holds
  * it, and every scroller whose content runs past its box keeps its tab stop, named by what it
  * scrolls (`scrollerName` in `components/scroll-box-names.ts`), so a reader on the keyboard can
  * scroll it sideways. While it keeps its tab stop, a scroller carries `data-kept-scroller`
  * (`KEPT_SCROLLER`); it loses the mark and gets back its own name and role whenever its content
- * fits, `keepScrollers` turns off, or the hook lets it go. False: the row's keys bring the
- * focus to the words but the row does not hold it now, so each scroller is out of the tab order
- * and carries `data-parked-scroller` (`PARKED_SCROLLER`) until the row holds the focus or the
- * hook lets it go. Left out: no row's focus is wired to `box`, so a scroller is out of the tab
- * order and carries no mark, for nothing brings it back.
+ * fits, `rowFocus` leaves `"held"`, or the hook lets it go. `"elsewhere"`: the row's keys bring
+ * the focus to the words but the row does not hold it now, so each scroller is out of the tab
+ * order and carries `data-parked-scroller` (`PARKED_SCROLLER`) until the row holds the focus or
+ * the hook lets it go. Left out: no row's focus is wired to `box`, so a scroller is out of the
+ * tab order and carries no mark, for nothing brings it back.
  */
 export function useOutOfTabOrder(
   box: RefObject<HTMLElement | null>,
   out: boolean,
-  { keepScrollers }: { readonly keepScrollers?: boolean } = {}
+  { rowFocus }: { readonly rowFocus?: RowFocus } = {}
 ): void {
-  // `keepScrollers` matters only while `out` holds, so a view with tab stops, which draws every
+  // `rowFocus` matters only while `out` holds, so a view with tab stops, which draws every
   // row with `out` false, does not rebuild its watcher at each move of the focus between rows.
-  const keep = out ? keepScrollers : undefined;
+  const focus = out ? rowFocus : undefined;
   useLayoutEffect(() => {
     const element = box.current;
     if (element === null) return;
@@ -389,7 +389,6 @@ export function useOutOfTabOrder(
       return observeScrollers(element, { mode: "name-only" });
     }
     return observeScrollers(element, {
-      keepScrollers: keep,
       mode: "out-of-tab-order",
       onControls: (kept) => {
         for (const control of element.querySelectorAll<HTMLElement>(FOCUSABLE)) {
@@ -402,8 +401,16 @@ export function useOutOfTabOrder(
           }
         }
       },
+      rowFocus: focus,
     });
-  }, [box, keep, out]);
+  }, [box, focus, out]);
+}
+
+/** `RowText`'s `focused` as the row focus its scrollers are told (`useOutOfTabOrder`): left out
+ *  where no row's keys bring the focus to the words. */
+function rowFocusOf(focused: boolean | undefined): RowFocus | undefined {
+  if (focused === undefined) return undefined;
+  return focused ? "held" : "elsewhere";
 }
 
 /** A text drawn from its reading, with every control it holds taken out of the tab order unless
@@ -458,7 +465,7 @@ function DrawnText({
   }, [ambiguous, deleted, edited, issue, issues, names, tabStops]);
   useLayoutEffect(link, [link]);
   useRedrawn(drawn, onRedrawn);
-  useOutOfTabOrder(box, !tabStops, { keepScrollers: focused });
+  useOutOfTabOrder(box, !tabStops, { rowFocus: rowFocusOf(focused) });
   const follow = useFollowInPlace();
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the press is the links' own, followed in place.

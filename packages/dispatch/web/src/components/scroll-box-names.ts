@@ -68,21 +68,27 @@ function scrollerName(scroller: HTMLElement): string {
  *   unless it is a `<table>`), writing neither `tabindex` nor a mark (`KEPT_SCROLLER`,
  *   `PARKED_SCROLLER`).
  * - `"out-of-tab-order"`: takes every owned scroller out of the tab order (`tabIndex = -1`),
- *   except when `keepScrollers` holds and the scroller overflows, in which case it keeps
+ *   except when `rowFocus` is `"held"` and the scroller overflows, in which case it keeps
  *   `tabIndex = 0`, `data-kept-scroller=""`, `aria-label` and (for non-`table`) `role="region"`.
- *   Where `keepScrollers` is false, it also marks each scroller it takes out
+ *   Where `rowFocus` is `"elsewhere"`, it also marks each scroller it takes out
  *   `data-parked-scroller=""`.
  */
 type ScrollerMode = "name-only" | "out-of-tab-order";
 
+/** How the focus of the row that draws a text stands, for a row whose keys bring the focus to
+ *  that text's words. `"held"`: the row holds the focus. `"elsewhere"`: the row's keys bring
+ *  the focus to the words, but the row does not hold it now. A text drawn with no such row has
+ *  no row focus to name, and says neither. */
+export type RowFocus = "held" | "elsewhere";
+
 interface ObserveScrollersOptions {
   readonly mode: ScrollerMode;
   /** Applies only to `"out-of-tab-order"`, and says how the focus of the row that draws the
-   *  scrollers stands. True: the row holds the focus, and overflowing scrollers stay in the tab
-   *  order. False: the row passes its focus on but does not hold it, so the scrollers are taken
-   *  out and marked `PARKED_SCROLLER`. Left out: no row's focus is wired to the scrollers, so
-   *  they are taken out and marked with nothing. */
-  readonly keepScrollers?: boolean;
+   *  scrollers stands. `"held"`: the row holds the focus, and overflowing scrollers stay in the
+   *  tab order. `"elsewhere"`: the row passes its focus on but does not hold it, so the
+   *  scrollers are taken out and marked `PARKED_SCROLLER`. Left out: no row's focus is wired to
+   *  the scrollers, so they are taken out and marked with nothing. */
+  readonly rowFocus?: RowFocus;
   /** For a `selfOnly` box, the name it carries while it overflows, in place of the one
    *  `scrollerName` gives by what it scrolls. */
   readonly name?: string;
@@ -95,7 +101,7 @@ interface ObserveScrollersOptions {
 }
 
 interface RegisteredWatcher {
-  readonly keepScrollers: boolean;
+  readonly holdsFocus: boolean;
   readonly mode: ScrollerMode;
   readonly root: HTMLElement;
   readonly selfOnly: boolean;
@@ -116,8 +122,8 @@ const activeWithScrollers = new Set<RegisteredWatcher>();
  *   own DOM; a host portal inside a non-editable slot such as an ask footer has its own root
  *   inside `.ProseMirror`).
  * - An `"out-of-tab-order"` watcher outranks `"name-only"` (so a body inside an outline row never
- *   fights `useOutOfTabOrder`), and among `"out-of-tab-order"` watchers one with `keepScrollers`
- *   outranks one without; ties go to the innermost watcher.
+ *   fights `useOutOfTabOrder`), and among `"out-of-tab-order"` watchers one whose row holds the
+ *   focus outranks one whose row does not; ties go to the innermost watcher.
  */
 function ownerOf(scroller: HTMLElement): RegisteredWatcher | undefined {
   const editor = scroller.closest(".ProseMirror");
@@ -135,7 +141,7 @@ function ownerOf(scroller: HTMLElement): RegisteredWatcher | undefined {
           best = candidate;
         } else if (
           candidate.mode === "out-of-tab-order" &&
-          (best.mode !== "out-of-tab-order" || (candidate.keepScrollers && !best.keepScrollers))
+          (best.mode !== "out-of-tab-order" || (candidate.holdsFocus && !best.holdsFocus))
         ) {
           best = candidate;
         }
@@ -178,11 +184,11 @@ function notifyOverlapping(watcher: RegisteredWatcher): void {
  */
 export function observeScrollers(
   element: HTMLElement,
-  { keepScrollers, mode, name, onControls, selfOnly = false }: ObserveScrollersOptions
+  { mode, name, onControls, rowFocus, selfOnly = false }: ObserveScrollersOptions
 ): () => void {
   const manageTabOrder = mode === "out-of-tab-order";
-  const keeps = keepScrollers === true;
-  const parks = manageTabOrder && keepScrollers === false;
+  const keeps = rowFocus === "held";
+  const parks = manageTabOrder && rowFocus === "elsewhere";
   const namesOverflowing = !manageTabOrder || keeps;
   let disposed = false;
 
@@ -330,7 +336,7 @@ export function observeScrollers(
       };
 
   const watcher: RegisteredWatcher = {
-    keepScrollers: keeps,
+    holdsFocus: keeps,
     mode,
     root: element,
     selfOnly,

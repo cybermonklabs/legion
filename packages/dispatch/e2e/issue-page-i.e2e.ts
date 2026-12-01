@@ -1,6 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
 
+import { KEPT_SCROLLER } from "../web/src/components/scroll-box-names";
 import { STAGED_DOCUMENT_LABEL } from "../web/src/components/scroller-labels";
 import { firstLineOf } from "../web/src/features/issue-page/first-line";
 import {
@@ -5141,6 +5142,9 @@ test("a tall staged document box makes no unnamed Tab stop @firefox", async ({ b
     // Read before the walk: Tab out of the box ends the editing, which takes the box off the page.
     await expect(box).toHaveRole("region");
     await expect(box).toHaveAccessibleName(STAGED_DOCUMENT_LABEL);
+    // The document runs past the box, so the box carries the mark that leaves the keys the
+    // browser scrolls it by to the browser (`KEPT_SCROLLER`).
+    await expect(box).toHaveAttribute(KEPT_SCROLLER, "");
     await expect(
       page.getByRole("region", { exact: true, name: STAGED_DOCUMENT_LABEL }),
       "the staged document's name stands on more than one region"
@@ -5190,5 +5194,73 @@ test("a tall staged document box makes no unnamed Tab stop @firefox", async ({ b
       "the closed issue's tall staged document box"
     );
     expectNoUnnamedScrollStop({ "closed issue's tall staged document box at 1280": readOnlyStops });
+  });
+});
+
+// A box that fits its document is no Tab stop, and a link in the read-only document in it is a
+// control of its row, which the tree's own keys reach from that link: Down there goes to the next
+// row, as it does from any link of a row. The box carries the mark that leaves the keys the
+// browser scrolls by to the browser (`KEPT_SCROLLER`) only while its content runs past it.
+// SLOW(>=2s): seeding a spec, closing the issue and opening a row's read-only document.
+test("Down on a link in a read-only staged document that fits its box moves to the next row", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedNoChildren, async (page) => {
+    await page.setViewportSize({ height: 720, width: 1280 });
+    const spec = await createIssue({
+      force: true,
+      project: PROJECT,
+      spec: [
+        "# A short staged document",
+        "",
+        "## Requirements",
+        "",
+        ":::requirement{#r-linked}",
+        "A statement that cites [the guide](https://example.com/guide).",
+        ":::",
+        "",
+        ":::requirement{#r-next}",
+        "The statement after it.",
+        ":::",
+        "",
+      ].join("\n"),
+      title: "An issue with a short staged document",
+    });
+    const slug = await primarySlug(spec.key);
+    const linked = blockNodeId(slug, "r-linked");
+    const next = blockNodeId(slug, "r-next");
+
+    // Closed, the issue's documents are read-only: Enter on the statement's row opens its editor
+    // with no caret.
+    await patchIssue(spec.key, { status: "done" });
+    await gotoIssue(page, `/issues/${spec.key}/conversation`);
+    await expectIssuePageDrawn(page);
+    await expectOpeningLanded(page);
+    await focusRow(page, linked);
+    await page.keyboard.press("Enter");
+    const box = nodeRow(page, linked).first().locator("[data-editor-box]");
+    await expect(
+      box.locator(".dispatch-doc"),
+      "Enter drew no read-only document in the closed issue's statement row"
+    ).toHaveAttribute("data-read-only", "true");
+    await expectRunsPast(box, "the closed issue's short staged document box", {
+      axis: "either",
+      runsPast: false,
+    });
+    await expect(
+      box,
+      "a staged document box that fits its document carries the mark of a scroller that keeps its stop"
+    ).not.toHaveAttribute(KEPT_SCROLLER, "");
+
+    const link = box.getByRole("link", { name: "the guide" });
+    await expect(link, "the read-only document draws no link").toBeVisible();
+    await link.focus();
+    await expect(link, "the link in the read-only document took no focus").toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(
+      nodeRow(page, next).first(),
+      "Down on a link in a read-only staged document that fits its box did not move to the next row"
+    ).toBeFocused();
   });
 });
