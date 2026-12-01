@@ -21,15 +21,33 @@ type Output struct {
 	Text, Stderr, Problem string
 	Code                  int
 	Elapsed               *time.Duration
+	Started               time.Time     // When the process started; zero when it never did.
+	Timeout               time.Duration // The command's own timeout, when that timeout stopped it.
+	// The process's user and system CPU time, with that of each child it waited for (wait4's
+	// rusage); nil when it never started or the wait for it failed. A descendant the process did
+	// not wait for, as one a timeout's kill of the group ends, is not in it.
+	CPU *time.Duration
 }
 
 func (o Output) Incomplete() bool { return o.Problem != "" || o.Code < 0 }
 
+// TimedOutAfter is the problem of a command that its own timeout stopped.
+func TimedOutAfter(timeout time.Duration) string {
+	return fmt.Sprintf("timed out after %gs", timeout.Seconds())
+}
+
+// TimedOut reports a command that its own timeout stopped, not its context.
+func (o Output) TimedOut() bool { return o.Timeout > 0 }
+
 type Command struct {
-	Args        []string
-	Dir         string
-	Env         Env
-	Timeout     time.Duration // zero uses Timeout
+	Args    []string
+	Dir     string
+	Env     Env
+	Timeout time.Duration // zero uses Timeout
+	// Deadline, when set, stops the command then, in place of Timeout after its start: the end of a
+	// bound that began before the command did. Timeout is then that bound, which a stopped command
+	// reports; a command whose deadline has passed does not start.
+	Deadline    time.Time
 	SplitStderr bool
 }
 
@@ -113,7 +131,11 @@ func Capture(ctx context.Context, command Command) Output {
 	if timeout == 0 {
 		timeout = Timeout
 	}
-	deadline, cancel := context.WithTimeout(ctx, timeout)
+	end := command.Deadline
+	if end.IsZero() {
+		end = time.Now().Add(timeout)
+	}
+	deadline, cancel := context.WithDeadline(ctx, end)
 	defer cancel()
 	cmd := exec.CommandContext(deadline, path, command.Args[1:]...)
 	cmd.Args[0], cmd.Dir = command.Args[0], command.Dir
@@ -125,31 +147,44 @@ func Capture(ctx context.Context, command Command) Output {
 	}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	problem := make(chan string, 1)
+	// What stopped the command, and the command's own timeout where that is what stopped it.
+	type stopped struct {
+		problem string
+		timeout time.Duration
+	}
+	problem := make(chan stopped, 1)
 	cmd.Cancel = func() error {
 		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		if errors.Is(err, syscall.ESRCH) {
 			return os.ErrProcessDone
 		}
 		if ctx.Err() != nil {
-			problem <- stopReason(ctx)
+			problem <- stopped{problem: stopReason(ctx)}
 		} else {
-			problem <- fmt.Sprintf("timed out after %gs", timeout.Seconds())
+			problem <- stopped{problem: TimedOutAfter(timeout), timeout: timeout}
 		}
 		return err
 	}
 	started := time.Now()
 	if err := cmd.Start(); err != nil {
-		if ctx.Err() != nil {
+		switch {
+		case ctx.Err() != nil:
 			return Output{Code: -1, Problem: stopReason(ctx)}
+		case errors.Is(err, context.DeadlineExceeded): // Start refuses a command whose deadline has passed.
+			return Output{Code: -1, Problem: TimedOutAfter(timeout), Timeout: timeout}
 		}
 		return Output{Code: -1, Problem: err.Error()}
 	}
 	err = cmd.Wait()
 	elapsed := time.Since(started)
-	out := Output{Code: cmd.ProcessState.ExitCode(), Elapsed: &elapsed}
+	out := Output{Code: cmd.ProcessState.ExitCode(), Elapsed: &elapsed, Started: started}
+	if state := cmd.ProcessState; state != nil { // A wait that failed left none; its error is the problem.
+		cpu := state.UserTime() + state.SystemTime()
+		out.CPU = &cpu
+	}
 	select {
-	case out.Problem = <-problem:
+	case stop := <-problem:
+		out.Problem, out.Timeout = stop.problem, stop.timeout
 	default:
 		var exit *exec.ExitError
 		if err != nil && !errors.As(err, &exit) {

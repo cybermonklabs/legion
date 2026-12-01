@@ -2,7 +2,11 @@ package manifest
 
 import (
 	"encoding/json"
+	"io/fs"
+	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 )
 
@@ -18,17 +22,116 @@ type Model struct {
 	Faults        []Fault
 	Inputs        []Input
 	Depths        map[string]Depth
+	root          string // The repository root with its symlinks resolved, for the link targets.
+}
+
+// LinkTargets returns every repository path the resolution of each of paths passes through, where
+// that differs from the path itself. Validation and the scratch copy follow such a link, so each
+// link in the chain and its end are as much the model's as the path that names them. A model not
+// read from a manifest has none.
+func (m Model) LinkTargets(paths []string) []string {
+	if m.root == "" {
+		return nil
+	}
+	var targets []string
+	for _, p := range paths {
+		targets = append(targets, m.linkTargets(p)...)
+	}
+	return targets
+}
+
+// NestedLinkTargets returns the repository path each symlink inside the model's directories resolves
+// to: its dir, and each directory among its code, inputs, fault patches and generator files. It walks
+// them as the scratch copy reads them: through linked directories that stay in the repository, leaving
+// out what the copy leaves out, and stopping at a directory link that forms a cycle.
+func (m Model) NestedLinkTargets() []string {
+	if m.root == "" {
+		return nil
+	}
+	root, err := os.OpenRoot(m.root)
+	if err != nil {
+		return nil
+	}
+	defer root.Close()
+	paths := append([]string{m.Dir}, m.Code...)
+	for _, in := range m.Inputs {
+		if in.Family == "" {
+			paths = append(paths, in.Path)
+		}
+		paths = append(paths, in.GeneratorFiles...)
+	}
+	for _, f := range m.Faults {
+		paths = append(paths, f.Patch)
+	}
+	var targets []string
+	var walk func(dir string, info fs.FileInfo, parents []fs.FileInfo)
+	walk = func(dir string, info fs.FileInfo, parents []fs.FileInfo) {
+		if slices.ContainsFunc(parents, func(parent fs.FileInfo) bool { return os.SameFile(parent, info) }) {
+			return // The copy refuses this cycle.
+		}
+		parents = append(parents, info)
+		entries, err := fs.ReadDir(root.FS(), dir)
+		if err != nil {
+			return
+		}
+		for _, entry := range entries {
+			if SkippedInCopy(entry.Name()) {
+				continue
+			}
+			p := path.Join(dir, entry.Name())
+			if entry.Type()&fs.ModeSymlink != 0 {
+				targets = append(targets, m.linkTargets(p)...)
+			}
+			if child, err := root.Stat(p); err == nil && child.IsDir() {
+				walk(p, child, parents)
+			}
+		}
+	}
+	for _, p := range paths {
+		if info, err := root.Stat(p); err == nil && info.IsDir() {
+			walk(filepath.Clean(p), info, nil)
+		}
+	}
+	return targets
+}
+
+// linkTargets returns each repository path the resolution of p passes through: every symlink it
+// follows, including those in p's parent directories, and the path it ends at. Retargeting a link
+// in the middle of a chain changes what the copy reads, so it counts as much as the end does.
+// Paths outside the repository, and p itself, are left out.
+func (m Model) linkTargets(p string) []string {
+	var targets []string
+	keep := func(full string) {
+		rel, err := filepath.Rel(m.root, full)
+		if err == nil && filepath.IsLocal(rel) && rel != filepath.Clean(p) && !slices.Contains(targets, rel) {
+			targets = append(targets, rel)
+		}
+	}
+	resolved, err := resolve(filepath.Join(m.root, p), keep)
+	if err != nil {
+		return nil
+	}
+	keep(resolved)
+	return targets
+}
+
+// SkippedInCopy reports a directory entry that the scratch copy leaves out: version control and build
+// state, which no check reads.
+func SkippedInCopy(name string) bool {
+	return name == ".git" || name == ".jj" || name == "__pycache__" || name == ".lake"
 }
 
 type Quint struct {
-	Main, Module string
-	Tests        []string
+	Main, Module, TestBackend string
+	Tests                     []string
 }
 
 type Lean struct{ Exe, Proofs, AxiomsScript, ExeEnv string }
 type Property struct {
-	Name, Kind, Theorem, GoTest string
-	Temporal                    bool
+	// Timeout, on a check that runs alone, replaces its kind's TLC bound for that run.
+	Name, Kind, Theorem, GoTest, Stage, Timeout string
+	Temporal                                    bool
+	Depths                                      []string
 }
 type GoTest struct {
 	Name, Module, Package, Run, Fuzz string
@@ -36,7 +139,9 @@ type GoTest struct {
 	Postgres                         bool
 	Parallel                         int
 }
-type Fault struct{ Name, Patch, Violates string }
+
+// Timeout, when set, replaces the fault kind's TLC bound for this fault's run.
+type Fault struct{ Name, Patch, Violates, Stage, Timeout string }
 type Input struct {
 	Path, Depth, Use, Family, Timeout string
 	Generate                          []string
@@ -49,16 +154,38 @@ type Depth struct {
 	Seeds                []string // Go test seeds in decimal.
 	Cases                json.Number
 	Fuzz, Limit          string
+	Legs                 []Leg // The depth's stages in CI legs that run side by side, or none.
+}
+
+// Leg is one CI leg of a depth: a run of these stages of the model, which reports the checks they
+// decide.
+type Leg struct {
+	Name   string
+	Stages []string
+}
+
+// Leg returns the leg of the depth named name.
+func (d Depth) Leg(name string) (Leg, bool) {
+	i := slices.IndexFunc(d.Legs, func(l Leg) bool { return l.Name == name })
+	if i < 0 {
+		return Leg{}, false
+	}
+	return d.Legs[i], true
 }
 
 type Search struct {
-	Main, Module, Seed, Heap string
-	Samples, Steps, Workers  json.Number
-	Timeouts                 map[string]string
+	Main, Module, TraceModule, TemporalModule, Seed, Heap string
+	Samples, Steps, Workers                               json.Number
+	// Timeouts bounds each exhaustive run by kind: one TLC check, or the entry's `transpile`.
+	Timeouts map[string]string
 }
 
 // Models returns the validated settings used by the runner, in manifest order.
 func (m Manifest) Models() []Model {
+	root, err := filepath.EvalSymlinks(m.root)
+	if err != nil {
+		root = "" // LinkTargets then finds none.
+	}
 	return objects(m.models, func(o object) Model {
 		q, l, depths := o.obj("quint"), o.obj("lean"), o.obj("depths")
 		profiles := map[string]Depth{"ci": runnerDepth(depths.obj("ci")), "deep": runnerDepth(depths.obj("deep"))}
@@ -67,10 +194,11 @@ func (m Manifest) Models() []Model {
 		}
 		return Model{
 			ID: o.text("id"), Kind: o.text("kind"), Dir: o.text("dir"), Code: texts(o, "code"),
-			Quint: Quint{q.text("main"), q.text("module"), texts(q, "tests")},
+			Quint: Quint{Main: q.text("main"), Module: q.text("module"), Tests: texts(q, "tests"), TestBackend: q.text("test_backend")},
 			Lean:  Lean{l.text("exe"), l.text("proofs"), l.text("axioms_script"), l.text("exe_env")},
 			Properties: array(o, "properties", func(p object) Property {
-				return Property{p.text("name"), p.text("kind"), p.text("theorem"), p.text("go_test"), p.get("temporal") == true}
+				return Property{Name: p.text("name"), Kind: p.text("kind"), Theorem: p.text("theorem"), GoTest: p.text("go_test"),
+					Temporal: p.get("temporal") == true, Stage: p.text("stage"), Timeout: p.text("timeout"), Depths: texts(p, "depths")}
 			}),
 			GoTests: array(o, "go_tests", func(t object) GoTest {
 				parallel, _ := strconv.Atoi(number(t, "parallel").String())
@@ -87,8 +215,10 @@ func (m Manifest) Models() []Model {
 				}
 				return in
 			}),
-			Faults: array(o, "faults", func(t object) Fault { return Fault{t.text("name"), t.text("patch"), t.text("violates")} }),
-			Depths: profiles,
+			Faults: array(o, "faults", func(t object) Fault {
+				return Fault{Name: t.text("name"), Patch: t.text("patch"), Violates: t.text("violates"), Stage: t.text("stage"), Timeout: t.text("timeout")}
+			}),
+			Depths: profiles, root: root,
 		}
 	})
 }
@@ -99,8 +229,8 @@ func runnerDepth(o object) Depth {
 			return nil
 		}
 		s := o.obj(stage)
-		bounds := &Search{Main: s.text("main"), Module: s.text("module"), Seed: s.text("seed"), Heap: s.text("heap"),
-			Samples: number(s, "samples"), Steps: number(s, "steps"), Workers: number(s, "workers")}
+		bounds := &Search{Main: s.text("main"), Module: s.text("module"), TraceModule: s.text("trace_module"), TemporalModule: s.text("temporal_module"),
+			Seed: s.text("seed"), Heap: s.text("heap"), Samples: number(s, "samples"), Steps: number(s, "steps"), Workers: number(s, "workers")}
 		if stage == "exhaustive" {
 			bounds.Timeouts = make(map[string]string, len(tlcKinds))
 			for _, kind := range tlcKinds {
@@ -114,7 +244,11 @@ func runnerDepth(o object) Depth {
 		n, _ := ParseSeed(seed) // Load already checked the syntax and range.
 		seeds[i] = strconv.FormatUint(n, 10)
 	}
-	return Depth{Simulate: search("simulate"), Exhaustive: search("exhaustive"), Seeds: seeds, Cases: number(o, "cases"), Fuzz: o.text("fuzz"), Limit: o.text("limit")}
+	var legs []Leg
+	if o.has("legs") {
+		legs = array(o, "legs", func(l object) Leg { return Leg{Name: l.text("name"), Stages: texts(l, "stages")} })
+	}
+	return Depth{Simulate: search("simulate"), Exhaustive: search("exhaustive"), Seeds: seeds, Cases: number(o, "cases"), Fuzz: o.text("fuzz"), Limit: o.text("limit"), Legs: legs}
 }
 
 func objects[T any](values []any, convert func(object) T) []T {

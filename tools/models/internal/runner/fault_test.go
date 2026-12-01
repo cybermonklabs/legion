@@ -33,7 +33,7 @@ func TestFaultVerdictsPrintInManifestOrder(t *testing.T) {
 	secondFinished := make(chan struct{})
 	tasks := make(faultTasks)
 	for _, f := range slices.Backward(m.Faults) {
-		tasks[f.Name] = func(ctx context.Context) []report.Row {
+		tasks[f.Name] = func(ctx context.Context) []faultCheck {
 			if f.Name == "first" {
 				select {
 				case <-secondFinished:
@@ -43,10 +43,10 @@ func TestFaultVerdictsPrintInManifestOrder(t *testing.T) {
 			} else {
 				defer close(secondFinished)
 			}
-			return []report.Row{{Model: m.ID, Property: "mutex", Fault: f.Name, Stage: "simulate", Verdict: verdict.Verdict{Status: verdict.Fail, Detail: "escaped"}}}
+			return unmetered(report.Row{Model: m.ID, Property: "mutex", Fault: f.Name, Stage: "simulate", Verdict: verdict.Verdict{Status: verdict.Fail, Detail: "escaped"}})
 		}
 	}
-	s.runFaults(ctx, *m, tasks, 1)
+	s.runFaults(ctx, *m, tasks, 1, nil)
 	first, second := s.results.Rows[0].Line(), s.results.Rows[1].Line()
 	stdout := fmt.Sprint(s.Stdout)
 	if !strings.Contains(first, "fault first ") || !strings.Contains(second, "fault second ") || stdout != first+"\n"+second+"\n" {
@@ -83,16 +83,16 @@ func TestInterruptKillsBothRunningFaultCheckers(t *testing.T) {
 	outputs := make(chan [2]checker.Output, 2)
 	tasks := make(faultTasks)
 	for _, f := range m.Faults[:2] {
-		tasks[f.Name] = func(ctx context.Context) []report.Row {
+		tasks[f.Name] = func(ctx context.Context) []faultCheck {
 			out := checker.Capture(ctx, checker.Command{Args: []string{"sh", "-c", `printf '%s\n' "$$" > "$1"; exec sleep 30`, "checker", f.Name}, Dir: s.work, Timeout: 20 * time.Second})
 			next := checker.Capture(ctx, checker.Command{Args: []string{"sleep", "0"}, Dir: s.work})
 			outputs <- [2]checker.Output{out, next}
 			return nil
 		}
 	}
-	tasks["never"] = func(context.Context) []report.Row { t.Error("started a queued fault after cancellation"); return nil }
+	tasks["never"] = func(context.Context) []faultCheck { t.Error("started a queued fault after cancellation"); return nil }
 	done := make(chan struct{})
-	go func() { s.runFaults(ctx, *m, tasks, 1); close(done) }()
+	go func() { s.runFaults(ctx, *m, tasks, 1, nil); close(done) }()
 	tick := time.NewTicker(5 * time.Millisecond)
 	defer tick.Stop()
 	var pids []int
@@ -166,12 +166,10 @@ func TestFaultParallelismAccountsForRunningTLCWorkers(t *testing.T) {
 						}
 						return checker.Output{}
 					}
-					data, err := os.ReadFile(filepath.Join(c.Dir, "model.qnt"))
-					if err != nil {
-						t.Error(err)
-						return checker.Output{Code: 1}
+					if isTranspile(c) { // A transpile serves the runs of its tree; only checkers are gated.
+						return transpiledFrom(t, c)
 					}
-					if string(data) == "planted\n" {
+					if sourceOf(t, c) == "planted" {
 						mu.Lock()
 						active++
 						peak = max(peak, active)
@@ -181,12 +179,12 @@ func TestFaultParallelismAccountsForRunningTLCWorkers(t *testing.T) {
 						mu.Lock()
 						active--
 						mu.Unlock()
-						if c.Args[1] == "verify" {
+						if isTLC(c) {
 							return checker.Output{Text: tlcBad, Code: 1}
 						}
 						return checker.Output{Text: "[violation] Found an issue\n❌ mutex\n", Code: 1}
 					}
-					if c.Args[1] == "verify" {
+					if isTLC(c) {
 						return checker.Output{Text: tlcOK}
 					}
 					return checker.Output{Text: simOK}
@@ -203,91 +201,6 @@ func TestFaultParallelismAccountsForRunningTLCWorkers(t *testing.T) {
 				}
 			})
 		})
-	}
-}
-
-func TestConcurrentTLCFaultsGetDistinctApalacheEndpoints(t *testing.T) {
-	s, m := searchFixture(t)
-	s.options.Jobs = 2
-	m.Properties = append(m.Properties, manifest.Property{Name: "reached", Kind: "witness"})
-	for _, name := range []string{"first", "second"} {
-		f := faultPatch(t, s, name, "model/model.qnt", "baseline", name)
-		f.Violates = "mutex"
-		m.Faults = append(m.Faults, f)
-	}
-	faultPorts := make(chan string, 2)
-	var hold, witness string
-	both := make(chan struct{})
-	done := make(chan []string, 1)
-	go func() {
-		var ports []string
-		for range 2 {
-			select {
-			case port := <-faultPorts:
-				ports = append(ports, port)
-			case <-time.After(5 * time.Second):
-				t.Error("faults were not concurrent")
-			}
-		}
-		close(both)
-		done <- ports
-	}()
-	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
-		if c.Args[0] == "git" {
-			return checker.Capture(ctx, c)
-		}
-		port := ""
-		for _, arg := range c.Args {
-			if v, ok := strings.CutPrefix(arg, "--server-endpoint=localhost:"); ok {
-				port = v
-			}
-		}
-		if n, err := strconv.Atoi(port); err != nil || n <= 0 {
-			t.Error(c.Args)
-		}
-		data, err := os.ReadFile(filepath.Join(c.Dir, "model.qnt"))
-		if err != nil {
-			t.Error(err)
-		}
-		switch {
-		case slices.Contains(c.Args, "--observation=reached"):
-			witness = port
-			return checker.Output{Text: tlcWitness, Code: 1}
-		case string(data) == "baseline\n":
-			hold = port
-			return checker.Output{Text: tlcOK}
-		}
-		faultPorts <- port
-		<-both
-		return checker.Output{Text: tlcBad, Code: 1}
-	}
-	s.runSearchForTest(t, *m, []string{"exhaustive"})
-	ports := <-done
-	if hold == "" || witness == "" || len(ports) != 2 || ports[0] == ports[1] || len(s.results.Rows) != 4 || s.results.ExitCode() != 0 {
-		t.Fatalf("ports %v; rows %v", ports, s.results.Rows)
-	}
-}
-
-func TestTLCReservationRetriesProbeAndReleasesBothEndpoints(t *testing.T) {
-	var ports = []int{12345, 12345, 12346}
-	e := endpoints{probe: func() (int, error) { n := ports[0]; ports = ports[1:]; return n, nil }}
-	func() {
-		first, releaseFirst, err := e.reserve(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer releaseFirst()
-		second, releaseSecond, err := e.reserve(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer releaseSecond()
-		if first != "--server-endpoint=localhost:12345" || second != "--server-endpoint=localhost:12346" || len(e.held) != 2 || len(ports) != 0 {
-			t.Fatalf("%s %s %v", first, second, e.held)
-		}
-	}()
-	if len(e.held) != 0 {
-		t.Fatal(e.held)
 	}
 }
 
