@@ -1,14 +1,18 @@
 package oidctest
 
 import (
+	"bytes"
 	"encoding/json"
 	"maps"
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 
 	"golang.org/x/oauth2"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // handleToken answers the three grants a confidential client makes, as
@@ -38,9 +42,9 @@ func (i *Issuer) handleToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	flow.tokenRequests = append(flow.tokenRequests, clientAuthentication(r))
-	delay := flow.tokenDelay
+	c, delay := flow.tokenClock, flow.tokenDelay
 	i.mu.Unlock()
-	if !wait(r, delay) {
+	if !wait(r, c, delay) {
 		return
 	}
 	i.mu.Lock()
@@ -74,19 +78,34 @@ func (i *Issuer) handleToken(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	defer i.mu.Unlock()
+	bodyClock, bodyDelay := flow.tokenBodyClock, flow.tokenBodyDelay
+	body, status, message := func() (map[string]any, int, string) {
+		defer i.mu.Unlock()
+		return i.tokenGrant(flow, r)
+	}()
+	switch status {
+	case http.StatusOK:
+		writeTokenGrant(w, r, body, bodyClock, bodyDelay)
+	case http.StatusInternalServerError:
+		http.Error(w, message, status)
+	default:
+		tokenError(w, status, message)
+	}
+}
+
+// tokenGrant computes the answer and updates the grants. The caller holds i.mu.
+// On failure, message is the OAuth error code or the signing error for a 500.
+func (i *Issuer) tokenGrant(flow *codeFlow, r *http.Request) (map[string]any, int, string) {
 	clientID, clientSecret, basic, err := basicCredentials(r)
 	if err != nil {
-		tokenError(w, http.StatusUnauthorized, "invalid_client")
-		return
+		return nil, http.StatusUnauthorized, "invalid_client"
 	}
 	if !basic {
 		clientID, clientSecret = r.PostForm.Get("client_id"), r.PostForm.Get("client_secret")
 	}
 	client, served := flow.clients[clientID]
 	if !served || clientSecret != client.clientSecret {
-		tokenError(w, http.StatusUnauthorized, "invalid_client")
-		return
+		return nil, http.StatusUnauthorized, "invalid_client"
 	}
 	var (
 		claims  map[string]any
@@ -97,15 +116,13 @@ func (i *Issuer) handleToken(w http.ResponseWriter, r *http.Request) {
 		grant, ok := flow.codes[r.PostForm.Get("code")]
 		delete(flow.codes, r.PostForm.Get("code"))
 		if !ok || grant.clientID != clientID || grant.redirectURI != r.PostForm.Get("redirect_uri") {
-			tokenError(w, http.StatusBadRequest, "invalid_grant")
-			return
+			return nil, http.StatusBadRequest, "invalid_grant"
 		}
 		// A missing verifier is refused outright rather than hashed, so it can
 		// never match a recorded challenge.
 		verifier := r.PostForm.Get("code_verifier")
 		if grant.challenge != "" && (verifier == "" || oauth2.S256ChallengeFromVerifier(verifier) != grant.challenge) {
-			tokenError(w, http.StatusBadRequest, "invalid_grant")
-			return
+			return nil, http.StatusBadRequest, "invalid_grant"
 		}
 		claims = maps.Clone(grant.claims)
 		if grant.nonce != "" {
@@ -119,8 +136,7 @@ func (i *Issuer) handleToken(w http.ResponseWriter, r *http.Request) {
 		flow.refreshes++
 		grant, ok := flow.grants[r.PostForm.Get("refresh_token")]
 		if !ok || grant.revoked || grant.clientID != clientID {
-			tokenError(w, http.StatusBadRequest, "invalid_grant")
-			return
+			return nil, http.StatusBadRequest, "invalid_grant"
 		}
 		claims = maps.Clone(grant.claims)
 	case deviceCodeGrantType:
@@ -128,15 +144,12 @@ func (i *Issuer) handleToken(w http.ResponseWriter, r *http.Request) {
 		grant, waiting := flow.deviceCodes[code]
 		switch {
 		case !waiting || grant.clientID != clientID:
-			tokenError(w, http.StatusBadRequest, "invalid_grant")
-			return
+			return nil, http.StatusBadRequest, "invalid_grant"
 		case !time.Now().Before(grant.expires):
 			delete(flow.deviceCodes, code)
-			tokenError(w, http.StatusBadRequest, "expired_token")
-			return
+			return nil, http.StatusBadRequest, "expired_token"
 		case grant.claims == nil:
-			tokenError(w, http.StatusBadRequest, "authorization_pending")
-			return
+			return nil, http.StatusBadRequest, "authorization_pending"
 		}
 		// The poll that redeems a device code spends it, as the exchange
 		// spends an authorization code; a poll that is answered
@@ -148,8 +161,7 @@ func (i *Issuer) handleToken(w http.ResponseWriter, r *http.Request) {
 			flow.grants[refresh] = &refreshGrant{clientID: clientID, claims: maps.Clone(grant.claims)}
 		}
 	default:
-		tokenError(w, http.StatusBadRequest, "unsupported_grant_type")
-		return
+		return nil, http.StatusBadRequest, "unsupported_grant_type"
 	}
 	now := time.Now()
 	claims["iss"] = i.issuerClaim
@@ -161,8 +173,7 @@ func (i *Issuer) handleToken(w http.ResponseWriter, r *http.Request) {
 	}
 	idToken, err := sign(client.key, claims)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+		return nil, http.StatusInternalServerError, err.Error()
 	}
 	body := map[string]any{
 		"access_token": randomValue(),
@@ -173,8 +184,31 @@ func (i *Issuer) handleToken(w http.ResponseWriter, r *http.Request) {
 	if refresh != "" {
 		body["refresh_token"] = refresh
 	}
+	return body, http.StatusOK, ""
+}
+
+// writeTokenGrant writes a granted answer. With a delay (SlowTokenBodyOn) it sends the headers,
+// with the whole body's Content-Length, and the first half of the body, then waits delay on c, or
+// until the client hangs up, before it sends the rest.
+func writeTokenGrant(w http.ResponseWriter, r *http.Request, body map[string]any, c clock.Clock, delay time.Duration) {
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(body)
+	if delay <= 0 {
+		_ = json.NewEncoder(w).Encode(body)
+		return
+	}
+	var encoded bytes.Buffer
+	_ = json.NewEncoder(&encoded).Encode(body)
+	payload := encoded.Bytes()
+	w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+	w.WriteHeader(http.StatusOK)
+	first := len(payload) / 2
+	if _, err := w.Write(payload[:first]); err != nil {
+		return
+	}
+	if http.NewResponseController(w).Flush() != nil || !wait(r, c, delay) {
+		return
+	}
+	_, _ = w.Write(payload[first:])
 }
 
 // clientAuthentication is how a token request authenticates its client, named as
@@ -241,7 +275,7 @@ func (i *Issuer) handleRevoke(w http.ResponseWriter, r *http.Request) {
 	flow.revocation.requests = append(flow.revocation.requests, token)
 	status, code, redirect, delay := flow.revocation.status, flow.revocation.code, flow.revocation.redirect, flow.revocation.delay
 	i.mu.Unlock()
-	if !wait(r, delay) {
+	if !wait(r, clock.Real(), delay) {
 		return
 	}
 	if redirect != "" {
