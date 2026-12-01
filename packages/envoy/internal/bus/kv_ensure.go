@@ -165,22 +165,24 @@ const (
 	// openOrCreate opens a bucket the server holds, raising its copies, and creates one it does
 	// not: EnsureKeyValue's for every other bucket, and CreateCopiedBucket's.
 	openOrCreate
-	// createOnly creates a bucket the server does not hold, and answers ErrBucketExists for one it
-	// holds, found by the lookup or made by another client between the lookup and the create,
-	// opening, raising and updating nothing: CreateMissingCopiedBucket's.
+	// createOnly creates a bucket the server does not hold. It answers ErrBucketExists when
+	// the lookup finds the bucket or the create's answer shows that another client made it.
+	// It does not open, raise or update such a bucket.
 	//
 	// Its create is the normal path's up to the create itself (addBucketStream): nats.go's
-	// checks, the account's JetStream info and the STREAM.CREATE. JetStream answers a create of a
-	// stream that exists with the same configuration as done, which changes nothing, and with
-	// another as "stream name already in use". The normal path follows that answer as nats.go
-	// does, with a read of the stream and an update when the stream equals the configuration asked
-	// for in all but its discard policy and direct get (createBucketStream, nats.go@v1.55.0
-	// kv.go:534-543); a create-only open sends neither, so it updates no bucket another client
-	// made, whatever configuration a server reports for it. Following the answer as the normal
-	// path does would leave that update unsent only where the server answers the stream with
-	// metadata of its own, as nats-server 2.15.1 does (_nats.ver, _nats.level, _nats.req.level),
-	// which the configuration asked for never carries; a server that answers with none, as one
-	// before 2.11 does, would draw it (TestCreateMissingCopiedBucketUpdatesNoStreamItsCreateFindsInUse).
+	// checks, the account's JetStream info and the STREAM.CREATE. A cluster answers an equal
+	// create as done without did_create when it finds the stream already there. A standalone
+	// server and a context that hides did_create cannot tell the two successful creates apart.
+	// If the configuration differs, JetStream answers "stream name already in use". The normal
+	// path follows that answer as nats.go does, with a read of the stream and an update when the
+	// stream equals the configuration asked for in all but its discard policy and direct get
+	// (createBucketStream, nats.go@v1.55.0 kv.go:534-543); a create-only open sends neither, so it
+	// updates no bucket another client made, whatever configuration a server reports for it.
+	// Following the answer as the normal path does would leave that update unsent only where the
+	// server answers the stream with metadata of its own, as nats-server 2.15.1 does (_nats.ver,
+	// _nats.level, _nats.req.level), which the configuration asked for never carries; a server
+	// that answers with none, as one before 2.11 does, would draw it
+	// (TestCreateMissingCopiedBucketUpdatesNoStreamItsCreateFindsInUse).
 	createOnly
 )
 
@@ -213,6 +215,7 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 	}
 	kv, err := lookUpBucket()
 	created, createdElsewhere := false, false
+	var outcome streamCreateOutcome
 	switch {
 	case errors.Is(err, nats.ErrBucketNotFound) && mode == openOnly:
 		err = namedRequest(lookup, ErrBucketMissing)
@@ -249,25 +252,25 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 				unread.Store(true)
 			}
 		}
-		step := createBucket
-		if mode == createOnly {
-			step = func(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (bool, error) {
-				_, sent, err := addBucketStream(ctx, conn, js, config)
-				return sent, err
+		send := func() (streamCreateOutcome, error) {
+			if mode == createOnly {
+				answer, err := addBucketStream(ctx, conn, js, config, mode)
+				note(answer.sent, err)
+				return answer.outcome, err
 			}
-		}
-		send := func() (struct{}, error) {
-			sent, err := step(ctx, conn, js, config)
+			sent, err := createBucket(ctx, conn, js, config)
 			note(sent, err)
-			return struct{}{}, err
+			return streamCreateUnconfirmed, err
 		}
-		_, err = sentAgain(ctx, logger, create, send)
+		outcome, err = sentAgain(ctx, logger, create, send)
 		switch {
 		case errors.Is(err, nats.ErrStreamNameAlreadyInUse) && mode == createOnly:
 			// Another client made the bucket between this call's lookup and its create, with
 			// another configuration: a create-only open leaves it as it is, and neither waits a
 			// member out for it nor opens it.
 			err = namedRequest(create, fmt.Errorf("%w: another client made it after the lookup: %w", ErrBucketExists, err))
+		case err == nil && outcome == streamAlreadyPresent:
+			err = namedRequest(create, fmt.Errorf("%w: another client made it after the lookup", ErrBucketExists))
 		case err == nil || errors.Is(err, nats.ErrStreamNameAlreadyInUse):
 			// The stream is there, and the member answering may not have applied its create:
 			// the create's answer came from the metadata group. So the bucket is looked up until
@@ -368,6 +371,7 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 	if err != nil {
 		return KeyValue{}, err
 	}
+	handle.createConfirmed = outcome == streamCreateConfirmed
 	return handle, nil
 }
 

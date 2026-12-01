@@ -4093,17 +4093,22 @@ named bucket first, and changes no bucket that is there, so it can run again:
   first version read while the first send lands. Run `create` again either way: it reads what the
   hub holds.
 
-Each absent bucket is then created with no writer proof (`bus.CreateMissingCopiedBucket`), and
-the run prints `created <bucket> (<n> copies)`. The create sends no stream update, on any server
-version: it never raises or changes a bucket, and a create the server answers "stream name already
-in use" is followed by no read or update of that stream, where nats.go's own create follows it with
-an update when the stream differs only in its discard policy and direct get. A bucket another
-client makes between the read and the create is read again and judged as above: present, exit 0,
-or refused naming each difference, exit 1. That is what lets
-a provisioning step that runs on every start, such as the single-node compose file's `buckets`
-service, and a Job that runs on every apply run beside the listeners they provision. `create`
-takes none of the proof's flags below, and refuses each with exit 2: it would check nothing with
-them.
+For each absent bucket, the run sends a create with no writer proof
+(`bus.CreateMissingCopiedBucket`). Where a JetStream cluster answers it with `did_create`, the run
+prints `created <bucket> (<n> copies)`. A cluster's answer without it means another client made the
+same bucket after the run's read: the run reads it again and applies the same rule, present
+(`<bucket> present at <n> copies with its own configuration, made by another client after the
+read: left as it is`), exit 0, or refused naming each difference, exit 1. It reads the bucket again
+the same way when the create's own lookup finds it, or when the server answers "stream name
+already in use". A standalone server answers two equal creates the same, so there the run prints
+`created <bucket> (<n> copies), unless another client created it at the same moment`.
+
+The create never raises or changes a bucket. It sends no stream update even when the server
+answers "stream name already in use", where nats.go's own create updates a stream that differs
+only in its discard policy and direct get. That is what lets a provisioning step that runs on
+every start, such as the single-node compose file's `buckets` service, and a Job that runs on
+every apply run beside the listeners they provision. `create` takes none of the proof's flags
+below, and refuses each with exit 2: it would check nothing with them.
 
 A read or a create the server refuses under the run's grant (`Permissions Violation for Publish`)
 is sent again every 5 seconds, for up to 180 seconds from the run's start, and only then fails the

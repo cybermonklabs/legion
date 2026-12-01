@@ -5,6 +5,7 @@ package bus
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -37,7 +38,8 @@ import (
 // create (openKeyValue, ErrStreamCreateSent): a create sent and left unanswered may have landed,
 // whatever the send after it answers.
 func createBucketStream(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (bool, error) {
-	stream, sent, err := addBucketStream(ctx, conn, js, config)
+	answer, err := addBucketStream(ctx, conn, js, config, openOrCreate)
+	stream := answer.stream
 	if errors.Is(err, nats.ErrStreamNameAlreadyInUse) && ctx.Err() == nil {
 		// nats.go drops the read's own error: a stream it cannot read stays "already in use".
 		if info, _ := js.StreamInfo(stream.Name); info != nil && ctx.Err() == nil {
@@ -48,14 +50,12 @@ func createBucketStream(ctx context.Context, conn *nats.Conn, js nats.JetStreamC
 			}
 		}
 	}
-	return sent, err
+	return answer.sent, err
 }
 
 // addBucketStream is createBucketStream up to its create and no further: nats.go's checks, the
-// account's JetStream info and the stream's create, answering the stream it asked for with the
-// create's answer. A create the server answers "stream name already in use" is answered so, with
-// no read of that stream and no update of it, whatever configuration the server reports for it:
-// a create-only open's create (createOnly), which leaves a bucket another client made as it is.
+// account's JetStream info and the stream's create. A create-only open reads the create's
+// outcome (createStream), but sends no read or update on "stream name already in use".
 //
 // ctx is read before each request, and none is sent once it has ended: a caller that stops waiting
 // (sentAgain, through Bounded) leaves this call running on its own goroutine, and without the read
@@ -69,42 +69,122 @@ func createBucketStream(ctx context.Context, conn *nats.Conn, js nats.JetStreamC
 // connection again. The second read, after the account's info, chooses the stream's discard policy,
 // and a connection can drop and start reconnecting between the two: one that is not connected there
 // reports no version, which nats.go reads as a server too old for a discard policy of new and so
-// nothing more. Each read is before every send, so a call that ends at one sent nothing; the
-// second return value says whether this call sent its STREAM.CREATE, and a send the server left
-// unanswered may still have landed.
-func addBucketStream(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (*nats.StreamConfig, bool, error) {
+// nothing more. Each read is before the STREAM.CREATE, so a call that ends at either sent no
+// create. A send the server left unanswered may still have landed.
+func addBucketStream(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig, mode bucketOpen) (bucketCreateAnswer, error) {
 	version, err := ServerVersion(conn)
 	if err != nil {
-		return nil, false, err
+		return bucketCreateAnswer{}, err
 	}
 	if !natsServerMinVersion(version, 2, 6, 2) {
-		return nil, false, errKeyValueServerTooOld
+		return bucketCreateAnswer{}, errKeyValueServerTooOld
 	}
 	if config == nil {
-		return nil, false, nats.ErrKeyValueConfigRequired
+		return bucketCreateAnswer{}, nats.ErrKeyValueConfigRequired
 	}
 	if !natsBucketName.MatchString(config.Bucket) {
-		return nil, false, nats.ErrInvalidBucketName
+		return bucketCreateAnswer{}, nats.ErrInvalidBucketName
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, false, err
+		return bucketCreateAnswer{}, err
 	}
 	if _, err := js.AccountInfo(); err != nil {
-		return nil, false, err
+		return bucketCreateAnswer{}, err
 	}
 	version, err = ServerVersion(conn)
 	if err != nil {
-		return nil, false, err
+		return bucketCreateAnswer{}, err
 	}
 	stream, err := bucketStreamConfig(config, version)
 	if err != nil {
-		return nil, false, err
+		return bucketCreateAnswer{}, err
 	}
+	answer := bucketCreateAnswer{stream: stream}
 	if err := ctx.Err(); err != nil {
-		return stream, false, err
+		return answer, err
 	}
-	_, err = js.AddStream(stream)
-	return stream, true, err
+	answer.sent = true
+	if mode == createOnly {
+		answer.outcome, err = createStream(js, stream)
+	} else {
+		_, err = js.AddStream(stream)
+	}
+	return answer, err
+}
+
+// bucketCreateAnswer carries the stream configuration sent, whether a send may have gone
+// out, and what a create-only send's successful answer says about who made the stream.
+type bucketCreateAnswer struct {
+	stream  *nats.StreamConfig
+	outcome streamCreateOutcome
+	sent    bool
+}
+
+// streamCreateOutcome says what a successful STREAM.CREATE answer shows.
+type streamCreateOutcome uint8
+
+const (
+	streamCreateUnconfirmed streamCreateOutcome = iota
+	streamCreateConfirmed
+	streamAlreadyPresent
+)
+
+// streamCreator reads the attribution in a copied bucket's STREAM.CREATE answer. The legacy
+// AddStream API discards did_create.
+type streamCreator interface {
+	createStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (streamCreateOutcome, error)
+}
+
+// createStream keeps the create's attribution when js can read it. A legacy context or a test
+// double can still send through its own AddStream, but its answer cannot confirm who created it.
+func createStream(js nats.JetStreamContext, cfg *nats.StreamConfig, opts ...nats.JSOpt) (streamCreateOutcome, error) {
+	if reader, ok := js.(streamCreator); ok {
+		return reader.createStream(cfg, opts...)
+	}
+	_, err := js.AddStream(cfg, opts...)
+	return streamCreateUnconfirmed, err
+}
+
+// requestStreamCreate sends a copied bucket's stream configuration to the default JetStream
+// API. Copied buckets have no sources, mirrors or transforms for AddStream to adapt or check.
+// As in AddStream, a nats.Context deadline replaces the context's wait, and a context with no
+// deadline gets that wait. The wrappers supply only nats.Context options to this request.
+func requestStreamCreate(conn *nats.Conn, wait time.Duration, cfg *nats.StreamConfig, opts []nats.JSOpt) (streamCreateOutcome, error) {
+	ctx := requestContext(opts)
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, wait)
+		defer cancel()
+	}
+	payload, err := json.Marshal(cfg)
+	if err != nil {
+		return streamCreateUnconfirmed, err
+	}
+	msg, err := conn.RequestWithContext(ctx, jsAPI("STREAM.CREATE", cfg.Name), payload)
+	if err != nil {
+		return streamCreateUnconfirmed, err
+	}
+	var reply struct {
+		Error     *nats.APIError `json:"error"`
+		Cluster   *struct{}      `json:"cluster"`
+		DidCreate bool           `json:"did_create"`
+	}
+	if err := json.Unmarshal(msg.Data, &reply); err != nil {
+		return streamCreateUnconfirmed, err
+	}
+	switch {
+	case errors.Is(reply.Error, nats.ErrStreamNameAlreadyInUse):
+		return streamCreateUnconfirmed, nats.ErrStreamNameAlreadyInUse
+	case reply.Error != nil:
+		return streamCreateUnconfirmed, reply.Error
+	case reply.Cluster == nil:
+		// A standalone server also sets did_create when the same stream already exists.
+		return streamCreateUnconfirmed, nil
+	case reply.DidCreate:
+		return streamCreateConfirmed, nil
+	default:
+		return streamAlreadyPresent, nil
+	}
 }
 
 // ErrNoServerVersion is a connection that reports no server version where a configuration is

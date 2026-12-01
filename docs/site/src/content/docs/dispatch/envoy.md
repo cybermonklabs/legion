@@ -1191,9 +1191,12 @@ Every `up` runs `buckets` again, an upgrade's included. A bucket that is there a
 own configuration is left as it is, and its log (`docker compose -f single-node.compose.yml logs
 buckets`) says `envoy_sessions present at 1 copies with its own configuration: left as it is`. A
 missing bucket, such as one deleted by hand under the running listener, is made while the listener
-runs, and the log says `created envoy_sessions (1 copies)`; the listener serves its writes again
-once it reads the bucket back. Either way `up -d --wait` goes on. A bucket there at other copies or
-with another configuration fails `buckets`, changing nothing, and `up` fails with
+runs. On this standalone server the log says
+`created envoy_sessions (1 copies), unless another client created it at the same moment`.
+The server answers two equal creates the same, so the log cannot say which run made the bucket.
+The listener serves its writes again once it reads the bucket back. Either way `up -d --wait`
+goes on. A bucket there at other copies or with another configuration fails `buckets`, changing
+nothing, and `up` fails with
 `service "buckets" didn't complete successfully: exit 1`. Its log names each difference:
 
 ```text

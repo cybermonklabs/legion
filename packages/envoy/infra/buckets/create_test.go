@@ -19,10 +19,13 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
+
+const uncertainCreateSuffix = ", unless another client created it at the same moment\n"
 
 // noProof is a writer proof that fails t if any part of it runs: the Runner every kubectl, ssh and
 // sh call goes through, and an HTTP client every --connz read goes through.
@@ -83,8 +86,9 @@ func TestACreateOfAnAbsentBucketTakesNoWriterProof(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	uri, js := server(t)
 	code, stdout, stderr := runCreate(t, "create", "--nats", uri, "--bucket", bus.KnownSessionBucket)
-	if code != 0 || stdout != "created "+bus.KnownSessionBucket+" (1 copies)\n" || stderr != "" {
-		t.Fatalf("create of the absent %s = %d, want 0, %q and nothing on standard error\nstdout: %s\nstderr: %s", bus.KnownSessionBucket, code, "created "+bus.KnownSessionBucket+" (1 copies)", stdout, stderr)
+	want := "created " + bus.KnownSessionBucket + " (1 copies)" + uncertainCreateSuffix
+	if code != 0 || stdout != want || stderr != "" {
+		t.Fatalf("create of the absent %s = %d, want 0, %q and nothing on standard error\nstdout: %s\nstderr: %s", bus.KnownSessionBucket, code, want, stdout, stderr)
 	}
 	info := streamOf(t, js, bus.KnownSessionBucket)
 	if info.Config.MaxAge != bus.KnownSessionBucketMaxAge || info.Config.Storage != natsgo.FileStorage || info.Config.Replicas != 1 || info.Config.MaxMsgsPerSubject != 1 {
@@ -109,6 +113,60 @@ func TestACreateOfAnAbsentBucketTakesNoWriterProof(t *testing.T) {
 	}
 }
 
+// TestACreateMetByAnIdenticalCreateSaysWhatTheServerAnswered holds the command after its missing
+// bucket lookup and before its create can reach the server. A second client creates the bucket
+// with the same configuration during the hold. The cluster reports that the bucket is already
+// present, while a standalone server cannot tell the command which client made it.
+func TestACreateMetByAnIdenticalCreateSaysWhatTheServerAnswered(t *testing.T) {
+	t.Setenv(bus.ReplicasEnvVar, "")
+	fixtureenv.Unset(t, "NATS_NKEY_SEED", "NATS_NKEY_SEED_FILE")
+	const bucket = bus.KnownSessionBucket
+	for _, row := range []struct {
+		name   string
+		copies int
+		want   string
+	}{
+		{"cluster", 3, bucket + " present at 3 copies with its own configuration, made by another client after the read: left as it is\n"},
+		{"single server", 1, "created " + bucket + " (1 copies)" + uncertainCreateSuffix},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var uri string
+			if row.copies == 3 {
+				uri = testnats.StartCluster(t, 3).Servers[0].URL()
+			} else {
+				_, uri = testnats.Start(t)
+			}
+			_, js := jetStream(t, uri)
+			// The account-info request follows the create's lookup and precedes its
+			// STREAM.CREATE. The relay passes it through but holds every following request.
+			relay := startHoldingRelay(t, uri, "$JS.API.INFO")
+			r := race(t, uri, relay, "KV_"+bucket, func(js natsgo.JetStreamContext) error {
+				config, _ := bus.CopiedBucketConfig(bucket, row.copies)
+				_, err := js.CreateKeyValue(&config)
+				return err
+			})
+			code, stdout, stderr := runCreate(t, "create", "--nats", relay.url, "--bucket", bucket,
+				"--replicas", fmt.Sprint(row.copies))
+			<-r.done
+			if r.err != nil {
+				t.Fatalf("create the bucket while the command is held: %v; command = %d, stdout %q, stderr %q", r.err, code, stdout, stderr)
+			}
+			if code != 0 || stdout != row.want || stderr != "" {
+				t.Fatalf("create = %d, stdout %q, stderr %q; want exit 0, stdout %q and no stderr", code, stdout, stderr, row.want)
+			}
+			assertUnchanged(t, js, bucket, r.made)
+
+			if row.copies == 3 {
+				code, stdout, stderr := runCreate(t, "create", "--nats", uri, "--bucket", bus.RoleClaimBucket, "--replicas", "3")
+				want := "created " + bus.RoleClaimBucket + " (3 copies)\n"
+				if code != 0 || stdout != want || stderr != "" {
+					t.Fatalf("create without a racer = %d, stdout %q, stderr %q; want exit 0, stdout %q and no stderr", code, stdout, stderr, want)
+				}
+			}
+		})
+	}
+}
+
 // create can run again. A bucket there at the copies asked for with its own configuration is
 // present: the run says so on a line naming it, exits 0, takes no proof, and sends the bucket's
 // stream one read and nothing else, so the stream is the one it was, keys and all. The second run
@@ -121,7 +179,9 @@ func TestACreateOfABucketThereWithItsOwnConfigurationIsPresent(t *testing.T) {
 	conn, js := jetStream(t, uri)
 	requests := watchStreamRequests(t, conn)
 	args := []string{"create", "--nats", uri, "--bucket", bus.KnownSessionBucket, "--bucket", bus.RoleClaimBucket}
-	if code, stdout, stderr := runCreate(t, args...); code != 0 || strings.Count(stdout, "created ") != 2 {
+	wantFirst := "created " + bus.KnownSessionBucket + " (1 copies)" + uncertainCreateSuffix +
+		"created " + bus.RoleClaimBucket + " (1 copies)" + uncertainCreateSuffix
+	if code, stdout, stderr := runCreate(t, args...); code != 0 || stdout != wantFirst {
 		t.Fatalf("the first create = %d, want both buckets created\n%s%s", code, stdout, stderr)
 	}
 	kv, err := js.KeyValue(bus.RoleClaimBucket)
@@ -339,7 +399,7 @@ func TestACreateRefusedUnderItsGrantIsSentAgainUntilTheGrantArrives(t *testing.T
 	}
 	select {
 	case code := <-done:
-		if want := "created " + bus.KnownSessionBucket + " (1 copies)\n"; code != 0 || stdout.String() != want {
+		if want := "created " + bus.KnownSessionBucket + " (1 copies)" + uncertainCreateSuffix; code != 0 || stdout.String() != want {
 			t.Fatalf("the run = %d, want 0 and %q\nstdout: %s\nstderr: %s", code, want, stdout, stderr)
 		}
 	case <-time.After(time.Minute):
@@ -410,7 +470,7 @@ func TestAListenersUserRunsCreateOnTheInboxPrefixItNames(t *testing.T) {
 	t.Logf("control: create as gke on the default prefix = %d: %s", code, strings.TrimSpace(stderr))
 
 	code, stdout, stderr = runCreate(t, "create", "--inbox-prefix", "_INBOX.", "--bucket", bus.KnownSessionBucket, "--nats", uri)
-	if want := "created " + bus.KnownSessionBucket + " (1 copies)\n"; code != 0 || stdout != want {
+	if want := "created " + bus.KnownSessionBucket + " (1 copies)" + uncertainCreateSuffix; code != 0 || stdout != want {
 		t.Fatalf("create as gke with --inbox-prefix _INBOX. = %d, want 0 and %q\nstdout: %s\nstderr: %s", code, want, stdout, stderr)
 	}
 	code, stdout, stderr = runCreate(t, "create", "--inbox-prefix", "_INBOX", "--bucket", bus.KnownSessionBucket, "--nats", uri)
@@ -694,7 +754,7 @@ func TestACreateInterruptedWithItsRequestInFlightSaysWhatMayLand(t *testing.T) {
 		lands       bool
 		again       string
 	}{
-		{"interrupted while its account info is held", "INFO", 0, false, "created " + bus.KnownSessionBucket + " (1 copies)\n"},
+		{"interrupted while its account info is held", "INFO", 0, false, "created " + bus.KnownSessionBucket + " (1 copies)" + uncertainCreateSuffix},
 		{"interrupted while its STREAM.CREATE is held", "STREAM.CREATE", 1, true, bus.KnownSessionBucket + " present at 1 copies with its own configuration: left as it is\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -744,7 +804,7 @@ func TestACreateWhoseAccountInfoIsHeldAndLetGoGoesOn(t *testing.T) {
 		t.Fatalf("the run had not ended 30 s after its held account info was let go\nstdout: %s\nstderr: %s", run.stdout, run.stderr)
 	}
 	awaitCreatesEnded(t, creates)
-	if want := "created " + bus.KnownSessionBucket + " (1 copies)\n"; code != 0 || run.stdout.String() != want || run.stderr.String() != "" {
+	if want := "created " + bus.KnownSessionBucket + " (1 copies)" + uncertainCreateSuffix; code != 0 || run.stdout.String() != want || run.stderr.String() != "" {
 		t.Fatalf("the run = %d, want 0 and %q\nstdout: %q\nstderr: %q", code, want, run.stdout, run.stderr)
 	}
 	if creates := run.held.creates.Load(); creates != 1 {
@@ -948,7 +1008,7 @@ func TestACreateWhoseConnectionReconnectsAfterItsAccountInfoSendsNoCreate(t *tes
 		creates        int32
 	}{
 		{"dropped after its account info, its reconnect held", true, 1, "", refusal, 0},
-		{"control: not dropped", false, 0, "created " + bus.KnownSessionBucket + " (1 copies)\n", "", 1},
+		{"control: not dropped", false, 0, "created " + bus.KnownSessionBucket + " (1 copies)" + uncertainCreateSuffix, "", 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			code, stdout, stderr, reconnecting, js := reconnectingRun(t, "account info", c.drops, 1)

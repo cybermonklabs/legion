@@ -90,7 +90,8 @@ func Reconnecting(err error) error {
 // conn is the connection the context sends on, whose state namedWith reads.
 type namedRequests struct {
 	nats.JetStreamContext
-	conn *nats.Conn
+	conn             *nats.Conn
+	bucketCreateWait time.Duration
 }
 
 // JetStreamOn is conn's legacy JetStream context, built with opts, with its requests named
@@ -99,11 +100,20 @@ type namedRequests struct {
 // too, so the request's error names a reconnect as every other does: the known-session store's
 // lookup of its bucket (internal/session openKnownBucket).
 func JetStreamOn(conn *nats.Conn, opts ...nats.JSOpt) (nats.JetStreamContext, error) {
+	return jetStreamOn(conn, 0, opts...)
+}
+
+// jetStreamOn builds a context with named requests. A nonzero bucketCreateWait sets MaxWait
+// and enables raw copied-bucket creates. That caller uses the default API subject prefix.
+func jetStreamOn(conn *nats.Conn, bucketCreateWait time.Duration, opts ...nats.JSOpt) (nats.JetStreamContext, error) {
+	if bucketCreateWait != 0 {
+		opts = append(opts, nats.MaxWait(bucketCreateWait))
+	}
 	js, err := conn.JetStream(opts...)
 	if err != nil {
 		return nil, err
 	}
-	return namedRequests{JetStreamContext: js, conn: conn}, nil
+	return namedRequests{JetStreamContext: js, conn: conn, bucketCreateWait: bucketCreateWait}, nil
 }
 
 // namedJetStream is js, a context a caller handed this package, with its requests named
@@ -201,6 +211,19 @@ func namedOn(ctx context.Context, conn *nats.Conn, err error) error {
 func (j namedRequests) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
 	info, err := j.JetStreamContext.AddStream(cfg, opts...)
 	return info, namedWith(j, err, opts)
+}
+
+// createStream names the error of a copied bucket's STREAM.CREATE, including when the
+// underlying context offers only the legacy AddStream.
+func (j namedRequests) createStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (streamCreateOutcome, error) {
+	var outcome streamCreateOutcome
+	var err error
+	if j.bucketCreateWait != 0 {
+		outcome, err = requestStreamCreate(j.conn, j.bucketCreateWait, cfg, opts)
+	} else {
+		outcome, err = createStream(j.JetStreamContext, cfg, opts...)
+	}
+	return outcome, namedWith(j, err, opts)
 }
 
 func (j namedRequests) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {

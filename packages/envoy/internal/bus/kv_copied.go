@@ -32,9 +32,8 @@ func CreateCopiedBucketsOn(conn *nats.Conn) {
 // wraps nats.ErrBucketNotFound, so a caller that reads that error reads this one too.
 var ErrBucketMissing = fmt.Errorf("bucket is missing; only `envoy-infra buckets create` creates it, with `--break-glass` until the auth service's cutover, and needs no writer stopped: %w", nats.ErrBucketNotFound)
 
-// ErrBucketExists is a bucket a create-only open found there (CreateMissingCopiedBucket): at its
-// lookup, or in the answer "stream name already in use" to its create, when another client made
-// the bucket between the two. The open leaves it as it is.
+// ErrBucketExists is a bucket a create-only open found at its lookup, or whose create answer
+// shows another client made it (CreateMissingCopiedBucket). The open leaves it as it is.
 var ErrBucketExists = errors.New("bucket exists; a create-only open creates only a missing bucket, and leaves one that is there as it is")
 
 // CreateCopiedBucket creates bucket, one a listener copies, with its configuration at replicas
@@ -46,13 +45,13 @@ func CreateCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamC
 }
 
 // CreateMissingCopiedBucket creates bucket, one a listener copies, with its configuration at
-// replicas copies (CopiedBucketConfig), only when the server does not hold it: a bucket its lookup
-// finds, or one another client makes between that lookup and its create, is ErrBucketExists, and is
-// neither opened, raised nor updated, and it sends no STREAM.UPDATE on any server (createOnly). As
-// CreateCopiedBucket does, it sends a lookup or a create the server leaves unanswered again
-// (sentAgain), looks the bucket up until the member answering has applied the create, and opens the
-// handle it answers with (awaitBucketApplied, wrapKeyValue). Its waits end with ctx, and it sends
-// no request once ctx has ended (addBucketStream). `envoy-infra buckets create` calls it.
+// replicas copies (CopiedBucketConfig). A bucket its lookup finds or whose create answer shows
+// another client made it is ErrBucketExists: it is not opened, raised or updated. Where the
+// create succeeds, the handle reports whether the server confirms this client's creation
+// (KeyValue.CreateConfirmedByServer). The call sends no STREAM.UPDATE on any server.
+// Like CreateCopiedBucket, it sends a lookup or create again when the server leaves it
+// unanswered, waits for the member to apply the create, and opens the handle it returns.
+// Its waits end with ctx, and it sends no request once ctx has ended (addBucketStream).
 func CreateMissingCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, replicas int) (KeyValue, error) {
 	return openCopiedBucket(ctx, conn, js, bucket, replicas, createOnly)
 }

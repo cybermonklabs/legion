@@ -503,13 +503,11 @@ func createCommand(ctx context.Context, stdout, stderr io.Writer, natsURL string
 // unanswered again, and opens, raises and updates no bucket it finds there: a create the server
 // answers "stream name already in use" is answered so, with no read or update of that stream
 // after it, whatever the server reports for the stream, so the run sends no STREAM.UPDATE on any
-// server version. announce is called before each create. A create that loses a race to another
-// client - the bucket found by the create's own lookup, or made between that lookup and the create
-// with another configuration, which the server answers "stream name already in use"
-// (bus.ErrBucketExists) - reads the stream again and applies the same rule: present when it matches,
-// refused naming each difference when it does not, and the run stops there. A bucket made between
-// the lookup and the create with the same configuration is the one this create asked for, which
-// JetStream answers as made.
+// server version. announce is called before each create. When the lookup finds the bucket or the
+// create's answer shows that another client made it (bus.ErrBucketExists), the run reads the
+// stream again. It says the bucket is present when it matches, or stops and names each difference.
+// A clustered answer with did_create confirms this run made the bucket. A standalone server
+// answers equal creates the same, so the run qualifies the created line.
 //
 // The server's version decides the stream a create makes (bus.CopiedBucketStreamConfig: its
 // discard policy, new from nats-server 2.7.2 on), so it is read once, before the first read, and a
@@ -569,11 +567,15 @@ func createBuckets(ctx context.Context, stdout, stderr io.Writer, conn *nats.Con
 			return stopped(ctx, stderr)
 		}
 		announce(bucket)
-		_, err := untilGranted(ctx, stderr, deadline, "create KV_"+bucket, func() (bus.KeyValue, error) {
+		kv, err := untilGranted(ctx, stderr, deadline, "create KV_"+bucket, func() (bus.KeyValue, error) {
 			return bus.CreateMissingCopiedBucket(ctx, conn, js, bucket, replicas)
 		})
 		if err == nil {
-			fmt.Fprintf(stdout, "created %s (%d copies)\n", bucket, replicas)
+			if kv.CreateConfirmedByServer() {
+				fmt.Fprintf(stdout, "created %s (%d copies)\n", bucket, replicas)
+			} else {
+				fmt.Fprintf(stdout, "created %s (%d copies), unless another client created it at the same moment\n", bucket, replicas)
+			}
 			continue
 		}
 		if ctx.Err() != nil {

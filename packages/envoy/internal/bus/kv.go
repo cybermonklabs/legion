@@ -46,7 +46,7 @@ import (
 // WrapKeyValue pairs a legacy handle a caller already holds with its connection. A test that
 // injects faults builds its handle with NewKeyValue, from the legacy handle (Legacy), the jetstream
 // one (WatchHandle) and the jetstream context (Streams) it wraps. A zero KeyValue has none of them
-// and is a programming error: every call on it panics.
+// and is a programming error to use as a bucket handle.
 type KeyValue struct {
 	// legacy is the bucket's legacy handle, which every checked read and write goes through. It is
 	// not embedded, so none of its watcher calls is promoted.
@@ -66,6 +66,9 @@ type KeyValue struct {
 	// built (clientOwning), whose record of the server's refusals the handle's calls read
 	// (refusedOn, refusedAfterOn, watchRefused); nil on a connection no client owns.
 	owner *Client
+	// createConfirmed is whether the create-only open that built the handle had its own create
+	// confirmed by a cluster's answer, which carries did_create (CreateConfirmedByServer).
+	createConfirmed bool
 }
 
 // RequestTimeout bounds one send of a read through the jetstream handle whose caller holds no
@@ -367,6 +370,13 @@ func (kv KeyValue) Legacy() nats.KeyValue {
 // opens its bucket once and keeps it (the webhook redelivery sweep's openState).
 func (kv KeyValue) Opened() bool {
 	return kv.legacy != nil
+}
+
+// CreateConfirmedByServer reports whether a successful CreateMissingCopiedBucket got a
+// clustered STREAM.CREATE answer with did_create. A standalone server or a context that
+// hides the field cannot confirm which client created the bucket.
+func (kv KeyValue) CreateConfirmedByServer() bool {
+	return kv.createConfirmed
 }
 
 // WatchHandle is the jetstream handle kv's watches go through.

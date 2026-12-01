@@ -950,6 +950,13 @@ absent and takes no writer proof, so it needs no listener stopped, the hub's own
 bucket holds no write to lose. A first deployment of a hub is the same. A replacement that keeps
 the disk (`recreate-instances`, a new template) keeps every bucket, and needs none of this.
 
+On a JetStream cluster, the run prints `created <bucket> (<n> copies)` only when the create's
+answer has `did_create`. If another client makes the same bucket after the run's read, the run
+leaves it as it is and prints `<bucket> present at <n> copies with its own configuration, made by
+another client after the read: left as it is`.
+A standalone server cannot tell the two successful creates apart, so the run prints
+`created <bucket> (<n> copies), unless another client created it at the same moment`.
+
 Until the auth service's operator kind lets the operator connect through the auth service, no
 hub has the buckets user's key, so run that create with the break-glass flag instead, as the
 in-cluster `gke` listener's NATS user. Read its seed, `envoy-nats-seed-gke`, from Secret Manager

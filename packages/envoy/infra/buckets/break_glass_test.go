@@ -73,7 +73,7 @@ func TestBreakGlassCreatesAMissingBucketAsAListenersUser(t *testing.T) {
 	w := &world{}
 	resends := recordResends(t)
 	code, stdout, stderr = runCommand(t, w, nil, "create", "--break-glass", "--operator", "operator@example.com", "--bucket", bus.SessionBucket, "--nats", uri)
-	if code != 0 || stdout != "created "+bus.SessionBucket+" (1 copies)\n" {
+	if code != 0 || stdout != "created "+bus.SessionBucket+" (1 copies)"+uncertainCreateSuffix {
 		t.Fatalf("create --break-glass as a listener's user = %d\n%s%s", code, stdout, stderr)
 	}
 	if len(w.calls) != 0 {
@@ -603,7 +603,7 @@ func TestCreateLeavesABucketMadeAfterItsReadAsItIs(t *testing.T) {
 					t.Errorf("the run sent %v to %s, want %v", sent, stream, c.sent)
 				}
 				if code != c.code || strings.Contains(stdout, "created") {
-					t.Errorf("the run = %d, want %d and nothing created\n%s%s", code, c.code, stdout, stderr)
+					t.Errorf("the run = %d, want %d and no claim that the run created the bucket\n%s%s", code, c.code, stdout, stderr)
 				}
 				for _, says := range c.says {
 					if !strings.Contains(stdout+stderr, says) {

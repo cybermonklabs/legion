@@ -551,7 +551,7 @@ func TestAUserGrantedOnlyTheCommandsInboxRunsIt(t *testing.T) {
 	}
 
 	code, stdout, stderr := runCreate(t, "create", "--nats", uri, "--bucket", bus.SessionBucket)
-	if code != 0 || !strings.Contains(stdout, "created "+bus.SessionBucket) {
+	if code != 0 || !strings.Contains(stdout, "created "+bus.SessionBucket+" (1 copies)"+uncertainCreateSuffix) {
 		t.Fatalf("create as a user granted only %s.> = %d\n%s%s", InboxPrefix, code, stdout, stderr)
 	}
 }
@@ -1191,7 +1191,7 @@ func TestABucketNamedTwiceIsOneBucket(t *testing.T) {
 	requests := watchStreamRequests(t, watcher)
 	stream := "KV_" + bus.SessionBucket
 	code, stdout, stderr := runCommand(t, &world{}, nil, "create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--bucket", bus.SessionBucket, "--nats", uri)
-	if code != 0 || stdout != "created "+bus.SessionBucket+" (1 copies)\n" || strings.Count(stderr, "break-glass: operator op creates") != 1 {
+	if code != 0 || stdout != "created "+bus.SessionBucket+" (1 copies)"+uncertainCreateSuffix || strings.Count(stderr, "break-glass: operator op creates") != 1 {
 		t.Fatalf("create --break-glass with %s named twice = %d, want it created and logged once\n%s%s", bus.SessionBucket, code, stdout, stderr)
 	}
 	// The run's read, the create's own lookup, the create, the lookup after it and the handle open,
