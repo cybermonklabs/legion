@@ -327,8 +327,11 @@ func saturatingSum(parts ...time.Duration) time.Duration {
 // after that role's last recorded step, a decimal among them as every other hours key is
 // (readHours). 0 is the backstop off for that role and is the one reason this key reads its own
 // numbers rather than calling readHours, which refuses 0 because every key it serves arms a timer
-// that a zero would fire at once. A role named twice, no role's name (isRoleConfigName), a value
-// that is no number and a negative value are each refused naming the entry.
+// that a zero would fire at once. A name that fits neither the key grammar nor the role grammar
+// (nameShape), which a token's run (tokenShaped) fails, is refused by its line; a role named
+// twice, a value that is no number and a negative value are each refused naming the entry. Whether
+// a name is a role, Legion's or one of `roles`, is checkDeploymentRoleKeys', once both keys are
+// read: it is the one refusal of a name that is none.
 func readStallBackstops(value *yaml.Node, key string) (map[claim.Role]time.Duration, error) {
 	if value.Tag == "!!null" {
 		return nil, nil
@@ -340,11 +343,8 @@ func readStallBackstops(value *yaml.Node, key string) (map[claim.Role]time.Durat
 	for i := 0; i+1 < len(value.Content); i += 2 {
 		roleNode, hoursNode := value.Content[i], value.Content[i+1]
 		role := claim.Role(roleNode.Value)
-		if !isRoleConfigName(role) {
-			if !nameShape(roleNode.Value) {
-				return nil, fmt.Errorf("%s: it must be a Legion role (%s)", unknownKeyAt(roleNode, key), runtime.JoinRoles(RoleConfigRoles))
-			}
-			return nil, fmt.Errorf("%s names %q, which is not a Legion role (%s)", key, roleNode.Value, runtime.JoinRoles(RoleConfigRoles))
+		if !nameShape(roleNode.Value) {
+			return nil, fmt.Errorf("%s: it must be a Legion role (%s) or a role of the deployment", unknownKeyAt(roleNode, key), runtime.JoinRoles(RoleConfigRoles))
 		}
 		if _, seen := bounds[role]; seen {
 			return nil, fmt.Errorf("%s names %s twice", key, role)

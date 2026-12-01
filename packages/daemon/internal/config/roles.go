@@ -3,9 +3,9 @@ package config
 import (
 	"fmt"
 	"maps"
-	"os"
 	"slices"
 	"strings"
+	"unicode"
 
 	"gopkg.in/yaml.v3"
 
@@ -20,17 +20,16 @@ const (
 	roleTypesKey = "role_types"
 )
 
-// The two Apps a role of the deployment may work as (`github_app`), the review App where the file
+// The two Apps a role of the deployment may name (`github_app`), the review App where the file
 // names none.
 const (
 	RoleAppImplement = "implement"
 	RoleAppReview    = "review"
 )
 
-// Role is one role of the deployment's own, `roles.<name>`: the name a plan's step names it by,
-// the type of its steps (one of Legion's five or of `role_types`), the prompt file it starts with
-// (resolved against the configuration file's directory), its model ("" where the file names none)
-// and the GitHub App it works as.
+// Role is one role of the deployment's own, `roles.<name>`: its name, its type (one of Legion's
+// five or of `role_types`), its prompt file (resolved against the configuration file's directory),
+// its model ("" where the file names none) and the GitHub App it names.
 type Role struct {
 	Name       claim.Role
 	Type       plan.Type
@@ -38,10 +37,22 @@ type Role struct {
 	Model      string
 	GitHubApp  string
 	// promptUnshaped is whether the file writes prompt_file in no path's shape (pathShape), so a
-	// refusal of the file names the key and never the path (CheckRolePrompts). It is judged on
-	// the path as written, before resolveRoles joins it to the file's directory, which is no
-	// value of the operator's.
+	// refusal of the file names the key and never the path (ReadRolePrompt). It is judged on the
+	// path as written, before resolveRoles joins it to the file's directory, which is no value of
+	// the operator's.
 	promptUnshaped bool
+}
+
+// ModelShown is the role's model as a reader of the settings may print it: as written, or, where
+// it holds a token's run (tokenShaped), its key `roles.<name>.model` alone. The reader takes a
+// model that holds such a run (a dated model's id holds 8 digits), a credential pasted where the
+// model goes among them, and `legion config check`'s line (cmd/legion's roleLine) and the state's
+// settings (api's SettingsOf) print it; only the printing narrows, never what the reader takes.
+func (r Role) ModelShown() string {
+	if tokenShaped(r.Model) {
+		return rolesKey + "." + string(r.Name) + ".model"
+	}
+	return r.Model
 }
 
 // roleGrammarWords is the role grammar as a refusal states it: what roleWordShape takes.
@@ -56,10 +67,10 @@ const roleGrammarWords = "a word of a-z, 0-9 and -, from a letter, at most 32 ch
 // starts with a letter. The readers of `roles`, a role's type, `role_types`, a project's
 // `default_steps`, a hook's `roles` and an experiment's `roles` refuse any other word by its line,
 // its place in its list (roleEntryAt) or its field, never as written, and state roleGrammarWords;
-// a word of this shape that is no role, a name of Legion's own or a name given twice is named. The
-// three role-keyed settings (`worker_backends`, `role_config_files` and
-// `worker_stall_backstop_hours`) name a word that fits this shape or a key's (nameShape), so the
-// sub-owner, a word of this shape that is no role a claim can be on, is named as the controller is.
+// a word of this shape that is no role, a name of Legion's own or a name given twice is named.
+// `worker_backends`, `role_config_files` and `worker_stall_backstop_hours` refuse by its line a
+// name that fits neither this shape nor a key's (nameShape), and leave every other name to
+// checkDeploymentRoleKeys.
 func roleWordShape(word string) bool {
 	return claim.IsRoleName(word) && !tokenShaped(word)
 }
@@ -76,20 +87,20 @@ func roleEntryAt(key string, index int, what string) error {
 // builtinTypes are Legion's five types of a step, in the order a refusal lists them.
 var builtinTypes = []plan.Type{plan.TypeDesign, plan.TypePlanning, plan.TypeImplementation, plan.TypeTesting, plan.TypeReview}
 
-// legionName is whether name is a name Legion gives a role of its own: a role of a claim
-// (claim.IsBuiltin), a name claim.IsRole refuses (the controller, and the sub-owner of a task,
-// claim.RoleSubOwner: readRoles has already held name to the grammar claim.IsRole reads, by
-// roleWordShape, so these are the only names it refuses here), or a role of a step
-// (plan.BuiltinRoles, acceptance among them). A role of the deployment takes none of them. `owner`
-// is none: it is the key of a task's owner, and the name of no role, claim, token or slot.
-func legionName(name string) bool {
-	role := claim.Role(name)
-	if claim.IsBuiltin(role) || !claim.IsRole(role) {
-		return true
+// legionNames are the names Legion gives roles of its own, which no role of the deployment takes:
+// its six roles of a claim (claim.Roles), the controller's, the sub-owner's of a task
+// (claim.RoleSubOwner), then each other role of a step (plan.BuiltinRoles: acceptance), in that
+// order. `owner` is none: it is the key of a task's owner, and the name of no role, claim, token or
+// slot. readRoles refuses each of them, and the key table lists them (codeWords).
+var legionNames = func() []claim.Role {
+	names := append(slices.Clone(claim.Roles), claim.RoleController, claim.RoleSubOwner)
+	for _, name := range slices.Sorted(maps.Keys(plan.BuiltinRoles())) {
+		if !slices.Contains(names, claim.Role(name)) {
+			names = append(names, claim.Role(name))
+		}
 	}
-	_, builtin := plan.BuiltinRoles()[name]
-	return builtin
-}
+	return names
+}()
 
 // readRoles is `roles`: a mapping of a role's name to its block, read in the file's order. A name
 // outside the role grammar (roleWordShape: one holding an upper-case letter, a "_" or a token's
@@ -116,7 +127,7 @@ func readRoles(value *yaml.Node, key string) ([]Role, error) {
 		}
 		field := key + "." + name
 		switch {
-		case legionName(name):
+		case slices.Contains(legionNames, claim.Role(name)):
 			return nil, fmt.Errorf("%s names a role of Legion's own: a deployment defines roles of its own names", field)
 		case slices.ContainsFunc(roles, func(r Role) bool { return string(r.Name) == name }):
 			return nil, fmt.Errorf("%s names %s twice", key, name)
@@ -134,9 +145,10 @@ func readRoles(value *yaml.Node, key string) ([]Role, error) {
 // readRole is one role's block: its `type` and its `prompt_file`, which it must name, and its
 // optional `model` and `github_app`. A type outside the role grammar (roleWordShape) is refused by
 // its field alone, never as written, and so is a `github_app` of no key's shape, by its field and
-// line (shapelessWord), since the reader takes any word there. A role of the type review acts as
-// the review App: the account that reviews a change is never the one that wrote it, a review
-// step's fail counts a review round, and GitHub refuses an approval from a pull request's author.
+// line (shapelessWord), since the reader takes any word there, and a `model` that is no one
+// argument of the agent's command line (modelArgument). A role of the type review acts as the
+// review App: the account that reviews a change is never the one that wrote it, a review step's
+// fail counts a review round, and GitHub refuses an approval from a pull request's author.
 func readRole(value *yaml.Node, field string) (Role, error) {
 	if value.Kind != yaml.MappingNode {
 		return Role{}, fmt.Errorf("%s must be a mapping", field)
@@ -161,6 +173,9 @@ func readRole(value *yaml.Node, field string) (Role, error) {
 	if role.Model, err = optionalString(fields["model"], field+".model"); err != nil {
 		return Role{}, err
 	}
+	if role.Model != "" && !modelArgument(role.Model) {
+		return Role{}, fmt.Errorf("%s.model begins with a hyphen or holds white space, a control character or a format character: a model is one argument of the agent's command line and is printed as written: a leading hyphen would make it an option, white space would split it, and a control or a format character would not print as written", field)
+	}
 	app, err := optionalString(fields["github_app"], field+".github_app")
 	switch {
 	case err != nil:
@@ -176,6 +191,18 @@ func readRole(value *yaml.Node, field string) (Role, error) {
 		return Role{}, fmt.Errorf("%s.github_app is %s, which is neither %s nor %s", field, app, RoleAppImplement, RoleAppReview)
 	}
 	return role, nil
+}
+
+// modelArgument reports whether model may stand as one argument of the agent's command line, as a
+// launch passes it after `--model`: it does not begin with "-", which the command would read as an
+// option of its own (`--resume=…`), and holds no white space, no control character, NUL among them,
+// and no format character, such as U+202E, which turns the text after it around where the model is
+// printed (unicode.IsSpace, unicode.IsControl, unicode.Cf). A model that is not is refused by its
+// key alone, never as written; the reader takes every other word there, a token among them.
+func modelArgument(model string) bool {
+	return !strings.HasPrefix(model, "-") && !strings.ContainsFunc(model, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+	})
 }
 
 // readRoleTypes is `role_types`: the types of a step the deployment adds to Legion's five, each a
@@ -223,29 +250,9 @@ func resolveRoles(file fileConfig, configDir string, cfg *Config) error {
 	return nil
 }
 
-// CheckRolePrompts refuses a role whose prompt file the daemon cannot read. Load runs it, the
-// daemon's own load, and so does `legion config check` over what LoadForValidation answered,
-// which reads no such file itself and keeps each path as resolved. The refusal names the path,
-// and the read's error, which repeats it, only where the file writes prompt_file in a path's shape
-// (pathShape); otherwise it names the key and why in fileerr's words (unreadable), since the
-// reader takes any word there, a token pasted where the path goes among them.
-func CheckRolePrompts(roles []Role) error {
-	for _, role := range roles {
-		_, err := os.ReadFile(role.PromptFile)
-		switch {
-		case err == nil:
-		case role.promptUnshaped:
-			return unreadable(rolesKey+"."+string(role.Name)+".prompt_file", err)
-		default:
-			return fmt.Errorf("%s.%s.prompt_file %s cannot be read: %w", rolesKey, role.Name, role.PromptFile, err)
-		}
-	}
-	return nil
-}
-
-// issueRoles are the roles of an issue the deployment runs: Legion's six (claim.Roles), in the
+// IssueRoles are the roles of an issue the deployment defines: Legion's six (claim.Roles), in the
 // order the default steps reach them, then each role of `roles`, in the file's order.
-func (c Config) issueRoles() []claim.Role {
+func (c Config) IssueRoles() []claim.Role {
 	return c.withRoles(claim.Roles)
 }
 
@@ -267,15 +274,16 @@ func (c Config) withRoles(legion []claim.Role) []claim.Role {
 }
 
 // checkDeploymentRoleKeys is the one check across keys of the names a role-keyed setting takes:
-// each key's reader takes a name of the role grammar beside Legion's own, since `roles` may be
+// each key's reader takes any name of a key's shape or of the role grammar (nameShape), and a
+// hook's reader any role of an issue of the role grammar (readHookRoles), since `roles` may be
 // read after it, and this check, run once every key it judges is set, refuses a name that is
-// neither one of Legion's roles for that key nor a role of `roles`, with the reader's text whose
-// list names both. Its keys: `worker_backends`, `role_config_files`,
+// neither one of Legion's roles for that key nor a role of `roles`, listing both. It is the one
+// refusal of such a name. Its keys: `worker_backends`, `role_config_files`,
 // `worker_stall_backstop_hours` and each hook's `roles`. Then it judges each project's
 // `default_steps`, which readDefaultSteps only parses, in the order of the projects' keys
 // (checkDefaultSteps).
 func checkDeploymentRoleKeys(cfg Config) error {
-	issueRoles := cfg.issueRoles()
+	issueRoles := cfg.IssueRoles()
 	if err := namedRoles(cfg.WorkerBackends, "worker_backends", "an issue role", issueRoles); err != nil {
 		return err
 	}

@@ -121,7 +121,7 @@ func TestATokenThatFitsTheRoleGrammarIsNeverPrinted(t *testing.T) {
 			"production_check": {productionCheckFile(token.text), "projects.DEMO.production_check at line 7 "},
 		} {
 			t.Run(name+"/"+token.shape, func(t *testing.T) {
-				_, err := Load(configFileWith(t, reader.body, "checker.md"), noEnv)
+				_, err := Load(writeConfigFile(t, reader.body), noEnv)
 				if err == nil {
 					t.Fatalf("Load took the token as a role's name or a type, want it refused")
 				}
@@ -138,7 +138,7 @@ func TestATokenThatFitsTheRoleGrammarIsNeverPrinted(t *testing.T) {
 		"a role and a token in one entry":         "implementer " + digitToken,
 	} {
 		t.Run("default_steps/"+name, func(t *testing.T) {
-			_, err := Load(configFileWith(t, stepsOf(entry)), noEnv)
+			_, err := Load(writeConfigFile(t, stepsOf(entry)), noEnv)
 			if err == nil {
 				t.Fatalf("Load took the entry %q, want it refused", entry)
 			}
@@ -174,7 +174,7 @@ func TestATokenThatFitsTheRoleGrammarIsNeverPrinted(t *testing.T) {
 // that is the metadata's workload_pool, named only where the pool has an audience's shape; a word
 // that is no move of a hook's `moves`, a name two hooks or two volumes carry, a mount's volume and
 // a label named twice, each by its place; and a path that fits no grammar of its key (an overlay,
-// an `instructions`, an NFS export, a mount path, a role's `prompt_file`), never named. A key whose
+// an `instructions`, an NFS export, a mount path), never named. A key whose
 // grammar takes a lower-case token as a name (a variant's name, a bucket, a ServiceAccount, a
 // claim) is tried with the tokens of mixed case alone, which that
 // grammar refuses; a row whose token stands where the reader takes a repository's name, an owner,
@@ -276,6 +276,8 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 				place: "hooks[0].moves entry 1 "},
 			"a role's github_app": {body: minimalFile + "roles: {checker: {type: testing, prompt_file: checker.md, github_app: " + token.text + "}}\n",
 				place: "roles.checker.github_app at line 18 "},
+			"a role's model": {body: minimalFile + "roles: {checker: {type: testing, prompt_file: checker.md, model: -" + token.text + "}}\n",
+				place: "roles.checker.model begins with a hyphen or holds white space, a control character or a format character"},
 			"a hook's name twice": {body: hooks("{name: " + token.text + ", on: work_back, every: 1, roles: [implementer], prompt: A.}, {name: " + token.text + ", on: work_back, every: 1, roles: [tester], prompt: B.}"),
 				place: "hooks[1].name is the name hooks[0] already carries"},
 			"a hook's on": {body: hooks("{name: nudge, on: " + token.text + ", every: 1, roles: [implementer], prompt: A.}"),
@@ -298,8 +300,6 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 				place: "projects.DEMO.experiments.alpha.variants.only.config_files entry 1 "},
 			"role_config_files' overlay": {body: minimalFile + "role_config_files: {implementer: [" + token.text + "]}\n",
 				place: "role_config_files.implementer entry 1 "},
-			"a role's prompt_file": {body: minimalFile + "roles: {checker: {type: testing, prompt_file: " + token.text + "}}\n",
-				place: "roles.checker.prompt_file names a file that could not be read"},
 			"controller": {body: minimalFile + "controller: " + token.text + "\n",
 				place: "controller has no key's shape"},
 			"project": {body: strings.Replace(minimalFile, "project: DEMO\n", "project: "+token.text+"\n", 1),
@@ -481,7 +481,7 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 				if reader.kubernetes {
 					load = LoadForValidation
 				}
-				_, err := load(configFileWith(t, reader.body, "checker.md"), noEnv)
+				_, err := load(writeConfigFile(t, reader.body), noEnv)
 				if err == nil {
 					t.Fatalf("the load took the token, want it refused")
 				}
@@ -599,8 +599,9 @@ func TestADigitFreeAccessKeyIdWhereAProviderVariableGoesIsNeverPrinted(t *testin
 }
 
 // A token pasted where a file boot reads goes, `instructions` (the daemon's and the controller's),
-// a hook's `prompt_file`, or the `instructions` of a project's memory block or of a variant, loads,
-// since the loader reads none of those files, and the read is refused naming the key, never the
+// a hook's `prompt_file`, a role's `prompt_file`, or the `instructions` of a project's memory block
+// or of a variant, loads, since the loader reads none of those files, and the read is refused
+// naming the key, never the
 // path nor the read's error, which repeats it; a token pasted where a hook's name goes is named by
 // the hook's place, while the path beside it, written in a path's shape, is named; and a token an
 // experiment and its variant take as their names is named by neither in the read of the variant's
@@ -654,6 +655,10 @@ func TestATokenWhereABootReadFileGoesIsNeverPrinted(t *testing.T) {
 				_, err := ReadHookPrompt(0, loadedConfig(t, hook("nudge", token.text)).Hooks[0])
 				return err
 			}, place: "hook nudge prompt_file names a file that could not be read: it does not exist"},
+			"a role's prompt_file": {read: func(t *testing.T) error {
+				_, err := ReadRolePrompt(loadedConfig(t, minimalFile+"roles: {checker: {type: testing, prompt_file: "+token.text+"}}\n").Roles[0])
+				return err
+			}, place: "roles.checker.prompt_file names a file that could not be read: it does not exist"},
 			"a hook's name": {read: func(t *testing.T) error {
 				_, err := ReadHookPrompt(0, loadedConfig(t, hook(token.text, "missing.md")).Hooks[0])
 				return err
@@ -720,7 +725,7 @@ func loadedConfig(t *testing.T, body string) Config {
 	t.Helper()
 	cfg, err := Load(writeConfigFile(t, body), noEnv)
 	if err != nil {
-		t.Fatalf("Load: %v, want the file loaded: the loader reads no instructions or hook prompt file", err)
+		t.Fatalf("Load: %v, want the file loaded: the loader reads no instructions or prompt file", err)
 	}
 	return cfg
 }

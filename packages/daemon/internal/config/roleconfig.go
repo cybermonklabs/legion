@@ -19,24 +19,17 @@ import (
 // launches. The key may also name each role of `roles` (Config.roleConfigRoles).
 var RoleConfigRoles = append(slices.Clone(claim.Roles), claim.RoleController)
 
-// isRoleConfigName is whether `role_config_files` and `worker_stall_backstop_hours` take role when
-// the key is read: one of RoleConfigRoles, or a name of the role grammar (claim.IsRole) that holds
-// no token's run (tokenShaped), which checkDeploymentRoleKeys holds to a role of `roles` once every
-// key is read. A name it refuses is named where it fits the key grammar or the role grammar
-// (nameShape), as the sub-owner, a name of the role grammar that IsRole refuses, does; a
-// token-shaped name fails nameShape too, so its refusal names it by its line alone.
-func isRoleConfigName(role claim.Role) bool {
-	return role == claim.RoleController || roleName(role)
-}
-
 // readRoleConfigFiles is `role_config_files`: a mapping of a role (RoleConfigRoles, or a role of
 // `roles`) to the absolute paths of the Oh My Pi settings overlays that role alone names in
 // PI_CONFIG_FILES, after every role's own (runtime.tmux.pi_config_files, or PI_CONFIG_FILES in
-// runtime.kubernetes.pod.env). A role named twice or no role's name (isRoleConfigName), a list
-// that is empty or not a list of strings, and an entry that is relative, unclean, holds
-// PI_CONFIG_FILES' separator `:` or repeats another of the role's are each refused naming the
-// entry: a relative path would resolve against wherever the role's Oh My Pi starts, which is no
-// file of the operator's.
+// runtime.kubernetes.pod.env). A name that fits neither the key grammar nor the role grammar
+// (nameShape), which a token's run (tokenShaped) fails, is refused by its line; a role named
+// twice, a list that is empty or not a list of strings, and an entry that is relative, unclean,
+// holds PI_CONFIG_FILES' separator `:` or repeats another of the role's are each refused naming
+// the entry: a relative path would resolve against wherever the role's Oh My Pi starts, which is
+// no file of the operator's. Whether a name is a role, Legion's or one of `roles`, is
+// checkDeploymentRoleKeys', once every key it judges is read: it is the one refusal of a name
+// that is none.
 func readRoleConfigFiles(value *yaml.Node, key string) (map[claim.Role][]string, error) {
 	if value.Tag == "!!null" {
 		return nil, nil
@@ -48,11 +41,8 @@ func readRoleConfigFiles(value *yaml.Node, key string) (map[claim.Role][]string,
 	for i := 0; i+1 < len(value.Content); i += 2 {
 		roleNode, listNode := value.Content[i], value.Content[i+1]
 		role := claim.Role(roleNode.Value)
-		if !isRoleConfigName(role) {
-			if !nameShape(roleNode.Value) {
-				return nil, fmt.Errorf("%s: it must be a Legion role (%s)", unknownKeyAt(roleNode, key), runtime.JoinRoles(RoleConfigRoles))
-			}
-			return nil, fmt.Errorf("%s names %q, which is not a Legion role (%s)", key, roleNode.Value, runtime.JoinRoles(RoleConfigRoles))
+		if !nameShape(roleNode.Value) {
+			return nil, fmt.Errorf("%s: it must be a Legion role (%s) or a role of the deployment", unknownKeyAt(roleNode, key), runtime.JoinRoles(RoleConfigRoles))
 		}
 		if _, seen := files[role]; seen {
 			return nil, fmt.Errorf("%s names %s twice", key, role)
@@ -187,7 +177,7 @@ func checkDeclaredOverlays(cfg Config, field, owner string, files []string, role
 	if roles != nil {
 		fix = "put every role its roles names on " + string(runtime.BackendOmp)
 	}
-	for _, role := range cfg.issueRoles() {
+	for _, role := range cfg.IssueRoles() {
 		if roles != nil && !slices.Contains(roles, role) {
 			continue
 		}

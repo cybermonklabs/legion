@@ -567,8 +567,11 @@ type HookSettings struct {
 }
 
 // RoleSettings is one role of `roles` as the state shows it: its name, its type, its model
-// (absent where the file names none), the GitHub App it works as and the path of its prompt file.
-// The words of the prompt are never shown, as a hook's are not (HookSettings).
+// (absent where the file names none, and the key `roles.<name>.model` where it holds a token's run,
+// config.Role.ModelShown, since the reader takes a token there and refuses only what config's
+// modelArgument refuses), the GitHub App it names and
+// the path of its prompt file. The words of the prompt are never shown, as a hook's are not
+// (HookSettings).
 type RoleSettings struct {
 	Name       string `json:"name"`
 	Type       string `json:"type"`
@@ -682,7 +685,7 @@ func SettingsOf(cfg config.Config) Settings {
 	}
 	for _, role := range cfg.Roles {
 		settings.Roles = append(settings.Roles, RoleSettings{
-			Name: string(role.Name), Type: string(role.Type), Model: role.Model, GitHubApp: role.GitHubApp, PromptFile: role.PromptFile,
+			Name: string(role.Name), Type: string(role.Type), Model: role.ModelShown(), GitHubApp: role.GitHubApp, PromptFile: role.PromptFile,
 		})
 	}
 	for _, roleType := range cfg.RoleTypes {

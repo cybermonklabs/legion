@@ -863,11 +863,17 @@ Each value holds the role's `type` and `prompt_file`, and may hold its `model` a
 The `type` of its steps is one of `design`, `planning`, `implementation`, `testing` and `review`, or a type `role_types` adds.
 The `prompt_file` is the deployment's own words for the role, resolved against the directory of the file that names it.
 The `model`, where it names one, is the model the role's agent runs, and without it the agent's own settings choose.
+It is a non-empty string.
+The loader refuses one that begins with `-` or holds white space, a control character or a format character (such as U+202E), naming its key alone, since a model is one argument of the agent's command line and is printed as written: a leading hyphen would make it an option, white space would split it, and a control or a format character would not print as written.
 The `github_app` is the App the role works as, `implement` or `review`, `review` by default.
 A role of the type `review` works as the review App, and the loader refuses one that names `implement`.
 `role_types` lists the types a deployment adds to Legion's five, each named once.
-The daemon's start reads each role's `prompt_file` and refuses one it cannot read (`roles.<name>.prompt_file <path> cannot be read: <error>`).
-`legion config check` makes the same refusal and prints one line for each role, `roles.<name>: type <type>, model <model>, App <app>, prompt <path>`.
+Boot, `legion config check` and `legion probe-boot` read each role's `prompt_file` as they read a hook's, and refuse one that is missing, unreadable or empty.
+Where the file writes the path in a path's shape (`a-z`, `0-9`, `.`, `_`, `-` and `/`, with no token's run), the refusal names it: `roles.<name>.prompt_file <path> could not be read: <error>` or `roles.<name>.prompt_file <path> is empty`.
+Otherwise it names the key alone: `roles.<name>.prompt_file names a file that could not be read: <why>` or `roles.<name>.prompt_file names a file that is empty`.
+`legion config check` prints one line for each role, `roles.<name>: type <type>, model <model>, App <app>, prompt <path>`.
+Where the model holds a token's run, that line and the state's `settings` show the key `roles.<name>.model` in its place, never the model.
+A dated model id, such as `claude-sonnet-4-5-20250929`, holds such a run (its eight digits), so it is shown by its key too.
 
 A step of such a role runs at the phase `step`, at the place the task's steps give it.
 Its agent's prompt is `mechanics/headless.md`, its `prompt_file` and the daemon's `worker-common.md`.

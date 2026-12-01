@@ -315,12 +315,12 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: rolesKey, Default: "the deployment defines no role: a plan's steps name Legion's own roles alone", RequiredBy: "no",
-			Description: "The roles the deployment defines of its own, which a step of a plan names as it names Legion's: each key a role's name, a word of `a-z`, `0-9` and `-` that starts with a letter, at most 32 characters, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits, and none of Legion's own names (`architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`, `controller`, `sub-owner`, `acceptance`), each value the role's `type` and `prompt_file`, and its optional `model` and `github_app`.",
+			Description: "The roles the deployment defines of its own, which a step of a plan names as it names Legion's: each key a role's name, " + roleGrammarWords + ", and none of Legion's own names (" + codeWords(legionNames) + "), each value the role's `type` and `prompt_file`, and its optional `model` and `github_app`.",
 			Read:        reads(readRoles, func(f *fileConfig, v []Role) { f.Roles = v }),
 		},
 		{
-			Name: roleTypesKey, Default: "a role's type is one of Legion's five: `design`, `planning`, `implementation`, `testing`, `review`", RequiredBy: "no",
-			Description: "The types of a step the deployment adds to Legion's five, which a role of `roles` may then have: each a word of `a-z`, `0-9` and `-` that starts with a letter, at most 32 characters, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits, none of the five and named once.",
+			Name: roleTypesKey, Default: "a role's type is one of Legion's five: " + codeWords(builtinTypes), RequiredBy: "no",
+			Description: "The types of a step the deployment adds to Legion's five, which a role of `roles` may then have: each " + roleGrammarWords + ", none of the five and named once.",
 			Read:        reads(readRoleTypes, func(f *fileConfig, v []plan.Type) { f.RoleTypes = v }),
 		},
 		{
@@ -518,6 +518,17 @@ func podDefault(side, issue, controller string) string {
 	return "the daemon's own " + side + " for that pod: `" + issue + "` for an issue pod, `" + controller + "` for the controller's"
 }
 
+// codeWords is words as a description lists them: each in backticks, comma-separated, in order.
+// The descriptions of `roles` and `role_types` list from the lists the readers read (legionNames,
+// builtinTypes), so the table holds no copy of them.
+func codeWords[W ~string](words []W) string {
+	quoted := make([]string, len(words))
+	for i, word := range words {
+		quoted[i] = "`" + string(word) + "`"
+	}
+	return strings.Join(quoted, ", ")
+}
+
 // nestedKeys is every mapping whose nested keys carry a description, by the path an operator
 // writes them under. describedMembers looks a group up by that path, so a reader that passes a
 // path this list does not hold is a bug TestNoKeyBypassesTheKeyTable catches, never a value.
@@ -556,11 +567,11 @@ var nestedKeys = []memberGroup{
 	}},
 	{Path: rolesKey + ".<NAME>", Members: []member{
 		{Name: "type", Default: "none: a role that names no type is refused", RequiredBy: "yes",
-			Description: "The type of the role's steps: one of `design`, `planning`, `implementation`, `testing` and `review`, or a type `role_types` names."},
+			Description: "The type of the role's steps: one of Legion's five (" + codeWords(builtinTypes) + ") or a type `role_types` names."},
 		{Name: "prompt_file", Default: "none: a role that names no prompt file is refused", RequiredBy: "yes",
-			Description: "The file of the prompt the role's agent starts with, the deployment's own words for it, resolved against the directory of the file that set it, as a hook's `prompt_file` is; one the daemon cannot read refuses its start."},
+			Description: "The file of the prompt the role's agent starts with, the deployment's own words for it, resolved against the directory of the file that set it, as a hook's `prompt_file` is; boot, `legion config check` and `legion probe-boot` read it as they read a hook's, and refuse one that is missing, unreadable or empty."},
 		{Name: "model", Default: "the model the role's agent's own settings choose", RequiredBy: "no",
-			Description: "The model the role's agent runs, any non-empty string."},
+			Description: "The model the role's agent runs, a non-empty string that does not begin with `-` and holds no white space, no control character and no format character, since it is one argument of the agent's command line and is printed as written: a leading hyphen would make it an option, white space would split it, and a control or a format character would not print as written; `legion config check` and the state's settings show it as written where it holds no token's run, and the key `roles.<NAME>.model` in its place otherwise."},
 		{Name: "github_app", Default: "`review`", RequiredBy: "no",
 			Description: "The GitHub App the role works as, `implement` or `review`."},
 	}},

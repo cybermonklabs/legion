@@ -1828,6 +1828,11 @@ ARG GH_STACK_TOOL
 # It needs the natives step 3 extracted, which the cached probe layer above carries. The step leaves no
 # residue: Oh My Pi's logs, and the Go telemetry counters the capability check's `go version` writes
 # under HOME (the toolchain step's XDG_CONFIG_HOME does not reach a probe that runs as a pod would).
+# It keeps one file Oh My Pi writes: `legion probe-image`'s Oh My Pi run creates the legion
+# profile's agent/agent.db, which the image must keep while Oh My Pi holds its create race on that
+# file (18 failures in 300 starts in a fresh home, 0 in 300 when the file exists;
+# dispatch://INFRA-4226/artifact/open-items-md). So the step's last command fails a build whose
+# image lacks that file or holds it empty.
 # Each plugin root's package.json must name the version of this checkout's manifest (bind-mounted
 # from the build context, so the image keeps no copy), or the release version a release passes
 # (PI_ENVOY_VERSION, PI_LEGION_VERSION): an image whose plugin roots name any other version, or no
@@ -1920,7 +1925,8 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     test "$(printf '%s\n' "$contracts" | awk 'NR > 2 && NF == 3 { print $1, $2; next } 1')" = "$expected"; \
     legion probe-image --plugin-root /opt/legion/pi-legion --envoy-plugin-root /opt/legion/pi-envoy --claude-root /opt/legion/claude-envoy --claude-code-pin /opt/legion/claude-code --skip-agent-models; \
     agent-secrets --help >/dev/null; \
-    rm -rf /home/legion/.omp/profiles/legion/logs /home/legion/.config/go
+    rm -rf /home/legion/.omp/profiles/legion/logs /home/legion/.config/go; \
+    test -s /home/legion/.omp/profiles/legion/agent/agent.db
 # The Kubernetes runtime sets every container's command explicitly
 # (packages/daemon/internal/runtime/sandbox/manifest.go, podkind.go): the init container runs
 # `legion workspace-init provision …`, and the main container (`roles` in an issue pod,

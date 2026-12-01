@@ -10,24 +10,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// rolesFile writes body after minimalFile as a legion.yaml and each named prompt file beside it,
-// and answers the configuration's path: a role's prompt_file resolves against that directory.
-func rolesFile(t *testing.T, body string, prompts ...string) string {
+// rolesFile writes body after minimalFile as a legion.yaml and answers its path: a role's
+// prompt_file resolves against that directory, and the loader reads no file it names.
+func rolesFile(t *testing.T, body string) string {
 	t.Helper()
-	return configFileWith(t, minimalFile+body, prompts...)
-}
-
-// configFileWith writes the whole of body as a legion.yaml and each named prompt file beside it,
-// and answers the configuration's path.
-func configFileWith(t *testing.T, body string, prompts ...string) string {
-	t.Helper()
-	path := writeConfigFile(t, body)
-	for _, name := range prompts {
-		if err := os.WriteFile(filepath.Join(filepath.Dir(path), name), []byte("You check the change.\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return path
+	return writeConfigFile(t, minimalFile+body)
 }
 
 // `roles` defines a role of the deployment's own with its type, its prompt file (resolved against
@@ -35,7 +22,7 @@ func configFileWith(t *testing.T, body string, prompts ...string) string {
 // the deployment holds it beside Legion's own roles. `owner`, the key of a task's owner, names no
 // role of Legion's, and a type of `role_types` is a type a role may have.
 func TestTheDeploymentsRolesAreReadAndRefused(t *testing.T) {
-	path := rolesFile(t, "roles: {checker: {type: testing, prompt_file: checker.md, model: checker-model}}\n", "checker.md")
+	path := rolesFile(t, "roles: {checker: {type: testing, prompt_file: checker.md, model: checker-model}}\n")
 	cfg, err := Load(path, noEnv)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -76,28 +63,27 @@ func TestTheDeploymentsRolesAreReadAndRefused(t *testing.T) {
 
 	for _, tc := range []struct {
 		name, body string
-		prompts    []string
 		want       []Role
 		types      []plan.Type
 	}{
 		{name: "owner names no role of Legion's",
-			body: "roles: {owner: {type: testing, prompt_file: owner.md}}\n", prompts: []string{"owner.md"},
+			body: "roles: {owner: {type: testing, prompt_file: owner.md}}\n",
 			want: []Role{{Name: "owner", Type: plan.TypeTesting, PromptFile: "owner.md", GitHubApp: "review"}}},
 		{name: "a type of role_types named after the role",
-			body: "roles: {audit: {type: security, prompt_file: audit.md, github_app: implement}}\nrole_types: [security]\n", prompts: []string{"audit.md"},
+			body:  "roles: {audit: {type: security, prompt_file: audit.md, github_app: implement}}\nrole_types: [security]\n",
 			want:  []Role{{Name: "audit", Type: "security", PromptFile: "audit.md", GitHubApp: "implement"}},
 			types: []plan.Type{"security"}},
 		{name: "a name of 32 characters",
-			body: "roles: {a-role-name-of-thirty-two-letter: {type: review, prompt_file: long.md}}\n", prompts: []string{"long.md"},
+			body: "roles: {a-role-name-of-thirty-two-letter: {type: review, prompt_file: long.md}}\n",
 			want: []Role{{Name: "a-role-name-of-thirty-two-letter", Type: plan.TypeReview, PromptFile: "long.md", GitHubApp: "review"}}},
 		{name: "a name of two words of 8 and 9 letters",
-			body: "roles: {security-reviewers: {type: testing, prompt_file: reviewers.md}}\n", prompts: []string{"reviewers.md"},
+			body: "roles: {security-reviewers: {type: testing, prompt_file: reviewers.md}}\n",
 			want: []Role{{Name: "security-reviewers", Type: plan.TypeTesting, PromptFile: "reviewers.md", GitHubApp: "review"}}},
 		{name: "a type of role_types of two words of 8 and 9 letters",
 			body: "role_types: [security-reviewers]\n", types: []plan.Type{"security-reviewers"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			path := rolesFile(t, tc.body, tc.prompts...)
+			path := rolesFile(t, tc.body)
 			cfg, err := Load(path, noEnv)
 			if err != nil {
 				t.Fatalf("Load: %v", err)
@@ -170,31 +156,79 @@ func TestTheDeploymentsRolesAreReadAndRefused(t *testing.T) {
 	}
 	for _, tc := range refusals {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := Load(rolesFile(t, tc.body, "checker.md"), noEnv)
+			_, err := Load(rolesFile(t, tc.body), noEnv)
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("Load = %v, want %q", err, tc.want)
 			}
 		})
 	}
 
-	// The prompt is read where the daemon loads its file to run, and not where a check of the
-	// file loads it (LoadForValidation), which keeps the path alone.
-	t.Run("a prompt_file the daemon cannot read", func(t *testing.T) {
+	// The loader reads no role's prompt file, as it reads no hook's: boot does (ReadRolePrompt), so
+	// a role whose file is missing loads, with the path resolved beside the file.
+	t.Run("a prompt_file no one wrote", func(t *testing.T) {
 		path := rolesFile(t, "roles: {checker: {type: testing, prompt_file: missing.md}}\n")
-		missing := filepath.Join(filepath.Dir(path), "missing.md")
-		_, err := Load(path, noEnv)
-		want := "roles.checker.prompt_file " + missing + " cannot be read: "
-		if err == nil || !strings.HasPrefix(err.Error(), want) || !strings.Contains(err.Error(), "no such file or directory") {
-			t.Fatalf("Load = %v, want %q and the read's error", err, want)
-		}
-		cfg, err := LoadForValidation(path, noEnv)
+		cfg, err := Load(path, noEnv)
 		if err != nil {
-			t.Fatalf("LoadForValidation: %v", err)
+			t.Fatalf("Load: %v, want the file loaded: the loader reads no prompt file", err)
 		}
-		if got := cfg.Roles[0].PromptFile; got != missing {
-			t.Errorf("LoadForValidation's prompt_file = %q, want %q", got, missing)
+		if got, want := cfg.Roles[0].PromptFile, filepath.Join(filepath.Dir(path), "missing.md"); got != want {
+			t.Errorf("prompt_file = %q, want %q", got, want)
 		}
 	})
+}
+
+// Boot reads a role's prompt_file (ReadRolePrompt) with the reader of a hook's (readPromptFile)
+// and refuses one that is missing or blank as it refuses a hook's, naming the key
+// `roles.<name>.prompt_file`, with the path and the read's error where the file writes
+// prompt_file in a path's shape (`prompts/missing.md`), and the key and why alone otherwise
+// (`Prompts/Missing.md`); a file that holds words is read without the whitespace around them.
+func TestReadRolePromptReadsAndRefusesAsAHooksIsRead(t *testing.T) {
+	for _, tc := range []struct {
+		name, promptFile, contents string
+		write                      bool
+		want                       func(path string) string
+	}{
+		{name: "words", promptFile: "prompts/checker.md", contents: "\nYou check the change.\n\n", write: true},
+		{name: "a missing file named in a path's shape", promptFile: "prompts/missing.md",
+			want: func(path string) string {
+				return "roles.checker.prompt_file " + path + " could not be read: open " + path + ": no such file or directory"
+			}},
+		{name: "a missing file named in no path's shape", promptFile: "Prompts/Missing.md",
+			want: func(string) string {
+				return "roles.checker.prompt_file names a file that could not be read: it does not exist"
+			}},
+		{name: "a blank file named in a path's shape", promptFile: "prompts/blank.md", contents: " \n", write: true,
+			want: func(path string) string { return "roles.checker.prompt_file " + path + " is empty" }},
+		{name: "a blank file named in no path's shape", promptFile: "Prompts/Blank.md", contents: " \n", write: true,
+			want: func(string) string { return "roles.checker.prompt_file names a file that is empty" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := rolesFile(t, "roles: {checker: {type: testing, prompt_file: "+tc.promptFile+"}}\n")
+			path := filepath.Join(filepath.Dir(config), tc.promptFile)
+			if tc.write {
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(tc.contents), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg, err := Load(config, noEnv)
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			words, err := ReadRolePrompt(cfg.Roles[0])
+			if tc.want == nil {
+				if err != nil || words != "You check the change." {
+					t.Fatalf("ReadRolePrompt = %q, %v; want the words without the whitespace around them", words, err)
+				}
+				return
+			}
+			if want := tc.want(path); err == nil || err.Error() != want {
+				t.Fatalf("ReadRolePrompt = %v, want %q", err, want)
+			}
+		})
+	}
 }
 
 // A role of the type review acts as the review App: the account that reviews a change is never
@@ -203,7 +237,7 @@ func TestTheDeploymentsRolesAreReadAndRefused(t *testing.T) {
 // implement App, naming the role, the key and both Apps, and loads one that names the review App
 // or none. A role of every other type, one of role_types among them, may act as either App.
 func TestAReviewRoleActsAsTheReviewApp(t *testing.T) {
-	_, err := Load(rolesFile(t, "roles: {critic: {type: review, prompt_file: critic.md, github_app: implement}}\n", "critic.md"), noEnv)
+	_, err := Load(rolesFile(t, "roles: {critic: {type: review, prompt_file: critic.md, github_app: implement}}\n"), noEnv)
 	if err == nil {
 		t.Fatal("Load took a role of the type review acting as the implement App")
 	}
@@ -225,7 +259,7 @@ func TestAReviewRoleActsAsTheReviewApp(t *testing.T) {
 		{"a role of role_types on the implement App", "{type: security, prompt_file: critic.md, github_app: implement}", "role_types: [security]\n", "security", RoleAppImplement},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := Load(rolesFile(t, "roles: {critic: "+tc.block+"}\n"+tc.rest, "critic.md"), noEnv)
+			cfg, err := Load(rolesFile(t, "roles: {critic: "+tc.block+"}\n"+tc.rest), noEnv)
 			if err != nil {
 				t.Fatalf("Load: %v", err)
 			}
@@ -233,5 +267,84 @@ func TestAReviewRoleActsAsTheReviewApp(t *testing.T) {
 				t.Errorf("Roles = %+v, want the critic of the type %s on the %s App", cfg.Roles, tc.roleType, tc.app)
 			}
 		})
+	}
+}
+
+// A role's model is one argument of the agent's command line, which the loader takes whatever
+// token's run it holds (TestARolesModelIsOneArgumentOfTheAgentsCommandLine), so a token pasted
+// where the model goes loads, and what prints it (`legion config check`'s line, the state's
+// settings) prints ModelShown: the key
+// `roles.<name>.model` in place of a model that holds a token's run in any case, and the model as
+// written otherwise (`checker-model`). The rule is the token rule of the daemon's printing
+// (tokenShaped), so of fakeTokens, each that holds a run (holdsFakeRun, read in lower case) is
+// withheld, and the base64 one, whose runs are too short and hold no digit, is shown, as every
+// reader of that rule shows it; a dated model's id (`claude-sonnet-4-5-20250929`) holds a run of 8
+// digits and is withheld too.
+func TestARolesModelHoldingATokenIsShownByItsKey(t *testing.T) {
+	model := func(t *testing.T, model string) Role {
+		t.Helper()
+		cfg, err := Load(rolesFile(t, "roles: {checker: {type: testing, prompt_file: checker.md, model: "+model+"}}\n"), noEnv)
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		return cfg.Roles[0]
+	}
+	for _, token := range fakeTokens() {
+		t.Run(token.shape, func(t *testing.T) {
+			role := model(t, token.text)
+			if role.Model != token.text {
+				t.Fatalf("Model = %q, want the model as the file writes it", role.Model)
+			}
+			want := token.text
+			if holdsFakeRun(strings.ToLower(token.text)) {
+				want = "roles.checker.model"
+			}
+			if got := role.ModelShown(); got != want {
+				t.Errorf("ModelShown() = %q, want %q", got, want)
+			}
+		})
+	}
+	for written, want := range map[string]string{"checker-model": "checker-model", "claude-sonnet-4-5-20250929": "roles.checker.model"} {
+		if got := model(t, written).ModelShown(); got != want {
+			t.Errorf("ModelShown() of %s = %q, want %q", written, got, want)
+		}
+	}
+}
+
+// A role's model is one argument of the agent's command line, so the loader refuses one that
+// begins with `-`, which the command would read as an option of its own (`--resume=x`), or holds
+// white space, a control character, NUL among them, or a format character (U+202E, U+200B),
+// naming the key alone and printing nothing of the value. A model that holds a token's run is no
+// such fault: a dated model's id (`claude-sonnet-4-5-20250929`, 8 digits) loads, as `gpt-4o` does.
+func TestARolesModelIsOneArgumentOfTheAgentsCommandLine(t *testing.T) {
+	const want = "roles.checker.model begins with a hyphen or holds white space, a control character or a format character: a model is one argument of the agent's command line and is printed as written: a leading hyphen would make it an option, white space would split it, and a control or a format character would not print as written"
+	for written, value := range map[string]string{
+		"--resume=x": "--resume=x",
+		"-x":         "-x",
+		"a b":        "a b",
+		`"a\tb"`:     "a\tb",
+		`"a\0b"`:     "a\x00b",
+		`"a\nb"`:     "a\nb",
+		`"a\u202eb"`: "a\u202eb",
+		`"a\u200bb"`: "a\u200bb",
+	} {
+		t.Run(written, func(t *testing.T) {
+			_, err := Load(rolesFile(t, "roles: {checker: {type: testing, prompt_file: checker.md, model: "+written+"}}\n"), noEnv)
+			if err == nil || err.Error() != want {
+				t.Fatalf("Load = %v, want %q", err, want)
+			}
+			if strings.Contains(err.Error(), value) {
+				t.Fatalf("the refusal %q prints the model as written", err)
+			}
+		})
+	}
+	for _, model := range []string{"claude-sonnet-4-5-20250929", "gpt-4o"} {
+		cfg, err := Load(rolesFile(t, "roles: {checker: {type: testing, prompt_file: checker.md, model: "+model+"}}\n"), noEnv)
+		if err != nil {
+			t.Fatalf("Load of the model %s: %v", model, err)
+		}
+		if got := cfg.Roles[0].Model; got != model {
+			t.Errorf("Model = %q, want %q", got, model)
+		}
 	}
 }

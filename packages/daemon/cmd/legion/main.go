@@ -237,18 +237,13 @@ func pluginsLine(cfg config.Config) string {
 		line = fmt.Sprintf("plugins: @sjawhar/pi-legion %s @sjawhar/pi-envoy %s (from %s)",
 			api.PluginSourceOf(pair.PiLegion), api.PluginSourceOf(pair.PiEnvoy), pluginsSourceWords(source))
 	}
-	// The roles Claude Code runs here: Legion's phase workers that worker_backends puts on it, in
-	// claim.Roles' order (the default steps' order), then each role of the deployment it puts
-	// there, in the file's order; the loader refuses any other.
+	// The roles Claude Code runs here: each issue role worker_backends puts on it, Legion's in
+	// claim.Roles' order (the default steps' order), then each role of the deployment, in the
+	// file's order (config.Config.IssueRoles); the loader refuses any other.
 	var claude []string
-	for _, role := range runtime.Backends[runtime.BackendClaude].Roles {
+	for _, role := range cfg.IssueRoles() {
 		if cfg.BackendFor(role) == runtime.BackendClaude {
 			claude = append(claude, string(role))
-		}
-	}
-	for _, role := range cfg.Roles {
-		if cfg.BackendFor(role.Name) == runtime.BackendClaude {
-			claude = append(claude, string(role.Name))
 		}
 	}
 	if len(claude) == 0 {
@@ -286,8 +281,8 @@ func pluginsLine(cfg config.Config) string {
 // `watched_workflows` names entries, one naming each entry with the events it resolved to
 // (watchedWorkflowsLine); a project that names none prints no such line. Then one line per role
 // the deployment defines in `roles`, in the file's order (roleLine): its type, its model, the
-// GitHub App it works as and its prompt file, which the check reads as the start does
-// (config.CheckRolePrompts). After them, one line per configured
+// GitHub App it names and its prompt file, which the check reads as boot does
+// (config.ReadRolePrompt, through daemon.CheckStart). After them, one line per configured
 // repository rename
 // (`repository_renames`), so an operator reads back what the daemon will treat as one repository
 // before a transfer moves the events onto the new name; a file that configures none prints no
@@ -324,9 +319,6 @@ func pluginsLine(cfg config.Config) string {
 // caches run only there.
 func checkConfig(configPath string, stdout, stderr io.Writer) int {
 	cfg, err := config.LoadForValidation(configPath, nil)
-	if err == nil {
-		err = config.CheckRolePrompts(cfg.Roles)
-	}
 	if err == nil {
 		applyLinkedPlugins(&cfg)
 	}
@@ -419,10 +411,10 @@ func productionCheckLine(key string, project config.Project) string {
 }
 
 // roleLine is `legion config check`'s line for one role of `roles`: its type, its model (the
-// overlay's default where the file names none), the GitHub App it works as and its prompt file as
-// the loader resolved it.
+// overlay's default where the file names none, and its key where it holds a token's run,
+// config.Role.ModelShown), the GitHub App it names and its prompt file as the loader resolved it.
 func roleLine(role config.Role) string {
-	model := role.Model
+	model := role.ModelShown()
 	if model == "" {
 		model = "the overlay's default"
 	}
