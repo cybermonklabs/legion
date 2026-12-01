@@ -107,6 +107,12 @@ var paneUserEntries = []struct {
 	{"repos/github.com/*", fs.ModeSetgid | 0o770},
 	{"repos/github.com", fs.ModeSetgid | 0o770},
 	{"repos", fs.ModeSetgid | 0o770},
+	// The layout the daemon makes before each review clone, and the reviewer's own clone of an
+	// issue, which the same helper makes as the pane user (workspace.ReviewLocation).
+	{"reviews/*/*/*", fs.ModeSetgid | 0o750},
+	{"reviews/*/*", fs.ModeSetgid | 0o770},
+	{"reviews/*", fs.ModeSetgid | 0o770},
+	{"reviews", fs.ModeSetgid | 0o770},
 }
 
 // paneUserMode is the mode the table gives rel, a path under the state directory, and whether the

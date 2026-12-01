@@ -293,7 +293,7 @@ var refusalsNoFixtureDrives = map[string]string{
 		"one row per key of the daemon's: internal/daemon's TestTheDaemonRefusesThePaneUserItsOwnKeys drives each key, and config's TestDaemonKeyFilesNamesEachKeyTheDaemonRead " +
 		"holds the list of keys to what the daemon read",
 	"runtime.tmux.pane_user is <name> (uid <n>), and the <what> <path> belongs to uid <n>: …": "`legion config check` reads the configuration and no state directory; " +
-		"the boot reads the owner of each clone and workspace as it prepares its state (internal/daemon's TestABootRefusesAWorkspaceTheDaemonOwnsUnderAPaneUser)",
+		"the boot reads the owner of each clone, workspace and review clone as it prepares its state (internal/daemon's TestABootRefusesAWorkspaceTheDaemonOwnsUnderAPaneUser)",
 }
 
 // Every row of the troubleshooting page's refusal table (the table under `## The daemon will not

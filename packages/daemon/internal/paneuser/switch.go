@@ -30,9 +30,9 @@ const (
 	// (RunRequest, RunAnswer): the Oh My Pi runs of the capability reads and the role overlays.
 	OpRun = "run"
 	// OpWorkspace makes one act on a workspace as the pane user (WorkspaceRequest): a provision,
-	// a removal, or the read of why a workspace needs provisioning. The daemon keeps the store
-	// lock, the checkout place and the GitHub token, which the helper asks it for while the act
-	// runs (ActLine, ActReply).
+	// a removal, the read of why a workspace needs provisioning, or the reviewer's own clone of
+	// an issue. The daemon keeps the store lock, the checkout place and the GitHub token, which
+	// the helper asks it for while the act runs (ActLine, ActReply).
 	OpWorkspace = "workspace"
 	// OpConfigureCredential brings every shared clone under the state directory to the git
 	// credential helper every clone gets now, as the pane user, which owns them
@@ -157,12 +157,17 @@ type RunAnswer struct {
 }
 
 // The acts of the workspace op (WorkspaceRequest.Act), one per thing the daemon does to a
-// workspace of its own host: internal/workspace's Provision and Remove, and the read of why a
-// workspace needs provisioning (Unprovisioned), which a launch makes before it starts a pane.
+// workspace of its own host: internal/workspace's Provision and Remove, the read of why a
+// workspace needs provisioning (Unprovisioned), which a launch makes before it starts a pane,
+// and the reviewer's own clone of an issue, which every reviewer launch makes or brings to the
+// head under review (ProvisionReviewClone) and the issue's workspace removal takes with it
+// (RemoveReviewClone).
 const (
-	ActProvision = "provision"
-	ActRemove    = "remove"
-	ActState     = "state"
+	ActProvision    = "provision"
+	ActRemove       = "remove"
+	ActState        = "state"
+	ActReview       = "review"
+	ActRemoveReview = "remove-review"
 )
 
 // WorkspaceRequest is the workspace op: which act, on which workspace, with which tools. The
@@ -174,6 +179,13 @@ const (
 // provision names (internal/workspace's Request), and the helper locates the workspace itself.
 // Every other act names the workspace the daemon located (Workspace). CredentialDir is where the
 // provision's one-shot credential is made, `<state_dir>/panes/credentials`, the pane user's own.
+//
+// A review is named by Repo, Issue and DefaultBranch as a provision is, by the shared clone it
+// is made from (Workspace.Clone, the one field of the located workspace a review clone reads),
+// and by its own three: Review, the review clone's directory (internal/workspace's
+// ReviewLocation), Head, the commit under review, and OriginURL, the repository on GitHub a head
+// the shared clone lacks is fetched from, whose one-shot credential is made under CredentialDir
+// as a provision's is. A removal of a review clone names Review alone.
 type WorkspaceRequest struct {
 	Act              string            `json:"act"`
 	Tools            map[string]string `json:"tools"`
@@ -184,6 +196,9 @@ type WorkspaceRequest struct {
 	CredentialHelper string            `json:"credential_helper,omitempty"`
 	CredentialDir    string            `json:"credential_dir,omitempty"`
 	Workspace        WorkspaceAt       `json:"workspace,omitempty"`
+	Review           string            `json:"review,omitempty"`
+	Head             string            `json:"head,omitempty"`
+	OriginURL        string            `json:"origin_url,omitempty"`
 }
 
 // WorkspaceAt is one workspace as the daemon located it (internal/workspace's Workspace): the

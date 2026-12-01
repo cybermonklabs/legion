@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"os/user"
@@ -203,8 +204,9 @@ func waitForTheGroupToGo(t *testing.T, pids []int) {
 
 // `legion worker-shim host <op>` answers each op it makes from the one request the daemon writes
 // on its standard input: who it is (self-test), whether this user may read a path (can-read),
-// and what a program printed and exited with (run). The helper is alone here — the daemon's end
-// is the switch, which the round-trip below runs — so each row writes the request itself.
+// what a program printed and exited with (run), and, of the workspace op, the act the request
+// names, which the review row reads. The helper is alone here — the daemon's end is the switch,
+// which the round-trip below runs — so each row writes the request itself.
 func TestWorkerShimHostAnswersEachOp(t *testing.T) {
 	t.Parallel()
 
@@ -312,6 +314,43 @@ func TestWorkerShimHostAnswersEachOp(t *testing.T) {
 		}
 		if want := "and this on standard error\n"; answer.Stderr != want {
 			t.Errorf("the run answered the standard error %q, want %q", answer.Stderr, want)
+		}
+	})
+
+	t.Run("workspace review", func(t *testing.T) {
+		t.Parallel()
+		state := t.TempDir()
+		clone := filepath.Join(state, "repos", "github.com", "acme", "widgets")
+		// The helper is alone, so each review is refused before it asks the daemon for the store
+		// lock it would take: what the done line carries is workspace.ProvisionReviewClone's own
+		// refusal, which is the act running here as a review and not as an act this helper makes
+		// no case for.
+		refused := func(wanted paneuser.WorkspaceRequest) string {
+			t.Helper()
+			wanted.Act, wanted.Tools = paneuser.ActReview, map[string]string{"git": filepath.Join(state, "bin", "git"), "jj": filepath.Join(state, "bin", "jj")}
+			wanted.Workspace, wanted.Repo = paneuser.WorkspaceAt{Clone: clone}, "acme/widgets"
+			h := startHelper(t, hostEnviron(t), paneuser.OpWorkspace)
+			h.ask(paneuser.Request{Op: paneuser.OpWorkspace, Path: os.Getenv("PATH"), Body: body(t, wanted)})
+			var done paneuser.ActLine
+			oneAnswer(t, h, &done)
+			if done.Kind != paneuser.LineDone {
+				t.Fatalf("the review act wrote a %s line, want the act's own done line", done.Kind)
+			}
+			return done.Error
+		}
+
+		// A review clone inside the shared clone it would be made from: the refusal names both,
+		// so the shared clone the request names and the review clone's own directory each
+		// reached the act.
+		inside := filepath.Join(clone, "review")
+		if said := refused(paneuser.WorkspaceRequest{Issue: "WIDGETS-42", Review: inside}); !strings.Contains(said, clone) || !strings.Contains(said, inside) {
+			t.Errorf("the review act answered %q, want the refusal naming the shared clone %s and the review clone %s", said, clone, inside)
+		}
+		// A head that is no commit id: the refusal names the issue and the head, so those two
+		// reached it as well.
+		review := filepath.Join(state, "reviews", "acme", "widgets", "widgets-42")
+		if said := refused(paneuser.WorkspaceRequest{Issue: "WIDGETS-42", Review: review, Head: "the-tip-of-the-branch"}); !strings.Contains(said, "WIDGETS-42") || !strings.Contains(said, "the-tip-of-the-branch") {
+			t.Errorf("the review act answered %q, want the refusal naming the issue WIDGETS-42 and the head it was given", said)
 		}
 	})
 }
@@ -837,7 +876,44 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 			}
 		})
 
-		t.Run("a removal takes the workspace off this host", func(t *testing.T) {
+		t.Run("a review clone is made from the shared clone", func(t *testing.T) {
+			store, places := &countingLock{}, &countingPlaces{}
+			var logged []string
+			if _, err := daemon.PaneAct(t.Context(), rig.host, paneuser.OpWorkspace, paneuser.WorkspaceRequest{
+				Act: paneuser.ActReview, Tools: rig.tools,
+				Repo: rig.located.Repo.String(), Issue: "WIDGETS-42", DefaultBranch: "main",
+				CredentialDir: paneuser.CredentialsDir(rig.stateDir),
+				OriginURL:     workspace.GitHubURL(rig.located.Repo),
+				Workspace:     paneuser.WorkspaceAt{Clone: rig.located.Clone},
+				Review:        rig.review,
+			}, daemon.PaneAnswers{Store: store, Slot: places.take, Token: rig.mint,
+				Log: func(line string) { logged = append(logged, line) }}); err != nil {
+				t.Fatalf("the review clone: %v", err)
+			}
+			// The clone stands where the daemon named it, holds the tree GitHub holds, and is
+			// colocated with jj, which is what the reviewer's pane and its shim read.
+			if body, err := os.ReadFile(filepath.Join(rig.review, "tracked.txt")); err != nil || string(body) != "tracked\n" {
+				t.Errorf("the review clone holds tracked.txt = %q, %v; want the file the shared clone holds", body, err)
+			}
+			if _, err := os.Stat(filepath.Join(rig.review, ".jj")); err != nil {
+				t.Errorf("the review clone was not colocated with jj: %v", err)
+			}
+			// It is the pane user's, at the mode the daemon reads it by and no other user of
+			// the host enters (paneuser.DirMode).
+			if info, err := os.Stat(rig.review); err != nil {
+				t.Errorf("the review clone: %v", err)
+			} else if mode := info.Mode().Perm() | (info.Mode() & fs.ModeSetgid); mode != paneuser.DirMode {
+				t.Errorf("the review clone is %04o, want %04o", mode, paneuser.DirMode)
+			}
+			if store.held() != 0 || store.taken() == 0 {
+				t.Errorf("the helper took the store lock %d times and holds it %d times over at the end; want it taken and let go", store.taken(), store.held())
+			}
+			if places.held() != 0 || places.taken() != 1 {
+				t.Errorf("the helper took %d checkout places and holds %d at the end; want one taken for the checkout and let go", places.taken(), places.held())
+			}
+		})
+
+		t.Run("a removal takes the workspace and the review clone off this host", func(t *testing.T) {
 			store := &countingLock{}
 			if _, err := daemon.PaneAct(t.Context(), rig.host, paneuser.OpWorkspace,
 				paneuser.WorkspaceRequest{Act: paneuser.ActRemove, Tools: rig.tools, Workspace: rig.at()},
@@ -849,6 +925,20 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 			}
 			if store.held() != 0 || store.taken() == 0 {
 				t.Errorf("the removal took the store lock %d times and holds it %d times over at the end", store.taken(), store.held())
+			}
+			// The reviewer's own clone goes with it, as the daemon's removal takes it
+			// (internal/daemon's removeWorkspace): it is the pane user's, and the helper that
+			// made it removes it. It holds nothing of the daemon's, so this act asks for
+			// nothing.
+			if _, err := daemon.PaneAct(t.Context(), rig.host, paneuser.OpWorkspace,
+				paneuser.WorkspaceRequest{Act: paneuser.ActRemoveReview, Tools: rig.tools, Review: rig.review},
+				daemon.PaneAnswers{}); err != nil {
+				t.Fatalf("the review clone removal: %v", err)
+			}
+			for _, gone := range []string{rig.review, rig.review + ".removing"} {
+				if _, err := os.Lstat(gone); !os.IsNotExist(err) {
+					t.Errorf("%s is still there after the removal: %v", gone, err)
+				}
 			}
 		})
 	})
@@ -1328,6 +1418,9 @@ type paneWorkspaceRig struct {
 	stateDir string
 	tools    map[string]string
 	located  workspace.Workspace
+	// review is where the reviewer's own clone of the rig's issue goes
+	// (workspace.ReviewLocation), beside the workspace and under neither it nor the clone.
+	review string
 	// record is the file the recording git writes its argv and the names of its environment to,
 	// and token the one the stand-in accepts, which the daemon mints and no argv or environment
 	// may hold.
@@ -1385,17 +1478,22 @@ func newPaneWorkspaceRig(t *testing.T, under string, account paneuser.Account, s
 		github.Env(),
 	)...)
 
-	// The directories of the layout are the boot's, as they are on a daemon's host
-	// (paneuser.PrepareStateDir), and the clone and the workspace below them are the helper's.
+	// The directories of the layout are the boot's and the daemon's, as they are on a daemon's
+	// host (paneuser.PrepareStateDir, internal/daemon's ensureLayout and ensureReviewLayout),
+	// and the clone, the workspace and the review clone below them are the helper's.
 	if err := paneuser.PrepareStateDir(rig.stateDir, paneuser.ModesFor(account)); err != nil {
 		t.Fatalf("prepare the state directory: %v", err)
 	}
-	located, err := workspace.Location(rig.stateDir, ghrepo.MustParse("acme/widgets"), "WIDGETS-42")
+	repo := ghrepo.MustParse("acme/widgets")
+	located, err := workspace.Location(rig.stateDir, repo, "WIDGETS-42")
 	if err != nil {
 		t.Fatal(err)
 	}
 	rig.located = located
-	for _, dir := range []string{filepath.Dir(located.Dir), filepath.Dir(located.Clone)} {
+	if rig.review, err = workspace.ReviewLocation(rig.stateDir, repo, "WIDGETS-42"); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{filepath.Dir(located.Dir), filepath.Dir(located.Clone), filepath.Dir(rig.review)} {
 		if err := os.MkdirAll(dir, 0o777); err != nil {
 			t.Fatal(err)
 		}

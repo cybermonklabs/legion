@@ -15,8 +15,9 @@ import (
 )
 
 // paneActs is every act this daemon makes on a workspace of its own host: a provision, a
-// removal, the read of why a workspace needs provisioning, the clone credential fix-up of each
-// boot, and the warm-up of a provisioned workspace's codegraph index.
+// removal, the read of why a workspace needs provisioning, the reviewer's own clone of an issue,
+// the clone credential fix-up of each boot, and the warm-up of a provisioned workspace's
+// codegraph index.
 //
 // Where the deployment names no pane user, each runs in the daemon's own process, exactly as it
 // always has. Where it names one, the clones and the workspaces belong to that user and the
@@ -91,6 +92,31 @@ func (a paneActs) Provision(ctx context.Context, request workspace.Request) (wor
 	return workspaceOf(line.Workspace)
 }
 
+// ProvisionReview makes the reviewer's own clone request names, or brings the one there to the
+// head under review (workspace.ProvisionReviewClone). Under a pane user the shared clone it is
+// made from and the clone it makes are that user's, so the helper runs it and asks for the store
+// lock, a checkout place and — for the fetch of a head only origin holds — the GitHub token, as
+// a provision does; the token comes from the request's own way to origin
+// (workspace.OriginWithToken), and a request that names another kind of origin mints nothing, so
+// such a fetch fails there rather than reach GitHub as nobody.
+func (a paneActs) ProvisionReview(ctx context.Context, request workspace.ReviewRequest) error {
+	if a.host == nil {
+		return workspace.ProvisionReviewClone(ctx, a.runner(), request)
+	}
+	asked := paneuser.WorkspaceRequest{
+		Act: paneuser.ActReview, Tools: a.tools,
+		Repo: request.Repo.String(), Issue: request.Issue, DefaultBranch: request.DefaultBranch,
+		Workspace: paneuser.WorkspaceAt{Clone: request.Clone},
+		Review:    request.Dir, Head: request.Head,
+	}
+	answers := PaneAnswers{Store: request.StoreLock, Slot: request.CheckoutSlot, Log: request.Log}
+	if !request.Origin.IsZero() {
+		asked.OriginURL, asked.CredentialDir, answers.Token = request.Origin.URL, request.Origin.Credentials(), request.Origin.Mint()
+	}
+	_, err := PaneAct(ctx, a.host, paneuser.OpWorkspace, asked, answers)
+	return err
+}
+
 // Remove takes the workspace off this host (workspace.Remove), holding store for every step on
 // the shared clone: under a pane user the helper takes and lets go of that same lock over the
 // pipe, since it is the daemon's.
@@ -101,6 +127,22 @@ func (a paneActs) Remove(ctx context.Context, working workspace.Workspace, store
 	_, err := PaneAct(ctx, a.host, paneuser.OpWorkspace,
 		paneuser.WorkspaceRequest{Act: paneuser.ActRemove, Tools: a.tools, Workspace: WorkspaceAt(working)},
 		PaneAnswers{Store: store})
+	return err
+}
+
+// RemoveReview takes the reviewer's own clone at dir off this host
+// (workspace.RemoveReviewClone), which the removal of its issue's workspace does with the
+// workspace. It holds nothing of the daemon's: the clone's only writer is its reviewer, which is
+// not running when its issue's linger has expired. Under a pane user the clone and every file
+// below it are that user's, which the daemon may not delete, so the helper removes it; a
+// directory that is not there is nothing to remove, here and there.
+func (a paneActs) RemoveReview(ctx context.Context, dir string) error {
+	if a.host == nil {
+		return workspace.RemoveReviewClone(dir)
+	}
+	_, err := PaneAct(ctx, a.host, paneuser.OpWorkspace,
+		paneuser.WorkspaceRequest{Act: paneuser.ActRemoveReview, Tools: a.tools, Review: dir},
+		PaneAnswers{})
 	return err
 }
 

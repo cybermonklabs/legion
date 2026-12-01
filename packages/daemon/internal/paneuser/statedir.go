@@ -60,10 +60,12 @@ func PrepareStateDir(stateDir string, modes Modes) error {
 		{PaneStateDir(stateDir), modes.SharedDir()},
 		{CredentialsDir(stateDir), modes.SharedDir()},
 		// The layout above every clone and workspace (internal/workspace's Location and
-		// CloneRoot), which the helper makes its own directories under as the pane user.
+		// CloneRoot) and above every reviewer's own clone of an issue (ReviewRoot), which the
+		// helper makes its own directories under as the pane user.
 		{filepath.Join(stateDir, "workspaces"), modes.SharedDir()},
 		{filepath.Join(stateDir, "repos"), modes.SharedDir()},
 		{filepath.Join(stateDir, "repos", "github.com"), modes.SharedDir()},
+		{filepath.Join(stateDir, "reviews"), modes.SharedDir()},
 	} {
 		if err := makeDir(dir.path, 0o700); err != nil {
 			return err

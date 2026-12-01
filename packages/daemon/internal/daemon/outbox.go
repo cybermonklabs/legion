@@ -178,7 +178,7 @@ type outbox struct {
 	// backoff it makes due — sets it short through overrides.outboxSweep (attach), so the row runs
 	// at the next sweep rather than up to outboxLease of the wall clock later.
 	sweepEvery time.Duration
-	// The three acts on a workspace of this daemon's host, each made through the pane acts
+	// The four acts on a workspace of this daemon's host, each made through the pane acts
 	// (newOutbox, paneActs): in this process where the deployment names no pane user, and in that
 	// user's own helper where it names one. A test that builds the outbox by hand puts its own
 	// stand-in in each it drives.
@@ -194,8 +194,10 @@ type outbox struct {
 	needsProvision func(context.Context, workspace.Workspace) (string, error)
 	// provisionReview makes a reviewer's own clone on the daemon's host, handed the shared clone's
 	// store lock and the checkout places (workspace.ProvisionReviewClone): ensureReviewClone.
+	// Under a pane user the clone it is made from and the clone it makes are that user's, so the
+	// whole of it runs in that user's helper (paneActs.ProvisionReview).
 	provisionReview func(context.Context, workspace.ReviewRequest) error
-	// acts is how each of the three is made, where a provision's one-shot GitHub credential is
+	// acts is how each of the four is made, where a provision's one-shot GitHub credential is
 	// made (paneActs.credentialDir) and how a provisioned workspace's codegraph index is warmed.
 	// The zero value, which a test that builds the outbox by hand holds, is a daemon with no
 	// pane user.
@@ -362,11 +364,9 @@ func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, p
 			}
 			return provisioned, nil
 		},
-		remove:         acts.Remove,
-		needsProvision: acts.Unprovisioned,
-		provisionReview: func(ctx context.Context, request workspace.ReviewRequest) error {
-			return workspace.ProvisionReviewClone(ctx, acts.runner(), request)
-		},
+		remove:          acts.Remove,
+		needsProvision:  acts.Unprovisioned,
+		provisionReview: acts.ProvisionReview,
 	}
 }
 
@@ -4895,9 +4895,10 @@ func (r *outbox) ensureWorkspace(ctx context.Context, key string, repo ghrepo.Re
 // shared clone lacks is fetched from GitHub, at the repository the issue's record names, straight
 // into a review clone made for it, with the implement App's read lease of the owner GitHub holds
 // the repository under now, minted only when that fetch runs, under the store lock, as
-// provisionIn mints its own (workspace.OriginWithToken); nothing of the shared clone's
-// configuration is read by that fetch. What the clone logs, a stale lock it removed or a clone it
-// made again, is a warning.
+// provisionIn mints its own (workspace.OriginWithToken), into the directory a provision makes
+// its own one-shot credential in, which under a pane user is that user's (paneActs.credentialDir);
+// nothing of the shared clone's configuration is read by that fetch. What the clone logs, a stale
+// lock it removed or a clone it made again, is a warning.
 func (r *outbox) ensureReviewClone(ctx context.Context, key string, repo ghrepo.Repository, defaultBranch, head string) error {
 	if r.podsProvision() {
 		return nil
@@ -4927,9 +4928,16 @@ func (r *outbox) ensureReviewClone(ctx context.Context, key string, repo ghrepo.
 	defer issue.Unlock()
 	store, releaseStore := r.provisions.stores.take(located.Clone)
 	defer releaseStore()
+	// The directories above the review clone are the daemon's to make, at the mode and group
+	// both users share, as those above a clone and a workspace are: the helper that makes the
+	// clone makes it under them as the pane user, and a layout directory that user made first
+	// would belong to it alone (decision D14 of dispatch://INFRA-3930).
+	if err := ensureReviewLayout(dir, r.paneModes); err != nil {
+		return fmt.Errorf("provision the review clone of %s: %w", key, err)
+	}
 	if err := r.provisionReview(ctx, workspace.ReviewRequest{
 		Clone: located.Clone, Dir: dir, Repo: repo, Issue: key, DefaultBranch: defaultBranch, Head: head,
-		Origin:    workspace.OriginWithToken(workspace.GitHubURL(repo), mint, r.stateDir),
+		Origin:    workspace.OriginWithToken(workspace.GitHubURL(repo), mint, r.acts.credentialDir(r.stateDir)),
 		StoreLock: store, CheckoutSlot: r.provisions.slot,
 		Log: func(line string) { r.log.Warn("review clone: "+line, "issue", key) },
 	}); err != nil {
@@ -5028,22 +5036,34 @@ func (r *outbox) provisionIn(ctx context.Context, key string, repo ghrepo.Reposi
 }
 
 // ensureLayout makes the directories above located's clone and workspace — `workspaces/<owner>/`,
-// `workspaces/<owner>/<repo>/` and `repos/github.com/<owner>/` — with the mode and group every
-// directory a pane writes in gets (paneuser.Modes.SharedDir), and leaves one that is already
-// there as it is. The roots above them are the boot's (paneuser.PrepareStateDir); these three
-// name a repository, so they are made when its first issue is provisioned.
+// `workspaces/<owner>/<repo>/` and `repos/github.com/<owner>/` — and ensureReviewLayout those
+// above the issue's reviewer clone — `reviews/<owner>/` and `reviews/<owner>/<repo>/`
+// (workspace.ReviewLocation) — with the mode and group every directory a pane writes in gets
+// (paneuser.Modes.SharedDir), leaving one that is already there as it is. The roots above them
+// are the boot's (paneuser.PrepareStateDir); these name a repository, so each is made when its
+// first issue is provisioned or first reviewed.
 //
-// The two roots are directories the pane user writes, so a pane may put a symlink of its own
-// where one of these three stood. One that is already there, a symlink among them, is left
+// Those roots are directories the pane user writes, so a pane may put a symlink of its own
+// where one of these stood. One that is already there, a symlink among them, is left
 // alone and takes neither group nor mode (madeDirectory), and the Apply of one this call did
 // make goes through a descriptor of the directory itself, opened following no symlink at any
 // step, which refuses a symlink swapped in meanwhile, naming the path
 // (paneuser.Modes.Apply): the provision fails with that error and deletes nothing.
 //
-// Without a pane user it makes them as every provision before this release made them, 0700 and
-// nobody else's, and changes neither mode nor group of one that stands.
+// Without a pane user they are made as every provision before this release made them, 0700 and
+// nobody else's, and neither mode nor group of one that stands is changed.
 func ensureLayout(located workspace.Workspace, modes paneuser.Modes) error {
-	for _, dir := range []string{filepath.Dir(filepath.Dir(located.Dir)), filepath.Dir(located.Dir), filepath.Dir(located.Clone)} {
+	return madeLayout(modes, filepath.Dir(filepath.Dir(located.Dir)), filepath.Dir(located.Dir), filepath.Dir(located.Clone))
+}
+
+func ensureReviewLayout(review string, modes paneuser.Modes) error {
+	return madeLayout(modes, filepath.Dir(filepath.Dir(review)), filepath.Dir(review))
+}
+
+// madeLayout makes each of dirs, in the order given, and gives the ones it made the mode and
+// group a directory the pane user writes in takes.
+func madeLayout(modes paneuser.Modes, dirs ...string) error {
+	for _, dir := range dirs {
 		made, err := madeDirectory(dir)
 		if err != nil {
 			return err
@@ -6171,12 +6191,16 @@ func (r *outbox) removeWorkspace(ctx context.Context, row record.OutboxRow, payl
 		return fmt.Errorf("remove workspace for %s: %w", row.Issue, err)
 	}
 	// The reviewer's own clone goes with the workspace, under the same turn: it is the issue's,
-	// and a reviewer relaunched after this provisions it again (ensureReviewClone).
+	// and a reviewer relaunched after this provisions it again (ensureReviewClone). Under a pane
+	// user the clone and every file below it are that user's, so the removal runs in that user's
+	// helper as the workspace's does (paneActs.RemoveReview), which the acts decide: it is asked
+	// of them directly, as the provision's credential directory is, since a daemon with no pane
+	// user removes it here, where it always has.
 	review, err := workspace.ReviewLocation(r.stateDir, repo, row.Issue)
 	if err != nil {
 		return fmt.Errorf("locate the review clone of %s: %w", row.Issue, err)
 	}
-	if err := workspace.RemoveReviewClone(review); err != nil {
+	if err := r.acts.RemoveReview(ctx, review); err != nil {
 		return fmt.Errorf("remove the review clone of %s: %w", row.Issue, err)
 	}
 	return nil

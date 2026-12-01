@@ -2149,12 +2149,13 @@ func sharedClones(stateDir string) ([]workspace.Workspace, error) {
 	return clones, nil
 }
 
-// refuseWhatThePaneUserDoesNotOwn refuses a boot that finds, under stateDir, a shared clone or an
-// issue's workspace that the pane user does not own, naming the one command that puts it right.
-// Under a pane user every clone and every workspace is made by that user's helper and belongs to
-// it; one an earlier daemon made belongs to the daemon's own user, which that helper may not
-// write, so its first provision would fail halfway through a repository's clone. A deployment
-// that names no pane user is told nothing here: every clone is the daemon's own, as it always was.
+// refuseWhatThePaneUserDoesNotOwn refuses a boot that finds, under stateDir, a shared clone, an
+// issue's workspace or a reviewer's own clone that the pane user does not own, naming the one
+// command that puts it right. Under a pane user every one of them is made by that user's helper
+// and belongs to it; one an earlier daemon made belongs to the daemon's own user, which that
+// helper may not write, so its first provision would fail halfway through a repository's clone. A
+// deployment that names no pane user is told nothing here: every clone is the daemon's own, as it
+// always was.
 //
 // Nothing is walked and nothing re-owned: each top directory is read once, and the ownership of
 // what is below it is the operator's `chown -R` to change while the daemon is stopped. A walk of
@@ -2165,12 +2166,14 @@ func refuseWhatThePaneUserDoesNotOwn(stateDir string, account paneuser.Account) 
 		return nil
 	}
 	clones, workspaces := workspace.CloneRoot(stateDir), filepath.Join(stateDir, "workspaces")
+	reviews := workspace.ReviewRoot(stateDir)
 	for _, found := range []struct {
 		what  string
 		paths string
 	}{
 		{"shared clone", filepath.Join(clones, "*", "*")},
 		{"workspace", filepath.Join(workspaces, "*", "*", "*")},
+		{"review clone", filepath.Join(reviews, "*", "*", "*")},
 	} {
 		paths, err := filepath.Glob(found.paths)
 		if err != nil {
@@ -2185,8 +2188,8 @@ func refuseWhatThePaneUserDoesNotOwn(stateDir string, account paneuser.Account) 
 			if !ok || !info.IsDir() || int(stat.Uid) == account.UID {
 				continue
 			}
-			return fmt.Errorf("runtime.tmux.pane_user is %s (uid %d), and the %s %s belongs to uid %d: under a pane user every clone and workspace on this host is that user's, made and written by its own helper, and this daemon writes none of them. Stop the daemon and run, as root, `chown -R %s: %s %s`, then start it again (docs/deployment.md). This daemon re-owns nothing itself: a walk of every clone at each boot costs a walk of the whole volume, and one stopped partway leaves a tree half of each user's",
-				account.Name, account.UID, found.what, path, stat.Uid, account.Name, clones, workspaces)
+			return fmt.Errorf("runtime.tmux.pane_user is %s (uid %d), and the %s %s belongs to uid %d: under a pane user every clone, workspace and review clone on this host is that user's, made and written by its own helper, and this daemon writes none of them. Stop the daemon and run, as root, `chown -R %s: %s %s %s`, then start it again (docs/deployment.md). This daemon re-owns nothing itself: a walk of every clone at each boot costs a walk of the whole volume, and one stopped partway leaves a tree half of each user's",
+				account.Name, account.UID, found.what, path, stat.Uid, account.Name, clones, workspaces, reviews)
 		}
 	}
 	return nil

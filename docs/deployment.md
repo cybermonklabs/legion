@@ -1458,7 +1458,7 @@ State the daemon made before the key was set belongs to the daemon's user, and t
 helper may not write it.
 Boot refuses such a deployment, naming the one command that puts it right, which is run as root
 while the daemon is stopped:
-`chown -R legion-pane: <state_dir>/repos <state_dir>/workspaces`.
+`chown -R legion-pane: <state_dir>/repos <state_dir>/workspaces <state_dir>/reviews`.
 The daemon re-owns nothing itself: a walk of every clone at each boot is a walk of the whole
 volume, and one stopped partway leaves a tree half of each user's.
 
@@ -1467,9 +1467,10 @@ The state directory is `0710` and the group's: the pane user passes through it t
 told and cannot list it.
 `secrets/` and `bin/` are `02750`, and the files in them `0640`, so a pane reads its boot token,
 its launch secrets, its system prompt, its provider keys, its gh bundle and the wrappers.
-`claude/`, `panes/` and the layout directories above the clones and the workspaces are `02770`,
-which the pane user writes in; each clone and each workspace is made by the pane user's own
-helper and belongs to it.
+`claude/`, `panes/` and the layout directories above the clones, the workspaces and the
+reviewers' own clones (`<state_dir>/reviews/<owner>/<repo>/`) are `02770`,
+which the pane user writes in; each clone, each workspace and each review clone is made by the
+pane user's own helper and belongs to it.
 The worker stream socket is `0660` and the group's.
 Every such directory is setgid, so a file the pane user makes in one keeps the group and the
 daemon reads it back.
@@ -1611,6 +1612,13 @@ show, format-patch, whatchanged, blame, annotate or `reflog show` runs with `--n
 --no-textconv`; a command that names `--ext-diff` or `--textconv`, a `range-diff` and a
 `format-patch --range-diff` are refused (`workspace/reviewgit.go`, the shim at
 `<state_dir>/review-git/bin/git`). The clone goes with the issue's workspace when that is removed.
+Under `runtime.tmux.pane_user` the whole of that provision runs in the pane user's own helper, as
+a workspace's does: the shared clone it is made from and the clone it makes are that user's, the
+daemon makes only the layout above it (`<state_dir>/reviews/<owner>/<repo>/`), and the store lock,
+the checkout place and the read token the fetch from GitHub is made with stay the daemon's, asked
+for over the helper's own pipe while the clone is made.
+Its removal with the workspace runs in that helper too, for the same reason: every file below the
+clone belongs to the pane user, and the daemon deletes none of them.
 
 A reviewer's pane outlives its round, and nothing moves its clone while the pane runs. So before
 the daemon sends a reviewer a task, or publishes it a merge forward's hold or landed message, it

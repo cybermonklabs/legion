@@ -55,17 +55,32 @@ func ReviewRequestFor(dir, issue, defaultBranch, head string) (ReviewRequest, er
 type ReviewOrigin struct {
 	URL        string
 	credential func() (remote, error)
+	// mint and credentialDir are the two OriginWithToken was given, kept so that a daemon which
+	// makes the clone in another process can hand them over (Mint, Credentials).
+	mint          func() (string, error)
+	credentialDir string
 }
 
 // IsZero is whether o names no way to origin.
 func (o ReviewOrigin) IsZero() bool { return o.credential == nil }
+
+// Mint is the token function OriginWithToken was given, which answers a token of the moment it
+// is called, and Credentials the directory its one-shot credential is made in: a daemon whose
+// panes run as a Unix user of their own makes the review clone in that user's helper, and the
+// token stays the daemon's, minted here and sent to the helper on the one pipe between them,
+// never in its argv or its environment (internal/daemon's paneActs). The helper builds an origin
+// of its own over the two. An origin made any other way (OriginWithHelper) answers neither: the
+// helper that reads it holds the credential itself.
+func (o ReviewOrigin) Mint() func() (string, error) { return o.mint }
+
+func (o ReviewOrigin) Credentials() string { return o.credentialDir }
 
 // OriginWithToken is the tmux daemon's way to url: token, the repository owner's read lease,
 // asked when the fetch runs, under the shared clone's store lock as FromGitHub asks it, and handed
 // to git as the one-shot credential under credentialDir (newProvisioningCredential), removed once
 // the fetch is done.
 func OriginWithToken(url string, token func() (string, error), credentialDir string) ReviewOrigin {
-	return ReviewOrigin{URL: url, credential: func() (remote, error) {
+	return ReviewOrigin{URL: url, mint: token, credentialDir: credentialDir, credential: func() (remote, error) {
 		value, err := token()
 		if err != nil {
 			return remote{}, err
