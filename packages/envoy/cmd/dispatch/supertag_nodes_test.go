@@ -395,24 +395,24 @@ func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store,
 	}
 }
 
-// appliedBeforeLaterMigrations is each migration whose release a deployment applies before any
-// release that holds a later migration, in ascending order. 20261125125703_btree_gin, the newest
-// migration of legion-envoy-v35.4.0, holds a `create extension`, which takes the census's size
-// exemptions from every pending migration after it, so its release note (the change entry
-// btree-gin-extension of packages/envoy) requires its release to be applied first.
-// 20261129073743_pull_request_window_facts, first in legion-envoy-v35.69.0, opens with a `create
-// sequence`, a statement off the census's keep-on list (pgmigrate's listedKind), so it takes the
-// size exemptions from every pending migration after it too, and the release that holds the type
-// migration 20261129151022_graph_supertags_decision_reading follows legion-envoy-v35.69.0 (the
-// change entry pr5542-block-schema-12 of packages/envoy says so). A deployment meets each type
-// migration numbered above one of these over a store where it is applied already, and the census
-// judges it there (TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema).
+// appliedBeforeLaterMigrations is each migration that a deployment applies before any later
+// migration that needs the census's size exemptions, such as a type migration, in ascending order.
+// 20261125125703_btree_gin, the newest migration of legion-envoy-v35.4.0, holds a `create
+// extension`, which takes the census's size exemptions from every pending migration after it, so
+// its release note (the change entry btree-gin-extension of packages/envoy) requires its release to
+// be applied first. 20261129073743_pull_request_window_facts, first in legion-envoy-v35.69.0, opens
+// with a `create sequence`, a statement off the census's keep-on list (pgmigrate's listedKind), so
+// it takes the size exemptions from every pending migration after it too, and the release that
+// holds the type migration 20261129151022_graph_supertags_decision_reading follows
+// legion-envoy-v35.69.0 (the change entry pr5542-block-schema-12 of packages/envoy says so). A
+// deployment meets each type migration numbered above one of these over a store where it is applied
+// already, and the census judges it there
+// (TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema).
 var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743}
 
 // deploySteps is the newest version of each step in which a deployment meets the migrations
 // pending over the store, in order, the newest of this tree's migrations last. A step ends at each
-// pending migration of appliedBeforeLaterMigrations, which holds each migration whose release a
-// deployment applies before any release that holds a later migration. Each of them holds a
+// pending migration of appliedBeforeLaterMigrations (see its comment). Each of them holds a
 // statement that takes the census's size exemption from every pending migration after it
 // (cmd/dispatch/README.md, "Pre-deploy census": "So does every statement that creates, alters,
 // renames or drops a type, a domain, a cast, a schema, an extension or a role", and "Every other
@@ -422,8 +422,9 @@ var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743}
 // them would refuse that type migration at any size, and its release ships before the type
 // migrations after it, as 20261125125703_btree_gin says of itself ("ships in a release before the
 // index"). The next release's census meets the migrations after it once the runner has applied
-// it. One census over every migration pending after the backfill would read btree_gin pending
-// ahead of the type migrations numbered after it, which no deployment's census reads.
+// it. One census over every migration pending after the backfill would read the migrations of
+// appliedBeforeLaterMigrations pending ahead of the type migrations numbered after them, which no
+// deployment's census reads.
 func deploySteps(t *testing.T, ctx context.Context, pool *store.Pool, migrations []pgmigrate.Migration) []int {
 	t.Helper()
 	var recorded []int64

@@ -1225,11 +1225,11 @@ func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
 // GET /api/v1/issues/{key}/artifacts/{slug}/text and
 // GET /api/v1/projects/{key}/artifacts/{slug}/text answer, and the text the /api/v2 artifact
 // reads take for include=text (documentText), whose fields each document row carries
-// (artifactRowsV2). For a reader that sent `Dispatch-Asks: 1` (asksHeader), Markdown holds no
-// server-owned attribute on any ask block (docs.TextWithAsks); for every other reader it holds the
-// kept form of them (docs.KeptText). Asks answers each ask block of it, in document order: its
-// state and answer, read from the ask. Token is the same for both. Blocks is absent unless the
-// request asked for it: ?blocks=true at /api/v1, include=text,blocks at /api/v2.
+// (artifactRowsV2). For a reader that sent `Dispatch-Asks: 1` (contracts.DispatchAsksHeader),
+// Markdown holds no server-owned attribute on any ask block (docs.TextWithAsks); for every other
+// reader it holds the kept form of them (docs.KeptText). Asks answers each ask block of it, in
+// document order: its state and answer, read from the ask. Token is the same for both. Blocks is
+// absent unless the request asked for it: ?blocks=true at /api/v1, include=text,blocks at /api/v2.
 type artifactText struct {
 	// Asks comes first so the fields stand in the sorted order of their keys, as the map the
 	// handler wrote before the body was named did (TestResponseShapes). It is absent for a
@@ -1256,7 +1256,7 @@ type artifactText struct {
 func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 	// The markdown depends on the request's Dispatch-Asks header, so no cache between a reader and
 	// Dispatch hands a reader that sent it the answer written for one that did not.
-	w.Header().Add("Vary", asksHeader)
+	w.Header().Add("Vary", contracts.DispatchAsksHeader)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -1290,19 +1290,16 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// asksHeader is what a reader sends to say that it reads the asks member of the text routes'
-// answer: `Dispatch-Asks: 1` and nothing else. Such a reader is served markdown with none of the
-// eight server-owned attributes on any ask block (docs.TextWithAsks), which it uploads back
-// unchanged: every reader of this build that reads asks sends it, `dispatch doc-read` and the
-// dashboard among them. A request without it, which is every reader of a release before this one,
-// is served the kept form (docs.KeptText), from which that reader reads which asks are answered or
-// resolved, and by whom (R5). Both forms answer the same token. The /api/v2 artifact reads with
-// include=text read it as the text routes do (documentText).
-const asksHeader = "Dispatch-Asks"
-
-// readsAsks reports whether this request said that it reads the asks member (asksHeader).
+// readsAsks reports whether this request said that it reads the asks member of the text routes'
+// answer: `Dispatch-Asks: 1` (contracts.DispatchAsksHeader) and nothing else. Such a reader is
+// served markdown with none of the eight server-owned attributes on any ask block
+// (docs.TextWithAsks), which it uploads back unchanged: every reader of this build that reads asks
+// sends it, `dispatch doc-read` and the dashboard among them. A request without it, which is every
+// reader of a release before this one, is served the kept form (docs.KeptText), from which that
+// reader reads which asks are answered or resolved, and by whom (R5). Both forms answer the same
+// token. The /api/v2 artifact reads with include=text read it as the text routes do (documentText).
 func readsAsks(r *http.Request) bool {
-	return r.Header.Get(asksHeader) == "1"
+	return r.Header.Get(contracts.DispatchAsksHeader) == "1"
 }
 
 // artifactTextBody is what the text routes answer, in the form the request reads (readsAsks), with

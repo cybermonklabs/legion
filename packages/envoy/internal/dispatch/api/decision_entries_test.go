@@ -531,9 +531,9 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 			want = []string{spec.address("ga") + "<-" + graphstore.KindPerson + ":alice"}
 		}
 		if read.ChangedVersion != askBefore.ChangedVersion || read.ChangedAt == nil || !read.ChangedAt.Equal(*askBefore.ChangedAt) ||
-			!slices.Equal(readingsOf(read), want) {
+			!slices.Equal(entryReadings(read), want) {
 			t.Errorf("after a reading was %s in the answered ask it reads changed_version %d at %v with the readings %v, want %d at %v with %v",
-				step.what, read.ChangedVersion, read.ChangedAt, readingsOf(read), askBefore.ChangedVersion, askBefore.ChangedAt, want)
+				step.what, read.ChangedVersion, read.ChangedAt, entryReadings(read), askBefore.ChangedVersion, askBefore.ChangedAt, want)
 		}
 	}
 
@@ -733,9 +733,9 @@ func readOfEntry(entry decisionEntry) decisionReadOf {
 	return read
 }
 
-// readingsOf is the node of each reading an entry answers, with its author, written
+// entryReadings is the node of each reading an entry answers, with its author, written
 // node<-kind:id, or node<-nobody.
-func readingsOf(entry decisionEntry) []string {
+func entryReadings(entry decisionEntry) []string {
 	held := make([]string, 0, len(entry.Readings))
 	for _, reading := range entry.Readings {
 		author := "nobody"
@@ -849,7 +849,7 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 		if entryKey(entry) == decisionNode {
 			want = []string{g1 + "<-" + graphstore.KindSession + ":" + decidingSession}
 		}
-		if held := readingsOf(entry); !slices.Equal(held, want) {
+		if held := entryReadings(entry); !slices.Equal(held, want) {
 			t.Errorf("the entry %s answers the readings %v, want %v", entryKey(entry), held, want)
 		}
 	}
@@ -858,7 +858,7 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 	g2 := choices.address("g2")
 	insertBareReading(t, database, g2, d1)
 	t.Logf("inserted the reading %s into graph_nodes and graph_tuples by SQL, with its part_of to %s and no authored_by: the state a row written outside the server's write path leaves", g2, d1)
-	if held, want := readingsOf(readD1("the agent's decision with a reading no write path wrote")),
+	if held, want := entryReadings(readD1("the agent's decision with a reading no write path wrote")),
 		[]string{g1 + "<-" + graphstore.KindSession + ":" + decidingSession, g2 + "<-nobody"}; !slices.Equal(held, want) {
 		t.Errorf("the decision answers the readings %v, want %v: the bare reading with no author, neither left out nor given one", held, want)
 	}
@@ -873,7 +873,7 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 	requireTypedNode(t, database, "the reading in the answered ask", g3, refs.ReadingSupertag, graphstore.KindAsk, answered)
 	settleIssue(t, documents, issue.Key)
 	answeredAfter := requireEntry(t, readEntries(t, handler, issue.Key), "the answered ask", askNode)
-	if held := readingsOf(answeredAfter); !slices.Equal(held, []string{g3 + "<-" + graphstore.KindSession + ":" + decidingSession}) {
+	if held := entryReadings(answeredAfter); !slices.Equal(held, []string{g3 + "<-" + graphstore.KindSession + ":" + decidingSession}) {
 		t.Errorf("the answered ask answers the readings %v, want the reading %s, by the agent", held, g3)
 	}
 	t.Logf("the answered ask's entry with its reading as the read answers it: %s", entryJSON(t, answeredAfter))
@@ -988,7 +988,7 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 	g5 := spec.address("g5")
 	requireTypedNode(t, database, "the reading the CLI inserted into the answered ask", g5, refs.ReadingSupertag, graphstore.KindAsk, storeAsk)
 	underAsk := requireEntry(t, readEntries(t, handler, approvedIssue.Key), "the answered ask of the approved spec", graphstore.KindAsk+":"+storeAsk)
-	if held, want := readingsOf(underAsk), []string{g5 + "<-" + graphstore.KindSession + ":" + decidingSession}; !slices.Equal(held, want) {
+	if held, want := entryReadings(underAsk), []string{g5 + "<-" + graphstore.KindSession + ":" + decidingSession}; !slices.Equal(held, want) {
 		t.Errorf("the answered ask %s answers the readings %v after the CLI's insert, want %v, by the agent", storeAskRef, held, want)
 	}
 	if got := readApproval(t, handler, spec.id).Approval; got == nil || got.State != "approved" || got.Version == nil ||
@@ -1390,8 +1390,8 @@ func TestADecisionADeferredVersionRemovesIsGoneBeforeTheBlockIndexRuns(t *testin
 	doc := readDecisionDocument(t, database, issue.Key, "big-md")
 	d1, d2, g1 := refs.BlockNodeKind+":"+doc.address("d1"), refs.BlockNodeKind+":"+doc.address("d2"), doc.address("g1")
 	entries := readEntries(t, handler, issue.Key)
-	if first := requireEntry(t, entries, "the first decision", d1); !slices.Equal(readingsOf(first), []string{g1 + "<-" + graphstore.KindSession + ":" + decidingSession}) {
-		t.Fatalf("the first decision answers the readings %v, want g1", readingsOf(first))
+	if first := requireEntry(t, entries, "the first decision", d1); !slices.Equal(entryReadings(first), []string{g1 + "<-" + graphstore.KindSession + ":" + decidingSession}) {
+		t.Fatalf("the first decision answers the readings %v, want g1", entryReadings(first))
 	}
 	requireEntry(t, entries, "the second decision", d2)
 	requireState := func(what, address, want string) {
@@ -1417,7 +1417,7 @@ func TestADecisionADeferredVersionRemovesIsGoneBeforeTheBlockIndexRuns(t *testin
 	requireState("the version that kept d1", doc.address("d1"), graphstore.StateLive)
 	notListed("the version that removed d2", d2)
 	if kept := requireEntry(t, readEntries(t, handler, issue.Key), "the kept decision", d1); len(kept.Readings) != 0 {
-		t.Errorf("the kept decision answers the readings %v after the version that removed g1, want none", readingsOf(kept))
+		t.Errorf("the kept decision answers the readings %v after the version that removed g1, want none", entryReadings(kept))
 	}
 
 	agentUploadAs(t, handler, issue.Key, "big.md", big("A paragraph and no decision.\n"), nil)
