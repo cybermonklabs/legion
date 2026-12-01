@@ -51,6 +51,8 @@ Migration `20261129030553_graph_supertags_plan_task_merges` requires `2026112820
 
 Migration `20261129151022_graph_supertags_decision_reading` requires `20261129030553_graph_supertags_plan_task_merges` first. It moves every block type to version 12 over what `20261129030553` left: it makes the `decision` and `reading` supertag nodes block types and adds `decision`'s attribute nodes and `ask/shaped`, each read from version 12 and created from version 13, and writes no row of the `plan_task/merges`, `plan_task/owner` or `plan_task/parent` node.
 
+Migration `20261201075933_graph_supertags_plan_role` requires `20261129151022_graph_supertags_decision_reading` first. It moves every block type to version 13 over what `20261129151022` left: it adds the `plan_role` supertag node, a block type read from version 13 and created from version 14, with its attribute nodes `plan_role/type` and `plan_role/model`, and moves the `creatable_since` of the `decision` and `reading` type nodes, of `decision`'s attribute nodes and of `ask/shaped` from 13 to 14, leaving their `since` at 12.
+
 It holds the keyword table of each past version of the searchable text, in two tables with no foreign key (`20261120021308_search_text_versions`).
 `search_text_versions` holds one row for each version of the text that keyword search reads of an issue, a comment, an issue message or an ask; a new version is a new row.
 `search_text_versions_fill` holds the one cursor row of the keyword fill: every event at or below its `event_id` has its rows.

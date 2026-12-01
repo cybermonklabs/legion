@@ -8,21 +8,23 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // readLine is the summary loop's line for a read request it wrote.
 const readLine = "checks asked Dispatch to read a held head from GitHub"
 
-// readRequestOf is the read request the bucket holds for h, and false where it holds none.
-func readRequestOf(t *testing.T, s *Store, h head) (natsgo.KeyValueEntry, bool) {
+// readRequestOf is the read request the bucket holds for h, and false where it holds none. It reads
+// through the bucket's jetstream handle, whose Get takes the test's deadline (testnats.Context).
+func readRequestOf(t *testing.T, s *Store, h head) (jetstream.KeyValueEntry, bool) {
 	t.Helper()
-	entry, err := s.watcher.KV().Get(readKey(h.owner, h.repo, h.number, h.sha))
-	if errors.Is(err, natsgo.ErrKeyNotFound) {
+	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), readKey(h.owner, h.repo, h.number, h.sha))
+	if errors.Is(err, jetstream.ErrKeyNotFound) {
 		return nil, false
 	}
 	if err != nil {
@@ -159,14 +161,7 @@ func (r *heldRig) wantMarkedAndAsked(h head, now int64) {
 	if carried, err := writer.CarriesHead(h.owner, h.repo, h.number, h.sha); err != nil || !carried {
 		r.t.Fatalf("a record a webhook wrote, holding a run, carries its head %t (%v), want true", carried, err)
 	}
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if cached, ok := r.store.cachedState(h.key()); ok && cached.Webhook {
-			break
-		}
-		if time.Now().After(deadline) {
-			r.t.Fatal("the store's copy never held the record the webhook wrote")
-		}
-	}
+	waitCached(r.t, r.store, h.key(), func(st State) bool { return st.Webhook })
 	r.pass(now)
 	if _, held := readRequestOf(r.t, r.store, h); !held {
 		r.t.Fatalf("a held record a webhook wrote asked no read:\n%s", r.logs.String())
@@ -182,13 +177,15 @@ func (r *heldRig) wantMarkedAndAsked(h head, now int64) {
 // rule that a record carries its head unless a read made it, under which the record asks at the
 // bound and carries its head before any webhook.
 func TestARecordWrittenWithoutTheWebhookMarkAsksNoReadUntilAWebhookMarksIt(t *testing.T) {
-	r := newHeldRig(t)
+	r, fake := newHeldRigOnFake(t)
 	h := head{"example-org", "example-repo", "60", "5e1d000000000000000000000000000000000060"}
-	lastEventAt := time.Now().Add(-time.Minute).UnixMilli()
+	// The record's last event is a minute before the store's clock, which stands until the row
+	// moves it, so a write that stamped the record would stamp another moment than this one.
+	lastEventAt := fake.Now().Add(-time.Minute).UnixMilli()
 	raw := `{"owner":"` + h.owner + `","repo":"` + h.repo + `","number":"` + h.number + `","sha":"` + h.sha + `",` +
 		`"checks":{"deploy":{"name":"deploy","check_run_id":9602,"url":"https://example-host/runs/9602","status":"in_progress","conclusion":"","observed_at":"2026-11-30T01:01:00Z"}},` +
 		`"suites":{},"last_event_at":` + strconv.FormatInt(lastEventAt, 10) + `,"generation":1,"emitted_count":0,"settled_emitted":false,"schema":1}`
-	if _, err := r.store.watcher.KV().Put(h.key(), []byte(raw)); err != nil {
+	if _, err := r.store.watcher.KV().WatchHandle().Put(testnats.Context(t), h.key(), []byte(raw)); err != nil {
 		t.Fatalf("store the record written without the mark: %v", err)
 	}
 	waitCached(t, r.store, h.key(), func(st State) bool { return st.LastEventAt == lastEventAt })
@@ -317,14 +314,7 @@ func TestASuiteWrittenAgainWithOnlyItsPullRequestListingChangedSettlesNothingAga
 		t.Fatalf("a write of the listing alone moved the record from generation %d, last event %d to %d, %d (settled %t)",
 			settled.Generation, settled.LastEventAt, again.Generation, again.LastEventAt, again.SettledEmitted)
 	}
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if st, ok := s.cachedState(h.key()); ok && st.Suites[suiteID].NoPullRequest {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the store's copy never held the suite written again")
-		}
-	}
+	waitCached(t, s, h.key(), func(st State) bool { return st.Suites[suiteID].NoPullRequest })
 	runSummaryTick(s, pub, 0, logger)
 	if published := pub.count(); published != 1 {
 		t.Fatalf("a write of the listing alone published %d settlements in all, want the one before it", published)
@@ -384,13 +374,8 @@ func TestAReadRequestIsListedByDispatchAloneAndIsNoRecord(t *testing.T) {
 		t.Fatalf("a second request while the first is pending wrote %t (%v), want nothing written", written, err)
 	}
 	// The writer lists the verify requests from one watch of them, as every writer of a Dispatch
-	// process does (VerifyWatch), ended at the test's end.
-	requests := NewVerifyWatch(logging.New("test"))
-	t.Cleanup(func() {
-		end, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		requests.End(end)
-	})
+	// process does (VerifyWatch), ended at the test's end (newVerifyWatch).
+	requests := newVerifyWatch(t)
 	writer := &Writer{store: s, requests: requests}
 	verify, err := writer.VerifyRequests(ctx)
 	if err != nil || len(verify) != 0 {
