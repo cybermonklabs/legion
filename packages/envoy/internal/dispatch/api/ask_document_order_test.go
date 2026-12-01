@@ -511,10 +511,7 @@ func askPositions(t *testing.T, read askOrderRead, key, first, second string) (a
 // times descend, while the paths, which open with their band's byte, rise with it; of the band of
 // other documents, the one created first has the later ref_key and the later path, and of the two
 // created at one time the lower ref_key has the later path. So of each two neighbours one key alone
-// answers their order: the band, the created time, the ref_key, the path or the address. Each two
-// neighbours must stand so both ways round; else the test fails, printing `refs.CompareSiblings answers <n> for the ask <id> in
-// <document> (band <band>, created <time>, path <path>) against the ask <id> in <document> (...),
-// and <n> the other way, both made at <time>: want the first before the second, ...`.
+// answers their order: the band, the created time, the ref_key, the path or the address.
 func requireThePlaceOrdersTheAsksOfOneTime(t *testing.T) {
 	madeAt := time.Date(2026, time.December, 1, 2, 0, 0, 0, time.UTC)
 	ask := func(id string, band byte, createdMinutes int, document, path string) refs.TreeChild {
