@@ -285,9 +285,10 @@ type userAgentState struct {
 // the caller's state for each agent conversation it holds one for, by session id.
 type userAgentStates map[string]userAgentState
 
-// agentStateCutoffSkew is how far ahead of the server clock a Clear or a read mark may land. The
-// client stamps the cutoff with its own clock, and a browser a few seconds fast must not be
-// refused.
+// agentStateCutoffSkew is how far ahead of the server clock a cutoff the client stamps may land:
+// a Clear's cleared_before, a read mark's read_through, and a dismissal's dismiss_through or
+// dismissed_through, each judged by parseAgentStateCutoff. The client stamps the cutoff with its
+// own clock, and a browser a few seconds fast must not be refused.
 const agentStateCutoffSkew = time.Minute
 
 // userAgentStatesQuery reads a viewer's per-session state from three sources, so a session named
@@ -355,9 +356,13 @@ func (s *server) getUserAgentState(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, states)
 }
 
-// parseAgentStateCutoff reads one optional cutoff of a PUT: absent is nil, anything else must
-// be an RFC3339 timestamp no further ahead of now than agentStateCutoffSkew. now is the server
-// clock's reading (server.clock()), which a test can move.
+// parseAgentStateCutoff reads one optional cutoff that the client stamps: absent is nil, anything
+// else must be an RFC3339 timestamp no further ahead of now than agentStateCutoffSkew. now is the
+// server clock's reading (server.clock()), which a test can move. It judges the cutoffs of PUT
+// /api/v1/me/agents/{session_id}/state (through parseUserAgentStateInput), PUT
+// /api/v1/me/threads/{id}/read (putThreadRead), POST /api/v1/me/inbox/read (markInboxRead), POST
+// /api/v1/me/inbox/dismiss (dismissInbox), and PATCH /api/v2/me/marks and PATCH
+// /api/v2/me/marks/{kind}/{id} (planMarkWrite, planThreadMark and patchMarksByFilter).
 func parseAgentStateCutoff(now time.Time, name string, value *string) (*time.Time, error) {
 	if value == nil {
 		return nil, nil
