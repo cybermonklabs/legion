@@ -31,6 +31,8 @@ REPORT_FORMS = (
     'go -C "$dir" test -json -count=1 -run "^($names)\\$" . | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" '
     '| jq -rj \'select(.Action=="output") | .Output\' || status=1',
 )
+# REPORT_FORMS as the refusals of rules 26 and 27 show it: each line in backticks, joined by "; ".
+REPORT_FORMS_SHOWN = "; ".join(f"`{form}`" for form in REPORT_FORMS)
 # A line that holds the word go and, after it, the word test is a go test this rule holds to
 # REPORT_FORMS. The rule reads each line as text, not as bash: it keeps the reporting command on the
 # list, and does not look for a go test that a script hides.
@@ -59,7 +61,6 @@ def check_report_steps(workflows: dict, problems: list) -> list:
     REPORT_FORMS (report_lines reads both). A job that does not run the action is not read. Returns
     its one report line, which says how many jobs and lines it read, so a run that read none says
     so."""
-    forms = "; ".join(f"`{form}`" for form in REPORT_FORMS)
     jobs = listed = 0
     for path, document in workflows.items():
         for job_id, job in ((document or {}).get("jobs") or {}).items():
@@ -67,14 +68,14 @@ def check_report_steps(workflows: dict, problems: list) -> list:
             if not runs_results_action(steps):
                 continue
             jobs += 1
-            found, others = report_lines(steps)
-            listed += found
+            listed_in_job, others = report_lines(steps)
+            listed += listed_in_job
             for step, text in others:
                 problems.append(error(path, f"{path} job {job_id} step \"{step_label(step)}\" runs `{text}`, "
                                             f"which is not on the list of lines a job that runs "
-                                            f"{RESULTS_ACTION} may run go test with: {forms}"))
-            if not found:
+                                            f"{RESULTS_ACTION} may run go test with: {REPORT_FORMS_SHOWN}"))
+            if not listed_in_job:
                 problems.append(error(path, f"{path} job {job_id} runs {RESULTS_ACTION}, and no run: step of it "
                                             f"runs a line of the list a job that runs it may run go test with: "
-                                            f"{forms}"))
+                                            f"{REPORT_FORMS_SHOWN}"))
     return [f"{RESULTS_ACTION}: run by {jobs} job(s), which run {listed} listed go test line(s)"]

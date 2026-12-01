@@ -18,10 +18,10 @@ name: CI results
 # The depth of a run is `inputs.depth || 'deep'`: a call that passes no depth, as the push's caller
 # does, runs at the input's default, ci, and a scheduled run has no inputs, so it runs at deep. The
 # schedule runs once a day on main's newest commit, at the depth deep, where go-checks does not
-# run: go-checks runs at the depth ci alone. The job for the checks of model properties, which the
-# schedule is for, comes in a later change. The file has no concurrency group: a called run runs
-# under its caller's, and a scheduled run's results are those of its commit, which no other run
-# gives, so no run cancels it.
+# run: go-checks runs at the depth ci alone, so no job of this file runs at the depth deep. The
+# schedule is for the checks of model properties. The file has no concurrency group: a called
+# run runs under its caller's, and a scheduled run's results are those of its commit, which no
+# other run gives, so no run cancels it.
 #
 # No job of this file or of its caller holds a private input: no stored secret, no ID token and no
 # join of the tailnet. Rule 27 of .github/scripts/check-ci-filters.sh holds this file and its

@@ -69,7 +69,7 @@ from ci_filter_coverage import (
     step_workdir,
     where_if,
 )
-from ci_report_rule import REPORT_FORMS, RESULTS_ACTION, report_lines, runs_results_action
+from ci_report_rule import REPORT_FORMS_SHOWN, RESULTS_ACTION, report_lines, runs_results_action
 from workflow_paths import MERGE_GROUP_CHECKS, REQUIRED_CHECKS, UniqueKeyLoader, events
 
 
@@ -1440,7 +1440,6 @@ def check_results_workflow(document: dict, refuse) -> None:
             refuse("n", f"{CI_RESULTS} job {GO_CHECKS}", (f"has `if: {spelt(given)}`" if given is not None
                                                           else "has no if:") + f", where it has `if: {GO_CHECKS_IF}`")
 
-    forms = "; ".join(f"`{form}`" for form in REPORT_FORMS)
     for job_id in reporting:
         job, steps = jobs[job_id], results_steps(jobs[job_id])
         where = f"{CI_RESULTS} job {job_id}"
@@ -1484,9 +1483,9 @@ def check_results_workflow(document: dict, refuse) -> None:
         listed, others = report_lines(steps)
         for step, text in others:
             refuse("j", f"{where} step {results_label(step)}", f"runs `{text}`, which is not a line of "
-                                                               f"ci_report_rule.py's REPORT_FORMS: {forms}")
+                                                               f"ci_report_rule.py's REPORT_FORMS: {REPORT_FORMS_SHOWN}")
         if not listed:
-            refuse("j", where, f"runs no line of ci_report_rule.py's REPORT_FORMS: {forms}")
+            refuse("j", where, f"runs no line of ci_report_rule.py's REPORT_FORMS: {REPORT_FORMS_SHOWN}")
 
     for name, check_id, job in program_checks(refuse):
         if job not in reporting:
