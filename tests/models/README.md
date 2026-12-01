@@ -78,6 +78,7 @@ After a combined violation, TLC reruns alone each invariant it left undecided, a
 A rerun with no time left, or one that reaches its share, returns `NORESULT` saying that it followed a combined violation.
 A run that reaches its bound returns `NORESULT`.
 The `transpile` bound is the bound of the entry's one transpile to TLA+, not of the check that happens to run it, so the order the checks reach it in decides no verdict; each check's own bound then covers its TLC run alone.
+It is one deadline from the transpile's start: where the transpile waits for the run's Apalache server to start (the first transpile of a run, and the first after the server exits), that wait counts in the bound and `quint compile` gets what is left, so each transpile takes at most one `transpile` bound, as the `deep` budget and the Job deadline count it.
 The transpile's time counts once, in the row of the check that ran it.
 A transpile that reaches the `transpile` bound gives every check of that entry `NORESULT` naming the bound and the field that raises it, and the entry is not transpiled again.
 
@@ -370,7 +371,7 @@ The `exhaustive` stage runs TLC only with `MODELS_JAVA=1`, with `$JAVA_HOME/bin`
 A family that the stage or property filters exclude does not cause `run` to install Java.
 The stage transpiles each entry it checks to TLA+ once, with `quint compile --target=tlaplus --invariant true`, and runs TLC itself on that module for each check: the combined hold run, each property and each rerun.
 One Apalache server serves every transpile of a `run`: the run starts `apalache-mc server` from the pinned Apalache on a free local port it picks, never Apalache's default `8822`, when the first transpile needs it, gives each transpile that port with `--server-endpoint`, and stops the server when the run ends, also on an interrupt or a limit.
-The server's start has the bound of the transpile that starts it.
+The wait for the server's start counts in the bound of the transpile that waits for it (see [TLC time bounds](#tlc-time-bounds)).
 Standard error says when the server accepts connections and, when it stops, how many transpiles it served and its CPU time, or that its CPU is unknown where the wait for it failed; the server's CPU is in no check's `cpu`, as it was in none when Quint started a server for each transpile.
 A port another process holds, a server that exits before it accepts a connection, and a transpile that fails while its server exits or stops accepting connections give `NORESULT` naming the server, not a verdict on the model; the next transpile starts another server and standard error names the one that exited.
 Each TLC run reads a wrapper module that extends the transpiled one and defines the one operator that `quint verify --backend=tlc` would generate for that check (`q_inv`, `q_temporalProps` or `q_noObservation0`), and a config that names it, so TLC prints what it prints under `quint verify`.
