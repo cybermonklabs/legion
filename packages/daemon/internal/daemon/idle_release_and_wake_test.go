@@ -871,9 +871,9 @@ func (r *idleWakeRig) stopTopicInterest(t *testing.T, issue idleRigIssue) {
 		t.Fatalf("stop the interest row of %s: %v", session, err)
 	}
 
-	// Do not publish through a live row the listener has not yet replaced in memory. Main
-	// cannot read the stopped row, so its unreadable-record answer also lets the control
-	// proceed to the wake assertion.
+	// Do not publish through a live row the listener has not yet replaced in memory.
+	// A listener of the release before this one refuses the stopped row (500, "is unreadable"),
+	// so that answer also lets the negative control reach the wake assertion.
 	idleRigEventually(t, "the listener reading the stopped interest row of "+session, func() bool {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.listener.url+"/v1/interests/"+session, nil)
 		if err != nil {

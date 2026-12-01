@@ -21,17 +21,17 @@ var ErrMalformedInterest = errors.New("malformed interest record")
 
 // ErrInterestUnbound is an interest record that is no session's row of the key it is stored
 // under: one naming another session (Interest.SessionID), no machine without the stopped mark,
-// or no update time. The server itself stores such a record when a request names the key's
-// subject as its reply subject: a copy of another session's row, or a JetStream answer naming
-// none. No reader takes its topics: the
+// a machine with the stopped mark, or no update time. The server itself can store an unbound
+// record when a request names the key's subject as its reply subject: a copy of another
+// session's row, or a JetStream answer naming none. No reader takes its topics: the
 // cache keeps no such row (decodeStoredLocked), and a bucket read answers it as ErrMalformedInterest
 // wrapping this error, so every writer replaces it with the session's own row, under the
 // session's own key, as it replaces a record it cannot decode.
 var ErrInterestUnbound = errors.New("the interest record is no row of its key")
 
 // boundInterest decodes value, the record stored under key, as key's interest row: a value that
-// does not decode is the decode error, and one naming another session, no machine without the
-// stopped mark, or no update time is ErrInterestUnbound.
+// does not decode is the decode error. A row naming another session, no machine without the
+// stopped mark, a machine with the stopped mark, or no update time is ErrInterestUnbound.
 func boundInterest(key string, value []byte) (Interest, error) {
 	var item Interest
 	if err := json.Unmarshal(value, &item); err != nil {
@@ -42,6 +42,8 @@ func boundInterest(key string, value []byte) (Interest, error) {
 		return Interest{}, fmt.Errorf("%w: stored under %s, it names session %q", ErrInterestUnbound, key, item.SessionID)
 	case item.MachineID == "" && !item.Stopped:
 		return Interest{}, fmt.Errorf("%w: stored under %s, it names no machine", ErrInterestUnbound, key)
+	case item.Stopped && item.MachineID != "":
+		return Interest{}, fmt.Errorf("%w: stored under %s, it is marked stopped but names machine %q", ErrInterestUnbound, key, item.MachineID)
 	case item.UpdatedAt <= 0:
 		return Interest{}, fmt.Errorf("%w: stored under %s, it names no update time", ErrInterestUnbound, key)
 	}

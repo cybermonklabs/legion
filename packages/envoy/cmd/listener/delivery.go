@@ -602,15 +602,19 @@ func applyDeliveryOutcome(cfg listenerDeliveryHandlerConfig, item contracts.Enve
 // currently holds the role), a direct agent subject, or the general interest fanout.
 //
 // cfg arrives by value, so every handler built from one config shares the set of agent messages
-// held back for the agent wait, and the guards one role's drains take, only because each field is
-// a pointer; a config without either is a programming error, refused here at construction rather
-// than at the first wait or the first drain.
+// held back for the agent wait, the guards one role's drains take, and the memo of the
+// followed-topic wakes the stream stored (followedWakeMemo), only because each field is a
+// pointer; a config without any of them is a programming error, refused here at construction
+// rather than at the first wait, the first drain or the first followed-topic wake.
 func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMessage) {
 	if cfg.deferredUnplaceable == nil {
 		panic("listener delivery handler built without its deferral set (deferredUnplaceable)")
 	}
 	if cfg.roleKeepDrains == nil {
 		panic("listener delivery handler built without its kept-lane drain guards (roleKeepDrains)")
+	}
+	if cfg.followedWakes == nil {
+		panic("listener delivery handler built without its followed-topic wake memo (followedWakes)")
 	}
 	return func(message deliveryMessage) {
 		var item contracts.Envelope

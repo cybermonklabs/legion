@@ -23,19 +23,22 @@ import (
 // unsubscribe from a stopped row does not restart that clock.
 type Interest = listenerwire.Interest
 
-// keepsTopic reports whether the stream stores topic and it reaches no private stream subject
-// when judged with no role. The session's agent subjects are excluded even if they are its own.
+// keepsTopic reports whether a stopped row keeps topic (keptTopics).
 func keepsTopic(sessionID, topic string) bool {
 	return !strings.HasPrefix(topic, contracts.AgentTopicPrefix) && bus.StreamCaptures(topic) &&
 		!bus.ReachesPrivateStreamSubject(sessionID, topic, nil)
 }
 
-// keptTopics is what a stopped row of sessionID keeps of topics (keepsTopic), in their original
-// order. These are subscriptions its own consumer delivers to it and no registration of its own
-// has to name again: its inbox is in every registration's filter, a role lane is the role claim's
-// half and goes with the claim, and a controller notice lane is its holder's only while it holds
-// the role, which a process of the session claims again for itself. A row holding none of these
-// subscriptions keeps nothing.
+// keptTopics returns, in their original order, the topics that the stream captures, that are
+// not agent subjects, and that reach no private stream subject when judged with no role. This
+// includes deployment topics for a role (ENVOY_ROLE_TOPICS) and topics a controller watches,
+// which a process registered while it held the role.
+//
+// The row drops agent subjects because every registration's filter already includes its inbox.
+// The row drops topics the stream does not capture because the stream stores nothing on them.
+// A role lane is one of these topics and goes with the role claim. The row drops topics that
+// reach a private stream subject. This includes a controller notice lane, which belongs to the
+// holder only while it holds the role.
 func keptTopics(sessionID string, topics []string) []string {
 	var kept []string
 	for _, topic := range topics {

@@ -158,7 +158,7 @@ func TestADeregistrationDeletesAnInterestRowNamingAnotherKey(t *testing.T) {
 
 // A row naming its key and no machine without the stopped mark, or no update time, is no row a
 // registration writes: the registry reads it as one it cannot decode, and the next write replaces
-// it with the session's own row, merging none of its topics. A stopped row needs no machine.
+// it with the session's own row, merging none of its topics. A stopped row must name no machine.
 func TestAnInterestRowNamingNoMachineOrTimeIsReplacedNotMerged(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
@@ -195,6 +195,15 @@ func TestAnInterestRowNamingNoMachineOrTimeIsReplacedNotMerged(t *testing.T) {
 	}
 	if got, _, err := reg.RefreshAt(ctx, stoppedKey); err != nil || !got.Stopped || got.MachineID != "" || len(got.Topics) != 1 || got.Topics[0] != bindingPubTopic {
 		t.Fatalf("RefreshAt(%s) = %+v, %v; want an unowned stopped row with %s", stoppedKey, got, err, bindingPubTopic)
+	}
+
+	const stoppedWithMachine = "ses_stopped_with_machine"
+	ownedStopped := []byte(`{"session_id":"` + stoppedWithMachine + `","machine_id":"shared-a","stopped":true,"topics":["` + bindingPubTopic + `"],"updated_at":` + strconv.FormatInt(time.Now().UnixMilli(), 10) + `}`)
+	if _, err := kv.Create(stoppedWithMachine, ownedStopped); err != nil {
+		t.Fatalf("store %s: %v", stoppedWithMachine, err)
+	}
+	if got, _, err := reg.RefreshAt(ctx, stoppedWithMachine); !errors.Is(err, ErrInterestUnbound) {
+		t.Fatalf("RefreshAt(%s) = %+v, %v; want ErrInterestUnbound", stoppedWithMachine, got, err)
 	}
 }
 

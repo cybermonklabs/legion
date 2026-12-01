@@ -41,7 +41,7 @@ func TestAKeptCopyWithAnExpectsReplyWordThisBuildDoesNotKnowIsReadAlikeByTheWalk
 		t.Fatalf("read the copy back at sequence %d: %v (read sequence %d)", ack.Sequence, err, stored.Sequence)
 	}
 
-	walk := judgeKeptRoleCopy(listenerDeliveryHandlerConfig{followedWakes: &followedWakeMemo{}}, role, "", session.SessionEntry{}, stored,
+	walk := judgeKeptRoleCopy(listenerDeliveryHandlerConfig{}, role, "", session.SessionEntry{}, stored,
 		keptCopyClaimOf(bus.KeptRoleCursor{}, stored.Sequence), time.Now, func(string, string) bool { return false })
 	if walk.step != keptCopyWait {
 		t.Errorf("the walk with no holder judges the copy as step %d, want %d: it waits for the role's next holder", walk.step, keptCopyWait)

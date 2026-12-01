@@ -35,10 +35,10 @@ type storedRow struct {
 // stored whole is decoded as it is, and a manifest is joined from the chunks the chunk copy holds
 // (kvchunk.Chunks.Join), which the watcher delivered before it. A manifest the copy cannot join is
 // a record this build cannot decode, which the copy stores no row for. So is a record naming
-// another session than its key, no machine without the stopped mark, or no update time, joined
-// or whole: an error wrapping ErrInterestUnbound (boundInterest), so the copy keeps no row for it
-// and evicts the row it held, and neither the subject index nor any read of the cache takes its
-// topics.
+// another session than its key, no machine without the stopped mark, a machine with the stopped
+// mark, or no update time, joined or whole: an error wrapping ErrInterestUnbound (boundInterest),
+// so the copy keeps no row for it and evicts the row it held, and neither the subject index nor
+// any read of the cache takes its topics.
 func (r *Registry) decodeStoredLocked(entry kvwatch.Entry) (storedRow, bool, error) {
 	record, layout, err := r.chunks.Join(entry.Value)
 	if err != nil {

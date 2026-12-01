@@ -91,6 +91,14 @@ func (m *followedWakeMemo) finish(key followedWakeKey, pending *followedWakeAtte
 	close(pending.done)
 }
 
+// followedWakeOwed is the part of the wake decision that does not need the envelope.
+// The caller checks private overlap once per subject, not once per follower.
+func followedWakeOwed(cfg listenerDeliveryHandlerConfig, interval time.Time, sessionID, subject string, overlapsPrivate bool) bool {
+	return cfg.edge == nil &&
+		!(overlapsPrivate && bus.ReachesPrivateStreamSubject(sessionID, subject, nil)) &&
+		!cfg.followedWakes.stored(interval, followedWakeKey{session: sessionID, subject: subject})
+}
+
 // reportFollowedWakes tries each gone local follower and each stopped follower before fan-out
 // settles the message. A failed store needs redelivery unless this is the last delivery or the
 // message has no delivery count. At that point each failed store is logged and fan-out settles
@@ -114,15 +122,17 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 		// The reaper can stop a row between the two matches.
 		seen = make(map[string]struct{})
 	}
-	privateTopic := bus.OverlapsPrivateStreamSubject(item.Topic)
-	// A stored copy can carry an envelope whose topic differs from its subject.
-	privateSubject := message.msg != nil && message.msg.Subject != item.Topic &&
-		bus.OverlapsPrivateStreamSubject(message.msg.Subject)
+	// Use the subject the durable saw for both the private check and the memo. If a stored copy
+	// carries a different envelope topic, check that topic for private reach as well.
+	subject := item.Topic
+	if message.msg != nil {
+		subject = message.msg.Subject
+	}
+	overlapsPrivate := bus.OverlapsPrivateStreamSubject(subject)
+	privateCopyTopic := subject != item.Topic && bus.OverlapsPrivateStreamSubject(item.Topic)
 	report := func(sessionID string) {
-		if sessionID == item.SourceSession || (privateTopic && bus.ReachesPrivateStreamSubject(sessionID, item.Topic, nil)) {
-			return
-		}
-		if privateSubject && bus.ReachesPrivateStreamSubject(sessionID, message.msg.Subject, nil) {
+		if sessionID == item.SourceSession || (privateCopyTopic && bus.ReachesPrivateStreamSubject(sessionID, item.Topic, nil)) ||
+			!followedWakeOwed(cfg, interval, sessionID, subject, overlapsPrivate) {
 			return
 		}
 		if seen != nil {
@@ -131,10 +141,7 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 			}
 			seen[sessionID] = struct{}{}
 		}
-		key := followedWakeKey{session: sessionID, subject: item.Topic}
-		if cfg.followedWakes.stored(interval, key) {
-			return
-		}
+		key := followedWakeKey{session: sessionID, subject: subject}
 		if !started {
 			reports.SetLimit(wakeReportsInFlight)
 			started = true

@@ -80,6 +80,22 @@ func TestADurableSkipsFollowedMessagesAfterTheIntervalsWakeIsStored(t *testing.T
 	}
 }
 
+func TestADurableSkipsAPrivateSubjectFollowedByAStoppedRow(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	putWakeFollower(t, harness, "ses_stopped_private", "notifications.>", true)
+	const private = "notifications.legion.ACME.controller"
+	if len(harness.registry.MatchStopped(private)) != 1 {
+		t.Fatalf("the stopped row does not follow %s", private)
+	}
+	if needed, _ := durableNeedsDelivery(harness.config, private, 1); needed {
+		t.Errorf("the durable needs %s, want it skipped", private)
+	}
+	if needed, _ := durableNeedsDelivery(harness.config, followedTeamTopic, 1); !needed {
+		t.Errorf("the durable skips %s, want a wake for the same follower", followedTeamTopic)
+	}
+}
+
 // TestABurstOnOneSubjectPublishesOneFollowedWakeAnInterval counts core publishes separately
 // from stored reports, so JetStream deduplication cannot hide repeated publishes.
 func TestABurstOnOneSubjectPublishesOneFollowedWakeAnInterval(t *testing.T) {

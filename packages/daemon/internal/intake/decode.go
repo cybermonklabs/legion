@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/sjawhar/envoy/subjectforms"
 
@@ -250,13 +251,16 @@ const legionWakeSubject = "notifications.legion.wake"
 // publish could have pods released into a silence nothing wakes them out of. The listener
 // refuses a client publish on its own subject as well (packages/envoy/cmd/listener/api.go), so
 // a forged report has to reach the bus directly; this is the half that holds whatever does.
+//
+// A topic that is not a single, bounded NATS publish subject reads as empty. The workflow
+// then names the session in the wake task rather than printing the report's topic.
 func decodeListenerWake(eventID, project, payload string) (Fact, error) {
 	var report struct {
-		Kind    string `json:"kind"`
-		Role    string `json:"role"`
-		Session string `json:"session"`
-		Topic   string `json:"topic"`
-		At      int64  `json:"at"`
+		Kind    string          `json:"kind"`
+		Role    string          `json:"role"`
+		Session string          `json:"session"`
+		Topic   wakeReportTopic `json:"topic"`
+		At      int64           `json:"at"`
 	}
 	if err := json.Unmarshal([]byte(payload), &report); err != nil {
 		return nil, fmt.Errorf("decode the listener's wake report: %w", err)
@@ -283,7 +287,30 @@ func decodeListenerWake(eventID, project, payload string) (Fact, error) {
 	if now := time.Now().UTC(); at.After(now) {
 		at = now
 	}
-	return ListenerWake{Kind: report.Kind, Role: report.Role, Session: report.Session, Topic: report.Topic, At: at, Report: eventID}, nil
+	return ListenerWake{Kind: report.Kind, Role: report.Role, Session: report.Session, Topic: string(report.Topic), At: at, Report: eventID}, nil
+}
+
+// maxWakeReportTopicBytes bounds the topic printed in a wake task to the NATS-recommended
+// subject length.
+const maxWakeReportTopicBytes = 255
+
+// wakeReportTopic reads a concrete subject, or the empty string if the value is not one.
+type wakeReportTopic string
+
+func (t *wakeReportTopic) UnmarshalJSON(raw []byte) error {
+	*t = ""
+	var subject string
+	if err := json.Unmarshal(raw, &subject); err != nil || subject == "" || len(subject) > maxWakeReportTopicBytes {
+		return nil
+	}
+	if subject[0] == '.' || subject[len(subject)-1] == '.' || strings.Contains(subject, "..") ||
+		strings.ContainsAny(subject, "*>") || strings.ContainsFunc(subject, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r)
+	}) {
+		return nil
+	}
+	*t = wakeReportTopic(subject)
+	return nil
 }
 
 // roleOfProject reads role in either form of a role's name (subjectforms.CanonicalRole): the

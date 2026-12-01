@@ -1783,7 +1783,7 @@ func TestADeadLetterClaimIsTakenOverForTheReasonItWasMade(t *testing.T) {
 	// clock at after the keep.
 	const refuser = "ses_claim_holder"
 	judged := func(holder string, cursor bus.KeptRoleCursor, at time.Duration) keptCopyVerdict {
-		return judgeKeptRoleCopy(listenerDeliveryHandlerConfig{followedWakes: &followedWakeMemo{}}, "claimed-role", holder, session.SessionEntry{Capabilities: []string{"btw"}}, stored,
+		return judgeKeptRoleCopy(listenerDeliveryHandlerConfig{}, "claimed-role", holder, session.SessionEntry{Capabilities: []string{"btw"}}, stored,
 			keptCopyClaimOf(cursor, stored.Sequence), func() time.Time { return stored.Time.Add(at) }, func(string, string) bool { return false })
 	}
 	// A mode claim taken over three hours on is the delivery mode drop it was, with no expired
@@ -1866,7 +1866,6 @@ func TestAKeptConflictWithoutASenderReportsFailedDelivery(t *testing.T) {
 	var logs strings.Builder
 	counts := metrics.New()
 	cfg := listenerDeliveryHandlerConfig{
-		followedWakes:     &followedWakeMemo{},
 		logger:            logging.NewWithWriter("test", &logs),
 		messagesDelivered: counts.NewCounter("test_messages_delivered", "test"),
 	}

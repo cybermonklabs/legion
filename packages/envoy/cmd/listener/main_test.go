@@ -4054,12 +4054,14 @@ func newListenerDeliveryHarnessOn(t *testing.T, client *bus.Client, sessionOptio
 		publishDeadLetter:     client.PublishStoredAs,
 		publishExpiryNotice:   client.PublishKeptCopyExpiry,
 		keepPublish:           client.PublishStoredAck,
-		// The handler refuses a config without its set of held-back agent messages or its
-		// kept-lane drain guards, as main.go's always has both; the harness's two handlers share
-		// these as main.go's do. The harness sets no agent wait, so its set is built for none. The
-		// clock is main.go's too, which a test that crosses a kept copy's hour replaces on its copy.
+		// The handler refuses a config without its set of held-back agent messages, its kept-lane
+		// drain guards or its followed-topic wake memo, as main.go's always has all three; the
+		// harness's two handlers share these as main.go's do. The harness sets no agent wait, so
+		// its set is built for none. The clock is main.go's too, which a test that crosses a kept
+		// copy's hour replaces on its copy.
 		deferredUnplaceable: newUnplaceableDeferrals(0),
 		roleKeepDrains:      newRoleKeepGuards(),
+		followedWakes:       &followedWakeMemo{},
 		now:                 time.Now,
 		// The takeover copy's seams, which a row forces a fault through (setTakeoverFaults):
 		// this listener's own, shared by every copy of this configuration.
@@ -4113,9 +4115,6 @@ func durableTestHandler(t *testing.T, cfg listenerDeliveryHandlerConfig) natsgo.
 // overrode, so its forwards go through that seam.
 func wireTestRoleForwarder(t *testing.T, cfg listenerDeliveryHandlerConfig) listenerDeliveryHandlerConfig {
 	t.Helper()
-	if cfg.followedWakes == nil {
-		cfg.followedWakes = &followedWakeMemo{}
-	}
 	return wireRoleForwarder(cfg)
 }
 
@@ -5534,10 +5533,10 @@ func TestTheDefaultRoleClaimReapIntervalIsFiveMinutesAndTwoPassesFitInsideTheGon
 // listener reads a departed session's last heartbeat for. The interest reaper can hold a dead
 // session's row unchanged until store.InterestReapAllowance after its last write, and
 // /v1/interests/ gives that row's session its real last heartbeat; and a refusal for a session
-// past the gone horizon says when it last registered. A retention shorter than either - the
-// fifteen minutes the listener used to set - leaves an unstopped row listed with no heartbeat to
-// give and a gone session's refusal unable to say when it was last seen. A row the reaper has
-// stopped can outlast this memory and keeps its own last write as updated_at.
+// past the gone horizon says when it last registered. A retention shorter than either leaves
+// an unstopped row listed with no heartbeat to give and a gone session's refusal unable to say
+// when it was last seen. A row the reaper has stopped can outlast this memory and keeps its
+// own last write as updated_at.
 func TestTheRegistrysLastSeenMemoryOutlastsWhatTheListenerReadsItFor(t *testing.T) {
 	t.Parallel()
 	if allowance := store.InterestReapAllowance(store.InterestReapGrace); session.LastSeenMemory <= allowance {

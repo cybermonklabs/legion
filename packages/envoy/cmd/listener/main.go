@@ -2022,7 +2022,7 @@ func runListener(credentialWait time.Duration) {
 
 	// Phase 6b1: Collect the interest bucket's delete markers, which the reaper above leaves one of
 	// per row it deletes, on a key that is often never reused and whose marker nothing else removes,
-	// so every restart's cache warm-up replays them before it serves (LEGION-374). The first pass runs now,
+	// so every restart's cache warm-up replays them before it serves. The first pass runs now,
 	// after the warm-up gate above, so it is off the readiness path; then on the reapers' cadence.
 	// Every listener runs it and the purge is idempotent, so it needs no leader. The JetStream
 	// context comes from the client at each pass, since a replaced connection reassigns it.
