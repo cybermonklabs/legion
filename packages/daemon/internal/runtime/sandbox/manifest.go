@@ -297,16 +297,17 @@ const sessionWriterAudienceFlag = "--session-writer-audience"
 
 // legionVolumeNames are the volumes Legion puts in a pod, an issue pod's, the controller's or the
 // probe's, whose names the operator's volumes may not take: the shared ones, the role homes, the
-// test database's, and each launcher role's private ones. The agent-secrets volumes are reserved
-// whether or not this deployment enrolls, the workload identity token whether or not a pod of it,
-// an issue's or the controller's, serves the metadata endpoint, the session writer token whether
-// or not its session database names a writer audience, and the test database's whether or not it
-// sets `runtime.kubernetes.test_postgres`: an operator's pod may never claim them. The exchange
-// identity's (agentSecretsExchangeVolume) is Legion's only where exchange says the deployment
-// names an exchange audience: one that names none keeps that name the operator's, as it was before
-// the key existed. Every launcher role, the controller's included, has a key volume when the pod
-// enrolls and a gh volume always.
-func legionVolumeNames(exchange bool) []string {
+// test database's, and each launcher role's private ones, for every role of roles (the runtime's
+// issue roles, a role the deployment defines among them, then the controller). The agent-secrets
+// volumes are reserved whether or not this deployment enrolls, the workload identity token whether
+// or not a pod of it, an issue's or the controller's, serves the metadata endpoint, the session
+// writer token whether or not its session database names a writer audience, and the test
+// database's whether or not it sets `runtime.kubernetes.test_postgres`: an operator's pod may
+// never claim them. The exchange identity's (agentSecretsExchangeVolume) is Legion's only where
+// exchange says the deployment names an exchange audience: one that names none keeps that name
+// the operator's, as it was before the key existed. Every launcher role, the controller's
+// included, has a key volume when the pod enrolls and a gh volume always.
+func legionVolumeNames(roles []claim.Role, exchange bool) []string {
 	names := []string{
 		issueVolume, provisionVolume, tempVolume, configVolume, providersVolume, agentSecretsTokenVolume, workloadIdentityTokenVolume,
 		sessionWriterTokenVolume, roleHomesVolume, roleProbeVolume, testPGVolume,
@@ -314,7 +315,7 @@ func legionVolumeNames(exchange bool) []string {
 	if exchange {
 		names = append(names, agentSecretsExchangeVolume)
 	}
-	for _, role := range launcherRoles {
+	for _, role := range roles {
 		names = append(names, roleVolume("launcher", role), roleVolume("private", role), roleVolume(stateVolume, role), roleVolume(ghVolume, role),
 			roleVolume(agentSecretsKeyVolume, role))
 	}
@@ -875,7 +876,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	case named != l.kind:
 		return launch{}, refuse("its pod's labels %v name another kind of pod than the one it builds", r.labels(l))
 	}
-	l.roles = named.roles()
+	l.roles = named.roles(r)
 	prompt, err := runtime.ComposePrompt(spec.Prompt)
 	if err != nil {
 		return launch{}, refuse("%w", err)
@@ -1778,10 +1779,11 @@ const (
 	// (`go help module-auth`) in a directory it then makes read-only, which only `go build
 	// -modcacherw` leaves writable. They are the issue's rather than the tree's because each issue
 	// has a volume of its own; a pair is 751 MiB of build cache and 375 MiB of module cache for this
-	// repository, so the six roles of an issue pod with a pair each would hold five redundant
-	// copies, about 5.5 GiB of the issue's volume spent on nothing. They keep their own place at
-	// `/legion/go`, beside the workspaces rather than under the issue's scratch (scratchRoot),
-	// where they were the issue's one pair before the rest of the scratch became the issue's too.
+	// repository, so roles with a pair each would hold a redundant copy for each role but one, five
+	// for Legion's six roles, about 5.5 GiB of the issue's volume spent on nothing. They keep their
+	// own place at `/legion/go`, beside the workspaces rather than under the issue's scratch
+	// (scratchRoot), where they were the issue's one pair before the rest of the scratch became the
+	// issue's too.
 	// The state home is the one directory of that scratch no two roles share: Oh My Pi's browser
 	// broker takes its lock as an abstract unix socket named from a path under the state home, one
 	// name across every container of the pod, so one state home would block every role's broker

@@ -68,9 +68,9 @@ const roleGrammarWords = "a word of a-z, 0-9 and -, from a letter, at most 32 ch
 // `default_steps`, a hook's `roles` and an experiment's `roles` refuse any other word by its line,
 // its place in its list (roleEntryAt) or its field, never as written, and state roleGrammarWords;
 // a word of this shape that is no role, a name of Legion's own or a name given twice is named.
-// `worker_backends` and `worker_stall_backstop_hours` refuse by its line a name that fits neither
-// this shape nor a key's (nameShape), and leave every other name to checkDeploymentRoleKeys;
-// `role_config_files` names a word only when it has a key's shape (keyShape).
+// The three role-keyed settings (`worker_backends`, `role_config_files` and
+// `worker_stall_backstop_hours`) refuse by its line a name that fits neither this shape nor a
+// key's (nameShape), and leave every other name to checkDeploymentRoleKeys.
 func roleWordShape(word string) bool {
 	return claim.IsRoleName(word) && !tokenShaped(word)
 }
@@ -256,8 +256,9 @@ func (c Config) IssueRoles() []claim.Role {
 	return c.withRoles(claim.Roles)
 }
 
-// roleConfigRoles are the roles `worker_stall_backstop_hours` may name: Legion's
-// (RoleConfigRoles, the controller among them), then each role of `roles`, in the file's order.
+// roleConfigRoles are the roles `role_config_files` and `worker_stall_backstop_hours` may name:
+// Legion's (RoleConfigRoles, the controller among them), then each role of `roles`, in the
+// file's order.
 func (c Config) roleConfigRoles() []claim.Role {
 	return c.withRoles(RoleConfigRoles)
 }
@@ -276,9 +277,13 @@ func (c Config) withRoles(legion []claim.Role) []claim.Role {
 // each key's reader takes any name of a key's shape or of the role grammar (nameShape), since
 // `roles` may be read after it, and this check, run once every key it judges is set, refuses a
 // name that is neither one of Legion's roles for that key nor a role of `roles`, listing both. It
-// is the one refusal of such a name. Its keys: `worker_backends` and `worker_stall_backstop_hours`.
+// is the one refusal of such a name. Its keys: `worker_backends`, `role_config_files` and
+// `worker_stall_backstop_hours`.
 func checkDeploymentRoleKeys(cfg Config) error {
 	if err := namedRoles(cfg.WorkerBackends, "worker_backends", "an issue role", cfg.IssueRoles()); err != nil {
+		return err
+	}
+	if err := namedRoles(cfg.RoleConfigFiles, "role_config_files", "a Legion role", cfg.roleConfigRoles()); err != nil {
 		return err
 	}
 	return namedRoles(cfg.WorkerStallBackstops, stallBackstopKey, "a Legion role", cfg.roleConfigRoles())

@@ -57,8 +57,8 @@ Several children may share a repository, and each child's record follows the rep
 An issue may name any `owner/name`, and the account that installs a role's GitHub App decides what that role reaches.
 Every worker holds a gh bundle of its role's GitHub App, with at most one token for each owner that App is installed on.
 Each token is minted on that owner's installation with the role's own permissions cut to what the
-installation is granted: the implement App's write set for the implementer and the merger, the
-review App's review set for every other role.
+installation is granted: the implement App's write set for the implementer, the merger and each
+role of `roles` whose `github_app` is `implement`, the review App's review set for every other role.
 The bundle holds one directory per owner the App is installed on, one more per owner a configured
 rename moved a repository away from while the project serves the name it moved to, and one for the
 issue's recorded owner, less each, save `GH_CONFIG_DIR`'s, whose lease GitHub definitively refuses.
@@ -271,7 +271,7 @@ A deployment can define roles of its own in `legion.yaml`: `roles` names each on
 adds) and its `prompt_file`, and may name its `model` and its `github_app`, `implement` or
 `review` (`review` where it names none, and the only one a role of the type `review` may name).
 The loader and `legion config check` judge these keys and the state's settings show them.
-`worker_backends` and `worker_stall_backstop_hours` take such a role, but nothing runs a role of
+`worker_backends`, `role_config_files` and `worker_stall_backstop_hours` take such a role, but nothing runs a role of
 the deployment yet.
 
 A step a plan leaves out hands its duty on. With no tester step, the implementer's own results

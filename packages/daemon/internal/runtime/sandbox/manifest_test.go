@@ -870,7 +870,7 @@ func TestEveryRolesGitStartsNoPlantedFsmonitorOrHook(t *testing.T) {
 	if got := ran(); !strings.Contains(got, "fsmonitor") || !strings.Contains(got, "pre-commit") || !strings.Contains(got, "post-commit") {
 		t.Fatalf("without the role's pairs the planted programs ran %q, want the fsmonitor and both hooks: the plant is not live", got)
 	}
-	for _, role := range launcherRoles {
+	for _, role := range r.launcherRoles() {
 		env := slices.Clone(base)
 		for name, value := range envOf(workerOf(t, r, roleSpec(t, role))) {
 			if strings.HasPrefix(name, "GIT_CONFIG_") {
@@ -1004,7 +1004,7 @@ func TestEachRolesAgentIsToldAStateHomeOfItsOwn(t *testing.T) {
 		t.Fatal(err)
 	}
 	told := map[string]claim.Role{}
-	for _, role := range launcherRoles {
+	for _, role := range r.launcherRoles() {
 		worker := workerOf(t, r, roleSpec(t, role))
 		env := envOf(worker)
 		got := env["XDG_STATE_HOME"]
@@ -1083,7 +1083,7 @@ func TestTheIssuesRolesShareOneScratchAndOneGoCachePair(t *testing.T) {
 		{"GOCACHE", TreeRoot + "/go/build"},
 		{"GOMODCACHE", TreeRoot + "/go/mod"},
 	}
-	for _, role := range launcherRoles {
+	for _, role := range r.launcherRoles() {
 		main := workerOf(t, r, roleSpec(t, role))
 		env := envOf(main)
 		told := map[string]string{}
@@ -2259,7 +2259,7 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 				got     []string
 				carried map[string]bool
 			}{
-				{"legionVolumeNames", legionVolumeNames(exchange), volumes},
+				{"legionVolumeNames", legionVolumeNames(append(slices.Clone(claim.Roles), claim.RoleController), exchange), volumes},
 				{"legionMountPaths", legionMountPaths(exchange), mounts},
 				{"the names a spec may not set, with the image probe's own", slices.Collect(maps.Keys(owned)), env},
 			} {
