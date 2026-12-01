@@ -62,7 +62,11 @@ func awaitKept(t *testing.T, js nats.JetStreamContext, stream, what string, kept
 // whose pass is still running has armed none and is left to end it. The wait ends on that fact
 // alone: a keeper pass and the cluster's change of the stream take what they take on a loaded
 // machine, and the test binary's deadline is the one bound (testwait.Until). Each ask is one
-// STREAM.INFO the stream's leader answers, at the shared wait's own pace.
+// STREAM.INFO the stream's leader answers, and it waits the bus's RequestTimeout, not js's own
+// wait, which for a context the row needs answered runs to the test's give-up and would hold the
+// row there on one lost read. The short wait ends a try, not the row: a read changes nothing on
+// the server, so a read sent again, or an earlier one answered late, cannot change what the row
+// reads, and no verdict reads how many reads the wait made.
 func awaitKeptBy(t *testing.T, keepers []*Client, js nats.JetStreamContext, stream, what string, kept func(*nats.StreamInfo) bool) *nats.StreamInfo {
 	t.Helper()
 	clocks := make([]*clocktest.Fake, len(keepers))
@@ -70,7 +74,7 @@ func awaitKeptBy(t *testing.T, keepers []*Client, js nats.JetStreamContext, stre
 		clocks[i] = keepClockOf(t, keeper)
 	}
 	return testwait.Until(t, stream+": "+what+" kept", func() (infoRead, bool) {
-		read := readOf(js, stream)
+		read := readOf(js, stream, nats.MaxWait(RequestTimeout))
 		if read.err == nil && kept(read.info) {
 			return read, true
 		}
@@ -192,11 +196,10 @@ func TestTheKeeperEndsTheMixedSettingsRaceAtThreeCopiesTheByteLimitAndTheID(t *t
 	// server/jetstream_cluster.go:11498-11499). A wait to the give-up would hold that send to the
 	// start's hang guard and fail the start. The short wait ends a try, not the row: the start
 	// sends the update again only after a send whose wait drew no answer, and only when the
-	// stream, read after it, does not hold what the start asks for (updateStream). No verdict reads
-	// how many tries it took: the row's count of the start's updates is one whatever the wait,
-	// since the read after a lost send finds the setting program's three copies and byte limit,
-	// which a start never lowers, or the stale write itself once it landed, and either holds what
-	// the start asks for.
+	// stream, read after it, does not hold what the start asks for (updateStream). The row's count
+	// of the start's update sends is one whatever the wait: the read after a lost send finds the
+	// setting program's three copies and byte limit, which a start never lowers, or the stale write
+	// itself once it landed, and either holds what the start asks for.
 	defaultJS, err := clusterConn(t, cluster).JetStream(nats.MaxWait(RequestTimeout))
 	if err != nil {
 		t.Fatalf("open the default program's JetStream: %v", err)
@@ -815,7 +818,12 @@ func TestTheKeeperOfABackgroundClientRunsNoPassBeforeItsFirstReconcile(t *testin
 	}
 	testwait.Until(t, fmt.Sprintf("the first connection's reconcile to replace %s with %s", replaced, replacing), func() (infoRead, bool) {
 		armed := keeps.Armed()
-		read := readOf(js, Stream)
+		// Each read waits the bus's RequestTimeout, not the reader's own wait, which runs to the
+		// test's give-up and would hold the row there on one lost read. The short wait ends a try,
+		// not the row: a read changes nothing on the server, so a read sent again, or an earlier
+		// one answered late, cannot change what the row reads, and no verdict reads how many reads
+		// the wait made.
+		read := readOf(js, Stream, nats.MaxWait(RequestTimeout))
 		if read.err == nil && reconciled(read.info) {
 			return read, true
 		}

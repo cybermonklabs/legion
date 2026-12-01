@@ -20,11 +20,16 @@ import (
 // that renamed it would not see the generation another build stamped.
 const generationKey = "dispatch.stream-generation"
 
-// rawJetStream is a JetStream context on a plain connection to url, which ensures nothing: the
-// test plays another build's process with it. The connection is testnats.Connect's, which waits
-// for the server and its JetStream to answer with no dial timeout of the test's own, and closes
-// when the test ends. Its requests have no span of their own, since an answer can come late on a
-// loaded machine with nothing wrong: they end at the test binary's deadline (testnats.MaxWait).
+// rawJetStream is a JetStream context on a plain connection to url, which ensures nothing, for a
+// row that needs each of its requests answered: one that plays another build's process with it,
+// sets up or reads a stream through it, or hands it to the code under test. The connection is
+// testnats.Connect's, which waits for the server and its JetStream to answer with no dial timeout
+// of the test's own, and closes when the test ends. Its requests wait to the test's give-up
+// (testnats.MaxWait): a fixed wait, nats.go's own 5 s or testnats.Cluster.JetStream's 10 s, is a
+// margin a loaded runner can pass, and a request the server answers after it would fail a correct
+// row on a timeout nobody made. A request the server leaves unanswered ends at that give-up.
+// testnats' own waits on a stream (AwaitSettledStream and the like) bound each read they send
+// again themselves, whatever this context's wait.
 func rawJetStream(t *testing.T, url string) nats.JetStreamContext {
 	t.Helper()
 	conn := testnats.Connect(t, url)
@@ -192,7 +197,12 @@ func TestAStreamDeletedWhileTheClientRunsIsRecreatedOnItsReconnect(t *testing.T)
 	}
 	var info *nats.StreamInfo
 	testwait.Until(t, "the client to recreate the stream once it reconnected (the last read is the stream read's error)", func() (string, bool) {
-		read, err := checkerJS.StreamInfo(Stream)
+		// Each read waits the bus's RequestTimeout, not checkerJS's own wait, which runs to the
+		// test's give-up and would hold the row there on one lost read. The short wait ends a try,
+		// not the row: a read changes nothing on the server, so a read sent again, or an earlier
+		// one answered late, cannot change what the row reads, and no verdict reads how many reads
+		// the wait made.
+		read, err := checkerJS.StreamInfo(Stream, nats.MaxWait(RequestTimeout))
 		info = read
 		return fmt.Sprint(err), err == nil
 	})

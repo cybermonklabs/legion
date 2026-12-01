@@ -30,29 +30,13 @@ import (
 // testStreamMaxBytes is a byte limit every member of a test cluster can reserve.
 const testStreamMaxBytes = 8 << 20
 
-// startClusterJetStream starts a three-server cluster and returns it with a JetStream context
-// connected to whichever running member answers (clusterJetStream).
+// startClusterJetStream starts a three-server cluster and returns it with a JetStream context on a
+// connection to whichever running member answers, whose requests wait to the test's give-up
+// (rawJetStream).
 func startClusterJetStream(t *testing.T) (*testnats.Cluster, nats.JetStreamContext) {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
-	return cluster, clusterJetStream(t, cluster)
-}
-
-// clusterJetStream is a JetStream context on a connection to whichever running member of cluster
-// answers (clusterConn), closed when the test ends, whose requests wait to the test's give-up
-// (testnats.MaxWait). The row needs each of its requests answered, and testnats.Cluster.JetStream's
-// own wait, 10 s, is a margin a loaded runner can pass: a request the server answers after it
-// would fail a correct row on a timeout nobody made. A request left unanswered ends at the shared
-// give-up, where the row's own wait fails naming what it waited for. testnats' own waits on a
-// stream (AwaitSettledStream and the like) bound each read they send again themselves, whatever
-// this context's wait.
-func clusterJetStream(t *testing.T, cluster *testnats.Cluster) nats.JetStreamContext {
-	t.Helper()
-	js, err := clusterConn(t, cluster).JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream on the cluster: %v", err)
-	}
-	return js
+	return cluster, rawJetStream(t, cluster.URL())
 }
 
 // clusterConn is a connection to cluster, closed when the test ends: EnsureKeyValue and
@@ -511,7 +495,15 @@ func TestTwoStartsRaisingOneStreamAtOnceBothSucceed(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			client, err := ConnectOwningStream(cluster.URLs(), answered(t, WithReplicas(3))...)
+			// Each start waits the bus's RequestTimeout per send, which it names after answered's
+			// wait to the give-up and which wins over it, so the start's raise of the stream and
+			// its raise of the bucket through client.JS() below wait that per send. nats-server
+			// v2.15.1 can leave a raise unanswered: a raise applied on a member that is not yet the
+			// new group's leader returns with no answer (server/jetstream_cluster.go:6873-6881).
+			// updateStream sends a raise again only after a send that drew no answer, and only
+			// when the read after it does not hold three copies. A wait to the give-up would hold
+			// such a send until the start's hang guard and fail a correct start.
+			client, err := ConnectOwningStream(cluster.URLs(), answered(t, WithReplicas(3), WithRequestWait(RequestTimeout))...)
 			if err != nil {
 				errs[i] = err
 				return
@@ -650,7 +642,7 @@ func TestOneServerStoppedAStartOfAThreeCopyDeploymentWritesNothing(t *testing.T)
 	testnats.AwaitSettledStream(t, js, "KV_"+bucket)
 
 	stopped := stopAFollower(t, cluster)
-	js = clusterJetStream(t, cluster)
+	js = rawJetStream(t, cluster.URL())
 	testnats.AwaitStreamLeader(t, js, Stream, cluster.Name(stopped))
 	testnats.AwaitStreamLeader(t, js, "KV_"+bucket, cluster.Name(stopped))
 
@@ -698,7 +690,7 @@ func TestOneServerStoppedACreateAtThreeCopiesLandsAndTheStoppedMemberCatchesUp(t
 		t.Fatalf("start at three copies with %s, a follower in the JetStream meta group, stopped: %v", cluster.Name(stopped), err)
 	}
 	t.Cleanup(client.Close)
-	js := clusterJetStream(t, cluster)
+	js := rawJetStream(t, cluster.URL())
 	info := testnats.AwaitStreamLeader(t, js, Stream, cluster.Name(stopped))
 	if info.Config.Replicas != 3 || testnats.Copies(info.Cluster) != 3 {
 		t.Fatalf("stream replicas = %d with %d copies assigned, want 3 and 3", info.Config.Replicas, testnats.Copies(info.Cluster))
@@ -712,7 +704,7 @@ func TestOneServerStoppedACreateAtThreeCopiesLandsAndTheStoppedMemberCatchesUp(t
 
 	cluster.Servers[stopped].Start(t)
 	cluster.AwaitReady(t)
-	js = clusterJetStream(t, cluster)
+	js = rawJetStream(t, cluster.URL())
 	after := testnats.AwaitStreamCopies(t, js, Stream, 3)
 	if after.State.Msgs != 1 {
 		t.Fatalf("stream state = %+v once the stopped member caught up, want the one message", after.State)

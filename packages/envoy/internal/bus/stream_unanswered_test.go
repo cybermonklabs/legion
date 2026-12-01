@@ -226,12 +226,7 @@ func TestAStartThatFindsItsBucketSendsTheStreamReadAgain(t *testing.T) {
 // it unanswered, as every read a start makes is.
 func TestTheMaxAgeReadTheServerLeavesUnansweredIsSentAgain(t *testing.T) {
 	t.Parallel()
-	conn := testnats.Connect(t, testnats.URL(t))
-	t.Cleanup(conn.Close)
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
+	conn, js := setUpJetStream(t, testnats.URL(t))
 	const bucket = "envoy_max_age_unanswered"
 	if _, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, TTL: time.Minute}); err != nil {
 		t.Fatalf("create the bucket: %v", err)

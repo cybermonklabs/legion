@@ -46,14 +46,19 @@ func TestEnsureKeyValueCreatesAThreeCopyBucketWhoseFirstElectionIsSlow(t *testin
 		t.Fatalf("open JetStream: %v", err)
 	}
 	const bucket = "envoy_create_test"
-	kv, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
-	if err != nil {
+	if _, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3}); err != nil {
 		t.Fatalf("ensure a three-copy bucket: %v", err)
+	}
+	// The put needs an answer, so it does not go through the start's 2 s context, whose wait is for
+	// the create, which the start sends again.
+	kv, err := rawJetStream(t, cluster.Servers[0].URL()).KeyValue(bucket)
+	if err != nil {
+		t.Fatalf("open a handle on the bucket the start created, for the put: %v", err)
 	}
 	if _, err := kv.Put("key", []byte("value")); err != nil {
 		t.Fatalf("put into the bucket the start created: %v", err)
 	}
-	if copies := testnats.Copies(testnats.AwaitSettledStream(t, clusterJetStream(t, cluster), "KV_"+bucket).Cluster); copies != 3 {
+	if copies := testnats.Copies(testnats.AwaitSettledStream(t, rawJetStream(t, cluster.URL()), "KV_"+bucket).Cluster); copies != 3 {
 		t.Fatalf("bucket stream has %d copies, want 3", copies)
 	}
 }
@@ -234,8 +239,10 @@ func (js *missingOnceJetStream) KeyValue(bucket string) (nats.KeyValue, error) {
 // its create may have been answered before its stream's first election ended. The other start's
 // create is abandoned the moment a listener on its subject sees it go out, so it lands with its
 // answer lost; the cut is made on the create itself, so the account read nats.go makes before it
-// is answered first. That read waits nats.go's own 5 s, which a loaded machine can outlast, ending
-// the try with no create sent, so a try that ends before its create is seen is made again.
+// is answered first. That read waits the 5 s the row names (jetstream.WithDefaultTimeout),
+// nats.go's own default, which a loaded machine can outlast, ending the try with no create sent,
+// so a try that ends before its create is seen is made again. A try that ended before its create
+// was seen sent no create, so making the try again writes nothing that the row reads.
 //
 // A create that has gone out has not landed. The meta leader hands each JetStream API request to
 // one of a pool of GOMAXPROCS workers (nats-server v2.15.1 server/jetstream_api.go:1029 and
@@ -250,7 +257,7 @@ func TestAStartAtOneCopyWhoseCreateMeetsAnotherStartsCreateAnswersOnceItHasALead
 	cluster := testnats.StartCluster(t, 3)
 	conn, js := setUpJetStream(t, cluster.Servers[0].URL())
 	const bucket = "envoy_created_elsewhere_test"
-	other, err := jetstream.New(conn)
+	other, err := jetstream.New(conn, jetstream.WithDefaultTimeout(5*time.Second))
 	if err != nil {
 		t.Fatalf("open the other start's JetStream: %v", err)
 	}
@@ -290,6 +297,9 @@ func TestAStartAtOneCopyWhoseCreateMeetsAnotherStartsCreateAnswersOnceItHasALead
 		}
 		select {
 		case ended := <-abandoned:
+			// The try ended before its create was seen, on its account read's wait or on an answer
+			// that is an error, and it is made again. No verdict reads such an error: the row fails
+			// only at the give-up, where it names the last error (LastErr).
 			read.LastErr = ended
 			abandon()
 			send()
@@ -301,8 +311,13 @@ func TestAStartAtOneCopyWhoseCreateMeetsAnotherStartsCreateAnswersOnceItHasALead
 	abandon()
 	testwait.Receive(t, "the abandoned create's try to end once abandon cancelled it", abandoned)
 	testwait.Until(t, "the meta leader to list the other start's stream (the last read is the streams it listed)", func() ([]string, bool) {
+		// Each read of the stream names waits the bus's RequestTimeout, not js's own wait, which
+		// runs to the test's give-up (setUpJetStream) and would hold the row there on one lost
+		// read. The short wait ends a try, not the row: a read changes nothing on the server, so a
+		// read sent again, or an earlier one answered late, cannot change what the row reads, and
+		// no verdict reads how many reads the wait made.
 		var listed []string
-		for name := range js.StreamNames() {
+		for name := range js.StreamNames(nats.MaxWait(RequestTimeout)) {
 			listed = append(listed, name)
 		}
 		return listed, slices.Contains(listed, "KV_"+bucket)
@@ -405,7 +420,7 @@ func TestAStartWhoseStreamCreateIsAnsweredEarlyAnswersOnceItHasALeader(t *testin
 	if early.sent < 2 {
 		t.Fatalf("creates sent = %d, want the first one's answer lost and the create sent again", early.sent)
 	}
-	if !hasLeader(t, clusterJetStream(t, cluster), Stream) {
+	if !hasLeader(t, js, Stream) {
 		t.Fatal("the start answered while the stream it created had no leader")
 	}
 }

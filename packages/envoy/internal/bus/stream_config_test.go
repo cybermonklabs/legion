@@ -867,19 +867,13 @@ func TestEnsureStreamWithConfigLogsNoReconciliationWhenTheUpdateFails(t *testing
 }
 
 // streamTestJetStream is a JetStream context in an account of the test's own, with no stream yet,
-// whose requests wait to the test's give-up (testnats.MaxWait): the row needs each answered, and
+// whose requests wait to the test's give-up (rawJetStream): the row needs each answered, and
 // nats.go's own wait, 5 s, is a margin a loaded runner can pass. A row that loses a request wraps
 // it (unansweredJetStream), which answers a lost one itself and sends it nowhere, so every request
 // that reaches this context is one the row needs answered.
 func streamTestJetStream(t *testing.T) nats.JetStreamContext {
 	t.Helper()
-	conn := testnats.Connect(t, testnats.URL(t))
-	t.Cleanup(conn.Close)
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
-	return js
+	return rawJetStream(t, testnats.URL(t))
 }
 
 func deployedStream(t *testing.T, js nats.JetStreamContext) *nats.StreamInfo {
