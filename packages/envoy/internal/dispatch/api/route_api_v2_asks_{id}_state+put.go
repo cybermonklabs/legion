@@ -49,7 +49,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Authorities: []authorityRule{askAnsweredAuthority, askDeclinedAuthority},
 		Scope:       scopeProject, ProjectOf: projectPathAsk,
 		IDs: v2AskIDs(),
-		// A block ask's state is written into its block (docs.SetBlockAttributes, docs.SettleCopiesOf).
+		// A block ask's state is written into its block (docs.KeepAskBlockInStep, docs.SettleCopiesOf).
 		Refusals: documentRefusals(
 			undeclaredKeyRefusal, askMissingRefusal, issueClosedRefusal, valuePastBoundRefusal, askBlockMissingRefusal,
 			apicode.Refusal{Condition: apicode.AskAnsweredBefore, Code: apicode.AskAnswered},

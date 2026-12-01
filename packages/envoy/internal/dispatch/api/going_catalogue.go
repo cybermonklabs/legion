@@ -4,14 +4,13 @@ package api
 // graph, and serves it at GET /api/v1/going/catalogue and at GET /api/v2/going-actions, each
 // naming the rows of its own version.
 //
-// The catalogue is the dispatch tools that write, all but the ones named below: the specs in
-// packages/contracts/src/dispatch-tools.ts that agents already operate Dispatch with all day,
-// each carried whole through contracts.DispatchTools — its own curated description, which is
+// The catalogue is the dispatch tools that write, all but the ones goingToolsLeftOut names: the
+// specs in packages/contracts/src/dispatch-tools.ts that agents already operate Dispatch with all
+// day, each carried whole through contracts.DispatchTools — its own curated description, which is
 // what a model chooses on, and its own argument schema. That many actions is under the count
 // where a model's choice measurably falls apart, so the list is read whole: nothing searches it,
-// and no second schema is authored per route. It leaves out the writing tools
-// goingCatalogueLeftOut (routes_table.go) names, with its reasons; goingToolRoutes names no row
-// for any of them.
+// and no second schema is authored per route. goingToolsLeftOut holds each tool it leaves out on
+// purpose with its reason, and both versions' descriptions build their sentence from it.
 //
 // Which tools write is not a field a tool spec carries. goingToolRoutes names the rows of the
 // server's own table each tool writes, and buildGoingCatalogue holds every one of them to the
@@ -19,9 +18,9 @@ package api
 // (mutatingRoutes, the set TestEveryMutatingRouteIsClassed reads), a placeholder nothing fills,
 // or a relation in neither edge family refuses to mount (register). The other direction is a
 // report rather than a refusal, since a write no tool in the catalogue performs is not an error:
-// most are work still to do, and the document header's review route and the writes of the tools
-// goingCatalogueLeftOut names, dispatch_api aside, are kept out on purpose.
-// TestTheMutatingRoutesNoToolSpecNames names every one of them.
+// most are work still to do, and the writes of the tools goingToolsLeftOut names, dispatch_api
+// aside, with the document header's review route, which records a review as dispatch_review
+// does, are kept out on purpose. TestTheMutatingRoutesNoToolSpecNames names every one of them.
 //
 // Nothing here decides anything: the catalogue says what an action is and what it takes, and
 // GoingCaller performs one an agent already chose. The loop that chooses is not in this package.
@@ -88,10 +87,47 @@ type goingToolRoute struct {
 	Body map[string]any
 }
 
+// goingToolsLeftOut is every dispatch tool that writes and that the catalogue leaves out on
+// purpose, each with its reason, in the order the descriptions name them: the loop that proposes
+// operations on Dispatch's graph must never propose any of them, so goingToolRoutes names no row
+// for them. goingCatalogueDescription and the /api/v2 route's description build their sentence
+// from it (goingToolsLeftOutNames, goingToolsLeftOutReasons), so a tool added here changes both
+// and no prose copy is left behind.
+var goingToolsLeftOut = []struct{ Tool, Reason string }{
+	{"dispatch_review", "a review records an approval or a changes request in a person's name"},
+	{"dispatch_project_update", "dispatch_project_update turns a check of a project on or off (its proven-sessions setting)"},
+	{"dispatch_spec_source", "dispatch_spec_source names which repositories' approved spec a project holds (its spec sources)"},
+	{"dispatch_artifact_rename", "dispatch_artifact_rename renames a document"},
+	{"dispatch_accept_suggestion", "dispatch_accept_suggestion accepts a suggestion"},
+	{"dispatch_reject_suggestion", "dispatch_reject_suggestion rejects a suggestion"},
+	{"dispatch_reopen_comment", "dispatch_reopen_comment reopens a thread"},
+	{"dispatch_api", "dispatch_api sends any /api/v1 route as written and names no one operation"},
+}
+
+// goingToolsLeftOutNames lists the tools goingToolsLeftOut names as a sentence does.
+func goingToolsLeftOutNames() string {
+	tools := make([]string, len(goingToolsLeftOut))
+	for index, left := range goingToolsLeftOut {
+		tools[index] = left.Tool
+	}
+	return joinAnd(tools)
+}
+
+// goingToolsLeftOutReasons says why the catalogue leaves out each tool goingToolsLeftOut names:
+// each one's reason, and the rule that holds for all of them.
+func goingToolsLeftOutReasons() string {
+	reasons := make([]string, len(goingToolsLeftOut))
+	for index, left := range goingToolsLeftOut {
+		reasons[index] = left.Reason
+	}
+	return strings.Join(reasons, ", ") + ", and the loop that proposes operations must never propose any of them"
+}
+
 // goingToolRoutes is the rows of the server's table each dispatch tool writes, by the tool's own
 // name, and so the tools the catalogue holds. A tool this map does not name is not in the
 // catalogue: the read tools; `dispatch_related`, whose POST row writes nothing (it runs the
-// related-item check and records none of it); and the writing tools goingCatalogueLeftOut names.
+// related-item check and records none of it); and the tools goingToolsLeftOut names, which write
+// and are left out on purpose.
 //
 // The rows of one tool are tried in order, so the row a call performs is the first whose guard
 // it satisfies and whose placeholders it fills: a document write names its issue, else its

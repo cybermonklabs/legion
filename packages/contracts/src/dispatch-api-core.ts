@@ -402,6 +402,29 @@ export type ArchitectureSourceUpdatedEventPayload = z.output<
   typeof ArchitectureSourceUpdatedEventPayloadSchema
 >;
 
+/** One repository whose approved spec a project holds, on the branch The Spec of that repository
+ *  is read from, as the spec-source routes answer it. A source stays on until it is removed, so
+ *  `enabled` is true on every source. */
+export const SpecSourceSchema = z
+  .strictObject({
+    project: z.string(),
+    repo: z.string(),
+    branch: z.string(),
+    enabled: z.boolean(),
+    created_by: ActorSchema,
+    created_at: z.string(),
+    updated_at: z.string(),
+  })
+  .readonly();
+
+/** `settings.spec_source.updated`: a write of one spec source of a project. `deleted` is true
+ *  for the removal, whose `source` is the row as it stood, and false for a save. */
+export const SpecSourceUpdatedEventPayloadSchema = z
+  .strictObject({ source: SpecSourceSchema, deleted: z.boolean() })
+  .readonly();
+
+export type SpecSourceUpdatedEventPayload = z.output<typeof SpecSourceUpdatedEventPayloadSchema>;
+
 /** `architecture.synced`: the importer replaced one source's part of the project's model.
  *  `repo` and `branch` name that source; events retained from before projects had several
  *  sources lack them. */
