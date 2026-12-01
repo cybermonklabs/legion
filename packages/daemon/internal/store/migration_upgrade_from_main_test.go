@@ -483,6 +483,11 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 	const claimSuspendedByControllerVersion = 20261115060739
 	// 20261120210000_issue_release_committed.up.sql, which no test file of its own declares.
 	const issueReleaseCommittedVersion = 20261120210000
+	// admitsBySignals is each migration of admission by signals (cybermonklabs/legion#5603) below
+	// the newest of main's databases at dc18a1fed31c and at e0d5db543e06, none of which main
+	// recorded; the database at e0d5db543e06 also lacks queueTimelineReadVersion, above the other's.
+	admitsBySignals := []int{memoryKillsVersion, queueEventsVersion, approvalAsksVersion, modelRequestsVersion,
+		signalDeadlinesVersion, signalSettingsVersion}
 	for _, release := range []releaseDatabase{
 		{
 			name:   "main at 4a8d82bfd090",
@@ -525,11 +530,11 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 		{
 			name:   "main at dc18a1fed31c",
 			newest: stateEventsVersion,
-			lacks: []int{
+			lacks: append([]int{
 				repositoryCorrectionVersion, deliveryResumeVersion, phaseEntryAwaitingVersion,
 				readmittedApprovalArtifactVersion, planTasksParentRefVersion, launchTotalsVersion,
 				backstopArmedAtVersion,
-			},
+			}, admitsBySignals...),
 			seed: queueMainsKinds,
 			check: func(t *testing.T, store *Store) {
 				const pending = `select kind from outbox where kind in ('state_change', 'state_admission', 'state_boot') order by kind`
@@ -547,7 +552,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 			name:   "main at e0d5db543e06",
 			newest: claimLeftVersion,
 			// Main numbered the look id's migration below its newest after that commit.
-			lacks: []int{lookIDVersion},
+			lacks: append([]int{lookIDVersion, queueTimelineReadVersion}, admitsBySignals...),
 			seed: func(t *testing.T, store *Store) {
 				queueMainsKinds(t, store)
 				for _, kind := range []string{"merge-holds-changed", "child-closed"} {

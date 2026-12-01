@@ -1095,8 +1095,9 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // 20261126190955 (queue_timeline_read) do: the case of a database main migrated applies a version
 // left out of the list before the list's own rewrites of that check, which do not name the later
 // kind, so the row seeded of that kind fails the upgrade. So does the removal of the merge holds'
-// 20261129041016, whose list names every kind a lane runs: applied as main's, the seeds take a row
-// of each later kind, and the upgrade fails on those rows at an earlier rewrite (20261105081500).
+// 20261129041016, whose list names every kind a lane runs but queue_timeline_read, and
+// 20261201195152, whose list names them all: applied as main's, the seeds take a row of each later
+// kind, and the upgrade fails on those rows at an earlier rewrite (20261105081500).
 // So does one that reads a column or a table a version of the list adds, as t-e-54's
 // 20261116144907 reads claims.abandoned_session (20261029121200), dispatch://INFRA-5463's
 // 20261123212127 reads claims.last_start_failure (20261029121000) and 20261126164240 fills
@@ -1106,20 +1107,21 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // a plan task (20261124022547) add a column to 20261117034837's issue_plans and plan_tasks:
 // applied as main's, before that table exists, each fails on the missing table. So do the launch
 // totals' 20261125171320 and the owner's told columns' 20261128211638, which alter step_starts
-// (20261117004117). This branch's 20261129041016 is now the last migration that writes
-// outbox_kind_check: it stands above 20261126190955, which stands above 20261126164240, which
-// stands above main's 20261126163320, which stands above 20261126110259, and those,
-// 20261122154643, 20261119203047 and 20261119003157 write it too, while main's 20261111090000,
-// 20261111091500, 20261116144907 and 20261123212127 write none. The cache trimmer's two,
-// 20261111090000 and 20261111091500, read no column a version of the list adds either, so neither
-// is in the list, and nor are the four of main's cybermonklabs/legion#3712 (20261112012123,
-// 20261112215432, 20261118073048 and 20261122212816): none writes outbox_kind_check, and each
-// changes only tables and columns that versions outside the list create (issues, claims,
-// pending_task_deliveries, parked_decisions, phases.entry_verbatim and readmitted_approvals). The
-// project pause's 20261115194357 is in it as well, though it rewrites no kind list: a database
-// migrated before the pause takes it in the upgrade, over a row of every kind the schema admits,
-// and its held_by_pause column on the outbox must take them all. Any other version left out makes
-// the cases below weaker, never red, which is why the comment says where the list comes from.
+// (20261117004117). This branch's 20261201195152 is now the last migration that writes
+// outbox_kind_check: it stands above 20261129041016, which stands above 20261126190955, which
+// stands above 20261126164240, which stands above main's 20261126163320, which stands above
+// 20261126110259, and those, 20261122154643, 20261119203047 and 20261119003157 write it too,
+// while main's 20261111090000, 20261111091500, 20261116144907 and 20261123212127 write none. The
+// cache trimmer's two, 20261111090000 and 20261111091500, read no column a version of the list
+// adds either, so neither is in the list, and nor are the four of main's cybermonklabs/legion#3712
+// (20261112012123, 20261112215432, 20261118073048 and 20261122212816): none writes
+// outbox_kind_check, and each changes only tables and columns that versions outside the list
+// create (issues, claims, pending_task_deliveries, parked_decisions, phases.entry_verbatim and
+// readmitted_approvals). The project pause's 20261115194357 is in it as well, though it rewrites
+// no kind list: a database migrated before the pause takes it in the upgrade, over a row of every
+// kind the schema admits, and its held_by_pause column on the outbox must take them all. Any other
+// version left out makes the cases below weaker, never red, which is why the comment says where
+// the list comes from.
 var thisRelease = map[int]bool{
 	20261029120000: true, 20261029120100: true, 20261029120200: true, 20261029120300: true,
 	20261029120400: true, 20261029120600: true, 20261029120700: true, 20261029120800: true,
@@ -1134,7 +1136,7 @@ var thisRelease = map[int]bool{
 	20261124033010: true, 20261125171320: true, 20261126011110: true, 20261126020201: true,
 	20261126025927: true, 20261126042544: true, 20261126055316: true, 20261126072843: true,
 	20261126110259: true, 20261126163320: true, 20261126164240: true, 20261126190955: true,
-	20261128211638: true, 20261129041016: true,
+	20261128211638: true, 20261129041016: true, 20261201195152: true,
 }
 
 const idleRelease = 20261101222956
@@ -1164,11 +1166,12 @@ var retiredOutboxKinds = []record.OutboxKind{"ready_merge", "auto_merge_disable"
 // had its 20261126190955 stood below the run retros' 20261126164240. step_record, plan_record,
 // conflict_confirm, merge_forward, design_changes, the two basis seeds of 20261122154643
 // (pending_basis_seed, reparent_seed), the three state kinds of 20261126163320 (state_change,
-// state_admission, state_boot), retro_bound of 20261126164240 and queue_timeline_read of
-// 20261126190955 are refused too, unless the list of 20261129041016, which runs after each list
-// that names them, names them too: this branch's 20261129041016 is now the last migration that
-// writes outbox_kind_check, standing above 20261126190955, 20261126164240, main's 20261126163320
-// and 20261126110259.
+// state_admission, state_boot) and retro_bound of 20261126164240 are refused too, unless the list
+// of 20261129041016, which runs after each list that names them, names them too, and
+// queue_timeline_read of 20261126190955 is refused, since that list names no queue_timeline_read,
+// unless the list of 20261201195152, which runs after it, names it: this branch's 20261201195152
+// is now the last migration that writes outbox_kind_check, standing above 20261129041016,
+// 20261126190955, 20261126164240, main's 20261126163320 and 20261126110259.
 func TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan(t *testing.T) {
 	t.Parallel()
 	all, err := migrations.All()

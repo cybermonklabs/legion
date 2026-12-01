@@ -38,9 +38,10 @@ func TestTheOutboxTakesTheQueueTimelineReadWith20261126190955(t *testing.T) {
 		t.Fatalf("queueing a queue_timeline_read row before the migration = %v, want the kind constraint to refuse it: it is the row the migration exists for", err)
 	}
 	t.Logf("before the migration a queue_timeline_read row is refused: %v", err)
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the queue timeline read kind: %v", err)
-	}
+	// Through this version alone: the removal of the merge holds' 20261129041016, above it, takes
+	// merge_holds_changed out of the list, and 20261201195152 writes the list the head holds
+	// (TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan).
+	migrateThrough(t, store, queueTimelineReadVersion)
 	kinds := []string{
 		"dispatch_status", "dispatch_message", "notice", "controller_notice", "supervise", "gate_seed",
 		"linger_close", "workspace_remove", "issue_branch", "issue_suspend", "check_wake",
@@ -72,6 +73,12 @@ func TestTheOutboxTakesTheQueueTimelineReadWith20261126190955(t *testing.T) {
 // wake go ahead of the other paced wakes, whose way back deletes no version row.
 const messageWakePacingVersion = 20261125163328
 
+// queueTimelineReadAgainVersion is the version of the migration that writes the kind check again,
+// with queue_timeline_read, after the removal of the merge holds' list
+// (20261201195152_outbox_kinds_with_the_queue_timeline_read_again), whose way back the rollback of
+// the release that admits by signals runs first.
+const queueTimelineReadAgainVersion = 20261201195152
+
 // A rollback of a store that the release that admits by signals migrated stops after one of the
 // chains docs/kubernetes.md gives, and Migrate then rolls it forward. After each of them the
 // outbox's kind check must take a row of every kind the daemon queues, every kind of every lane,
@@ -84,10 +91,12 @@ const messageWakePacingVersion = 20261125163328
 // merge-queue fact of the queue signal queues a queue_timeline_read row in the fact's own
 // transaction, and a refused row rolls the fact back.
 //
-// Each store queues a row of every kind before its chain. A chain's own deletes remove some of
-// those rows, the way back of 20261126020201 the queue_timeline_read rows and the run retros' the
-// retro_bound rows among others, and the roll forward's rewrites of the check validate the rest
-// as a deployment's would.
+// Each store is migrated to the head and queues a row of every kind before its chain, so a store
+// at the head must take a queue_timeline_read row: a list at the head that leaves the kind out,
+// as the removal of the merge holds' 20261129041016 does where no later list names it, refuses it
+// there. A chain's own deletes remove some of those rows, the way back of 20261126020201 the
+// queue_timeline_read rows and the run retros' the retro_bound rows among others, and the roll
+// forward's rewrites of the check validate the rest as a deployment's would.
 //
 // The steps of that rollback that are no migration header's way back are left out, since none
 // deletes a schema_version row or touches outbox_kind_check: the edit that takes
@@ -114,7 +123,8 @@ func TestTheOutboxTakesEveryKindAfterEachRollbackChainOfTheReleaseThatAdmitsBySi
 	}
 	// The ways back in the doc's order, each chain a prefix of them.
 	order := []wayBack{
-		// "Rolling back the release that admits by signals", steps 1 to 7, newest first.
+		// "Rolling back the release that admits by signals", steps 1 to 8, newest first.
+		{queueTimelineReadAgainVersion, "the release that reads each pull request's merge-queue timeline, its list after the merge holds' removal"},
 		{queueTimelineReadVersion, "the release that reads each pull request's merge-queue timeline"},
 		{signalSettingsVersion, signalSettingsRelease},
 		{signalDeadlinesVersion, signalDeadlinesRelease},
@@ -122,13 +132,17 @@ func TestTheOutboxTakesEveryKindAfterEachRollbackChainOfTheReleaseThatAdmitsBySi
 		{approvalAsksVersion, approvalAsksRelease},
 		{queueEventsVersion, queueEventsRelease},
 		{memoryKillsVersion, memoryKillsRelease},
-		// "runs its way back ... after the seven of the line above where the store carries the
+		// "runs its way back ... after the eight of the line above where the store carries the
 		// release that admits by signals".
 		{launchTotalsVersion, launchTotalsRelease},
 		// The run retros' line: "then the way back of its own section".
 		{runRetrosVersion, runRetrosRelease},
 		// "then the way back of the line above for the release that releases a left session's claim".
 		{claimLeftVersion, claimLeftRelease},
+		// The merge holds' line: "runs the way back in the header of
+		// 20261129041016_drop_merge_holds.up.sql too, ... before or after the line above's", whose
+		// list names no queue_timeline_read; the roll forward writes the list of step 1 after it.
+		{dropMergeHoldsVersion, dropMergeHoldsRelease},
 		// "and then the steps of #5285's line above", which "runs the way back of the line above
 		// first", that of the release that lets a message wake go ahead.
 		{messageWakePacingVersion, "the release that lets a message wake go ahead of the other paced wakes"},
