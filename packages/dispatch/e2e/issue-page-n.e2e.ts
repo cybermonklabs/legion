@@ -144,16 +144,22 @@ import {
   type FirstLabelReading,
   firstLabelReading,
   headerSize,
+  heldLineParagraphs,
+  heldLinePlace,
   hitAtActCentre,
   holdReads,
+  LAST_LINE_LINK,
   lineParagraphs,
+  linkedLineParagraphs,
   openIssueAddress,
   openSpecDocument,
   pageOffThePalette,
   REPLY_INSIDE_BOX,
   ROW_ACTS,
   ROW_COPIED_WORD,
+  readAgainstHeldLine,
   readDrawnRowActs,
+  readLastLineProbe,
   readReplyProbe,
   readTallRowRoom,
   recordClickAtAct,
@@ -3366,16 +3372,43 @@ test("the approval control keeps its dialog across 1024 px and draws it whole ab
 // device's raw input (`touchscreen.tap` on `iphone`, `mouse.click` on `chromium`), and reads:
 // focus in the box and the question's target line (soft), then types and sends a reply and
 // asserts the request's `ask_id` (hard) and the reply's place under the question.
+//
+// Last, at 390 px alone, the keyboard's half of R25: a control of the row that takes the
+// keyboard focus stands clear of the held line of acts and of the box at the foot. The outline
+// is one tab stop, so Tab from a row leaves it, and `f` is the key that moves the focus inside
+// the row (`useTreeKeymap.ts`'s `rowStops`): to the links of its words, then to each control no
+// key presses, which in this row is Copy reference, a control of the held line itself. "Keep
+// open" takes no focus from the keyboard: `o` presses it. In the question Reply is pressed
+// under, no control a key reaches stands under the held line: the line is held over the
+// options and the body, and the last paragraph ends above them. So the row seeds a fourth
+// resolved question, whose last paragraph starts with a link (`linkedLineParagraphs`), sized
+// from the same two probes so that the link's middle stands within half a step of the middle
+// of the held line (`heldLineParagraphs`). It is seeded and read after the reply's readings, on
+// a load of its own, so those readings, and what they fail on, are as they were. With that
+// question's row focused by a tap on its words and settled, the row asserts hard that the link
+// stands under the held line, prints both boxes, and presses `f` until the key comes back to a
+// stop it has read, `FOCUS_PRESSES` times at most. After each press it reads the control that
+// holds the focus: one outside the line stands clear of the line and of the box
+// (`expect.poll`), and for one of the line itself the page does not scroll. It fails if the
+// link never took the focus.
 // SLOW(>=2s): a seeded thread, then at each width three resolved questions with their replies
 // written, two loads, three rows focused and read, a reply sent from the box, polled until
-// Dispatch holds it, and every branch opened.
+// Dispatch holds it, and every branch opened, and at 390 px a fourth question, a third load and
+// the presses of `f`.
 test("a reply under a resolved question stands under the question at every width @phone", async ({
   page,
 }, testInfo) => {
   // Not measured in a browser yet: the thread's eleven writes, then at each of two widths on
   // `chromium` nine writes, two loads, three rows focused and read, a reply and every branch
-  // opened; the bound is three times the suite's own, for a slow leg.
+  // opened; the bound is three times the suite's own, for a slow leg. `iphone` reads one width,
+  // and after it the keyboard question's three writes, one load, one row focused and at most
+  // `FOCUS_PRESSES` presses of `f`, each read under the suite's expect timeout: less than
+  // `chromium`'s second width, so the bound stays.
   test.setTimeout(180_000);
+  // The most presses of `f` the keyboard's reading makes: more than the stops the keyboard
+  // question's row holds, its link and Copy reference, so the key comes back to a stop the row
+  // has read before the bound ends the presses.
+  const FOCUS_PRESSES = 8;
   const seeded = await seedReplyNesting();
   // An unnamed agent session asking the resolved questions, matching `seedReplyNesting`'s asker
   // so the target line names it by `CONTROL_LABELS.unnamed_author`.
@@ -3433,9 +3466,13 @@ test("a reply under a resolved question stands under the question at every width
     const oneRow = nodeRow(page, oneId).first();
     await focusQuestion(oneRow, `${at} the one-paragraph probe`);
     const one = await readReplyProbe(oneRow, `${at} the one-paragraph probe`);
+    // Each probe's last line too, which sizes the keyboard question at 390 px. It is read at
+    // every width, so that nothing the row does next turns on what one reading answered.
+    const oneLast = await readLastLineProbe(oneRow, `${at} the one-paragraph probe`);
     const twoRow = nodeRow(page, twoId).first();
     await focusQuestion(twoRow, `${at} the two-paragraph probe`);
     const two = await readReplyProbe(twoRow, `${at} the two-paragraph probe`);
+    const twoLast = await readLastLineProbe(twoRow, `${at} the two-paragraph probe`);
     const sizing = replySizing(one, two, at);
     const questionId = await seedResolvedQuestion(
       lineParagraphs("Question", width, sizing.paragraphs)
@@ -3549,6 +3586,87 @@ test("a reply under a resolved question stands under the question at every width
       nodeRow(page, stored.id).first(),
       `${at} the reply's row does not draw its words`
     ).toContainText(words);
+    if (!phone) continue;
+
+    // The keyboard's half, on `iphone` alone: a question of its own, sized so that the link in
+    // its last paragraph stands under the held line once its row is focused and settled.
+    const linked = heldLineParagraphs(one, sizing, [oneLast, twoLast], at);
+    const keyboardId = await seedResolvedQuestion(linkedLineParagraphs("Keyboard", width, linked));
+    await openConversation();
+    const keyboard = nodeRow(page, keyboardId).first();
+    await focusQuestion(keyboard, `${at} the keyboard question`);
+    await settledControlBox(rowAct(keyboard, "reply"), `${at} Reply under the keyboard question`);
+    const link = "[data-node-words] a[href]";
+    await expect(
+      keyboard.locator(link),
+      `${at} the keyboard question's last paragraph does not draw its one link`
+    ).toHaveText(LAST_LINE_LINK.words);
+    const print = (line: string): void => {
+      console.log(line);
+      testInfo.annotations.push({ description: line, type: "c-phone-reply" });
+    };
+    // Hard precondition, so the reading cannot pass without a focus that the held line covers:
+    // before any key, the link stands under the held line, by the measure the reading uses.
+    const stood = await settledValue(`${at} the link's place before it takes the focus`, () =>
+      readAgainstHeldLine(keyboard, link)
+    );
+    const sized = `${linked} paragraphs of a ${sizing.step.toFixed(1)} px step`;
+    print(`${at} before the link takes the focus (${sized}): ${heldLinePlace(stood)}`);
+    expect(
+      stood.underLine,
+      `${at} precondition failed: the link does not stand under the held line before it takes ` +
+        `the focus (${sized}): ${heldLinePlace(stood)}`
+    ).toBeGreaterThan(0.5);
+    const stops: string[] = [];
+    let scrollY = stood.scrollY;
+    for (let press = 1; press <= FOCUS_PRESSES; press += 1) {
+      await page.keyboard.press("f");
+      // The key's own handler moves the focus before the press resolves, so one reading says
+      // where it went: out of the row, back to a stop already read, or on to a new one.
+      const first = await readAgainstHeldLine(keyboard, null);
+      const stop = first.control;
+      if (stop === null || stops.includes(stop.name)) break;
+      stops.push(stop.name);
+      const pressed = `${at} after press ${press} of f`;
+      if (stop.name === LAST_LINE_LINK.words) {
+        print(`${pressed}, as the link takes the focus: ${heldLinePlace(first)}`);
+      }
+      if (stop.inActs) {
+        // A control of the held line itself stands in the line, above the box: nothing covers
+        // it, and the page does not scroll for it.
+        const held = await settledValue(`${pressed}, the page under ${stop.name}`, () =>
+          readAgainstHeldLine(keyboard, null)
+        );
+        expect(
+          held.scrollY,
+          `${pressed} the page scrolled from y ${scrollY} for ${stop.name}, a control of the ` +
+            `held line itself: ${heldLinePlace(held)}`
+        ).toBe(scrollY);
+        continue;
+      }
+      await expect
+        .poll(
+          async () => {
+            const now = await readAgainstHeldLine(keyboard, null);
+            return Math.max(now.underLine, now.underBox);
+          },
+          {
+            message:
+              `${stop.name} has the focus under the held line: ${pressed}, its first reading ` +
+              `was ${heldLinePlace(first)}`,
+          }
+        )
+        .toBeLessThanOrEqual(0.5);
+      const cleared = await settledValue(`${pressed}, the place of ${stop.name}`, () =>
+        readAgainstHeldLine(keyboard, null)
+      );
+      scrollY = cleared.scrollY;
+    }
+    expect(
+      stops,
+      `${at} ${FOCUS_PRESSES} presses of f never gave the link the focus; it went to: ` +
+        `${stops.join(", ") || "no control of the row"}`
+    ).toContain(LAST_LINE_LINK.words);
   }
 });
 

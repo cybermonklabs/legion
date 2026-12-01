@@ -2063,6 +2063,169 @@ export function replySizing(one: ReplyProbe, two: ReplyProbe, where: string): Re
   return { offset: one.offset, paragraphs, step };
 }
 
+/** The link the c-phone-reply row's keyboard question holds in its last paragraph: its words,
+ *  which no other control of the row carries, and an address off the page, which the row never
+ *  follows. */
+export const LAST_LINE_LINK = { href: "https://example.com/record", words: "Record" } as const;
+
+/** The words of the c-phone-reply row's keyboard question: `lineParagraphs` of `paragraphs`
+ *  paragraphs, at least two, whose last one starts with a link (`LAST_LINE_LINK`) where the
+ *  others say `Line n`. It is shorter than the line it stands for, so it stays one line too. */
+export function linkedLineParagraphs(what: string, width: number, paragraphs: number): string {
+  return [
+    lineParagraphs(what, width, paragraphs - 1),
+    `[${LAST_LINE_LINK.words}](${LAST_LINE_LINK.href}) at ${width} px.`,
+  ].join("\n\n");
+}
+
+/** What the c-phone-reply row sizes its keyboard question by, read off a focused row that fits
+ *  on the screen, in px. */
+export interface LastLineProbe {
+  /** How tall the row's line of acts draws. */
+  readonly acts: number;
+  /** How far above the row's bottom edge the middle of the last paragraph of its words stands. */
+  readonly offset: number;
+}
+
+/** Reads the focused `row`'s line of acts and the last paragraph of its words (`LastLineProbe`),
+ *  after `readReplyProbe` has seen the row settled. A last paragraph that a trail follows flows
+ *  inline (`styles.css`), and its box is then its one line's, with the same middle. */
+export function readLastLineProbe(row: Locator, what: string): Promise<LastLineProbe> {
+  return row.evaluate((element, name) => {
+    const acts = element.querySelector("[data-row-acts]");
+    const paragraphs = element.querySelectorAll("[data-node-words] p");
+    const last = paragraphs[paragraphs.length - 1];
+    if (acts === null || last === undefined) {
+      throw new Error(`${name} draws no line of acts or no paragraph`);
+    }
+    const line = last.getBoundingClientRect();
+    return {
+      acts: acts.getBoundingClientRect().height,
+      offset: element.getBoundingClientRect().bottom - (line.top + line.bottom) / 2,
+    };
+  }, what);
+}
+
+/**
+ * How many one-line paragraphs (`linkedLineParagraphs`) put the link in the last paragraph of
+ * the c-phone-reply row's keyboard question under the row's held line of acts. `one` and
+ * `sizing` are that width's probe and its sizing (`replySizing`), and `lines` the two probes'
+ * last lines, which stand equally far above their rows' bottom edges. A focused row taller than
+ * the room stands with its start at the band plus `CLEARANCE` and holds its line of acts at the
+ * top edge of the box at the foot, so with k paragraphs the middle of the last one stands at
+ * that start, plus `one`'s height and k - 1 steps, less the offset. The k returned puts it
+ * within half a step of the middle of the held line.
+ */
+export function heldLineParagraphs(
+  one: ReplyProbe,
+  sizing: ReplySizing,
+  lines: readonly [LastLineProbe, LastLineProbe],
+  where: string
+): number {
+  const [first, second] = lines;
+  expect(
+    Math.abs(second.offset - first.offset),
+    `${where}: the last paragraph's middle stands ${first.offset.toFixed(1)} px above the bottom ` +
+      `of the one-paragraph probe and ${second.offset.toFixed(1)} px above the two-paragraph one's`
+  ).toBeLessThanOrEqual(1);
+  const top = one.room.band + TALL_ROW_CLEARANCE;
+  const middle = one.room.innerHeight - one.room.foot - first.acts / 2;
+  return 1 + Math.round((middle - top - one.room.rowHeight + first.offset) / sizing.step);
+}
+
+/** Where one control of a focused row stands against the row's line of acts and the box at the
+ *  foot, in viewport px rounded to a tenth. */
+export interface HeldLineReading {
+  /** The line of acts: its top and bottom edges. */
+  readonly acts: { readonly bottom: number; readonly top: number };
+  /** The control: its words, its top and bottom edges, and whether it is a control of the line
+   *  itself. Null where the row draws no such control, or where the focus is on the row itself
+   *  or outside it. */
+  readonly control: {
+    readonly bottom: number;
+    readonly inActs: boolean;
+    readonly name: string;
+    readonly top: number;
+  } | null;
+  /** The top edge of the box at the foot: `innerHeight` less `--issue-composer-height`. */
+  readonly floor: number;
+  /** How far down the page is scrolled. */
+  readonly scrollY: number;
+  /** How far the control reaches under the top edge of the box at the foot, and 0 where it ends
+   *  above it. */
+  readonly underBox: number;
+  /** How much of the control the line of acts covers: the lesser of the width and the height
+   *  the two boxes share, and 0 where they share none or the control is the line's own. */
+  readonly underLine: number;
+}
+
+/** Reads where a control of the focused `row` stands against the row's line of acts and the box
+ *  at the foot (`HeldLineReading`): the control `selector` finds in the row, or with `null` the
+ *  one that holds the focus inside it. Scrolls nothing. */
+export function readAgainstHeldLine(
+  row: Locator,
+  selector: string | null
+): Promise<HeldLineReading> {
+  return row.evaluate(
+    (element, args) => {
+      const round = (value: number) => Math.round(value * 10) / 10;
+      const line = element.querySelector("[data-row-acts]");
+      if (line === null) throw new Error("the focused row draws no line of acts");
+      const acts = line.getBoundingClientRect();
+      const foot = Number.parseFloat(
+        getComputedStyle(document.documentElement).getPropertyValue(args.foot)
+      );
+      const floor = window.innerHeight - (Number.isFinite(foot) ? foot : 0);
+      const focused = document.activeElement;
+      const found =
+        args.selector !== null
+          ? element.querySelector(args.selector)
+          : focused !== null && focused !== element && element.contains(focused)
+            ? focused
+            : null;
+      const inActs = found !== null && line.contains(found);
+      const box = found?.getBoundingClientRect();
+      const shared =
+        box === undefined || inActs
+          ? 0
+          : Math.min(
+              Math.min(box.right, acts.right) - Math.max(box.left, acts.left),
+              Math.min(box.bottom, acts.bottom) - Math.max(box.top, acts.top)
+            );
+      return {
+        acts: { bottom: round(acts.bottom), top: round(acts.top) },
+        control:
+          found === null || box === undefined
+            ? null
+            : {
+                bottom: round(box.bottom),
+                inActs,
+                name: (found.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 60),
+                top: round(box.top),
+              },
+        floor: round(floor),
+        scrollY: round(window.scrollY),
+        underBox: box === undefined ? 0 : round(Math.max(box.bottom - floor, 0)),
+        underLine: round(Math.max(shared, 0)),
+      };
+    },
+    { foot: FOOT_HEIGHT_PROPERTY, selector }
+  );
+}
+
+/** One reading of `readAgainstHeldLine` in words, for a failure and for the Job's log. */
+export function heldLinePlace(reading: HeldLineReading): string {
+  const control =
+    reading.control === null
+      ? "no control"
+      : `${reading.control.name} from y ${reading.control.top} to ${reading.control.bottom}, ` +
+        `${reading.underLine} px of it under the line and ${reading.underBox} px under the box`;
+  return (
+    `${control}; the held line of acts from y ${reading.acts.top} to ${reading.acts.bottom}, ` +
+    `the box at the foot from y ${reading.floor}, the page scrolled to y ${reading.scrollY}`
+  );
+}
+
 /** What `document.elementFromPoint(x, y)` hit at the centre of an act, and whether it is the act
  *  itself or inside it. */
 export interface PointHit {
