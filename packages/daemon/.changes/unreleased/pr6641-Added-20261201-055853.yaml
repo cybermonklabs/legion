@@ -10,6 +10,6 @@ body: |-
   the done ones, those Dispatch shows `todo` and those whose known merge lacks a base or a final
   head. It reads the database in one read-only transaction and migrates nothing, so it reads a
   release before this one too. A count it could not read prints `UNKNOWN`, and the command exits 1.
-time: 2026-12-01T05:48:54Z
+time: 2026-12-01T05:58:53Z
 custom:
-    Issue: pr0000
+    Issue: pr6641
