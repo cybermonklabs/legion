@@ -513,12 +513,17 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 		// connection was lost.
 		replied := false
 		defer func() { endReplies(inboxSub, replied && w.current()) }()
+		// The timeout fires on the acknowledgement clock a test gave the client
+		// (WithPublishAcknowledgementClock), and otherwise at the request's deadline, a moment of
+		// the wall clock.
 		var ackWait context.Context
+		var cancel context.CancelFunc
 		if w.client.customAcknowledgementClock() {
-			var cancel context.CancelFunc
 			ackWait, cancel = w.client.publishAcknowledgementClock.WithTimeout(context.Background(), timeout)
-			defer cancel()
+		} else {
+			ackWait, cancel = context.WithDeadline(context.Background(), deadline)
 		}
+		defer cancel()
 		// The flush runs beside the wait for the answer rather than ahead of it. nats.go clears
 		// the flushes pending on a connection only as that connection turns from connected to
 		// reconnecting (clearPendingFlushCalls), so a flush begun after that moment - a server
@@ -541,7 +546,10 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 				ctx, cancel = context.WithDeadline(ctx, deadline)
 				defer cancel()
 			}
-			flushed <- w.client.confirmFlushed(ctx, w.conn, subject, before, deadline)
+			// The request's deadline is a moment of the wall clock (time.Now above), and the
+			// request's window is that deadline alone (the zero window): what is left of it is read
+			// on the wall clock.
+			flushed <- w.client.confirmFlushed(ctx, w.conn, subject, before, deadline, clientWindow{})
 		}()
 		// denied is the server's refusal of this very send, as the connection recorded it under
 		// the subject (deniedPublish). It is the only evidence of a denial the flush cannot name:
@@ -613,19 +621,6 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 		if begins := w.requestWaitBegins.Load(); begins != nil {
 			(*begins)(replies)
 		}
-		var expired <-chan time.Time
-		var flushSettled func()
-		if expiry := w.client.requestExpiry; expiry != nil {
-			expired, flushSettled = expiry(deadline)
-		}
-		var acknowledgementDue <-chan struct{}
-		if ackWait != nil {
-			acknowledgementDue = ackWait.Done()
-		} else if expired == nil {
-			timer := time.NewTimer(time.Until(deadline))
-			defer timer.Stop()
-			expired = timer.C
-		}
 		timedOut := func() error {
 			// A reply that arrived with the timeout still counts.
 			if settled, err := drained(); settled {
@@ -665,8 +660,10 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 				if settled := settleFlush(err); settled != nil {
 					return settled
 				}
-				if flushSettled != nil {
-					flushSettled()
+				if mark := w.client.requestFlushSettled; mark != nil {
+					// A test's mark of the settled flush (WithRequestFlushSettled, export_test.go),
+					// on a goroutine of its own, so it never holds this wait or its timeout.
+					go mark(subject)
 				}
 			case reply := <-replies:
 				if settled, err := outcome(reply); settled {
@@ -679,9 +676,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 					return err
 				}
 				return lost()
-			case <-expired:
-				return timedOut()
-			case <-acknowledgementDue:
+			case <-ackWait.Done():
 				return timedOut()
 			}
 		}
@@ -764,7 +759,7 @@ func (w *window) Probe(timeout time.Duration) error {
 
 // probeFlush flushes the window's pinned connection within timeout, for Probe.
 func (w *window) probeFlush(timeout time.Duration) error {
-	return w.client.flushWithin(context.Background(), w.conn, timeout)
+	return w.client.flushWithin(context.Background(), w.conn, timeout, clientWindow{})
 }
 
 // acknowledged waits for future's acknowledgement of a publish to topic, sent at sentAt, and names

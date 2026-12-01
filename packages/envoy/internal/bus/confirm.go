@@ -47,21 +47,63 @@ func (e windowEndedBeforePublish) Unwrap() []error {
 	return []error{e.err, ErrWindowEndedBeforePublish}
 }
 
-// publishConfirmed publishes msg on conn with publish, flushes it with what is left of ctx's
-// deadline as the flush's timeout, and confirms the server accepted it (confirmPublished). A nil
-// error means the server accepted the publish; otherwise the error is a window already spent
-// (errWindowElapsed, and before the publish ErrWindowEndedBeforePublish as well), a read of conn's
-// state before the publish that ctx ended (reconnectWaitEnded, with ErrWindowEndedBeforePublish
-// too, since nothing was sent), nats.go's refusal before sending (refused), a flush that failed or
-// ran out of the window, ErrPublishDenied, or one wrapping ErrPublishUnconfirmed. publish is
-// conn.PublishMsg, bound to the same conn: every caller reads its connection once and passes it and
-// its PublishMsg, so publish publishes on the connection observe and confirmPublished judge. It is
-// a parameter so a test can make the server's answer arrive before publish returns, which is the
-// case the state read before it exists for.
+// clientWindow says whether a publish's window is one the bus armed on its client's clock
+// (WithClock) apart from the wall clock: a clock other than clock.Real, a clocktest.Fake in a test.
+// Such a window ends when that clock's timer fires, and is read only through that end: the
+// context windowOn arms on that clock ends there, and the publish reads that context's error, never
+// that clock's present. A fake fires its timers only as its test moves it, while a held fake's
+// present follows the wall clock all the same (clocktest.Held), so a read of the present would end
+// a window its clock has not ended. The deadline a context reports is a moment of the wall clock,
+// and not such a window's end (a fake's deadline context reports its parent's, clocktest), so the
+// caller that armed the window passes this beside it. Its zero value is a window that is ctx's
+// alone, and so is a window on clock.Real: the real clock's context reports its own deadline,
+// which the wall clock's read of ctx's deadline reads.
+type clientWindow struct{ apart bool }
+
+// windowOn is ctx under a window that ends at end on clk, with the window that says whether clk is
+// apart from the wall clock (clientWindow), and the function that releases it. On the real clock
+// it is context.WithDeadline(ctx, end), which reports its own deadline. On any other clock it is a
+// deadline context of clk at end, which ends when clk's timer fires there, over ctx shown a
+// deadline nats.go reads (clock.WithShownDeadline), which it reports as its own: the context the
+// publish reads is the window's own, which a clocktest.Fake ends within the move that reaches its
+// end, where a context shown a deadline over it would end on a goroutine the context package
+// starts, after the move.
+func windowOn(clk clock.Clock, ctx context.Context, end time.Time) (context.Context, clientWindow, context.CancelFunc) {
+	if clk == clock.Real() {
+		windowed, cancel := clk.WithDeadline(ctx, end)
+		return windowed, clientWindow{}, cancel
+	}
+	shown, cancelShown := clock.WithShownDeadline(ctx)
+	windowed, cancel := clk.WithDeadline(shown, end)
+	return windowed, clientWindow{apart: true}, func() {
+		cancel()
+		cancelShown()
+	}
+}
+
+// publishConfirmed is publishConfirmedWithin with the zero window: ctx's deadline, a moment of the
+// wall clock, is the whole of the publish's window. Its callers bound the publish by ctx, which
+// their own callers armed on whatever clock they keep, or by storedMessageWait on the wall clock
+// where ctx has no deadline.
+func (c *Client) publishConfirmed(ctx context.Context, conn *nats.Conn, msg *nats.Msg, publish func(*nats.Msg) error) error {
+	return c.publishConfirmedWithin(ctx, clientWindow{}, conn, msg, publish)
+}
+
+// publishConfirmedWithin publishes msg on conn with publish, flushes it within what is left of its
+// window (confirmFlushed), and confirms the server accepted it (confirmPublished). The window is
+// ctx's, read as window says (clientWindow). A nil error means the server accepted the publish;
+// otherwise the error is a window already spent (errWindowElapsed, and before the publish
+// ErrWindowEndedBeforePublish as well), a read of conn's state before the publish that ctx ended
+// (reconnectWaitEnded, with ErrWindowEndedBeforePublish too, since nothing was sent), nats.go's
+// refusal before sending (refused), a flush that failed or ran out of the window, ErrPublishDenied,
+// or one wrapping ErrPublishUnconfirmed. publish is conn.PublishMsg, bound to the same conn: every
+// caller reads its connection once and passes it and its PublishMsg, so publish publishes on the
+// connection observe and confirmPublished judge. It is a parameter so a test can make the server's
+// answer arrive before publish returns, which is the case the state read before it exists for.
 //
-// The publish and the flush each take nats.go's connection lock first, and the flush starts its
-// timer only once it holds the lock when no window clock is set. A window clock starts the flush
-// timeout before the lock. The calls themselves can still wait for the attempt (readWithin).
+// The publish and the flush each take nats.go's connection lock first, so each can wait there for
+// a reconnect's attempt (readWithin); flushWithin says whether the flush's bound runs from before
+// the lock or only once the flush holds it.
 //
 // Both reads of conn's state wait for nats.go's connection lock, which nats.go holds through a
 // reconnect's dial and handshake, so each is made within ctx (observeWithin). A read before the
@@ -70,18 +112,20 @@ func (e windowEndedBeforePublish) Unwrap() []error {
 // that ctx ended gives (ensureConnWithContext). A read after the flush that has not answered is
 // answered as confirmPublished answers a reconnect.
 //
-// A ctx that has ended - cancelled, or its deadline spent - is refused before publish is called,
+// A ctx that has ended, cancelled or with its window spent, is refused before publish is called,
 // never after: a core publish is on its way to the subject the moment publish returns, so
-// answering failure behind it tells the caller a message failed that its subscribers receive - and
-// a core subject has no duplicate window, so the caller's retry delivers it twice. The deadline is
-// also read off the clock, since it can pass before ctx's timer marks ctx done; a ctx with no
-// deadline has the zero one, already spent, though every caller bounds its own. ctx is read twice
-// (windowSpent): before the read of conn's state, and again once that read has answered, since
-// the read is given ConnLockWait whatever ctx does and ctx can end in it. The check after publish
-// stays for a window that runs out during publish itself; that publish is not known to have left
-// this process, the same ambiguity a flush that runs out of the window has, and is answered the
-// same way. A cancel that lands after the second check goes unseen: the publish is made.
-func (c *Client) publishConfirmed(ctx context.Context, conn *nats.Conn, msg *nats.Msg, publish func(*nats.Msg) error) error {
+// answering failure behind it tells the caller a message failed that its subscribers receive, and
+// a core subject has no duplicate window, so the caller's retry delivers it twice. The deadline ctx
+// reports is also read off the wall clock (windowSpent), since it can pass before ctx's timer marks
+// ctx done; a ctx with no deadline has the zero one, already spent, though every caller bounds its
+// own and windowOn shows a deadline on every ctx it arms. A window on the client's clock is read
+// as clientWindow says. ctx is read twice (windowSpent): before the read of conn's state, and
+// again once that read has answered, since the read is given ConnLockWait whatever ctx does and
+// ctx can end in it. The check after publish stays for a window that runs out during publish
+// itself; that publish is not known to have left this process, the same ambiguity a flush that
+// runs out of the window has, and is answered the same way. A cancel that lands after the second
+// check goes unseen: the publish is made.
+func (c *Client) publishConfirmedWithin(ctx context.Context, window clientWindow, conn *nats.Conn, msg *nats.Msg, publish func(*nats.Msg) error) error {
 	deadline, _ := ctx.Deadline()
 	if err := windowSpent(ctx, deadline); err != nil {
 		return windowEndedBeforePublish{fmt.Errorf("%w: %w", errWindowElapsed(msg.Subject), err)}
@@ -96,11 +140,11 @@ func (c *Client) publishConfirmed(ctx context.Context, conn *nats.Conn, msg *nat
 	if err := publish(msg); err != nil {
 		return c.refused(err, len(msg.Data))
 	}
-	return c.confirmFlushed(ctx, conn, msg.Subject, before, deadline)
+	return c.confirmFlushed(ctx, conn, msg.Subject, before, deadline, window)
 }
 
-// windowSpent is ctx's error, or context.DeadlineExceeded once deadline has passed by the clock
-// while ctx's timer has not yet marked ctx done, and nil while the window is open.
+// windowSpent is ctx's error, or context.DeadlineExceeded once the wall clock reaches deadline,
+// ctx's, while ctx's timer has not yet marked ctx done, and nil while the window is open.
 func windowSpent(ctx context.Context, deadline time.Time) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -111,34 +155,51 @@ func windowSpent(ctx context.Context, deadline time.Time) error {
 	return nil
 }
 
-// confirmFlushed computes the remaining time from a wall deadline. The deadline may come from a
-// context (including one shown by WithShownDeadline) or from the request itself. The flush uses
-// the window clock for that remaining duration if the client has one.
-func (c *Client) confirmFlushed(ctx context.Context, conn *nats.Conn, subject string, before connState, deadline time.Time) error {
+// confirmFlushed flushes conn within what is left until deadline, and confirms that the server
+// accepted the core publish to subject made on it after before was observed (confirmPublished),
+// reading conn's state within ctx. deadline is a moment of the wall clock, read on it, and a window
+// apart from the wall clock is read through ctx's end (clientWindow). Nothing left until deadline,
+// or such a window ended, is errWindowElapsed, and nothing is flushed. Otherwise the flush is given
+// what is left until deadline as its timeout (flushWithin): on the real clock with no window clock,
+// a flush that waited X for nats.go's connection lock waits for the server's answer until X after
+// deadline.
+func (c *Client) confirmFlushed(ctx context.Context, conn *nats.Conn, subject string, before connState, deadline time.Time, window clientWindow) error {
 	remaining := time.Until(deadline)
-	if remaining <= 0 {
+	if remaining <= 0 || window.apart && ctx.Err() != nil {
 		return errWindowElapsed(subject)
 	}
-	if err := c.flushWithin(ctx, conn, remaining); err != nil {
+	if err := c.flushWithin(ctx, conn, remaining, window); err != nil {
 		return fmt.Errorf("bus: flush publish to %q: %w", subject, err)
 	}
 	return confirmPublished(ctx, conn, subject, before)
 }
 
-// confirmFlushed confirms a core publish without a configured window clock.
+// confirmFlushed confirms a core publish without a configured window clock, its window ctx's
+// alone and its deadline a moment of the wall clock.
 func confirmFlushed(ctx context.Context, conn *nats.Conn, subject string, before connState, deadline time.Time) error {
-	return (&Client{}).confirmFlushed(ctx, conn, subject, before, deadline)
+	return (&Client{}).confirmFlushed(ctx, conn, subject, before, deadline, clientWindow{})
 }
 
-// flushWithin uses FlushTimeout in production. Its timeout starts once the flush
-// holds nats.go's connection lock. With a window clock, the timeout starts before
-// waiting for the lock and ends when that clock's timer fires or ctx ends.
-func (c *Client) flushWithin(ctx context.Context, conn *nats.Conn, timeout time.Duration) error {
-	if c.windowClock == nil {
+// flushWithin flushes conn and waits for the server's PONG. On the real clock with no window clock,
+// production's case, that is nats.go's FlushTimeout(timeout), which starts timeout only once it
+// holds nats.go's connection lock and reads no ctx. For a window apart from the wall clock
+// (clientWindow), and for a client with a window clock (WithWindowClock), it is nats.go's
+// FlushWithContext of ctx, shown a deadline nats.go reads (clock.WithShownDeadline), under timeout
+// on the window clock for a client with one: the flush ends at ctx's end, which for such a window
+// is its clock's timer at the window's end, or at the window clock's timeout, whichever comes
+// first, each running from before the flush waits for the lock.
+func (c *Client) flushWithin(ctx context.Context, conn *nats.Conn, timeout time.Duration, window clientWindow) error {
+	if c.windowClock == nil && !window.apart {
 		return conn.FlushTimeout(timeout)
 	}
-	flushing, cancel := clock.WithShownTimeout(c.windowClock, ctx, timeout)
-	defer cancel()
+	flushing := ctx
+	if c.windowClock != nil {
+		var cancel context.CancelFunc
+		flushing, cancel = c.windowClock.WithTimeout(flushing, timeout)
+		defer cancel()
+	}
+	flushing, cancelShown := clock.WithShownDeadline(flushing)
+	defer cancelShown()
 	return conn.FlushWithContext(flushing)
 }
 
@@ -207,8 +268,11 @@ func observeWithin(ctx context.Context, conn *nats.Conn) (connState, bool) {
 // unless the client has a window clock, in which case the context carries the request's wall
 // deadline. If the request times out before the flush returns, it waits for the flush's result,
 // unless a reply already settled the request or the window's connection is lost (window.request).
-// In production the request's wall deadline sets the flush's time budget.
-// A test's requestExpiry or acknowledgement clock can end the answer wait before that deadline.
+// In production the request's wall deadline sets the flush's time budget, and the request's
+// timeout fires at that same deadline. A test's acknowledgement clock
+// (WithPublishAcknowledgementClock) can fire the timeout before it, and the timeout then waits for
+// the flush, whose budget is still what was left of the wall deadline, run on the window clock
+// when the client has one (flushWithin).
 //
 // One change goes unseen: the last error set to a shared nats.go value (ErrSlowConsumer,
 // ErrMaxSubscriptionsExceeded), then this publish's violation, then that same value again, all

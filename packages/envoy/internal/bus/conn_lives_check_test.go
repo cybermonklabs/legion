@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -13,17 +14,25 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// shortReconnectWait is the reconnect wait (WithReconnectWait) of each client of this package's
+// tests whose row waits for nats.go to reconnect it: after a cut, a held handshake, a stopped or a
+// restarted server. Every row that sets it waits for the reconnect it needs, and no verdict reads
+// how long a reconnect took: the shortened wait only brings the reconnect sooner.
+const shortReconnectWait = 10 * time.Millisecond
+
 // A connection life ends as soon as its status listener receives a drop report. nats.go drops a
 // report its listener has no room for, so the connection watch compares the reconnect count the
 // first window pinned in that life read after CONNECTED. A later count ends the life even when the
 // report was missed; removing the listener stands in for that missed report.
 //
-// The row drives the watch itself (its client's clock, which the row never moves, holds the watch's
-// period off) and decides by events:
+// The row drives the watch itself (its client's clock, a fake the row never moves, holds off every
+// client timer, the watch's period among them) and decides by events:
 //   - one missed report: a listener removed before one drop leaves the old life current until one
 //     check ends it; the windows it carried are refused and a fresh window pins;
 //   - a drop between the life and connected reads: the old life closes before the pin can record it,
-//     so the loop takes a fresh life after the reconnect; that fresh window survives two checks;
+//     so the loop takes a fresh life after the reconnect; that fresh window survives two checks.
+//     connLife's drain closes that life on a goroutine of its own as it takes nats.go's report of
+//     the drop, so the row waits for the close after the pin's count read and before it records;
 //   - a clean reconnect: a reported drop ends the old life, and the post-reconnect window survives
 //     two checks.
 //
@@ -32,16 +41,24 @@ import (
 // endReconnected fails both the second and the third. A pin whose wait for a connection runs on the
 // real clock fails the second once its staged reconnect takes longer than that wait
 // (publishAcknowledgementTimeout, 5 s); a pin loop that keeps the life it took first, never the
-// fresh one after the reconnect, fails the second at its first send's give-up.
+// fresh one after the reconnect, fails the second at its first send's give-up. A life that does not
+// end at nats.go's report fails the second and the third at their waits for that end, which give
+// up.
 //
 // Each wait for a fact is testwait's, with no bound of the row's: nats.go's state and a life's end
 // through Until and Receive (the second row's hooks through waitInHook), and the first send of a
 // window not yet pinned through firstSend, since that send's wait for a connection is on the held
 // window clock, which only a pin ends. Each gives up only when NATS does not change state or a pin
-// never comes, and names what it waited for.
+// never comes, and names what it waited for. The first and the third clients wait
+// shortReconnectWait (WithReconnectWait); the second's client waits heldReconnectWait, which the
+// row never waits out, and the row forces the one attempt it stages (Conn.ForceReconnect). The
+// three rows run at once, each on a client and a hold of its own, and nothing they change is
+// shared: the watch's period is on each client's own clock.
 func TestAConnectionsOwnCheckKeepsALifeAfterACleanReconnect(t *testing.T) {
+	t.Parallel()
 	t.Run("one missed report", func(t *testing.T) {
-		client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(clocktest.Held()))
+		t.Parallel()
+		client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(clocktest.Held()), WithReconnectWait(shortReconnectWait))
 		conn := client.Connection()
 		old := client.WindowUntil(nil).(*window)
 		if err := firstSend(t, old, "control: the old window's first send to pin the connection before the missed report"); err != nil {
@@ -57,14 +74,26 @@ func TestAConnectionsOwnCheckKeepsALifeAfterACleanReconnect(t *testing.T) {
 	})
 
 	t.Run("a drop between life and connected reads", func(t *testing.T) {
-		client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(clocktest.Held()))
+		t.Parallel()
+		client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(clocktest.Held()), WithReconnectWait(heldReconnectWait))
 		conn := client.Connection()
-		// The hook below holds a reconnect's handshake (Hold) until the pin has read its count; the
-		// attempt ends only when the row releases it, with a connect timeout of the test's own. The
-		// pin's own wait for a connection is on the client's window clock, a fake the row never moves
-		// (clocktest.Held), so it does not end inside the staged drop and reconnect, however long
-		// they take: only a pin ends it. The first send runs inside the shared wait (firstSend), which
-		// names the pin should the loop never take a life it can pin.
+		// The first hook (afterConnected) drops the link and holds the reconnect's handshake (Hold)
+		// once the pin has read the connection connected. The pin then reads its count, which takes
+		// nats.go's connection lock, and a held attempt keeps that lock until the row releases it, so
+		// the count read must come before nats.go makes any attempt. The client waits
+		// heldReconnectWait between nats.go's attempts, an hour the row never waits out, so nats.go
+		// makes none of its own after the drop. The second hook (pinCountRead), once the pin has read
+		// its count and before it records the life (pinIf), waits for the old life to end, which
+		// connLife's drain does on a goroutine of its own as it takes nats.go's report of the drop,
+		// then forces the attempt (Conn.ForceReconnect, which ends nats.go's wait before it), waits
+		// for its handshake to reach the hold, and releases it. It does so once: the pin's pass after
+		// the reconnect runs the hook again, where a forced attempt would drop the reconnected
+		// connection. So nothing but the row orders the attempt after the count read, and the attempt
+		// ends only when the row releases it, with a connect timeout of the test's own. The pin's own
+		// wait for a connection is on the client's window clock, a fake the row never moves
+		// (clocktest.Held), so it does not end inside the staged drop and reconnect, however long they
+		// take: only a pin ends it. The first send runs inside the shared wait (firstSend), which names
+		// the pin should the loop never take a life it can pin.
 		testnats.OwnConnectTimeout(t, conn)
 		w := client.WindowUntil(nil).(*window)
 		original := lifeOf(conn).current()
@@ -81,22 +110,27 @@ func TestAConnectionsOwnCheckKeepsALifeAfterACleanReconnect(t *testing.T) {
 			default:
 			}
 		}
-		var once sync.Once
+		var dropped, forced sync.Once
 		var held <-chan struct{}
 		startDrop := func() {
-			once.Do(func() {
-				held = hold.Hold()
-				if err := waitInHook("control: nats.go's report of the drop to end the old life", original, ended); err != nil {
-					failed(err)
-				}
-			})
+			dropped.Do(func() { held = hold.Hold() })
 		}
 		releaseAfterCount := func() {
-			if err := waitInHook("the reconnect handshake to reach the hold", held, ended); err != nil {
-				failed(err)
-				return
-			}
-			hold.Release()
+			forced.Do(func() {
+				if err := waitInHook("control: nats.go's report of the drop to end the old life", original, ended); err != nil {
+					failed(err)
+					return
+				}
+				if err := conn.ForceReconnect(); err != nil {
+					failed(fmt.Errorf("force the reconnect attempt the hold takes: %w", err))
+					return
+				}
+				if err := waitInHook("the reconnect handshake to reach the hold", held, ended); err != nil {
+					failed(err)
+					return
+				}
+				hold.Release()
+			})
 		}
 		w.afterConnected.Store(&startDrop)
 		w.pinCountRead.Store(&releaseAfterCount)
@@ -124,7 +158,8 @@ func TestAConnectionsOwnCheckKeepsALifeAfterACleanReconnect(t *testing.T) {
 	})
 
 	t.Run("a clean reconnect", func(t *testing.T) {
-		client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(clocktest.Held()))
+		t.Parallel()
+		client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(clocktest.Held()), WithReconnectWait(shortReconnectWait))
 		conn := client.Connection()
 		old := client.WindowUntil(nil).(*window)
 		if err := firstSend(t, old, "control: the old window's first send to pin the connection before the clean reconnect"); err != nil {
@@ -162,8 +197,13 @@ func TestAConnectionsOwnCheckKeepsALifeAfterACleanReconnect(t *testing.T) {
 // control is the check as it was, with this row's hook run where it released its lock to put a new
 // listener in place of the old: it then ended whatever life was current, and the new window
 // answered ErrUnavailable although its connection never dropped after its pin.
+//
+// The client's clock, a fake the row never moves, holds off every client timer, the watch's own
+// period among them, so only the row's check runs, and the row waits for the reconnect it stages
+// through testwait (waitForReconnect).
 func TestAConnectionsCheckKeepsALifePinnedAfterItsRead(t *testing.T) {
-	client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(clocktest.Held()))
+	t.Parallel()
+	client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(clocktest.Held()), WithReconnectWait(shortReconnectWait))
 	conn := client.Connection()
 	old := client.WindowUntil(nil).(*window)
 	if err := firstSend(t, old, "control: the old window's first send to pin the connection before the drop"); err != nil {

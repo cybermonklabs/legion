@@ -9,6 +9,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -29,19 +30,34 @@ import (
 // wait for the reply begins (the client's replyWaitBegins seam). The responder answers both. The
 // server sends the client those answers before the answer to the client's own flush, so once that
 // flush is answered, each answer is in its inbox. Once the stream's acknowledgement is in the
-// forward's inbox too, the row holds the reconnect's handshake. Then it lets the two requests go on
-// and calls the forward's Wait. Each answers within 1 s of the hold: the probe and the consumer
+// forward's inbox too, the row holds the reconnect's handshake under a connect timeout of the
+// test's own (HoldReconnectUntilEnded), so the attempt ends only when the row releases the hold.
+// It then waits for the life the three inboxes were subscribed in to end (waitForLifeEnded):
+// connLife's drain ends it on a goroutine of its own as it takes nats.go's report of the drop, and
+// nothing orders that before the hold takes the attempt, so a request let go before then would take
+// its reply in a life still current and rightly end its inbox on its own goroutine, behind the held
+// lock. Only then does it let the two requests go on and call the forward's Wait. Each answers
+// within the attempt held then (HandshakeHold.AnswersWithinAttempt): the probe and the consumer
 // request with the responder's answer, the forward nil. Every inbox is gone once the hold is
-// released.
+// released. Each flush ends at the server's PONG, within the shared wait (testnats.Context).
 //
-// The controls: the three inboxes are subscribed before the hold; the lock is still held, and no
-// later attempt has reached the hold, when the three have answered. The negative controls make the
-// waits count every reply as one over a live link:
-// with stored.go's waits so changed, the probe and the consumer request answer only when the
-// attempt ends; with nats.go's, the forward does.
+// The controls: the three inboxes are subscribed before the hold; once the three have answered,
+// AnswersWithinAttempt reads that the lock is still held and that no later attempt has reached the
+// hold. The negative controls make the waits count every reply as one over a live link:
+// with stored.go's waits so changed, the probe and the consumer request give no answer while the
+// attempt is held; with nats.go's, the forward gives none; either way the attempt ends only at the
+// row's release, and the wait for their answers gives up, naming the first that gave none. A life
+// that does not end at nats.go's report fails the row at the wait for that end, which gives up.
+//
+// The forward's window, a minute from its send, is armed on the client's clock (WithClock), a fake
+// the row never moves (clocktest.Held), so it never ends the send or Wait: only the stream's
+// acknowledgement does, however long the stream takes. The same fake holds off every client timer,
+// the client's life check (lifeCheckEvery) among them, so nothing but nats.go's report ends the
+// life the row waits on. The row waits for the send to return through the shared wait
+// (testwait.Returns), which names a send that does not.
 func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t *testing.T) {
-	// Serial (busTestParallelism): each answer has a wall-clock bound, heldBound and heldMargin.
-	client, hold := heldHandshakeClient(t)
+	t.Parallel()
+	client, hold := heldHandshakeClient(t, WithClock(clocktest.Held()), WithReconnectWait(shortReconnectWait))
 	conn := client.Connection()
 	responder := testnats.Connect(t, testnats.URL(t))
 	subject := fmt.Sprintf("held-handshake.answer.%d", time.Now().UnixNano())
@@ -53,7 +69,7 @@ func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t 
 	}); err != nil {
 		t.Fatalf("subscribe the responder: %v", err)
 	}
-	if err := responder.Flush(); err != nil {
+	if err := responder.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the responder: %v", err)
 	}
 	stored := contracts.LegacyAgentSubject(fmt.Sprintf("ses_held_handshake_client_answer_%d", time.Now().UnixNano()))
@@ -72,35 +88,40 @@ func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t 
 	t.Cleanup(func() { client.replyWaitBegins.Store(nil) })
 
 	type answer struct {
-		what  string
 		reply *nats.Msg
 		err   error
 	}
-	answers := make(chan answer, 3)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	core, confirmed := make(chan answer, 1), make(chan answer, 1)
+	ctx, cancel := context.WithCancel(testnats.Context(t))
 	defer cancel()
 	go func() {
 		reply, err := client.RequestCore(ctx, subject, conn.NewInbox(), nats.Header{"Envoy-Probe": []string{"held-handshake"}})
-		answers <- answer{what: "RequestCore", reply: reply, err: err}
+		core <- answer{reply: reply, err: err}
 	}()
 	go func() {
 		reply, err := client.requestConfirmed(ctx, subject, []byte("{}"))
-		answers <- answer{what: "requestConfirmed", reply: reply, err: err}
+		confirmed <- answer{reply: reply, err: err}
 	}()
-	forward, err := client.StartRequestStoredTo(stored, contracts.Envelope{EventID: "evt-held-handshake-client-answer", Topic: stored}, "held-handshake-client-answer", time.Minute)
+	var forward *PendingForward
+	var err error
+	testwait.Returns(t, "the forward's send to return, on a client whose clock the row never moves", func() {
+		forward, err = client.StartRequestStoredTo(stored, contracts.Envelope{EventID: "evt-held-handshake-client-answer", Topic: stored}, "held-handshake-client-answer", time.Minute)
+	})
 	if err != nil {
 		t.Fatalf("control: the forward's send answered %v, want it sent", err)
 	}
 	// The two requests wait for goOn once their reply wait begins, so neither answers before
-	// letGo. Each control wait below reads answers beside its own channel: a request that answered
-	// makes neither fact, and a wait on its channel alone would run on until testwait gives up near
-	// the test binary's deadline, naming the fact and not the answer.
+	// letGo. Each control wait below reads their answers beside its own channel: a request that
+	// answered makes neither fact, and a wait on its channel alone would run on until testwait gives
+	// up near the test binary's deadline, naming the fact and not the answer.
 	beforeAnAnswer := func(what string, fact <-chan struct{}) {
 		t.Helper()
 		select {
 		case <-fact:
-		case a := <-answers:
-			t.Fatalf("control: %s answered while the row waited for %s: %v", a.what, what, a.err)
+		case a := <-core:
+			t.Fatalf("control: RequestCore answered %v while the row waited for %s", a.err, what)
+		case a := <-confirmed:
+			t.Fatalf("control: requestConfirmed answered %v while the row waited for %s", a.err, what)
 		case <-testwait.Context(t).Done():
 			t.Fatalf("control: gave up waiting for %s at the test's deadline", what)
 		}
@@ -113,59 +134,47 @@ func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t 
 	}
 	// The server takes the responder's answers before it answers the responder's flush, and sends
 	// them to the client before it answers the client's own flush.
-	if err := responder.Flush(); err != nil {
+	if err := responder.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("control: flush the responder: %v", err)
 	}
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("control: flush the client's connection: %v", err)
 	}
-	testwait.WithinPolling(t, 30*time.Second, time.Millisecond, "the stream's acknowledgement to reach the forward's inbox",
-		func() bool {
-			pending, _, _ := forward.replies.Pending()
-			return pending > 0
-		})
+	testwait.Until(t, "the stream's acknowledgement to reach the forward's inbox (the reading is how many replies it holds)", func() (int, bool) {
+		pending, _, _ := forward.replies.Pending()
+		return pending, pending > 0
+	})
 	if subscribed := conn.NumSubscriptions() - before; subscribed < 3 {
 		t.Fatalf("control: the requests hold %d subscriptions on the connection, want their three inboxes", subscribed)
 	}
 
-	hold.HoldReconnect(t, conn)
-	attempt := hold.Attempts()
+	life := lifeOf(conn).current()
+	hold.HoldReconnectUntilEnded(t, conn)
+	waitForLifeEnded(t, life)
 	letGo()
-	go func() {
-		_, err := forward.Wait()
-		answers <- answer{what: "PendingForward.Wait", err: err}
-	}()
-	guard := time.NewTimer(heldBound + heldMargin)
-	defer guard.Stop()
-	got := map[string]answer{}
-	for len(got) < 3 {
-		select {
-		case a := <-answers:
-			got[a.what] = a
-		case <-guard.C:
-			var late []string
-			for _, what := range []string{"RequestCore", "requestConfirmed", "PendingForward.Wait"} {
-				if _, ok := got[what]; !ok {
-					late = append(late, what)
-				}
-			}
-			t.Fatalf("%v gave no answer within %s of the hold: its inbox's end waited for nats.go's lock", late, heldBound+heldMargin)
-		}
-	}
-	if after := hold.Attempts(); after != attempt {
-		t.Fatalf("the requests answered only after %d more handshake attempt(s) had reached the hold: they waited out the attempt held when they went on", after-attempt)
-	}
-	testnats.RequireLockHeld(t, conn)
-	for _, what := range []string{"RequestCore", "requestConfirmed"} {
-		if a := got[what]; a.err != nil || a.reply == nil || string(a.reply.Data) != "answer" {
+	got := make([]answer, 2)
+	answers := hold.AnswersWithinAttempt(t, conn, "a request whose answer was in its inbox (RequestCore, requestConfirmed, PendingForward.Wait, in that order)",
+		func() error {
+			got[0] = <-core
+			return got[0].err
+		},
+		func() error {
+			got[1] = <-confirmed
+			return got[1].err
+		},
+		func() error {
+			_, err := forward.Wait()
+			return err
+		})
+	for i, what := range []string{"RequestCore", "requestConfirmed"} {
+		if a := got[i]; a.err != nil || a.reply == nil || string(a.reply.Data) != "answer" {
 			t.Errorf("%s whose answer was in its inbox answered %v (reply %v), want the responder's answer", what, a.err, a.reply)
 		}
 	}
-	if err := got["PendingForward.Wait"].err; err != nil {
+	if err := answers[2]; err != nil {
 		t.Errorf("PendingForward.Wait whose acknowledgement was in its inbox answered %v, want nil", err)
 	}
 
 	releaseUntilConnected(t, hold, conn)
-	testwait.WithinPolling(t, 30*time.Second, 10*time.Millisecond, "every request's inbox to be gone once the hold was released",
-		func() bool { return conn.NumSubscriptions() == before })
+	untilSubscriptions(t, conn, before, "every request's inbox to be gone once the hold was released")
 }
