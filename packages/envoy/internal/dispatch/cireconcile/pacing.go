@@ -16,9 +16,11 @@ const RequestPace = 500 * time.Millisecond
 
 // pace leaves the pause between REST requests GitHub asks a poller for (Reconciler.Pace) before
 // each request but the first of c, so a read of one request takes no longer than that request. A
-// count with no pace, the verify loop's, leaves none.
+// count with no pace, the verify loop's, leaves none. A pass leaves it before each page of a
+// listing of CI-results runs and each read of one as well (counts.runCalls), a read sending its
+// own requests one after another.
 func (r *Reconciler) pace(ctx context.Context, c *counts) {
-	if r.Pace <= 0 || c.restRequests == 0 || !c.paced {
+	if r.Pace <= 0 || c.restRequests+c.runCalls == 0 || !c.paced {
 		return
 	}
 	_ = r.deadlineClock().Sleep(ctx, r.Pace)

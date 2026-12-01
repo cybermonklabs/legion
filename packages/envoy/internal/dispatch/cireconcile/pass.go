@@ -104,9 +104,17 @@ func (r *Reconciler) stampRead(ctx context.Context, head unreadHead) {
 // failed is left unread and read again after the verify loop's wait, 1 minute doubled to 8; one
 // whose read no later read mends (permanentVerifyFailure) is stamped and named at WARN.
 //
+// A pass that took up its heads with no rate limit ending it then reads each CI-results run an
+// event missed (readCIResultsRuns): the completed runs of the two CI-results workflows of each
+// repository a project defaults to, created since the listing's watermark, or once each
+// CIResultsSweepInterval since CIResultsRetention ago (readRunsOf), whose latest attempt no read is
+// recorded of, at most CIResultsReadsPerPass of them, each read with the reader of CI-results runs
+// (CIResults) under the same bound, pace and limits as the heads. Its counts are on the pass's one
+// line (report).
+//
 // The pass's loop belongs to its caller, which runs it under Lease every Interval. PassTimeout is
 // that same interval, and the pass is bound at it: a pass too big for one interval ends on that
-// bound, and the heads it did not reach stay unread for the next.
+// bound, and the heads and the runs it did not reach stay for the next.
 //
 // Each pass is one attempt at reading GitHub (githubreads), recorded through GitHubReads when it
 // ends: the GitHub client notes on it each request and each failure no caller takes as data, and
@@ -156,6 +164,9 @@ func (r *Reconciler) Pass(ctx context.Context) {
 	r.checkApp(ctx)
 	var where string
 	at, where = r.takeUp(ctx, writer, &c)
+	if at == nil {
+		at, where = r.readCIResultsRuns(ctx, &c)
+	}
 	if at != nil {
 		// A limit GitHub answered is noted already by the client, and stays the cause; a limit
 		// the pass read from the shared ledger is noted here alone.
