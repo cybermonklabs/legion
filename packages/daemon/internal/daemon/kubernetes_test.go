@@ -1223,7 +1223,7 @@ func TestNoCredentialMaterialReachesAPod(t *testing.T) {
 	if opts.AgentSecrets == nil || opts.AgentSecrets.URL != "https://s" || opts.AgentSecrets.Audience != "agent-secrets" || opts.AgentSecrets.TokenExpiry != time.Hour {
 		t.Fatalf("AgentSecrets = %+v, want only the URL, audience and token lifetime the pod's own client needs", opts.AgentSecrets)
 	}
-	enroller, registrar, client := newSecretsLogin(cfg, quietLogger())
+	enroller, registrar, client := newSecretsLogin(cfg, quietLogger(), nil)
 	if enroller == nil || client == nil {
 		t.Fatalf("enroller %v, client %v; want both", enroller, client)
 	}
@@ -1234,11 +1234,11 @@ func TestNoCredentialMaterialReachesAPod(t *testing.T) {
 		t.Fatalf("client = %+v, want only the configured URL and token file, never a key or a bearer", client)
 	}
 	cfg.Runtime.Kubernetes.AgentSecrets.ExchangeAudience = "legion-broker-exchange"
-	if _, registrar, client := newSecretsLogin(cfg, quietLogger()); registrar == nil || client == nil {
+	if _, registrar, client := newSecretsLogin(cfg, quietLogger(), nil); registrar == nil || client == nil {
 		t.Fatalf("with exchange_audience: registrar %v, client %v; want both", registrar, client)
 	}
 	cfg.Runtime.Kubernetes.AgentSecrets = nil
-	if enroller, registrar, client := newSecretsLogin(cfg, quietLogger()); enroller != nil || registrar != nil || client != nil {
+	if enroller, registrar, client := newSecretsLogin(cfg, quietLogger(), nil); enroller != nil || registrar != nil || client != nil {
 		t.Fatalf("without the block: %v, %v, %v; want nil, nil, nil", enroller, registrar, client)
 	}
 }
@@ -1275,7 +1275,7 @@ func TestNewSecretsLoginLogsInWithTheDaemonsToken(t *testing.T) {
 		URL: server.URL, TokenFile: tokenFile, Audience: "agent-secrets", TokenExpirySeconds: 3600,
 	}
 	var logged lockedBuffer
-	enroller, _, client := newSecretsLogin(cfg, slog.New(slog.NewJSONHandler(&logged, nil)))
+	enroller, _, client := newSecretsLogin(cfg, slog.New(slog.NewJSONHandler(&logged, nil)), nil)
 	if enroller == nil || client == nil {
 		t.Fatal("want an enroller and a client")
 	}
@@ -1327,7 +1327,7 @@ func TestTheBrokerEnrollerSendsTheClaim(t *testing.T) {
 	cfg.Runtime.Kubernetes.AgentSecrets = &config.AgentSecretsConfig{
 		URL: server.URL, TokenFile: tokenFile, Audience: "agent-secrets", TokenExpirySeconds: 3600,
 	}
-	enroller, _, client := newSecretsLogin(cfg, quietLogger())
+	enroller, _, client := newSecretsLogin(cfg, quietLogger(), nil)
 	if !testwait.Holds(5*time.Second, time.Millisecond, func() bool { return client.LoginStatus().State == "issued" }) {
 		t.Fatalf("login state %q, want issued", client.LoginStatus().State)
 	}

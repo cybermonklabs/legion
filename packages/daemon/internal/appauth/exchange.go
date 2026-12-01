@@ -126,6 +126,7 @@ func (m *Manager) exchange(ctx context.Context, jwt, installation string, permis
 		case fault.CallerFault:
 			return Lease{}, fmt.Errorf("%w (%s): %w", ErrNarrowingRefused, askedFor(permissions), refused)
 		default:
+			m.tellAnswer(ctx, fault.GitHubExchange, refused)
 			return Lease{}, refused
 		}
 	}

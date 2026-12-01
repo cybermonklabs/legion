@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -85,9 +86,9 @@ func TestEveryPolicyOperationNamesItsRecipient(t *testing.T) {
 		fault.DispatchRecord:                 {fault.DispatchBoundary, fault.Architect},
 		fault.DispatchPlan:                   {fault.DispatchBoundary, fault.Architect},
 		fault.DispatchArtifact:               {fault.DispatchBoundary, fault.Architect},
-		fault.DispatchReach:                  {fault.DispatchBoundary, fault.Log},
-		fault.DispatchCatchUp:                {fault.DispatchBoundary, fault.Log},
-		fault.DispatchTransport:              {fault.DispatchBoundary, fault.Log},
+		fault.DispatchReach:                  {fault.DispatchBoundary, fault.Controller},
+		fault.DispatchCatchUp:                {fault.DispatchBoundary, fault.Architect},
+		fault.DispatchTransport:              {fault.DispatchBoundary, fault.Controller},
 		fault.DispatchRead:                   {fault.DispatchBoundary, fault.Architect},
 		fault.DispatchHandoff:                {fault.DispatchBoundary, fault.Architect},
 		fault.DispatchRoute:                  {fault.DispatchBoundary, fault.Architect},
@@ -96,11 +97,11 @@ func TestEveryPolicyOperationNamesItsRecipient(t *testing.T) {
 		fault.DispatchClaimHeld:              {fault.DispatchBoundary, fault.Architect},
 		fault.DispatchClaimContended:         {fault.DispatchBoundary, fault.Architect},
 		fault.GitHubREST:                     {fault.GitHubBoundary, fault.Architect},
-		fault.GitHubApp:                      {fault.GitHubBoundary, fault.Log},
-		fault.GitHubExchange:                 {fault.GitHubBoundary, fault.Log},
-		fault.GitHubInstallation:             {fault.GitHubBoundary, fault.Log},
-		fault.GitHubOwnInstallation:          {fault.GitHubBoundary, fault.Log},
-		fault.GitHubInstallationRepositories: {fault.GitHubBoundary, fault.Log},
+		fault.GitHubApp:                      {fault.GitHubBoundary, fault.Controller},
+		fault.GitHubExchange:                 {fault.GitHubBoundary, fault.Controller},
+		fault.GitHubInstallation:             {fault.GitHubBoundary, fault.Controller},
+		fault.GitHubOwnInstallation:          {fault.GitHubBoundary, fault.Controller},
+		fault.GitHubInstallationRepositories: {fault.GitHubBoundary, fault.Controller},
 		fault.GitHubRepository:               {fault.GitHubBoundary, fault.Controller},
 		fault.GitHubRateLimit:                {fault.GitHubBoundary, fault.Controller},
 		fault.GitHubRepositoryLimit:          {fault.GitHubBoundary, fault.Controller},
@@ -114,7 +115,7 @@ func TestEveryPolicyOperationNamesItsRecipient(t *testing.T) {
 		fault.ReviewsAtCompletion:            {fault.GitHubBoundary, fault.Architect},
 		fault.BrokerRefusal:                  {fault.BrokerBoundary, fault.Controller},
 		fault.BrokerRoute:                    {fault.BrokerBoundary, fault.Controller},
-		fault.BrokerLogin:                    {fault.BrokerBoundary, fault.Log},
+		fault.BrokerLogin:                    {fault.BrokerBoundary, fault.Controller},
 		fault.BrokerEnroll:                   {fault.BrokerBoundary, fault.Controller},
 		fault.BrokerRevoke:                   {fault.BrokerBoundary, fault.Controller},
 		fault.BrokerProof:                    {fault.BrokerBoundary, fault.Log},
@@ -124,7 +125,7 @@ func TestEveryPolicyOperationNamesItsRecipient(t *testing.T) {
 		fault.BrokerRateLimit:                {fault.BrokerBoundary, fault.Log},
 		fault.BrokerTokenExpired:             {fault.BrokerBoundary, fault.Controller},
 		fault.BrokerRegistrar:                {fault.BrokerBoundary, fault.Controller},
-		fault.BrokerTradeOp:                  {fault.BrokerBoundary, fault.Log},
+		fault.BrokerTradeOp:                  {fault.BrokerBoundary, fault.Controller},
 		fault.BucketPackRead:                 {fault.BucketBoundary, fault.Log},
 		fault.BucketRead:                     {fault.BucketBoundary, fault.Log},
 		fault.BucketCreate:                   {fault.BucketBoundary, fault.Log},
@@ -202,6 +203,19 @@ func TestEveryPolicyOperationNamesItsRecipient(t *testing.T) {
 				t.Errorf("operation %s has an invalid or repeated error row: %+v", operation.Op, row)
 			}
 			seen[row.Input] = true
+		}
+		if operation.Op == fault.KubeResend {
+			for _, row := range []fault.KnownError{
+				{Input: "403 Forbidden", Class: fault.Permanent},
+				{Input: "404 NotFound", Class: fault.Gone},
+				{Input: "409 Conflict", Class: fault.Permanent},
+				{Input: "409 AlreadyExists", Class: fault.Permanent},
+				{Input: "422 Invalid", Class: fault.CallerFault},
+			} {
+				if !slices.Contains(operation.Known, row) {
+					t.Errorf("operation %s does not list %s as %s", operation.Op, row.Input, row.Class)
+				}
+			}
 		}
 	}
 	for op := range want {

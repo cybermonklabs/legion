@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
 # .github/actions/install-model-tools/install.sh [--java] <tools dir>
 #
-# The one installer of the tools tests/models/models.py runs: Quint and its Rust evaluator, and
-# with --java the Temurin JRE and Apalache's distribution, whose jar holds the TLC that
-# `quint verify --backend=tlc` runs. Each comes from its row of .github/ci-tools.yaml through
-# ci_tools_fetch, so CI (the action beside this script) and the command in a pod install the
-# same pinned bytes. Quint downloads its evaluator and Apalache with no checksum when it does not
-# find them, so this script puts both where Quint looks: $QUINT_HOME/rust-evaluator-v<version>
+# The action beside this script runs it in CI. To install the tools yourself, pass a directory of your choice.
+# tests/models/models.py uses the same pinned tools in a pod.
+# To install, use Linux (x86_64 or aarch64) with GNU coreutils, bash 4.2 or later, curl, tar, and Python 3 with PyYAML.
+# This script installs Quint and its Rust evaluator. With --java, it also installs the Temurin JRE and Apalache.
+# Each tool comes from its row of .github/ci-tools.yaml through ci_tools_fetch, which checks the pinned digest.
+# Quint downloads its evaluator and Apalache without checking a checksum when it cannot find them.
+# This script puts them where Quint looks: $QUINT_HOME/rust-evaluator-v<version>
 # and $QUINT_HOME/apalache-dist-<version>/apalache.
 #
 # Standard output holds only NAME=value lines (QUINT, QUINT_VERSION, QUINT_HOME,
 # QUINT_EVALUATOR_VERSION, and with --java JAVA_HOME and APALACHE_VERSION), so a caller can append
 # it to $GITHUB_ENV; every other line goes to standard error. A row already installed from the
-# same digest is not fetched again. Java is installed here and never run: it runs only in a CI job
-# or a build Job.
+# same digest is not fetched again. This script never runs Java.
 set -euo pipefail
 
 with_java=false
@@ -24,6 +24,29 @@ fi
 if [[ $# != 1 || -z ${1:-} || $1 == --* || $1 == *$'\n'* || $1 == *$'\r'* ]]; then
   printf 'Usage: %s [--java] <tools dir>\n' "$0" >&2
   exit 2
+fi
+
+if [[ $(uname -s) != Linux ]]; then
+  printf 'install-model-tools: Linux is required\n' >&2
+  exit 1
+fi
+if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 2) )); then
+  printf 'install-model-tools: bash 4.2 or later is required\n' >&2
+  exit 1
+fi
+
+missing=()
+for command_name in curl sha256sum tar python3; do
+  if ! command -v "$command_name" >/dev/null 2>&1; then
+    missing+=("$command_name")
+  fi
+done
+if command -v python3 >/dev/null 2>&1 && ! python3 -B -c 'import yaml' >/dev/null 2>&1; then
+  missing+=('PyYAML (python3 import yaml)')
+fi
+if [[ -n ${missing[0]-} ]]; then
+  printf 'install-model-tools: missing prerequisites: %s\n' "${missing[*]}" >&2
+  exit 1
 fi
 
 machine=$(uname -m)
@@ -46,6 +69,10 @@ esac
 apalache_row=apalache
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# Check and fetch from the same checkout manifest, not from the helper's test override.
+export CI_TOOLS_MANIFEST="$script_dir/../../ci-tools.yaml"
+python3 -B "$script_dir/quint_bundles.py" "$CI_TOOLS_MANIFEST"
+
 # shellcheck source=.github/scripts/ci-tools.sh
 source "$script_dir/../../scripts/ci-tools.sh"
 
@@ -60,10 +87,14 @@ install_row() (
   local digest marker stage payload fetch_status=0 line
   digest=$(ci_tools_digest "$row")
   marker=".ci-tools-$row"
-  if [[ -f "$dest/$marker" && $(<"$dest/$marker") == "$digest" && -x "$dest/$executable" &&
-        ( -z "$required_file" || -f "$dest/$required_file" ) ]]; then
-    printf 'install-model-tools: %s %s sha256 %s: existing-install, already installed; nothing to install\n' \
-      "$row" "$version" "$digest" >&2
+  complete_install() {
+    [[ -x "$1/$executable" && ( -z "$required_file" || -f "$1/$required_file" ) ]]
+  }
+  log_install() {
+    printf 'install-model-tools: %s %s sha256 %s: %s\n' "$row" "$version" "$digest" "$1" >&2
+  }
+  if [[ -f "$dest/$marker" && $(<"$dest/$marker") == "$digest" ]] && complete_install "$dest"; then
+    log_install 'existing-install, already installed; nothing to install'
     return 0
   fi
 
@@ -72,7 +103,7 @@ install_row() (
   trap 'rm -rf -- "$stage"' EXIT
   ci_tools_fetch "$row" "$stage/asset" > "$stage/fetch.log" 2>&1 || fetch_status=$?
   while IFS= read -r line; do
-    printf 'install-model-tools: %s %s sha256 %s: %s\n' "$row" "$version" "$digest" "$line" >&2
+    log_install "$line"
   done < "$stage/fetch.log"
   if (( fetch_status != 0 )); then
     return "$fetch_status"
@@ -80,25 +111,22 @@ install_row() (
 
   payload="$stage/payload"
   mkdir -- "$payload"
-  case "$row" in
-    quint | quint-aarch64)
-      install -m 0755 -- "$stage/asset" "$payload/quint"
-      ;;
-    *)
-      tar -xzf "$stage/asset" -C "$payload"
-      if [[ $row == temurin-jre || $row == temurin-jre-aarch64 ]]; then
-        local top=("$payload"/jdk-*-jre)
-        if [[ ${#top[@]} != 1 || ! -d ${top[0]} ]]; then
-          printf 'install-model-tools: %s %s sha256 %s: expected one JRE directory\n' "$row" "$version" "$digest" >&2
-          return 1
-        fi
-        payload=${top[0]}
+  if [[ $row == "$quint_row" ]]; then
+    chmod 0755 -- "$stage/asset"
+    mv -- "$stage/asset" "$payload/quint"
+  else
+    tar -xzf "$stage/asset" -C "$payload"
+    if [[ $row == "$jre_row" ]]; then
+      local top=("$payload"/jdk-*-jre)
+      if [[ ${#top[@]} != 1 || ! -d ${top[0]} ]]; then
+        log_install 'expected one JRE directory'
+        return 1
       fi
-      ;;
-  esac
-  if [[ ! -x "$payload/$executable" || ( -n "$required_file" && ! -f "$payload/$required_file" ) ]]; then
-    printf 'install-model-tools: %s %s sha256 %s: release asset is missing the expected files\n' \
-      "$row" "$version" "$digest" >&2
+      payload=${top[0]}
+    fi
+  fi
+  if ! complete_install "$payload"; then
+    log_install 'release asset is missing the expected files'
     return 1
   fi
   printf '%s\n' "$digest" > "$payload/$marker"
@@ -106,6 +134,9 @@ install_row() (
   mv -T -- "$payload" "$dest"
 )
 
+# Read rows in this shell so command substitutions and install_row inherit the cache.
+ci_tools_digest "$quint_row" >/dev/null
+ci_tools_digest "$evaluator_row" >/dev/null
 quint_version=$(ci_tools_field "$quint_row" version)
 evaluator_version=$(ci_tools_field "$evaluator_row" version)
 quint_dir="$tools_dir/quint-$quint_version"
@@ -113,6 +144,8 @@ install_row "$quint_row" "$quint_version" "$quint_dir" quint
 install_row "$evaluator_row" "$evaluator_version" "$quint_home/rust-evaluator-v$evaluator_version" quint_evaluator
 
 if [[ $with_java == true ]]; then
+  ci_tools_digest "$jre_row" >/dev/null
+  ci_tools_digest "$apalache_row" >/dev/null
   jre_version=$(ci_tools_field "$jre_row" version)
   apalache_version=$(ci_tools_field "$apalache_row" version)
   java_home="$tools_dir/jre-$jre_version"

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -72,6 +73,8 @@ type Source struct {
 	// token: the read calls it where GitHub answered the tarball read 401, a token GitHub no longer
 	// takes. Nil is a Token that holds nothing.
 	Forget func()
+	// TellRefusal queues a project notice for a permanent archive reply.
+	TellRefusal func(context.Context, *fault.Error)
 
 	mu    sync.Mutex
 	reads map[string]*tagRead
@@ -239,8 +242,12 @@ func (s *Source) read(ctx context.Context, tag string, bound time.Duration) (Ser
 		if strings.TrimSpace(body) != "" {
 			what += ": " + firstLine(body)
 		}
-		if forgot || fault.GitHub(fault.GitHubArchive, response.StatusCode, response.Header, text) == fault.Transient {
+		class = fault.GitHub(fault.GitHubArchive, response.StatusCode, response.Header, text)
+		if forgot || class == fault.Transient {
 			return Served{}, troubled(Cause(what, nil), nil)
+		}
+		if s.TellRefusal != nil && class == fault.Permanent {
+			s.TellRefusal(ctx, &fault.Error{Boundary: fault.GitHubBoundary, Op: fault.GitHubArchive, Class: class, Code: strconv.Itoa(response.StatusCode)})
 		}
 		return Served{}, refused(Cause(what, nil), nil)
 	}

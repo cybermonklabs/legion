@@ -69,7 +69,7 @@ func TestEachGitHubClientOfATreeRecordedBeforeItsTransferAddressesTheRepositoryG
 				t.Helper()
 				w := &workflowRuntime{tokens: roleTokens{}, repositories: repos, githubAPI: api, log: quietLogger(),
 					reviewAppLogin: "legion-reviewer[bot]"}
-				canWrite, err := w.readPermission(context.Background(), recorded, "a-writer")
+				canWrite, err := w.readPermission(context.Background(), recorded, "", "a-writer")
 				if err != nil {
 					t.Fatalf("read a-writer's permission: %v", err)
 				}

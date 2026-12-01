@@ -88,6 +88,8 @@ type Client struct {
 	HTTP      *http.Client
 	TokenFile string
 	Log       *slog.Logger
+	// TellRefusal records a permanent reply to a project operation, if configured.
+	TellRefusal func(context.Context, *fault.Error)
 
 	state       atomic.Pointer[loginState]
 	changed     chan struct{}
@@ -302,7 +304,7 @@ func (c *Client) tokenLogin(ctx context.Context) (*credential, error) {
 		return nil, &brokerUnavailableError{err: refusal(status, body, cut), asked: rateLimitWait(status, header, time.Now())}
 	}
 	if class != fault.NoFault {
-		return nil, refusal(status, body, cut)
+		return nil, c.operationRefused(ctx, fault.BrokerLogin, status, body, cut)
 	}
 	var answer struct {
 		CredentialID string    `json:"credential_id"`
@@ -508,7 +510,7 @@ func (b enrollmentBody) withoutNewFields() enrollmentBody {
 func refusesAnUnknownField(status int, raw []byte, cut bool) bool {
 	var api *APIError
 	return errors.As(refusal(status, raw, cut), &api) &&
-		fault.Broker(fault.BrokerEnroll, status, api.Code, api.Message) == fault.Transient
+		fault.BrokerEnrollUnknownField(status, api.Code, api.Message)
 }
 
 type enrollmentAnswer struct {
@@ -552,7 +554,7 @@ func (c *Client) Enroll(ctx context.Context, e PodEnrollment) (Enrollment, error
 		}
 	}
 	if fault.Broker(fault.BrokerEnroll, status, "", "") != fault.NoFault {
-		return Enrollment{}, refusal(status, raw, cut)
+		return Enrollment{}, c.operationRefused(ctx, fault.BrokerEnroll, status, raw, cut)
 	}
 	var answer enrollmentAnswer
 	if err := json.Unmarshal(raw, &answer); err != nil {
@@ -574,7 +576,34 @@ func (c *Client) Revoke(ctx context.Context, id string) error {
 	if class := fault.Broker(fault.BrokerRevoke, status, "", ""); class == fault.NoFault || class == fault.Gone {
 		return nil
 	}
-	return refusal(status, raw, cut)
+	return c.operationRefused(ctx, fault.BrokerRevoke, status, raw, cut)
+}
+
+func (c *Client) operationRefused(ctx context.Context, op fault.Op, status int, body []byte, cut bool) error {
+	err := refusal(status, body, cut)
+	var answer *APIError
+	if c.TellRefusal != nil && errors.As(err, &answer) {
+		class := fault.Broker(op, status, answer.Code, answer.Message)
+		// A fresh pod token or an upgraded broker still ends these waits.
+		switch op {
+		case fault.BrokerEnroll, fault.BrokerRegisterPodSession:
+			if answer.TokenExpired() || answer.RegistrarNotListed() {
+				return err
+			}
+		case fault.BrokerReleasePodSessions:
+			if answer.RouteUnserved() {
+				return err
+			}
+		}
+		if class == fault.Permanent {
+			code := answer.Code
+			if code == "" {
+				code = strconv.Itoa(status)
+			}
+			c.TellRefusal(ctx, &fault.Error{Boundary: fault.BrokerBoundary, Op: op, Class: class, Code: code, Err: err})
+		}
+	}
+	return err
 }
 
 // CarriedEnrollment is one enrollment POST /v1/enrollments/carried answers: a pod enrollment this
@@ -629,7 +658,7 @@ func (c *Client) Carried(ctx context.Context, sessionIDs []string) ([]CarriedEnr
 		return nil, err
 	}
 	if fault.Broker(fault.BrokerRead, status, "", "") != fault.NoFault {
-		return nil, refusal(status, raw, cut)
+		return nil, c.operationRefused(ctx, fault.BrokerRead, status, raw, cut)
 	}
 	if cut {
 		return nil, &CarriedAnswerTooLargeError{Limit: carriedAnswerBytes}
@@ -692,7 +721,7 @@ func (c *Client) RegisterPodSession(ctx context.Context, podUID, podToken, sessi
 		return time.Time{}, err
 	}
 	if fault.Broker(fault.BrokerRegisterPodSession, status, "", "") != fault.NoFault {
-		return time.Time{}, refusal(status, raw, cut)
+		return time.Time{}, c.operationRefused(ctx, fault.BrokerRegisterPodSession, status, raw, cut)
 	}
 	var answer struct {
 		PodUID     string    `json:"pod_uid"`
@@ -822,7 +851,7 @@ func (c *Client) ReleasePodSessions(ctx context.Context, names []string) error {
 		return err
 	}
 	if fault.Broker(fault.BrokerReleasePodSessions, status, "", "") != fault.NoFault {
-		return refusal(status, raw, cut)
+		return c.operationRefused(ctx, fault.BrokerReleasePodSessions, status, raw, cut)
 	}
 	var answer struct {
 		Sessions *int `json:"sessions"`

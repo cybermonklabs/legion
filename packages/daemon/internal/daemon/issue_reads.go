@@ -124,6 +124,7 @@ func (w *workflowRuntime) issuePullRequest(ctx context.Context, key string) (*re
 	pull, found, err := w.openPullRequestOn(read, issue.GitHubRepo, branch)
 	cancel()
 	if err != nil {
+		w.tellGitHubRefusal(ctx, key, err)
 		return nil, fmt.Errorf("list the open pull requests of %s on %s: %w", issue.GitHubRepo, branch, err)
 	}
 	if !found {

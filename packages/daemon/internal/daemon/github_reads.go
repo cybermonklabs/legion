@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -186,6 +187,7 @@ func (w *workflowRuntime) readPullRequest(ctx context.Context, pr record.PullReq
 	if err != nil {
 		return githubrest.Client{}, githubPullRequest{}, fmt.Errorf("mint the implement App token for %s: %w", repository.Owner(), err)
 	}
+	github = github.WithRefusals(fault.GitHubREST, w.boundaryRefusals(pr.Issue))
 	var pull githubPullRequest
 	if err := github.WithETags(w.etags).Get(ctx, fmt.Sprintf("/pulls/%d", pr.Number), &pull); err != nil {
 		return githubrest.Client{}, githubPullRequest{}, err

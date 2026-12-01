@@ -943,8 +943,10 @@ plugins and the workspace packages they inline, the Claude Code plugin, whose so
 the plugin stage builds into the image's dist/ and legion/ with the .bun-version that
 build is pinned to, the skills and the prepack that stages them); the Go workspace; packages/envoy, copied whole for its agent-secrets
 binary but for packages/envoy/infra, which the .dockerignore drops, so each of its
-top-level directories but infra is named; the scripts that write the image's
-third-party notices; the Oh My Pi pin; and the context's .dockerignore. Then a `!`
+top-level directories but infra is named, including `packages/envoy/modelreplay/**`:
+the worker Dockerfile copies the replay package's non-test files with the rest of
+the Envoy module into its Go source stage. The filter also names the scripts that
+write the image's third-party notices, the Oh My Pi pin and the context's .dockerignore. Then a `!`
 pattern for each .dockerignore line that drops part of those packages, of
 packages/envoy or of skills/, which the step's some-with-excludes reads as an
 exclusion, so a pull request touching only files the build does not read builds no
@@ -1014,8 +1016,9 @@ ci_job_reads.py's reads for this gate: its rules read every
 workflow of it - ci_workflow_rules.check_one_merge_group_workflow refuses any but
 this one that runs on merge_group, check_cache_round_trip holds every workflow's
 restore of a family a fill workflow fills (ci-caches.yaml, ci-caches-changes.yaml) to
-the fill's key, and ci_only_documents reads them all to find the files only this one
-calls - and a rule that reads a
+the fill's key, ci_only_documents reads them all to find the files only this one
+calls, and ci_report_rule.check_report_steps holds a job of any of them that runs
+the results action to its list of go test lines - and a rule that reads a
 workflow has to run on the change that adds or edits one, which a list of the
 names already there cannot select.
 
@@ -3322,6 +3325,12 @@ matrix and the integration suite, all against this job's Postgres. Its format, g
 build and pack steps are envoy-go-build's, and its shell-script tests envoy-go-checks'. The unit
 step runs in legs by area, beside a job of the other steps
 ([below](#why-envoys-go-tests-run-in-legs)).
+
+## Why envoy-go leg 5 installs Quint
+
+Leg 5 runs `internal/modelreplay`, which checks that a Go counter agrees with traces from the pinned Quint and its Rust evaluator.
+The install step runs only in leg 5 and does not install Java.
+If the package moves to another leg without the install step, the test fails when it cannot find Quint.
 
 ## Why envoy's Go tests run in legs
 

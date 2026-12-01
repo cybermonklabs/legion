@@ -54,6 +54,56 @@ func httpReads(info *types.Info, n ast.Node) []boundaryRead {
 	return reads
 }
 
+const dispatchPath = daemonModule + "/internal/dispatch"
+
+// rememberDispatchResponseCode records the local receiving the second result
+// of DispatchResponse. Carrying that result isn't a decision; comparing it is.
+func rememberDispatchResponseCode(info *types.Info, n ast.Node, codes map[types.Object]bool) {
+	var code *ast.Ident
+	var rhs []ast.Expr
+	switch n := n.(type) {
+	case *ast.AssignStmt:
+		if len(n.Lhs) == 3 {
+			code, _ = ast.Unparen(n.Lhs[1]).(*ast.Ident)
+			rhs = n.Rhs
+		}
+	case *ast.ValueSpec:
+		if len(n.Names) == 3 {
+			code, rhs = n.Names[1], n.Values
+		}
+	}
+	if code == nil || code.Name == "_" || len(rhs) != 1 {
+		return
+	}
+	call, ok := ast.Unparen(rhs[0]).(*ast.CallExpr)
+	if !ok {
+		return
+	}
+	fn, ok := objectOf(info, call.Fun).(*types.Func)
+	if ok && isFunc(fn, dispatchPath, "DispatchResponse") {
+		if recv := fn.Signature().Recv(); recv != nil && pointsTo(recv.Type(), dispatchPath, "Error") {
+			codes[info.ObjectOf(code)] = true
+		}
+	}
+}
+
+func dispatchCodeReads(info *types.Info, n ast.Node, codes map[types.Object]bool) []boundaryRead {
+	var reads []boundaryRead
+	for _, operand := range comparedOperands(n) {
+		switch x := boundaryOperand(info, operand).(type) {
+		case *ast.SelectorExpr:
+			if x.Sel.Name == "Code" && fieldOf(info, x, dispatchPath, "Error") {
+				reads = append(reads, boundaryRead{x.Sel.Pos(), "dispatch.Error.Code"})
+			}
+		case *ast.Ident:
+			if codes[info.Uses[x]] {
+				reads = append(reads, boundaryRead{x.Pos(), "dispatch.Error.DispatchResponse code"})
+			}
+		}
+	}
+	return reads
+}
+
 // HTTP's status type is shared. These packages (or files in a package that
 // calls several systems) own the named clients. Unknown clients are still
 // checked, with "daemon API" as the label. claimstart compares the handler's

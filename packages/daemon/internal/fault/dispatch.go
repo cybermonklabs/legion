@@ -90,6 +90,14 @@ const (
 
 func DispatchAccepted(status int) bool { return accepted(status) }
 
+// FormatDispatchError keeps the message alone when the wire answer has no code.
+func FormatDispatchError(code, message string) string {
+	if code == "" {
+		return message
+	}
+	return code + ": " + message
+}
+
 // Dispatch sorts the same refusal differently for each operation. In
 // particular, a route missing during rollout must not discard a publication
 // that will succeed once the new Dispatch starts answering.
@@ -231,9 +239,9 @@ func dispatchOperations() []Operation {
 		{DispatchBoundary, DispatchRoleHolders, Architect, []KnownError{{"404 ISSUE_NOT_FOUND or a coded 400", Permanent}, {"codeless 400 or router 404", Transient}}},
 		{DispatchBoundary, DispatchRecord, Architect, record},
 		{DispatchBoundary, DispatchPlan, Architect, record},
-		{DispatchBoundary, DispatchReach, Log, append([]KnownError{{"TLS configuration", Permanent}, {"no answer", Transient}}, write...)},
-		{DispatchBoundary, DispatchCatchUp, Log, []KnownError{{"outage", Transient}, {"other HTTP refusal", Permanent}}},
-		{DispatchBoundary, DispatchTransport, Log, []KnownError{{"TLS configuration", Permanent}}},
+		{DispatchBoundary, DispatchReach, Controller, append([]KnownError{{"TLS configuration", Permanent}, {"no answer", Transient}}, write...)},
+		{DispatchBoundary, DispatchCatchUp, Architect, []KnownError{{"outage", Transient}, {"other HTTP refusal", Permanent}}},
+		{DispatchBoundary, DispatchTransport, Controller, []KnownError{{"TLS configuration", Permanent}}},
 		{DispatchBoundary, DispatchRead, Architect, []KnownError{{"404", Gone}}},
 		{DispatchBoundary, DispatchHandoff, Architect, []KnownError{{"404 or final refusal", Gone}}},
 		{DispatchBoundary, DispatchRoute, Architect, []KnownError{{"router 404", Gone}}},

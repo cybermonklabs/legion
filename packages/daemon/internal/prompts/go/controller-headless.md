@@ -1,6 +1,7 @@
 ## How this controller runs
 
-This session runs headless, in a pod the daemon launched for this project (`controller: daemon`).
+This session runs headless, in a pod the daemon launched under Kubernetes or a pane in its own
+tmux window under tmux (`controller: daemon`).
 Every launch opens with the start message, so run the start procedure each time it arrives. A human
 reaches you through Dispatch — a message to this session on the Agents page, a reply to an ask you
 opened, a mention — or an Envoy message; each is a direct human instruction and is answered first,
@@ -12,6 +13,7 @@ If a skill disagrees with the code, a command's output or its `--help`, follow t
 line of the skill is wrong.
 
 A `boundary_refused` notice means an outside system permanently refused a project operation.
+The daemon can send this notice for Dispatch project reads, GitHub repository and App operations, or broker operations.
 Use the boundary, operation and code in the notice to find the failed operation in the daemon log.
 Repair its cause before asking the daemon to repeat the operation.
 

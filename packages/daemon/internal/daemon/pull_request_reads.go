@@ -253,6 +253,7 @@ func (w *workflowRuntime) readWholeAnswer(ctx context.Context, pr record.PullReq
 	node, answered := got.answers[pr.Number]
 	switch {
 	case err != nil:
+		w.tellGitHubRefusal(ctx, pr.Issue, err)
 		w.log.Warn("github: could not read the head's whole answer", "repo", pr.Repo, "pullRequest", pr.Number, "head", rest.Head.SHA, "error", err)
 		return unread, readAt
 	case !answered || node.HeadRefOid != rest.Head.SHA:

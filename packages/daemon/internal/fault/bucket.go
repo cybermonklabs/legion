@@ -33,6 +33,10 @@ func Bucket(op Op, status int) Class {
 	switch op {
 	case BucketPackRead:
 		return BucketPackManifest(status, false)
+	case BucketRead:
+		if httpoutage.Is(status) {
+			return Transient
+		}
 	case BucketCreate:
 		// Another uploader satisfied the precondition first; read its object.
 		if status == http.StatusPreconditionFailed {
@@ -68,7 +72,7 @@ func BucketPackManifest(status int, metadata bool) Class {
 func bucketOperations() []Operation {
 	return []Operation{
 		{BucketBoundary, BucketPackRead, Log, []KnownError{{"unmarked 404", Gone}, {"outage", Transient}, {"marked 404 or another non-200 answer", Permanent}}},
-		{BucketBoundary, BucketRead, Log, []KnownError{{"non-200 answer", Permanent}}},
+		{BucketBoundary, BucketRead, Log, []KnownError{{"outage", Transient}, {"other non-200 answer", Permanent}}},
 		{BucketBoundary, BucketCreate, Log, []KnownError{{"412", CallerFault}}},
 		{BucketBoundary, BucketCacheIdentity, Log, []KnownError{{"401", CallerFault}}},
 	}

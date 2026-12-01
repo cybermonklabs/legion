@@ -299,12 +299,14 @@ func (w *workflowRuntime) catchUpWithRetries(ctx context.Context, root catchUpRo
 		err := w.catchUpRoot(attemptCtx, root)
 		cancel()
 		refusal, answered := dispatchAnswered(err)
+		transport := fault.Dispatch(fault.DispatchTransport, err)
 		switch {
 		case ctx.Err() != nil:
 			return ctx.Err()
 		case err == nil:
 			return nil
-		case fault.Dispatch(fault.DispatchTransport, err).Class == fault.Permanent:
+		case transport.Class == fault.Permanent:
+			w.tellRefusal(ctx, w.dispatchProject, transport)
 			return err
 		case answered && fault.Dispatch(fault.DispatchCatchUp, refusal).Class == fault.Transient && attempt < catchUpAttempts:
 			w.log.Warn("boot catch-up reads a root again after Dispatch refused it", "issue", root.issue.Key, "attempt", attempt, "error", err)
@@ -315,6 +317,7 @@ func (w *workflowRuntime) catchUpWithRetries(ctx context.Context, root catchUpRo
 			}
 			continue
 		case answered:
+			w.tellRefusal(ctx, root.issue.Key, fault.Dispatch(fault.DispatchCatchUp, refusal))
 			w.log.Error("boot catch-up skipped a root Dispatch keeps refusing; its live events still reach it", "issue", root.issue.Key,
 				"status", refusal.Status, "attempts", attempt, "error", err)
 			return w.finishCatchUp(ctx, root, 0)

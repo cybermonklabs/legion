@@ -108,16 +108,24 @@ func pagedClient() *http.Client {
 // again in the same scope keeps the answers kept before it. A client with no Scope sends every GET
 // whole, ETags or not, since nothing would keep its answers apart from another client's.
 type Client struct {
-	Token string
-	API   string
-	Scope string
-	ETags *ETags
+	Token       string
+	API         string
+	Scope       string
+	ETags       *ETags
+	refusalOp   fault.Op
+	tellRefusal func(context.Context, *fault.Error)
 }
 
 // WithETags is the client with every GET conditional on what etags kept for its Scope
 // (Client.ETags), which a client with no Scope ignores.
 func (c Client) WithETags(etags *ETags) Client {
 	c.ETags = etags
+	return c
+}
+
+// WithRefusals supplies the operation and the recipient's writer without changing the reply.
+func (c Client) WithRefusals(op fault.Op, tell func(context.Context, *fault.Error)) Client {
+	c.refusalOp, c.tellRefusal = op, tell
 	return c
 }
 
@@ -410,7 +418,13 @@ func (c Client) exchange(ctx context.Context, through *http.Client, method, targ
 		return kept.next, "", response.Header, json.Unmarshal(kept.body, into)
 	}
 	if fault.GitHub(fault.GitHubREST, response.StatusCode, nil, "") != fault.NoFault {
-		return "", "", response.Header, c.refusal(method, request.URL, response, answer)
+		refusal := c.refusal(method, request.URL, response, answer)
+		if c.tellRefusal != nil {
+			if failure := refusal.Fault(c.refusalOp); failure.Class == fault.Permanent {
+				c.tellRefusal(ctx, failure)
+			}
+		}
+		return "", "", response.Header, refusal
 	}
 	next = nextPage(response.Header.Get("Link"))
 	if conditional {
@@ -594,4 +608,13 @@ func limitHeaders(headers http.Header) LimitHeaders {
 
 func (a *Answer) Error() string {
 	return fmt.Sprintf("GitHub answered %s %s with %d: %s", a.Method, a.Path, a.Status, a.Body)
+}
+
+// Fault classifies the answer for the operation that made the request.
+func (a *Answer) Fault(op fault.Op) *fault.Error {
+	class := fault.GitHub(op, a.Status, nil, a.Body)
+	if a.RateLimited {
+		class = fault.Transient
+	}
+	return &fault.Error{Boundary: fault.GitHubBoundary, Op: op, Class: class, Code: strconv.Itoa(a.Status), Err: a}
 }

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/steprecord"
 	"google.golang.org/api/googleapi"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -104,10 +105,10 @@ func TestTheDispatchPolicySortsEachAnswerItsFixturesHold(t *testing.T) {
 		{fault.DispatchStatus, 400, "INVALID_JSON", `unknown field "expected_sequence"`, fault.Transient},
 		{fault.DispatchStatus, 400, "INVALID_JSON", `unknown field "other"`, fault.Permanent},
 		{fault.DispatchStatus, 401, "UNAUTHORIZED", "denied", fault.Transient},
-		{fault.DispatchRecord, 403, "STEP_WRITER", "denied", fault.Permanent},
-		{fault.DispatchStatus, 403, "STEP_WRITER", "denied", fault.Transient},
-		{fault.DispatchRecord, 409, "STEP_OTHER_ISSUE", "wrong issue", fault.Permanent},
-		{fault.DispatchRecord, 409, "PLAN_OTHER_ISSUE", "wrong issue", fault.Permanent},
+		{fault.DispatchRecord, 403, steprecord.CodeWriter, "denied", fault.Permanent},
+		{fault.DispatchStatus, 403, steprecord.CodeWriter, "denied", fault.Transient},
+		{fault.DispatchRecord, 409, steprecord.CodeOtherIssue, "wrong issue", fault.Permanent},
+		{fault.DispatchRecord, 409, steprecord.CodePlanOtherIssue, "wrong issue", fault.Permanent},
 		{fault.DispatchDesignGates, 404, "NOT_FOUND", "no route for PUT", fault.Transient},
 		{fault.DispatchRoute, 404, "NOT_FOUND", "no route for PUT", fault.Gone},
 		{fault.DispatchRoute, 404, "NOT_FOUND", "no such document version", fault.Transient},

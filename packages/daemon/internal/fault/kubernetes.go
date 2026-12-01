@@ -2,6 +2,7 @@ package fault
 
 import (
 	"errors"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -131,9 +132,12 @@ func Kubernetes(op Op, err error) Error {
 // answer, but not for its own deadline or a connection that never reached it.
 // APF's TooManyRequests is what reaches us after client-go's Retry-After
 // retries. An internal error can come from etcd's throttle. If the answer
-// names no reason, use its HTTP code (408, 429, or 500 and up). In particular,
-// client-go assigns no reason to a 408 from a proxy. An admission webhook
-// denial is a refusal regardless of the reason or code.
+// names no reason, 408, 429, and 500 and above count as outages. A proxy's
+// 408 can reach client-go without a reason. The launch does not resend a
+// 403 (Forbidden), 404 (NotFound), 409 (Conflict or AlreadyExists), or
+// 422 (Invalid). The caller can decide from a fresh read, for example
+// after a create finds the name taken or a patch fails its fence.
+// An admission webhook denial is a refusal regardless of the reason or code.
 func kubernetesResend(err error) (Class, string) {
 	var status apierrors.APIStatus
 	if !errors.As(err, &status) {
@@ -143,14 +147,32 @@ func kubernetesResend(err error) (Class, string) {
 	if strings.Contains(s.Message, "denied the request") {
 		return Permanent, "admission_denied"
 	}
-	switch s.Reason {
-	case metav1.StatusReasonTooManyRequests, metav1.StatusReasonInternalError,
-		metav1.StatusReasonServerTimeout, metav1.StatusReasonTimeout, metav1.StatusReasonServiceUnavailable:
-		return Transient, string(s.Reason)
-	case metav1.StatusReasonUnknown:
+	reason := s.Reason
+	if reason == metav1.StatusReasonUnknown {
 		if httpoutage.Is(int(s.Code)) {
 			return Transient, strconv.Itoa(int(s.Code))
 		}
+		switch s.Code {
+		case http.StatusForbidden:
+			reason = metav1.StatusReasonForbidden
+		case http.StatusNotFound:
+			reason = metav1.StatusReasonNotFound
+		case http.StatusConflict:
+			reason = metav1.StatusReasonConflict
+		case http.StatusUnprocessableEntity:
+			reason = metav1.StatusReasonInvalid
+		}
+	}
+	switch reason {
+	case metav1.StatusReasonTooManyRequests, metav1.StatusReasonInternalError,
+		metav1.StatusReasonServerTimeout, metav1.StatusReasonTimeout, metav1.StatusReasonServiceUnavailable:
+		return Transient, string(reason)
+	case metav1.StatusReasonForbidden, metav1.StatusReasonConflict, metav1.StatusReasonAlreadyExists:
+		return Permanent, string(reason)
+	case metav1.StatusReasonNotFound:
+		return Gone, string(reason)
+	case metav1.StatusReasonInvalid:
+		return CallerFault, string(reason)
 	}
 	return Transient, UnknownCode
 }
@@ -163,6 +185,11 @@ func kubernetesOperations() []Operation {
 				{"admission_denied", Permanent},
 				{"TooManyRequests, InternalError, ServerTimeout, Timeout, ServiceUnavailable", Transient},
 				{"408, 429 or 500 and above without a reason", Transient},
+				{"403 Forbidden", Permanent},
+				{"404 NotFound", Gone},
+				{"409 Conflict", Permanent},
+				{"409 AlreadyExists", Permanent},
+				{"422 Invalid", CallerFault},
 			}
 			break
 		}

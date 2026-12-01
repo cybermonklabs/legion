@@ -26,11 +26,11 @@ func TestTheKubernetesPolicySortsEachStatusItsFixturesHold(t *testing.T) {
 		code  string
 	}
 	want := map[string][]result{
-		"forbidden":           {{fault.KubeGetCRD, fault.Permanent, "Forbidden"}, {fault.KubeGetControllerDeployment, fault.Permanent, "Forbidden"}, {fault.KubeProbeCreate, fault.Permanent, "Forbidden"}, {fault.KubeResend, fault.Transient, "unknown"}},
-		"not-found":           {{fault.KubeSandboxGet, fault.Gone, "NotFound"}, {fault.KubeSandboxDelete, fault.Gone, "NotFound"}, {fault.KubePodGet, fault.Gone, "NotFound"}, {fault.KubeSecretGet, fault.Gone, "NotFound"}, {fault.KubeSecretDelete, fault.Gone, "NotFound"}, {fault.KubeProbeCreate, fault.Permanent, "NotFound"}, {fault.KubeProbeGet, fault.Transient, "unknown"}, {fault.KubeProbeDelete, fault.Gone, "NotFound"}, {fault.KubeProbePodLog, fault.Transient, "unknown"}, {fault.KubeResend, fault.Transient, "unknown"}},
+		"forbidden":           {{fault.KubeGetCRD, fault.Permanent, "Forbidden"}, {fault.KubeGetControllerDeployment, fault.Permanent, "Forbidden"}, {fault.KubeProbeCreate, fault.Permanent, "Forbidden"}, {fault.KubeResend, fault.Permanent, "Forbidden"}},
+		"not-found":           {{fault.KubeSandboxGet, fault.Gone, "NotFound"}, {fault.KubeSandboxDelete, fault.Gone, "NotFound"}, {fault.KubePodGet, fault.Gone, "NotFound"}, {fault.KubeSecretGet, fault.Gone, "NotFound"}, {fault.KubeSecretDelete, fault.Gone, "NotFound"}, {fault.KubeProbeCreate, fault.Permanent, "NotFound"}, {fault.KubeProbeGet, fault.Transient, "unknown"}, {fault.KubeProbeDelete, fault.Gone, "NotFound"}, {fault.KubeProbePodLog, fault.Transient, "unknown"}, {fault.KubeResend, fault.Gone, "NotFound"}},
 		"expired":             {{fault.KubeWatch, fault.Transient, "Expired"}, {fault.KubeResend, fault.Transient, "unknown"}},
-		"already-exists":      {{fault.KubeSandboxCreate, fault.Transient, "AlreadyExists"}, {fault.KubeSecretCreate, fault.Transient, "AlreadyExists"}, {fault.KubeSecretUpsert, fault.Transient, "AlreadyExists"}, {fault.KubeProbeCreate, fault.Transient, "AlreadyExists"}, {fault.KubeResend, fault.Transient, "unknown"}},
-		"invalid":             {{fault.KubeSandboxCreate, fault.CallerFault, "Invalid"}, {fault.KubeSandboxPatch, fault.Transient, "Invalid"}, {fault.KubeProbeCreate, fault.Permanent, "Invalid"}, {fault.KubeResend, fault.Transient, "unknown"}},
+		"already-exists":      {{fault.KubeSandboxCreate, fault.Transient, "AlreadyExists"}, {fault.KubeSecretCreate, fault.Transient, "AlreadyExists"}, {fault.KubeSecretUpsert, fault.Transient, "AlreadyExists"}, {fault.KubeProbeCreate, fault.Transient, "AlreadyExists"}, {fault.KubeResend, fault.Permanent, "AlreadyExists"}},
+		"invalid":             {{fault.KubeSandboxCreate, fault.CallerFault, "Invalid"}, {fault.KubeSandboxPatch, fault.Transient, "Invalid"}, {fault.KubeProbeCreate, fault.Permanent, "Invalid"}, {fault.KubeResend, fault.CallerFault, "Invalid"}},
 		"too-many-requests":   {{fault.KubeResend, fault.Transient, "TooManyRequests"}},
 		"internal-error":      {{fault.KubeResend, fault.Transient, "InternalError"}},
 		"service-unavailable": {{fault.KubeResend, fault.Transient, "ServiceUnavailable"}},
@@ -87,17 +87,21 @@ func TestTheKubernetesPolicySortsEachStatusItsFixturesHold(t *testing.T) {
 		{"server timeout", apierrors.NewServerTimeout(resource, "patch", 1), fault.Transient, "ServerTimeout"},
 		{"502 without reason", status(502, "", ""), fault.Transient, "502"},
 		{"wrapped 500", fmt.Errorf("outside: %w", apierrors.NewInternalError(errors.New("etcd leader changed"))), fault.Transient, "InternalError"},
-		{"409 conflict", apierrors.NewConflict(resource, "s", errors.New("modified")), fault.Transient, "unknown"},
+		{"409 conflict", apierrors.NewConflict(resource, "s", errors.New("modified")), fault.Permanent, "Conflict"},
 		{"client timeout", fmt.Errorf("client stopped: %w", context.DeadlineExceeded), fault.Transient, "unknown"},
 		{"connection refused", errors.New("dial tcp 192.0.2.1:443: connect: connection refused"), fault.Transient, "unknown"},
 		{"no error", nil, 0, ""},
 		{"500 without reason", status(500, "", ""), fault.Transient, "500"},
 		{"408 without reason", status(408, "", ""), fault.Transient, "408"},
 		{"400 without reason", status(400, "", ""), fault.Transient, "unknown"},
+		{"403 without reason", status(403, "", ""), fault.Permanent, "Forbidden"},
+		{"404 without reason", status(404, "", ""), fault.Gone, "NotFound"},
+		{"409 without reason", status(409, "", ""), fault.Permanent, "Conflict"},
+		{"422 without reason", status(422, "", ""), fault.CallerFault, "Invalid"},
 		{"webhook forbidden with 500", status(500, metav1.StatusReasonForbidden, denial), fault.Permanent, "admission_denied"},
 		{"webhook denial without reason", status(500, "", denial), fault.Permanent, "admission_denied"},
 		{"webhook denial with busy reason", status(429, metav1.StatusReasonTooManyRequests, denial), fault.Permanent, "admission_denied"},
-		{"409 with throttle text", apierrors.NewConflict(resource, "s", errors.New(etcdThrottle)), fault.Transient, "unknown"},
+		{"409 with throttle text", apierrors.NewConflict(resource, "s", errors.New(etcdThrottle)), fault.Permanent, "Conflict"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			got := fault.Kubernetes(fault.KubeResend, row.err)

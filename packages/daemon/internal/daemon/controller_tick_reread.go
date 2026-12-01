@@ -178,7 +178,7 @@ func (w *workflowRuntime) waitedOn(ctx context.Context) ([]string, []string, err
 // time instead, as it reads them where no parent stands.
 func (w *workflowRuntime) readObserved(ctx context.Context, keys, parents []string) []intake.IssueStatus {
 	if len(keys) > blockerReadFanout {
-		summaries, err := w.dispatch.ListIssues(ctx, w.dispatchProject, nil)
+		summaries, err := w.listProjectIssues(ctx)
 		if err != nil {
 			w.log.Warn("the controller tick's re-read of the project's issues failed", "blockers", len(keys), "error", err)
 			return nil
@@ -216,7 +216,7 @@ func (w *workflowRuntime) readObserved(ctx context.Context, keys, parents []stri
 			observed = append(observed, status)
 		}
 	}
-	summaries, err := w.dispatch.ListIssues(ctx, w.dispatchProject, nil)
+	summaries, err := w.listProjectIssues(ctx)
 	if err != nil {
 		w.log.Warn("the controller tick's read of the children of the issues whose phases have started failed", "parents", len(parents), "error", err)
 		for _, key := range keys {

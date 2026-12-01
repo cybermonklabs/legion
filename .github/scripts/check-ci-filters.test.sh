@@ -39,9 +39,11 @@
 # writes it, every output of the changes job must name that step and a filter the gates declare
 # (but for the list of matched filters, held to its one value), a step reading its filter out of
 # that list must read it in its one shape and is the gate on that filter, a hand-written read that
-# matches no file is refused, and every spec file the `references)` arm of
+# matches no file is refused, every spec file the `references)` arm of
 # .github/scripts/dispatch-browser-shard-suite.sh lists in lane_files must be one the
-# dispatch_references filter matches. A script's go command is read under every step of each job
+# dispatch_references filter matches, and a job of any workflow that runs the results action must
+# run go test only as a line of the report rule's list.
+# A script's go command is read under every step of each job
 # that may run it, a workflow several jobs of ci.yaml call runs each job of it named for a caller
 # under that caller alone and reads its other jobs under every caller whose filter is not
 # EXCLUDED, every gated step that names a declared script must have a Run that cites it in a gate
@@ -55,7 +57,8 @@
 # filters in .github/ci-gates, a //ci:reads line in the one test that reads outside its package, a
 # root package.json with one workspace, and a ci_job_reads.py that loads them - and symlinks the
 # real script, its engine (ci_filter_coverage.py), the loader of the gates and the //ci: lines
-# (ci_filter_sources.py), the rules of ci.yaml it runs (ci_workflow_rules.py), the path model they
+# (ci_filter_sources.py), the rules of ci.yaml it runs (ci_workflow_rules.py), the report rule
+# (ci_report_rule.py), the path model they
 # import (workflow_paths.py), the generation's fail-open wrapper (ci-filters-generate.sh) and the
 # fetch it takes a base it lacks through (fetch-depth-if-shallow.sh) into it,
 # so the code under test is the code CI runs. It needs go and a python3 with PyYAML.
@@ -282,8 +285,8 @@ fixture() {
   fi
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/ci-gates" "$root/mod/cmd/app" \
     "$root/mod/lib" "$root/mod/other" "$root/fixtures" "$root/docs" "$root/packages/widget"
-  for linked in check-ci-filters.sh ci_filter_coverage.py ci_filter_sources.py ci_workflow_rules.py workflow_paths.py \
-    go_build_tags.py ci-filters-generate.sh fetch-depth-if-shallow.sh ci_ts_listing.py audited_scripts.py; do
+  for linked in check-ci-filters.sh ci_filter_coverage.py ci_filter_sources.py ci_workflow_rules.py ci_report_rule.py \
+    workflow_paths.py go_build_tags.py ci-filters-generate.sh fetch-depth-if-shallow.sh ci_ts_listing.py audited_scripts.py; do
     ln -s "$script_dir/$linked" "$root/.github/scripts/$linked"
   done
   printf 'PROGRAMS = []\nBUNDLES = []\nLISTED = []\n' > "$root/.github/scripts/ci_ts_programs.py"
@@ -6270,6 +6273,75 @@ mv "$root/.github/workflows/scan.yaml" "$root/.github/workflows/scan.yml"
 run_check "$root"
 check "and reads the .yml spelling GitHub reads too" \
   "$(contains "$out" "::error file=.github/workflows/scan.yml::")"
+
+echo "case: a job that runs the results action runs go test only as a line of the report rule's list"
+# go test -json runs the test binary with -test.v=test2json, whose frame lines carry a mark, and a
+# -v replaces it, so a test could print a line that reads as its own pass. So a job that runs the
+# results action runs go test only as a line of ci_report_rule.py's REPORT_FORMS, whole and word
+# for word. A job that does not run the action is not read, whatever it runs.
+root=$(fixture report-forms)
+cat > "$root/.github/workflows/results.yaml" <<'YAML'
+name: Results
+on: push
+jobs:
+  go-checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Run the tests the checks name
+        run: |
+          set -o pipefail
+          # A comment that says go test -v is no command.
+          status=0
+          for dir in mod; do
+            names=TestA
+            go -C "$dir" test -json -count=1 -run "^($names)\$" . | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" | jq -rj 'select(.Action=="output") | .Output' || status=1
+          done
+          exit "$status"
+      - uses: ./.github/actions/dispatch-results
+        with:
+          report: ${{ runner.temp }}/spec-report/report.jsonl
+          project: ACME
+  no-report:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: go test -json -v ./mod/... | xargs echo
+YAML
+command='go -C "$dir" test -json -count=1 -run "^($names)\$" .'
+tail=' | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" | jq -rj '"'"'select(.Action=="output") | .Output'"'"' || status=1'
+list="may run go test with: \`$command$tail\`"
+run_check "$root"
+check "passes with the listed line, a comment, and a job that does not run the action and passes -v" \
+  "$(is "$status" 0)"
+check "and says what it read" \
+  "$(contains "$out" '^report: ./.github/actions/dispatch-results: run by 1 job(s), which run 1 listed go test line(s)$')"
+check "and reads nothing of the job that does not run the action" "$(is "$(has "$out" "job no-report")" false)"
+# The listed line changed: a -v before the package or after it, a -test.v after -args, and a go
+# test that is not on the list. Each is refused, naming the line and the list.
+for row in 'go -C "$dir" test -json -count=1 -v -run "^($names)\$" .' \
+  'go -C "$dir" test -json -count=1 -run "^($names)\$" . -v' \
+  'go -C "$dir" test -json -count=1 -run "^($names)\$" . -args -test.v=true' \
+  'go test -json -count=1 ./mod/...'; do
+  replace "$root/.github/workflows/results.yaml" "$command$tail" "$row$tail"
+  run_check "$root"
+  check "fails with $row" "$(is "$status" 1)"
+  check "naming the line and the list" \
+    "$(has "$out" "::error file=.github/workflows/results.yaml::.github/workflows/results.yaml job go-checks step \"Run the tests the checks name\" runs \`$row$tail\`, which is not on the list of lines a job that runs ./.github/actions/dispatch-results $list")"
+  replace "$root/.github/workflows/results.yaml" "$row$tail" "$command$tail"
+done
+# A second go test beside the listed line is refused too: the job runs go test only as a line of
+# the list.
+replace "$root/.github/workflows/results.yaml" "          exit \"\$status\"" \
+  $'          exit "$status"\n      - run: go test -json -v ./mod/... > /dev/null'
+run_check "$root"
+check "fails with a go test beside the listed line" \
+  "$(has "$out" "step \"go test -json -v ./mod/... > /dev/null\" runs \`go test -json -v ./mod/... > /dev/null\`, which is not on the list")"
+replace "$root/.github/workflows/results.yaml" $'\n      - run: go test -json -v ./mod/... > /dev/null' ""
+# A job whose report another command makes runs no line of the list.
+replace "$root/.github/workflows/results.yaml" "$command$tail" "go run ./tools/make-report"
+run_check "$root"
+check "fails when no line of the job is on the list" "$(is "$status" 1)"
+check "naming the job and the list" \
+  "$(has "$out" "::error file=.github/workflows/results.yaml::.github/workflows/results.yaml job go-checks runs ./.github/actions/dispatch-results, and no run: step of it runs a line of the list a job that runs it $list")"
 
 # references_lane <root>: a dispatch-browser.yaml whose shard job's browser step runs, from web,
 # a .github/scripts/dispatch-browser-shard-suite.sh whose `references)` arm names the two spec
