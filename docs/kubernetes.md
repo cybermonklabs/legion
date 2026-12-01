@@ -91,7 +91,7 @@ It carries:
   the private-name rules a pod runs are the deployment's own, which the daemon hands each launch ([The deployment's private-name rules](#the-deployments-private-name-rules)).
   So a pod can meet a rule file that is missing or that the guard cannot use, and the guard then refuses the write as a setup failure.
   The rules scan each record of a push as it arrives, and a refusal shows at most 40 lines and counts the rest.
-  A commit of at most one parent is read from its blobs: git lists the files it changes one entry at a time, and one `git cat-file --batch` for the commit hands the guard one file at a time, so the pass holds the record in hand, one commit's author, committer and message, the changed file being read (at most 32 MiB, [What the rules read](#the-deployments-private-name-rules)) and the set of that file's distinct lines.
+  A commit of at most one parent is read from its blobs: git lists the files it changes one entry at a time, and one `git cat-file --batch` for the commit hands the guard one file at a time, so the pass holds the record in hand, one commit's author, committer and message, the changed file being read (at most 32 MiB, [What the rules read](#the-deployments-private-name-rules)), the set of that file's distinct lines, and one line of the file it is compared with, held whole however long.
   A merge is read from its combined diff as git writes it, one line at a time, and one long line is held whole a few times over (a 73 MB line took 416 MiB), since a split line could hide a match that crosses the split.
   What grows with the push is the list of its commit ids.
 

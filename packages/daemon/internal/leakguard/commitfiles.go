@@ -205,6 +205,11 @@ func (g *Guard) entryLines(batch *blobBatch, commit string, entry rawEntry, emit
 		if over > 0 {
 			return above("the parent of commit "+short(commit)+"'s", entry.from, over)
 		}
+		// The parent's file holds every line of the commit's file, so the commit adds none and
+		// its file is not walked again.
+		if len(own) == 0 {
+			return nil
+		}
 	}
 	at := 0
 	for line := range strings.Lines(file) {

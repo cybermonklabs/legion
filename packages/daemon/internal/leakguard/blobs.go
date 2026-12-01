@@ -10,8 +10,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
 // binaryHead is how much of a file git's diff reads to tell whether it is binary
@@ -62,20 +60,7 @@ func (g *Guard) readBlobs(ctx context.Context, dir string) (*blobBatch, error) {
 	pipe, into := io.Pipe()
 	batch := &blobBatch{in: in, asks: asks, out: bufio.NewReader(pipe), pipe: pipe, stop: stop, ran: make(chan error, 1)}
 	go func() {
-		var stderr strings.Builder
-		status, _, err := g.run(ctx, child{
-			argv:   gitArgv("cat-file", "--batch"),
-			dir:    dir,
-			stdin:  asks,
-			stdout: into,
-			stderr: &stderr,
-		})
-		switch {
-		case err != nil:
-			err = procgroup.Said(err, gitSaid(stderr.String()))
-		case status != 0:
-			err = fmt.Errorf("git cat-file exited %d: %s", status, gitSaid(stderr.String()))
-		}
+		_, err := g.gitFed(ctx, child{dir: dir, stdin: asks, stdout: into}, nil, "cat-file", "--batch")
 		// A read past the last thing git wrote meets git's own failure, where it failed.
 		_ = into.CloseWithError(err)
 		batch.ran <- err

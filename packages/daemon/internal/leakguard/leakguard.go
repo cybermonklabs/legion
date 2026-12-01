@@ -36,7 +36,8 @@
 // maxLinesShown lines, counting the rest (shownReport). A commit of at most one parent is read
 // from its blobs, one changed file at a time (Guard.fileLines), so the pass holds the record in
 // hand, the detector's cost of scanning it, one commit's author, committer and message, and of one
-// file the commit's file whole and the set of its distinct lines, at most blobBound bytes of file:
+// file the commit's file whole, the set of its distinct lines and one line of the file it is
+// compared with, held whole however long, at most blobBound bytes of file:
 // a text file above that refuses the push. A merge is read from its combined diff as git writes it
 // (Guard.addedLines), one line held whole, a few times over (the reader's buffer, the record's
 // text, the detector's lower-cased copy), however long it is: a line is neither split, since a
@@ -156,9 +157,10 @@ type Guard struct {
 	onWait func(argv []string, waitErr error)
 	// blobBound is the largest text file the read of a commit's files takes (Guard.fileLines):
 	// 32 MiB, which New sets and a test of this package lowers. The read holds at most the
-	// commit's file whole, and a set of its distinct lines while the parent's file is read. A text
-	// file above the bound refuses the push as a setup failure: a file passed over, or read in
-	// part, would publish lines the rules never read.
+	// commit's file whole, a set of its distinct lines, and one line of the file it is compared
+	// with, held whole however long, while that file is read. A text file above the bound refuses
+	// the push as a setup failure: a file passed over, or read in part, would publish lines the
+	// rules never read.
 	blobBound int64
 }
 

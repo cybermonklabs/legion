@@ -17,9 +17,8 @@ import (
 
 // commitFiles writes files into repo's working tree, each path to its content, a directory a path
 // names made where it is not there, commits the working tree with message, and answers the commit.
-// It is the commit of every fixture of this file that commits what it wrote on top of HEAD; a
-// fixture whose commit has a parent of its own choosing writes its tree and runs commit-tree
-// itself.
+// It is the commit of every fixture that commits what it wrote on top of HEAD; a fixture whose
+// commit has a parent of its own choosing writes its tree and runs commit-tree itself.
 func commitFiles(t *testing.T, fixture fixturegit.Runner, repo string, files map[string]string, message string) string {
 	t.Helper()
 	for name, content := range files {
@@ -405,13 +404,17 @@ func TestAFilesRecordsCarryItsPath(t *testing.T) {
 // lands at; the same line added to a file whose parent's file does not hold it is read. A rename
 // that leaves its file as it is reads nothing, and leaves no other rename unread: a pure rename of
 // c to a, beside a rename of a/x to q, where a/x is a file in the directory c's new path names,
-// still reads the line q adds.
+// still reads the line q adds. A line of the parent's file longer than the reader's buffer is
+// handed over whole: a line split there would leave the commit's same line unmatched, and the push
+// would be refused.
 func TestACommitsLinesAreReadFromItsBlobs(t *testing.T) {
 	const named = "the runner answers at " + leakguardtest.RulesHost + "\n"
 	// prose is the file the changed rename moves: enough of it that git still finds the rename
 	// once the commit has added named to it, which takes half of the new file to be the old one's.
 	const prose = "one line of ordinary prose\ntwo lines of ordinary prose\nthree lines of ordinary prose\n" +
 		"four lines of ordinary prose\nfive lines of ordinary prose\n"
+	// long is a line longer than the reader's buffer that names a host at its end.
+	long := strings.Repeat("a long line of nothing ", 192<<10/23) + leakguardtest.RulesHost
 	for _, tc := range []struct {
 		name        string
 		held, added map[string]string
@@ -452,6 +455,11 @@ func TestACommitsLinesAreReadFromItsBlobs(t *testing.T) {
 			},
 			renames: []string{"c -> a", "a/x -> q"},
 			want:    []string{"q: " + leakguardtest.RulesHostClass},
+		},
+		{
+			name:  "a line of the parent's file longer than the reader's buffer",
+			held:  map[string]string{"long.md": long + "\n"},
+			added: map[string]string{"long.md": long + "\na line of ordinary prose\n"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

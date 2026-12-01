@@ -40,18 +40,7 @@ func aPushOf(t *testing.T, files map[string]string) aPush {
 	dir := t.TempDir()
 	fixture := fixturegit.Isolated(t, t.TempDir())
 	fixture.Run(dir, fixturegit.InitWorkTree("", "main")...)
-	for name, content := range files {
-		path := filepath.Join(dir, name)
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	fixture.Run(dir, "git", "add", "-A")
-	fixture.Run(dir, "git", "commit", "--quiet", "-m", "a commit of the test's files")
-	head := fixture.Run(dir, "git", "rev-parse", "HEAD")
+	head := commitFiles(t, fixture, dir, files, "a commit of the test's files")
 	return aPush{t: t, req: PushRequest{
 		Dir:     dir,
 		Remote:  "origin",
@@ -142,9 +131,9 @@ func TestTheRulePassReadsTheListingAsGitWritesIt(t *testing.T) {
 	}
 }
 
-// Every added line of a push is read whole as git writes it, a line longer than the reader's
-// buffer included: a match at the end of a line of 192 KiB is reported, and so is each match among
-// many short lines, one line of the report for each, in the order git wrote them.
+// Every added line of a push is read whole, a line of 192 KiB included: a match at the end of that
+// line is reported, and so is each match among many short lines, one line of the report for each,
+// in the file's order.
 func TestEveryAddedLineIsReadWholeAsGitWritesIt(t *testing.T) {
 	var many strings.Builder
 	for i := range 2000 {
@@ -517,7 +506,7 @@ func TestAReadThatFindsFewerBytesThanItCountedFails(t *testing.T) {
 // The stand-in runs every other git at once and, for the listing, runs the real git and then
 // stays in its foreground until the bound stops it. The escaped process holds standard output
 // alone: one that held standard error too would keep exec's copy of it running.
-func TestADiffReadEndsWithItsBoundThoughAnEscapedProcessHoldsThePipe(t *testing.T) {
+func TestAListingReadEndsWithItsBoundThoughAnEscapedProcessHoldsThePipe(t *testing.T) {
 	if _, err := exec.LookPath("setsid"); err != nil {
 		t.Skip("no setsid on this machine")
 	}

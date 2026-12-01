@@ -581,7 +581,8 @@ func (g *Guard) gitWith(ctx context.Context, dir string, stdout func(io.Reader) 
 
 // gitFed runs git with the given child settings. It sets the child's command and captures
 // standard error separately. Like gitWith, it passes standard output to stdout if set and
-// returns it whole otherwise.
+// returns it whole otherwise; where the caller sets c.stdout instead, standard output goes to
+// c.stdout as git writes it, and gitFed then answers none of it (blobBatch).
 func (g *Guard) gitFed(ctx context.Context, c child, stdout func(io.Reader) error, args ...string) (string, error) {
 	var stderr bytes.Buffer
 	c.argv = gitArgv(args...)
