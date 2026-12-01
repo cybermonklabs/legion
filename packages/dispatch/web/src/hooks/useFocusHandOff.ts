@@ -58,15 +58,13 @@ export function useFocusHandOff(
 
 /**
  * `useFocusHandOff` for a form that only the reader's own act closes - Cancel, Escape, or a save
- * of theirs that lands - and whose buttons a pointer may press. Safari focuses no button that a
- * pointer or a touch presses: the press takes the focus out of the field it was in to the nearest
- * element above the button that takes a mouse focus - one with a `tabindex`, or the root of an
- * editable area - or to the page's body where none takes one, so such a form leaves with the
- * focus outside it although the loss is the reader's own. So a press in the element - a
- * pointer's, a touch's, or the click a screen reader sends - is held, and as the element leaves,
- * a focus on the body or on an element that holds it (`focusIsLoose`) is handed on as one inside
- * it would be while that press holds. The press holds until the reader moves the focus out of the
- * element or presses outside it (`useLeavingWatch`).
+ * of theirs that lands - and whose buttons a pointer may press. Safari's pointer press can leave
+ * the focus on an element that holds the button, or on the body (`focusIsLoose`), so such a form
+ * leaves with the focus outside it although the loss is the reader's own. So a press in the
+ * element - a pointer's, a touch's, or the click a screen reader sends - is held, and as the
+ * element leaves, a focus on the body or on an element that holds it (`focusIsLoose`) is handed
+ * on as one inside it would be while that press holds. The press holds until the reader moves the
+ * focus out of the element or presses outside it (`useLeavingWatch`).
  */
 export function useFormFocusHandOff(
   to: (left: HTMLElement) => HTMLElement | null | undefined

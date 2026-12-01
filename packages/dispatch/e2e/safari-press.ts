@@ -6,25 +6,22 @@ import { expect, type Locator } from "@playwright/test";
 const FOCUS_AT_CLICK = "data-safari-press-focus";
 
 /**
- * A pointer press of `button` as Safari makes it. Safari focuses no button a pointer press lands
- * on: WebKit's press walks up from the element pressed to the first element above it that takes a
- * mouse focus and focuses that, and leaves the focus on the page's body only where there is none.
- * An element with a `tabindex` takes one, and so does the root of an editable area, and a form
- * control does not, on macOS and iOS. So the press takes the focus to the nearest element above
- * the button that takes a mouse focus - one with a `tabindex`, such as the page's main element, an
- * Agents row, the history's box or Details' phone sheet, or the root of an editable area, such as
- * the document editor - or to the page's body where none takes one; in the rows of a form that
- * closes under the press, that element is outside the form. Playwright's WebKit on Linux focuses
- * the button pressed, as Chromium does, so no engine this suite runs makes that press by itself.
- * The press here is therefore a real click whose `mousedown` default - the move of the focus to
- * the button - is prevented, and whose `mousedown` then makes the walk: it focuses the closest
- * element above the button with a `tabindex`, and takes the focus off to the body only where no
- * element has one. It makes only that walk, since no row presses a button inside an editable
- * area. It checks that the focus was on that element, or on the body, as the click began, so a
- * press that did not reach Safari's state fails here rather than passing. The click is read at
- * the document, which it passes before any element: a held fieldset's capture stops a click bound
- * for a control in it, the composer's while its send is out, and the press is still made and
- * checked there.
+ * A pointer press of `button` as Safari makes it. WebKit's press focuses the first element, from
+ * the pressed one up, that takes a mouse focus. On macOS and iOS a button takes none unless it has
+ * a `tabindex` of its own; an element with a `tabindex` takes one, and so does the root of an
+ * editable area. Where none does, the focus stays on the body. This is the one statement of that
+ * walk for the e2e suite; `focusIsLoose` (`web/src/features/shell/roving.ts`) states it for the
+ * app's code. In the rows of a form that closes under the press, the element it focuses is outside
+ * the form. Playwright's WebKit on Linux focuses the button pressed, as Chromium does, so no engine
+ * this suite runs makes that press by itself. The press here is therefore a real click whose
+ * `mousedown` default - the move of the focus to the button - is prevented, and whose `mousedown`
+ * then makes the walk for a pressed button with no `tabindex` of its own, outside an editable
+ * area, which is what every row presses: from the button's parent to the nearest element with a
+ * `tabindex`, or to the body where none has one. It checks that the focus was on that element, or
+ * on the body, as the click began, so a press that did not reach Safari's state fails here rather
+ * than passing. The click is read at the document, which it passes before any element: a held
+ * fieldset's capture stops a click bound for a control in it, the composer's while its send is
+ * out, and the press is still made and checked there.
  *
  * `force` presses a control that Playwright reads as disabled, as it reads one inside a held
  * fieldset (`aria-disabled`), which a reader can still press: Playwright would wait for it to be

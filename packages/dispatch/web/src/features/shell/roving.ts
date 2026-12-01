@@ -16,10 +16,12 @@ export function focusOnDocument(): boolean {
  *  itself, or on an element that holds `place`, where no move of the reader's away from `place`
  *  put it. The app focuses its main element at each page change but the first (`app.tsx`), so a
  *  page opened by a link starts with the focus there. And Safari's pointer press of a control
- *  inside `place`, which takes no focus there, focuses the nearest element above it that takes a
- *  mouse focus - one with a `tabindex`, such as the main element, an Agents row, the history's box
- *  or Details' phone sheet, or the root of an editable area, such as the document editor - and
- *  the page itself only where none takes one (`watchFocusLeaving`). */
+ *  inside `place` can put it on such an element: WebKit's press focuses the first element, from
+ *  the pressed one up, that takes a mouse focus. On macOS and iOS a button takes none unless it
+ *  has a `tabindex` of its own; an element with a `tabindex` takes one, and so does the root of an
+ *  editable area. Where none does, the focus stays on the body. This is the one statement of that
+ *  walk for the app's code (`watchFocusLeaving`, `CopyButton`'s `followFocus` and
+ *  `useFormFocusHandOff` point here); `e2e/safari-press.ts` states it for the e2e suite. */
 export function focusIsLoose(place: Element | null): boolean {
   return focusOnDocument() || (place !== null && document.activeElement?.contains(place) === true);
 }
@@ -31,15 +33,14 @@ export function focusIsLoose(place: Element | null): boolean {
  * lands (`focusin`), `"press"` for a pointer press (`pointerdown`). A focus that lands on an
  * element holding the node the latest press that `stays` accepted landed on, or on the page
  * itself, is that press's own while the press lasts, from its `pointerdown` to its `mouseup`, its
- * `pointercancel` or the next `pointerdown`, and ends nothing: Safari focuses no button a pointer
- * presses, and its press walks up from the node pressed to the first element that takes a mouse
- * focus and focuses that (`focusIsLoose`). The walk runs at the press's `mousedown`, and on iOS a
- * tap sends its mouse events only after its `pointerup`, so the press lasts to its `mouseup`. A
- * focus that comes to such an element with no such press, as a skip link moves it to the main
- * element, ends the watch. Answers what ends the watch without calling `moved`. A removal or a
- * disable that drops the focus to the body sends neither event, so it ends no watch;
- * `useLeavingWatch` (`hooks/useFocusHandOff.ts`) says why a hand-on that answers an act of the
- * reader's watches the focus from the act on.
+ * `pointercancel` or the next `pointerdown`, and ends nothing: Safari's pointer press can leave
+ * the focus on an element that holds the node pressed, or on the body (`focusIsLoose`). That focus
+ * moves at the press's `mousedown`, and on iOS a tap sends its mouse events only after its
+ * `pointerup`, so the press lasts to its `mouseup`. A focus that comes to such an element with no
+ * such press, as a skip link moves it to the main element, ends the watch. Answers what ends the
+ * watch without calling `moved`. A removal or a disable that drops the focus to the body sends
+ * neither event, so it ends no watch; `useLeavingWatch` (`hooks/useFocusHandOff.ts`) says why a
+ * hand-on that answers an act of the reader's watches the focus from the act on.
  */
 export function watchFocusLeaving(
   stays: (into: Node, by: "focus" | "press") => boolean,

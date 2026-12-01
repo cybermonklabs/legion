@@ -168,13 +168,10 @@ interface FocusTrail {
  *  the press watches the reader from here on (`watchFocusLeaving`): a focus that lands outside
  *  the button and the box, or a pointer press there, is the reader moving on. Until then a box
  *  that took the focus from the body, or from an element that holds the button, gives it back to
- *  the button, since the press put it there: Safari focuses no button a pointer presses, and its
- *  press focuses the nearest element above the button that takes a mouse focus - one with a
- *  `tabindex`, such as the page's main element, an Agents row, the history's box or Details' phone
- *  sheet, or the root of an editable area, such as the document editor - and leaves the focus on
- *  the body only where none takes one (`focusIsLoose`). A box that took it from any other
- *  element, or from any element once the reader has moved, gives it back to that element. Once
- *  the reader has moved, a box that took it from the body gives none back: a live update that
+ *  the button, since the press put it there: Safari's pointer press can leave the focus on an
+ *  element that holds the button, or on the body (`focusIsLoose`). A box that took it from any
+ *  other element, or from any element once the reader has moved, gives it back to that element.
+ *  Once the reader has moved, a box that took it from the body gives none back: a live update that
  *  took away the control the reader moved to, or their click on plain text that nothing above
  *  takes a focus for, left it there, and it stays there. */
 function followFocus(button: HTMLElement): FocusTrail {
