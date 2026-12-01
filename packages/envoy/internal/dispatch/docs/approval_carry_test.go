@@ -798,9 +798,9 @@ func TestOnOneBuildAVersionTakenBeforeSettlementKeepsOnlyTheAsksStateAndCarriesT
 }
 
 // attributeRemovalReason is the reason R5's case records when it alone carried the approval of
-// version from: the opening cmd/dispatch's TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes
-// reads (carriedReasonPrefix), then that case's change and carriedReasonEnd, spelled out byte for
-// byte as the api package's attributeRemovalSentence spells it.
+// version from: the opening every carried reason starts with (carriedReasonPrefix), then that
+// case's change and carriedReasonEnd, spelled out byte for byte as the api package's
+// attributeRemovalSentence spells it.
 func attributeRemovalReason(from int) string {
 	return fmt.Sprintf("Carried forward from the approval of version %d: the server-owned attributes of its ask blocks, which hold no answer, were the whole change since it.", from)
 }
