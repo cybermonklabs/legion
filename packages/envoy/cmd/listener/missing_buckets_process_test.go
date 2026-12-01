@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -37,29 +36,17 @@ func healthzMissing(t *testing.T, port int) (int, string, []string) {
 	return code, answer.Status, answer.Missing
 }
 
+// healthzMissingBody holds the status and missing bucket names from a /healthz body.
 type healthzMissingBody struct {
 	Status  string   `json:"status"`
 	Missing []string `json:"missing_buckets"`
 }
 
+// decodeHealthz reads the status and missing bucket names from a /healthz body.
 func decodeHealthz(body []byte) (healthzMissingBody, error) {
 	var answer healthzMissingBody
 	err := json.Unmarshal(body, &answer)
 	return answer, err
-}
-
-// listenerRequest builds a request to the listener as the test's shared-token caller.
-func listenerRequest(t *testing.T, ctx context.Context, port int, method, path, body string) *http.Request {
-	t.Helper()
-	request, err := http.NewRequestWithContext(ctx, method, "http://127.0.0.1:"+strconv.Itoa(port)+path, strings.NewReader(body))
-	if err != nil {
-		t.Fatalf("%s %s: %v", method, path, err)
-	}
-	request.Header.Set("Authorization", "Bearer "+listenerTestToken)
-	if body != "" {
-		request.Header.Set("Content-Type", "application/json")
-	}
-	return request
 }
 
 // restartAnswer is one request's answer from a listener that is starting: its status code, the
@@ -215,7 +202,10 @@ func TestACopiedBucketDeletedUnderARunningListenerStaysMissing(t *testing.T) {
 	})
 	probes := testwait.Context(t)
 	started := time.Now()
-	bound := started.Add(testwait.Bounded(t, 30*time.Second, testwait.Margin))
+	bound := started.Add(30 * time.Second)
+	if giveUp, ok := testwait.GiveUpAt(t); ok && giveUp.Before(bound) {
+		bound = giveUp
+	}
 	checkRestart := func() {
 		requireBucketMissing(t, js, bus.SessionBucket, "while a start waits on it")
 		select {

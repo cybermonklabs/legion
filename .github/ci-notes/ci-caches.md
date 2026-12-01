@@ -219,10 +219,11 @@ runner: the envoy lanes that restore it run on ubuntu-24.04-arm, and envoy-go-bu
 envoy-go-checks, the browser lane's embedder, the nightly browser re-record and ci-caches.yaml's
 darwin vet restore it on ubuntu-24.04.
 
-The envoy job builds the two binaries envoy-e2e-local's scripts/e2e-local.sh and
+The envoy job builds the three binaries envoy-e2e-local's scripts/e2e-local.sh and
 envoy-session-stall's test/envoy-stack.ts build, and whose packages listener-server-change compiles
-too: the listener and the in-process NATS server's natsd. An -o ending in a separator names a
-directory, as envoy-stack.ts's build does, so both main packages build in one command.
+too: the listener, the in-process NATS server's natsd and fixturebuckets, which provisions that
+server with the buckets a listener copies. An -o ending in a separator names a directory, as
+envoy-stack.ts's build does, so the three main packages build in one command.
 envoy-go-build's darwin vet is left out: its darwin objects, about 1.7 GB of build cache on a
 devbox, would ride in an entry every job that restores go-envoy downloads. They have a family of
 their own, go-envoy-darwin-vet, which the envoy-darwin-vet job fills.
@@ -240,11 +241,11 @@ times the cold.
 
 go-envoy-test is filled on go-envoy's Go and runners, in a job of its own, so its restore comes
 before every build that writes what it restores: it restores its newest entry, then builds the
-listener and natsd as the envoy job does and starts the test binary of every package, and saves. Its
-entry holds go-envoy's objects too, built in that job on its own entry: envoy-go's tests build the
-listener and natsd, and the browser lane's jobs that restore this family build commands of the same
-module. In one job with the envoy fill, this restore unpacked over that fill's build and needed the
-module cache made writable first.
+listener, natsd and fixturebuckets as the envoy job does and starts the test binary of every
+package, and saves. Its entry holds go-envoy's objects too, built in that job on its own entry:
+envoy-go's tests build the listener and natsd, and the browser lane's jobs that restore this family
+build commands of the same module. In one job with the envoy fill, this restore unpacked over that
+fill's build and needed the module cache made writable first.
 
 ## The envoy race lane's family
 

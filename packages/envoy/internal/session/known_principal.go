@@ -221,7 +221,7 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 	}
 	revision, err := s.clearPrincipal(ctx, watcher, sessionID, stored)
 	if err != nil {
-		if knownBucketGone(ctx, kv) {
+		if errors.Is(err, ErrKnownSessionsUnavailable) || knownBucketGone(ctx, kv) {
 			return Admission{notOpen: true}, ErrKnownSessionsUnavailable
 		}
 		return Admission{}, fmt.Errorf("%w: clear the principal of the known-session record of %s, which names another: %w", ErrPrincipalUnrecorded, sessionID, err)

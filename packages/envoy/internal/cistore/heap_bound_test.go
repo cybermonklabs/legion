@@ -25,7 +25,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -406,10 +405,10 @@ func TestTheCIStoreHeapServer(t *testing.T) {
 	}
 }
 
-// serveHeapBucket runs a NATS server with its store in storeDir, creates the CI bucket on it as the
-// listener's store does, writes the server's address and this process's id to out, and then fills
-// the bucket at each `fill <records>` line in, answering each with what the bucket holds. It
-// returns when in ends, with the server shut down.
+// serveHeapBucket runs a NATS server with its store in storeDir and provisions the CI bucket as
+// the operator's create does. It writes the server's address and this process's id to out, then
+// fills the bucket at each `fill <records>` line in, answering each with what the bucket holds.
+// It returns when in ends, with the server shut down.
 func serveHeapBucket(in io.Reader, out io.Writer, storeDir string) error {
 	srv, err := natsserver.NewServer(&natsserver.Options{
 		Host:      testport.LoopbackIP().String(),
@@ -442,9 +441,8 @@ func serveHeapBucket(in io.Reader, out io.Writer, storeDir string) error {
 	if err != nil {
 		return fmt.Errorf("the NATS server's JetStream: %w", err)
 	}
-	// Provision the CI bucket on this fixture's connection so the store's open finds it as it is.
 	create, cancel := context.WithTimeout(context.Background(), time.Minute)
-	_, err = bus.EnsureKeyValue(create, bustest.Fixture(conn), js, &natsgo.KeyValueConfig{Bucket: bus.CIStateBucket, Replicas: 1, Storage: natsgo.FileStorage, TTL: 7 * 24 * time.Hour})
+	_, err = bus.CreateCopiedBucket(create, conn, js, bus.CIStateBucket, 1)
 	cancel()
 	if err != nil {
 		return fmt.Errorf("make the CI bucket: %w", err)

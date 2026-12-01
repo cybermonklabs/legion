@@ -20,21 +20,21 @@ import (
 
 // With only the role bucket missing, the interest watcher is still checked and rewatched: the
 // registry's two watchers are two caches, each over its one bucket (listenerCaches). Here the
-// interest watcher is dead (its stream deleted and its bucket created again, which leaves the
-// watcher ended, as in TestSelfHealthRebuildsAnInterestWatcherThatEndedWhileConnected), and then
-// the role bucket is deleted. /healthz answers 503 naming the interest KV watcher, and a rewatch
-// brings that watcher back, after which the copy takes an interest written to its bucket. At
-// e788050f6f the registry was one cache reading both buckets and skipped whole while the role
-// bucket was missing: /healthz answered 200 degraded over the dead watcher, and no rewatch reached
-// it, so after a reconnect the interest copy of a bucket that exists stopped following.
+// interest watcher ends when the test closes the registry's own connection. The test then
+// deletes and recreates the interest bucket. Closing the connection ends the role watcher too,
+// but the test deletes the role bucket, so every check skips the role cache. /healthz answers 503
+// naming the interest KV watcher, and a rewatch brings it back. The copy then takes an interest
+// written to its bucket. At e788050f6f the registry was one cache reading both buckets and skipped
+// that cache while the role bucket was missing: /healthz answered 200 degraded over the dead
+// watcher, and no rewatch reached it, so after a reconnect the interest copy stopped following.
 func TestAMissingRoleBucketLeavesTheInterestWatcherInEveryCheck(t *testing.T) {
 	t.Parallel()
 	client := setupTestNATS(t)
 	const consumer = "listener-split-caches"
 	bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
 	registry, conn := openInterestRegistryAlone(t, client)
-	// The interest watcher ends first, alone, so the wait reads its end and not the role
-	// watcher's.
+	// Closing the registry's own connection ends both watchers. The role watcher's end does
+	// not count: deleting its bucket below leaves the role cache out of every check.
 	endInterestWatcherWhileConnected(t, client, registry, conn)
 	if err := client.JS().DeleteKeyValue(bus.InterestBucket); err != nil {
 		t.Fatalf("delete the interest bucket: %v", err)

@@ -1256,9 +1256,9 @@ func awaitAuth(t testing.TB, uri string, admit bool) {
 // ConnectSeed connects to uri as the nkey user whose seed is seed (SeedOption), or with no
 // credential when seed is "", with a one-second connect timeout (connectSeedTimeout) and no
 // reconnect, then opts. It returns the connection or the server's answer: a test that expects a
-// refusal reads it from the error. It makes one try, whose dial and handshake that timeout bounds, which a caller may
-// replace by passing natsgo.Timeout among opts; a test whose verdict needs the server's answer
-// connects through AwaitConnectSeed instead.
+// refusal reads it from the error. It makes one try, whose dial and handshake that timeout
+// bounds, which a caller may replace by passing natsgo.Timeout among opts; a test whose verdict
+// needs the server's answer connects through AwaitConnectSeed instead.
 func ConnectSeed(t testing.TB, uri, seed string, opts ...natsgo.Option) (*natsgo.Conn, error) {
 	t.Helper()
 	options := append([]natsgo.Option{natsgo.Timeout(connectSeedTimeout), natsgo.NoReconnect()}, seedOptions(t, seed)...)
