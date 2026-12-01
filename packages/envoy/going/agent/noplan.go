@@ -259,9 +259,10 @@ func (w *worker) endProse(prose *proseReply) stepOutcome {
 		}
 	}
 	turn := prose.turn
-	// holds answers false once the step after this one would be the level's last model call, the
-	// one offered no tool (Bounds.Calls 1), or once less than one model call's time is left: then
-	// no call can mend the reply, and the reply ends the turn, so the person still reads it.
+	// holds answers false once the step after this one would be the level's last model call or
+	// less than one model call's time is left. That last call is offered no tool (Bounds.Calls 1),
+	// so it can make no plan and draw no block, and with too little time left no call answers: the
+	// reply ends the turn, so the person still reads it.
 	if flagged && !turn.nudged && w.level.holds(w.used) {
 		w.saveNoPlan(prose)
 		w.merge()

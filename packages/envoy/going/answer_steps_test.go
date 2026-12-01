@@ -11,10 +11,13 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/goingtest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // stepsLine is the steps field of a run that makes a read, then two model calls, the second asked
@@ -82,20 +85,7 @@ func TestTheShortAnswerLogsEachFieldOfItsSteps(t *testing.T) {
 				t.Fatalf("model served %d calls, want %d", got, len(replies))
 			}
 
-			var line map[string]any
-			for text := range strings.Lines(logged.String()) {
-				var record map[string]any
-				if json.Unmarshal([]byte(text), &record) != nil || record["msg"] != "going: the short answer's steps" {
-					continue
-				}
-				if line != nil {
-					t.Fatalf("the run logged its steps twice:\n%s", logged.String())
-				}
-				line = record
-			}
-			if line == nil {
-				t.Fatalf("the run logged no line of its steps:\n%s", logged.String())
-			}
+			line := stepsRecord(t, logged.String())
 			if got := slices.Sorted(maps.Keys(line)); !slices.Equal(got, c.fields) {
 				t.Errorf("the line's fields are %v, want %v: %v", got, c.fields, line)
 			}
@@ -137,4 +127,80 @@ func TestTheShortAnswerLogsEachFieldOfItsSteps(t *testing.T) {
 			}
 		})
 	}
+}
+
+// noReplyLine is the steps field of a run whose one model call was out as its attempt ended short
+// of an answer: the seeding search, then that call, marked as one that left no step, with what the
+// pacer drew for it.
+var noReplyLine = regexp.MustCompile(`^search (\d+)-(\d+); model (\d+)-(\d+) drew (\d+) no reply$`)
+
+// TestTheShortAnswerLogsTheCallOutAsItsAttemptEnds: a run whose deadline passes while the model
+// holds its one call ends its attempt short of an answer with that call out, so the call left no
+// step. Its line logs the call all the same (noReplyLine), from the seeding search's end to the
+// attempt's, marked as one that left no step, with the tokens the pacer drew for it, which the
+// line's drew counts, and nothing spent; and the run ended on the fault ANSWER_DID_NOT_ARRIVE.
+func TestTheShortAnswerLogsTheCallOutAsItsAttemptEnds(t *testing.T) {
+	// Not parallel: it swaps the default logger.
+	var logged logtest.Buffer
+	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
+	model := goingtest.NewModel(t, goingtest.Reply{Silent: true})
+	answerer := testAnswerer(t, model, going.AnswererConfig{TokensPerMinute: testTokensPerMinute})
+	stream := &answerStream{}
+	ctx := newEndableDeadline(t, time.Now().Add(20*time.Second))
+	ran := make(chan error, 1)
+	go func() {
+		ran <- answerer.Run(ctx, testReads().request("who owns the broadcast order", stream), stream.emit)
+	}()
+	testwait.Eventually(t, "the model to take the run's call", func() bool { return model.Calls() == 1 })
+	ctx.end()
+	if err := testwait.Receive(t, "the run to end once its deadline passed", ran); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := stream.code(t); got != contracts.GoingErrorAnswerDidNotArrive {
+		t.Errorf("error code = %s, want %s", got, contracts.GoingErrorAnswerDidNotArrive)
+	}
+
+	line := stepsRecord(t, logged.String())
+	steps, _ := line["steps"].(string)
+	match := noReplyLine.FindStringSubmatch(steps)
+	if match == nil {
+		t.Fatalf("steps = %q, want the seeding search and the model call out as the attempt ended, marked as one that left no step (%s)", steps, noReplyLine)
+	}
+	number := func(at int) int {
+		n, _ := strconv.Atoi(match[at])
+		return n
+	}
+	if times := []int{number(1), number(2), number(3), number(4)}; !slices.IsSorted(times) || times[2] != times[1] {
+		t.Errorf("steps = %q, want the model call to start where the seeding search ended", steps)
+	}
+	drew := number(5)
+	if drew == 0 {
+		t.Errorf("steps = %q, want the model call to carry the tokens the pacer drew for it", steps)
+	}
+	want := map[string]any{"calls": 1.0, "drew": float64(drew), "spent": 0.0, "ended": "fault", "code": contracts.GoingErrorAnswerDidNotArrive}
+	for field, value := range want {
+		if line[field] != value {
+			t.Errorf("%s = %v, want %v", field, line[field], value)
+		}
+	}
+}
+
+// stepsRecord is the fields of the one "going: the short answer's steps" line that logged holds.
+func stepsRecord(t *testing.T, logged string) map[string]any {
+	t.Helper()
+	var line map[string]any
+	for text := range strings.Lines(logged) {
+		var record map[string]any
+		if json.Unmarshal([]byte(text), &record) != nil || record["msg"] != "going: the short answer's steps" {
+			continue
+		}
+		if line != nil {
+			t.Fatalf("the run logged its steps twice:\n%s", logged)
+		}
+		line = record
+	}
+	if line == nil {
+		t.Fatalf("the run logged no line of its steps:\n%s", logged)
+	}
+	return line
 }

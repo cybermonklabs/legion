@@ -43,8 +43,8 @@ const (
 	// codeContentFilter is a model call the chat model's content filter refused with every
 	// tool result of the run withheld from it (withhold), which stops the run.
 	codeContentFilter = "MODEL_CONTENT_FILTER"
-	// codeModelEmpty is a model call whose reply was empty (emptyReply) when it was made again,
-	// which stops the run (emptied).
+	// codeModelEmpty is a model call whose reply was empty (emptyReply) when it was made again, or
+	// when it was the last model call the run's level allows, which stops the run (emptied).
 	codeModelEmpty = "MODEL_EMPTY_REPLY"
 	// codeAgentFailed is a run the agent's own code failed on: a step it could not save, a
 	// history it could not read, a callback of its loop that panicked.
@@ -191,7 +191,7 @@ var errStepTaken = errors.New("the step's model call finished and was saved")
 var errReplyFiltered = errors.New("the chat model's content filter stopped the step's reply")
 
 // errReplyEmpty ends agentloop.Run once its one model call of a step finished with an empty reply
-// (emptyReply), which is not saved: the step is made again once (emptied).
+// (emptyReply), which is not saved: the step is made again once, or the run stops (emptied).
 var errReplyEmpty = errors.New("the chat model sent an empty reply to the step's model call")
 
 // finishContentFilter is agentloop.Step.Finish of a reply the content filter stopped, and
@@ -477,9 +477,9 @@ type stepOutcome struct {
 // (endProse): it ends the turn, or it is held back and the turn goes on. The watchdog gives up the
 // run when the step runs past its model call's time and watchdogGrace. A call the chat model's
 // content filter refused, or whose reply it stopped, saves nothing, and the step is made again
-// (withhold); so does a call whose reply is empty (emptyReply), which is made again once
-// (emptied). The run's last model call, which is offered no tool, is told so at the end of its
-// system message (lastCallNote).
+// (withhold); so does a call whose reply is empty (emptyReply), which is made again once where the
+// run's level allows another call (emptied). The run's last model call, which is offered no tool,
+// is told so at the end of its system message (lastCallNote).
 func (w *worker) step() stepOutcome {
 	messages, err := conversation(w.run, lastWhole(w.history), w.withheld, w.now)
 	if err != nil {
@@ -605,12 +605,11 @@ func (w *worker) filterStopped(detail string) stepOutcome {
 }
 
 // emptyReply reports whether step, a model call's reply, is empty: it holds no text and no tool
-// call, whatever tokens its usage counts. Such a reply is no answer: a preview's real model sent
-// 4 of 232 model calls such a reply, each with a usage of zero, and the agent saved each as its
-// turn's answer, so the run ended done, saying nothing; a reply of reasoning tokens alone says
-// nothing either. A reply the provider cut at its output tokens, with text or without, is not
-// empty here: it already stops the run OUTPUT_TOKEN_BUDGET (Level.cut), which offers Continue and
-// Continue in Deep, so it never ends a run done with no answer.
+// call, whatever tokens its usage counts, its reasoning among them. Such a reply is no answer, and
+// saved as the turn's answer it would end the run done saying nothing; the agent saves none of it,
+// and makes the call again or stops the run (emptied). A reply the provider cut at its output
+// tokens, with text or without, is not empty here: it already stops the run OUTPUT_TOKEN_BUDGET
+// (Level.cut), which offers Continue, so it never ends a run done with no answer.
 func emptyReply(step agentloop.Step) bool {
 	if step.Finish == finishLength {
 		return false
@@ -624,23 +623,31 @@ func emptyReply(step agentloop.Step) bool {
 }
 
 // emptied is how a step goes on whose model call sent an empty reply (emptyReply), which saves
-// nothing; usage is what that call spent, which the log names. A first empty reply makes the same
-// call again, after the wait a 429 gets (work); the empty call counts against the run's calls and
-// time as every model call does (runModel). An empty reply to the call made again stops the run
-// with codeModelEmpty and offers Continue: the model sent no answer, and Continue, or a new
-// question, asks it again. A step that saves its model call makes the next empty reply a first
-// one again.
+// nothing; usage is what that call spent, which the log names. The empty call counts against the
+// run's calls and time as every model call does (runModel). A first empty reply makes the same
+// call again, after the wait a 429 gets (work), where the run's level allows another call. An
+// empty reply to the call made again, or one to the last model call the level allows, stops the
+// run with codeModelEmpty and offers Continue: the model sent no answer, and Continue, or a new
+// question, asks it again. The last call's is not left to the loop, which would stop the run on
+// its level's bound (Level.spent) and not say that the model sent no answer. A step that saves
+// its model call makes the next empty reply a first one again.
 func (w *worker) emptied(usage agentloop.Usage) stepOutcome {
-	if !w.emptyReplied {
-		w.emptyReplied = true
-		slog.Warn("agent: the chat model sent no answer, no text and no tool call; the call is made again",
+	switch {
+	case w.emptyReplied:
+		slog.Warn("agent: the chat model sent no answer to the call made again; the run stops",
 			"run", w.run.ID, "output_tokens", usage.Output, "reasoning_tokens", usage.Reasoning)
-		return stepOutcome{retry: true}
+		return stepOutcome{state: agentwire.StateStopped, offers: []string{agentwire.OfferContinue}, reason: codeModelEmpty +
+			": the chat model sent no answer, no text and no tool call, to a model call of this run twice in a row; Continue or a new question asks it again"}
+	case w.level.spent(w.name, w.used) != "":
+		slog.Warn("agent: the chat model sent no answer to the last model call the run's level allows; the run stops",
+			"run", w.run.ID, "output_tokens", usage.Output, "reasoning_tokens", usage.Reasoning)
+		return stepOutcome{state: agentwire.StateStopped, offers: []string{agentwire.OfferContinue}, reason: codeModelEmpty +
+			": the chat model sent no answer, no text and no tool call, to the last model call this run's level allows; Continue or a new question asks it again"}
 	}
-	slog.Warn("agent: the chat model sent no answer to the call made again; the run stops",
+	w.emptyReplied = true
+	slog.Warn("agent: the chat model sent no answer, no text and no tool call; the call is made again",
 		"run", w.run.ID, "output_tokens", usage.Output, "reasoning_tokens", usage.Reasoning)
-	return stepOutcome{state: agentwire.StateStopped, offers: []string{agentwire.OfferContinue}, reason: codeModelEmpty +
-		": the chat model sent no answer, no text and no tool call, to a model call of this run twice in a row; Continue or a new question asks it again"}
+	return stepOutcome{retry: true}
 }
 
 // lastCallNote is what the run's last model call is told, which agentloop offers no tool: a model
@@ -659,12 +666,13 @@ const lastCallNote = "This is the last model call this run's level allows, and i
 // call of its level, since it answered nothing: it is made again as withhold says, which ends the
 // run once a call is refused with every result withheld, and a refusal of a run's last call would
 // otherwise end the run with no answer. A call whose reply was empty (emptyReply) spends a call of
-// its level and its time, as a 429's does: it is made again once (emptied), within the run's
-// bounds. The call is the run's model call in flight (inFlight) until it returns, and adds its
-// time from its request to its last token to the run's model time: the time agentloop.Run took,
-// where no token marked its end (modelCall); and the time the pacer held its HTTP attempts to the
-// run's pace time. The tokens the call spent past those the pacer drew for it are charged to the
-// pacer as it returns (going.Pacer.Owe), the run given up or not.
+// its level and its time, as a 429's does: it is made again once where the level allows another
+// call, and stops the run where it allows none (emptied). The call is the run's model call in
+// flight (inFlight) until it returns, and adds its time from its request to its last token to the
+// run's model time: the time agentloop.Run took, where no token marked its end (modelCall); and
+// the time the pacer held its HTTP attempts to the run's pace time. The tokens the call spent past
+// those the pacer drew for it are charged to the pacer as it returns (going.Pacer.Owe), the run
+// given up or not.
 func (w *worker) runModel(request agentloop.Request) (agentloop.Result, bool, error) {
 	stepCtx, cancel := context.WithCancel(w.ctx)
 	defer cancel()

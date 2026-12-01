@@ -700,51 +700,95 @@ func TestAFilterRefusalSpendsNoCallOfTheBudget(t *testing.T) {
 // emptyReplyWords is the person's words of the runs below whose model sends an empty reply.
 const emptyReplyWords = "is the triage agent busy"
 
-// TestAnEmptyReplyMakesTheCallAgain: a model call whose reply holds no text, no tool call and no
-// token is no answer (emptyReply), as 4 of 232 model calls of a preview's real model came back,
-// each saved as the turn's answer of a run that ended done with no word. The agent makes the same
-// call again, as after a 429, and the reply to it ends the turn done with its answer, the one
-// model step the run saves. The empty call counts against the run's calls as every model call
-// does.
-func TestAnEmptyReplyMakesTheCallAgain(t *testing.T) {
+// TestAnEmptyReplyIsNoAnswer: a model call's reply that holds no text and no tool call is no
+// answer (emptyReply), whatever tokens it counts: the fake's Reply{}, of one output token, and one
+// whose model reasoned within its output tokens and wrote nothing. Saved as the turn's answer it
+// would end the run done saying nothing, so the run saves no such step. The agent makes the same
+// call again once, as after a 429, and the reply to it ends the turn done with its answer, the one
+// model step the run saves; a second empty reply stops the run with MODEL_EMPTY_REPLY, whose
+// reason says the model sent no answer twice in a row and that Continue or a new question asks it
+// again, and offers Continue, with no third call. Each empty call counts against the run's calls
+// and tokens as every model call does.
+func TestAnEmptyReplyIsNoAnswer(t *testing.T) {
 	t.Parallel()
 	const answer = "The triage session is live."
-	fake := agenttest.New(t, scriptedSteps(t, agenttest.Reply{Empty: true}, agenttest.Reply{Text: answer}))
-	server, client := newFakeServer(t, func(agentwire.CallRequest) agentwire.CallAnswer { return agentwire.CallAnswer{} })
-	workRun(t, fake.Model(), client, emptyReplyWords)
-	end, replies := server.end(t)
-	requests := stepRequests(fake)
-	if end.State != agentwire.StateDone || len(requests) != 2 {
-		t.Fatalf("the run ended %s with %q after %d model calls, want done after 2: the empty reply and the same call again", end.State, end.Reason, len(requests))
-	}
-	if string(requests[1].Body) != string(requests[0].Body) {
-		t.Errorf("the call made again sent %s, want the empty reply's call as it was: %s", requests[1].Body, requests[0].Body)
-	}
-	if len(replies) != 1 || replies[0].Text != answer {
-		t.Errorf("the run saved the model steps %+v, want the one answer %q and no empty step", replies, answer)
-	}
-	if frame := server.lastReply(t); frame.Text != answer {
-		t.Errorf("the answer's frame carries the text %q, want %q", frame.Text, answer)
-	}
-	if end.Used.Calls != 2 {
-		t.Errorf("the turn spent %d calls, want 2: the empty reply's call counts as any does", end.Used.Calls)
+	for _, empty := range []struct {
+		name  string
+		reply agenttest.Reply
+		// tokens is the output tokens the fake counts reply at.
+		tokens int
+	}{
+		{name: "no text and no call", reply: agenttest.Reply{}, tokens: 1},
+		{name: "reasoning alone", reply: agenttest.Reply{Output: 40, Reasoning: 40}, tokens: 40},
+	} {
+		t.Run(empty.name, func(t *testing.T) {
+			t.Parallel()
+			t.Run("made again once", func(t *testing.T) {
+				t.Parallel()
+				fake := agenttest.New(t, scriptedSteps(t, empty.reply, agenttest.Reply{Text: answer}))
+				server, client := newFakeServer(t, func(agentwire.CallRequest) agentwire.CallAnswer { return agentwire.CallAnswer{} })
+				workRun(t, fake.Model(), client, emptyReplyWords)
+				end, replies := server.end(t)
+				requests := stepRequests(fake)
+				if end.State != agentwire.StateDone || len(requests) != 2 {
+					t.Fatalf("the run ended %s with %q after %d model calls, want done after 2: the empty reply and the same call again", end.State, end.Reason, len(requests))
+				}
+				if string(requests[1].Body) != string(requests[0].Body) {
+					t.Errorf("the call made again sent %s, want the empty reply's call as it was: %s", requests[1].Body, requests[0].Body)
+				}
+				if len(replies) != 1 || replies[0].Text != answer {
+					t.Errorf("the run saved the model steps %+v, want the one answer %q and no empty step", replies, answer)
+				}
+				if frame := server.lastReply(t); frame.Text != answer {
+					t.Errorf("the answer's frame carries the text %q, want %q", frame.Text, answer)
+				}
+				if end.Used.Calls != 2 || end.Used.Tokens < empty.tokens {
+					t.Errorf("the turn spent %d calls and %d tokens, want 2 calls, the empty reply's counting as any does, and its %d tokens among them", end.Used.Calls, end.Used.Tokens, empty.tokens)
+				}
+			})
+			t.Run("twice stops the run", func(t *testing.T) {
+				t.Parallel()
+				fake := agenttest.New(t, scriptedSteps(t, empty.reply, empty.reply))
+				server, client := newFakeServer(t, func(agentwire.CallRequest) agentwire.CallAnswer { return agentwire.CallAnswer{} })
+				workRun(t, fake.Model(), client, emptyReplyWords)
+				end, replies := server.end(t)
+				if end.State != agentwire.StateStopped || !slices.Equal(end.Offers, []string{agentwire.OfferContinue}) || !strings.HasPrefix(end.Reason, codeModelEmpty+": the chat model sent no answer") {
+					t.Fatalf("the run ended %s offering %v with %q, want stopped with %s, the model's no answer, offering Continue", end.State, end.Offers, end.Reason, codeModelEmpty)
+				}
+				for _, want := range []string{"twice in a row", "; Continue or a new question asks it again"} {
+					if !strings.Contains(end.Reason, want) {
+						t.Errorf("the reason %q does not say %q", end.Reason, want)
+					}
+				}
+				if len(replies) != 0 {
+					t.Errorf("the run saved the model steps %+v, want none: an empty reply is no answer", replies)
+				}
+				if n := len(stepRequests(fake)); n != 2 || end.Used.Calls != 2 || end.Used.Tokens != 2*empty.tokens {
+					t.Errorf("the run made %d model calls and spent %d calls and %d tokens, want 2 calls of 2, the empty reply and the same call again, and %d tokens", n, end.Used.Calls, end.Used.Tokens, 2*empty.tokens)
+				}
+			})
+		})
 	}
 }
 
-// TestAnEmptyReplyToTheCallMadeAgainStopsTheRun: a model call whose reply is empty again when it
-// is made again stops the run with MODEL_EMPTY_REPLY, whose reason says the model sent no answer
-// and that Continue or a new question asks it again, and offers Continue. The run saves no model
-// step, so no empty step stands as its answer, and it makes no third call.
-func TestAnEmptyReplyToTheCallMadeAgainStopsTheRun(t *testing.T) {
+// TestAnEmptyReplyToTheLevelsLastCallStopsTheRun: an empty reply (emptyReply) to the last model
+// call the run's level allows is not made again, since the level allows no call more: the run
+// stops with MODEL_EMPTY_REPLY, whose reason says the model sent no answer to that last call, and
+// offers Continue, not on its call budget (CALL_BUDGET), which would not say that the model sent
+// no answer. It makes no model call past that one.
+func TestAnEmptyReplyToTheLevelsLastCallStopsTheRun(t *testing.T) {
 	t.Parallel()
-	fake := agenttest.New(t, scriptedSteps(t, agenttest.Reply{Empty: true}, agenttest.Reply{Empty: true}))
+	fake := agenttest.New(t, scriptedSteps(t, agenttest.Reply{}))
 	server, client := newFakeServer(t, func(agentwire.CallRequest) agentwire.CallAnswer { return agentwire.CallAnswer{} })
-	workRun(t, fake.Model(), client, emptyReplyWords)
+	a := &agent{client: client, config: Config{Model: fake.Model()}, held: map[string]*worker{}, claimed: make(chan struct{}, 1), exit: make(chan struct{})}
+	run := &agentwire.ClaimedRun{ID: "run-1", Words: emptyReplyWords, Level: "fast", Mode: "ask", LeaseToken: "lease-1",
+		BudgetUsed: agentwire.Budget{Calls: Levels["fast"].Calls - 1}}
+	newWorker(t.Context(), a, run, func() {}).work()
 	end, replies := server.end(t)
-	if end.State != agentwire.StateStopped || !slices.Equal(end.Offers, []string{agentwire.OfferContinue}) || !strings.HasPrefix(end.Reason, codeModelEmpty+": ") {
-		t.Fatalf("the run ended %s offering %v with %q, want stopped with %s offering Continue", end.State, end.Offers, end.Reason, codeModelEmpty)
+	if end.State != agentwire.StateStopped || !slices.Equal(end.Offers, []string{agentwire.OfferContinue}) || !strings.HasPrefix(end.Reason, codeModelEmpty+": the chat model sent no answer") {
+		t.Fatalf("the run ended %s offering %v with %q, want stopped with %s, the model's no answer, offering Continue, not %s", end.State, end.Offers, end.Reason, codeModelEmpty, ReasonCallBudget)
 	}
-	for _, want := range []string{"the chat model sent no answer", "twice in a row", "; Continue or a new question asks it again"} {
+	for _, want := range []string{"the last model call this run's level allows", "; Continue or a new question asks it again"} {
 		if !strings.Contains(end.Reason, want) {
 			t.Errorf("the reason %q does not say %q", end.Reason, want)
 		}
@@ -752,63 +796,15 @@ func TestAnEmptyReplyToTheCallMadeAgainStopsTheRun(t *testing.T) {
 	if len(replies) != 0 {
 		t.Errorf("the run saved the model steps %+v, want none: an empty reply is no answer", replies)
 	}
-	if n := len(stepRequests(fake)); n != 2 || end.Used.Calls != 2 {
-		t.Errorf("the run made %d model calls and spent %d, want 2 of each: the empty reply and the same call again", n, end.Used.Calls)
+	if n := len(stepRequests(fake)); n != 1 || end.Used.Calls != 1 {
+		t.Errorf("the run made %d model calls and its turn spent %d, want 1 of each: the level's last call, and none past it", n, end.Used.Calls)
 	}
-}
-
-// TestAReplyOfReasoningAloneIsNoAnswer: a reply with no text and no tool call is no answer
-// (emptyReply) whatever tokens it counts, as one whose model reasoned, within its output tokens,
-// and wrote nothing: the agent makes the same call again once, and the reply to it ends the turn
-// done with its answer; a second such reply stops the run with MODEL_EMPTY_REPLY and offers
-// Continue. Either way the run saves no step of reasoning alone, and the calls of reasoning count
-// against the run's calls and tokens as every model call does.
-func TestAReplyOfReasoningAloneIsNoAnswer(t *testing.T) {
-	t.Parallel()
-	const answer = "The triage session is live."
-	reasoned := agenttest.Reply{Output: 40, Reasoning: 40}
-	t.Run("made again once", func(t *testing.T) {
-		t.Parallel()
-		fake := agenttest.New(t, scriptedSteps(t, reasoned, agenttest.Reply{Text: answer}))
-		server, client := newFakeServer(t, func(agentwire.CallRequest) agentwire.CallAnswer { return agentwire.CallAnswer{} })
-		workRun(t, fake.Model(), client, emptyReplyWords)
-		end, replies := server.end(t)
-		requests := stepRequests(fake)
-		if end.State != agentwire.StateDone || len(requests) != 2 {
-			t.Fatalf("the run ended %s with %q after %d model calls, want done after 2: the reply of reasoning alone and the same call again", end.State, end.Reason, len(requests))
-		}
-		if string(requests[1].Body) != string(requests[0].Body) {
-			t.Errorf("the call made again sent %s, want the reasoning call as it was: %s", requests[1].Body, requests[0].Body)
-		}
-		if len(replies) != 1 || replies[0].Text != answer {
-			t.Errorf("the run saved the model steps %+v, want the one answer %q and no step of reasoning alone", replies, answer)
-		}
-		if end.Used.Calls != 2 || end.Used.Tokens < reasoned.Output {
-			t.Errorf("the turn spent %d calls and %d tokens, want 2 calls and the reasoning call's %d tokens among them", end.Used.Calls, end.Used.Tokens, reasoned.Output)
-		}
-	})
-	t.Run("twice stops the run", func(t *testing.T) {
-		t.Parallel()
-		fake := agenttest.New(t, scriptedSteps(t, reasoned, reasoned))
-		server, client := newFakeServer(t, func(agentwire.CallRequest) agentwire.CallAnswer { return agentwire.CallAnswer{} })
-		workRun(t, fake.Model(), client, emptyReplyWords)
-		end, replies := server.end(t)
-		if end.State != agentwire.StateStopped || !slices.Equal(end.Offers, []string{agentwire.OfferContinue}) || !strings.HasPrefix(end.Reason, codeModelEmpty+": the chat model sent no answer") {
-			t.Fatalf("the run ended %s offering %v with %q, want stopped with %s, the model's no answer, offering Continue", end.State, end.Offers, end.Reason, codeModelEmpty)
-		}
-		if len(replies) != 0 {
-			t.Errorf("the run saved the model steps %+v, want none: a reply of reasoning alone is no answer", replies)
-		}
-		if n := len(stepRequests(fake)); n != 2 || end.Used.Calls != 2 || end.Used.Tokens != 2*reasoned.Output {
-			t.Errorf("the run made %d model calls and spent %d calls and %d tokens, want 2 calls of 2 and %d tokens", n, end.Used.Calls, end.Used.Tokens, 2*reasoned.Output)
-		}
-	})
 }
 
 // TestACutReplyWithNoTextStopsAtItsOutputTokens: a reply the provider cut at its output tokens
 // with no text and no tool call is not empty (emptyReply): it stops the run at its level's output
 // bound, OUTPUT_TOKEN_BUDGET, which offers Continue, after its one model call, and is not made
-// again: the bound ended it, and Continue or Continue in Deep goes on past it.
+// again: the bound ended it, and Continue starts a follow-up with a new budget.
 func TestACutReplyWithNoTextStopsAtItsOutputTokens(t *testing.T) {
 	t.Parallel()
 	cut := agenttest.Reply{Finish: finishLength, Output: Levels["fast"].OutputTokens, Reasoning: Levels["fast"].OutputTokens}
