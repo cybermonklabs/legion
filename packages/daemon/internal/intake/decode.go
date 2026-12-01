@@ -847,7 +847,9 @@ type AskVersions struct {
 // request's versions (approval, nil where the payload names none), and its asked_of person where
 // the payload names one, null included. It is the one reading of an ask event's turn, the daemon's
 // and the replay's. An asked_of that is no person is its error, beside the turn read without it:
-// the daemon takes it as absent and names it in unread (askTurn), and the replay refuses the event.
+// the daemon takes it as absent and names it in unread (askTurn); the replay's reading of a
+// window's signals refuses the event, and so does a replay run that limits the approvals, while
+// one that does not reads the approvals unrecorded from the event on.
 func (p AskTurnPayload) AskTurn(typ, issue string, approval *AskVersions) (signals.AskEvent, error) {
 	turn := signals.AskEvent{Kind: signals.AskEventKind(strings.TrimPrefix(typ, "ask.")), Ask: p.ID, Issue: issue}
 	if p.State != nil {

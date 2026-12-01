@@ -187,14 +187,6 @@ func providerLine(minute int, uncached, limit, own int64) ProviderMinute {
 	return line
 }
 
-// guardKills writes the launcher's line of a kill of the memory guard of pod at each of minutes.
-func guardKills(b *windowBuilder, pod string, minutes ...int) {
-	for _, minute := range minutes {
-		b.window.Launcher = append(b.window.Launcher, LauncherLine{Time: minuteOf(minute), Pod: pod,
-			Text: guardKillText(1000+len(b.window.Launcher), "implementer")})
-	}
-}
-
 // recordTimelineOf is the record's own timeline of models, which must read.
 func recordTimelineOf(t *testing.T, models LoadModels) ReplayTimeline {
 	t.Helper()
@@ -284,22 +276,22 @@ func passFailWindow(t *testing.T) Window {
 	b := newWindowBuilder(t, minuteOf(0), minuteOf(96*60))
 	b.boot(minuteOf(-60))
 	promotedRoot(b, minuteOf(0), "ACME-1", "a1")
-	var kills []int
+	var kills []time.Time
 	for i := range 20 {
-		kills = append(kills, 30+60*i)
+		kills = append(kills, minuteOf(30+60*i))
 	}
 	for i := range 38 {
-		kills = append(kills, 1440+15+35*i)
+		kills = append(kills, minuteOf(1440+15+35*i))
 	}
 	for i := range 5 {
-		kills = append(kills, 2880+60+120*i)
+		kills = append(kills, minuteOf(2880+60+120*i))
 	}
-	kills = append(kills, 3600, 3720, 3840)
+	kills = append(kills, minuteOf(3600), minuteOf(3720), minuteOf(3840))
 	for i := range 5 {
-		kills = append(kills, 4320+30+90*i)
+		kills = append(kills, minuteOf(4320+30+90*i))
 	}
-	kills = append(kills, 5100, 5280, 5460)
-	guardKills(b, "legion-acme-acme-1", kills...)
+	kills = append(kills, minuteOf(5100), minuteOf(5280), minuteOf(5460))
+	b.killed("legion-acme-acme-1", kills...)
 	var waits []queuedWait
 	for _, wait := range [][2]int{{120, 60}, {240, 72}, {360, 84}, {1560, 30}, {1680, 120}, {1860, 120}, {3000, 36}, {3120, 48}, {3240, 60}} {
 		waits = append(waits, queuedWait{added: minuteOf(wait[0]), left: minuteOf(wait[0] + wait[1])})
@@ -624,9 +616,9 @@ func killWorkWindow(t *testing.T) Window {
 	b.boot(minuteOf(-60))
 	promotedRoot(b, minuteOf(0), "ACME-1", "a1")
 	b.file(minuteOf(0), "ACME-2", filing{Title: "Count the widgets per shelf", Status: "todo", Rank: "a2", Labels: handedToLegion})
-	guardKills(b, "legion-acme-acme-1", 20)
-	guardKills(b, "legion-acme-acme-2", 200)
-	guardKills(b, "legion-acme-acme-1", 250)
+	b.killed("legion-acme-acme-1", minuteOf(20))
+	b.killed("legion-acme-acme-2", minuteOf(200))
+	b.killed("legion-acme-acme-1", minuteOf(250))
 	b.window.Signals = map[string][]Span{SignalKills: {{From: minuteOf(0), To: minuteOf(360)}}}
 	return b.build()
 }
@@ -770,9 +762,9 @@ func TestEachRepositorysQueueServesItsOwnPullRequests(t *testing.T) {
 // are promoted at its start and stand in flight to its end, with a record of the memory guard's
 // kills and of the merge queue over its whole span. The provider's record holds every minute,
 // uncached tokens a minute, with no limit of the project's own. The launcher's lines record kills
-// of ACME-1's pod at each of kills, in minutes from the start, and the queue files hold waits of
-// acme/widgets' and acme/gadgets' pull requests.
-func acrossWindow(t *testing.T, n int, tokens int64, kills []int, widgets, gadgets []queuedWait) Window {
+// of ACME-1's pod at each moment of kills, and the queue files hold waits of acme/widgets' and
+// acme/gadgets' pull requests.
+func acrossWindow(t *testing.T, n int, tokens int64, kills []time.Time, widgets, gadgets []queuedWait) Window {
 	b := newWindowBuilder(t, minuteOf(0), minuteOf(72*60))
 	b.boot(minuteOf(-60))
 	for i := 1; i <= n; i++ {
@@ -781,7 +773,7 @@ func acrossWindow(t *testing.T, n int, tokens int64, kills []int, widgets, gadge
 	for minute := range 72 * 60 {
 		b.window.Provider = append(b.window.Provider, providerLine(minute, tokens, 0, 0))
 	}
-	guardKills(b, "legion-acme-acme-1", kills...)
+	b.killed("legion-acme-acme-1", kills...)
 	b.window.Queue = map[string][]json.RawMessage{builtRepository: repositoryQueueLines(builtRepository, 0, widgets)}
 	if len(gadgets) > 0 {
 		b.window.Queue["acme/gadgets"] = repositoryQueueLines("acme/gadgets", 1000, gadgets)
@@ -838,15 +830,15 @@ func checkRate(t *testing.T, rate AcrossRate, window, against, ratio float64, ve
 // result names it.
 func TestTheRatesAcrossTwoRecords(t *testing.T) {
 	t.Parallel()
-	var firstKills, secondKills []int
+	var firstKills, secondKills []time.Time
 	for i := range 48 {
-		firstKills = append(firstKills, 15+30*i)
+		firstKills = append(firstKills, minuteOf(15+30*i))
 	}
 	for i := range 24 {
-		firstKills = append(firstKills, 1440+60+120*i)
+		firstKills = append(firstKills, minuteOf(1440+60+120*i))
 	}
 	for i := range 72 {
-		secondKills = append(secondKills, 30+60*i)
+		secondKills = append(secondKills, minuteOf(30+60*i))
 	}
 	first := fittedModels(t, acrossWindow(t, 1, 500, firstKills, waitsEvery(60, 50, 10, 5), waitsEvery(1500, 10, 10, 5)))
 	second := fittedModels(t, acrossWindow(t, 2, 2000, secondKills, waitsEvery(60, 60, 10, 4), nil))
@@ -918,8 +910,9 @@ func loadWindow(t *testing.T) Window {
 		}
 		b.window.Provider = append(b.window.Provider, providerLine(minute, uncached, 0, 0))
 	}
-	guardKills(b, "legion-acme-acme-1", 10, 30, 50)
-	guardKills(b, "legion-acme-acme-16", 70, 80, 90, 100, 110, 120, 130, 140, 150, 160)
+	b.killed("legion-acme-acme-1", minuteOf(10), minuteOf(30), minuteOf(50))
+	b.killed("legion-acme-acme-16", minuteOf(70), minuteOf(80), minuteOf(90), minuteOf(100), minuteOf(110), minuteOf(120), minuteOf(130), minuteOf(140),
+		minuteOf(150), minuteOf(160))
 	b.window.Queue = map[string][]json.RawMessage{builtRepository: queueLinesOf([]queuedWait{
 		{added: minuteOf(20), left: minuteOf(30)}, {added: minuteOf(100), left: minuteOf(120)},
 	})}

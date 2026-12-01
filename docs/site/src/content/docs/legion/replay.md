@@ -972,6 +972,9 @@ Under `signals` or `signals-backoff` it counts the deadlines that the run set, m
 - `unlimited` is each signal of `limits` whose load model gives no limit, with the model.
   Under `--token-limit`, the tokens model gives a limit also where it gives no daily test only because the window records no limit of the project's own ([`signals` and `signals-backoff`](#signals-and-signals-backoff)).
 
+- `unreadable` is each signal that the run read unrecorded because it could not read an input of it, with the reader's refusal, and `{}` for none ([`signals` and `signals-backoff`](#signals-and-signals-backoff)).
+  A limit on such a signal, or a line of the kills under `signals-backoff`, refuses the run instead, and a `run.json` written before this field holds none.
+
 - `ceiling` is the cap that the run serves under as a ceiling: `--cap` where it gives one, else the one cap that the window's record serves over its span, and `null` where that cap changes in the span, which `caps` of `window.json` then gives.
 
 - `slotPasses` is each slot that a pass took back (`take`) or gave out (`give`), in order, with the issue, the moment and the kind of the pass (`event`, `tick` or `deadline`), and `[]` for none.
@@ -2245,24 +2248,30 @@ Under `--token-limit`, the tokens model also limits the provider's headroom wher
 The models take the token limit only where the run limits the headroom, so a run that does not limit it, under `signals-backoff` too, models no minute against it and rests on no such minute.
 A model that fails its daily test gives no limit, with the token limit or without it.
 A signal with no record at a moment holds no start there (assumption 47).
+An input that the run cannot read is a line of the launcher's log or of a queue file that its reader refuses, a settings event that does not read, or an event of the copy of Dispatch whose ask or assignee the approvals cannot read.
+Where the run limits the signal that the input feeds, or the input is a line of the kills under `signals-backoff`, which folds them, the run is refused.
+Otherwise the run goes on, reads that signal unrecorded, so that it holds no start, and names it in `run.json` under `unreadable` with the reader's refusal, which `legion replay run` also prints.
+A line of a record leaves the signal unrecorded over the whole run, and an event of the copy of Dispatch leaves the approvals unrecorded from that event on.
+Here the replay differs from the daemon, which reads these inputs as facts of its own: the replay takes a signal whose input it cannot read for a signal that the daemon cannot compute, which holds nothing.
 Under `signals-backoff` the pass also folds the setbacks: each kill, in time order, where the memory model limits its signal in the run.
 No refusal is a setback, and no signal reads one.
 
 A slot holder's turn start or end runs an admission pass where it moves a signal, as the daemon's does ([Admission by signals](/legion/legion/admission-signals/#what-the-rule-does)), and the pass is an event's.
 The daemon compares each series with its record of changes.
 The replay keeps no such record, so it compares each of the five signals, with a limit or without one, with the hold and the value that its own last pass to move that signal took, by the same rule (`signals.SeriesMoved`).
-Before its first pass, it compares with each signal's reading at the window's start, since the start state stands for the daemon's course before the window, whose record of changes the window does not hold.
+Until a pass moves a signal, it compares with that signal's reading at the window's start, since the start state stands for the daemon's course before the window, whose record of changes the window does not hold.
+That reading is the replay's at the start, not the daemon's last entry before it, so where the two differ, the first edge that reads the signal can run a pass that the daemon skips, or skip one that it runs.
 A turn of an issue that holds no slot runs no pass, and neither does a turn while the project is paused, as in the daemon.
 Under a rule that admits by no signal, a turn runs no pass, where the daemon with admission by signals off runs one where the idle share moves by its step, which decides what the pass before it decided.
 
 After every pass, the run computes the project's deadline: the earliest crossing of each signal that has a limit, with no event, and under `signals-backoff` the allowance's next rise (`signals.Earliest`).
-It does so again at each moment that a modelled input changes with no pass: a kill, and a pull request entering or leaving the merge queue.
+It does so again at each moment that a modelled input of a signal with a limit changes with no pass: a kill, where the kills have a limit in the run or `signals-backoff` folds them, and a pull request entering or leaving the merge queue, where the queue has a limit in the run.
 It also does so at each start or end of a slot holder's turn that runs no pass.
-A kill runs no pass: the replay leaves the kill's fact out (assumption 31), and only computes the deadline again.
+A kill runs no pass: the replay leaves the kill's fact out (assumption 31), and computes the deadline again only where the kills have a limit in the run or `signals-backoff` folds them.
 While the project is paused, none of these computes the deadline, and the resume's own pass computes it again, as the daemon's does ([Admission by signals](/legion/legion/admission-signals/#what-the-rule-does)).
 The run keeps one deadline, as the daemon keeps one timer.
 A new moment replaces the deadline that stands (`moved`), and a deadline no longer due is `dropped`.
-A deadline whose moment has come is kept or replaced by the daemon's rule ([Admission by signals](/legion/legion/admission-signals/#what-the-rule-does), `signals.KeepsDue`), with each kill, each change of the merge queue and each slot holder's turn that runs no pass as a writer that runs no pass.
+A deadline whose moment has come is kept or replaced by the daemon's rule ([Admission by signals](/legion/legion/admission-signals/#what-the-rule-does), `signals.KeepsDue`), with each kill and each change of the merge queue that computes the deadline again, and each slot holder's turn that runs no pass, as a writer that runs no pass.
 At its moment the deadline applies `intake.SignalDeadline`, whose pass is a deadline's (`fired`).
 The timer is the daemon's memory, so a deadline that falls while the daemon is down does not fire.
 A boot drops the deadline that stands, and the boot's first pass computes it again.

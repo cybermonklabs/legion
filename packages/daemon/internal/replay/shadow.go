@@ -46,10 +46,14 @@ type shadow struct {
 	// approvals is the approvals signal's state as the events the copy applied leave it, each ask of
 	// an issue of the project and each such issue's assignee (noteApprovals), fed where readsApprovals
 	// says a run reads the signal; approvalsMoved counts the changes, so a reader of the count knows
-	// when it stands as it did.
-	approvals      signals.ApprovalState
-	readsApprovals bool
-	approvalsMoved int
+	// when it stands as it did. needsApprovals says the run limits the approvals, so an input of them
+	// the run cannot read refuses it; approvalsUnread is the refusal of the first such input where it
+	// does not, after which the copy reads them no more (unreadApprovals).
+	approvals       signals.ApprovalState
+	readsApprovals  bool
+	needsApprovals  bool
+	approvalsUnread string
+	approvalsMoved  int
 	// priorities, where set, is the priority Dispatch resolves for each issue, which the copy shows
 	// as each issue's priority in place of its own under a rule with the new P0 start
 	// (record.SlotRule.StartsNow), so the daemon's mirror holds it (record.Issue.Priority): each
@@ -272,14 +276,15 @@ func (s *shadow) take(iss *shadowIssue, e envelope, before map[string]json.RawMe
 // noteApprovals applies what e, as the copy applied it to iss, says to the approvals signal
 // (approvalEventOf) where the run reads the signal (readsApprovals): an ask's event and a comment on
 // an ask of an issue of the project, and the assignee an issue event of one names, as the copy
-// holds it once the event applied, at the moment the copy applies it.
+// holds it once the event applied, at the moment the copy applies it. An event it cannot read for
+// the approvals goes to unreadApprovals.
 func (s *shadow) noteApprovals(iss *shadowIssue, e envelope) error {
 	if !s.readsApprovals || !claim.KeyOfProject(s.project, iss.key) {
 		return nil
 	}
 	read, err := approvalEventOf(e.kind, iss.key, e.fields["payload"])
 	if err != nil {
-		return fmt.Errorf("replay: read the %s event of %s for the approvals: %w", e.kind, iss.key, err)
+		return s.unreadApprovals(fmt.Errorf("replay: read the %s event of %s for the approvals: %w", e.kind, iss.key, err))
 	}
 	switch {
 	case read.assigns:
@@ -287,7 +292,7 @@ func (s *shadow) noteApprovals(iss *shadowIssue, e envelope) error {
 		if member, held := iss.payload["assignee"]; held {
 			var person *string
 			if err := json.Unmarshal(member, &person); err != nil {
-				return fmt.Errorf("replay: read the assignee of %s for the approvals: %w", iss.key, err)
+				return s.unreadApprovals(fmt.Errorf("replay: read the assignee of %s for the approvals: %w", iss.key, err))
 			}
 			assignee = personOf(person)
 		}
@@ -296,6 +301,19 @@ func (s *shadow) noteApprovals(iss *shadowIssue, e envelope) error {
 	case read.asks && s.approvals.ApplyAsk(read.ask):
 		s.approvalsMoved++
 	}
+	return nil
+}
+
+// unreadApprovals is an input of the approvals signal that the run cannot read, err its reader's
+// refusal: a settings event (setupSignals) or an event of the copy (noteApprovals). It is the run's
+// refusal where the run limits the approvals (needsApprovals). Otherwise the copy reads them no
+// more, and the run reads them unrecorded from then on (driver.signalValue) and names err under
+// unreadable (approvalsUnread), as the daemon's signal that it cannot compute holds nothing.
+func (s *shadow) unreadApprovals(err error) error {
+	if s.needsApprovals {
+		return err
+	}
+	s.readsApprovals, s.approvalsUnread = false, err.Error()
 	return nil
 }
 

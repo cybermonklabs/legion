@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/signals"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -393,8 +394,7 @@ func TestTheReplaysTicksAreTickPasses(t *testing.T) {
 // signal-crosses-with-no-event under signals with a limit of 2 kills, the 10:31 tick sets the
 // deadline for 10:40, when 09:40's kill leaves the hour, and it still fires at 10:40 and gives
 // ACME-3 its slot at the deadline's pass: with a tick added at 10:40; with a turn's end of ACME-1's
-// implementer recorded at 10:40 under a limit on the idle share too, which binds nothing, the
-// window holding no record of it, ACME-1 holding no slot since the 10:31 tick took it back, so that
+// implementer recorded at 10:40, ACME-1 holding no slot since the 10:31 tick took it back, so that
 // the edge moves no series and computes nothing (holderTurnEdge; a slot holder's edge there would
 // run an event's pass, the kills' hold having moved since the tick's pass); and with a comment on
 // ACME-4 in Dispatch at 10:40 that replies on an ask the record does not hold, whose fact
@@ -402,7 +402,8 @@ func TestTheReplaysTicksAreTickPasses(t *testing.T) {
 // promoteWritten), which the run must take for a writer that runs none, not for an event's pass,
 // or it drops the deadline and ACME-3 waits for the 10:50 event. Computed again at 10:40, the
 // crossing has passed, since signals.FirstChange answers only moments after the instant, so no
-// deadline would be due there and the run would drop it. A slot holder's turn's end there is
+// deadline would be due there and the run would drop it. A slot holder's turn's end that moves no
+// series at a deadline's instant is
 // TestASlotHoldersTurnEndThatMovesNoSeriesAtADeadlinesInstantLeavesItsPass's.
 func TestATickOrATurnsEndAtADeadlinesInstantLeavesItsPass(t *testing.T) {
 	t.Parallel()
@@ -415,15 +416,13 @@ func TestATickOrATurnsEndAtADeadlinesInstantLeavesItsPass(t *testing.T) {
 	}
 	for _, row := range []struct {
 		name   string
-		limits map[string]float64
 		ticks  []time.Time
 		lines  []json.RawMessage
 		events map[string][]json.RawMessage
 	}{
-		{"a tick at the deadline's instant", map[string]float64{SignalKills: 2}, []time.Time{due}, nil, nil},
-		{"a turn's end at the deadline's instant", map[string]float64{SignalKills: 2, SignalIdle: 0.5}, nil, []json.RawMessage{turnEnd}, nil},
-		{"a fact that runs no pass at the deadline's instant", map[string]float64{SignalKills: 2}, nil, nil,
-			map[string][]json.RawMessage{"ACME-4": {quiet}}},
+		{"a tick at the deadline's instant", []time.Time{due}, nil, nil},
+		{"a turn's end at the deadline's instant", nil, []json.RawMessage{turnEnd}, nil},
+		{"a fact that runs no pass at the deadline's instant", nil, nil, map[string][]json.RawMessage{"ACME-4": {quiet}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			w, _ := readFixture(t, "signal-crosses-with-no-event")
@@ -436,7 +435,7 @@ func TestATickOrATurnsEndAtADeadlinesInstantLeavesItsPass(t *testing.T) {
 				t.Fatalf("read the window's inputs: %v", err)
 			}
 			in.trace.Ticks = append(in.trace.Ticks, row.ticks...)
-			result := signalRunWith(t, RunConfig{Window: w, Rule: replayedRule(t, "signals"), Limits: row.limits,
+			result := signalRunWith(t, RunConfig{Window: w, Rule: replayedRule(t, "signals"), Limits: map[string]float64{SignalKills: 2},
 				inputs: func() (*windowInputs, error) { return in, nil }})
 			tick := clock(10, 31)
 			if want := []SlotPass{pass("ACME-1", tick, slotTake, signals.PassTick), pass("ACME-2", tick, slotGive, signals.PassTick),
@@ -542,12 +541,7 @@ func TestAHoldersTurnStartThatMovesTheIdleHoldStartsTheRootAtThatEdge(t *testing
 		valueAt(clock(11, 0), 1, "ACME-1 idle since 09:30 and ACME-2 since 09:55, both an hour or more by 11:00"),
 		valueAt(clock(11, 30), 1.0/3, "ACME-2's architect works from 11:30 and ACME-3 holds the third slot from the edge's pass, so ACME-1 alone is idle"),
 	})
-	var gives []SlotPass
-	for _, pass := range result.SlotPasses {
-		if pass.Issue == "ACME-3" && pass.Action == slotGive {
-			gives = append(gives, pass)
-		}
-	}
+	gives := givesOf(result, "ACME-3")
 	want := SlotPass{Issue: "ACME-3", At: clock(11, 30), Action: slotGive, PassKind: signals.PassEvent}
 	if len(gives) == 0 || gives[0] != want {
 		t.Errorf("ACME-3 was given a slot at %+v, want first %+v: the daemon runs an event's pass at the turn start that moves the idle share's hold, and the replay must too (every slot pass: %+v)",
@@ -836,5 +830,112 @@ func TestASignalWhoseModelGivesNoLimitHasNone(t *testing.T) {
 	}
 	if !slices.ContainsFunc(result.Deadlines, func(e DeadlineEntry) bool { return e.Signal == SignalKills }) {
 		t.Errorf("the deadlines %s hold none of the kills, whose limit is in force", raw)
+	}
+}
+
+// S2: a signal the daemon cannot compute holds nothing. So an input of a signal that the run cannot
+// read, where no limit on that signal and, for the kills, no back-off needs it, leaves the signal
+// unrecorded, and run.json names it under unreadable with the reader's refusal; the run goes on
+// (setupSignals, shadow.unreadApprovals). Where a limit or the back-off needs the input, the run is
+// refused. On killsBuilder's window with kills at 09:40 and 09:50 and the approvals recorded over
+// the whole span beside the kills, one input at a time cannot be read: a launcher line at 10:00 of
+// a kill that names no pid; the one line of a queue file, which is no JSON object, the queue
+// recorded over the span; a settings event that is no JSON object; and an ask event at 09:20 on
+// ACME-1, a person's issue filed at 08:30, whose asked_of is no person. Under signals with no
+// limit, each pass reads that signal unrecorded — the approvals of the ask event from its moment
+// on, and recorded before it — and every pass reads the kills recorded where their line is not the
+// one refused, so the models still read the rest. Under signals with a limit on that signal, and
+// for the launcher line under signals-backoff with no limit, the same window is refused.
+func TestAnInputTheRunCannotReadLeavesItsSignalUnrecordedWhereNoLimitNeedsIt(t *testing.T) {
+	t.Parallel()
+	whole := []Span{{From: clock(9, 0), To: clock(12, 0)}}
+	type refusal struct {
+		rule   string
+		limits map[string]float64
+	}
+	for _, row := range []struct {
+		name, signal, reason string
+		from                 time.Time
+		before               func(b *windowBuilder)
+		after                func(w *Window)
+		refused              []refusal
+	}{
+		{name: "a launcher line", signal: SignalKills, reason: "line 3 of " + launcherFile,
+			before: func(b *windowBuilder) {
+				b.window.Launcher = append(b.window.Launcher, LauncherLine{Time: clock(10, 0), Pod: "legion-acme-acme-1",
+					Text: "launcher: memory guard: ended role=architect size=9000000000"})
+			},
+			refused: []refusal{{"signals", map[string]float64{SignalKills: 2}}, {"signals-backoff", nil}}},
+		{name: "a queue line", signal: SignalQueue, reason: "line 1 of the merge queue of " + builtRepository,
+			after: func(w *Window) {
+				w.Queue = map[string][]json.RawMessage{builtRepository: {json.RawMessage("5")}}
+				w.Signals[SignalQueue] = whole
+			},
+			refused: []refusal{{"signals", map[string]float64{SignalQueue: 1}}}},
+		{name: "a settings event", signal: SignalApprovals, reason: settingsFile,
+			after:   func(w *Window) { w.Settings = append(slices.Clone(w.Settings), json.RawMessage("5")) },
+			refused: []refusal{{"signals", map[string]float64{SignalApprovals: 1}}}},
+		{name: "an ask event", signal: SignalApprovals, reason: "the ask.opened event of ACME-1", from: clock(9, 20),
+			before: func(b *windowBuilder) {
+				b.file(clock(8, 30), "ACME-1", filing{Title: "Agree the shelf names with the warehouse", Status: "backlog", Rank: "c1"})
+				b.event(clock(9, 20), "ACME-1", "ask.opened", builtPerson, map[string]any{"id": "ask-1", "issue_key": "ACME-1",
+					"author": builtPerson, "kind": record.AskQuestion, "state": "open", "asked_of": 5})
+			},
+			refused: []refusal{{"signals", map[string]float64{SignalApprovals: 1}}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			b := killsBuilder(t, clock(9, 40), clock(9, 50))
+			b.window.Signals[SignalApprovals] = whole
+			if row.before != nil {
+				row.before(b)
+			}
+			w := b.build()
+			if row.after != nil {
+				row.after(&w)
+			}
+			dsn := replayDSN(t)
+			var snapshots []signals.Snapshot
+			out := t.TempDir()
+			if _, err := Run(context.Background(), RunConfig{Window: w, Rule: replayedRule(t, "signals"), Seed: 1, Slowdown: 1, PGDSN: dsn, Out: out,
+				onSnapshot: func(s signals.Snapshot) { snapshots = append(snapshots, s) }}); err != nil {
+				t.Fatalf("replay under signals with no limit: %v, want the run to go on with %s unrecorded", err, row.signal)
+			}
+			var ran struct {
+				Unreadable map[string]string `json:"unreadable"`
+			}
+			if err := readJSON(filepath.Join(out, runFile), &ran); err != nil {
+				t.Fatal(err)
+			}
+			if reason, named := ran.Unreadable[row.signal]; len(ran.Unreadable) != 1 || !named || !strings.Contains(reason, row.reason) {
+				t.Errorf("run.json names %v under unreadable, want %s alone, with a refusal that names %q", ran.Unreadable, row.signal, row.reason)
+			}
+			from := 0
+			for _, s := range snapshots {
+				reading := s.Readings[row.signal]
+				switch {
+				case !s.At.Before(row.from):
+					from++
+					if reading.Value.Recorded || reading.Limit != nil {
+						t.Errorf("the pass at %s read %s %+v, want it unrecorded with no limit", stamp(s.At), row.signal, reading)
+					}
+				case !reading.Value.Recorded:
+					t.Errorf("the pass at %s read %s unrecorded, before the event the run cannot read", stamp(s.At), row.signal)
+				}
+				if row.signal != SignalKills && !s.Readings[SignalKills].Value.Recorded {
+					t.Errorf("the pass at %s read the kills unrecorded, want them recorded: their line reads", stamp(s.At))
+				}
+			}
+			if from == 0 || from == len(snapshots) && !row.from.IsZero() {
+				t.Errorf("the run's passes read the signals at %d moments, %d of them from %s on: want some, and some before that where the input comes later",
+					len(snapshots), from, stamp(row.from))
+			}
+			for _, r := range row.refused {
+				_, err := Run(context.Background(), RunConfig{Window: w, Rule: replayedRule(t, r.rule), Seed: 1, Slowdown: 1, PGDSN: dsn, Out: t.TempDir(),
+					Limits: r.limits})
+				if err == nil || !strings.Contains(err.Error(), row.reason) {
+					t.Errorf("replay under %s with the limits %v: %v, want it refused for %q", r.rule, r.limits, err, row.reason)
+				}
+			}
+		})
 	}
 }

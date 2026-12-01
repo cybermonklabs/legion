@@ -1,8 +1,10 @@
 package replay
 
 import (
+	"cmp"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"slices"
 	"sort"
@@ -97,7 +99,10 @@ const (
 // window's project and span, each model in the order tokens, memory, queue, and R11's test across
 // two records where CompareRecords gave it (nil where it did not run). It holds the window's record
 // the models read (fit), which LoadModels.Replay models a replay's signals from and a value read
-// back from JSON lacks. `legion replay models --json` prints it, and the limit test reads it.
+// back from JSON lacks, and, by signal, the refusal of a line of the kills' or the queue's record
+// that its reader refuses (unread), the models then fitted as though the window held no record of
+// that signal (fitLoadModels). `legion replay models --json` prints it, and the limit test reads
+// it.
 type LoadModels struct {
 	Project string         `json:"project"`
 	From    time.Time      `json:"from"`
@@ -105,7 +110,8 @@ type LoadModels struct {
 	Models  []LoadModel    `json:"models"`
 	Across  *AcrossRecords `json:"across"`
 
-	fit *modelRecord
+	fit    *modelRecord
+	unread map[string]error
 }
 
 // LoadModel is one load model fitted on a window's record: its name, the signal of R11 it gives a
@@ -198,21 +204,40 @@ func FitLoadModels(w Window) (LoadModels, error) {
 	if err != nil {
 		return LoadModels{}, err
 	}
-	return fitLoadModels(w, t)
-}
-
-// fitLoadModels is FitLoadModels on w's trace t.
-func fitLoadModels(w Window, t Trace) (LoadModels, error) {
-	kills, err := launcherKills(w.Launcher)
+	models, err := fitLoadModels(w, t)
+	if err == nil {
+		err = cmp.Or(models.unread[SignalKills], models.unread[SignalQueue])
+	}
 	if err != nil {
 		return LoadModels{}, err
+	}
+	return models, nil
+}
+
+// fitLoadModels is FitLoadModels on w's trace t, save that a line of the kills' or the queue's
+// record that its reader refuses (launcherKills, queueEvents) refuses no fit: the models are fitted
+// as though w held no record of that signal, so the reader reads it unrecorded everywhere
+// (ModelReader.Kills, ModelReader.Queue), and LoadModels.unread keeps the refusal by the signal.
+// FitLoadModels refuses it, and a run refuses it where its limits or its back-off need that signal
+// (setupSignals).
+func fitLoadModels(w Window, t Trace) (LoadModels, error) {
+	unread := map[string]error{}
+	kills, err := launcherKills(w.Launcher)
+	if err != nil {
+		unread[SignalKills] = err
 	}
 	events, err := queueEvents(w.Queue)
 	if err != nil {
-		return LoadModels{}, err
+		unread[SignalQueue] = err
+	}
+	if len(unread) > 0 {
+		w.Signals = maps.Clone(w.Signals)
+		for signal := range unread {
+			delete(w.Signals, signal)
+		}
 	}
 	r := newModelRecord(w, t, recordInFlight(t), kills, events)
-	models := LoadModels{Project: w.Project, From: w.From, To: w.To, fit: r}
+	models := LoadModels{Project: w.Project, From: w.From, To: w.To, fit: r, unread: unread}
 	at, err := models.Replay(r.recordTimeline())
 	if err != nil {
 		return LoadModels{}, err

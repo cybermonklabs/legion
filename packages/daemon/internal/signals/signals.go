@@ -116,11 +116,9 @@ func ValueMoved(name string, value Value, last *Value) bool {
 // SeriesMoved is the series-moved pass rule of one series, name, which decides whether a report
 // of model requests or the start or end of a turn of a slot holder runs an admission pass: holds
 // and value are what the series reads now, and lastHolds and last the hold and the value it is
-// compared with, those of the last pass that moved it (last nil where no pass took a value of it,
-// and lastHolds false where none took a hold). The series moved where its hold differs from
+// compared with (last nil where there is none). The series moved where its hold differs from
 // lastHolds, or, for each series but the provider's headroom, where its value moved against last
-// (ValueMoved). It compares with a pass and never with the state before the fact at the same
-// moment, so a crossing that came with no event since that pass moves it.
+// (ValueMoved).
 func SeriesMoved(name string, holds bool, value Value, lastHolds bool, last *Value) bool {
 	return holds != lastHolds || name != Provider && ValueMoved(name, value, last)
 }

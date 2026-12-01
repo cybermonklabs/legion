@@ -50,11 +50,11 @@ func timingWindow(t *testing.T, minutes, issues int, tick time.Duration) Window 
 		}
 		b.window.Provider = append(b.window.Provider, line)
 	}
-	var kills []int
+	var kills []time.Time
 	for minute := 5; minute < minutes; minute += 37 {
-		kills = append(kills, minute)
+		kills = append(kills, minuteOf(minute))
 	}
-	guardKills(b, "legion-acme-acme-1", kills...)
+	b.killed("legion-acme-acme-1", kills...)
 	b.window.Queue = map[string][]json.RawMessage{builtRepository: queueLinesOf(waitsEvery(10, minutes/50, 50, 20))}
 	whole := []Span{{From: minuteOf(0), To: minuteOf(minutes)}}
 	b.window.Signals = map[string][]Span{SignalIdle: whole, SignalQueue: whole, SignalProvider: whole, SignalKills: whole, SignalApprovals: whole}

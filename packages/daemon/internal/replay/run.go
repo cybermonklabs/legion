@@ -70,7 +70,8 @@ type RunConfig struct {
 	// Limits is each signal's limit (spec R11), by its name (signals.Names), each one that
 	// signals.CheckLimit allows: under a rule that admits by signals, a pass starts an issue below
 	// P0 while each signal that has a limit reads under it. A signal whose load model gives no limit
-	// has none in the run, which says so (RunResult.Unlimited). A run of a signal rule with no limit
+	// has none in the run, which says so (RunResult.Unlimited). A limit on a signal an input of
+	// which the run cannot read refuses the run (setupSignals). A run of a signal rule with no limit
 	// is one in which no signal binds.
 	Limits map[string]float64
 	// IdleAfter is d, how long a slot holder has been idle before the idle signal counts it;
@@ -119,7 +120,8 @@ type RunConfig struct {
 // model fitted on them (newBaseMerges, windowConflicts); the priority Dispatch resolves for each
 // issue at each moment (resolvePriorities) and the record's ranks with it (ranksOf); the
 // record's lines and events from before the window's start, which each run's line timeline reads
-// (recordBefore); and the load models fitted on the window's record (FitLoadModels), which a run
+// (recordBefore); and the load models fitted on the window's record (fitLoadModels, which keeps
+// the refusal of a line of a signal's record it cannot read for each run to weigh), which a run
 // that reads a modelled signal reads its own course from (ModelReader); each of the last two read
 // the first time a run asks for it. No run writes into any of it.
 type windowInputs struct {
@@ -234,11 +236,14 @@ type RunResult struct {
 	GitLoopHours map[string]GitLoopHours
 	GitReadTable map[string]GitReadTable
 	// Unlimited is each signal the run's limits name whose load model gives no limit, with the
-	// model, which the run admits by with no limit on it (spec R11). SlotPasses is each slot each pass
-	// gave out or took back, Deadlines each change of the project's deadline under a rule that admits
-	// by signals, and SignalValues each limited signal's value at each of the run's probes, by the
-	// probe's moment, nil where the signal is unrecorded (run.json's fields of the same names).
+	// model, which the run admits by with no limit on it (spec R11). Unreadable is each signal an
+	// input of which the run could not read and needed for no limit and no back-off, with the
+	// reader's refusal, which the run read unrecorded (setupSignals). SlotPasses is each slot each
+	// pass gave out or took back, Deadlines each change of the project's deadline under a rule that
+	// admits by signals, and SignalValues each limited signal's value at each of the run's probes, by
+	// the probe's moment, nil where the signal is unrecorded (run.json's fields of the same names).
 	Unlimited    map[string]string
+	Unreadable   map[string]string
 	SlotPasses   []SlotPass
 	Deadlines    []DeadlineEntry
 	SignalValues map[string]map[string]*float64
@@ -438,6 +443,9 @@ func Run(ctx context.Context, cfg RunConfig) (RunResult, error) {
 	if err := closeDB(); err != nil {
 		return result, err
 	}
+	if reason := d.shadow.approvalsUnread; reason != "" {
+		d.sig.unreadable[SignalApprovals] = reason
+	}
 	result.SignalSummaries = d.sig.summaries()
 	result.Signals = d.sig.readings(result.SignalSummaries)
 	result.SuppliedRefused = map[string]int{}
@@ -464,7 +472,8 @@ func Run(ctx context.Context, cfg RunConfig) (RunResult, error) {
 	result.Unplaced, result.Assumptions = d.unplaced, d.assumptionsUsed(len(Assumptions))
 	result.MissingAncestors = in.priorities.missingAncestors()
 	result.Conflicts = d.conflicts
-	result.Unlimited, result.SlotPasses, result.Deadlines, result.SignalValues = d.sig.unlimited, d.sig.passes, d.sig.deadlines, d.sig.values
+	result.Unlimited, result.Unreadable, result.SlotPasses, result.Deadlines, result.SignalValues = d.sig.unlimited, d.sig.unreadable, d.sig.passes,
+		d.sig.deadlines, d.sig.values
 	result.GitReads, result.GitLoopHours, result.GitReadTable = d.git.reads, d.gitLoopHours(), d.git.tables
 	if cfg.TraceSegments {
 		result.Segments = d.segments
@@ -659,8 +668,10 @@ func (d *driver) lineTimeline() (Timeline, Trace, error) {
 // conflict model it drew by. Of R11's signals it holds what the run admitted by and recorded:
 // its limits as given ({} for none), the project's token limit it was given (TokenLimit, none
 // where it was given none, as a run.json written before it named one holds), d, each signal whose
-// model gives no limit with the model, the ceiling (driver.ceiling), each slot each pass gave out
-// or took back with the pass's kind, each change of the deadline, and each limited signal's value
+// model gives no limit with the model, each signal it read unrecorded because it could not read
+// an input of it, with the reader's refusal ({} for none, absent from a run.json written before it
+// named them), the ceiling (driver.ceiling), each slot each pass gave out or took back with the
+// pass's kind, each change of the deadline, and each limited signal's value
 // at each probe; how each limited signal read over the window's span (signalSummaries), each with
 // its limit and the value it read at it (signals), and the refused minutes the tokens model gave
 // under the token limit (suppliedRefused). It also holds
@@ -698,6 +709,7 @@ type runRecord struct {
 	TokenLimit      int64                          `json:"tokenLimit,omitempty"`
 	IdleAfter       Duration                       `json:"idleAfter"`
 	Unlimited       map[string]string              `json:"unlimited"`
+	Unreadable      map[string]string              `json:"unreadable"`
 	Ceiling         *int                           `json:"ceiling"`
 	SlotPasses      []SlotPass                     `json:"slotPasses"`
 	Deadlines       []DeadlineEntry                `json:"deadlines"`
@@ -759,7 +771,8 @@ func (d *driver) writeOutputs(result RunResult, began time.Time) error {
 		WallSeconds: time.Since(began).Seconds(), PeakMemoryBytes: peakMemory(), Unplaced: len(result.Unplaced), Segments: len(d.segments),
 		Divergence: result.Divergence, Gaps: result.Gaps, Conflicts: result.Conflicts,
 		GitReads: result.GitReads, GitLoopHours: result.GitLoopHours, GitReadTable: result.GitReadTable,
-		Limits: d.sig.limits, TokenLimit: d.cfg.TokenLimit, IdleAfter: Duration(d.sig.idleAfter), Unlimited: d.sig.unlimited, Ceiling: d.ceiling(), SlotPasses: d.sig.passes,
+		Limits: d.sig.limits, TokenLimit: d.cfg.TokenLimit, IdleAfter: Duration(d.sig.idleAfter), Unlimited: d.sig.unlimited, Unreadable: d.sig.unreadable,
+		Ceiling: d.ceiling(), SlotPasses: d.sig.passes,
 		Deadlines: d.sig.deadlines, SignalValues: d.sig.values, SignalSummaries: result.SignalSummaries, Signals: result.Signals,
 		SuppliedRefused: result.SuppliedRefused, Draws: d.drawn, UnkeyedDraws: d.unkeyed, MissingAncestors: result.MissingAncestors}
 	for name, value := range map[string]any{scorecardFile: result.Scorecard, lineScorecardFile: result.LineScorecard, runFile: ran} {
