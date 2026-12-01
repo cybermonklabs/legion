@@ -106,6 +106,7 @@ go -C tools run ./models/cmd/models reads
 go -C tools run ./models/cmd/models run fixture --depth ci
 go -C tools run ./models/cmd/models run fixture --depth sim --seed 0x51a7 --samples 10000 --steps 12
 go -C tools run ./models/cmd/models run airlock --depth ci
+go -C tools run ./models/cmd/models build-go
 ```
 
 `validate` checks paths, declarations, bounds and whether each fault patch applies to the current files.
@@ -115,6 +116,7 @@ It does not run the model checkers.
 `list --json` validates the manifest and prints its data without adding defaults.
 `reads` prints the generated CI input globs for the manifest.
 The globs include generator programs and tool pins that validation reads, but exclude family shard templates.
+`build-go [model...]` builds the test binary of each Go test of the named models, or of every model, as `run` builds it, and starts it running no test: CI fills a Go build cache with it, so a leg that restores the cache compiles nothing for its Go tests.
 The binary exits `0` on success, `1` for an operational failure and `2` for a usage or manifest error.
 On failure `go run` prints the binary's exit status, then exits `1` itself.
 
@@ -174,6 +176,11 @@ For `postgres: true`, set `LEGION_TEST_PG_DSN` or `DISPATCH_TEST_DATABASE_URL` t
 If neither is set to a nonempty value, the check reports `NORESULT` without running Go.
 `fuzz` reports the size of the target's corpus in Go's build cache.
 The runner saves new failing inputs next to `--report`, or under the system temporary directory without a report.
+
+`build-go` builds each Go test entry in a scratch tree, as `run` does, in the environment `run` gives it, with the entry's tags, `-trimpath` and `-count=1 -run '^$'`.
+An entry whose module, package and tags another entry shares is built once.
+It builds no fuzz binary: `-fuzz` instruments the build, so its objects are cache entries of their own.
+It prints one line per build, `models: built <module> <package> in <seconds>s`.
 
 ### Quint search
 

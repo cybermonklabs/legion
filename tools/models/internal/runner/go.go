@@ -118,14 +118,8 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 	row.Elapsed, row.Go = nil, nil
 
 	mod := filepath.Join(tree, test.Module)
-	pkg, tags := selection.GoPackage(test.Package), selection.GoTags(test.Tags)
-	env := maps.Clone(s.env)
-	env["GOWORK"] = "off"
-	inputs := s.inputs(m, "go-test-data")
-	for i, p := range inputs {
-		inputs[i] = filepath.Join(tree, p)
-	}
-	env["LEGION_MODEL_INPUTS"] = strings.Join(inputs, "\n")
+	pkg := selection.GoPackage(test.Package)
+	env := s.goEnv(m, tree, exe)
 	delete(env, "LEGION_MODEL_SEEDS")
 	delete(env, "LEGION_MODEL_CASES")
 	if seeds != "" {
@@ -133,9 +127,6 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 	}
 	if cases != "" {
 		env["LEGION_MODEL_CASES"] = cases
-	}
-	if exe != "" {
-		env[m.Lean.ExeEnv] = exe
 	}
 	var outputs []checker.Output
 	capture := func(args []string, timeout time.Duration, split bool) checker.Output {
@@ -150,16 +141,7 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 		}
 		return row, nil
 	}
-	// Each check builds in a tree of its own, and without -trimpath go keys every compiled package
-	// of the tree on its directory (cmd/go/internal/work buildActionID), so no tree reused what
-	// another had compiled: every Go test of a model compiled its module's packages again.
-	goArgs := func(subcommand string, args ...string) []string {
-		argv := append([]string{"go", subcommand}, tags...)
-		if subcommand == "test" {
-			argv = append(argv, "-trimpath")
-		}
-		return append(argv, args...)
-	}
+	goArgs := func(subcommand string, args ...string) []string { return goCommand(test, subcommand, args...) }
 	imported := capture(goArgs("list", "-f", "{{.ImportPath}}", pkg), 0, false)
 	importPath := strings.TrimSpace(imported.Text)
 	if imported.Incomplete() || imported.Code != 0 || importPath == "" || strings.Contains(importPath, "\n") {
@@ -226,6 +208,34 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 	}
 	row.Verdict, row.Elapsed = v, checker.Elapsed(outputs...)
 	return row, nil
+}
+
+// goEnv is the environment of a model's Go test in its scratch tree, but for the depth's seeds
+// and cases.
+func (s *session) goEnv(m manifest.Model, tree, exe string) checker.Env {
+	env := maps.Clone(s.env)
+	env["GOWORK"] = "off"
+	inputs := s.inputs(m, "go-test-data")
+	for i, p := range inputs {
+		inputs[i] = filepath.Join(tree, p)
+	}
+	env["LEGION_MODEL_INPUTS"] = strings.Join(inputs, "\n")
+	if exe != "" {
+		env[m.Lean.ExeEnv] = exe
+	}
+	return env
+}
+
+// goCommand is a go command over a Go test entry, with its build tags. Each check builds in a tree
+// of its own, and without -trimpath go keys every compiled package of the tree on its directory
+// (cmd/go/internal/work buildActionID), so no tree would reuse what another compiled, nor what
+// BuildGo compiled.
+func goCommand(test manifest.GoTest, subcommand string, args ...string) []string {
+	argv := append([]string{"go", subcommand}, selection.GoTags(test.Tags)...)
+	if subcommand == "test" {
+		argv = append(argv, "-trimpath")
+	}
+	return append(argv, args...)
 }
 
 // goTime splits a go test command's time at the start event it prints once the test binary is
