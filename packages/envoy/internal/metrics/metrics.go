@@ -185,8 +185,16 @@ func (r *Registry) NewGauge(name, help string) *Gauge {
 	return g
 }
 
-// Set stores v as the current gauge value.
-func (g *Gauge) Set(v int64) { g.value.Store(v) }
+// Set stores v as the current gauge value. A nil gauge stores nothing rather than panicking, as a
+// nil Counter counts nothing (Counter.Add): a struct field a listener test leaves unset when it
+// builds a handler config by hand still runs the code under test, and a deployed binary registers
+// every gauge it names at start (cmd/listener/main.go).
+func (g *Gauge) Set(v int64) {
+	if g == nil {
+		return
+	}
+	g.value.Store(v)
+}
 
 // Inc adds 1 to the gauge.
 func (g *Gauge) Inc() { g.value.Add(1) }

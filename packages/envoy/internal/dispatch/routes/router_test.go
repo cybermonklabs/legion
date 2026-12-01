@@ -2,6 +2,7 @@ package routes
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -9,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -1509,6 +1511,136 @@ func TestStaticHandlerCacheControl(t *testing.T) {
 				t.Fatalf("%s: Content-Type %q, want %q", tc.path, got, tc.contentType)
 			}
 		})
+	}
+}
+
+// A hashed JavaScript, CSS or SVG file goes out in the encoding the browser takes, from the sibling
+// the build wrote beside it (packages/dispatch/web/src/precompressed-assets.ts): brotli, else gzip,
+// else the file itself, and a file too small for the build to have compressed goes as it is. Each
+// answer names Accept-Encoding in its Vary, so a cache between the browser and Dispatch keeps one
+// answer for each encoding, and each carries the file's own type and its year of caching.
+func TestStaticHandlerSendsAnAssetInTheEncodingTheCallerTakes(t *testing.T) {
+	t.Parallel()
+	asset := bytes.Repeat([]byte("console.log(1);\n"), 128)
+	// The server sends a brotli copy as the build wrote it and never decodes it, so the copy here
+	// is marker bytes, and a brotli answer is checked to be these bytes as they are.
+	brotli := []byte("index-abc.js in brotli")
+	var gzipped bytes.Buffer
+	compressor := gzip.NewWriter(&gzipped)
+	if _, err := compressor.Write(asset); err != nil {
+		t.Fatal(err)
+	}
+	if err := compressor.Close(); err != nil {
+		t.Fatal(err)
+	}
+	tiny := bytes.Repeat([]byte("x"), 100)
+	webDist := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(webDist, "assets"), 0o700); err != nil {
+		t.Fatalf("make assets dir: %v", err)
+	}
+	for name, body := range map[string][]byte{
+		"assets/index-abc.js":    asset,
+		"assets/index-abc.js.br": brotli,
+		"assets/index-abc.js.gz": gzipped.Bytes(),
+		"assets/tiny-abc.js":     tiny,
+	} {
+		if err := os.WriteFile(filepath.Join(webDist, name), body, 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	handler, context := newTestRouter(t)
+	context.WebDistDir = webDist
+
+	for _, tc := range []struct {
+		name           string
+		path           string
+		acceptEncoding string // none sent when empty
+		encoding       string
+		body           []byte // the bytes the answer decodes to
+	}{
+		{name: "br and gzip", path: "/assets/index-abc.js", acceptEncoding: "br, gzip", encoding: "br", body: asset},
+		{name: "gzip", path: "/assets/index-abc.js", acceptEncoding: "gzip", encoding: "gzip", body: asset},
+		{name: "br refused", path: "/assets/index-abc.js", acceptEncoding: "br;q=0, gzip", encoding: "gzip", body: asset},
+		{name: "any", path: "/assets/index-abc.js", acceptEncoding: "*", encoding: "br", body: asset},
+		{name: "identity", path: "/assets/index-abc.js", acceptEncoding: "identity", body: asset},
+		{name: "no Accept-Encoding", path: "/assets/index-abc.js", body: asset},
+		{name: "a file under 1 KiB", path: "/assets/tiny-abc.js", acceptEncoding: "br, gzip", body: tiny},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			if tc.acceptEncoding != "" {
+				request.Header.Set("Accept-Encoding", tc.acceptEncoding)
+			}
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s under %q: status %d, want 200; body=%s", tc.path, tc.acceptEncoding, response.Code, response.Body.String())
+			}
+			if got := response.Header().Get("Content-Encoding"); got != tc.encoding {
+				t.Errorf("%s under %q: Content-Encoding %q, want %q", tc.path, tc.acceptEncoding, got, tc.encoding)
+			}
+			switch got := response.Body.Bytes(); tc.encoding {
+			case "br":
+				if !bytes.Equal(got, brotli) {
+					t.Errorf("%s under %q: body %x, want the brotli sibling %x", tc.path, tc.acceptEncoding, got, brotli)
+				}
+			case "gzip":
+				reader, err := gzip.NewReader(bytes.NewReader(got))
+				if err != nil {
+					t.Fatalf("%s under %q: body is no gzip stream: %v", tc.path, tc.acceptEncoding, err)
+				}
+				if decoded, err := io.ReadAll(reader); err != nil || !bytes.Equal(decoded, tc.body) {
+					t.Errorf("%s under %q: body decodes to %d bytes (%v), want the %d of the asset", tc.path, tc.acceptEncoding, len(decoded), err, len(tc.body))
+				}
+			default:
+				if !bytes.Equal(got, tc.body) {
+					t.Errorf("%s under %q: body of %d bytes, want the %d of the asset as it is", tc.path, tc.acceptEncoding, len(got), len(tc.body))
+				}
+			}
+			if !varies(response.Header(), "Accept-Encoding") {
+				t.Errorf("%s under %q: Vary %q, want it to name Accept-Encoding", tc.path, tc.acceptEncoding, response.Header().Values("Vary"))
+			}
+			if got := response.Header().Get("Content-Type"); got != "text/javascript; charset=utf-8" {
+				t.Errorf("%s under %q: Content-Type %q, want text/javascript; charset=utf-8", tc.path, tc.acceptEncoding, got)
+			}
+			if got := response.Header().Get("Cache-Control"); got != assetCacheControl {
+				t.Errorf("%s under %q: Cache-Control %q, want %q", tc.path, tc.acceptEncoding, got, assetCacheControl)
+			}
+		})
+	}
+}
+
+// varies reports whether header's Vary names name, in any of its values.
+func varies(header http.Header, name string) bool {
+	for _, value := range header.Values("Vary") {
+		for field := range strings.SplitSeq(value, ",") {
+			if strings.EqualFold(strings.TrimSpace(field), name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// A compressed copy is a brotli or gzip file beside a JavaScript, CSS or SVG asset; no other name
+// is one, so a stored file of another kind that differs is still a collision (dashboard.Publish).
+func TestCompressedCopyOfNamesTheAssetOfEachCopy(t *testing.T) {
+	t.Parallel()
+	for key, want := range map[string]string{
+		"assets/index-abc.js.br":  "assets/index-abc.js",
+		"assets/index-abc.js.gz":  "assets/index-abc.js",
+		"assets/lib-abc.css.gz":   "assets/lib-abc.css",
+		"assets/logo-abc.svg.br":  "assets/logo-abc.svg",
+		"assets/index-abc.js":     "",
+		"assets/red-abc.png.gz":   "",
+		"assets/notes-abc.txt.br": "",
+		"assets/archive-abc.gz":   "",
+	} {
+		asset, ok := CompressedCopyOf(key)
+		if ok != (want != "") || asset != want {
+			t.Errorf("CompressedCopyOf(%q) = %q, %v; want %q, %v", key, asset, ok, want, want != "")
+		}
 	}
 }
 

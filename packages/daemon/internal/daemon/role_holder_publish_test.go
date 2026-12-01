@@ -128,8 +128,16 @@ func (r *roleHoldersRig) suspendedBy(token claim.Token, by supervise.SuspendSour
 
 func (r *roleHoldersRig) enqueue(issue string) {
 	r.t.Helper()
+	r.enqueueAt(issue, r.clock())
+}
+
+// enqueueAt queues the role-holder publication of issue, due at at, in a transaction of its own,
+// as a claim write or the boot pass queues it (store.EnqueueRoleHolders): a test whose lane runs
+// on a held clock queues at that clock's time, so the row is due at the lane's now.
+func (r *roleHoldersRig) enqueueAt(issue string, at time.Time) {
+	r.t.Helper()
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		queued, err := store.EnqueueRoleHolders(r.ctx, tx, gatePublishProject, issue, r.clock())
+		queued, err := store.EnqueueRoleHolders(ctx, tx, gatePublishProject, issue, at)
 		if err == nil && !queued {
 			r.t.Errorf("the role-holder publication of %s was refused as another project's than %s", issue, gatePublishProject)
 		}
@@ -975,18 +983,13 @@ func (d *heldSendDispatch) PutRoleHolders(ctx context.Context, _ string, holders
 
 // Two changes of one issue's role holders fall inside one send: the architect's registration
 // queues the publication, and while the lane's PUT of that set is in flight the architect's claim
-// retires, which queues the row again under the lease of the run that sends it
-// (store.EnqueueRoleHolders). Once that PUT answers, the row runs again at once with the newer set
-// (store.RedueRoleHolders, outbox.redueRequeued): Dispatch is sent the empty set within one second
-// of the first answer. Dispatch takes the role of each check result from the set it holds, so
-// until the newer set lands the ended session still records as the architect. The lanes run as the
-// daemon runs them (outbox.Run), and the store wakes the issue's board lane for each publication
-// its claim writes queue, as the daemon's workflow does (workflowRuntime.wakeRoleHolders).
-//
-// The control is the daemon before this change, whose queue gave the lease a token no lane held:
-// the first run's finish matched nothing, and the row ran again only once its lease lapsed
-// (outboxLease, 30 seconds from its claim) and a sweep found it, half a minute or more after the
-// first answer, so the wait for the second PUT below fails.
+// retires, which marks the lease of the run that sends it queued again (store.EnqueueRoleHolders).
+// Once that PUT answers, the run's finish frees the row (record's finishLease) and the lane runs it
+// again at once with the newer set: Dispatch is sent the empty set within one second of the first
+// answer. Dispatch takes the role of each check result from the set it holds, so until the newer
+// set lands the ended session still records as the architect. The lanes run as the daemon runs
+// them (outbox.Run), and the store wakes the issue's board lane for each publication its claim
+// writes queue, as the daemon's workflow does (workflowRuntime.wakeRoleHolders).
 func TestARoleChangeDuringASendIsPublishedWhenTheSendEnds(t *testing.T) {
 	t.Parallel()
 	r := newHeldRoleRig(t)
