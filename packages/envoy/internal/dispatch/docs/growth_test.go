@@ -9,6 +9,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -158,7 +159,12 @@ func seedByWriter(t *testing.T, service *Service, artifactID string, client crdt
 // block, which says who answered and when, and the document grows by the server's state alone.
 func TestTheAsksOfADocumentPastTheBoundCanStillBeAnsweredAndResolved(t *testing.T) {
 	t.Parallel()
-	service, _ := newTestService(t)
+	// The test writes each block's state with no ask behind it, so no settlement may run before
+	// its last read (stagedAhead): one opens an ask for each block and writes the block back to
+	// its ask's state, open. With none, no room loads and that read is a cold one, whose bound
+	// stands on a held clock that nothing moves.
+	service, _ := newTestServiceOnClock(t, nil, clocktest.Held())
+	service.settle = stagedAhead
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	ask := func(id string) string {
 		return fmt.Sprintf(":::ask{#%s urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n\n- Yes: now\n- No: later\n:::\n", id)

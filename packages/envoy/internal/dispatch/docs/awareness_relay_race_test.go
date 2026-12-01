@@ -37,8 +37,11 @@ import (
 // state it holds, and alice's cursor would sit in bob's reader until it expired (awarenessExpiry,
 // 30 s). Here the purge is put ahead of the relay's own observer, so it lands in that window
 // every time. Task A's rooms stay resident for the test's run (holdRoomsResident), held before the
-// pair loads any: ygo's idle sweep retires alice's room once she leaves, and a retirement before
-// the relay has sent her removal can send it at a clock of 0.
+// pair loads any: ygo counts alice's room idle from the moment she leaves, before it applies her
+// removal, and a room its idle sweep retired before the relay read that removal has dropped the
+// clock the relay's list held for her, so with her tombstone purged as well her removal would go
+// at a clock of 0. That takes an idle timeout that ends inside that moment, where production's is
+// a minute, and a purge in a room already retired, which only this test's observer makes.
 func TestAReaderLeavingIsRelayedAtItsClientsClockThoughAPurgeRacesTheEncode(t *testing.T) {
 	t.Parallel()
 	pair := newSeededProcessPairOnClock(t, "First.\n\nSecond.\n", nil, clocktest.Held())
