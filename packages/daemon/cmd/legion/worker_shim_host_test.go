@@ -680,9 +680,19 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 		t.Parallel()
 		row := paneDir(t, under, "credential", 0o777)
 		state := paneDir(t, row, "state", 0o777)
-		git := fixturegit.CompiledGit(t)
+		git := theProgramOf(t, fixturegit.CompiledGit(t))
 		host := paneSwitchOn(t, account, sudo, legion, paneEnviron, fixtureenv.Isolated(paneDir(t, row, "home", 0o777))...)
-		fixture := fixturegit.Isolated(t, paneDir(t, row, "fixture-home", 0o700))
+		// Every git of this row runs as the pane user, under the helper's isolated environment:
+		// a clone under a pane user is that user's own, as boot holds it to be, so the clones
+		// are made by that user and read back by it.
+		gitAsThePaneUser := func(argv ...string) string {
+			t.Helper()
+			ran := asThePaneUser(t, t.Context(), host, append([]string{git}, argv...)...)
+			if ran.Exit != 0 {
+				t.Fatalf("git %q as the pane user exited %d: %s%s", argv, ran.Exit, ran.Error, ran.Stderr)
+			}
+			return strings.TrimSpace(ran.Stdout)
+		}
 
 		// Two clones an earlier daemon provisioned, each naming the helper of that daemon.
 		var clones []string
@@ -697,14 +707,14 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 			if err := os.Chmod(located.Clone, 0o777); err != nil {
 				t.Fatal(err)
 			}
-			fixture.Run(located.Clone, append([]string{git}, fixturegit.InitWorkTree(located.Clone, "main")[1:]...)...)
-			fixture.Run(located.Clone, git, "--git-dir="+filepath.Join(located.Clone, ".git"), "config", "--add", "credential.helper", "!gh auth git-credential")
+			gitAsThePaneUser(fixturegit.InitWorkTree(located.Clone, "main")[1:]...)
+			gitAsThePaneUser("--git-dir="+filepath.Join(located.Clone, ".git"), "config", "--add", "credential.helper", "!gh auth git-credential")
 			clones = append(clones, located.Clone)
 		}
 
 		var wrote []string
 		line, err := daemon.PaneAct(t.Context(), host, paneuser.OpConfigureCredential,
-			paneuser.ConfigureCredentialRequest{StateDir: state, Tools: map[string]string{"git": theProgramOf(t, git)}},
+			paneuser.ConfigureCredentialRequest{StateDir: state, Tools: map[string]string{"git": git}},
 			daemon.PaneAnswers{Wrote: func(clone string) { wrote = append(wrote, clone) }})
 		if err != nil {
 			t.Fatalf("the configure-credential op: %v", err)
@@ -716,11 +726,11 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 			t.Errorf("the helper named the clones %q, want both of them, %q", wrote, clones)
 		}
 		for _, clone := range clones {
-			helper := fixture.Run(clone, git, "--git-dir="+filepath.Join(clone, ".git"), "config", "--get-all", "credential.helper")
+			helper := gitAsThePaneUser("--git-dir="+filepath.Join(clone, ".git"), "config", "--get-all", "credential.helper")
 			if !strings.HasSuffix(helper, workspace.GitHubCredentialHelper) {
 				t.Errorf("the credential helper of %s reads %q, want it to end in %q", clone, helper, workspace.GitHubCredentialHelper)
 			}
-			if path := fixture.Run(clone, git, "--git-dir="+filepath.Join(clone, ".git"), "config", "credential.useHttpPath"); path != "true" {
+			if path := gitAsThePaneUser("--git-dir="+filepath.Join(clone, ".git"), "config", "credential.useHttpPath"); path != "true" {
 				t.Errorf("credential.useHttpPath of %s = %q, want true", clone, path)
 			}
 		}

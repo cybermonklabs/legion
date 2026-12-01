@@ -1042,12 +1042,13 @@ Its PATH and its `pane_env` PATH both lead with `<state_dir>/bin`, which boot re
 ## pane-user-sudo.sh
 
 ```sh
-docker run --rm -v "$PWD:/legion" -w /legion golang:1.27.3-bookworm \
+docker run --rm -v "$PWD:/legion" -w /legion golang:1.27.3-trixie \
   bash scripts/e2e/pane-user-sudo.sh          # → "pane-user-sudo: PASS", exit 0
 ```
 
-Needs root in a throwaway Linux container with Go and this checkout, and nothing else: it installs tmux, sudo and PostgreSQL, makes two Unix accounts and a group, writes a rule into `/etc/sudoers.d` and starts a PostgreSQL cluster, so it runs on no shared box.
-It takes no secret, and reaches Debian's package archive and the Go module proxy alone.
+Needs root in a throwaway Linux container with Go and this checkout, and nothing else: it installs tmux, sudo, PostgreSQL and the pinned jj, makes two Unix accounts and a group, writes a rule into `/etc/sudoers.d` and starts a PostgreSQL cluster, so it runs on no shared box.
+The image is Debian 13's, because the round-trip row runs jj, which needs git 2.42 or later, and Debian 12 ships git 2.39.
+It takes no secret, and reaches Debian's package archive, the Go module proxy and the GitHub Container Registry copy of the pinned jj (`.github/ci-tools.yaml`) alone.
 `PANE_USER_SUDO_EVIDENCE_DIR` (a fresh directory under `/tmp` by default, kept and printed) keeps the transcript, the daemon's log, each pane's report and each Go row's output.
 
 The run has two halves in one file: the provisioning, which needs root, and the run itself, which the first half `exec`s as the daemon user it made, so the proof's last line is that run's.

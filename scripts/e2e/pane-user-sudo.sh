@@ -48,12 +48,14 @@
 #
 # Run it as root in a throwaway Linux container with Go and this checkout, from the checkout's
 # root. It makes Unix accounts, writes /etc/sudoers.d and starts a PostgreSQL cluster, so it is
-# for a container that is thrown away after it, and for no shared box:
+# for a container that is thrown away after it, and for no shared box. The image is Debian 13's:
+# the round-trip row runs jj, which needs git 2.42 or later, and Debian 12 ships git 2.39.
 #
-#   docker run --rm -v "$PWD:/legion" -w /legion golang:1.27.3-bookworm bash scripts/e2e/pane-user-sudo.sh
+#   docker run --rm -v "$PWD:/legion" -w /legion golang:1.27.3-trixie bash scripts/e2e/pane-user-sudo.sh
 #
 # It takes no secret and names no cluster, namespace, bucket or other private infrastructure, and
-# it reaches Debian's package archive and the Go module proxy, and nothing else.
+# it reaches Debian's package archive, the Go module proxy and the GitHub Container Registry copy
+# of the pinned jj (.github/ci-tools.yaml), and nothing else.
 # PANE_USER_SUDO_EVIDENCE_DIR (a fresh directory under /tmp by default, kept and printed) keeps
 # the transcript, the daemon's log, the nats-server's, each answer the daemon served and each Go
 # row's output. The last line is `pane-user-sudo: PASS` or `pane-user-sudo: FAIL <what>`.
