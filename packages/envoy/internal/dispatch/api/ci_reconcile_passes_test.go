@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -178,16 +177,14 @@ func holdCIReconcileLease(t *testing.T, database *store.Store) {
 
 // A pass still running reads as running through the route: its row has no end time, its process
 // is live, the `ci-reconcile` lease is held, and it is the newest row. The lease here is held by
-// a session of the test's own, standing for the loop that is running the pass. The live window is
-// pastTheRun, longer than any run of this package's test binary, so the heartbeat written at the
-// start still counts as live when the route reads it however long the steps between take; the
-// production fifteen seconds would read a slow run's process as gone.
+// a session of the test's own, standing for the loop that is running the pass. The server's live
+// window is pastTheRun (testServerOptions' processLiveWindow), longer than any run of this
+// package's test binary, so the heartbeat written at the start still counts as live when the
+// route reads it however long the steps between take; the production fifteen seconds would read a
+// slow run's process as gone.
 func TestCIReconcilePassesShowsARunningPass(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
-	was := processes.LiveWindow
-	processes.LiveWindow = pastTheRun
-	t.Cleanup(func() { processes.LiveWindow = was })
+	handler, database, _ := newTestServer(t, testServerOptions{processLiveWindow: pastTheRun})
 	instance := seedServerProcess(t, database, 0)
 	running := openCIPass(t, database, instance, time.Minute)
 	holdCIReconcileLease(t, database)
@@ -211,13 +208,12 @@ func TestCIReconcilePassesShowsARunningPass(t *testing.T) {
 // The same open row, the newest there is, of a process that has stopped heartbeating, with the
 // lease still held by a session the database has not reaped: it reads as a pass that ended
 // without completing. Only the heartbeat can decide this one, and the route decides nothing of
-// its own -- this is the cireconcile rule reaching a caller through HTTP.
+// its own -- this is the cireconcile rule reaching a caller through HTTP. The server's live window
+// is a second (testServerOptions' processLiveWindow), shorter than the heartbeat's five seconds.
 func TestCIReconcilePassesShowsAKilledPassAsEndedWithoutCompleting(t *testing.T) {
-	// Not parallel: it writes the package variable processes.LiveWindow.
-	handler, database := newTestHandlerWithStore(t)
-	was := processes.LiveWindow
-	processes.LiveWindow = time.Second
-	t.Cleanup(func() { processes.LiveWindow = was })
+	t.Parallel()
+	const liveWindow = time.Second
+	handler, database, _ := newTestServer(t, testServerOptions{processLiveWindow: liveWindow})
 	instance := seedServerProcess(t, database, 5*time.Second)
 	killed := openCIPass(t, database, instance, time.Minute)
 	holdCIReconcileLease(t, database)
@@ -232,7 +228,7 @@ func TestCIReconcilePassesShowsAKilledPassAsEndedWithoutCompleting(t *testing.T)
 	}
 	if passes[0].State != string(cireconcile.PassStateAbandoned) {
 		t.Fatalf("the killed pass reads %q, want %q: its heartbeat is 5s old and the live window is %s",
-			passes[0].State, cireconcile.PassStateAbandoned, processes.LiveWindow)
+			passes[0].State, cireconcile.PassStateAbandoned, liveWindow)
 	}
 }
 

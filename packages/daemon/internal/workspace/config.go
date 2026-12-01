@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -243,6 +244,9 @@ type execRunner struct {
 	// environ is the environment each child's is built from (Run), or nil for this process's own
 	// (os.Environ, read at each command).
 	environ []string
+	// enter, when set, is given each child's process attributes once its process group is set
+	// (procgroup.Configure), so the child starts in the namespaces it names (NewRunnerEntering).
+	enter func(*syscall.SysProcAttr)
 }
 
 // NewRunner returns the production process runner. The supplied timeout is applied to every
@@ -257,6 +261,15 @@ func NewRunner(timeout time.Duration, tools map[string]string) Runner {
 // inside its test process hands it without changing that process's own.
 func NewRunnerIn(environ []string, timeout time.Duration, tools map[string]string) Runner {
 	return execRunner{timeout: timeout, tools: tools, environ: slices.Clone(environ)}
+}
+
+// NewRunnerEntering is NewRunner whose every child starts in the namespaces enter writes into its
+// process attributes: a reviewer's role-init provisions the reviewer's own clone with each git and
+// jj in the role's own unprivileged user namespace, as the role's shim runs (internal/launcher's
+// enterRoleUserNamespace), so no command that clone's configuration names runs with role-init's
+// power over the mounts that cover what no role may read.
+func NewRunnerEntering(timeout time.Duration, tools map[string]string, enter func(*syscall.SysProcAttr)) Runner {
+	return execRunner{timeout: timeout, tools: tools, enter: enter}
 }
 
 func (r execRunner) Timeout() time.Duration {
@@ -341,6 +354,9 @@ func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
 	// outlived the grace. After that, Wait normally returns an ordinary *exec.ExitError for the
 	// signaled process.
 	killed := procgroup.Configure(child)
+	if r.enter != nil {
+		r.enter(child.SysProcAttr)
+	}
 	var stdout, stderr bytes.Buffer
 	child.Stdout = &stdout
 	child.Stderr = &stderr
@@ -1073,13 +1089,15 @@ func replaceCloneConfig(ctx context.Context, run Runner, cloneDir string, pairs 
 // bound the pack-objects a push runs, which is why the last two are here. A pack's .idx is mapped
 // whole whatever these say.
 //
-// Every git of an issue pod and of a repository cache gets them, the cache's repack apart, from four
+// Every git of an issue pod and of a repository cache gets them, the cache's repack apart, from five
 // places, each for gits the others miss: the role environment's GIT_CONFIG pairs (sandbox's
 // gitConfigPairs, through PackWindowConfig), for every role's git and the git jj runs for a push or
 // a fetch; the worker image's /etc/gitconfig (packages/daemon/docker/worker.Dockerfile), for
 // provisioning's git, whose runner removes the role's pairs (execRunner.Run); the shared clone's
-// own configuration (configurePackWindows), for the shared public leak check's git; and the
-// isolatedGit command prefix, which reads no system file (isolatedGitConfig).
+// own configuration (configurePackWindows), for the shared public leak check's git; the
+// isolatedGit command prefix, which reads no system file (isolatedGitConfig); and the GIT_CONFIG
+// pairs of the reviewer's own clone's provisioning (reviewProvisionEnv), whose git reads no system
+// file either, and whose fetch from origin takes isolatedGit (fetchFromOrigin).
 // The Dockerfile cannot read this list, so it writes the four values out twice: its `git config
 // --system` writes, and the smoke list its build holds /etc/gitconfig to. What holds both copies to
 // this list in CI is TestTheWorkerImageWritesPackWindowConfig (sharedclone_test.go), which reads
