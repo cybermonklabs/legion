@@ -238,6 +238,48 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 	}
 }
 
+func TestAStackedMergeNoticeWithNoCheckSaysHowTheChangeReachesTheDefaultBranch(t *testing.T) {
+	t.Parallel()
+	issue := record.Issue{Key: "ACME-1", Tree: "ACME-0", DefaultBranch: "main", Phase: phase.Merging}
+	pr := record.PullRequest{Number: 43, Base: "legion/ACME-2"}
+	// The branch still waiting to merge need not be the initial merge's base.
+	const waitingBase = "legion/ACME-0"
+	for _, tc := range []struct {
+		name string
+		path stackedCheckPath
+	}{
+		{"unmerged", stackedCheckPath{kind: stackedCheckWait, cause: stackedWaitUnmerged, waitFor: waitingBase}},
+		{"older", stackedCheckPath{kind: stackedCheckWait, cause: stackedWaitOlder, waitFor: waitingBase}},
+		{"unordered", stackedCheckPath{kind: stackedCheckWait, cause: stackedWaitUnordered, waitFor: waitingBase}},
+		{"open", stackedCheckPath{kind: stackedCheckOpen, merge: record.Merge{Number: 44, Base: issue.DefaultBranch}}},
+		{"unknown", stackedCheckPath{kind: stackedCheckUnknown}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			notice := mergedIntoOtherBase(issue, &pr, tc.path, false)
+			if tc.path.kind == stackedCheckWait {
+				if want := stackedLaterMergeClause(issue.DefaultBranch, tc.path.waitFor); !strings.Contains(notice, want) {
+					t.Errorf("notice omits the later-merge clause for %s: %s", tc.path.waitFor, notice)
+				}
+			} else {
+				want := stackedDefaultBranchClause(issue.DefaultBranch, tc.path, false)
+				if !strings.Contains(want, issue.DefaultBranch) || !strings.Contains(notice, want) {
+					t.Errorf("notice omits the %s default-branch fact: %s", tc.name, notice)
+				}
+				if strings.Contains(notice, stackedLaterMergeClause(issue.DefaultBranch, waitingBase)) {
+					t.Errorf("notice gives a wait for %s: %s", tc.name, notice)
+				}
+			}
+			if tc.path.kind == stackedCheckOpen && !strings.Contains(notice, fmt.Sprintf("#%d", tc.path.merge.Number)) {
+				t.Errorf("notice omits the merge of PR #%d: %s", tc.path.merge.Number, notice)
+			}
+			if check := stackedCheckClause(issue.DefaultBranch, tc.path); check != "" && strings.Contains(notice, check) {
+				t.Errorf("notice includes a production-check clause with checks off: %s", notice)
+			}
+		})
+	}
+}
+
 func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 	t.Parallel()
 	const root, child, middle = "ACME-0", "ACME-1", "ACME-2"
