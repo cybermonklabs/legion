@@ -2056,12 +2056,8 @@ check "an empty legion list: exits 1 with legion-targets' message, writing no no
   "$(is "$rc|$(contains "$out" "^$empty_list\$")|$(find "$nf/notices" -type f 2>/dev/null | wc -l)" '1|true|0')"
 
 echo "Case: go-release-notices.sh refuses each failed target list read"
-# The stubs every run from here on puts first on PATH, each appending to the calls file $CALLS
-# names (/dev/null for these failed-read runs, which read none): go logs each call as
-# `go <CGO_ENABLED> <GOOS> <GOARCH> <args>` and fails the build of the target $FAIL_BUILD names,
-# and the notices script logs `notices <file>` and writes that file. A real go would stop on
-# packages/daemon, which holds no go.mod, or be missing where CI's test job runs this harness,
-# before its setup-go.
+# The go on PATH is a stub: a real go would stop on the fixture's packages/daemon, which holds no
+# go.mod, or be missing where CI's test job runs this harness, before its setup-go.
 mkdir -p "$nf/packages/daemon" "$nf/scripts" "$nf/bin"
 cat > "$nf/scripts/go-third-party-notices.sh" <<'NOTICES'
 #!/usr/bin/env bash
@@ -2098,10 +2094,8 @@ for target_list in go-release-targets agent-secrets-client-targets envoy-infra-t
 done
 
 echo "Case: go-release-notices.sh builds legion for each target before its notices"
-# The same tree with two legion targets and no other target: each target's subshell builds
-# ./cmd/legion with the stub go, then writes its notices. Each run's environment holds
-# CGO_ENABLED=1 and plan9/386, which no target names, so a logged 0 and target are the
-# subshell's own exports.
+# Each run's environment holds CGO_ENABLED=1 and plan9/386, which no target names, so a logged 0
+# and target are the subshell's own exports.
 printf '{"legion":["linux/amd64","darwin/arm64"],"envoy":[]}\n' > "$nf/.github/go-release-targets.json"
 # notices_build_run <name> [VAR=value...]: runs go-release-notices.sh into $nf/<name> with its own
 # calls file, $nf/<name>.calls, and the stubs first on PATH, each VAR=value set after those; leaves
@@ -2128,8 +2122,6 @@ check "each target's go build of ./cmd/legion, with its GOOS, GOARCH and CGO_ENA
     "$legion_build" "$nd/legion-linux-amd64" "$legion_build" "$nd/legion-darwin-arm64")")"
 
 echo "Case: a failed legion build stops the script"
-# The same two targets, with the stub go failing darwin/arm64's build: the script stops there,
-# after linux/amd64's notices and before darwin/arm64's, and prints no line count.
 notices_build_run notices-fail-build FAIL_BUILD=darwin/arm64
 check "a failed darwin/arm64 build: exits non-zero printing nothing (got $rc|$out)" \
   "$(is "$([ "$rc" -ne 0 ] && echo failed)|$out" 'failed|')"
