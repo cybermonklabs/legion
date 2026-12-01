@@ -39,11 +39,10 @@ func windowRESTPullAt(number int, title, base, head string) map[string]any {
 	return pull
 }
 
-// seedWindowSubject writes acme/widgets#number as the window holds a ready pull request whose
-// last event left it at head on base: its head row read there and credited to issue by its title,
-// its facts at that head, alice's approval there as a writers-only read returns one, and a clean
-// settlement of its checks. It is seedReadyPull with the head and the base named, so a test can
-// move GitHub past the row the way a lost event does.
+// seedWindowSubject writes acme/widgets#number at head on base, with a read head row, window
+// facts at that head, alice's approval and a clean checks settlement. With an issue it credits
+// the pull request to that issue by title. A test can then move GitHub past the row as a lost
+// event would.
 func seedWindowSubject(t *testing.T, ctx context.Context, pool *store.Pool, number int, issue, base, head string) {
 	t.Helper()
 	read := time.Now()
@@ -63,7 +62,7 @@ func seedWindowSubject(t *testing.T, ctx context.Context, pool *store.Pool, numb
 
 // seedRankedWindowPair seeds the window of two ready pull requests whose changes conflict: high,
 // of LINK-1 at priority 1, and low, of LINK-2 at priority 2, which the window holds behind it.
-// Both are read at head-<number> on base, as their last event left them.
+// Both are read at head-<number>, high on base and low on main, as their last event left them.
 func seedRankedWindowPair(t *testing.T, ctx context.Context, pool *store.Pool, high, low int, base string) {
 	t.Helper()
 	seedWindowRepository(t, ctx, pool)
@@ -556,10 +555,9 @@ func TestALowerLayerGitHubAnswersClosedLeavesTheChain(t *testing.T) {
 // and no chain steps onto a pull request so read. So #51 is Not judged at every pass, as it is
 // once the row is closed, with one read of #50 over REST and no retry: the window asks GitHub
 // nothing more of a pull request it holds no approval or queue place of. The record ends only on
-// an event newer than the read that says the pull request is open (reopened), and #51 then lands
-// through #50 again. Three events keep it: a late one older than the read that says open (a label
-// applied before the merge), one newer than the read that says closed (a label applied after the
-// merge), and one that says open with no time to order it by.
+// an event that says open and is newer than the newest event or read applied. Four events keep
+// it: a late open event older than the read, a newer closed event, an open event tied with that
+// closed event, and an open event with no time to order it by.
 func TestAClosedLayerWhoseRepairDoesNotSettleGivesNoNewSuccess(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -621,7 +619,7 @@ func TestAClosedLayerWhoseRepairDoesNotSettleGivesNoNewSuccess(t *testing.T) {
 					"number": "50", "head_sha": "head-50", "base_ref": "main", "state": "open", "updated_at": "2026-02-01T00:00:00Z"}},
 				{"after an event newer than the read that says #50 is closed", map[string]any{"kind": "pr", "action": "labeled",
 					"number": "50", "head_sha": "head-50", "base_ref": "main", "state": "closed", "updated_at": "2026-03-01T12:00:00Z"}},
-				{"after an event at the same time that says #50 is open", map[string]any{"kind": "pr", "action": "labeled",
+				{"after an open event tied with the latest closed event", map[string]any{"kind": "pr", "action": "labeled",
 					"number": "50", "head_sha": "head-50", "base_ref": "main", "state": "open", "updated_at": "2026-03-01T12:00:00Z"}},
 				{"after an event with no time that says #50 is open", map[string]any{"kind": "pr", "action": "labeled",
 					"number": "50", "head_sha": "head-50", "base_ref": "main", "state": "open"}},

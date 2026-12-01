@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -14,51 +13,57 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
-	windowOffRepo     = "acme/window"
-	windowOffRepoPath = "/repos/" + windowOffRepo
-	windowOffHead     = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	windowOffBase     = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	windowOffInterval = 5 * time.Second
+	windowOffOwner                     = "acme"
+	windowOffName                      = "window"
+	windowOffRepo                      = windowOffOwner + "/" + windowOffName
+	windowOffRepoPath                  = "/repos/" + windowOffRepo
+	windowOffHead                      = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	windowOffBase                      = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	windowOffDeliveryReconcileInterval = 5 * time.Second
+	windowOffQueueRead                 = "POST /graphql (merge queue)"
 )
 
 func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
+	// The skip stays here, before the subtests, although storetest.Open skips too: a skip of the
+	// subtests alone would still print this test's PASS line with no database, and that line is
+	// what the issue's check c-off reads.
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		t.Skip(storetest.DatabaseURLEnv + " must be set to run this process test")
 	}
+	t.Parallel()
 	t.Run("repository_named", func(t *testing.T) {
+		t.Parallel()
 		process, github := startWindowOffRun(t, true)
-		queue := "POST /graphql (merge queue)"
 		rules := "GET " + windowOffRepoPath + "/rules/branches/main"
 		post := "POST " + windowOffRepoPath + "/check-runs (" + mergewindow.CheckRunName + ")"
 		if !testwait.Holds(15*time.Second, testwait.Poll, func() bool {
 			got := github.requests(true)
-			return slices.Contains(got, queue) && slices.Contains(got, rules) && slices.Contains(got, post)
+			return slices.Contains(got, windowOffQueueRead) && slices.Contains(got, rules) && slices.Contains(got, post)
 		}) {
 			t.Fatalf("want the merge queue read, branch rules read and %s. GitHub saw %q\n%s", post, github.requests(false), process.Output.String())
 		}
 	})
 	t.Run("no_repository_named", func(t *testing.T) {
+		t.Parallel()
 		process, github := startWindowOffRun(t, false)
 		// The window has no interval hook. Its full reconcile runs at startup, and both
 		// window loops can run on a wake with a two-second minimum gap. After intake has
 		// acknowledged the event, observe for one full configured delivery reconcile interval,
 		// long enough for the window's startup pass and its event/fact wakes on this fixture.
 		select {
-		case <-time.After(windowOffInterval):
+		case <-time.After(windowOffDeliveryReconcileInterval):
 		case <-process.Exited:
 			t.Fatalf("Dispatch exited during the observation period:\n%s", process.Output.String())
 		}
@@ -84,14 +89,9 @@ func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOff
 		t.Fatalf("seed the issue for pull request attribution: %v", err)
 	}
 	_, natsURL := testnats.Start(t)
-	ciConn := testnats.Connect(t, natsURL)
-	t.Cleanup(ciConn.Close)
-	ci, err := cistore.Open(t.Context(), ciConn, logging.New("window-off-test"), cistore.WithTTL(time.Hour))
-	if err != nil {
-		t.Fatalf("open the test's CI state bucket: %v", err)
-	}
+	ci := makeCIStateBucket(t, natsURL)
 	if err := ci.Record(t.Context(), contracts.CIObservation{
-		Owner: "acme", Repo: "window", Number: "7", SHA: windowOffHead, CheckName: "build",
+		Owner: windowOffOwner, Repo: windowOffName, Number: "7", SHA: windowOffHead, CheckName: "build",
 		CheckRunID: 1, Status: "completed", Conclusion: "success", ObservedAt: time.Now().Format(time.RFC3339),
 	}); err != nil {
 		t.Fatalf("record a passing build for the pull request head: %v", err)
@@ -105,25 +105,22 @@ func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOff
 	handled := make(chan struct{})
 	github := &windowOffGitHub{t: t, handled: handled}
 	base := githubtest.Server(t, githubtest.Spec{Handle: github.serve})
-	worker := startWindowOffWorker(t)
 	_, pemText := githubapptest.Key(t)
 	env := map[string]string{
 		"DISPATCH_APP_CLIENT_ID":                    "Iv1.window-off",
 		"DISPATCH_APP_PEM_B64":                      pemText,
 		"DISPATCH_GITHUB_API_BASE":                  base,
-		"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": windowOffInterval.String(),
+		"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": windowOffDeliveryReconcileInterval.String(),
 		// The CI bucket lets the window read CI state, but the separate CI reconcile's
 		// first tick is well outside the test, so it cannot account for any of these calls.
 		"DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1h",
 	}
 	if enabled {
 		env["DISPATCH_MERGE_WINDOW_REPOS"] = windowOffRepo
-		env["DISPATCH_MERGE_WINDOW_WORKER_URL"] = worker
+		env["DISPATCH_MERGE_WINDOW_WORKER_URL"] = startWindowOffWorker(t)
 	}
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
-	if err := process.healthyWithin(15 * time.Second); err != nil {
-		t.Fatal(err)
-	}
+	process.waitHealthy(t)
 	consumer := func() (bound bool, acknowledged uint64) {
 		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
 		if err != nil {
@@ -155,7 +152,7 @@ func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOff
 func publishWindowOffPullRequest(t *testing.T, publisher *bus.Client) uint64 {
 	t.Helper()
 	// Use the listener's normalizer and publish its single PR envelope to the real stream.
-	repo := map[string]any{"full_name": windowOffRepo, "name": "window", "owner": map[string]any{"login": "acme"}}
+	repo := map[string]any{"full_name": windowOffRepo, "name": windowOffName, "owner": map[string]any{"login": windowOffOwner}}
 	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
 		Event: "pull_request", Delivery: "window-off-pr", EventID: "window-off-event", TraceID: "window-off-trace",
 		Body: map[string]any{
@@ -171,9 +168,7 @@ func publishWindowOffPullRequest(t *testing.T, publisher *bus.Client) uint64 {
 	if len(items) != 1 || items[0].Topic != "notifications.github.acme.window.pr.7" {
 		t.Fatalf("want one pull request envelope for acme/window#7, got %+v", items)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	ack, err := publisher.PublishAckWithin(ctx, items[0])
+	ack, err := publisher.PublishAckWithin(t.Context(), items[0])
 	if err != nil {
 		t.Fatalf("publish %s: %v", items[0].Topic, err)
 	}
@@ -280,7 +275,7 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		githubtest.Unexpected(g.t, w, r)
 		return
 	}
-	if label == "POST /graphql (merge queue)" {
+	if label == windowOffQueueRead {
 		// Do not let startup reconcile repair the PR head before the intake writes it.
 		select {
 		case <-g.handled:
@@ -299,7 +294,7 @@ func (g *windowOffGitHub) graphQL(query string, variables map[string]any) (kind,
 	if strings.Contains(query, "search(") && variables["query"] == "repo:"+windowOffRepo+" is:pr is:open review:approved" {
 		return "approved pull request search", `"search":{` + page + `,"nodes":[` + pull + `]}`
 	}
-	if variables["owner"] == "acme" && variables["name"] == "window" {
+	if variables["owner"] == windowOffOwner && variables["name"] == windowOffName {
 		if strings.Contains(query, "mergeQueue") {
 			return "merge queue", repo + `,"defaultBranchRef":{"name":"main","target":{"oid":"` + windowOffBase + `"}},"mergeQueue":{"entries":{` + page + `,"nodes":[]}}}`
 		}

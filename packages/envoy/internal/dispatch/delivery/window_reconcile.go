@@ -670,7 +670,7 @@ func (r *WindowReconcile) readRules(ctx context.Context, repo windowRepo, branch
 			r.rulesMu.Lock()
 			delete(r.rulesCache, repo.full)
 			r.rulesMu.Unlock()
-			body, status, header, err = r.github.ReadWithin(ctx, token, path, 1<<20)
+			body, status, header, err = r.github.Read(ctx, token, path)
 			if err != nil {
 				return nil, err
 			}
@@ -1237,13 +1237,52 @@ func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p window
 	return err
 }
 
-// windowLinkRead is one pending attribution. Its head is the stored repository
+// windowLinkRead is one pending attribution. Its headRepo is the stored repository
 // name for an open pull request, or empty for a merged pull request.
 type windowLinkRead struct {
-	key        string
+	repo       string
 	number     int
 	generation int64
-	head       string
+	headRepo   string
+}
+
+const lockParkableLinkReads = `
+	select l.number from pull_request_link_reads l
+	where l.repo = lower($1) and l.due_at < 'infinity'
+		and not exists (select from pull_request_heads h
+			where lower(h.repo) = l.repo and h.number = l.number and h.state in ('open', 'merged'))
+	order by l.number for no key update of l`
+
+// parkLinkReads locks the owed rows before rechecking the heads in a fresh READ COMMITTED
+// snapshot. Both head writers lock the same owed row, even if it was not parked. If a head
+// writer took the lock first, the recheck sees its committed head (including a first insert);
+// if the park took it first, the writer waits and then makes the parked row due again.
+// The park never locks a head, so it cannot block the writer while holding the owed row.
+func (r *WindowReconcile) parkLinkReads(ctx context.Context, repo windowRepo) error {
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	rows, err := tx.Query(ctx, lockParkableLinkReads, repo.full)
+	if err != nil {
+		return err
+	}
+	numbers, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	if err != nil {
+		return err
+	}
+	if len(numbers) > 0 {
+		if _, err := tx.Exec(ctx, `
+			update pull_request_link_reads l set due_at = 'infinity'
+			where l.repo = lower($1) and l.number = any($2::int[])
+				and not exists (select from pull_request_heads h
+					where lower(h.repo) = l.repo and h.number = l.number and h.state in ('open', 'merged'))`,
+			repo.full, numbers); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
 }
 
 // readLinkedHeads reads through the App, as the delivery reconcile reads a head row
@@ -1257,17 +1296,16 @@ type windowLinkRead struct {
 // that issue as not read meanwhile
 // (WindowPullRequest.LinkReadOwed). The link's commit wakes a refresh, so the read follows the
 // link within a refresh's gap rather than at the delivery reconcile's next pass. A refresh (all
-// false) reads the reads that are due; a complete pass (all true), at the runner's start and each
-// period, reads every owed read, so a read whose wake no process heard, one a process that died
-// after the commit left among them, is made at the next pass with no notification.
+// false) takes at most windowHeadReads due entries. A complete pass (all true) takes up to
+// the same limit without waiting for a retry's due time, so missed wakes do not strand entries.
 //
 // A read that GitHub answers with the pull request, and whose write of the head row from that
 // answer succeeded (Attributor.refreshPullRequestHead's attributed), ends the read the link owed
 // only where its row still holds the generation this read selected, and in the same statement
 // wakes the evaluator, which then takes the row's issue as read (answerLinkRead): a link that
 // changed since wrote a newer generation, and its own read stays owed.
-// A merged pull request's read ends without GitHub. A closed but unmerged or
-// not yet observed pull request keeps its debt without taking a batch place.
+// A merged pull request's read ends without GitHub. A complete pass parks debts with no open
+// or merged head. Neither selection spends a batch place on them.
 // An answer with nothing to attribute (no installation, a non-rate-limit 403,
 // or a pull request that is gone) only stamps the head row. The read stays owed
 // and waits windowLinkRetryAfter with the same generation. Other row failures
@@ -1284,6 +1322,11 @@ type windowLinkRead struct {
 // puts it ahead or leaves it to a later link's own wake, so every read owed and due when the first
 // began is taken within ceil(n / windowHeadReads) refreshes, and none is taken twice by them.
 func (r *WindowReconcile) readLinkedHeads(ctx context.Context, repo windowRepo, cost *windowPassCost, all bool) error {
+	if all {
+		if err := r.parkLinkReads(ctx, repo); err != nil {
+			return err
+		}
+	}
 	started, err := r.windowClock(ctx)
 	if err != nil {
 		return err
@@ -1296,27 +1339,28 @@ func (r *WindowReconcile) readLinkedHeads(ctx context.Context, repo windowRepo, 
 			where lower(h.repo) = l.repo and h.number = l.number and h.state in ('open', 'merged')
 			order by (h.state = 'open') desc limit 1
 		) h on true
-		where l.repo = lower($1) and ($3 or l.due_at <= $2)
+		where l.repo = lower($1) and l.due_at < 'infinity'
+			and l.due_at <= case when $3 then 'infinity'::timestamptz else $2 end
 		order by l.due_at, l.generation limit $4`, repo.full, started, all, windowHeadReads)
 	if err != nil {
 		return err
 	}
 	owed, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (windowLinkRead, error) {
 		var read windowLinkRead
-		err := row.Scan(&read.key, &read.number, &read.generation, &read.head)
+		err := row.Scan(&read.repo, &read.number, &read.generation, &read.headRepo)
 		return read, err
 	})
 	if err != nil {
 		return err
 	}
 	for _, read := range owed {
-		if read.head == "" {
+		if read.headRepo == "" {
 			if err := r.answerLinkRead(ctx, read, true); err != nil {
 				return err
 			}
 			continue
 		}
-		attributed, err := r.attributor.refreshPullRequestHead(ctx, r.pool, r.github, r.broker, read.head, read.number, time.Now(), true)
+		attributed, err := r.attributor.refreshPullRequestHead(ctx, r.pool, r.github, r.broker, read.headRepo, read.number, time.Now(), true)
 		if _, limited := githubapp.AsRateLimit(err); limited {
 			return err
 		}
@@ -1326,10 +1370,10 @@ func (r *WindowReconcile) readLinkedHeads(ctx context.Context, repo windowRepo, 
 		switch {
 		case err != nil:
 			r.logger.Warn("dispatch: merge window reconcile: read a pull request an issue link changed",
-				"repo", read.head, "number", read.number, "error", err)
+				"repo", read.headRepo, "number", read.number, "error", err)
 		case !attributed:
 			r.logger.Warn("dispatch: merge window reconcile: GitHub answered a pull request an issue link changed with nothing to attribute",
-				"repo", read.head, "number", read.number)
+				"repo", read.headRepo, "number", read.number)
 		default:
 			cost.linkedHeadsRead++
 		}
@@ -1368,12 +1412,12 @@ func (r *WindowReconcile) answerLinkRead(ctx context.Context, read windowLinkRea
 				delete from pull_request_link_reads where repo = $1 and number = $2 and generation = $3 returning repo
 			)
 			select pg_notify($4, '') from ended`,
-			read.key, read.number, read.generation, MergeWindowChannel)
+			read.repo, read.number, read.generation, MergeWindowChannel)
 	} else {
 		_, err = r.pool.Exec(writeCtx, `
 			update pull_request_link_reads set due_at = clock_timestamp() + $4::interval
-			where repo = $1 and number = $2 and generation = $3`,
-			read.key, read.number, read.generation, windowLinkRetryAfter)
+			where repo = $1 and number = $2 and generation = $3 and due_at < 'infinity'`,
+			read.repo, read.number, read.generation, windowLinkRetryAfter)
 	}
 	return err
 }

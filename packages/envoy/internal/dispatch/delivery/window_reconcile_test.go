@@ -78,10 +78,9 @@ type windowTestGitHub struct {
 	directRefused bool   // GitHub refuses every direct read as a whole
 	beforeQueue   func()
 	beforeDirect  func() // called before the fake answers a direct read, outside its lock
-	beforeREST    func() // called before the fake answers a head read
+	beforeREST    func() // called before the fake answers a head read, outside its lock
 	queue         []any  // the merge queue's entries; none when nil
 	directReads   int
-	restPulls     int  // REST reads of a pull request
 	queueReads    int  // reads of the merge queue
 	queueRefused  bool // GitHub refuses every read of the merge queue
 	// queueRateLimited answers every read of the merge queue with GitHub's spent GraphQL budget.
@@ -101,6 +100,15 @@ type windowTestGitHub struct {
 	// endlessReviews answers every further page of a pull request's reviews with one more page.
 	endlessReviews bool
 	reviewPages    int
+}
+
+// restReadCount sums the requests recorded by the fake. The caller holds mu.
+func (g *windowTestGitHub) restReadCount() int {
+	total := 0
+	for _, reads := range g.restRead {
+		total += reads
+	}
+	return total
 }
 
 // nameWithOwner is the repository's name as the fake spells it, for a query of variables.
@@ -246,17 +254,20 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 	})
 	fake.handle("GET /repos/{owner}/{repo}/pulls/{number}", func(w http.ResponseWriter, req *http.Request) {
 		state.mu.Lock()
-		defer state.mu.Unlock()
-		state.restPulls++
 		key := fmt.Sprintf("%s/%s#%s", req.PathValue("owner"), req.PathValue("repo"), req.PathValue("number"))
 		state.restRead[key]++
 		if state.restRetry && state.restRead[key] == 1 {
+			state.mu.Unlock()
 			w.WriteHeader(http.StatusBadGateway)
 			return
 		}
-		if state.beforeREST != nil {
-			state.beforeREST()
+		hook := state.beforeREST
+		state.mu.Unlock()
+		if hook != nil {
+			hook()
 		}
+		state.mu.Lock()
+		defer state.mu.Unlock()
 		if state.restRefused {
 			w.WriteHeader(http.StatusInternalServerError)
 			mustEncode(t, w, map[string]any{"message": "Server Error"})
@@ -476,8 +487,8 @@ func TestWindowReconcileReadsAStackItsEventsMissed(t *testing.T) {
 			}
 			fake.mu.Lock()
 			defer fake.mu.Unlock()
-			if fake.restPulls != 0 {
-				t.Fatalf("two passes read a pull request over REST %d times, want none", fake.restPulls)
+			if reads := fake.restReadCount(); reads != 0 {
+				t.Fatalf("two passes read a pull request over REST %d times, want none", reads)
 			}
 		})
 	}
@@ -678,15 +689,15 @@ func TestAPullRequestNoEventReachedGetsItsHeadRow(t *testing.T) {
 		t.Fatalf("#11 = %+v; want its head row at head-11 on main and alice's approval", p)
 	}
 	fake.mu.Lock()
-	reads := fake.restPulls
+	reads := fake.restReadCount()
 	fake.mu.Unlock()
 	if err := r.Pass(t.Context()); err != nil {
 		t.Fatalf("Pass: %v", err)
 	}
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
-	if fake.restPulls != reads {
-		t.Fatalf("a second pass read #11 over REST again (%d reads, want %d): its head row is written", fake.restPulls, reads)
+	if got := fake.restReadCount(); got != reads {
+		t.Fatalf("a second pass read #11 over REST again (%d reads, want %d): its head row is written", got, reads)
 	}
 }
 

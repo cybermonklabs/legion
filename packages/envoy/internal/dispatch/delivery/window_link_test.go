@@ -39,8 +39,8 @@ func seedLinkIssues(t *testing.T, ctx context.Context, pool *store.Pool, count i
 	}
 }
 
-// seedReadHead writes the open or merged head row of repo#number as a complete read of it left it:
-// read now, credited to issue ("" for nobody) by its title.
+// seedReadHead writes the head row of repo#number (open, closed or merged) as a complete
+// read left it: read now, credited to issue ("" for nobody) by its title.
 func seedReadHead(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, state, issue string) {
 	t.Helper()
 	read := time.Now()
@@ -209,11 +209,7 @@ func headIssue(row storedHead) string {
 func TestALinkMarkWakesTheWindowRefreshOfItsRepositoryAlone(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	if _, err := pool.Exec(ctx, `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ('acme/widgets', 'main', 'base', '{ci-ok}', now())`); err != nil {
-		t.Fatal(err)
-	}
+	seedWindowRepository(t, ctx, pool)
 	seedReadHead(t, ctx, pool, "acme/widgets", 30, "open", "")
 	seedReadHead(t, ctx, pool, "acme/widgets", 31, "merged", "")
 	seedReadHead(t, ctx, pool, "acme/gadgets", 32, "open", "")
@@ -417,31 +413,31 @@ func TestALinkThatOvertakesTheWindowsReadIsReadAgain(t *testing.T) {
 	fake.rest[20] = linkTestPull(20, "LINK-1: the work")
 	fake.mu.Unlock()
 	const twenty = "https://github.com/acme/widgets/pull/20"
-	events := r.pool
-	linkPull(t, ctx, events, "LINK-2", twenty)
+	pool := r.pool
+	linkPull(t, ctx, pool, "LINK-2", twenty)
 
 	tracer := &pauseAfterQuery{sql: r.attributor.candidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
 	release := sync.OnceFunc(func() { close(tracer.release) })
 	t.Cleanup(release)
-	r.pool = storetest.Traced(t, events, tracer, nil)
+	r.pool = storetest.Traced(t, pool, tracer, nil)
 	done := make(chan error, 1)
 	go func() { done <- r.Refresh(ctx) }()
 	testwait.Receive(t, "the window read's attribution of #20", tracer.paused)
-	linkPull(t, ctx, events, "LINK-3", twenty)
+	linkPull(t, ctx, pool, "LINK-3", twenty)
 	release()
 	if err := testwait.Receive(t, "the refresh", done); err != nil {
 		t.Fatalf("the refresh: %v", err)
 	}
-	if got := headIssue(readHead(t, ctx, events, "acme/widgets", 20)); got != "LINK-2, unread" {
+	if got := headIssue(readHead(t, ctx, pool, "acme/widgets", 20)); got != "LINK-2, unread" {
 		t.Fatalf("#20 after a read LINK-3's link overtook = %s, want LINK-2, unread", got)
 	}
-	r.pool = events
+	r.pool = pool
 	for range 2 {
 		if err := r.Refresh(ctx); err != nil {
 			t.Fatalf("Refresh: %v", err)
 		}
 	}
-	if got := headIssue(readHead(t, ctx, events, "acme/widgets", 20)); got != "LINK-3, read" {
+	if got := headIssue(readHead(t, ctx, pool, "acme/widgets", 20)); got != "LINK-3, read" {
 		t.Fatalf("#20 after the next refreshes = %s, want LINK-3, read", got)
 	}
 	if got := windowRESTReads(fake)["acme/widgets#20"]; got != 2 {
@@ -867,52 +863,52 @@ func TestAStaleRankFromAnOvertakenReadGivesNoNewSuccess(t *testing.T) {
 			t.Parallel()
 			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 			ctx := t.Context()
-			events := r.pool
-			seedWindowRepository(t, ctx, events)
-			seedLinkIssues(t, ctx, events, 3)
+			pool := r.pool
+			seedWindowRepository(t, ctx, pool)
+			seedLinkIssues(t, ctx, pool, 3)
 			for key, priority := range map[string]int{"LINK-1": 1, "LINK-2": 2, "LINK-3": 3} {
-				setIssuePriority(t, ctx, events, key, priority)
+				setIssuePriority(t, ctx, pool, key, priority)
 			}
-			seedReadyPull(t, ctx, events, 20, row.stored)
-			seedReadyPull(t, ctx, events, 30, "LINK-2")
+			seedReadyPull(t, ctx, pool, 20, row.stored)
+			seedReadyPull(t, ctx, pool, 30, "LINK-2")
 			fake.mu.Lock()
 			fake.rest[20] = linkTestPull(20, "the work")
 			fake.mu.Unlock()
-			requireVerdicts(t, "before the links", windowVerdicts(t, ctx, events), row.before)
+			requireVerdicts(t, "before the links", windowVerdicts(t, ctx, pool), row.before)
 
-			linkPull(t, ctx, events, row.overtaken, qURL)
+			linkPull(t, ctx, pool, row.overtaken, qURL)
 			tracer := &pauseAfterQuery{sql: r.attributor.candidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
 			release := sync.OnceFunc(func() { close(tracer.release) })
 			t.Cleanup(release)
-			r.pool = storetest.Traced(t, events, tracer, nil)
+			r.pool = storetest.Traced(t, pool, tracer, nil)
 			done := make(chan error, 1)
 			go func() { done <- r.Refresh(ctx) }()
 			testwait.Receive(t, "the window read's attribution of #20", tracer.paused)
-			linkPull(t, ctx, events, row.stored, qURL)
+			linkPull(t, ctx, pool, row.stored, qURL)
 			release()
 			if err := testwait.Receive(t, "the refresh", done); err != nil {
 				t.Fatalf("the refresh: %v", err)
 			}
-			r.pool = events
-			if got, want := headIssue(readHead(t, ctx, events, "acme/widgets", 20)), row.overtaken+", unread"; got != want {
+			r.pool = pool
+			if got, want := headIssue(readHead(t, ctx, pool, "acme/widgets", 20)), row.overtaken+", unread"; got != want {
 				t.Fatalf("setup: #20 after the overtaken read = %s, want %s", got, want)
 			}
-			if !linkReadOwed(t, ctx, events, "acme/widgets", 20) {
+			if !linkReadOwed(t, ctx, pool, "acme/widgets", 20) {
 				t.Fatal("setup: #20 owes the window no read after a read its link overtook")
 			}
 			requireVerdicts(t, "while the read #20's links owe is pending, #20's row naming the overtaken "+row.overtaken,
-				windowVerdicts(t, ctx, events), map[string]string{q: pending, p: pending})
+				windowVerdicts(t, ctx, pool), map[string]string{q: pending, p: pending})
 
 			if err := r.Refresh(ctx); err != nil {
 				t.Fatalf("the next refresh: %v", err)
 			}
-			if got, want := headIssue(readHead(t, ctx, events, "acme/widgets", 20)), row.stored+", read"; got != want {
+			if got, want := headIssue(readHead(t, ctx, pool, "acme/widgets", 20)), row.stored+", read"; got != want {
 				t.Fatalf("#20 after the next refresh = %s, want %s", got, want)
 			}
-			if linkReadOwed(t, ctx, events, "acme/widgets", 20) {
+			if linkReadOwed(t, ctx, pool, "acme/widgets", 20) {
 				t.Fatal("#20 still owes the window a read after a read answered its links")
 			}
-			requireVerdicts(t, "once a read applies #20's links", windowVerdicts(t, ctx, events), row.before)
+			requireVerdicts(t, "once a read applies #20's links", windowVerdicts(t, ctx, pool), row.before)
 			if got := windowRESTReads(fake)["acme/widgets#20"]; got != 2 {
 				t.Fatalf("the refreshes read #20 over REST %d times, want 2", got)
 			}

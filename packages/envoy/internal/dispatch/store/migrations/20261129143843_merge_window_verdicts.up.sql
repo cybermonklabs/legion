@@ -10,7 +10,8 @@
 --   summary_sha256  the hex SHA-256 of the run's summary.
 --   posted_at       when GitHub answered the create or the patch that wrote the row.
 --
--- A row is written only once GitHub has answered, so it never names a run GitHub does not hold.
+-- The evaluator records a verdict after GitHub answers; before a new create request it can
+-- mark an existing verdict unconfirmed until GitHub's answer is known.
 -- No trigger: the evaluator writes it, and a notify would wake the evaluator for its own write.
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one

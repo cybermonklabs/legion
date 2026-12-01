@@ -790,7 +790,7 @@ If a refused head lookup stamps an open head without an issue, the same write ma
 The delivery reconcile keeps its stamp.
 A targeted refresh waits until the retry is due.
 A merged pull request's pending entry ends without reading GitHub.
-A closed but unmerged pull request keeps the entry without spending a request or a batch place.
+A complete pass parks an entry for a closed but unmerged or not-yet-seen pull request without spending a request or a batch place, and the next head write that stores it as open or merged makes the entry due again.
 A refresh whose attribution a later link change overtook before its write leaves the head row unread again and owes the window one more read (`leaveUnreadIfOvertaken`).
 GraphQL's `stack` field supplies stack membership.
 A refused stack field marks the stack unread.
