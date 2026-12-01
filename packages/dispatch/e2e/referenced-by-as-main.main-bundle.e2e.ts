@@ -554,9 +554,15 @@ function otherSurfaces(seeded: OtherLists): readonly OtherSurface[] {
       newPage: false,
       open: async (page) => {
         await page.goto(`/issues/${seeded.citing}/comments/${seeded.comment}`);
-        const link = conversationTurn(page, "comment", seeded.comment).locator(
-          'a[data-dispatch-ref$="#b-r-cited"]'
-        );
+        // The phone layout opens a comment's address in the full-screen Thread dialog, which
+        // draws the turn again over the page's own copy, so the reader's link is the dialog's
+        // there and the turn's above the phone breakpoint (as conversationThreadScope in
+        // e2e/editor.ts says of a thread). This row runs at 390 px and at 1440 px.
+        const holder =
+          page.viewportSize()?.width === 390
+            ? page.getByRole("dialog", { name: "Thread" })
+            : conversationTurn(page, "comment", seeded.comment);
+        const link = holder.locator('a[data-dispatch-ref$="#b-r-cited"]').first();
         await expect(link).toBeVisible();
         await expect(link).not.toContainText("dispatch://");
         // The card opens under the pointer, as e2e/reading-references.e2e.ts opens it: a touch
