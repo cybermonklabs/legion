@@ -8,7 +8,7 @@ import {
   pageQuietText,
   textMutedOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { askWaitingOnPerson } from "../inbox/list-row";
 import type { AskHandOnWrite } from "../inbox/useAskHandOn";

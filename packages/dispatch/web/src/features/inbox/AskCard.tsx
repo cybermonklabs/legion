@@ -13,7 +13,8 @@ import type {
 import { useTooltips } from "../../components/tooltips";
 import { useSending } from "../../hooks/useSending";
 import { compareTimestamps } from "../../lib/timestamps";
-import { askUrgencyAccent, card, pageHairBorder, pagePaperBg } from "../../theme/classes";
+import { askUrgencyAccent, pageHairBorder, pagePaperBg } from "../../theme/classes";
+import { card } from "../../theme/shell-classes";
 import { AskBody, answerTakesQuote, askUploadOwner } from "../ask-body/AskBody";
 import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
 import { ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-body/ask-body-words";

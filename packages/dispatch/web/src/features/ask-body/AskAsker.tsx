@@ -6,17 +6,14 @@ import { ChevronIcon } from "../../components/DisclosureToggle";
 import { PanelTrigger } from "../../components/PanelTrigger";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
+import { menuRule, pageHairBg, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import {
   borderDefault,
   card,
-  menuRule,
-  pageHairBg,
-  pageHairBorder,
-  pagePaperBg,
   pageQuietText,
   textMutedHoverToSecondary,
   textMutedOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { AskRecipients } from "../inbox/AskRecipients";
 import { AgentName, useAgentText } from "../refs/AgentName";

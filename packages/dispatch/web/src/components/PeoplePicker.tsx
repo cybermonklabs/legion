@@ -3,21 +3,23 @@ import { type ReactNode, type RefObject, useState } from "react";
 
 import { usersQuery } from "../api/queries";
 import {
-  borderDefault,
-  card,
   focusBorder,
-  inputClasses,
-  linkText,
   menuItemActiveBg,
   pageHairBorder,
+  pagePaperBg,
+  pageRowHoverBg,
+} from "../theme/classes";
+import {
+  borderDefault,
+  card,
+  inputClasses,
+  linkText,
   pageInkText,
   pageMutedText,
-  pagePaperBg,
   pageQuietText,
-  pageRowHoverBg,
   textMutedOnSurface,
   textSecondaryOnSurface,
-} from "../theme/classes";
+} from "../theme/shell-classes";
 import { AnchoredPanel } from "./AnchoredPanel";
 import { CONTROL } from "./control-names";
 import { useTooltips } from "./tooltips";

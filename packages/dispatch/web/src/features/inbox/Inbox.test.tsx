@@ -32,7 +32,7 @@ import type {
   Issue,
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import type { InboxRoute } from "../refs/routes";
+import type { InboxRoute } from "../refs/page-routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, DIALOG_SCOPE } from "../shell/keymap";
 import { replyRow } from "../threads/replies-fixture";

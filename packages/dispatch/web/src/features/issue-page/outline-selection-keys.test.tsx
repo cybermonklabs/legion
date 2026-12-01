@@ -14,7 +14,7 @@ import { issueAsk, mockAskReads, selectWords, stateCardBox } from "../inbox/inbo
 import { MarginSheet, type MarginSheetModel } from "../margin/MarginSheet";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { parseIssuePath } from "../refs/routes";
+import { parseIssuePath } from "../refs/page-routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { node } from "./decisions-filter/decisions-fixtures";

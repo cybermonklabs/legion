@@ -3,7 +3,7 @@ import { type ReactNode, useEffect, useId, useState } from "react";
 
 import type { ArtifactOwner } from "../../api/client";
 import type { Ask } from "../../api/types";
-import { linkHoverText, linkText } from "../../theme/classes";
+import { linkHoverText, linkText } from "../../theme/shell-classes";
 import type { DwellRef } from "../shell/useDwell";
 import { onQuote, type QuoteRef } from "../threads/quote-reply";
 import { composerFirst } from "../threads/thread-layout";

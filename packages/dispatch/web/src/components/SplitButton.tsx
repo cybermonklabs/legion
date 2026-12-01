@@ -1,29 +1,31 @@
 import { type ReactNode, useEffect, useId, useRef } from "react";
 import {
-  borderDefault,
-  card,
-  kbdHint,
   menuItemActiveBg,
   menuItemRefusedText,
   menuRule,
   pageHairBorder,
   pageInkBorder,
-  pageInkFill,
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
   pagePaneBg,
   pagePaperBg,
-  primaryButtonBg,
-  primaryButtonEnabledHoverBg,
   splitButtonLiveFrame,
   splitButtonRefusedAction,
   splitButtonRefusedFrame,
   splitButtonRefusedLive,
   splitButtonRule,
   splitButtonRuleRefused,
-  textSecondaryOnSurface,
 } from "../theme/classes";
+import {
+  borderDefault,
+  card,
+  kbdHint,
+  pageInkFill,
+  pageInkText,
+  pageLineBorder,
+  pageMutedText,
+  primaryButtonBg,
+  primaryButtonEnabledHoverBg,
+  textSecondaryOnSurface,
+} from "../theme/shell-classes";
 import { AnchoredPanel } from "./AnchoredPanel";
 import { CONTROL } from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";

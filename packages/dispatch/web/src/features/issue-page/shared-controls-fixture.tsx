@@ -20,11 +20,11 @@ import { PeoplePicker } from "../../components/PeoplePicker";
 import {
   focusBorder,
   focusRing,
-  focusVisibleRing,
   groupFocusVisibleRing,
   hasFocusVisibleRing,
   PAGE_COLORS,
 } from "../../theme/classes";
+import { focusVisibleRing } from "../../theme/shell-classes";
 import { COLOR_FAMILIES, isRawColorUtility } from "../../theme/raw-color-pattern";
 import { ProofDocument } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";

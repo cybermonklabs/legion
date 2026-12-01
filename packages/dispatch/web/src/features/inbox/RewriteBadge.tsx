@@ -3,20 +3,19 @@ import { type ReactNode, useId } from "react";
 import type { TextRewrite } from "../../api/types";
 import { useTooltips, withoutEllipsis } from "../../components/tooltips";
 import {
-  badgeBlocking,
   badgeBlockingHoverBg,
   badgeLow,
   badgePrimary,
   badgePrimaryEdge,
   badgePrimaryHoverBg,
   badgePrimaryOutline,
-  borderTransparent,
   groupFocusVisibleRing,
   pageFailedText,
   pageHairBorder,
   pageLabelChip,
   pagePaperBg,
 } from "../../theme/classes";
+import { badgeBlocking, borderTransparent } from "../../theme/shell-classes";
 
 /** Every state is the same box: a 1 px border, clear unless the state draws it (Original). */
 const PILL =

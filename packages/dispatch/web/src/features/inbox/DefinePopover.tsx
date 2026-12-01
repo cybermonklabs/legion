@@ -7,23 +7,21 @@ import { api } from "../../api/client";
 import type { Definition } from "../../api/types";
 import { boxInSight } from "../../components/focus-place";
 import { useTooltips } from "../../components/tooltips";
+import { pageHairBg, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import {
   borderDefault,
   card,
   linkHoverText,
   linkText,
   liveDotBg,
-  pageHairBg,
-  pageHairBorder,
   pageInkText,
   pageMutedText,
-  pagePaperBg,
   pageQuietText,
   pageSegmentDoneBg,
   skeletonBg,
   textMutedOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import {
   buildReferencePath,
