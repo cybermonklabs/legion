@@ -84,22 +84,32 @@ func TestASessionConsumerKeepsANarrowedFilterSubjectOnAThreeCopyStream(t *testin
 	t.Cleanup(consumers.Close)
 	// The create and the update go through the stream's Raft group, and the Info that follows one
 	// can reach a member that has not applied it yet: a read of the filter waits for the group to
-	// hold what the call sent. A subject the server dropped never arrives, so the wait ends at its
-	// give-up with the filter it last read, which is what this row is here to catch (a run beside
-	// 11 others read the filter without notifications.team.u a moment after UpdateFilter returned).
+	// hold what the call sent (a run beside 11 others read the filter without notifications.team.u
+	// a moment after UpdateFilter returned). The wait is Eventually's minute and not the test
+	// binary's deadline: a subject the server truly dropped never arrives, and that is the
+	// regression this row is here to catch, so it fails the row a minute in rather than hold a
+	// lane until the binary's alarm. Eventually's failure names what it waited for and not what it
+	// read, so the defer names the filter the server last answered.
 	requireFilters := func(step string, subjects []string) {
 		t.Helper()
 		want := slices.Sorted(slices.Values(SessionConsumerFilters(subjects)))
-		got := testwait.Until(t, step+": the server to hold the filter "+strings.Join(want, " "), func() ([]string, bool) {
+		var read []string
+		defer func() {
+			if t.Failed() {
+				t.Logf("%s: the filter last read from the server was %v", step, read)
+			}
+		}()
+		testwait.Eventually(t, step+": the server to hold the filter "+strings.Join(want, " "), func() bool {
 			info, err := consumers.Info(ctx, session)
 			if err != nil {
-				return []string{"the consumer could not be read: " + err.Error()}, false
+				read = []string{"the consumer could not be read: " + err.Error()}
+				return false
 			}
-			read := slices.Sorted(slices.Values(info.Config.FilterSubjects))
-			return read, slices.Equal(read, want)
+			read = slices.Sorted(slices.Values(info.Config.FilterSubjects))
+			return slices.Equal(read, want)
 		})
-		if !slices.Contains(got, teamT) {
-			t.Fatalf("%s: the server holds the filter %v, without %s", step, got, teamT)
+		if !slices.Contains(read, teamT) {
+			t.Fatalf("%s: the server holds the filter %v, without %s", step, read, teamT)
 		}
 	}
 	created := []string{agent, teamT}
