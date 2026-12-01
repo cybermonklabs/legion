@@ -147,8 +147,7 @@ func run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
 			for _, p := range left {
 				_, _ = fmt.Fprintf(stdout, "  %s\n", p)
 			}
-			_, _ = fmt.Fprintf(stdout, "In each conflict's markers the first side (<<<<<<<) is %s (%s), the middle (|||||||) the merge base with the moves applied, and the last (>>>>>>>) your branch with the moves applied.\nNext: %s\n",
-				target, short(upstream), co.Next(vcs.Conflicted, left))
+			_, _ = fmt.Fprintf(stdout, "Next: %s\n", co.Next(vcs.Conflicted, left))
 			return result, nil
 		}
 	}

@@ -271,8 +271,8 @@ func (g *gitCheckout) Next(o Outcome, paths []string) string {
 	case Staged:
 		return fmt.Sprintf("the merge is staged: commit it with `git -C %s commit --no-edit`", root)
 	case Conflicted:
-		return fmt.Sprintf("resolve the conflict markers in %s (stage 2 is your branch with the moves applied, stage 3 is %s), `git -C %s add` each path, then `git -C %s commit --no-edit`; to drop the carry, `git -C %s merge --abort`",
-			strings.Join(paths, ", "), g.target, root, root, root)
+		return fmt.Sprintf("in each file's markers the first side (<<<<<<<) is %s, the middle (|||||||) the merge base with the moves applied, and the last (>>>>>>>) your branch with the moves applied (in the index, stage 2 is your branch and stage 3 is %s); resolve the markers in %s, `git -C %s add` each path, then `git -C %s commit --no-edit`; to drop the carry, `git -C %s merge --abort`",
+			g.target, g.target, strings.Join(paths, ", "), root, root, root)
 	case Applied:
 		return fmt.Sprintf("review the moved files, then commit them with `git -C %s commit`", root)
 	}

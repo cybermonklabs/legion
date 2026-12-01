@@ -340,15 +340,15 @@ func (j *jjCheckout) WriteConflict(ctx context.Context, c Conflict) ([]string, e
 			return nil, err
 		}
 	}
-	b, err := j.repo.CommitTree(ctx, env, trees[0], nil, "legion-carry: the conflicts' base versions\n")
+	b, err := j.repo.CommitTree(ctx, env, trees[0], nil, "legion-carry: the merge base with the moves applied\n")
 	if err != nil {
 		return nil, err
 	}
-	h, err := j.repo.CommitTree(ctx, env, trees[2], []string{b}, "legion-carry: the conflicts' branch versions\n")
+	h, err := j.repo.CommitTree(ctx, env, trees[2], []string{b}, branchLabel+"\n")
 	if err != nil {
 		return nil, err
 	}
-	u, err := j.repo.CommitTree(ctx, env, trees[1], []string{b}, "legion-carry: the conflicts' target versions\n")
+	u, err := j.repo.CommitTree(ctx, env, trees[1], []string{b}, j.targetLabel()+"\n")
 	if err != nil {
 		return nil, err
 	}
@@ -432,10 +432,20 @@ func (j *jjCheckout) Next(o Outcome, paths []string) string {
 		for i, p := range paths {
 			quoted[i] = strconv.Quote(p)
 		}
-		return fmt.Sprintf("@ is the merge, with jj conflicts in %s: resolve them (`jj -R %s resolve --list`), then `jj -R %s new`; nothing pushes until they are resolved. To drop the carry, `jj -R %s abandon @` and `jj -R %s new %s`",
-			strings.Join(quoted, ", "), root, root, root, root, short(j.head))
+		return fmt.Sprintf("@ is the merge, with jj conflicts in %s; in jj's markers the side labelled %q is the target and the other side is your branch with the moves applied; resolve them (`jj -R %s resolve --list`), then `jj -R %s new`; nothing pushes until they are resolved. To drop the carry, `jj -R %s abandon @` and `jj -R %s new %s`",
+			strings.Join(quoted, ", "), j.targetLabel(), root, root, root, root, short(j.head))
 	case Applied:
 		return fmt.Sprintf("review the moved files in @, then `jj -R %s describe -m <message>` and `jj -R %s new`", root, root)
 	}
 	return ""
+}
+
+// branchLabel describes the helper commit holding the branch's side of each conflict. Once the
+// conflict is restored into @, jj labels that side by @'s own description instead.
+const branchLabel = "legion-carry: your branch with the moves applied"
+
+// targetLabel describes the helper commit holding the target's side: jj keeps it as that side's
+// label in the markers of the conflict restored into @.
+func (j *jjCheckout) targetLabel() string {
+	return "legion-carry: the target, " + j.target
 }

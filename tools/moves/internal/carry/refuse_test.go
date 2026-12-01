@@ -159,6 +159,9 @@ func TestCarryRefusesTwoSidedConflictStagesIndex(t *testing.T) {
 	if !strings.Contains(o.stdout, "legion-carry: CONFLICT") || !strings.Contains(o.stdout, path) || !strings.Contains(o.stdout, "\nNext: ") {
 		t.Fatalf("the report names no CONFLICT, no %s or no Next line:\n%s", path, o)
 	}
+	if !strings.Contains(o.stdout, "the first side (<<<<<<<) is main") || !strings.Contains(o.stdout, "the last (>>>>>>>) your branch") {
+		t.Fatalf("the git report does not say which marker side is which:\n%s", o.stdout)
+	}
 	if len(o.result.Conflicted) != 1 || o.result.Conflicted[0] != path {
 		t.Fatalf("Conflicted = %v, want [%s]", o.result.Conflicted, path)
 	}
@@ -203,6 +206,14 @@ func TestCarryRefusesTwoSidedConflictJJNoPushableMarkers(t *testing.T) {
 			}
 			if got := testrepo.JJ(t, ws, "file", "list", "-r", "@", "-T", `if(conflict, path ++ "\n")`); got != path {
 				t.Fatalf("@'s conflicted paths are %q, want %s", got, path)
+			}
+			content := testrepo.Read(t, ws, path)
+			label := "legion-carry: the target, main@origin"
+			if !strings.Contains(content, label) || !strings.Contains(o.stdout, "the side labelled \""+label+"\" is the target and the other side is your branch") {
+				t.Fatalf("the target's side label %q is not both in %s's markers and named as the target in the report:\n%s\nreport:\n%s", label, path, content, o.stdout)
+			}
+			if strings.Contains(o.stdout, "(<<<<<<<) is") {
+				t.Fatalf("the jj report claims which side git's <<<<<<< marker holds:\n%s", o.stdout)
 			}
 			noLeftovers(t, ws)
 			remote := t.TempDir()
