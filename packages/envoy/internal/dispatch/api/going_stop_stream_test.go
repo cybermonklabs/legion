@@ -121,7 +121,7 @@ func (c *causeRecordingAnswerer) holding(words string) bool {
 // run cancelled in its record, cancels the answer's context with a cause naming that ending
 // (going.Stop), writes the frames the run stored and then that ending at once to any reader of its
 // stream rather than waiting for ends_at (minutes away), and logs that ending's code without
-// saying that the run ran out of time or giving the code of a model that did not reply.
+// saying that the run's window ended or giving the code of a model that did not reply.
 func TestAStoppedRunsStreamEndsAtOnceWithItsOwnEnding(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	cancel := func(body any) func(t *testing.T, rig goingRoutesRig, id string) {
@@ -222,7 +222,7 @@ func TestAStoppedRunsStreamEndsAtOnceWithItsOwnEnding(t *testing.T) {
 				return strings.Contains(logged.String(), "code="+stopped.code)
 			})
 			for line := range strings.SplitSeq(logged.String(), "\n") {
-				if strings.Contains(line, "ran out of time") || strings.Contains(line, contracts.GoingErrorAnswerDidNotArrive) {
+				if strings.Contains(line, "the run's window ended") || strings.Contains(line, contracts.GoingErrorAnswerDidNotArrive) {
 					t.Errorf("the server logged a stopped run as one with no reply: %s", line)
 				}
 			}

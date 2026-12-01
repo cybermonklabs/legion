@@ -182,21 +182,25 @@ func TestADaemonRouteRefusesAPersonAheadOfItsHandler(t *testing.T) {
 					}
 					// A path naming no issue, or no project, holds no record the gate keeps: the gate
 					// answers it 404 itself, as the handler would, and the handler does not run, so no
-					// object made after the gate's read takes a write the gate refused.
-					missing := func(person credential) {
+					// object made after the gate's read takes a write the gate refused. missing sends
+					// person's request to that path and wants it refused with status and the code
+					// want, its text naming session where session is set, and the handler not run.
+					missing := func(person credential, status int, want, session string) {
 						before := ran
 						response := serve(person.send(t, route.Method, nowhere))
-						if response.Code != http.StatusNotFound || ran != before {
-							t.Errorf("%s at %s, which names nothing: status=%d body=%s with its handler run %d times, want 404 %s and no run",
-								person.name, nowhere, response.Code, response.Body.String(), ran-before, notFound.Name())
+						if response.Code != status || ran != before {
+							t.Errorf("%s at %s, which names nothing: status=%d body=%s with its handler run %d times, want %d %s and no run",
+								person.name, nowhere, response.Code, response.Body.String(), ran-before, status, want)
 							return
 						}
-						if code, text := refusalOf(t, response); code != notFound.Name() {
-							t.Errorf("%s at %s: refused %s (%s), want %s", person.name, nowhere, code, text, notFound.Name())
+						if code, text := refusalOf(t, response); code != want {
+							t.Errorf("%s at %s: refused %s (%s), want %s", person.name, nowhere, code, text, want)
+						} else if !strings.Contains(text, session) {
+							t.Errorf("%s at %s: the refusal %q does not name the session %s, which the token proves", person.name, nowhere, text, session)
 						}
 					}
 					for _, person := range persons {
-						missing(person)
+						missing(person, http.StatusNotFound, notFound.Name(), "")
 					}
 					if route.Version != apiV2 {
 						return
@@ -205,16 +209,8 @@ func TestADaemonRouteRefusesAPersonAheadOfItsHandler(t *testing.T) {
 					// token that proves one session, naming another as its actor, is 403
 					// ACTOR_SESSION_MISMATCH at the path that names nothing. The same token naming its
 					// own session is the gate's 404 there, so the 403 answers the actor it names.
-					before := ran
-					response := serve(namingAnother.send(t, route.Method, nowhere))
-					if response.Code != http.StatusForbidden || ran != before {
-						t.Errorf("%s at %s, which names nothing: status=%d body=%s with its handler run %d times, want 403 %s and no run",
-							namingAnother.name, nowhere, response.Code, response.Body.String(), ran-before, apicode.ActorSessionMismatch.Name())
-					} else if code, text := refusalOf(t, response); code != apicode.ActorSessionMismatch.Name() || !strings.Contains(text, brokerTestSession) {
-						t.Errorf("%s at %s: refused %s (%s), want %s naming the session %s, which the token proves",
-							namingAnother.name, nowhere, code, text, apicode.ActorSessionMismatch.Name(), brokerTestSession)
-					}
-					missing(namingItsOwn)
+					missing(namingAnother, http.StatusForbidden, apicode.ActorSessionMismatch.Name(), brokerTestSession)
+					missing(namingItsOwn, http.StatusNotFound, notFound.Name(), "")
 				})
 			}
 			for _, version := range []apiVersion{apiV1, apiV2} {

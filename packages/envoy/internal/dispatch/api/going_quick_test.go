@@ -209,27 +209,6 @@ func TestTheShortAnswerAndJevAreBoundedInTheServer(t *testing.T) {
 		}
 	})
 
-	t.Run("a run that gets no slot within its window ends SERVER_BUSY", func(t *testing.T) {
-		// Every slot of the server is taken, by the test rather than by answers, which would end
-		// at their own windows and free their slots: the run waits out its whole window for one.
-		const window = 3 * time.Second
-		held := newHeldAnswerer()
-		handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{answerer: held, goingRunWindow: window})
-		rig := goingRoutesRig{handler: handler, server: directServer(deps), database: database}
-		held.freeAfter(t)
-		for range goingQuickSlots {
-			release, _ := served.quick.slot(context.Background())
-			t.Cleanup(release)
-		}
-		names, code := rig.terminal(t, askRun(t, rig, "alice", map[string]any{"words": "asked of a busy server"}))
-		if !strings.Contains(code, contracts.GoingErrorServerBusy) {
-			t.Fatalf("a run that got no slot within its window ended %v (%s), want %s", names, code, contracts.GoingErrorServerBusy)
-		}
-		if asked, _, _, _ := held.state(); len(asked) != 0 {
-			t.Errorf("the model was asked %q, want nothing: the run got no slot", asked)
-		}
-	})
-
 	// A paced answerer with share left asks a model that holds its reply, while the test holds
 	// every slot of the server and frees one: once the run's window has ended, or with time left.
 	// Where the window ends first the run asked the model nothing and ends SERVER_BUSY; without

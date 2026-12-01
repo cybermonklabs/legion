@@ -1607,31 +1607,38 @@ func TestTheShortAnswerOfNoAnswerBesideRowsThatNameTheIssueIsAskedAgain(t *testi
 // which returned the counts or rows the question asks for holds its answer. So an answer that says
 // Dispatch holds no answer, after a read that fills a block of the kind the words name returned a
 // row, is asked for once more, with a sentence that names that read and asks for the answer from
-// its rows, on a call that is required to call no tool. The rule holds the reply to an earlier
-// refusal too: an answer of no answer before any read is asked to make the read, the model reads
-// the progress, which returns counts, and its answer of no answer after that read is asked again,
-// on the run's last call, which offers no tool; the answer from the read stands. The same answer
-// stands after a read that returned no row, and to words that name no chart, table or count and
-// write no issue key. The rule asks once: the same answer to its sentence stands. Every other rule
-// still asks once at most: a number no read returned, asked to read, stands when the reply after
-// the read writes it again. Each run stays inside contracts.GoingModelCallMax calls.
+// its rows, or, where they hold none, for the same answer again, on a call that is required to
+// call no tool. The rule holds the reply to an earlier refusal too: an answer of no answer before
+// any read is asked to make the read, the model reads the progress, which returns counts, and its
+// answer of no answer after that read is asked again, on the run's last call, which offers no
+// tool; the answer from the read stands. The same answer stands after a read that returned no row,
+// and to words that name no chart, table or count and write no issue key. The rule asks once: the
+// same answer to its sentence stands, to a chart of the progress and to "how many DEMO issues
+// mention the S3 quota?", which the progress's rows do not answer. The reply to its sentence is
+// held to every other rule: a number no read returned is asked for the answer without it, on the
+// run's last call, and a count the read returned stands. Every other rule still asks once at most:
+// a number no read returned, asked to read, stands when the reply after the read writes it again.
+// Each run stays inside contracts.GoingModelCallMax calls.
 func TestTheShortAnswerOfNoAnswerBesideRowsOfTheKindAskedIsAskedAgain(t *testing.T) {
 	t.Parallel()
 	const (
 		chart = "Show a chart of the DEMO project's issues by status."
 		// unnamed names no chart, table or count, and writes no issue key.
-		unnamed  = "where do the DEMO project's issues stand"
-		noAnswer = "Dispatch holds no answer to the question."
-		counts   = "DEMO has 8 issues in progress and 10 done."
+		unnamed = "where do the DEMO project's issues stand"
+		// unanswered asks for a count of what the progress's rows do not hold.
+		unanswered = "how many DEMO issues mention the S3 quota?"
+		noAnswer   = "Dispatch holds no answer to the question."
+		counts     = "DEMO has 8 issues in progress and 10 done."
 		// unreturned writes a count the progress read does not return.
 		unreturned = "DEMO has 42 issues."
 		// rule is what the system prompt says of a read that returned what the words ask for.
 		rule = "A read that returned the counts or rows the question asks for holds its answer: write the answer from that read"
 		// The sentences each refusal asks again with.
-		beforeRead    = "Your answer says Dispatch holds no answer, but the words ask for a chart, which read_progress fills, and you have made no such read in this run: call the read the question needs, then write the answer from what it holds, or, where it holds none, say so."
-		beforeAnyRead = "Your answer says Dispatch holds no answer, and you have made no read in this run: call the read the question needs, of read_progress, then write the answer from what it holds, or, where it holds none, say so."
-		countsToRead  = "Your answer gives a number that no read you made in this run returned: every number of the answer must be a count or a total that a read returned, or a number the person's words give, never one you work out from them. Call read_progress, then write the answer with the counts it holds, or, where it holds none, say so."
-		besideRows    = `Your answer says Dispatch holds no answer, but the read you made in this run, read_progress with {"project":"DEMO"}, returned the rows the question asks for, and they hold its answer: write the answer from what those rows hold.`
+		beforeRead        = "Your answer says Dispatch holds no answer, but the words ask for a chart, which read_progress fills, and you have made no such read in this run: call the read the question needs, then write the answer from what it holds, or, where it holds none, say so."
+		beforeAnyRead     = "Your answer says Dispatch holds no answer, and you have made no read in this run: call the read the question needs, of read_progress, then write the answer from what it holds, or, where it holds none, say so."
+		countsToRead      = "Your answer gives a number that no read you made in this run returned: every number of the answer must be a count or a total that a read returned, or a number the person's words give, never one you work out from them. Call read_progress, then write the answer with the counts it holds, or, where it holds none, say so."
+		countsWithoutRead = "Your answer gives a number that no read you made in this run returned, and this run can make no read that returns it: every number of the answer must be a count or a total that a read returned, or a number the person's words give, never one you work out from them. Write the answer without that number, and without naming a chart, a graph, a plot or a table."
+		besideRows        = `Your answer says Dispatch holds no answer, but the read you made in this run, read_progress with {"project":"DEMO"}, returned rows that may hold it: write the answer from what those rows hold, or, where they hold none, say so.`
 	)
 	read := goingtest.Reply{ToolCalls: []goingtest.ToolCall{{ID: "call_read", Name: going.ReadProgress, Arguments: `{"project":"DEMO"}`}}}
 	reply := func(answer string) goingtest.Reply {
@@ -1677,6 +1684,28 @@ func TestTheShortAnswerOfNoAnswerBesideRowsOfTheKindAskedIsAskedAgain(t *testing
 			replies: []goingtest.Reply{read, reply(noAnswer), reply(noAnswer)},
 			asked:   map[int]string{2: besideRows},
 			answer:  noAnswer,
+		},
+		{
+			name:    "no answer to a count the read's rows do not answer is asked again once, and the same answer to that stands",
+			words:   unanswered,
+			replies: []goingtest.Reply{read, reply(noAnswer), reply(noAnswer)},
+			asked:   map[int]string{2: besideRows},
+			answer:  noAnswer,
+		},
+		{
+			name:     "a number no read returned, in the reply to the rule's sentence, is asked for the answer without it on the last call",
+			words:    unanswered,
+			replies:  []goingtest.Reply{read, reply(noAnswer), reply(unreturned), reply(counts)},
+			asked:    map[int]string{2: besideRows, 3: countsWithoutRead},
+			answer:   counts,
+			replaced: true,
+		},
+		{
+			name:    "control: a count the read returned, in the reply to the rule's sentence, stands",
+			words:   unanswered,
+			replies: []goingtest.Reply{read, reply(noAnswer), reply(counts)},
+			asked:   map[int]string{2: besideRows},
+			answer:  counts,
 		},
 		{
 			name:     "a number no read returned is asked to read once, and the same number after the read stands",
@@ -2270,23 +2299,26 @@ func TestTheShortAnswerOfWhatDispatchLacksStandsOnlyWhereAReadCoversIt(t *testin
 // requires no read, to say that the question needs the full answer, and that answer stands; it
 // stands at once where it is the first. So is each sentence that says the question needs the full
 // answer but names a block before that phrase or after the clause break that ends it - a "though"
-// before it, a ", but" or a ";" after it - and its control, the same sentence with no block named
-// there, stands at once: a phrase that goes on past ", which" may name the blocks it reads, and
-// the same words after ", but" are asked.
+// before it, a ", but" or a ";" after it, or the "is" of "The full answer is that DEMO has no
+// blocked issues." - and its control stands at once: the same sentence with no block named there,
+// or, for the "is", "This needs the full answer, which reads the issues' links.". A phrase that
+// goes on past ", which" may name the blocks it reads, and the same words after ", but" are asked.
 //
 // Each row the words decide has a control beside it, whose words differ in what the rule reads
 // and whose outcome is the other one. "DEMO-31 has no block." is asked to "is there a block on
 // DEMO-31?", where "block" after an article is a block between issues as any other is, and stands
-// to "is there an ask block on DEMO-31?", a block of a document; the counts are asked to "draw a
-// block of DEMO's issues by status" and stand to "draw a table of DEMO's issues by status"; the
-// roster's answer stands to "is the implementer blocked?" on DEMO-30's page and to "is the agent
-// on DEMO-7 blocked?", which ask about a session, and is asked to "is this blocked?" on that page
-// and to "is DEMO-7 blocked?"; and an answer from the search that finds the ask of DEMO-7's spec
-// stands to "what does the ask block on DEMO-7's spec ask?" and is asked to "what does DEMO-7
-// block?". Other words that ask of no link between issues are not held to it either: an answer
-// stands at once to "which agents are blocked on a person?", which the roster answers, on an
-// issue's page or on none; to "whats blocked by this" on no issue's page; and to "what is DEMO-7
-// about?", whose search finds DEMO-7's text, which says it is blocked.
+// to "is there an ask block on DEMO-31?", a block of a document; "DEMO-30 blocks no other issue."
+// is asked to "can you check blocks on DEMO-30?", where "check" is a verb, and stands to "what
+// does the check block on DEMO-30's spec say?", a block of a document; the counts are asked to
+// "draw a block of DEMO's issues by status" and stand to "draw a table of DEMO's issues by
+// status"; the roster's answer stands to "is the implementer blocked?" on DEMO-30's page and to
+// "is the agent on DEMO-7 blocked?", which ask about a session, and is asked to "is this
+// blocked?" on that page and to "is DEMO-7 blocked?"; and an answer from the search that finds
+// the ask of DEMO-7's spec stands to "what does the ask block on DEMO-7's spec ask?" and is asked
+// to "what does DEMO-7 block?". Other words that ask of no link between issues are not held to it
+// either: an answer stands at once to "which agents are blocked on a person?", which the roster
+// answers, on an issue's page or on none; to "whats blocked by this" on no issue's page; and to
+// "what is DEMO-7 about?", whose search finds DEMO-7's text, which says it is blocked.
 func TestTheShortAnswerToAQuestionOfLinksIsAskedForTheFullAnswer(t *testing.T) {
 	t.Parallel()
 	const (
@@ -2332,12 +2364,14 @@ func TestTheShortAnswerToAQuestionOfLinksIsAskedForTheFullAnswer(t *testing.T) {
 		"DEMO has 8 issues; none of those is blocked.",
 		"No DEMO issue waits on another.",
 		// A sentence that names a block before the full-answer phrase, or after the clause
-		// break that ends it: a "though" before it, a ", but" or a ";" after it. The last is the
-		// control of linksRead, which stands below.
+		// break that ends it: a "though" before it, a ", but" or a ";" after it, or an "is"
+		// that says what the full answer is. The second last is the control of linksRead, which
+		// stands below; fullAnswer, which stands below, is the control of the last.
 		"DEMO has no blocked issues, though the full answer reads the links.",
 		"This needs the full answer, but DEMO-30 blocks no other issue.",
 		"This needs the full answer, which reads the links; DEMO-30 blocks nothing.",
 		"This needs the full answer, but it reads the issues' blocks and blocked_by links.",
+		"The full answer is that DEMO has no blocked issues.",
 	} {
 		rows = append(rows, row{name: "asked for the full answer: " + wording, words: blockedIssues,
 			replies: []goingtest.Reply{progress, reply(wording), reply(fullAnswer)}, asked: true, final: fullAnswer})
@@ -2366,6 +2400,10 @@ func TestTheShortAnswerToAQuestionOfLinksIsAskedForTheFullAnswer(t *testing.T) {
 			replies: []goingtest.Reply{progress, reply(noBlock), reply(fullAnswer)}, asked: true, final: fullAnswer},
 		row{name: "an ask block asks of no link: " + noBlock, words: "is there an ask block on DEMO-31?",
 			replies: []goingtest.Reply{progress, reply(noBlock)}, final: noBlock},
+		row{name: "blocks a verb names is asked for the full answer: " + noneBlocked, words: "can you check blocks on DEMO-30?",
+			replies: []goingtest.Reply{progress, reply(noneBlocked), reply(fullAnswer)}, asked: true, final: fullAnswer},
+		row{name: "the check block of a document asks of no link: " + noneBlocked, words: "what does the check block on DEMO-30's spec say?",
+			replies: []goingtest.Reply{progress, reply(noneBlocked)}, final: noneBlocked},
 		row{name: "a block of issues to draw is asked for the full answer: " + byStatus, words: "draw a block of DEMO's issues by status",
 			replies: []goingtest.Reply{progress, reply(byStatus), reply(fullAnswer)}, asked: true, final: fullAnswer},
 		row{name: "a table of issues to draw asks of no link: " + byStatus, words: "draw a table of DEMO's issues by status",
@@ -2927,8 +2965,8 @@ func TestRunTellsTheModelACallFailedInTheResultsOwnText(t *testing.T) {
 func TestRunEndsWithTheDeadlineWhenTheModelNeverAnswers(t *testing.T) {
 	model := goingtest.NewModel(t, goingtest.Reply{Silent: true})
 	// The shared model loop sends its calls over http.DefaultTransport (agentloop's
-	// newModelTransport), so the test records them there for its own length: no test of this
-	// package runs in parallel with another.
+	// newModelTransport), so the test records them there for its own length: it does not call
+	// t.Parallel, so Go runs no other test of the package beside it.
 	transport := &deadlineTransport{base: http.DefaultTransport}
 	http.DefaultTransport = transport
 	t.Cleanup(func() { http.DefaultTransport = transport.base })
@@ -2976,14 +3014,16 @@ func TestRunEndsWithTheDeadlineWhenTheModelNeverAnswers(t *testing.T) {
 }
 
 // TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn: what a run waits on as its window ends names
-// the code it ends with. A model call waiting on its reply ends it ANSWER_DID_NOT_ARRIVE; every
-// other wait ends it SERVER_BUSY: the pacer, which cannot fit the call into the time left; a read
-// the model asked for, which holds past the window; the time before the run's second model call;
-// and a window that passed before any model call. A 429 the model service answered that agentloop
-// did not or could not wait out - its Retry-After lies past the window, or it answered the one
-// retry - ends the run SERVER_BUSY too, as the pacer's refusal does. Each row but the last has a
-// control that has the time its row lacks, where the run answers; the two 429 rows share one. A
-// row whose ending waits on something ends the window itself once the run waits there
+// the code it ends with. A model call waiting on its reply ends it ANSWER_DID_NOT_ARRIVE
+// (TestRunEndsWithTheDeadlineWhenTheModelNeverAnswers); every other wait ends it SERVER_BUSY: the
+// pacer, which cannot fit the call into the time left; a read the model asked for, which holds
+// past the window; the time before the run's second model call; the time before the prose
+// attempt's call, after the service refused the structured attempt's call, which waited on its
+// reply; and a window that passed before any model call. A 429 the model service answered that
+// agentloop did not or could not wait out - its Retry-After lies past the window, or it answered
+// the one retry - ends the run SERVER_BUSY too, as the pacer's refusal does. Each row but the last
+// has a control that has the time its row lacks, where the run answers; the two 429 rows share
+// one. A row whose ending waits on something ends the window itself once the run waits there
 // (endableDeadline), so no clock decides the verdict.
 func TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn(t *testing.T) {
 	const (
@@ -3029,23 +3069,6 @@ func TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn(t *testing.T) {
 		want  string
 		calls int
 	}{
-		{
-			name:    "the model holds its reply as the window ends",
-			replies: []goingtest.Reply{{Silent: true}},
-			ready: func(t *testing.T, r *windowRun) {
-				r.end = func() {
-					testwait.Eventually(t, "the model to take the run's call", func() bool { return r.model.Calls() == 1 })
-					r.window.end()
-				}
-			},
-			want:  contracts.GoingErrorAnswerDidNotArrive,
-			calls: 1,
-		},
-		{
-			name:    "control: the model replies in time",
-			replies: []goingtest.Reply{answer("Nobody owns the broadcast order yet.")},
-			calls:   1,
-		},
 		{
 			name:    "the pacer cannot fit the call into the time left",
 			replies: []goingtest.Reply{answer("The first run's answer.")},
@@ -3113,11 +3136,37 @@ func TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn(t *testing.T) {
 			calls:   3,
 		},
 		{
+			// goingtest answers the structured attempt's call 400, refusing its response_format,
+			// so the run asks again for prose; the window ends as the prose attempt's call reads
+			// its credential, the one call the model served before it, so the call is never sent.
+			name:    "the window ends before the prose attempt's call",
+			replies: []goingtest.Reply{{Final: &goingtest.Final{Answer: "Nobody owns the broadcast order yet."}, RefuseFormat: true}},
+			ready: func(t *testing.T, r *windowRun) {
+				model := testModel(r.model)
+				model.Endpoint.Token = func(ctx context.Context) (string, error) {
+					if r.model.Calls() == 1 {
+						r.window.end()
+					}
+					if err := ctx.Err(); err != nil {
+						return "", err
+					}
+					return testBearer, nil
+				}
+				r.answerer = testAnswerer(t, r.model, going.AnswererConfig{Model: model})
+			},
+			want:  contracts.GoingErrorServerBusy,
+			calls: 1,
+		},
+		{
+			name:    "control: the prose attempt has time left",
+			replies: []goingtest.Reply{{Final: &goingtest.Final{Answer: "Nobody owns the broadcast order yet."}, RefuseFormat: true}},
+			calls:   2,
+		},
+		{
 			// agentloop waits out no Retry-After past what the window has left, so it hands the
 			// 429 back at once.
 			name:    "a 429 whose Retry-After lies past the window",
-			replies: []goingtest.Reply{{Status: http.StatusTooManyRequests}, answer("Nobody owns the broadcast order yet.")},
-			ready:   func(t *testing.T, _ *windowRun) { retryAfter(t, "600") },
+			replies: []goingtest.Reply{{Status: http.StatusTooManyRequests, RetryAfter: "600"}, answer("Nobody owns the broadcast order yet.")},
 			want:    contracts.GoingErrorServerBusy,
 			calls:   1,
 		},
@@ -3125,16 +3174,14 @@ func TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn(t *testing.T) {
 			// The first 429's Retry-After of a second fits the window, so agentloop waits it out
 			// and makes its one retry, which the service answers 429 again.
 			name: "a 429 that answers the retry after a Retry-After that fit the window",
-			replies: []goingtest.Reply{{Status: http.StatusTooManyRequests}, {Status: http.StatusTooManyRequests},
+			replies: []goingtest.Reply{{Status: http.StatusTooManyRequests, RetryAfter: "1"}, {Status: http.StatusTooManyRequests, RetryAfter: "1"},
 				answer("Nobody owns the broadcast order yet.")},
-			ready: func(t *testing.T, _ *windowRun) { retryAfter(t, "1") },
 			want:  contracts.GoingErrorServerBusy,
 			calls: 2,
 		},
 		{
 			name:    "control: the retry after a Retry-After that fits the window answers",
-			replies: []goingtest.Reply{{Status: http.StatusTooManyRequests}, answer("Nobody owns the broadcast order yet.")},
-			ready:   func(t *testing.T, _ *windowRun) { retryAfter(t, "1") },
+			replies: []goingtest.Reply{{Status: http.StatusTooManyRequests, RetryAfter: "1"}, answer("Nobody owns the broadcast order yet.")},
 			calls:   2,
 		},
 		{
@@ -3192,30 +3239,6 @@ type windowRun struct {
 	emit func(going.Event) error
 	// end waits for what the row ends the window at, then ends it; nil leaves the run to finish.
 	end func()
-}
-
-// retryAfter puts a Retry-After of wait seconds on each 429 the model answers, which goingtest's
-// status reply names none of, for the test's length. The model loop sends its calls over
-// http.DefaultTransport (agentloop's newModelTransport), and no test of this package runs in
-// parallel with another.
-func retryAfter(t *testing.T, wait string) {
-	base := http.DefaultTransport
-	http.DefaultTransport = retryAfterTransport{base: base, wait: wait}
-	t.Cleanup(func() { http.DefaultTransport = base })
-}
-
-// retryAfterTransport is base with a Retry-After of wait on each 429 it hands back.
-type retryAfterTransport struct {
-	base http.RoundTripper
-	wait string
-}
-
-func (r retryAfterTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	response, err := r.base.RoundTrip(request)
-	if err == nil && response.StatusCode == http.StatusTooManyRequests {
-		response.Header.Set("Retry-After", r.wait)
-	}
-	return response, err
 }
 
 // TestRunEndsAStoppedRunWithItsStopsCode: a run whose caller cancels its context while the model

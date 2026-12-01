@@ -62,9 +62,9 @@ test("the rail Search control opens the palette and Escape returns focus to it @
   await expect(dialog).toBeVisible();
   await expect(search).toBeFocused();
   await search.fill(searchTerm);
-  // The hits, under the command bar's line on top (`#search-option-line`), the option that asks
+  // Every option of the dialog: the hits, and the command bar's line on top, the option that asks
   // the words typed and that is no hit.
-  await expect(dialog.locator('[role="option"]:not(#search-option-line)')).toHaveCount(scene.hits);
+  await expect(dialog.locator('[role="option"]')).toHaveCount(scene.hits + 1);
   await expect(lineOnTop(page)).toHaveCount(1);
   await page.screenshot({
     fullPage: true,

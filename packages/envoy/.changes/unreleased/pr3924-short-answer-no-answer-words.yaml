@@ -41,8 +41,10 @@ body: |-
   whose rows name an issue the words name by its key, such as DEMO-7, is asked to answer from
   those rows. To words that ask for a chart, a table, a metric or a progress block, or for a count,
   an answer that says Dispatch holds no answer beside no block the server draws, after a read of
-  the run that fills such a block returned rows, is asked to answer from those rows: the prompt
-  says that such a read holds the answer. Where the words ask for a chart, a table, a metric or a progress block, or for a
+  the run that fills such a block returned rows, is asked to answer from those rows, or, where
+  they hold none, to say so again: such rows need not answer the words, as the progress's rows do
+  not answer "how many DEMO issues mention the S3 quota?". Where the words ask for a chart, a
+  table, a metric or a progress block, or for a
   count, an answer that writes a whole number that is none of the counts and totals the reads the
   run made returned is refused, whatever block it draws: a number no read returned, or one worked
   out from them, such as a difference of two counts. A number inside an issue key, a date, a time,
@@ -53,10 +55,12 @@ body: |-
   beside no block the server draws, by any word that would name one in a question, such as
   "plotted" or "tabular". Each of these two is asked to make a read that returns the counts the
   words ask for where the run can still make one, and otherwise to answer without such a number
-  and without naming a chart or a table. The model is asked for a refused answer once more, and a second
-  time only where the reply to that refusal says Dispatch holds no answer after a read that
-  returned the rows the question asks for. Where
-  that refusal asks it to call a read that no block of the answer has the server make, and the
+  and without naming a chart or a table. The model is asked for a refused answer once more, and a
+  second time at most: the rules ask in two groups, each once a run at most, the one of an answer
+  of no answer after such rows and every other rule, so the reply to a refusal of either group is
+  held to the other's rules alone, and a number no read returned in the reply to that one's
+  refusal is refused. Where a
+  refusal asks it to call a read that no block of the answer has the server make, and the
   run has made none of the reads it names, the call that answers must call one of them, so the
   answer cannot skip the read. The run's last model call can call no read, so a refusal that call
   answers asks for none: it asks for the answer without the claim, the number or the chart it

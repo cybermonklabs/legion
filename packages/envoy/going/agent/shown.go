@@ -11,8 +11,9 @@ package agent
 // (dispatch-time:2026-11-18T11:35:00Z), which the page draws with the full date on hover.
 // packages/contracts/fixtures/shown-values.json holds both rules, written by hand from the web's,
 // and a test of the web and one of this package each hold their side to it. The model is given a
-// result without a member "unsettled": false of its body, which says nothing its version does not
-// (shownResult).
+// result without a member "unsettled": false of its body, which says only that the text is the
+// stored version's own: the model does not need it to read the text, and the chat model's
+// content filter refuses calls that carry it beside a document's text (shownResult).
 
 import (
 	"bytes"
@@ -267,17 +268,17 @@ func jsonString(text string) string {
 // text with each value of its body that the issue page writes in words followed by a field of
 // those words (shownMembers), relative to now where it is a time, and without the member
 // "unsettled": false of the body's outermost object (settledMember). That member, which a
-// document's text read answers, says only that the text is a stored version's own, which the
-// read's version already says, and the chat model's content filter refuses some calls that carry
-// it; a member "unsettled": true stays. The body and its words stay within modelResultLimit
-// bytes, and a body the model was given whole stays whole: where the words of each of its values
-// do not fit beside it, the words of its priorities go first, then those of its times, each in
-// the body's order, as many as fit, and each value past them is given as the result holds it. A
-// body given only as its first bytes (shortenedNote) is cut further, so each value it gives is
-// followed by its words, and its note names how far into the answer the bytes now given reach. A
-// result that holds no call's answer, or neither such a value nor such a member, is given as it
-// was saved. The saved step keeps the result as the server answered it, which draw_block and
-// ReadSavedResult read.
+// document's text read answers, says only that the text is the stored version's own, which the
+// model does not need to read the text, and the chat model's content filter refuses calls that
+// carry it beside a document's text; a member "unsettled": true stays. The body and its words
+// stay within modelResultLimit bytes, and a body the model was given whole stays whole: where the
+// words of each of its values do not fit beside it, the words of its priorities go first, then
+// those of its times, each in the body's order, as many as fit, and each value past them is given
+// as the result holds it. A body given only as its first bytes (shortenedNote) is cut further, so
+// each value it gives is followed by its words, and its note names how far into the answer the
+// bytes now given reach. A result that holds no call's answer, or neither such a value nor such a
+// member, is given as it was saved. The saved step keeps the result as the server answered it,
+// which draw_block and ReadSavedResult read.
 func shownResult(result string, now time.Time) string {
 	saved, start, answered := readResult(result)
 	if !answered {

@@ -143,9 +143,11 @@ const (
 	noAnswerBesideNamedRows = "Your answer says Dispatch holds no answer, but the read you made in this run, %s with %s, returned rows that name %s: write the answer from what those rows hold."
 	// noAnswerBesideKindRows is an answer of no answer, to words that name a chart, a table or a
 	// kind of block that draws counts, after a read that fills a block of a kind they name returned
-	// a row: it names that read. It asks for no read, since the run made it, so any call of the run
-	// is sent it, the attempt's last among them.
-	noAnswerBesideKindRows = "Your answer says Dispatch holds no answer, but the read you made in this run, %s with %s, returned the rows the question asks for, and they hold its answer: write the answer from what those rows hold."
+	// a row: it names that read, and asks for the answer from its rows or, where they hold none,
+	// for the answer of no answer again, since rows of that read need not answer the words. It
+	// asks for no read, since the run made it, so any call of the run is sent it, the attempt's
+	// last among them.
+	noAnswerBesideKindRows = "Your answer says Dispatch holds no answer, but the read you made in this run, %s with %s, returned rows that may hold it: write the answer from what those rows hold, or, where they hold none, say so."
 	// noTextBeforeSearch is an answer that says Dispatch holds no text of what it names, such as a
 	// comment's words (deniedText), before the run made a search of its own: it names the search
 	// and the issue to search for.
@@ -394,18 +396,17 @@ type Request struct {
 // A run asks for the Final object first, and its text frames are the answer property's growth
 // across the object's partial snapshots, for every kind of question, but for an answer withheld
 // keeps, which reaches the reader whole once its reply is accepted (answerRun.withheld). The
-// check reads each reply whole as its stream ends. A reply it refuses is asked for once more,
-// and the reply to that is the answer the stream carries and OnOutcome is told, unless it says
-// Dispatch holds no answer after a read that returned rows of what the words ask for, which is
-// asked for once more again (answerRun.check): where some of a refused reply's answer had already
-// streamed, a replace frame voids it first and the answer starts again (answerRun.replace). A
-// replace frame likewise voids the answer an earlier model call of the run wrote beside a read it
-// called, where a later call's answer goes back on it (beginAgain), so the stream carries the
-// answer the run accepts and never words the model left behind. A service that refuses that
-// request with a 400, or answers it with a reply that does not fit the schema, is asked the same
-// again for prose, whose text frames are the prose itself; the run then has no block, and reports
-// the refusal. However it ends, the run says the time of each of its steps in one log line as it
-// returns (answerSteps.log).
+// check reads each reply whole as its stream ends. A reply it refuses is asked for once more, and
+// the reply to that is the answer the stream carries and OnOutcome is told, unless the check's
+// rules that have refused no reply of the run refuse it, which asks for it once more again
+// (answerRun.check): where some of a refused reply's answer had already streamed, a replace frame
+// voids it first and the answer starts again (answerRun.replace). A replace frame likewise voids
+// the answer an earlier model call of the run wrote beside a read it called, where a later call's
+// answer goes back on it (beginAgain), so the stream carries the answer the run accepts and never
+// words the model left behind. A service that refuses that request with a 400, or answers it with
+// a reply that does not fit the schema, is asked the same again for prose, whose text frames are
+// the prose itself; the run then has no block, and reports the refusal. However it ends, the run
+// says the time of each of its steps in one log line as it returns (answerSteps.log).
 func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) error) error {
 	started := time.Now()
 	run := &answerRun{
@@ -718,9 +719,10 @@ type answerRun struct {
 	// with what it answered (readCall); a source read again keeps its last answer. check reads
 	// it under mu.
 	made map[readSource]madeRead
-	// kindRowsAsked says check refused a reply by noAnswerAfterKindRows, which it does once a run
-	// at most. agentloop calls Check on the goroutine that runs the attempt, which alone reads and
-	// writes it.
+	// firstAsked says check refused a reply by one of firstRules, and kindRowsAsked by
+	// noAnswerAfterKindRows: each refuses once a run at most. agentloop calls Check on the
+	// goroutine that runs the attempt, which alone reads and writes them.
+	firstAsked    bool
 	kindRowsAsked bool
 	// named is the kinds of block the words name (KindsNamed), asked each whole number the words
 	// write on their own (answerNumbers), and aboutLinks whether they ask about the blocks between
@@ -807,32 +809,30 @@ func (r *answerRun) attempt(ctx context.Context, call agentloop.Request, deadlin
 	var settled atomic.Int64
 	if structured {
 		call.Final = finalSchema
-		// A reply the check refuses is asked for once more, and the reply to that is held to
-		// one rule alone (check's again). An answer streams as the model writes it, but one
-		// withheld keeps, which reaches the filter only once its reply is accepted. The check
-		// reads the whole reply as its stream ends: beside a kind among checkedKinds the words
-		// name it holds every number of the answer to the run's reads, and it refuses an answer
-		// that names a chart or a table where the server draws no block, which only the block
-		// the reply writes after its answer tells. So an answer that streamed before the check
-		// refused its reply is voided by a replace frame. The call that answers a refusal is the
-		// attempt's last where every call but one of calls has been made, and agentloop offers
-		// that call no tool, so check asks it for no read. refused says the check refused a
-		// reply of this attempt, so the reply it reads next answers that refusal.
-		var refused bool
+		// A reply the check refuses is asked for once more, and the reply to that is held to the
+		// rules that have refused no reply of the run (check). An answer streams as the model
+		// writes it, but one withheld keeps, which reaches the filter only once its reply is
+		// accepted. The check reads the whole reply as its stream ends: beside a kind among
+		// checkedKinds the words name it holds every number of the answer to the run's reads,
+		// and it refuses an answer that names a chart or a table where the server draws no block,
+		// which only the block the reply writes after its answer tells. So an answer that
+		// streamed before the check refused its reply is voided by a replace frame. The call that
+		// answers a refusal is the attempt's last where every call but one of calls has been
+		// made, and agentloop offers that call no tool, so check asks it for no read.
 		call.Check = func(value json.RawMessage) error {
-			refusal := r.replace(filter, r.check(value, int(settled.Load()) == calls-1, refused))
+			refusal := r.replace(filter, r.check(value, int(settled.Load()) == calls-1))
 			if refusal != nil {
-				refused = true
 				r.steps.refused()
 			}
 			return refusal
 		}
-		// AskAgain is 2, the most times a run asks again. Every rule of the check but one
-		// refuses only a reply that answers no refusal, so each of them asks once at most. The
-		// one, noAnswerAfterKindRows, also holds the reply to a refusal: that reply may come
-		// after the very read the refusal asked for, and an answer of no answer after a read
-		// that returned rows of what the words ask for is refused there too. It refuses once a
-		// run at most, so a run asks again twice only where that rule makes the second ask.
+		// AskAgain is 2, the most times a run asks again. The check's rules refuse in two
+		// groups, each once a run at most: every rule but its last (firstRules), and its last,
+		// noAnswerAfterKindRows. So the reply to a refusal of one group is held to the other's
+		// rules alone: a reply after the very read a refusal of the first asked for may still
+		// say Dispatch holds no answer after that read returned rows, and a reply to the last
+		// rule's refusal may give a number no read returned. The reply to the second ask stands
+		// as it is.
 		call.AskAgain = 2
 		call.OnPartial = func(modelCall int, snapshot json.RawMessage) error {
 			r.answerEnded(modelCall)
@@ -998,18 +998,19 @@ func (r *answerRun) restart(filter *answerFilter) {
 // and each reads the run as one that can make none (readLeft). It refuses a reply only where:
 //
 //   - whatever block it draws, the words ask about the blocks between issues - a word among
-//     blockWords, other than a block of a document such as "ask block", beside an issue noun or
-//     an issue key, or on an issue's page (Request.Page), and beside no session noun and no
-//     role noun (asksOfLinks), such as "how many blocked issues are in DEMO?" - which no read a
-//     run may call returns, and the answer writes no sentence that says the question needs the
-//     full answer (fullAnswerWords, in any case), or writes a word among blockWords or the
-//     no-answer words (noAnswerWords, in any case) in a sentence that writes none, or outside
-//     the full-answer phrase of one that does (fullAnswerPhrase), such as "DEMO has no blocked
-//     issues.", "No DEMO issue waits on another.", "Dispatch holds no answer to the question."
-//     or "This needs the full answer, but DEMO-30 blocks no other issue.". It is asked on any
-//     call to say that the question needs the full answer, which reads the links (noLinkRead,
-//     linksClaim). This rule is the first, so to such words an answer of no answer is asked
-//     with this sentence, never with one that asks for a read;
+//     blockWords, other than a block of a document such as "the ask block", beside an issue
+//     noun or an issue key, or on an issue's page (Request.Page), and beside no session noun
+//     and no role noun (asksOfLinks), such as "how many blocked issues are in DEMO?" - which no
+//     read a run may call returns, and the answer writes no sentence that says the question
+//     needs the full answer (fullAnswerWords, in any case), or writes a word among blockWords
+//     or the no-answer words (noAnswerWords, in any case) in a sentence that writes none, or
+//     outside the full-answer phrase of one that does (fullAnswerPhrase), such as "DEMO has no
+//     blocked issues.", "No DEMO issue waits on another.", "Dispatch holds no answer to the
+//     question.", "This needs the full answer, but DEMO-30 blocks no other issue." or "The full
+//     answer is that DEMO has no blocked issues.". It is asked on any call to say that the
+//     question needs the full answer, which reads the links (noLinkRead, linksClaim). This rule
+//     is the first, so to such words an answer of no answer is asked with this sentence, never
+//     with one that asks for a read;
 //   - whatever block it draws, the answer says Dispatch lacks something that no read of the run
 //     covers: it writes a sentence whose subject is Dispatch and whose verb is a denied hold or
 //     have (noTextClaim), other than the no-answer words (deniedThings), and what that sentence
@@ -1084,39 +1085,45 @@ func (r *answerRun) restart(filter *answerFilter) {
 // a card the server holds whole, and do not ask about the blocks between issues, an answer that
 // says Dispatch holds no answer (noAnswerWords, in any case), whatever block it draws, after a
 // read the run made that fills a block of a kind among those the words name (heldSources)
-// returned a row (holdsRow). The sentence names that read and asks for the answer from its rows
-// (noAnswerBesideKindRows). It asks for no read, since the run made it, so it is the same on the
-// attempt's last call. This rule refuses once a run at most.
+// returned a row (holdsRow). The sentence names that read and asks for the answer from its rows,
+// or, where they hold none, for the answer of no answer again (noAnswerBesideKindRows): a row of
+// that read need not answer the words, so "how many DEMO issues mention the S3 quota?" after
+// read_progress may have no answer in Dispatch at all. It asks for no read, since the run made
+// it, so it is the same on the attempt's last call.
 //
 // Each read and call a refusal asks for stays inside the run's bounds (readMax,
 // contracts.GoingModelCallMax); a refusal that asks for a read no block of the reply makes the
 // server read, where the run has made none of those reads, has the call that answers it call one
-// (askRead). The refusal is the sentence the model is asked again with. The run asks again twice
-// at most (AskAgain): again says the check refused a reply of the attempt before, and a reply
-// that answers a refusal is held to noAnswerAfterKindRows alone. So every other rule refuses once
-// at most, and an answer of no answer written after the read an earlier refusal asked for is
-// still refused where that read returned rows. The reply to the last ask is the answer as it
-// stands, which agentloop checks no further. Every other reply passes.
+// (askRead). The refusal is the sentence the model is asked again with. The rules refuse in two
+// groups, each once a run at most: every rule but the last (firstRules, firstAsked), and the last
+// (kindRowsAsked). So the reply to a refusal of the first group is held to the last rule alone,
+// and an answer of no answer written after the read an earlier refusal asked for is still refused
+// where that read returned rows; and the reply to the last rule's refusal is held to every rule
+// but the last, so a number it writes that no read returned is refused, and the last rule does
+// not refuse its answer of no answer again. The run asks again twice at most (AskAgain), and the
+// reply to the second ask is the answer as it stands, which agentloop checks no further. Every
+// other reply passes.
 //
 // Every rule holds every reply it is given, whether or not some of its answer has reached the
 // filter: withheld keeps the answer of a reply check may refuse from the filter where it can tell
 // so early, and where a refused reply's answer had begun to stream, replace voids what streamed
 // before the model is asked again.
-func (r *answerRun) check(value json.RawMessage, last, again bool) error {
+func (r *answerRun) check(value json.RawMessage, last bool) error {
 	var final Final
 	if json.Unmarshal(value, &final) != nil {
 		return nil
 	}
-	if !again {
+	if !r.firstAsked {
 		if refusal := r.firstRules(final, last); refusal != nil {
+			r.firstAsked = true
 			return refusal
 		}
 	}
 	return r.noAnswerAfterKindRows(final.Answer)
 }
 
-// firstRules is check's rules but its last (noAnswerAfterKindRows), which hold a reply only where
-// it answers no refusal of the attempt (check's again).
+// firstRules is check's rules but its last (noAnswerAfterKindRows), which hold a reply only
+// until one of them refuses a reply of the run (firstAsked).
 func (r *answerRun) firstRules(final Final, last bool) error {
 	if refusal := r.uncoveredDenial(final.Answer, last); refusal != nil {
 		return refusal
@@ -1239,14 +1246,18 @@ var (
 		"this", "these", "those", "is", "are", "was", "were", "be", "been", "yet", "now",
 		"currently", "anymore"}
 	// blockWords name a block between issues wherever they stand in a denial, in the words or in
-	// a sentence of the answer, but for a "block" or "blocks" of the words right after a word
-	// among documentBlockWords (asksOfLinks) and one inside the full-answer phrase of a sentence
-	// of the answer (fullAnswerPhrase, linksClaim).
+	// a sentence of the answer, but for a "block" or "blocks" of the words that names a block of
+	// a document (asksOfLinks) and one inside the full-answer phrase of a sentence of the answer
+	// (fullAnswerPhrase, linksClaim).
 	blockWords = []string{"block", "blocks", "blocked", "blocking", "blocker", "blockers", "unblocked", "blocked_by"}
 	// documentBlockWords name a kind of block a Dispatch document holds. A "block" or "blocks"
-	// right after one of them, as in "the ask block on DEMO-7's spec", is a block of a document,
-	// not a block between issues (asksOfLinks).
-	documentBlockWords = []string{"ask", "decision", "check", "requirement"}
+	// right after one of them that itself follows a word among documentDeterminers, or a
+	// possessive, a word ending in "'s" or "’s", as in "the ask block on DEMO-7's spec" and
+	// "DEMO-7's check blocks", is a block of a document, not a block between issues; one after
+	// any other word, as in "can you check blocks on DEMO-30?", is a verb's object, a block
+	// between issues (asksOfLinks).
+	documentBlockWords  = []string{"ask", "decision", "check", "requirement"}
+	documentDeterminers = []string{"the", "a", "an", "its", "this", "that", "these", "those", "each", "every"}
 	// sessionNouns and issueNouns are the nouns of what the roster and read_progress return. An
 	// issue noun beside a word among blockWords asks about the blocks between issues, and so does
 	// such a word alone on an issue's page; words that write a session noun do not (asksOfLinks).
@@ -1261,6 +1272,10 @@ var (
 	// clauseBreakWords each begin a clause of their own, so one ends the full-answer phrase of a
 	// sentence (fullAnswerPhrase).
 	clauseBreakWords = []string{"but", "though", "although", "however", "yet", "whereas", "while"}
+	// fullAnswerVerbs say what the full answer is, says or shows: the words after one are a claim
+	// of their own, such as "DEMO has no blocked issues" in "The full answer is that DEMO has no
+	// blocked issues.", so one ends the full-answer phrase of a sentence too (fullAnswerPhrase).
+	fullAnswerVerbs = []string{"is", "are", "was", "were", "says", "shows"}
 )
 
 // denialKind is what denied, the words a claim of noTextClaim's form says Dispatch lacks
@@ -1410,10 +1425,11 @@ var fullAnswerMark = regexp.MustCompile(`(?i)` + regexp.QuoteMeta(fullAnswerWord
 // fullAnswerPhrase is where the full-answer phrase of sentence starts and ends: from the first
 // fullAnswerWords it writes, in any case, to the first clause break after them, or to the
 // sentence's end. A clause break is a semicolon, a colon, a comma whose next word is not "which",
-// or a word among clauseBreakWords, in any case (wordsOf). So the phrase of "This needs the full
-// answer, which reads the links." runs to the sentence's end, and that of "This needs the full
-// answer, but DEMO-30 blocks no other issue." ends at its comma. ok is false where sentence
-// writes no fullAnswerWords.
+// or a word among clauseBreakWords or fullAnswerVerbs, in any case (wordsOf). So the phrase of
+// "This needs the full answer, which reads the links." runs to the sentence's end, that of "This
+// needs the full answer, but DEMO-30 blocks no other issue." ends at its comma, and that of "The
+// full answer is that DEMO has no blocked issues." ends before its "is". ok is false where
+// sentence writes no fullAnswerWords.
 func fullAnswerPhrase(sentence string) (start, end int, ok bool) {
 	found := fullAnswerMark.FindStringIndex(sentence)
 	if found == nil {
@@ -1430,7 +1446,7 @@ func fullAnswerPhrase(sentence string) (start, end int, ok bool) {
 			}
 		case wordRune(r):
 			word := leadingWord(sentence[at:])
-			if slices.Contains(clauseBreakWords, strings.ToLower(word)) {
+			if lower := strings.ToLower(word); slices.Contains(clauseBreakWords, lower) || slices.Contains(fullAnswerVerbs, lower) {
 				return found[0], at, true
 			}
 			size = len(word)
@@ -1441,16 +1457,15 @@ func fullAnswerPhrase(sentence string) (start, end int, ok bool) {
 }
 
 // asksOfLinks reports whether words, typed on the page of the issue page names or of none, ask
-// about the blocks between issues: they write a word among blockWords, other than a "block" or
-// "blocks" right after a word among documentBlockWords, which is a block of a document; an issue
-// noun (issueNouns) or an issue key (issueKeys), which they need not write where page names an
-// issue; and no session noun (sessionNouns) and no role noun (roleNouns), which ask about a
-// session. Each is a whole word, a word of those lists in any case (wordsOf). So "how many
-// blocked issues are in DEMO?", "what does DEMO-30 block?", "is there a block on DEMO-31?" and,
-// on DEMO-30's page, "whats blocked by this" ask about them, and "what does the ask block on
-// DEMO-7's spec ask?" does not, nor do "which agents are blocked on a person?", "is the agent on
-// DEMO-7 blocked?" and, on DEMO-30's page, "is the implementer blocked?", which the roster
-// answers.
+// about the blocks between issues: they write a word among blockWords, other than a block of a
+// document (ofDocument); an issue noun (issueNouns) or an issue key (issueKeys), which they need
+// not write where page names an issue; and no session noun (sessionNouns) and no role noun
+// (roleNouns), which ask about a session. Each is a whole word, a word of those lists in any case
+// (wordsOf). So "how many blocked issues are in DEMO?", "what does DEMO-30 block?", "is there a
+// block on DEMO-31?", "can you check blocks on DEMO-30?" and, on DEMO-30's page, "whats blocked
+// by this" ask about them, and "what does the ask block on DEMO-7's spec ask?" does not, nor do
+// "which agents are blocked on a person?", "is the agent on DEMO-7 blocked?" and, on DEMO-30's
+// page, "is the implementer blocked?", which the roster answers.
 func asksOfLinks(words, page string) bool {
 	written := wordsOf(words)
 	link := false
@@ -1459,10 +1474,23 @@ func asksOfLinks(words, page string) bool {
 		if slices.Contains(sessionNouns, word) || slices.Contains(roleNouns, word) {
 			return false
 		}
-		ofDocument := (word == "block" || word == "blocks") && at > 0 && slices.Contains(documentBlockWords, strings.ToLower(written[at-1]))
-		link = link || slices.Contains(blockWords, word) && !ofDocument
+		link = link || slices.Contains(blockWords, word) && !ofDocument(written, at)
 	}
 	return link && (writesAny(words, issueNouns) || issueKeys.MatchString(words) || page != "")
+}
+
+// ofDocument reports whether the word of written at at is a block of a document: a "block" or
+// "blocks", in any case, right after a word among documentBlockWords that itself follows a word
+// among documentDeterminers or a possessive, a word ending in "'s" or "’s". So the "block" of
+// "the ask block on DEMO-7's spec" and the "blocks" of "DEMO-7's check blocks" are a document's,
+// and the "blocks" of "can you check blocks on DEMO-30?" is not.
+func ofDocument(written []string, at int) bool {
+	if word := strings.ToLower(written[at]); (word != "block" && word != "blocks") || at < 2 ||
+		!slices.Contains(documentBlockWords, strings.ToLower(written[at-1])) {
+		return false
+	}
+	before := strings.ToLower(written[at-2])
+	return slices.Contains(documentDeterminers, before) || strings.HasSuffix(before, "'s") || strings.HasSuffix(before, "’s")
 }
 
 // sentences is each sentence of text: the text between a full stop, a question mark, an
@@ -1523,12 +1551,13 @@ func (r *answerRun) noAnswerAfterNamedRows() error {
 }
 
 // noAnswerAfterKindRows is check's last rule, and its one rule for a reply that answers a
-// refusal: an answer that says Dispatch holds no answer (saysNoAnswer), to words that name a kind
-// of block among checkedKinds and ask about no block between issues (aboutLinks), where a read the
-// run made that fills a block of a kind among those the words name (heldSources) returned a row
-// (holdsRow). Its sentence names the first such read, in the order madeSources gives them, and
-// asks for the answer from its rows (noAnswerBesideKindRows); it asks for no read, since the run
-// made it. Words that ask about the blocks between issues ask what no read returns, and linksClaim
+// refusal of firstRules: an answer that says Dispatch holds no answer (saysNoAnswer), to words
+// that name a kind of block among checkedKinds and ask about no block between issues
+// (aboutLinks), where a read the run made that fills a block of a kind among those the words name
+// (heldSources) returned a row (holdsRow). Its sentence names the first such read, in the order
+// madeSources gives them, and asks for the answer from its rows, or, where they hold none, for
+// the answer of no answer again (noAnswerBesideKindRows); it asks for no read, since the run made
+// it. Words that ask about the blocks between issues ask what no read returns, and linksClaim
 // asks for the full answer to them instead. It refuses once a run at most (kindRowsAsked); nil
 // otherwise.
 func (r *answerRun) noAnswerAfterKindRows(answer string) error {

@@ -281,15 +281,15 @@ func TestTheModelReadsEachPriorityAndTimeAsThePageShowsIt(t *testing.T) {
 }
 
 // TestTheModelIsGivenATextReadWithoutUnsettledFalse: a document's text read (dispatch_doc_read)
-// answers "unsettled": false where its text is a stored version's own, which its version already
-// says, and the chat model's content filter refuses some calls that carry that member. The model is
-// given the read without the member, so the call is answered, and the step saves the read as the
-// server answered it, the member kept, which ReadSavedResult reads. The member is left out of the
-// body's outermost object with the comma that joins it, whether it stands last, first or alone,
-// and each value of the body is still followed by its words; a member that is true stays, and so
-// does one in an object inside the body. A body given only as its first bytes loses the member
-// too, stays within modelResultLimit, and its note names how far into the answer the bytes given
-// reach.
+// answers "unsettled": false where its text is the stored version's own, which the model does not
+// need to read the text, and the chat model's content filter refuses calls that carry that member
+// beside a document's text. The model is given the read without the member, so the call is
+// answered, and the step saves the read as the server answered it, the member kept, which
+// ReadSavedResult reads. The member is left out of the body's outermost object with the comma
+// that joins it, whether it stands last, first or alone, and each value of the body is still
+// followed by its words; a member that is true stays, and so does one in an object inside the
+// body. A body given only as its first bytes loses the member too, stays within modelResultLimit,
+// and its note names how far into the answer the bytes given reach.
 func TestTheModelIsGivenATextReadWithoutUnsettledFalse(t *testing.T) {
 	const (
 		tool  = "dispatch_doc_read"

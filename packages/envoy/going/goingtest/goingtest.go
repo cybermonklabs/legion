@@ -55,6 +55,9 @@ type Reply struct {
 	Status int
 	// Message is the error body's message of a Status answer; empty is a generic one.
 	Message string
+	// RetryAfter, where set, is the Retry-After header of a Status answer, as a service writes
+	// it, such as "30" for thirty seconds.
+	RetryAfter string
 	// Usage, where set, is the usage the stream reports in a chunk of its own after the turn's
 	// finish, raw as a provider writes it; a reply that sets none reports no usage.
 	Usage json.RawMessage
@@ -193,6 +196,9 @@ func (m *Model) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case reply.Status != 0:
+		if reply.RetryAfter != "" {
+			w.Header().Set("Retry-After", reply.RetryAfter)
+		}
 		refuse(w, reply.Status, cmp.Or(reply.Message, "the model service refused this call"))
 	case reply.RefuseFormat && received.Structured():
 		refuse(w, http.StatusBadRequest, "response_format is not supported by this model")

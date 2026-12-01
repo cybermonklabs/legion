@@ -9,8 +9,12 @@ body: |-
   the person's message names, as the web writes it: "5 minutes ago", "yesterday", "2 weeks ago".
   The system prompt says to write that form, a priority word for word. The model had written
   priority 1 as P0, a time 13 days old as "12 days ago", and P3 as "no priority above the
-  default". The step still saves the result as the server answered it, which `draw_block` counts
-  over. Those words count against the 32 KiB of a result the model is given: a result given whole
+  default". The result the model is given also leaves out a top-level `"unsettled": false`, which
+  a document's text read answers: it says only that the text is the stored version's own, which
+  the model does not need to read the text, and the chat model's content filter refuses calls
+  that carry it beside a document's text; an `"unsettled": true` stays. The step still saves the
+  result as the server answered it, that member kept, which `draw_block` counts over. Those words
+  count against the 32 KiB of a result the model is given: a result given whole
   stays whole, with as many of the words as fit, a priority's first, and a result already cut to
   its first 32 KiB is cut further so each value it gives has its words; a priority whose object
   that cut leaves open has none. `packages/contracts/fixtures/shown-values.json` holds both rules,

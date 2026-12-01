@@ -141,11 +141,11 @@ export const GOING_ERROR_ANSWER_SUPERSEDED = "ANSWER_SUPERSEDED";
 
 /** The error code of a run that ended with no model call waiting on its reply, so Dispatch was
  *  too busy to finish its answer: its window ended while the run waited for one of the server's
- *  model-call slots, a read the model asked for ran out of time, or the window was spent before
- *  the run's next model call; or the model's capacity could not fit a call into the time left -
- *  the quota's pacer could not, or the model service answered a 429 that agentloop did not or
- *  could not wait out. The person asks again once Dispatch has capacity. Generated into Go as
- *  `contracts.GoingErrorServerBusy`. */
+ *  model-call slots or on the quota's pacer, a read the model asked for ran out of time, or the
+ *  window was spent before the run's next model call; or the model's capacity could not fit a
+ *  call into the time left - the quota's pacer could not, or the model service answered a 429
+ *  that agentloop did not or could not wait out. The person asks again once Dispatch has
+ *  capacity. Generated into Go as `contracts.GoingErrorServerBusy`. */
 export const GOING_ERROR_SERVER_BUSY = "SERVER_BUSY";
 
 /** The name of the one tool the model is given: another search of Dispatch.
