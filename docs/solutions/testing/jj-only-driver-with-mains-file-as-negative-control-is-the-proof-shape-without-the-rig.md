@@ -26,9 +26,9 @@ related_issues:
 
 On 2026-09-13 Sami withdrew the Legion smoke rig ("Please shutdown the goddamn legion smoke. It's
 pointless and it has led to destructive actions twice now.", relayed verbatim in
-https://github.com/cybermonklabs/legion/pull/1022#issuecomment-5658482554). No scratch daemon, tmux server, or
-NATS of any kind may be started for a proof. The `E2E (implementer)` line still has to name a real
-surface, a command, an observation, a head, and a negative control (LEGION-53), and a green unit
+https://github.com/cybermonklabs/legion/pull/1022#issuecomment-5658482554).
+This proof used no scratch daemon, tmux server, or NATS. The `E2E (implementer)` line still has to
+name a real surface, a command, an observation, a head, and a negative control (LEGION-53), and a green unit
 suite is not it. For a change to `packages/workspace` provisioning, the accepted shape is a
 **driver script that imports `provisionIssueWorkspace` and runs it against real jj on a real
 scratch remote, clone, and workspace — on every jj binary the fleet runs — with `main`'s copy of

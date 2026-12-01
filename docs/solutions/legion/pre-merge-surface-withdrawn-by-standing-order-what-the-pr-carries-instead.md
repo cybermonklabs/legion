@@ -20,7 +20,7 @@ related_issues:
 
 # When the smoke rig is shut down, the E2E line names the surface it would have used, the unit red/green that stands in, the release, and the operator's post-deploy command
 
-> **Corrected 2026-09-14 19:41Z (LEGION-25 spec v21).** The 09-13 order below is superseded
+> **Correction.** The order below is superseded
 > in one respect: a worker may build a throwaway instance of its own — its own cluster, containers,
 > ports, state directory, tmux server, and OMP profile — and must tear it down; the shared dev-box
 > daemon and its state, `~/.omp/profiles/legion`, `~/.config/legion/*`, another issue's rig, and
