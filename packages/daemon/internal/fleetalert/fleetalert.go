@@ -162,8 +162,9 @@ type Lines interface {
 	DeleteLine(ctx context.Context, l Line) error
 }
 
-// lineBudget bounds one write of the store a line's open or close makes. Neither takes a
-// context of its caller's: the worker stream opens its line from a timer of its own.
+// lineBudget bounds each store write a line's open or close makes. Open and Close take no
+// context, so a caller that holds none can use them. Each record is written on a context of
+// its own under this bound (Writer.write).
 const lineBudget = 30 * time.Second
 
 // New is a Writer that logs through log for project, and keeps its open lines in its own memory
