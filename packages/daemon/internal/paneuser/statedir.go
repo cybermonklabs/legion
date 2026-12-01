@@ -78,6 +78,13 @@ func PrepareStateDir(stateDir string, modes Modes) error {
 // makeDir makes path and every directory above it at mode, which the process umask narrows, as
 // the mode of a directory a boot makes has always been narrowed. The mode each of these
 // directories keeps is the one Modes.Apply gives it next, which no umask touches.
+//
+// os.MkdirAll follows a symlink: where a pane user has put one in the place of a name the daemon
+// made under a directory it writes (`panes/credentials`, `repos/github.com`), this makes nothing
+// and answers nothing, and the Apply that follows it refuses the path, naming it, rather than
+// give the directory the symlink names to that user's group (Modes.Apply). The boot then fails
+// with that error and deletes nothing: what the pane user left standing is for an operator to
+// look at.
 func makeDir(path string, mode fs.FileMode) error {
 	if err := os.MkdirAll(path, mode); err != nil {
 		return fmt.Errorf("create %s: %w", path, err)

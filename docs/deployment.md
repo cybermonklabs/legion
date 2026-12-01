@@ -1474,6 +1474,11 @@ The worker stream socket is `0660` and the group's.
 Every such directory is setgid, so a file the pane user makes in one keeps the group and the
 daemon reads it back.
 `<state_dir>/prompts/` stays `0700`: the daemon composes there and no pane reads it.
+The daemon changes an owner or a mode only through a directory or file it opened itself following
+no symlink at any step of the path, and refuses, naming the path, where a symlink stands in its
+state directory's layout, which it never puts one in: a pane that swaps a name the daemon made
+for a symlink of its own points the daemon at nothing, and no element of `state_dir` may itself
+be a symlink under a pane user.
 
 A pane's own `LEGION_STATE_DIR` is `<state_dir>/panes`, not the state directory, since that is
 the directory of the two the pane user may write; the plugin's stall-exit records and attribution

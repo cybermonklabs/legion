@@ -121,21 +121,33 @@ func (m Modes) Socket() fs.FileMode {
 // first, because a chown can clear the setgid bit a chmod has just set, and the mode after it,
 // which is also the order that never widens a path before it belongs to the group.
 //
+// It changes neither through the path. It opens path itself, following no symlink at any step of
+// it, and changes the group and the mode through that descriptor (applyNoFollow); where a symlink
+// stands at any element, it changes nothing and refuses, naming that element and saying the
+// daemon makes no symlink there. That is what keeps a pane user from pointing the daemon at
+// another directory: the directories such a user writes are 02770 of its group with no sticky bit
+// (SharedDir), so it may put a symlink of its own where the daemon made `panes/credentials`,
+// `claude/<claim>`, `repos/github.com` or its own workspace, and os.Chown and os.Chmod would give
+// what that symlink names to its group, writable (dispatch://INFRA-3930 R4). A caller that makes a
+// directory and then applies its mode is covered by the same refusal, since os.MkdirAll takes a
+// symlink to a directory for the directory itself and makes nothing: the refusal is then the
+// boot's error or the launch's, naming the path, and nothing is deleted.
+//
+// Under a pane user, then, no element of a path handed here may be a symlink, the state
+// directory's own ancestors included. The one path of these that cannot be opened at all is the
+// worker stream's unix socket, whose group and mode are changed by its name under the descriptor
+// of the daemon's own `<state_dir>`, which the pane user cannot write (applySocketNoFollow).
+//
 // Without a pane user it does nothing at all. Every mode Legion writes without one is the mode
 // the writer itself gave the path — os.MkdirAll's, os.CreateTemp's 0600, the kernel's for a
-// socket — so a deployment that names no pane user keeps exactly the modes it had, and no path
-// an operator widened on purpose is narrowed behind their back.
+// socket — so a deployment that names no pane user keeps exactly the modes it had, no path an
+// operator widened on purpose is narrowed behind their back, and no symlink of an operator's own
+// anywhere in its state directory is refused.
 func (m Modes) Apply(path string, mode fs.FileMode) error {
 	if !m.paneUser {
 		return nil
 	}
-	if err := os.Chown(path, -1, m.group); err != nil {
-		return fmt.Errorf("give %s to group %d: %w", path, m.group, err)
-	}
-	if err := os.Chmod(path, mode); err != nil {
-		return fmt.Errorf("set the mode of %s to %04o: %w", path, mode, err)
-	}
-	return nil
+	return applyNoFollow(path, m.group, mode)
 }
 
 // ApplyTo is Apply on an open file: the temporary file a writer renames over the path it is

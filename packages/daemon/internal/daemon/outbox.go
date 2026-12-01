@@ -5033,6 +5033,13 @@ func (r *outbox) provisionIn(ctx context.Context, key string, repo ghrepo.Reposi
 // there as it is. The roots above them are the boot's (paneuser.PrepareStateDir); these three
 // name a repository, so they are made when its first issue is provisioned.
 //
+// The two roots are directories the pane user writes, so a pane may put a symlink of its own
+// where one of these three stood. One that is already there, a symlink among them, is left
+// alone and takes neither group nor mode (madeDirectory), and the Apply of one this call did
+// make goes through a descriptor of the directory itself, opened following no symlink at any
+// step, which refuses a symlink swapped in meanwhile, naming the path
+// (paneuser.Modes.Apply): the provision fails with that error and deletes nothing.
+//
 // Without a pane user it makes them as every provision before this release made them, 0700 and
 // nobody else's, and changes neither mode nor group of one that stands.
 func ensureLayout(located workspace.Workspace, modes paneuser.Modes) error {

@@ -101,6 +101,12 @@ func (claudeLauncher) SessionsDir(spec runtime.SpawnSpec, host Host, _ map[strin
 // user's to write — Claude Code keeps its transcripts and its phase-stall record there as that
 // user — so both are 02770 of that user's group (the table of decision D14). Without one
 // neither mode is touched, as no launch has ever touched them.
+//
+// Because the pane user writes `<state_dir>/claude`, a pane may put a symlink of its own where
+// an earlier launch made `claude/<claim>`. os.MkdirAll takes it for the directory and makes
+// nothing, and the Apply that follows refuses the path, naming it, rather than give what the
+// symlink names to that user's group (paneuser.Modes.Apply): the launch fails with that error
+// and deletes nothing.
 func (l claudeLauncher) Launch(spec runtime.SpawnSpec, host Host, promptFile string) (inner string, pairs []string, err error) {
 	configDir := ClaudeConfigDir(host.StateDir, spec.Claim)
 	if err := os.MkdirAll(configDir, 0o700); err != nil {

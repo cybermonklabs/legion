@@ -188,6 +188,12 @@ func validateSpawnSpec(spec runtime.SpawnSpec, providerKeys []string, operatorEn
 // The two it makes are the pane's own working directory, so under a pane user each is 02770 of
 // that user's group (the table of decision D14); the issue's workspace is the workspace helper's
 // to make as that user, and this only reads it.
+//
+// `<state_dir>/workspaces` is one of the directories the pane user writes, so a pane may rename
+// its own working directory away and put a symlink of its own in its place. os.MkdirAll takes
+// such a symlink for the directory and makes nothing; the Apply that follows it refuses the path,
+// naming it, rather than give the directory the symlink names to the pane user's group
+// (paneuser.Modes.Apply), and the launch fails with that error, deleting nothing.
 func (r *Runtime) workspaceDir(spec runtime.SpawnSpec) (string, error) {
 	if spec.Role == claim.RoleController {
 		dir := filepath.Join(r.stateDir, controllerWindow)

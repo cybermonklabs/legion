@@ -165,7 +165,11 @@ func Listen(ctx context.Context, addr string, resolve HelloResolver, opts Option
 	}
 	// Right after the bind, and before anything can dial it: under a pane user the socket is the
 	// group's, 0660, since a shim running as that user connects to it and the socket the kernel
-	// made belongs to the daemon's own group alone.
+	// made belongs to the daemon's own group alone. A socket is the one path the daemon gives a
+	// group that cannot be opened, so the two changes are made by its name under a descriptor of
+	// the directory it stands in, opened following no symlink at any step: that directory is the
+	// daemon's own `<state_dir>`, 0710, which the pane user passes through and cannot write, so
+	// no name in it is that user's to swap (paneuser.Modes.Apply).
 	if network == "unix" {
 		if err := opts.Modes.Apply(address, opts.Modes.Socket()); err != nil {
 			ln.Close()
