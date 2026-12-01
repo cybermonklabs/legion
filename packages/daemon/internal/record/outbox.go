@@ -1374,6 +1374,14 @@ func (n Notice) Published(id int64) (Notice, string) {
 	return n, OutboxKey(copied)
 }
 
+// UrgencyVariant is the variant n's urgency is read with (texts.UrgencyOf): its keys of the same
+// names. The daemon's publish of a notice (the daemon's noticeUrgency) and the publish capture
+// program (internal/notify/publishcapture) both read it here, so they give a notice the same
+// urgency.
+func (n Notice) UrgencyVariant() texts.Variant {
+	return texts.Variant{Role: n.Role, Phase: n.Phase, To: n.To, Change: n.Change, Hold: n.Hold, Head: n.Head}
+}
+
 // CatchUpHeldAt is the moment a catch-up the wake pacing holds is written at, in its row's
 // next_at and in its notice's PacedAt: a moment no clock of this daemon reaches, which is the row
 // having no due moment until the pacer lets it out (ReleaseHeldCatchUp). A place in the pacing's

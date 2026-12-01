@@ -118,7 +118,8 @@ func ownerRole(issue string) (claim.Token, error) {
 // (deliverNotice in internal/daemon/outbox.go): its topic is the role of the issue's owner
 // (ownerRole), its message the notice's summary, its payload the notice as Published gives it,
 // its urgency the one the outbox gives the notice's reader, the architect (the daemon's
-// noticeUrgency), and its key the outbox row's.
+// noticeUrgency: the list's rule read with record.Notice.UrgencyVariant), and its key the outbox
+// row's.
 func ownerStep(issue string, row int64, taskBytes int, deliveryMode string) (topic, message string, payload any, urgency texts.Urgency, key string, err error) {
 	owner, err := ownerRole(issue)
 	if err != nil {
@@ -154,7 +155,7 @@ func ownerStep(issue string, row int64, taskBytes int, deliveryMode string) (top
 		}
 		payload = fields
 	}
-	urgency = texts.UrgencyOf(notice.Kind, claim.RoleArchitect, texts.Variant{Role: notice.Role, Phase: notice.Phase})
+	urgency = texts.UrgencyOf(notice.Kind, claim.RoleArchitect, notice.UrgencyVariant())
 	return notify.RoleTopicPrefix + string(owner), string(notice.Kind) + " on " + issue, payload, urgency, key, nil
 }
 

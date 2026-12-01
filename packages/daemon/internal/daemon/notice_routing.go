@@ -147,8 +147,8 @@ type recomposedCatchUp struct {
 // again as it stands, whichever release published it, and never reads the prose of the tree as
 // that sentence. The notice is a copy, since the row's own payload keeps what the row claimed,
 // which the settling reads and the copy a receipt timeout re-holds is built from (noticeAnswered,
-// over Notice.Published). A row that names no kept decisions is told with its fields as it holds
-// them, and so is every notice that is no catch-up, for which c is nil.
+// over Notice.Published). A row that names no kept decisions keeps its Kept, Decided and Words as
+// it holds them, and every notice that is no catch-up, for which c is nil, is told as it is.
 func (c *recomposedCatchUp) told(notice record.Notice) record.Notice {
 	if c == nil || notice.CatchUp == nil {
 		return notice
@@ -330,14 +330,13 @@ func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.
 }
 
 // noticeUrgency is the urgency notice goes to reader with: the rule the list gives its kind
-// (texts.UrgencyOf), read with the variant the notice's own payload carries (texts.Variant, whose
-// fields are the notice's keys of the same names). A copy of a notice (reholdNotice) carries the
-// payload of the row it copies, so it goes with that row's urgency. A row an earlier release
-// queued carries only the keys that release wrote: a checks-red row of main names no head, and so
-// goes med (texts' checksRedUrgency), as a phase-finished row of main names no to.
+// (texts.UrgencyOf), read with the variant the notice's own payload carries
+// (record.Notice.UrgencyVariant, its keys of the same names). A copy of a notice (reholdNotice)
+// carries the payload of the row it copies, so it goes with that row's urgency. A row an earlier
+// release queued carries only the keys that release wrote: a checks-red row of main names no
+// head, and so goes med (texts' checksRedUrgency), as a phase-finished row of main names no to.
 func noticeUrgency(notice record.Notice, reader claim.Role) texts.Urgency {
-	return texts.UrgencyOf(notice.Kind, reader, texts.Variant{Role: notice.Role, Phase: notice.Phase, To: notice.To,
-		Change: notice.Change, Hold: notice.Hold, Head: notice.Head})
+	return texts.UrgencyOf(notice.Kind, reader, notice.UrgencyVariant())
 }
 
 // lowRule says whether the notice row takes the low rule (dispatch://INFRA-3686/spec R5): it is
