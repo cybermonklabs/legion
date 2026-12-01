@@ -75,14 +75,13 @@ func readableLaneHead(t *testing.T, client *bus.Client, role string) {
 }
 
 // The sweep's walk: a pass reads the kept copies from where the last completed pass of its loop
-// left off, one stream read for each and one more that finds nothing past the last, and reads the
-// head and the cursor of each lane it found there and of no other. The first pass finds 500 lanes,
-// each holding one copy its cursor has passed, and reads every lane's head and cursor, the control
-// that the wire reading sees those reads; the next pass, after 5 of those lanes took one more copy
-// each and their cursors passed it too, sends one read back of the newest message its start rests
-// on (readBackStands), 6 reads of the next kept copy of any role, which the walk alone sends - the 5
-// new copies and the one read past them - and reads the head or the cursor of none of the 495 other
-// lanes. The control is a sweep that lists every lane the stream holds a copy on and reads each
+// left off. It reads the newest kept sequence as a bound and reads each copy through that bound.
+// It reads the head and cursor of each lane it found there and of no other. The first pass finds
+// 500 lanes, each holding one copy its cursor passed, and reads every lane's head and cursor.
+// After 5 lanes take one more ended copy each, the next pass sends one read back of the newest
+// message its start rests on (readBackStands), one read of the newest kept copy for its bound,
+// and 5 reads of the next kept copy of any role. It reads the head or cursor of none of the 495
+// other lanes. The control is a sweep that lists every lane the stream holds a copy on and reads each
 // one's head and cursor: it sends no such read and reads all 500 lanes' heads and cursors again in
 // that pass. The reads are counted off the wire by what each asks for (takeoverWire). A handover's
 // passes read a lane's head and cursor as the sweep does, so the row starts none: the keeps are
@@ -127,10 +126,10 @@ func TestASweepPassWalksOnlyTheKeptCopiesNoPassOfItsLoopFinished(t *testing.T) {
 	}
 	second := pass()
 	freshHeads, otherHeads := headsOf(second, roles[:fresh]), headsOf(second, roles[fresh:])
-	t.Logf("the pass after %d lanes took one more ended copy each sent %d walk reads, %d head and cursor reads of those lanes and %d of the other %d", fresh, second.walks, freshHeads, otherHeads, lanes-fresh)
-	if second.walks != fresh+1 || second.readBacks != 1 || otherHeads != 0 {
-		t.Fatalf("the pass after %d lanes took one more copy each sent %d reads of the next kept copy, %d read backs, and read the heads and cursors of the %d other lanes %d times; want the %d copies and one read past them (%d), one read back, and none of the other lanes",
-			fresh, second.walks, second.readBacks, lanes-fresh, otherHeads, fresh, fresh+1)
+	t.Logf("the pass after %d lanes took one more ended copy each sent %d bound reads, %d next-copy reads, %d head and cursor reads of those lanes and %d of the other %d", fresh, second.walkBounds, second.walks, freshHeads, otherHeads, lanes-fresh)
+	if second.walkBounds != 1 || second.walks != fresh || second.readBacks != 1 || otherHeads != 0 {
+		t.Fatalf("the pass sent %d bound reads, %d next-copy reads, %d read backs and %d head and cursor reads of the %d other lanes; want one bound read, %d next-copy reads, one read back and no other lane reads",
+			second.walkBounds, second.walks, second.readBacks, otherHeads, lanes-fresh, fresh)
 	}
 	if first.readBacks != 0 {
 		t.Fatalf("the first pass sent %d read backs, want none: it had no start to read back", first.readBacks)
@@ -228,12 +227,11 @@ func TestANewListenersFirstSweepPassEndsACopyWhoseHourEndedHoursBefore(t *testin
 	}
 }
 
-// A taken role - one a takeover record that is not finished names, which the sweep hands over
-// whatever its lane holds (handOverTakenRole) - whose copy waits for a live holder holds the walk
-// at that copy: once the record finishes the role is a lane like any other, and once the copy's
-// hour ends the sweep's next pass reads the lane and its handover ends the copy with a dead letter
-// to its sender. The record names a previous holder whose own subject holds one message to itself,
-// with Next past it, as a pass that read to the subject's end leaves a record.
+// A taken role whose copy waits for a live holder holds the walk at that copy. Once the record
+// finishes the role is a lane like any other. After the copy's hour ends, the next sweep reads
+// the lane and its handover ends the copy with a dead letter to its sender.
+// The record names a previous holder whose own subject holds one message to itself, with
+// Next past it, as a pass that read to the subject's end leaves a record.
 func TestATakenRolesWaitingCopyGetsItsDeadLetterFromTheSweepOnceTheRecordFinishes(t *testing.T) {
 	t.Parallel()
 	rig := newHourRig(t)

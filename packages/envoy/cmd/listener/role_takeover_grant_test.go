@@ -65,11 +65,11 @@ func (rig *crashRig) dispatchListener(dispatchURL string) listenerDeliveryHandle
 	return *rig.depsOn(dispatchURL, rig.cfg().machineID).delivery
 }
 
-// refusedProbes is how many reads of a session consumer the server refused the dispatch user.
+// refusedProbes counts the dispatch user's consumer list requests the server refused.
 func refusedProbes(server *testnats.Server) int {
 	refused := 0
 	for line := range strings.SplitSeq(server.Log(), "\n") {
-		if strings.Contains(line, "Publish Violation") && strings.Contains(line, "$JS.API.CONSUMER.INFO."+bus.Stream+".") {
+		if strings.Contains(line, "Publish Violation") && strings.Contains(line, "$JS.API.CONSUMER.LIST."+bus.Stream) {
 			refused++
 		}
 	}
@@ -107,7 +107,7 @@ func TestAListenerWithoutTheSessionConsumerGrantRunsNoTakeoverPass(t *testing.T)
 		t.Fatalf("the claim handover of the listener without the grant read %d takeover records and %d previous holders' subjects, want none", reads.records, reads.previous)
 	}
 	if refused := refusedProbes(server); refused == 0 {
-		t.Fatalf("the server refused no session consumer read of the dispatch user, so no row asked it for the grant:\n%s", server.Log())
+		t.Fatalf("the server refused no consumer list of the dispatch user, so no row asked it for the grant:\n%s", server.Log())
 	}
 
 	sweepOnce(ctx, rig.cfg())
@@ -211,7 +211,7 @@ func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 	}
 	// The reads go out on the delivery's own connection, so the mark does too.
 	reads := wire.countAfter(func() error { return listener.consumers.Publish(ctx, &natsgo.Msg{Subject: wire.mark}) })
-	if reads.consumers != 1 {
-		t.Fatalf("three asks of the listener user's delivery read %d session consumers, want one: the first answer counts as a call that succeeded", reads.consumers)
+	if reads.consumerLists != 1 || reads.consumers != 0 {
+		t.Fatalf("three asks of the listener user's delivery sent %d consumer lists and %d consumer info reads, want one list and no info: the first answer counts as a call that succeeded", reads.consumerLists, reads.consumers)
 	}
 }

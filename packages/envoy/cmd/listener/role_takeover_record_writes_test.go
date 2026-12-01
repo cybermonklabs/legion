@@ -46,7 +46,7 @@ func TestATakeoverRecordThatNothingMovesIsWrittenOncePerRefresh(t *testing.T) {
 	listeners := []listenerDeliveryHandlerConfig{rig.cfg(), rig.anotherListener()}
 	pass := func(cfg listenerDeliveryHandlerConfig) {
 		t.Helper()
-		stored, _, err := runTakeoverPass(ctx, cfg, latest)
+		stored, _, _, err := runTakeoverPass(ctx, cfg, latest)
 		if err != nil {
 			t.Fatalf("a pass of %s's record: %v", role, err)
 		}

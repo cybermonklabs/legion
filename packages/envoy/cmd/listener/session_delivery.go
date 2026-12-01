@@ -1119,9 +1119,9 @@ func (m *sessionDelivery) grantKnown() (holds, known bool) {
 // calls, which a takeover pass needs and Dispatch's user and every host's hold none of
 // (listenerDeliveryHandlerConfig.consumerGrant). It answers from grantKnown while an answer stands,
 // with no call: a registration of a listener that relays sessions keeps the yes fresh. Otherwise it
-// asks the server with one read of a consumer no session has (bus.SessionConsumers.
-// ProbeConsumerCalls): a refusal starts an episode as any consumer call's does, so Dispatch's
-// listener is refused that read once per episode, and an answer counts as a call that succeeded. A
+// asks the server with one bounded consumer list (bus.SessionConsumers.ProbeConsumerCalls).
+// A refusal starts an episode as any consumer call's does, so Dispatch's listener is refused
+// that list once per episode, and an answer counts as a call that succeeded. A
 // read that did not answer is no, and the caller's next pass asks again. Callers hold
 // grantProbeMu from entry, so those that ask together take the one probe's answer. A delivery with
 // no consumer connection manages no session consumer, and answers no.
@@ -1139,7 +1139,7 @@ func (m *sessionDelivery) holdsConsumerGrant(ctx context.Context) bool {
 	case err == nil:
 		m.granted()
 		return true
-	case m.grantRefusal("read a session consumer before a takeover pass", "", err):
+	case m.grantRefusal("list session consumers before a takeover pass", "", err):
 		return false
 	}
 	m.logger.LogEvent(slog.LevelDebug, "the session consumers' grant could not be read; no takeover pass runs until it can",

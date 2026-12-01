@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -29,20 +30,16 @@ type takeoverWire struct {
 	mark     string
 }
 
-// takeoverReads is what a listener's connection sent between two marks: previous, the
-// stored-message reads of an agent subject from a sequence on, which only a takeover pass makes of
-// a previous holder's subject; records, the reads of a takeover record's newest message
-// (bus.Client.TakeoverRecords); walks, the reads of the next kept copy of any role
-// (bus.KeptRoleSubject(">")), which only the sweep's walk sends; readBacks, the reads of the next
-// message of the kept prefix (bus.KeptTopicPrefix + ">"), which only the sweep's read back of its
-// walk start sends; heads, by role, the reads of the newest message on a role's kept lane or on its
-// drain cursor (readKeptLaneHead), which the sweep and every pass of a handover alike send;
-// consumers, the reads of a session consumer's info, the grant's probe among them
-// (bus.SessionConsumers.ProbeConsumerCalls); and all, every JetStream API request of the account,
-// some another connection's.
+// takeoverReads counts JetStream API requests seen between two marks. previous counts next
+// reads on agent subjects and records counts newest reads on takeover subjects. walks counts
+// next reads of all kept copies, walkBounds their newest reads, and readBacks the reads that
+// validate the walk's start. heads counts newest reads of each role's kept lane and cursor.
+// consumers and consumerLists count INFO and LIST separately. claims counts leader reads on
+// the role bucket, and all includes every JetStream API request, even from other connections.
 type takeoverReads struct {
-	previous, records, walks, readBacks, consumers, all int
-	heads                                               map[string]int
+	previous, records, walks, walkBounds, readBacks int
+	consumers, consumerLists, claims, all           int
+	heads                                           map[string]int
 }
 
 func watchTakeoverWire(t *testing.T, url string) *takeoverWire {
@@ -91,6 +88,14 @@ func (w *takeoverWire) countAfter(publishMark func() error) takeoverReads {
 				reads.consumers++
 				continue
 			}
+			switch msg.Subject {
+			case "$JS.API.CONSUMER.LIST." + bus.Stream:
+				reads.consumerLists++
+				continue
+			case "$JS.API.STREAM.MSG.GET.KV_" + bus.RoleClaimBucket:
+				reads.claims++
+				continue
+			}
 			if msg.Subject != "$JS.API.STREAM.MSG.GET."+bus.Stream {
 				continue
 			}
@@ -109,6 +114,8 @@ func (w *takeoverWire) countAfter(publishMark func() error) takeoverReads {
 				reads.records++
 			case read.Next == bus.KeptRoleSubject(">"):
 				reads.walks++
+			case read.Last == bus.KeptRoleSubject(">"):
+				reads.walkBounds++
 			case read.Next == bus.KeptTopicPrefix+">":
 				reads.readBacks++
 			default:
@@ -164,22 +171,59 @@ func (rig *crashRig) burstRecords(prefix string, n, roles int, age time.Duration
 	return names
 }
 
-// The sweep's burst: each pass of each shared listener read every takeover record's previous holder
-// past Next, for the record's whole life, and each such read of a subject holding nothing new is a
-// 404 the stream's leader answers and counts. 600 records whose copy window ended, as most of
-// production's had, cost one such read each on the pass that ends them (takeoverRecordLife), one read
-// of each finished record on the pass after it, and nothing on the next: a pass reads no previous
-// holder of a finished record, and the client reads a finished record again only when its subject's
-// message count moves, which no age-limit removal does within the row (bus.Client.TakeoverRecords).
-//
-// The control is 600 records inside their copy window, each previous holder's subject holding a role
-// message past Next: the pass reads each subject - the forward, then the end - and copies every
-// message to its role's kept lane, so the wire reading sees a pass's reads when it makes them.
+func takeoverAPIErrors(t *testing.T, server *testnats.Server) uint64 {
+	t.Helper()
+	monitor := server.MonitorURL()
+	if monitor == "" {
+		t.Fatal("isolated NATS server did not expose a monitoring URL")
+	}
+	client := http.Client{Timeout: 5 * time.Second}
+	response, err := client.Get(monitor + "/jsz")
+	if err != nil {
+		t.Fatalf("read /jsz: %v", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("/jsz HTTP status: %d", response.StatusCode)
+	}
+	var status struct {
+		API struct {
+			Errors *uint64 `json:"errors"`
+		} `json:"api"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&status); err != nil {
+		t.Fatalf("decode /jsz: %v", err)
+	}
+	if status.API.Errors == nil {
+		t.Fatal("/jsz did not expose api.errors")
+	}
+	return *status.API.Errors
+}
+
+// The first sweep of expired records already past their last message must add no JetStream
+// API errors. The next sweep reads their finished state once and the third reads none.
+// The young records are a control: the sweep still scans and copies within the copy window.
 func TestASweepPassReadsNoPreviousHolderOfARecordPastItsLife(t *testing.T) {
 	t.Parallel()
 	const records, roles = 600, 60
-	t.Run("600 records past their copy window: once a pass ended them, the passes read no previous holder", func(t *testing.T) {
-		rig := newCrashRig(t)
+	t.Run("600 expired records finish without adding JetStream API errors", func(t *testing.T) {
+		server, url := testnats.Start(t)
+		rig := newCrashRigOn(t, url)
+		beforeControl := takeoverAPIErrors(t, server)
+		answer, err := rig.lane.Request("$JS.API.STREAM.MSG.GET."+bus.Stream,
+			[]byte(`{"seq":1,"next_by_subj":"notifications.agent.burst-control-absent"}`), 5*time.Second)
+		if err != nil {
+			t.Fatalf("read an absent subject for the control: %v", err)
+		}
+		var missing struct {
+			Error *natsgo.APIError `json:"error"`
+		}
+		if err := json.Unmarshal(answer.Data, &missing); err != nil || missing.Error == nil || missing.Error.Code != 404 {
+			t.Fatalf("control must return an API 404, got %s (decode: %v)", answer.Data, err)
+		}
+		if after := takeoverAPIErrors(t, server); after != beforeControl+1 {
+			t.Fatalf("the control must add one API error, got %d → %d", beforeControl, after)
+		}
 		rig.burstRecords("burst", records, roles, 2*time.Hour, false)
 		wire := watchTakeoverWire(t, rig.url)
 		cfg := rig.cfg()
@@ -190,16 +234,30 @@ func TestASweepPassReadsNoPreviousHolderOfARecordPastItsLife(t *testing.T) {
 			sweepOnce(ctx, cfg)
 			return wire.count(cfg.client)
 		}
-		first, second, third := pass(), pass(), pass()
-		t.Logf("API requests per pass at %d records: first %+v, second %+v, third %+v", records, first, second, third)
-		if first.previous < records {
-			t.Fatalf("the first pass read %d previous holders' subjects, want each of the %d at least once", first.previous, records)
+		before := takeoverAPIErrors(t, server)
+		first := pass()
+		if after := takeoverAPIErrors(t, server); after != before {
+			t.Errorf("the first sweep must add no API errors, got %d → %d", before, after)
 		}
+		if first.claims != 0 || first.previous != 0 || len(first.heads) != 0 || first.walks != 0 {
+			t.Errorf("the first sweep read claims, previous holders past Next, lane heads or empty kept copies: %+v", first)
+		}
+		second, third := pass(), pass()
+		t.Logf("API requests per pass at %d records: first %+v, second %+v, third %+v", records, first, second, third)
 		if second.previous != 0 || third.previous != 0 {
 			t.Fatalf("the passes after the first read %d and %d previous holders' subjects, want none: a record past its copy window is ended by the pass that reads its subject to the end", second.previous, third.previous)
 		}
 		if third.records != 0 {
 			t.Fatalf("the third pass read %d takeover records, want none: each finished record was read once, by the second", third.records)
+		}
+		listed, err := cfg.client.TakeoverRecords(t.Context(), "")
+		if err != nil || len(listed) != records {
+			t.Fatalf("read %d finished records: got %d records, error %v", records, len(listed), err)
+		}
+		for _, stored := range listed {
+			if !stored.Record.Finished {
+				t.Errorf("the expired record %s did not finish: %+v", stored.Subject, stored.Record)
+			}
 		}
 	})
 	t.Run("control: 600 records inside their copy window, each with a role message past Next: the pass reads every previous holder and copies each message", func(t *testing.T) {
@@ -223,6 +281,55 @@ func TestASweepPassReadsNoPreviousHolderOfARecordPastItsLife(t *testing.T) {
 			t.Fatalf("the kept lanes hold %d copies, want one of each of the %d forwards", copies, records)
 		}
 	})
+}
+
+func TestAnExpiredTakeoverOfAnEmptySubjectFinishesWithoutAPIErrors(t *testing.T) {
+	t.Parallel()
+	server, url := testnats.Start(t)
+	rig := newCrashRigOn(t, url)
+	const role, previous = "empty-takeover", "ses_empty_takeover"
+	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: rig.clock.Now().Add(-2 * time.Hour).UnixMilli()}
+	cfg := rig.cfg()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if err := cfg.client.WriteTakeoverRecord(ctx, bus.TakeoverSubject(role, previous, id.New()), record); err != nil {
+		t.Fatal(err)
+	}
+	before := takeoverAPIErrors(t, server)
+	sweepOnce(ctx, cfg)
+	if after := takeoverAPIErrors(t, server); after != before {
+		t.Errorf("a sweep of an expired record with no previous holder messages must add no API errors, got %d → %d", before, after)
+	}
+	if finished := rig.onlyRecord(role, previous); !finished.Finished {
+		t.Errorf("the record of the empty subject did not finish: %+v", finished)
+	}
+}
+
+func TestAFirstExpiredSweepCopiesTheLastForwardWithoutReadingPastIt(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	rig := newCrashRigOn(t, url)
+	// A forward resolved before the claim was stored at claim+50m. The first sweep runs
+	// at claim+61m, when the record expired but the copy is still eligible.
+	names := rig.burstRecords("delayed", 1, 1, 50*time.Minute, true)
+	role, previous := names[0], "ses_delayed_0"
+	original := rig.onlyRecord(role, previous)
+	rig.clock.advance(11 * time.Minute)
+	cfg := rig.cfg()
+	cfg.keptScanMax = 1 // The last forward is also the last read allowed in this pass.
+	wire := watchTakeoverWire(t, url)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	sweepOnce(ctx, cfg)
+	if reads := wire.count(cfg.client); reads.previous != 1 {
+		t.Errorf("the expired sweep read the agent subject from Next %d times, want one for the forward and no read past it", reads.previous)
+	}
+	if copies := rig.kept(role); len(copies) != 1 {
+		t.Errorf("the first sweep at claim+61m stored copies %v, want the forward from claim+50m", copies)
+	}
+	if finished := rig.onlyRecord(role, previous); !finished.Finished || finished.Next <= original.Next {
+		t.Errorf("the record did not finish past the forward at %d: %+v", original.Next, finished)
+	}
 }
 
 // A takeover record's passes ran for 71 hours, the stream's age limit less one, and every pass of

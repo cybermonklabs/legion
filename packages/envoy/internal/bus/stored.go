@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -67,6 +68,53 @@ func (c *Client) LastStoredMessage(ctx context.Context, subject string) (StoredM
 	return c.storedMessage(ctx, struct {
 		LastFor string `json:"last_by_subj"`
 	}{LastFor: subject})
+}
+
+// LastStoredSequence returns the newest stored sequence on subject (wildcards allowed), or zero
+// when it holds no messages. Filtered stream info distinguishes an empty subject from a failed
+// read without sending a message request that JetStream would count as an error.
+func (c *Client) LastStoredSequence(ctx context.Context, subject string) (uint64, error) {
+	var request struct {
+		Filter string `json:"subjects_filter"`
+		Offset int    `json:"offset,omitempty"`
+	}
+	request.Filter = subject
+	if strings.ContainsAny(subject, "*>") {
+		// The server reports the total number of matching subjects even past the last page.
+		// Skip the subject list, which can otherwise hold up to 100,000 entries in one reply.
+		request.Offset = math.MaxInt32
+	}
+	data, err := json.Marshal(request)
+	if err != nil {
+		return 0, err
+	}
+	reply, err := c.requestConfirmed(ctx, "$JS.API.STREAM.INFO."+Stream, data)
+	if err != nil {
+		return 0, err
+	}
+	var info struct {
+		Total int            `json:"total"`
+		Error *nats.APIError `json:"error"`
+	}
+	info.Total = -1 // Missing or null is not a successful empty result.
+	if err := json.Unmarshal(reply.Data, &info); err != nil {
+		return 0, fmt.Errorf("bus: read filtered info of %s: %w", Stream, err)
+	}
+	if info.Error != nil {
+		return 0, fmt.Errorf("bus: read filtered info of %s: %w", Stream, info.Error)
+	}
+	if info.Total < 0 {
+		return 0, fmt.Errorf("bus: filtered info of %s has no valid subject count", Stream)
+	}
+	if info.Total == 0 {
+		return 0, nil
+	}
+	last, err := c.LastStoredMessage(ctx, subject)
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		// Retention can remove the last matching message after the info read.
+		return 0, nil
+	}
+	return last.Sequence, err
 }
 
 // KeptRoleClaimWindow is how long one walk's claim of a kept copy holds that role's kept lane

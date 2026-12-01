@@ -678,24 +678,26 @@ that holds copies after its cursor, whether the role has a live holder, a holder
 or no claim at all. Each listener sweeps at a phase of its own in each five minutes of the clock,
 read from a hash of its host name (in Kubernetes, the pod's name), so its first sweep comes within
 five minutes of its start and two listeners started together do not sweep together. A sweep's
-pass walks the kept copies of every role from where its last completed pass left off to the
-stream's end, one stored-message read each, and reads the head and cursor of each lane it finds
-there. Only the stream's leader answers such a read, and each read loads the file-store block that
-holds its message, so a pass that read every lane's head wherever in the stream's 72 hours it lies
-would load about the whole stream into the leader's memory. Its next pass starts at the oldest copy
-it found that its lane's cursor has not passed, or whose lane head it could not read, and past the
-last copy it walked when there is none; a copy waiting inside its hour keeps the walk about an hour
-and one interval behind the stream's end. The first pass of a listener process walks every kept
-copy the stream holds, and so does a pass that reads a stream identity other than the last
+pass walks the kept copies of every role from where its last completed pass left off. It uses
+filtered stream info and the newest kept copy's sequence to bound the walk. It reads each copy
+through that sequence and the head and cursor of each lane it finds there. An empty kept prefix
+needs no stored-message read. Only the stream's leader answers stored-message reads. Each read
+loads the file-store block that holds its message. Reading the head of every lane across the
+stream's 72 hours would load about the whole stream into the leader's memory. The next pass
+starts at the oldest copy whose cursor has not passed it or whose lane head the sweep could not
+read. If there is none, the next pass starts after the last copy it walked. A copy waiting inside
+its hour keeps the walk about an hour and one interval behind the stream's end. The first pass
+of a listener process walks every kept copy the stream holds. So does a pass that reads a stream
+identity other than the last
 (`envoy_stream_id`), since a stream created again numbers its messages from 1; a pass that reads no
 identity; and a pass that reads back the newest message any completed pass since the last reset
 rested on - a copy a pass set the walk start by, or a drain cursor a lane-head read returned that
 found a walked copy finished (one read, near the stream's end unless a lane holds the walk far
 back) - and finds the stream no longer holds it at its sequence with its stored time, as a stream
 restored from an older snapshot under the same identity between two passes does, and as a stream
-does once that message left at its age (the last two at WARN). A pass reads the stream once,
-before it walks, so a stream restored while a pass runs can leave a copy that pass's loop walks no
-more.
+does once that message left at its age (the last two at WARN). A pass checks its identity and
+read-back mark before the walk. A restore during the pass can still leave a copy the loop does
+not walk again.
 `envoy_role_kept_sweep_walked_total` counts the copies the walks read, and
 `envoy_role_kept_sweep_hold_age_seconds` is the age of the copy the next walk starts at, 0 when none
 holds it back; a pass held at a copy two hours old or older names the role whose lane holds it at
@@ -811,8 +813,9 @@ replaced. A try whose record did not store - a full stream, a write nothing answ
 second, a leader election - writes no claim either and answers `503` with `Retry-After: 1`, so a
 claim that lands always has its record; the role stays with the holder the claim read, and the
 Legion claim boot claims again after a wait that starts at one second and doubles up to thirty. A
-pass of a record first reads the role's claim. While it names
-the record's previous holder - the claim did not land yet or at all, or the role went back to it -
+pass of a record reads the role's claim, except when an expired ordinary record has no messages
+left at or after its saved sequence. While the claim names the record's previous holder
+(the claim did not land yet or at all, or the role went back to it),
 the pass copies nothing, since that holder receives its role messages from its own consumer and a
 copy would come back to the subject it was taken from as a new frame. The first such pass of a
 record that had moved sets it back to reading that holder's floor anew, so the messages the holder
@@ -864,15 +867,21 @@ that already showed the message drops the copy by its event id. A pass reads at 
 two hundred messages and writes the record again with the sequence it reached. The claim route's
 handover runs passes before it walks the lane, and the sweep runs passes of every record that is
 not finished every five minutes, so a listener that stopped at any step delays a message and loses
-none. A record is finished by the first pass that starts more than one hour after the claim, the
-keep window, and reads to the end of the subject; no pass runs it again or writes over it, each
-listener reads it again only when the age limit takes one of its subject's older messages, and it
-ages out with the stream. Every forward that resolved the previous holder before the
-claim starts inside the fence below, so it is stored before that pass reads. A listener whose NATS
-user holds none of the session consumers' calls, Dispatch's and a host's, runs no pass and reads no
-record: it asks the server once per ten minutes whether its user may read a session consumer, and
-the listeners whose users may run every pass. A release of the role, the reaper's delete of its
-claim and a claim no read answers leave the records where they are.
+none. After an ordinary record's one-hour window ends, a pass uses filtered stream info and,
+if the previous holder's subject is not empty, the newest stored message's sequence. If no
+messages remain at or after the record's saved sequence, the pass marks it finished without
+reading the claim. Otherwise it checks the claim and reads through that bound, without asking
+for a message after it. The role forward fence ensures forwards that resolved the previous
+holder before the claim have already stored if they are eligible for copying.
+No pass runs a finished record again or writes over it. Each listener reads it again only when
+the age limit removes an older message from its subject. The record ages out with the stream.
+The sweep does not read the kept lane for a role absent from its walk unless a takeover pass
+may have written a copy there. A copy stored after the walk's bound remains for the next sweep
+if no handover reaches it first. The claim route still drains the kept lane after its passes.
+A listener whose NATS user holds none of the session consumers' calls, Dispatch's and a host's,
+runs no pass and reads no record. Its grant probe uses a bounded consumer list, and it retries
+a refusal after ten minutes. A role release, a reaper's delete of its claim, or a claim no read
+answers leaves its records where they are.
 
 An edge listener's frame rule (`edgeFrameVerdict`, `cmd/listener/edge_frames.go`) tells a role
 message by the same read, inside a rule of its own. Before it reads the role, it withholds a frame
