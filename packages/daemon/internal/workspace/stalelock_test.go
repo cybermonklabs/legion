@@ -449,7 +449,7 @@ func TestPackRefsCommandRefusesASymlinkedLayout(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		wantArgs := []string{"--git-dir=" + filepath.Join(ws.Clone, ".git"), "--no-pager", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "pack-refs", "--include", "refs/jj/*"}
+		wantArgs := []string{"--git-dir=" + filepath.Join(ws.Clone, ".git"), "--no-pager", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.sharedRepository=false", "-c", "core.packedRefsTimeout=1000", "-c", "core.filesRefLockTimeout=100", "pack-refs", "--include", "refs/jj/*"}
 		wantEnv := []string{"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_NO_LAZY_FETCH=1"}
 		if !slices.Equal(args, wantArgs) || !slices.Equal(env, wantEnv) || dir != ws.Clone {
 			t.Fatalf("PackRefsCommand = %q, %q, %q; want %q, %q, %q", args, env, dir, wantArgs, wantEnv, ws.Clone)

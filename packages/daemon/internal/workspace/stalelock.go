@@ -157,15 +157,22 @@ func RemoveStaleGitLocks(workspace Workspace, now time.Time, log func(string)) e
 // so before pack-refs: git starts the pager the clone's configuration names (pager.pack-refs, or
 // core.pager where pager.pack-refs is true) whenever its standard output is a terminal, and a role
 // can write either, so with it no pager runs whatever that configuration says, even where a caller
-// gives git a terminal. --include refs/jj/* is git's own pattern, one argument for no shell to
-// read, and it keeps every tag and every other ref loose as well: an --include precludes the tags
-// pack-refs packs by default, and the refs outside refs/jj are few and the ones the roles move,
-// each move a write of packed-refs.lock a pack would wait beside. env is
-// isolatedGitConfig, so neither the launcher's global configuration nor the system's is read, and
-// GIT_NO_LAZY_FETCH=1, so git fetches no object the clone lacks: the clone's own configuration is
-// on the issue's volume, which every role writes, and a lazy fetch through a promisor remote it
-// names would run a program that configuration names (an ssh command, a credential helper, an
-// upload-pack, a transport helper) in the launcher's namespaces. It is a fresh slice on each call,
+// gives git a terminal. They pin core.sharedRepository=false: with any other value of it in the
+// clone's configuration, git changes the mode of each file it creates (the new packed-refs, its
+// packed-refs.new and lock files) by path after the create, and a link a role swapped in at that
+// name in that moment would carry the change to a file outside the clone. They pin
+// core.packedRefsTimeout=1000 and core.filesRefLockTimeout=100, git's own defaults: the cleanup
+// after a stopped pack rests on git waiting 1 s for a packed-refs.lock a role holds, and at -1
+// git would wait for such a lock until the pack's bound. --include refs/jj/* is git's own pattern,
+// one argument for no shell to read, and it keeps every tag and every other ref loose as well: an
+// --include precludes the tags pack-refs packs by default, and the refs outside refs/jj are few
+// and the ones the roles move, each move a write of packed-refs.lock a pack would wait beside.
+// env is isolatedGitConfig, so neither the launcher's global configuration nor the system's is
+// read, and GIT_NO_LAZY_FETCH=1, so git fetches no object the clone lacks: the clone's own
+// configuration is on the issue's volume, which every role writes, and a lazy fetch through a
+// promisor remote it names would run a program that configuration names (an ssh command, a
+// credential helper, an upload-pack, a transport helper) outside every role's namespaces. It is a
+// fresh slice on each call,
 // the caller's to append to.
 //
 // It answers only once the layout guard has held the workspace and its clone to the directories
@@ -198,7 +205,7 @@ func PackRefsCommand(workspace Workspace) (args, env []string, dir string, err e
 	if err != nil {
 		return nil, nil, "", err
 	}
-	args = []string{"--git-dir=" + gitDir, "--no-pager", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "pack-refs", "--include", "refs/jj/*"}
+	args = []string{"--git-dir=" + gitDir, "--no-pager", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.sharedRepository=false", "-c", "core.packedRefsTimeout=1000", "-c", "core.filesRefLockTimeout=100", "pack-refs", "--include", "refs/jj/*"}
 	return args, slices.Concat(isolatedGitConfig, []string{"GIT_NO_LAZY_FETCH=1"}), workspace.Clone, nil
 }
 
