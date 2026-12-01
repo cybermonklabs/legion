@@ -3,6 +3,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { REQUEST_DEADLINE_MS } from "../web/src/api/client";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
+import { isLiveSocketUrl } from "./live-socket-watch";
 import { runPast } from "./page-clock";
 
 /**
@@ -35,7 +36,7 @@ export async function pageNetwork(
   page: Page
 ): Promise<{ offline: () => Promise<void>; online: () => Promise<void> }> {
   let away = false;
-  await page.routeWebSocket(/\/ws\/live$/u, async (route) => {
+  await page.routeWebSocket(isLiveSocketUrl, async (route) => {
     if (away) {
       await route.close({ code: 1006, reason: "the network is down" });
       return;

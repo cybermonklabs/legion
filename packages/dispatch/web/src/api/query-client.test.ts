@@ -1115,13 +1115,12 @@ test("a polled search answered 503 SEARCH_TIMEOUT asks once, and one answered 50
   }
 });
 
-// TanStack passes a static query by only while an observer renders it (`Query.isStatic`), so the
-// hold is the client's own test: a search answered `503 SEARCH_TIMEOUT` that nothing renders, as
-// once the palette is closed, is sent by neither `refetchQueries` nor an invalidation of every
-// query, while a search refused for another reason is sent by each.
-test("a search answered 503 SEARCH_TIMEOUT that nothing renders is sent again by neither refetchQueries nor an invalidation of every query", async () => {
+// Neither refetch nor invalidation repeats a timed-out search, including when no observer
+// renders it. Both a 503 SEARCH_TIMEOUT and a marked keyword answer hold the search.
+// A busy error does not hold it.
+test("refetch and invalidation skip searches that timed out even if keyword fallback found hits", async () => {
   const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
-  const asked = { busy: 0, timedOut: 0 };
+  const asked = { busy: 0, fallback: 0, timedOut: 0 };
   try {
     await queryClient
       .fetchQuery({
@@ -1141,13 +1140,20 @@ test("a search answered 503 SEARCH_TIMEOUT that nothing renders is sent again by
         queryKey: ["search", "sextant"],
       })
       .catch(() => undefined);
-    expect(asked).toEqual({ busy: 1, timedOut: 1 });
+    await queryClient.fetchQuery({
+      queryFn: async () => {
+        asked.fallback += 1;
+        return { degraded: "meaning_timeout", results: [{ id: "ACME-1" }], total: 1 };
+      },
+      queryKey: ["search", "navigation"],
+    });
+    expect(asked).toEqual({ busy: 1, fallback: 1, timedOut: 1 });
 
     await queryClient.refetchQueries();
-    expect(asked).toEqual({ busy: 2, timedOut: 1 });
+    expect(asked).toEqual({ busy: 2, fallback: 1, timedOut: 1 });
 
     await queryClient.invalidateQueries({ refetchType: "all" });
-    expect(asked).toEqual({ busy: 3, timedOut: 1 });
+    expect(asked).toEqual({ busy: 3, fallback: 1, timedOut: 1 });
   } finally {
     queryClient.clear();
   }
@@ -1235,6 +1241,44 @@ test("a search the reader asks again after 503 SEARCH_TIMEOUT is asked once more
   } finally {
     unsubscribe();
     queryClient.clear();
+  }
+});
+
+// A local correction cancels a read that started after marked hits. Restart the reader's
+// request once so the answer includes changes that arrived before the correction.
+test("a post correction restarts a manual search that followed marked keyword hits", async () => {
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryKey = ["search", "astrolabe"];
+  type Result = { degraded?: string; text: string };
+  const pending: ((data: Result) => void)[] = [];
+  const observer = new QueryObserver(client, {
+    queryFn: () => {
+      const { promise, resolve } = Promise.withResolvers<Result>();
+      pending.push(resolve);
+      return promise;
+    },
+    queryKey,
+  });
+  const unsubscribe = observer.subscribe(() => {});
+  try {
+    await settle();
+    const marked = { degraded: "meaning_timeout", text: "keyword hit" };
+    pending[0]?.(marked);
+    await settle();
+    void observer.refetch();
+    await settle();
+    expect(pending).toHaveLength(2);
+    replaceQueryData(client, queryKey, { ...marked, text: "edited keyword hit" });
+    await settle();
+    expect(pending).toHaveLength(3);
+    pending[1]?.({ text: "old hit" });
+    pending[2]?.({ text: "new hit" });
+    await settle();
+    expect(client.getQueryData<Result>(queryKey)).toEqual({ text: "new hit" });
+    expect(pending).toHaveLength(3);
+  } finally {
+    unsubscribe();
+    client.clear();
   }
 });
 

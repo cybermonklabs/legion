@@ -262,9 +262,9 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
  * failed; a late one with Stop trying; a refused one with why, Retry and Discard. A refusal only
  * the reader can settle (`isConflict`) says why in its own words and offers no Retry, since
  * Dispatch refuses its body the same way every time: the reader's own text the write carried is
- * drawn as written, to copy, beside Discard. One a page mounted now settles with the reader
- * (`Writes.claim`) is that page's, and stands here again once the page goes. A write still within
- * its deadline is only counted, since there is nothing to do about it yet.
+ * drawn as written, to copy, beside Discard. A refusal a surface claims stays with that
+ * surface and is shown here again when it hands the refusal back (`Writes.unclaim`). A write
+ * still within its deadline is only counted, since there is nothing to do about it yet.
  */
 export function PendingWritesIndicator(): ReactNode {
   const writes = useWrites();

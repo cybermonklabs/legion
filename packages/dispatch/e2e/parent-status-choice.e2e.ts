@@ -15,6 +15,7 @@ import {
 import { mouseDrag } from "./board-drag";
 import { listTrigger, pickFromList } from "./filters";
 import { type KeyedWrite, keptWrites, pendingWrites, watchWrites } from "./keyed-writes";
+import { isLiveSocketUrl } from "./live-socket-watch";
 import { goOffline, stopOfflineWrite } from "./offline-writes";
 import { holdIssuePatches, listRead, logReads, readAnsweredSince, stopTrying } from "./pick-writes";
 import { navigateInApp } from "./sends";
@@ -716,7 +717,7 @@ test("parent-status-choice: a board card whose PATCH the rule refuses while the 
     const page = await context.newPage();
     await page.setViewportSize({ width: 1920, height: 900 });
     // Without its live updates the board does not learn of the child linked below.
-    await page.routeWebSocket(/\/ws\/live$/u, (route) =>
+    await page.routeWebSocket(isLiveSocketUrl, (route) =>
       route.close({ code: 1011, reason: "test network drop" })
     );
     const checks = watchWrites(page, "POST", `/api/v1/issues/${lone.key}/status-change`);

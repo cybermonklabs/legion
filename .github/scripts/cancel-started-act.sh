@@ -174,7 +174,9 @@ removal_act() {
 #           refs/heads/main saw nothing and is UNKNOWN;
 #   read 3  the canceller's runs, in the same windows and under the same rules, the last window
 #           ending after read 1, so every branch read 1 no longer lists had its deletion's run
-#           created inside it; each run is titled with the ref it was started for (its `run-name`);
+#           created inside it; each run is titled with the ref it was started for (its `run-name`).
+#           A canceller run is created seconds after the deletion, so when a branch would be
+#           missing, read 3 is made again at least 60 s after read 1, and the second answer counts;
 #   read 4  for each cancelled ci.yaml run whose branch has a canceller run that concluded
 #           `success`, and for each canceller run that concluded `failure` on a judged branch: its
 #           job and the job's log. A finished job never changes, so the two answers are kept under
@@ -188,15 +190,20 @@ removal_act() {
 # 3 of a workflow that is not on the default branch is GitHub's 404, never a list of no runs.
 #
 # It prints `deleted <n>` (the queue branches of read 2's runs that read 1 does not list),
-# `judged <j>` (those whose runs were last updated 600 s or more before read 3 began), `acted <m>`
-# (the judged branches with a canceller run that concluded `success`), a `not acted` line for
-# each judged branch whose canceller runs all concluded otherwise, with each conclusion and, for a
-# `failure`, what the job's log says: `stopped on a read` with its first `##[error]UNKNOWN:` line
-# (the runner's form of the removal act's `::error::UNKNOWN:`), a stop the act is built for, or
-# `a defect` with its first `##[error]` line. Then a `missing` line for each judged branch with no
-# canceller run, `non-queue deletions: <s> skipped, <o> other` over the canceller runs created
-# 600 s or more before read 3 (a newer one may not have concluded), with each run of the other
-# kind (the canceller's `if:` must skip a branch that is no queue branch), and one row per cancel
+# `judged <j>` (those whose runs were last updated 600 s or more before read 3 began, and whose
+# canceller runs all concluded or are 1,800 s old with no conclusion, or one concluded
+# `success`), a `pending` line for each other branch whose runs are that old, naming each of its
+# canceller runs with its conclusion, or its status and age (a canceller run can wait many
+# minutes for a runner), `acted <m>` (the judged branches with a canceller run that concluded
+# `success`), a `not acted` line for each judged branch whose canceller runs all concluded
+# otherwise or reached 1,800 s with no conclusion, with each conclusion (or status and age) and,
+# for a `failure`, what the job's log says: `stopped on a read` with its first
+# `##[error]UNKNOWN:` line (the runner's form of the removal act's `::error::UNKNOWN:`), a stop
+# the act is built for, or `a defect` with its first `##[error]` line. Then a `missing` line for
+# each judged branch with no canceller run, `non-queue deletions: <s> skipped, <o> other` over
+# the canceller runs created 600 s or more before read 3 (a job the canceller's `if:` skipped
+# concludes within seconds), with each run of the other kind, one not concluded included (the
+# `if:` must skip a branch that is no queue branch), and one row per cancel
 # the act made, found by the act's `cancelled <run id>` line in the canceller's log: `<branch>
 # run=<id> acquisition=<s> processing=<s> latency=<s>` (acquisition: job started minus canceller
 # run created; processing: the cancelled run's updatedAt minus job started). A row whose
@@ -205,10 +212,10 @@ removal_act() {
 # median latency, the median processing and the maximum processing; with no cancel, `UNKNOWN: no
 # removal since <since> cancelled a run`. Its exit, the first that applies: 3 when a read is
 # refused, the budget is below its floor, read 1 lists no refs/heads/main, a window returns 1,000
-# runs, read 2 is empty, or no deletion can be judged yet; 1 when deletions were judged and none
-# has a canceller run (the delete trigger starts no run); 2 when a judged branch is not acted or
-# missing, a non-queue deletion's run did not conclude `skipped`, or a row says NO CAUSE; 0
-# otherwise.
+# runs, read 2 is empty, or no deletion can be judged yet; 1 when deletions were judged, none has
+# a canceller run and none is pending (the delete trigger starts no run); 2 when a judged branch
+# is not acted or missing, a non-queue deletion's run did not conclude `skipped`, or a row says
+# NO CAUSE; 0 otherwise.
 
 # utc <epoch>: that second as an RFC3339 UTC time.
 utc() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
@@ -343,6 +350,11 @@ def queue: startswith("gh-readonly-queue/");
 # A judged branch's canceller acted when one of its runs concluded success: a run whose only job
 # was skipped concludes skipped, so a run alone proves nothing.
 def acted: any(.runs[]; .conclusion == "success");
+# A canceller run can wait many minutes for a runner; until it concludes, `gh run list` gives it
+# the conclusion "". Younger than 1,800 s it leaves its branch pending; older, it counts as not
+# acting, so a runner outage cannot read as a pass (cancellers here took 444 to 814 s from
+# creation to completion on 2026-11-29).
+def concluded: .status == "completed";
 
 ($listed | split("\n") | map(select(length > 0))) as $listed
 | [$ci[0][] | select(.headBranch | queue)] as $runs
@@ -352,16 +364,26 @@ def acted: any(.runs[]; .conclusion == "success");
    | .[0].headBranch as $branch
    | select(([.[] | .updatedAt | ts] | max) <= $read3 - 600)
    | {branch: $branch,
-      runs: [$cancellers[] | select(.displayTitle == $branch) | {id: .databaseId, conclusion: (.conclusion // "none yet")}]}]
-  as $judged
+      runs: [$cancellers[] | select(.displayTitle == $branch)
+             | ($read3 - (.createdAt | ts)) as $age
+             | {id: .databaseId,
+                conclusion: (if concluded then .conclusion
+                             elif $age >= 1800 then "\(.status) for \($age) s"
+                             else "not concluded" end),
+                shown: (if concluded then .conclusion else "\(.status) for \($age) s" end)}]}]
+  as $aged
+| [$aged[] | select((acted | not) and any(.runs[]; .conclusion == "not concluded"))] as $pending
+| [$aged[] | select(acted or all(.runs[]; .conclusion != "not concluded"))] as $judged
 | {
     deleted: ($deleted | length),
     judged: ($judged | length),
+    pending: $pending,
     acted: [$judged[] | select(acted) | .branch],
     not_acted: [$judged[] | select((.runs | length) > 0 and (acted | not))],
     missing: [$judged[] | select((.runs | length) == 0) | .branch],
     nonqueue: [$cancellers[] | select((.displayTitle | queue | not) and (.createdAt | ts) <= $read3 - 600)
-               | {id: .databaseId, conclusion: (.conclusion // "none yet"), title: .displayTitle}],
+               | {id: .databaseId, conclusion: (if concluded then .conclusion else "not concluded (\(.status))" end),
+                  title: .displayTitle}],
     candidates: [$runs[] | select(.conclusion == "cancelled") | . as $run
                  | {branch: .headBranch, id: .databaseId, updated: (.updatedAt | ts),
                     cancellers: [$cancellers[]
@@ -371,9 +393,20 @@ def acted: any(.runs[]; .conclusion == "success");
   }
 JQ
 
+# report_read3: read 3, its last window ending now, and the summary of reads 1 to 3. It sets read3
+# and summary in report's scope.
+report_read3() {
+  read3=$(date -u +%s)
+  windows[${#windows[@]} - 1]=${windows[-1]%..*}..$(utc "$read3")
+  report_runs "read 3" "the $report_canceller runs" "$report_dir/cancellers.json" \
+    --workflow "$report_canceller" --json databaseId,displayTitle,status,conclusion,createdAt
+  summary=$(jq -n --slurpfile ci "$report_dir/ci.json" --slurpfile cancellers "$report_dir/cancellers.json" \
+    --rawfile listed "$report_dir/listed" --argjson read3 "$read3" "$report_program")
+}
+
 report() {
   local since=${1:-} now start end remote summary judged lines line branch runs ids id \
-    created started run_id updated row cause acquisition processing read3 no_cause='' exit=0
+    created started run_id updated row cause acquisition processing read1 read3 pause no_cause='' exit=0
   local -a windows=() latencies=() processings=()
   if ! [[ $since =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
     echo "usage: $0 report <since>, an RFC3339 UTC time such as 2026-11-29T08:00:00Z" >&2
@@ -403,23 +436,26 @@ report() {
 
   report_read "read 1 (the refs of $remote)" "$report_dir/refs" \
     timeout 30 git ls-remote "$remote" refs/heads/main 'refs/heads/gh-readonly-queue/*'
+  read1=$(date -u +%s)
   grep -q $'\trefs/heads/main$' "$report_dir/refs" ||
     report_unknown "read 1 (the refs of $remote) listed no refs/heads/main, so it saw nothing, and every branch the queue holds would count as deleted"
   sed -n 's|^[0-9a-f]*\trefs/heads/||p' "$report_dir/refs" > "$report_dir/listed"
 
   # Read 3's last window ends now, after read 1, so a branch deleted between read 2 and read 1
   # has its canceller run inside it.
-  read3=$(date -u +%s)
-  windows[${#windows[@]} - 1]=${windows[-1]%..*}..$(utc "$read3")
-  report_runs "read 3" "the $report_canceller runs" "$report_dir/cancellers.json" \
-    --workflow "$report_canceller" --json databaseId,displayTitle,conclusion,createdAt
-
-  summary=$(jq -n --slurpfile ci "$report_dir/ci.json" --slurpfile cancellers "$report_dir/cancellers.json" \
-    --rawfile listed "$report_dir/listed" --argjson read3 "$read3" "$report_program")
+  report_read3
+  # A branch deleted just before read 1 has its canceller run created seconds later (3 to 36 s
+  # on 2026-11-29), maybe after read 3: read read 3 again before calling a branch missing.
+  if [ "$(jq '.missing | length' <<<"$summary")" != 0 ]; then
+    pause=$((read1 + 60 - $(date -u +%s)))
+    [ "$pause" -le 0 ] || sleep "$pause"
+    report_read3
+  fi
   judged=$(jq .judged <<<"$summary")
-  jq -r '"deleted \(.deleted)", "judged \(.judged)", "acted \(.acted | length)"' <<<"$summary"
+  jq -r '"deleted \(.deleted)", "judged \(.judged)", (.pending[] | "pending \(.branch): \([.runs[] | "run \(.id) \(.shown)"] | join(", "))"),
+    "acted \(.acted | length)"' <<<"$summary"
   [ "$judged" -gt 0 ] ||
-    report_unknown "no queue branch deleted since $since has runs last updated 600 s or more before read 3, so none can be judged yet"
+    report_unknown "no queue branch deleted since $since can be judged yet: each one's runs were last updated less than 600 s before read 3, or a canceller run of it has not concluded, is younger than 1,800 s, and none of its runs acted"
 
   mapfile -t lines < <(jq -r '.not_acted[] | [.branch, ([.runs[] | "run \(.id) \(.conclusion)"] | join(", ")),
     ([.runs[] | select(.conclusion == "failure") | .id] | join(" "))] | @tsv' <<<"$summary")
@@ -481,7 +517,7 @@ report() {
     echo "max processing $(printf '%s\n' "${processings[@]}" | jq -s max)"
   fi
 
-  if [ "$(jq '.missing | length' <<<"$summary")" = "$judged" ]; then
+  if [ "$(jq '(.missing | length) == .judged and (.pending | length) == 0' <<<"$summary")" = true ]; then
     echo "the delete trigger starts no run: $judged deletions were judged, and no $report_canceller run is titled with any of them"
     exit 1
   fi
