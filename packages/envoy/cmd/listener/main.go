@@ -65,6 +65,9 @@ type listenerDeps struct {
 	// legionAgents is the Legion agent registry the /v1/legion/agents routes serve, or why it is
 	// unavailable. It keeps no cache, so it is in no list of caches.
 	legionAgents *legionAgentRegistry
+	// handoff hands a send or role publish no live session takes to a stopped Legion agent's
+	// daemon (handOffToLegion); nil hands nothing off.
+	handoff *legionHandoff
 	// ciStore is nil on a listener that mounts no GitHub webhook route, the one route that uses it.
 	ciStore *cistore.Store
 	// roleLane is the role lane's own client (bus.ConnectRoleLane), nil in a test that builds the
@@ -195,20 +198,20 @@ func listenerCaches(registry *store.Registry, sessions *session.SessionRegistry,
 // would have removed for its next cycle.
 //
 // A reaper answers no caller, so it holds no request context and reads under context.Background()
-// with roleHolderReadTimeout as its bound, the same bound each read of role delivery's resolution
-// waits.
-func sessionMayBeLive(sessions *session.SessionRegistry, sessionID string) (bool, error) {
-	_, _, err := liveSessionEntry(context.Background(), sessions, sessionID, roleHolderReadTimeout, notGone, sessions.RefreshFromLeader)
+// with roleHolderReadTimeout as its bound, timed on clk, the same bound each read of role
+// delivery's resolution waits.
+func sessionMayBeLive(clk clock.Timeouts, sessions *session.SessionRegistry, sessionID string) (bool, error) {
+	_, _, err := liveSessionEntry(context.Background(), clk, sessions, sessionID, roleHolderReadTimeout, notGone, sessions.RefreshFromLeader)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return false, nil
 	}
 	return true, err
 }
 
-// roleHolderMayBeLive is the role reaper's liveness check (sessionMayBeLive), logging a read that
-// did not answer, on which the claim is kept for the next cycle.
-func roleHolderMayBeLive(logger *logging.Logger, sessions *session.SessionRegistry, sessionID string) bool {
-	live, err := sessionMayBeLive(sessions, sessionID)
+// roleHolderMayBeLive is the role reaper's liveness check (sessionMayBeLive, its bound timed on
+// clk), logging a read that did not answer, on which the claim is kept for the next cycle.
+func roleHolderMayBeLive(logger *logging.Logger, clk clock.Timeouts, sessions *session.SessionRegistry, sessionID string) bool {
+	live, err := sessionMayBeLive(clk, sessions, sessionID)
 	if err != nil {
 		logger.Warn("role claim reaper kept a claim whose holder's session it could not read", slog.String("session_id", sessionID), slog.String("error", err.Error()))
 	}
@@ -373,7 +376,7 @@ func rebuildListenerDependencies(
 	if _, durableErr := startListenerSubscription(client, consumer, handler); durableErr != nil {
 		return errors.Join(err, fmt.Errorf("recreate durable consumer: %w", durableErr))
 	}
-	if boundErr := awaitDurableBound(ctx, client, consumer, durableRebindInterval, durableRebindDeadline); boundErr != nil {
+	if boundErr := awaitDurableBound(ctx, clock.Real(), client, consumer, durableRebindInterval, durableRebindDeadline); boundErr != nil {
 		return errors.Join(err, fmt.Errorf("rebind durable consumer: %w", boundErr))
 	}
 	if rebound != nil {
@@ -418,8 +421,13 @@ const attemptCacheTTL = 5 * time.Minute
 // moment it reads true again, so it never mixes with a transient failure that
 // happens while the client is connected (an unclassified JetStream timeout,
 // say), which keeps retrying under the unbounded path above.
+// It probes once every interval on clk, the real clock in main.go. The next tick is armed only
+// once the work of the one before it is done (clock.Ticker), so a test that moves a
+// clocktest.Fake to each tick it sees armed knows that tick's probe, and the rebuild and probe it
+// may have led to, have returned.
 func runSelfHealthMonitor(
 	ctx context.Context,
+	clk clock.Clock,
 	logger *logging.Logger,
 	probe func() error,
 	isUnrecoverable func(error) bool,
@@ -429,20 +437,23 @@ func runSelfHealthMonitor(
 	interval time.Duration,
 	threshold int,
 ) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+	ticks := clock.NewTicker(clk, interval, false)
+	defer ticks.Stop()
 	failures := 0
 	terminalFailures := 0
 	disconnectedFailures := 0
 	// readsDisconnected classifies every probe result, the one right after a rebuild included, so
 	// the disconnected count is the same run of probes wherever in the loop they fall.
 	readsDisconnected := func() bool { return connected != nil && !connected() }
-	for {
+	// One pass is one tick's work, and the post statement arms the next tick once that work is
+	// done, on every continue as at the end of a pass; a return arms none.
+	for ; ; ticks.Next() {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-ticks.C():
 		}
+		ticks.Took()
 		err := probe()
 		if err != nil {
 			failures++
@@ -914,9 +925,9 @@ const webhookBodyRefusedMetric = "envoy_webhook_body_refused_total"
 // listener (webhook.BodyBudget), so what anonymous senders can make the listener hold before any
 // signature is checked is bounded across every route at once, not per route.
 //
-// Every route publishes through the rename publisher, which costs the Slack and the Ghost Wispr
-// routes nothing: a pair names a GitHub repository, and a subject that is not
-// `notifications.github.<owner>.<name>.…` names none, so those two publish exactly as they did.
+// Every route publishes through the rename publisher, which costs the Slack route nothing: a pair
+// names a GitHub repository, and a subject that is not `notifications.github.<owner>.<name>.…`
+// names none, so the Slack route publishes each envelope once, on its own subject.
 func webhookRoutes(cfg *webhook.WebhookConfig, refused *metrics.Counter) []webhookRoute {
 	bodies := webhook.NewBodyBudget(cfg.BodyBudget, refused)
 	var routes []webhookRoute
@@ -928,11 +939,6 @@ func webhookRoutes(cfg *webhook.WebhookConfig, refused *metrics.Counter) []webho
 	if slack := cfg.Slack; slack != nil {
 		routes = append(routes, webhookRoute{"/webhook/slack", func(publisher webhook.Publisher, _ *cistore.Store) http.Handler {
 			return webhook.SlackHandler(slack.Secret, publisher, bodies)
-		}})
-	}
-	if ghostWispr := cfg.GhostWispr; ghostWispr != nil {
-		routes = append(routes, webhookRoute{"/webhook/ghostwispr", func(publisher webhook.Publisher, _ *cistore.Store) http.Handler {
-			return webhook.GhostWisprHandler(ghostWispr.Secret, publisher, bodies)
 		}})
 	}
 	return routes
@@ -1270,10 +1276,13 @@ func runListener(credentialWait time.Duration) {
 	fanoutUnresponsiveSkips := met.NewCounter("envoy_fanout_unresponsive_skipped_total", "Topic deliveries to a session past the live window that were not made: a push not sent, or an ad-hoc topic send's receipt not waited for; the message is stored for the session either way")
 	// The kept role lanes' outcomes, none labelled by role: a deployment sees unboundedly many
 	// role tokens, and each would be a series of its own for the process's life.
-	roleKeptExpired := met.NewCounter("envoy_role_kept_expired_total", "Kept role copies a walk dropped at the end of their hour, whether or not a session held the role, by who kept them (kept_by: listener or dispatch_outbox) and whether the hour had ended more than an hour before the drop with no walk's claim on the copy (stale)")
+	roleKeptExpired := met.NewCounter("envoy_role_kept_expired_total", "Kept role copies a walk dropped at the end of their hour, whether or not a session held the role, by who kept them (kept_by: listener, Dispatch's delivery of a post through the publish route among them, or dispatch_outbox) and whether the hour had ended more than an hour before the drop with no walk's claim on the copy (stale)")
+	roleKeptExpiredUnaccounted := met.NewCounter("envoy_role_kept_expired_unaccounted_total", "Kept role copies with no sender session and no notice to Dispatch, each logged at ERROR when the walk drops it at the end of its hour, for a refused delivery mode, or at a terminal key conflict")
 	roleDeadLetters := met.NewCounter("envoy_role_dead_letters_total", "Dead letters sent to the sender session of a kept role copy a walk dropped, by result: stored, or refused for good and not sent again")
-	roleKeptExpiryNotices := met.NewCounter("envoy_role_kept_expiry_notices_total", "Expiry notices sent to Dispatch for a kept role copy Dispatch's outbox kept that a walk dropped at the end of its hour, by result: stored, or refused for good and not sent again")
+	roleKeptExpiryNotices := met.NewCounter("envoy_role_kept_expiry_notices_total", "Expiry notices sent to Dispatch for a kept role copy Dispatch answers for that a walk dropped at the end of its hour, for a refused delivery mode, or at a terminal key conflict; by result: stored, or refused for good and not sent again")
 	roleKeptUndecodable := met.NewCounter("envoy_role_kept_undecodable_total", "Kept role copies a walk ended because no read can decode them")
+	roleKeptSweepWalked := met.NewCounter("envoy_role_kept_sweep_walked_total", "Kept role copies the kept-role sweep's walks read, one stream read each, from where its last completed pass left off to the stream's end")
+	roleKeptSweepHoldAge := met.NewGauge("envoy_role_kept_sweep_hold_age_seconds", "Age in seconds, by the listener's clock, of the kept role copy the kept-role sweep's next walk starts at because a role's lane holds it unfinished (copies past its cursor, or a head read that did not answer); 0 when no copy holds the walk. Set by each completed pass")
 	deliveryDuration := met.NewHistogram("envoy_delivery_duration_seconds", "Duration of message delivery attempts", metrics.DefaultBuckets)
 	// The CI summary loop runs only beside the GitHub webhook route (Phase 6b2), so only a listener
 	// that mounts it carries the gauge the loop sets.
@@ -1660,32 +1669,41 @@ func runListener(credentialWait time.Duration) {
 	}
 
 	// Phase 6: Open the role lane and /v1 onto the stores, then bind the durable consumer.
+	// One hand-off serves the three paths that find no session to deliver to: a send's, a role
+	// publish's (both on /v1) and an agent subject's on the bus. An edge listener hands nothing
+	// off, as it reports no wake: its grant may not publish the hand-off subject
+	// (listenerwire.LegionHandoffSubject, natsgrant.Edge), so each of those paths answers there as
+	// it did before the hand-off existed.
+	var handoff *legionHandoff
+	if edge == nil {
+		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents, logger: logger}
+	}
 	deliveryConfig := listenerDeliveryHandlerConfig{
-		client:            client,
-		edge:              edge,
-		forwardRole:       startRoleForward(client),
-		registry:          registry,
-		sessions:          sessions,
-		known:             known,
-		machineID:         cfg.MachineID,
-		dedupeCache:       dedupeCache,
-		attemptCache:      attemptCache,
-		logger:            logger,
-		messagesReceived:  messagesReceived,
-		messagesDelivered: messagesDelivered,
-		messagesNAKed:     messagesNAKed,
-		deliveryDuration:  deliveryDuration,
-		roleKeptExpired:   roleKeptExpired,
-		// The walk's other outcomes beside the drop, and the one publish a walk makes that is
-		// not a forward: a dropped copy's dead letter, stored on its sender's agent subject under
-		// the message id every listener gives it (endKeptCopyWithDeadLetter), or, for a copy
-		// Dispatch's outbox kept, its expiry notice to Dispatch (endKeptCopyWithExpiryNotice).
+		client:                client,
+		edge:                  edge,
+		forwardRole:           startRoleForward(client),
+		registry:              registry,
+		sessions:              sessions,
+		known:                 known,
+		machineID:             cfg.MachineID,
+		dedupeCache:           dedupeCache,
+		attemptCache:          attemptCache,
+		logger:                logger,
+		messagesReceived:      messagesReceived,
+		messagesDelivered:     messagesDelivered,
+		messagesNAKed:         messagesNAKed,
+		deliveryDuration:      deliveryDuration,
+		roleKeptExpired:       roleKeptExpired,
 		roleDeadLetters:       roleDeadLetters,
 		roleKeptExpiryNotices: roleKeptExpiryNotices,
 		roleKeptUndecodable:   roleKeptUndecodable,
+		roleKeptSweepWalked:   roleKeptSweepWalked,
+		roleKeptSweepHoldAge:  roleKeptSweepHoldAge,
 		publishDeadLetter:     client.PublishStoredAs,
 		publishExpiryNotice:   client.PublishKeptCopyExpiry,
 		keepPublish:           client.PublishStoredAck,
+
+		roleKeptExpiredUnaccounted: roleKeptExpiredUnaccounted,
 
 		fanoutUnresponsiveSkips: fanoutUnresponsiveSkips,
 
@@ -1702,6 +1720,10 @@ func runListener(credentialWait time.Duration) {
 		// tell a lane this listener is draining already (roleKeepGuards, role_keep.go). Every
 		// handler and route built from this one value shares it, as they share the set above.
 		roleKeepDrains: newRoleKeepGuards(),
+		handoff:        handoff,
+		// One agent-subject hand-off's bound, well inside the durable's ack wait
+		// (legionHandoffGiveUpWindow).
+		handoffGiveUpWindow: legionHandoffGiveUpWindow,
 		// The listener's one clock for a kept copy's hour: the keep's answer, and the
 		// handovers the claim route, the keep, the registration and the sweep start
 		// (role_keep.go).
@@ -1746,12 +1768,7 @@ func runListener(credentialWait time.Duration) {
 	// consumer the listener's own delete had not reached, and with it the only record of where
 	// that session's delivery stopped (inactiveThresholdFor, bus.ConnectSessionConsumers).
 	inactiveThreshold := inactiveThresholdFor(sessions, sessionReapInterval, sessionConsumerSweepInterval)
-	delivery, err := startSessionDelivery(cfg, inactiveThreshold, client, logger, edge, start)
-	if err != nil {
-		start.stepFailed(logger, "session consumer connection failed: every session is delivered through a consumer of its own", err, os.LookupEnv)
-		client.Conn.Close()
-		os.Exit(1)
-	}
+	delivery, _ := openSessionDelivery(cfg, inactiveThreshold, client, logger, edge, start, os.LookupEnv, os.Exit)
 	// The answer to whether a takeover pass may run here is the session delivery's, which
 	// remembers a refusal for its episode (sessionDelivery.holdsConsumerGrant). The configuration
 	// and each copy made of it already hold the answer this sets.
@@ -1832,6 +1849,7 @@ func runListener(credentialWait time.Duration) {
 		sessions:     sessions,
 		known:        known,
 		legionAgents: legionAgents,
+		handoff:      handoff,
 		ciStore:      ciStore,
 		caches:       caches,
 		consumer:     consumer,
@@ -1856,7 +1874,7 @@ func runListener(credentialWait time.Duration) {
 	// A durable refused here is not retried either. The bind is the only refusal when the check
 	// after the connect could not read the durable (logged at WARN above), and it also catches a
 	// durable made refusable since that check.
-	bind, err := bindListenerDurable(stopping, client, consumer, jetStreamDeliveryHandler(deliveryConfig), logger, durableBindInterval, durableBindDeadline)
+	bind, err := bindListenerDurable(stopping, clock.Real(), client, consumer, jetStreamDeliveryHandler(deliveryConfig), logger, durableBindInterval, durableBindDeadline)
 	// A start the bind ends shuts down in order: /v1 and the role lane already serve, and no
 	// background loop has started yet. shutdownListener exits, so nothing below runs on an error.
 	if err != nil {
@@ -1915,8 +1933,8 @@ func runListener(credentialWait time.Duration) {
 	// period moves when a gone holder's role is freed and nothing else.
 	kvLoopsCtx, kvLoopsCancel := context.WithCancel(context.Background())
 	kvLoopsDone := []<-chan struct{}{
-		registry.StartReaper(kvLoopsCtx, func(sessionID string) (bool, error) { return sessionMayBeLive(sessions, sessionID) }, 5*time.Minute, store.InterestReapGrace),
-		registry.StartRoleClaimReaper(kvLoopsCtx, func(sessionID string) bool { return roleHolderMayBeLive(logger, sessions, sessionID) }, roleClaimReapInterval, sessionLive, sessionLive),
+		registry.StartReaper(kvLoopsCtx, func(sessionID string) (bool, error) { return sessionMayBeLive(clock.Real(), sessions, sessionID) }, 5*time.Minute, store.InterestReapGrace),
+		registry.StartRoleClaimReaper(kvLoopsCtx, func(sessionID string) bool { return roleHolderMayBeLive(logger, clock.Real(), sessions, sessionID) }, roleClaimReapInterval, sessionLive, sessionLive),
 		// The session reaper is the one loop that deletes a session's record, and the one place
 		// the bucket's maximum age is settled while the listener runs (session.ReapSessions). It
 		// deletes the session consumer of each record it deletes, so the stream holds a consumer
@@ -1942,7 +1960,7 @@ func runListener(credentialWait time.Duration) {
 		}),
 	}
 
-	// Phase 6b0: Walk every kept role lane on the stream. A handover of a role's kept lane runs in a
+	// Phase 6b0: Walk the kept role lanes on the stream. A handover of a role's kept lane runs in a
 	// goroutine of the process that started it, and only a claim the claim route grants, that
 	// route's refresh of a claimant that was not live, a keep or a registration that makes a holder
 	// live again starts one, so a listener restarted or replaced mid-handover leaves the copies
@@ -1953,10 +1971,12 @@ func runListener(credentialWait time.Duration) {
 	// them, on the reapers' cadence and under their context, with its first pass inside its first
 	// interval, at the phase its pod name gives it (sweepPhaseSeed), so the shared listeners'
 	// passes stay apart however their restarts line up.
-	// It costs one stream read a pass while no role has a kept lane (startKeptRoleSweep,
-	// role_keep_sweep.go), and its cadence is the interval the repeated wake report is named by
-	// (roleWakeInterval). An edge listener runs none, since its grant writes no kept lane: the
-	// shared listeners' sweeps hand over the lanes of roles held at the edge too.
+	// Each pass walks the kept copies from where its last completed pass left off, about the last
+	// hour, and reads the head of each lane it finds there; the first pass of the process walks
+	// every kept copy the stream holds (startKeptRoleSweep, role_keep_sweep.go). Its cadence is the
+	// interval the repeated wake report is named by (roleWakeInterval). An edge listener runs none,
+	// since its grant writes no kept lane: the shared listeners' sweeps hand over the lanes of roles
+	// held at the edge too.
 	kvLoopsDone = append(kvLoopsDone, startKeptRoleSweep(kvLoopsCtx, deliveryConfig, roleWakeInterval,
 		sweepPhase(sweepPhaseSeed("kept role sweep"), roleWakeInterval)))
 
@@ -2049,6 +2069,7 @@ func runListener(credentialWait time.Duration) {
 		defer close(monitorDone)
 		runSelfHealthMonitor(
 			monitorCtx,
+			clock.Real(),
 			logger,
 			func() error {
 				return checkSelfHealth(caches, lane.client, probeDurable)
@@ -2092,6 +2113,19 @@ func runListener(credentialWait time.Duration) {
 	})
 }
 
+// openSessionDelivery opens the session-consumer connection. If it fails, it logs the error,
+// closes the main connection, and calls exit(1). An error returns only if exit returns,
+// so a test can drive the start clock and check the whole failure path without exiting.
+func openSessionDelivery(cfg config.Service, inactiveThreshold time.Duration, client *bus.Client, logger *logging.Logger, edge *edgeGrant, start *natsStart, lookup func(string) (string, bool), exit func(int)) (*sessionDelivery, error) {
+	delivery, err := startSessionDelivery(cfg, inactiveThreshold, client, logger, edge, start)
+	if err != nil {
+		start.stepFailed(logger, "session consumer connection failed: every session is delivered through a consumer of its own", err, lookup)
+		client.Conn.Close()
+		exit(1)
+	}
+	return delivery, err
+}
+
 // startSweep runs pass at each instant whose time since the epoch, less phase, is a whole number
 // of intervals (untilPhase), which is the loop every backstop sweep of the listener runs: the kept
 // role lanes' (startKeptRoleSweep) and the session consumers' (startSessionConsumerSweep). phase,
@@ -2104,18 +2138,20 @@ func runListener(credentialWait time.Duration) {
 // and waits for a pass in flight (listenerLoops.kvLoopsDone); a shutdown between passes runs no
 // other. A pass that is still running when ctx ends is not cut short by this loop: each pass
 // watches ctx itself and the shutdown waits for it, so a sweep ends between two of its own calls
-// rather than inside one.
-func startSweep(ctx context.Context, interval, phase time.Duration, pass func(context.Context)) <-chan struct{} {
+// rather than inside one. It reads the time and waits for each instant on clk, the real clock in
+// production and a fake a test moves past each instant (startKeptRoleSweep passes cfg.clk, the
+// clock its configuration's bounds and pauses run on).
+func startSweep(ctx context.Context, clk clock.Clock, interval, phase time.Duration, pass func(context.Context)) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		for {
-			wait := time.NewTimer(untilPhase(time.Now(), interval, phase))
+			wait := clk.NewTimer(untilPhase(clk.Now(), interval, phase))
 			select {
 			case <-ctx.Done():
 				wait.Stop()
 				return
-			case <-wait.C:
+			case <-wait.C():
 			}
 			pass(ctx)
 		}

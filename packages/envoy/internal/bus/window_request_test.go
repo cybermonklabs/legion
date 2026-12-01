@@ -96,6 +96,7 @@ func TestARequestIsAnsweredByTheStreamsAcknowledgementAlone(t *testing.T) {
 // row waits for it through the shared wait, so how long after the deadline the answer comes is the
 // machine's load and no verdict of the row's.
 func TestARequestNobodyAnswersIsNotAcknowledgedWithinItsTimeout(t *testing.T) {
+	t.Parallel()
 	const timeout = 300 * time.Millisecond
 	armed := make(chan time.Time, 1)
 	_, _, client := requestClient(t, bus.WithRequestExpiry(func(deadline time.Time) (<-chan time.Time, func()) {
@@ -281,6 +282,7 @@ func TestARequestToASubjectNATSRefusesIsRefusedAtOnce(t *testing.T) {
 // can answer it: a request that waited for its timeout instead would wait until the shared wait
 // gives up, which fails the row naming the answer it waited for.
 func TestARequestAFullStreamRefusesIsAnsweredByThatRefusalAtOnce(t *testing.T) {
+	t.Parallel()
 	const (
 		limit = 16 << 10
 		// timeout is the outbox's own wait for a role forward's answer (roleForwardAckTimeout).
@@ -339,6 +341,7 @@ func TestManyRequestsInFlightOnOneWindowEachTakeTheirOwnAnswer(t *testing.T) {
 // flush, ErrUnavailable when the flush runs out of time on a connection that stays connected (a
 // silent server), and ErrUnavailable once the connection is lost.
 func TestProbeAnswersWhetherTheWindowsConnectionStillAnswers(t *testing.T) {
+	t.Parallel()
 	server, _, client := requestClient(t)
 	window := client.WindowUntil(nil)
 
@@ -372,14 +375,18 @@ func TestProbeAnswersWhetherTheWindowsConnectionStillAnswers(t *testing.T) {
 // A window with a deadline (WindowUntil) writes nothing at or past it. Its first send, made while
 // the client has no connection, waits for one only until the deadline, 200 ms on, and answers
 // ErrWindowDeadline then, though the window's wait for a connection is otherwise 5 s. The client's
-// windows run on a fake clock the row moves (WithWindowClock). The row reads the send's wait for a
-// connection armed on it (AwaitArmed) and requires it armed for the deadline: a wait armed for its
-// 5 s is armed all the same, so AwaitArmed returns it at once and that check fails the row then.
-// The row then moves the fake to the deadline, which ends the wait. The server starts again only
-// once that send has answered, so the connection cannot come back before the deadline. The stream
-// holds nothing it sent once the client is connected again. A window pinned to a live connection
-// answers a send past its deadline the same way, at once.
+// windows run on a fake clock the row moves (WithWindowClock). The row waits for the send's wait
+// for a connection to be armed on it (Armed) and requires it armed for the deadline: a wait armed
+// for its 5 s is armed all the same, so the row's wait ends at once and that check fails the row
+// then. Before each reading of the clock the row's wait reads the send's answer: a send that has
+// returned arms no wait, so the row fails at once and prints that answer, where a wait on the
+// clock alone would run on until testwait gives up near the test binary's deadline, naming the
+// wait and not the answer. The row then moves the fake to the deadline, which ends the wait. The
+// server starts again only once that send has answered, so the connection cannot come back before
+// the deadline. The stream holds nothing it sent once the client is connected again. A window
+// pinned to a live connection answers a send past its deadline the same way, at once.
 func TestAWindowSendsNothingPastItsDeadline(t *testing.T) {
+	t.Parallel()
 	windows := clocktest.New(time.Now())
 	server, _, client := requestClient(t, bus.WithWindowClock(windows))
 	subject := contracts.LegacyAgentSubject("ses_window_deadline")
@@ -397,7 +404,16 @@ func TestAWindowSendsNothingPastItsDeadline(t *testing.T) {
 	// its own while the row moves the window clock.
 	sent := make(chan (<-chan error), 1)
 	go func() { sent <- window.PublishAsync(item) }()
-	if armed := windows.AwaitArmed(t, "the send's wait for a connection", 1); !armed[0].Equal(deadline) {
+	armed := testwait.Until(t, "the send's wait for a connection to be armed on the window clock (the last read is the deadlines armed on it)", func() ([]time.Time, bool) {
+		select {
+		case outcome := <-sent:
+			t.Fatalf("the send returned before it armed its wait for a connection on the window clock, and answered %v", answerOf(t, outcome))
+		default:
+		}
+		armed := windows.Armed()
+		return armed, len(armed) >= 1
+	})
+	if !armed[0].Equal(deadline) {
 		t.Fatalf("the send's wait for a connection ends at %v on the window clock, want the window's deadline %v", armed, deadline)
 	}
 	windows.Set(deadline)

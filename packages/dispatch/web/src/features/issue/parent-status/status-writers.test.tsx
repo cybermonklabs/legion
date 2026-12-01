@@ -15,6 +15,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock, tick } from "../../../__tests__/fake-clock";
+import { pick } from "../../../__tests__/list-picks";
 import { answerRequests } from "../../../__tests__/network";
 import { decisionsAndReadMarkHandlers } from "../../../__tests__/proof-document";
 import { answerIssuePatches } from "../../../__tests__/send-answers";
@@ -34,7 +35,7 @@ import { HeaderSlot } from "../../issue-page/slots/header";
 import { issueStatuses } from "../../project/board-model";
 import { IssueBoard } from "../../project/IssueBoard";
 import { IssuesTable } from "../../project/IssuesTable";
-import { parseIssuePath } from "../../refs/routes";
+import { parseIssuePath } from "../../refs/page-routes";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../../shell/keymap";
 import { IssueHeader } from "../IssueHeader";
@@ -95,6 +96,8 @@ const issue: IssueDetails = {
   resolved_repo: null,
   status: "in_progress",
   priority: null,
+  priority_from: null,
+  resolved_priority: null,
   rank: "U",
   title: "Parent with a child in work",
   updated_at: "2026-09-09T00:00:00Z",
@@ -156,7 +159,7 @@ async function expectDryRunFirst(
 function Header({ shown }: { shown: IssueDetails }): ReactNode {
   // The issue page pushes the scope its palette rows are offered under.
   useKeymapScope("issue");
-  const priorityWrite = useIssuePriority(shown.key, issuePriority(shown.priority));
+  const priorityWrite = useIssuePriority(shown.key, issuePriority(shown));
   return (
     <IssueHeader
       documentArtifact={undefined}
@@ -599,7 +602,9 @@ describe("every status writer of the page asks", () => {
     ]);
     try {
       await user.click(await screen.findByRole("checkbox", { name: "Select CORE-3" }));
-      await user.selectOptions(screen.getByRole("combobox", { name: "Move to epic" }), "CORE-9");
+      // The selection bar's Move to epic is the shared single pick, which names each epic by its
+      // title, and Move commits the pick (INFRA-3135's R3).
+      await pick(user, "Move to epic", "Platform");
       await user.click(screen.getByRole("button", { name: "Move" }));
       await expectDryRunFirst(writes, "CORE-9", "in_progress", { include_parent: true });
     } finally {
@@ -622,10 +627,8 @@ describe("every status writer of the page asks", () => {
       const heading = (await screen.findByRole("link", { name: "CORE-1 · Source" })).closest("tr");
       if (heading === null) throw new Error("The source epic has no heading row");
       await user.click(within(heading).getByRole("button", { name: "Epic actions ▾" }));
-      await user.selectOptions(
-        screen.getByRole("combobox", { name: "Merge into another epic" }),
-        "CORE-2"
-      );
+      // The shared single pick, which names each epic by its title (INFRA-3135's R3).
+      await pick(user, "Merge into another epic", "Target");
       await user.click(screen.getByRole("button", { name: "Merge…" }));
       await expectDryRunFirst(writes, "CORE-2", "in_progress", { include_parent: true });
     } finally {

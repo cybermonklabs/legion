@@ -1,0 +1,99 @@
+package cistore
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
+)
+
+// A listener with the GitHub webhook route opens the CI store under its hub grant
+// (natsgrant.WebhookListener), and the held line of a stuck head names what holds it, read whole:
+// every read the line makes is one that grant holds. A read the grant refuses waits out its request
+// and leaves a WARN from the row with record_unread, which this row fails.
+func TestTheHeldLineUnderTheWebhookListenersGrantNamesWhatHoldsTheHead(t *testing.T) {
+	storeSeed, storePublic := testnats.User(t)
+	adminSeed, adminPublic := testnats.User(t)
+	listener := natsgrant.WebhookListener("cistore-grant")
+	dispatch := natsgrant.Dispatch("cistore-grant-dispatch")
+	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
+		testnats.StaticUser{NKey: storePublic, Publish: listener.Publish, Subscribe: listener.Subscribe},
+		testnats.StaticUser{NKey: adminPublic, Publish: dispatch.Publish, Subscribe: dispatch.Subscribe},
+	), []string{"-js"}, false)
+
+	// Dispatch's user makes the bucket, as a hub's buckets are made before a listener starts. Each
+	// connect tries until the server answers, within the binary's deadline (testnats.AwaitConnectSeed).
+	admin, err := testnats.AwaitConnectSeed(t, uri, adminSeed)
+	if err != nil {
+		t.Fatalf("connect as Dispatch's user: %v", err)
+	}
+	t.Cleanup(admin.Close)
+	js, err := admin.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("Dispatch's user's JetStream: %v", err)
+	}
+	if _, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.CIStateBucket, Storage: natsgo.FileStorage, TTL: time.Hour}); err != nil {
+		t.Fatalf("Dispatch's user makes the CI bucket: %v", err)
+	}
+
+	conn, err := testnats.AwaitConnectSeed(t, uri, storeSeed)
+	if err != nil {
+		t.Fatalf("connect as the webhook listener's user: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	s, err := Open(t.Context(), conn, logging.New("test"), WithReplicas(1), WithTTL(time.Hour))
+	if err != nil {
+		t.Fatalf("open the CI store under the webhook listener's grant: %v", err)
+	}
+	t.Cleanup(s.StopWatch)
+	// The expiry sweep's read of the bucket's MaxAge is a STREAM.INFO the grant holds.
+	if err := s.learnMaxAge(); err != nil {
+		t.Fatalf("read the bucket's MaxAge under the webhook listener's grant: %v", err)
+	}
+	if got := s.maxAge.Load(); got != time.Hour.Milliseconds() {
+		t.Fatalf("the store read a MaxAge of %d ms, want the bucket's hour", got)
+	}
+
+	h := head{owner: "example-org", repo: "example-repo", number: "80", sha: "dddddddddddddddddddddddddddddddddddddddd"}
+	if err := recordCheck(s, h.owner, h.repo, h.number, h.sha, "build", "904", "https://example.test/904", "in_progress", "", "2026-11-22T00:05:00Z"); err != nil {
+		t.Fatalf("record the running check: %v", err)
+	}
+	quiet := time.Now().Add(-heldAfter - time.Minute).UnixMilli()
+	if _, _, err := s.casState(h.key(), func(st *State) (bool, error) {
+		st.LastEventAt = quiet
+		return true, nil
+	}); err != nil {
+		t.Fatalf("set the head's last event past heldAfter: %v", err)
+	}
+	testwait.Until(t, "the copy's row of the quiet head", func() (cachedRecord, bool) {
+		row, ok := s.cached(h.key())
+		return row, ok && row.LastEventAt == quiet
+	})
+
+	logs := &logtest.Buffer{}
+	runSummaryTick(s, &recPub{}, time.Second, logging.NewWithWriter("test", logs))
+	lines := heldLines(logs)
+	if len(lines) != 1 {
+		t.Fatalf("logged %d held lines, want one:\n%s", len(lines), logs.String())
+	}
+	var line struct {
+		SHA          string   `json:"sha"`
+		Running      []string `json:"running"`
+		RecordUnread string   `json:"record_unread"`
+	}
+	if err := json.Unmarshal([]byte(lines[0]), &line); err != nil {
+		t.Fatalf("decode the held line %q: %v", lines[0], err)
+	}
+	if line.SHA != h.sha || line.RecordUnread != "" || strings.Join(line.Running, ",") != "build:in_progress" {
+		t.Fatalf("the held line is %s, want one read whole for %s naming build:in_progress", lines[0], h.sha)
+	}
+}

@@ -347,7 +347,11 @@ func stateCarryingTheRestOfTheShape(t *testing.T) State {
 			}}},
 		},
 		LastPause: &last,
-		Settings:  SettingsOf(apifixture.LoadSettings(t, shapeSettingsFile)),
+		// The file defines one role of the deployment and one type of its own, so the body carries
+		// every field of `settings.roles` and `settings.role_types`. The loader reads no role's
+		// prompt file (boot does, config.ReadRolePrompt), so none is written.
+		Settings: SettingsOf(apifixture.LoadSettings(t, shapeSettingsFile+
+			"roles: {checker: {type: testing, prompt_file: checker.md, model: checker-model, github_app: review}}\nrole_types: [security]\n")),
 	}
 }
 
@@ -627,13 +631,15 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 		}}},
 		// The controller registration golden's own value (TestControllerRegisterResponseGolden),
 		// and richer than it in the same way: this body carries the session the daemon's own
-		// controller's new session replaces.
+		// controller's new session replaces, beside the project's watched workflows
+		// (watchedWorkflowsContract) the golden carries too.
 		AnswerRegisterController: {roots: typesOf(ControllerRegisterResponse{}), bodies: []any{ControllerRegisterResponse{
-			ClaimToken: "legion-legion-controller",
-			Role:       claim.RoleController,
-			Generation: 2,
-			Secret:     "Q29udHJvbGxlZEJ5TGVnaW9u",
-			Replaces:   "ses_controller_before",
+			ClaimToken:       "legion-legion-controller",
+			Role:             claim.RoleController,
+			Generation:       2,
+			Secret:           "Q29udHJvbGxlZEJ5TGVnaW9u",
+			Replaces:         "ses_controller_before",
+			WatchedWorkflows: goldenWatchedWorkflows,
 		}}},
 		// 204 and nothing after the headers. The four routes write the status themselves
 		// (claims.go's ready, exit and activity, update.go's ready-for-update), and this

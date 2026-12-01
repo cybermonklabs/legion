@@ -12,7 +12,6 @@ package textcheck
 //ci:reads packages/contracts/.changes/unreleased/pr2989-Added-20261108-074056.yaml shippedText reads that one fragment under ../../../..
 //ci:reads packages/pi-legion/.changes/unreleased/pr2989-Changed-20261108-074108.yaml shippedText reads that one fragment under ../../../..
 //ci:reads packages/claude-envoy/.changes/unreleased/pr2989-Changed-20261108-074111.yaml shippedText reads that one fragment under ../../../..
-//ci:reads skills/legion-controller/references/admission.md shippedText reads it under ../../../..
 
 import (
 	"errors"
@@ -122,8 +121,10 @@ var waitingLineContractTexts = []string{
 	"packages/claude-envoy/.changes/unreleased/pr2989-Changed-20261108-074111.yaml",
 }
 
-// The shipped texts outside packages/daemon that internal/workflow's band list names: the files
-// that state where the line puts an issue whose work came back. The list is written out here
+// Four of the five files outside packages/daemon that state where the line puts an issue whose
+// work came back, as internal/workflow's band test names them. The fifth,
+// skills/legion-controller/references/admission.md, is in neither list because no unit test reads
+// the words of a skill (INFRA-5720). The list is written out here
 // rather than read from that test, which this file may not import, and it is what the committed
 // copy is held to: a section deleted there would otherwise take that file's coverage with it,
 // since the product half reads the sections and no longer the files. It is also what the ban
@@ -132,7 +133,6 @@ var waitingLineBandTexts = []string{
 	runningLegionGuide,
 	"docs/site/src/content/docs/legion/troubleshooting.md",
 	"packages/contracts/src/legion-api.ts",
-	"skills/legion-controller/references/admission.md",
 	"docs/site/src/content/docs/legion/concepts.md",
 }
 
@@ -239,7 +239,7 @@ func contractWindowsShownAsWritten(named *regexp.Regexp, name, text string) erro
 func TestTheWaitingLineWordsExtractIsWhatTheShippedTextsSay(t *testing.T) {
 	sections := waitingLineWordsSections(t)
 	for _, section := range sections {
-		if err := passageHeld(section.path, shippedText(t, section.path), section.body, onOneLine); err != nil {
+		if err := passageHeld(section.path, shippedText(t, section.path), section.body, oneMarkerOnOneLine); err != nil {
 			t.Errorf("%s no longer carries the quotation %s is holding internal/workflow's check "+
 				"to (%v):\n  %s\nquote the file as it reads now, on one line, or take out the comment the "+
 				"failure names, in the same commit as the edit that moved it", section.path,
@@ -398,7 +398,7 @@ var errClaimsAPosition = errors.New("a wording that claims a position in the wai
 // (visibleMarkdown), where a person reads a phrase a comment splits as whole.
 func positionClaimsIn(name, text string) error {
 	says := func(reading string) error {
-		lower := strings.ToLower(onOneLine(reading))
+		lower := strings.ToLower(onOneLine(reading, false))
 		var said []error
 		for _, phrase := range positionClaims {
 			if strings.Contains(lower, phrase) {
@@ -506,20 +506,32 @@ func shippedText(t *testing.T, name string) string {
 // is the same wording, and a read that left the markers in would see `work came // back` and
 // report a true text as false. It is that test's rule written again, for the same reason its
 // parse of the copy is: this file may not import the package that keeps it.
-func onOneLine(text string) string {
+//
+// every takes off each marker a line opens with, and the whitespace after each, rather than one:
+// the operator guides' tests read a file whose comments stand in two columns, each opened by a
+// `#` (deploy/kubernetes/daemon/legion.yaml.example), so a line of its second column opens with
+// two.
+func onOneLine(text string, every bool) string {
 	var words []string
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimLeft(line, " \t")
-		for _, marker := range []string{"//", "*", "#"} {
-			if rest, found := strings.CutPrefix(line, marker); found {
-				line = rest
-				break
+		for cut := true; cut; {
+			cut = false
+			for _, marker := range []string{"//", "*", "#"} {
+				if rest, found := strings.CutPrefix(line, marker); found {
+					line, cut = strings.TrimLeft(rest, " \t"), every
+					break
+				}
 			}
 		}
 		words = append(words, strings.Fields(line)...)
 	}
 	return strings.Join(words, " ")
 }
+
+// oneMarkerOnOneLine is onOneLine with one marker taken off each line, the form internal/workflow's
+// check reads, as a passage's form (passageHeld).
+func oneMarkerOnOneLine(text string) string { return onOneLine(text, false) }
 
 // renderQuotedTexts writes sections the way a copy carries them, so a failure above prints what
 // the texts yield and the fix is a paste.
@@ -592,7 +604,7 @@ func TestAWaitingLineTextIsHeldWhereAReaderSeesIt(t *testing.T) {
 	const sample = "  waiting line: 2\n    WIDGETS-14 1 of 2, returned: Its work came back."
 	const mention = "A daemon older than contract 58 serves no `waitingLine`, so that count reads 0."
 	filler := strings.Repeat("A sentence that names nothing. ", 10)
-	quotation := func(name, text string) error { return passageHeld(name, text, waitingLineBand, onOneLine) }
+	quotation := func(name, text string) error { return passageHeld(name, text, waitingLineBand, oneMarkerOnOneLine) }
 	fencedSample := func(name, text string) error { return passageHeld(name, text, sample, verbatim) }
 	windows := func(name, text string) error { return contractWindowsShownAsWritten(named, name, text) }
 	for _, text := range []struct {

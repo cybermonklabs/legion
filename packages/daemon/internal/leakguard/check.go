@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/programfile"
+
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
@@ -293,9 +295,9 @@ func copyBase(base, fallback string) (string, error) {
 
 // privateCopy writes the four files h holds into a new directory under copyBase's answer of base
 // and fallback, and answers that directory. The directory is made 0700 (os.MkdirTemp), and each
-// file is created anew (writeCopyFile): the launcher, which the guard runs, 0500, and the three it
-// only reads 0400. A failure removes what it made as sharedRun.remove removes the copy, following
-// no link and waiting on no fifo (rolefile.RemoveTree).
+// file is created anew (programfile.Write): the launcher, which the guard runs, 0500, and the
+// three it only reads 0400. A failure removes what it made as sharedRun.remove removes the copy,
+// following no link and waiting on no fifo (rolefile.RemoveTree).
 func (h heldCheck) privateCopy(base, fallback string) (string, error) {
 	under, err := copyBase(base, fallback)
 	if err != nil {
@@ -310,37 +312,15 @@ func (h heldCheck) privateCopy(base, fallback string) (string, error) {
 		if name == checkName {
 			mode = 0o500
 		}
-		if err := writeCopyFile(filepath.Join(dir, name), h.files[name], mode); err != nil {
+		// The guard runs this copy's launcher, so programfile.Write writes each file, of mode
+		// exactly. os.O_EXCL and syscall.O_NOFOLLOW: nothing already at the path, a link included,
+		// is opened or written through.
+		if err := programfile.Write(filepath.Join(dir, name), os.O_EXCL|syscall.O_NOFOLLOW, mode, bytes.NewReader(h.files[name])); err != nil {
 			_ = rolefile.RemoveTree(dir)
 			return "", fmt.Errorf("%s: %w", name, err)
 		}
 	}
 	return dir, nil
-}
-
-// writeCopyFile writes body to path as a new file of mode exactly: O_EXCL and O_NOFOLLOW, so
-// nothing already at path, a link included, is opened or written through, and the mode set again
-// on the open file, since the umask may have taken bits off the create's. syscall.ForkLock is held
-// for reading while the file is open for writing, which keeps every fork of this process out of
-// that span: a child forked then would hold the write descriptor until its own exec closed it, and
-// the kernel refuses to exec a file open for writing (ETXTBSY), which the launcher is the moment
-// this answers.
-func writeCopyFile(path string, body []byte, mode os.FileMode) error {
-	syscall.ForkLock.RLock()
-	defer syscall.ForkLock.RUnlock()
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, mode)
-	if err != nil {
-		return err
-	}
-	if err := file.Chmod(mode); err != nil {
-		_ = file.Close()
-		return err
-	}
-	if _, err := file.Write(body); err != nil {
-		_ = file.Close()
-		return err
-	}
-	return file.Close()
 }
 
 // found is path, once it is absolute and an executable regular file is there: a name taken from a
@@ -412,7 +392,8 @@ func modeArgv(path, mode string, args ...string) []string {
 // repository's visibility (gh's REST read; where that is refused for a rate limit, gh's GraphQL
 // read and git's ls-remote; where gh failed on its connection, gh's token answer, curl's REST read
 // and git's ls-remote; and where `legion gh` refuses it for an owner the project does not serve,
-// git's ls-remote), or a git command a push's records are read with.
+// git's ls-remote), a read of what a push's destination holds, or a git command a push's records
+// are read with.
 type child struct {
 	// argv is the command and its arguments, argv[0] naming the program.
 	argv []string
@@ -424,9 +405,9 @@ type child struct {
 	// child which of that base's entries the child keeps, each read as its name and its value,
 	// which Guard.env splits once. It is made from the whole base because what one entry may keep
 	// can depend on another, as ALL_PROXY does on what HTTPS_PROXY names (TokenChildKeeps). The
-	// guard's own names and env go on top either way. Nil keeps the whole base, which is what
-	// every child keeps but the visibility read made with no credential (Guard.lsRemote) and the
-	// read through curl (Guard.CurlGet).
+	// guard's own names and env go on top either way. Nil keeps the whole base. The anonymous
+	// visibility read (Guard.lsRemote) uses lsRemoteInherits, the curl read (Guard.CurlGet) uses
+	// TokenChildKeeps, and the destination read (Guard.advertised) uses heldReadInherits.
 	inherit func(base []string) func(name, value string) bool
 	// stdin is the child's standard input, nil for none.
 	stdin io.Reader

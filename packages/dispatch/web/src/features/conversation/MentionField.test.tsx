@@ -1,16 +1,12 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import {
-  DISPATCH_WRITING_BOXES,
-  type DispatchWritingBoxRow,
-  dispatchWritingBox,
-} from "@legion/contracts";
+import { type DispatchWritingBoxRow, dispatchWritingBox } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: the keys of an IME composition, which user-event has no form for
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import {
   architectureTree,
   issueCollaborators,
@@ -127,10 +123,9 @@ test("an open picker leaves a composition's Enter and Escape to the host", async
     await screen.findByRole("option", PLANNER_ROW);
     keys.fromField.length = 0;
     keys.fromWindow.length = 0;
-    // user-event has no form for this: it cannot mark a key as an IME composition.
-    fireEvent.keyDown(field, { isComposing: true, key: "Enter" });
-    fireEvent.keyDown(field, { isComposing: true, key: "Escape" });
-    fireEvent.keyDown(field, { isComposing: false, key: "Enter", keyCode: 229 });
+    pressInputMethodKey(field, "Enter", COMPOSING);
+    pressInputMethodKey(field, "Escape", COMPOSING);
+    pressInputMethodKey(field, "Enter", KEY_CODE_229);
     expect(field.value).toBe("@");
     expect(screen.getByRole("option", PLANNER_ROW)).toBeInTheDocument();
     expect(keys.fromField).toEqual(["Enter", "Escape", "Enter"]);
@@ -240,17 +235,5 @@ test("a door opens in a link's address, and a party picked there is its bare add
     await waitFor(() => expect(field.value).toBe("[the plan](dispatch://agent/planner-session"));
   } finally {
     restore();
-  }
-});
-
-// R9: the words under a box are its row's, so the list and the box cannot drift apart.
-test("the box shows the hint of the row it was mounted with", async () => {
-  for (const row of DISPATCH_WRITING_BOXES.filter((one) => one.covered)) {
-    const { restore } = renderField(row);
-    try {
-      expect(screen.getByText(row.hint)).toBeTruthy();
-    } finally {
-      restore();
-    }
   }
 });

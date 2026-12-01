@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -19,7 +20,7 @@ import (
 )
 
 // A parent's move into awaiting_children drops the merge forward its record holds (awaitChildren),
-// and names it to the role it was asked of only while it is the open ask of the head (openAsk)
+// and names it to the role it was asked of only while it is the open ask of the head (record.OpenMergeForward)
 // and not withdrawn: an ask that landed, an ask on a pull request that is closed, and an ask the
 // implementer was told is no longer its work (record.MergeForward.Withdrawn, withdrawUnowed) are
 // dropped with no message. Otherwise the implementer, told on the move out of implementing to
@@ -125,7 +126,7 @@ func TestAMergeForwardNobodyOwesIsDroppedByAWaitOnChildrenUnnamed(t *testing.T) 
 					want = []string{dropped.RoleMessageBody("LEGION-208")}
 				}
 			}
-			if told := childrenRoleMessages(t, pool)[messages:]; !reflect.DeepEqual(told, want) {
+			if told := childrenRoleMessages(t, pool)[messages:]; !slices.Equal(told, want) {
 				t.Errorf("the role messages the stop sent are %q, want %q", told, want)
 			}
 			ended := cwPhaseEnded(t, pool, "LEGION-208")[ends:]

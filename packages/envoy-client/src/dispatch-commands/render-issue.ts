@@ -32,7 +32,7 @@ import { humanEditHead } from "../human-edit";
 import { LEFT_OUT, leftOutAt, orLeftOut, type ReadCut } from "./as-of";
 import { approvalLine, documentListLines } from "./document-targets";
 import { linkFor } from "./links";
-import { edgeLine, graphSectionLines } from "./render-graph";
+import { edgeLine, graphSectionLines, inboundWords } from "./render-graph";
 
 /** The Components line of an issue read: the effective set with where it came from. At a cut
  *  (`asOf`) the set is left out: it is read from the component model now. */
@@ -313,6 +313,26 @@ export function progressText(progress: IssueProgress | undefined, sep: string): 
   return parts.join(sep);
 }
 
+/**
+ * The priority an issue works at, as every line of the command that prints one writes it:
+ * `P0 (from ACME-1)` where the issue has none of its own and takes it from the nearest issue above
+ * it that has one (`priority_from`), `P2` where it is the issue's own, and undefined where the
+ * issue resolves none. From a Dispatch release that sends no `resolved_priority`, the line prints
+ * the issue's own `priority`, as it did before the server resolved one.
+ */
+export function priorityText(issue: {
+  readonly priority: number | null;
+  readonly resolved_priority?: number | null;
+  readonly priority_from?: string | null;
+}): string | undefined {
+  if (issue.resolved_priority === undefined) {
+    return issue.priority === null ? undefined : `P${issue.priority}`;
+  }
+  if (issue.resolved_priority === null) return undefined;
+  const from = issue.priority_from ?? null;
+  return `P${issue.resolved_priority}${from === null ? "" : ` (from ${from})`}`;
+}
+
 /** Which repository the issue targets and where it came from: its own, or resolved through its
  *  parent chain and the project's default repository. A Dispatch server from before the
  *  repository fields sends neither field, and its answer is unknown, never none: none means the
@@ -361,16 +381,20 @@ const STRUCTURAL_EDGES_IN: readonly GraphEdgeKind[] = ["child_of", "blocked_by"]
 
 /** One row of the references read: the kinds of its links, the node at the far end, and the
  *  issue's node at the near end, which a row of `links` links from (`via`) and a row of
- *  `linked_from` links to (`to`). A comment or message, or a block of one, carries its post's
- *  marks after its address, as a graph row does (`edgeLine`): `deletedMark` for a deleted one, and
- *  `editedMark` for an edited one. */
+ *  `linked_from` links to (`to`). A row of `linked_from`, under `Referenced by:`, words its kinds
+ *  from the issue's side, as a graph edge into the read node does (`inboundWords`): `mentions
+ *  from` its source, `blocks` for a `blocked_by`. A row of `links`, under `References:`, is the
+ *  issue's own link and carries its kinds as written, joined by `,`. A comment or message, or a
+ *  block of one, carries its post's marks after its address, as a graph row does (`edgeLine`):
+ *  `deletedMark` for a deleted one, and `editedMark` for an edited one. */
 function referenceLinkLine({ kinds, node, via }: ReferenceLink, near: "via" | "to"): string {
   const address = node.ref ?? node.id;
   const target =
     node.deleted_at == null
       ? withEditedMark(address, node.edited_at)
       : `${address} · ${deletedMark(node.deleted_at, node.deleted_by)}`;
-  return `- ${(kinds ?? []).join(",")} ${node.kind} ${target} · ${near} ${via.kind} ${via.id}`;
+  const words = near === "to" ? inboundWords(kinds ?? []) : (kinds ?? []).join(",");
+  return `- ${words} ${node.kind} ${target} · ${near} ${via.kind} ${via.id}`;
 }
 
 /** The `References:` lines of an answer from a build before the one-hop read, which answers its
@@ -434,7 +458,9 @@ function referenceSections(
   // structural edges in are its own.
   const referencedBy = [
     ...sections.referencedBy.map((row) => referenceLinkLine(row, "to")),
-    ...(typeof incoming === "string" ? [`- ${incoming}`] : structural.map(edgeLine)),
+    ...(typeof incoming === "string"
+      ? [`- ${incoming}`]
+      : structural.map((edge) => edgeLine(edge, "in"))),
   ];
   return {
     references: referencesLines.length === 0 ? ["- none"] : referencesLines,
@@ -475,6 +501,7 @@ export function issueSummary(
   if (issue.external_links === undefined) {
     throw new Error("Dispatch issue is missing external_links");
   }
+  const priority = priorityText(issue);
   return [
     `Title: ${issue.title}`,
     `Key: ${issue.key}`,
@@ -485,7 +512,7 @@ export function issueSummary(
     `Status: ${issue.status}`,
     `Assignee: ${issue.assignee ?? "unassigned"}`,
     `Claimed by: ${issue.claim === null ? "nobody" : claimText(issue.claim, agents, { read: issue, asOf })}`,
-    ...(issue.priority === null ? [] : [`Priority: P${issue.priority}`]),
+    ...(priority === undefined ? [] : [`Priority: ${priority}`]),
     `Labels: ${labels.length === 0 ? "none" : labels.join(", ")}`,
     componentsLine(issue.components, asOf),
     advancesLine(issue),

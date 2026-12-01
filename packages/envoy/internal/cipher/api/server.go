@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
@@ -101,13 +103,14 @@ type Deps struct {
 	Detached *Detached
 	// SecretsPrefix is BROKER_SECRETS_PREFIX, the namespace GET /v1/settings answers.
 	SecretsPrefix string
-	// SecretsStore is BROKER_SECRETS_STORE, the store GET /v1/settings names: secrets.StoreAWS or
-	// secrets.StoreGCP.
+	// SecretsStore is BROKER_SECRETS_STORE, the store GET /v1/settings names (its registry
+	// entry's Name).
 	SecretsStore string
-	// SecretsKMSKey is the agent-secrets key GET /v1/settings answers: the AWS store's key ARN
-	// (BROKER_SECRETS_KMS_KEY_ARN), with its region and account, or the GCP store's Cloud KMS key
-	// name (BROKER_SECRETS_KMS_KEY_NAME).
-	SecretsKMSKey string
+	// SettingsFields are the store's own fields of GET /v1/settings, by JSON name, written after
+	// the fixed fields: the AWS store's key ARN with its account and region, the GCP store's key
+	// name and project, the memory store's file (secretstore.Config.Settings). A key equal to a
+	// fixed field's name panics Register.
+	SettingsFields map[string]string
 	// GoogleExchangeAudience is BROKER_GOOGLE_OIDC_AUDIENCE where BROKER_VM_SERVICES lists a
 	// machine that may trade a Google identity token at the token exchange, and empty otherwise.
 	// GET /v1/settings answers it, so a machine's `agent-secrets` mints a token for the right
@@ -209,6 +212,11 @@ type Deps struct {
 	// projectaccess presents). Nil is a broker that reads no Dispatch, where that route answers
 	// every listed edge listener 503 REPOSITORIES_UNKNOWN.
 	ProjectRepositories ProjectRepositoriesReader
+	// Clock is the time a held read of GET /v1/requests/{id}?wait= counts its wait on (readHeld),
+	// from the request's arrival, which the answer recorder reads on the clock
+	// answer.MiddlewareOn is given: the two are one clock. nil is clock.Real(), as cmd/cipherd
+	// leaves both (answer.Middleware); a test of the hold hands one clocktest.Fake to both.
+	Clock clock.Clock
 }
 
 // pingDatabase pings Postgres: DatabasePing when set, and the store's pool otherwise.
@@ -217,6 +225,14 @@ func (d Deps) pingDatabase(ctx context.Context) error {
 		return d.DatabasePing(ctx)
 	}
 	return d.Enroll.Store.Pool.Ping(ctx)
+}
+
+// timers is Clock, or clock.Real() when it names none.
+func (d Deps) timers() clock.Clock {
+	if d.Clock == nil {
+		return clock.Real()
+	}
+	return d.Clock
 }
 
 type server struct {
@@ -274,6 +290,8 @@ type server struct {
 	// ownOnlyLogged lets MachineLoginsOwnOnlyMessage be written once per person per
 	// ownOnlyLogEvery (machineLoginsOwnOnly).
 	ownOnlyLogged *ratelimit.Keyed
+	// clock is Deps.Clock, clock.Real() when it names none (Deps.timers).
+	clock clock.Clock
 }
 
 func Register(mux *http.ServeMux, deps Deps) {
@@ -282,6 +300,11 @@ func Register(mux *http.ServeMux, deps Deps) {
 	}
 	if deps.NATSHold.OperatorToken != nil && (deps.NATSHold.Pool == nil || deps.NATSHold.Schema == "") {
 		panic("api: Deps.NATSHold.OperatorToken needs the Pool and the Schema of the hold's tables")
+	}
+	for key := range deps.SettingsFields {
+		if slices.Contains(fixedSettingsFields, key) {
+			panic("api: Deps.SettingsFields holds " + key + ", a fixed field of GET /v1/settings")
+		}
 	}
 	limits := DefaultLauncherLimits
 	if deps.LauncherLimits != nil {
@@ -330,6 +353,7 @@ func Register(mux *http.ServeMux, deps Deps) {
 		address:         address,
 		repositoryCalls: newCallsInFlight(maxRepositoryCallsInFlight),
 		ownOnlyLogged:   ratelimit.NewKeyed(ratelimit.Limit{Every: ownOnlyLogEvery, Burst: 1}),
+		clock:           deps.timers(),
 	}
 	if s.holdRowFloor == nil {
 		s.holdRowFloor = &signedrecord.Floor{}

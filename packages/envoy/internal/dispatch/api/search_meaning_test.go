@@ -51,10 +51,6 @@ type fakeEmbedder struct {
 	// before a test's concurrent goroutines start and never mutated after, so they need no lock;
 	// callsMu guards calls, the one field tests mutate concurrently.
 	errFor map[embed.InputType]error
-	// delay holds every call that long before it answers; a call whose context ends first answers
-	// the context's error then. It models a model service slower than its caller allows (the
-	// related-item check's meaning allowance).
-	delay time.Duration
 	// holdDocuments, once set, holds every InputDocument call before it answers: the call is
 	// counted in holding, says so on documentsHeld (without waiting for a reader), and waits until
 	// releaseDocuments is closed or its context ends, then answers as it would have. It models
@@ -84,13 +80,6 @@ func (f *fakeEmbedder) Embed(ctx context.Context, texts []string, inputType embe
 		case <-ctx.Done():
 		}
 		f.holding.Add(-1)
-	}
-	if f.delay > 0 {
-		select {
-		case <-time.After(f.delay):
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
 	}
 	err := f.err
 	if e, ok := f.errFor[inputType]; ok {
@@ -851,6 +840,7 @@ func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 	// The comment's windows are the tick's to write, and it writes them while Azure is down:
 	// a window is a row, not a vector (INFRA-988).
 	windowOwedOwners(t, deps)
+	fillCoverageCounts(t, database)
 	processAllPending(t, database, client)
 	var embeddedDuringOutage, dead bool
 	commentWindow := "select %s from embeddings where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1"
@@ -1619,7 +1609,7 @@ func TestAProjectScopedSearchAnswersWhenTheFillsProgressRowCannotBeScanned(t *te
 // The third way the progress read can go wrong, and the one that costs a search time rather
 // than rows: the row is there, readable, and locked. The read then waits for the lock, and
 // behind an ACCESS EXCLUSIVE one it waited out the whole bound the server holds on a meaning
-// statement (searchMeaningStatementBound, 15 s) before degrading to the joined statement -
+// statement (searchStatementBound, 15 s) before degrading to the joined statement -
 // 15,002 ms measured at this change's head against 202 ms with a lock_timeout of 200 ms
 // (INFRA-988). A search whose answer is the same either way must not spend a quarter of a
 // minute learning that, so the savepoint bounds its own wait

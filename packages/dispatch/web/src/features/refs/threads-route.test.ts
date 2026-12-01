@@ -1,15 +1,13 @@
 import { expect, test } from "bun:test";
 
 import {
-  buildDispatchReference,
   buildIssuePath,
   type IssueRoute,
   type IssueTab,
   issueTabForRoute,
-  parseDispatchReference,
   parseIssuePath,
-  referenceRouteFromHref,
-} from "./routes";
+} from "./page-routes";
+import { buildDispatchReference, parseDispatchReference, referenceRouteFromHref } from "./routes";
 
 // Threads' addresses (dispatch://INFRA-5704/spec#b-r-addresses, R12): `/issues/<KEY>/threads` is
 // the list, and `/issues/<KEY>/threads/<id>` a record of it. Both are pages of the new issue page
@@ -58,7 +56,7 @@ test("dispatch://<KEY>/threads and Threads' pages read in text as no reference",
   }
   for (const path of ["/issues/ACME-1/threads", `/issues/ACME-1/threads/${RECORD}`]) {
     expect(
-      referenceRouteFromHref(`https://dispatch.test${path}`, "https://dispatch.test"),
+      referenceRouteFromHref(`https://dispatch.test${path}`, ["https://dispatch.test"]),
       path
     ).toBeUndefined();
   }

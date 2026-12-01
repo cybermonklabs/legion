@@ -15,8 +15,7 @@ def is_one_array($slurped): ($slurped | length) == 1 and ($slurped[0] | type) ==
 def one_array($slurped; $what):
   if is_one_array($slurped) then $slurped[0]
   else error("\($what) is not one JSON array: the file holds \($slurped | length) value(s)") end;
-# objs: the objects of a render (a List, an array or a stream of objects) or of a cluster's list,
-# as code-rbac.jq and broker-fence.jq read them.
+def once_by_key: reduce .[] as $r ([]; if any(.[]; .key == $r.key) then . else . + [$r] end);
 def objs: if type == "array" then .[] | objs
           elif type == "object" and (.kind // "") == "List" then (.items // [])[] | objs
           elif type == "object" then . else empty end;

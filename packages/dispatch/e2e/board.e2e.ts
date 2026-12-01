@@ -4,6 +4,7 @@ import { createIssue, createProject, getIssue, listIssues, patchIssue, putIssueS
 import { mouseDrag, viewAtRest } from "./board-drag";
 import { pickFilterOption } from "./filters";
 import { nextFrames } from "./frames";
+import { isLiveSocketUrl } from "./live-socket-watch";
 import {
   expectReadWhileHeld,
   holdIssuePatches,
@@ -335,13 +336,20 @@ test("a stale board refreshes and says so when the server rejects the rank", asy
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   try {
-    // Without the event subscription the board does not learn about the API move below.
-    await page.routeWebSocket(/\/ws\/live$/u, (route) =>
-      route.close({ code: 1011, reason: "test network drop" })
-    );
+    // Without the event subscription the board does not learn about the API move below. The socket's
+    // address names the page's build, so the row counts each socket the route took: a matcher that
+    // missed it would leave the real socket up and the row proving nothing.
+    let intercepted = 0;
+    await page.routeWebSocket(isLiveSocketUrl, (route) => {
+      intercepted += 1;
+      return route.close({ code: 1011, reason: "test network drop" });
+    });
     await page.setViewportSize({ width: 1920, height: 900 });
     await page.goto("/projects/CORE");
     await page.getByRole("button", { name: "Board" }).click();
+    await expect
+      .poll(() => intercepted, { message: "the live socket the route closed" })
+      .toBeGreaterThan(0);
     const todo = page.getByRole("region", { name: "Todo" });
     await expect(todo.getByRole("article")).toHaveText([/Alpha/, /Bravo/, /Charlie/]);
 
@@ -873,7 +881,7 @@ test("URL-backed labels drive the List table and Board strip and survive a reloa
     // A reload keeps the filter, on the Board.
     await page.reload();
     await expect(board.getByRole("article")).toHaveText([/Labelled card/]);
-    await expect(page.getByRole("button", { name: "Filters · 1 active" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Filters · 1", exact: true })).toBeVisible();
 
     // Removing the chip on the Board shows every card again.
     await page.getByRole("button", { name: "Remove Label: frontend filter" }).click();

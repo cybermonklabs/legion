@@ -1,13 +1,14 @@
 import { expect, spyOn, test } from "bun:test";
-import { ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS } from "@legion/contracts";
+import { ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { api } from "../../api/client";
+import { projectIssuesQueryKey } from "../../api/queries";
 import type { Agent, IssueClaim, IssueSummary } from "../../api/types";
-import { projectIssuesQueryKey, useIssueFilters } from "./issue-filters";
+import { useIssueFilters } from "./issue-filters";
 
 function agent(sessionID: string): Agent {
   return {
@@ -52,6 +53,8 @@ function issue(overrides: Partial<IssueSummary> = {}): IssueSummary {
     components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
     status: "todo",
     priority: null,
+    priority_from: null,
+    resolved_priority: null,
     rank: "U",
     title: "Core work",
     updated_at: "2026-09-10T00:00:00Z",

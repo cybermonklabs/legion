@@ -29,3 +29,59 @@ func TestReadMatchesProseMirrorJSON(t *testing.T) {
 		})
 	}
 }
+
+// A typed block written without a staged attribute must not put that attribute into Yjs, even as
+// an unset key: a build that reads the block but not the attribute refuses the key itself. Each
+// row reads every browser fixture that holds a block of its type with the manifest as of the
+// version before the one that reads its attribute: plan_task's merges at 10, its parent at 6, and
+// ask's shaped at 11, the version of the release before this one.
+func TestOlderManifestsReadTypedBlockYjsFixtures(t *testing.T) {
+	// Not parallel: it installs the process-wide manifest at each version.
+	fixtures := loadFixtures(t)
+	trees := make([]*Node, len(fixtures))
+	for i, fx := range fixtures {
+		tree, err := FromJSON(fx.PMJSON)
+		if err != nil {
+			t.Fatalf("fixture %s: %v", fx.Name, err)
+		}
+		trees[i] = tree
+	}
+	for _, tc := range []struct {
+		block, attribute string
+		version          int
+	}{{"plan_task", "merges", 10}, {"plan_task", "parent", 6}, {"ask", "shaped", 11}} {
+		t.Run(tc.block+"."+tc.attribute, func(t *testing.T) {
+			attribute := Element{Kind: AttributeElement, Block: tc.block, Name: tc.attribute}
+			if versions, declared := attribute.Versions(); !declared || versions.Since != tc.version+1 {
+				t.Fatalf("%s = %+v, %t; want it read from version %d", attribute, versions, declared, tc.version+1)
+			}
+			var holding []fixture
+			for i, fx := range fixtures {
+				Walk(trees[i], func(n *Node) bool {
+					if n.Type != tc.block {
+						return true
+					}
+					holding = append(holding, fx)
+					return false
+				})
+			}
+			if len(holding) == 0 {
+				t.Fatalf("no fixture holds a %s block", tc.block)
+			}
+			restore, err := UseManifestForTest(manifestAsOf(t, tc.version))
+			if err != nil {
+				t.Fatalf("install manifest at version %d: %v", tc.version, err)
+			}
+			t.Cleanup(restore)
+			for _, fx := range holding {
+				doc := crdt.New()
+				if err := crdt.ApplyUpdateV1(doc, fx.YjsUpdateV1, nil); err != nil {
+					t.Fatalf("apply the browser update of fixture %s: %v", fx.Name, err)
+				}
+				if _, err := Read(doc.GetXmlFragment("prosemirror")); err != nil {
+					t.Errorf("version %d reading fixture %s: %v", tc.version, fx.Name, err)
+				}
+			}
+		})
+	}
+}

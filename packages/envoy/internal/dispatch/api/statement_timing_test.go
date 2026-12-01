@@ -65,7 +65,9 @@ const (
 //     buffers too, for the reason given where each is measured.
 //
 //   - Protocol 2, one side alone: listIssueAsksQueryAll, listIssueRootMessagesQuery and
-//     listArtifactAsksQueryOpen, whose texts this release does not edit at all - their gain is
+//     listArtifactAsksQueryOpen. This release edits the two ask statements only to read each
+//     ask's answer state off its node (askNodeAnswerColumn), and listArtifactAsksQueryOpen also to
+//     pick its open asks by that state (askNodeStateOf); their gain is
 //     asks_issue_key (20261101182426) and messages_issue_roots (20261101182433), and for the
 //     artifact list the drop of asks_open_artifact (20261101182440), whose before side needs
 //     that index present. No one schema holds both sides of those, so each is measured alone,
@@ -79,12 +81,14 @@ const (
 //
 // Every before text is the text the release before this change runs, which this package already
 // holds as an oracle - issue_list_equality_test.go, agent_activity_test.go,
-// issue_children_test.go and document_search_oracle_test.go - read from there rather than
-// copied a second time: two copies of one statement drift apart, and those oracles are what the
-// package's equality tests are held to. The newest event's before text is main's, which
-// priority_newest_event_test.go holds as its oracle in the same way.
+// issue_children_test.go, document_search_oracle_test.go and search_oracle_test.go - read from
+// there rather than copied a second time: two copies of one statement drift apart, and those
+// oracles are what the package's equality tests are held to. The newest event's before text is
+// main's, which priority_newest_event_test.go holds as its oracle in the same way.
 func TestStatementTimings(t *testing.T) {
-	t.Parallel()
+	// Not parallel: its assertion compares two timings. Each pair fails unless the after text's
+	// median is below the before text's (benchtime.Pair, PairSeries) or within a bound of it
+	// (PairWithin), and a reading taken beside another test's work is that test's reading too.
 	runner := benchtime.Open(t, os.Getenv(benchtime.DatabaseURLEnv))
 	subjects := runner.Subjects()
 
@@ -156,15 +160,15 @@ func TestStatementTimings(t *testing.T) {
 		subjects.RareWord, headlineOptions, 0, contracts.SearchKindDepth, searchFusionK}
 
 	// Both meaning queries run in the transaction beginMeaningScan opens, which sets
-	// hnsw.ef_search and hnsw.iterative_scan (searchMeaningScan), so a measurement without them
-	// would be of a statement production never runs. The third setting, the server's own bound on
-	// the statement (searchMeaningStatementBound), is left out here and only here: a measurement
-	// has to read what a statement costs, and the before side of this pair is the release whose
-	// cost this change is measured against - on the 15 GB database its document arm alone spanned
-	// 8.8 s to 10.4 s - so a bound that ended it at 15 s would report a cancelled statement in
-	// place of the number the pair exists to compare.
-	meaningSetup := slices.DeleteFunc(slices.Clone(searchMeaningScan),
-		func(setting string) bool { return setting == searchMeaningStatementBound })
+	// hnsw.ef_search, hnsw.iterative_scan and client_connection_check_interval
+	// (searchMeaningScan), so a measurement without them would be of a statement production never
+	// runs. The server's own bound on the statement (searchStatementBound), which beginSearchScan
+	// sets ahead of that list, is left out: a measurement has to read what a statement costs, and
+	// the before side of this pair is the release whose cost this change is measured against - on
+	// the 15 GB database its document arm alone spanned 8.8 s to 10.4 s - so a bound that ended it
+	// at 15 s would report a cancelled statement in place of the number the pair exists to
+	// compare.
+	meaningSetup := searchMeaningScan
 	searchMeaningArguments := slices.Concat(searchArguments, meaning)
 	// Search's own two statements bind the search bar's filters and the issues a query names by
 	// key beside the eight and eleven main binds (searchQueryArguments). Every one of them is
@@ -215,11 +219,12 @@ func TestStatementTimings(t *testing.T) {
 	// every pair below logs beside its after text. The two-commit run is therefore this one
 	// test against two databases rather than a second harness. The two meaning statements are
 	// the exception, and their names say so: this release deletes the whole-text rows four of
-	// main's five meaning arms read, so main's meaning text measures a statement whose arms
-	// find nothing here, and the pair and report below take a before side of their own under a
-	// name of its own. Those two have no reading common to both schemas: a reader comparing by
-	// name across two commits finds main's text under its own name on the old schema, and this
-	// schema's readings under names that say which before text they are.
+	// the older main's five meaning arms read, so that meaning text measures a statement whose
+	// arms find nothing here, and the pair and report below take main's meaning text at
+	// 497581c7 as their before side (search_oracle_test.go), under a name of its own. Those two
+	// have no reading common to both schemas: a reader comparing by name across two commits
+	// finds the older main's text under its own name on the old schema, and this schema's
+	// readings under names that say which before text they are.
 	if !thisReleasesSchema {
 		runner.Before(t, "searchQuery, keywords only",
 			benchtime.Statement{SQL: mainSearchQuery, Args: searchArguments})
@@ -240,19 +245,19 @@ func TestStatementTimings(t *testing.T) {
 	runner.Pair(t, "searchQuery, keywords only",
 		benchtime.Statement{SQL: mainSearchQuery, Args: searchArguments},
 		benchtime.Statement{SQL: searchQuery, Args: afterSearchArguments})
-	// The before side is this release's own meaning body over main's document arm
-	// (searchQueryMeaningOverMainsDocumentArm), not main's frozen meaning text: this release
-	// moved meaning search to one vector per window and deletes the whole-text rows four of
-	// main's five meaning arms read, so that text would measure a statement whose arms find
-	// nothing and the gate would compare two designs rather than the one arm this change
-	// rewrote. Main's own text still measures the pre-release schema, in the Before branch
-	// above, where the window kinds and the covers column do not exist. It opens with this
-	// release's own q, so both sides take the same arguments.
+	// The before side is main's meaning statement at 497581c7 (mainAt4975SearchQueryMeaningScoped),
+	// written out whole, not the older main's frozen meaning text: this release moved meaning
+	// search to one vector per window and deletes the whole-text rows four of the older main's
+	// five meaning arms read, so that text would measure a statement whose arms find nothing.
+	// The older main's own text still measures the pre-release schema, in the Before branch
+	// above, where the window kinds and the covers column do not exist. Main's text at 497581c7
+	// binds the same eighteen parameters as this release's, so both sides take the same
+	// arguments.
 	//
 	// Both sides are the scoped shape: afterSearchMeaningArguments binds the subject's project,
 	// and that is the statement search sends for one (runMeaningSearch, meaningProjectScope).
-	runner.Pair(t, "searchQueryMeaning, over main's document arm",
-		benchtime.Statement{SQL: searchQueryMeaningOverMainsDocumentArm, Args: afterSearchMeaningArguments},
+	runner.Pair(t, "searchQueryMeaning, main's at 497581c7",
+		benchtime.Statement{SQL: mainAt4975SearchQueryMeaningScoped, Args: afterSearchMeaningArguments},
 		benchtime.Statement{SQL: searchQueryMeaningScoped, Args: afterSearchMeaningArguments})
 	// relatedKeywordQuery and relatedMeaningQuery are gated on the document arm they share
 	// rather than on either whole statement. The arm is the piece whose text differs, and it is
@@ -285,10 +290,12 @@ func TestStatementTimings(t *testing.T) {
 	runner.Report(t, "relatedKeywordQuery, the whole statement",
 		benchtime.Statement{SQL: mainRelatedKeywordQuery, Args: relatedKeywordArguments},
 		benchtime.Statement{SQL: relatedKeywordExcludingQuery, Args: relatedKeywordExcludingArguments})
-	// The after side is the scoped excluding shape: relatedArguments binds the subject's
-	// project, which is what the check sends such a call (relatedMeaningStatementFor).
-	runner.Report(t, "relatedMeaningQuery, the whole statement, over main's document arm",
-		benchtime.Statement{SQL: relatedMeaningQueryOverMainsDocumentArm, Args: slices.Concat(relatedMeaningArguments, documentSearchSeen()),
+	// The before side is main's scoped meaning statement at 497581c7, written out whole, which
+	// binds the acting credential at $14 (documentSearchSeen), and the after side the scoped
+	// excluding shape: relatedArguments binds the subject's project, which is what the check
+	// sends such a call (relatedMeaningStatementFor).
+	runner.Report(t, "relatedMeaningQuery, the whole statement, main's at 497581c7",
+		benchtime.Statement{SQL: mainAt4975RelatedMeaningScopedQuery, Args: slices.Concat(relatedMeaningArguments, documentSearchSeen()),
 			Setup: meaningSetup},
 		benchtime.Statement{SQL: relatedMeaningScopedExcludingQuery, Args: relatedMeaningExcludingArguments, Setup: meaningSetup})
 
@@ -631,7 +638,12 @@ const newestEventWalkCTE = "CTE members_spread"
 // inside that subplan alone: the statement reads issues outside the walk for other parts too -
 // the first fault's scan of the open issues in flight, issueAdvancesTerms' climb from the listed
 // rows of the second fault and that fault's own climb (priorityBacklogTerms) - and none of those
-// is a member's row. Where memberIssueSubplan is empty (main's text and the keyed walks), every
+// is a member's row. The read's walk steps through the children term
+// (priorityMemberChildrenCTE), a CTE beside the walk whose only reader is the walk's own CTE
+// Scan, so that term's one scan of issues runs under the walk and its buffers are counted in
+// the walk's share here; what the share leaves out of the walk is each member's own issues row,
+// which is counted beside it.
+// Where memberIssueSubplan is empty (main's text and the keyed walks), every
 // read of issues outside the walk reads a member's row: in the keyed walk the probes through
 // issues_pkey, and in main's walk its join to issues. A node's buffers count every node under it,
 // so a CTE's are its own top node's. A plan with no one plan of the walk, or with no one plan of
@@ -774,10 +786,11 @@ func databaseHoldsDocumentSearch(t *testing.T, runner *benchtime.Runner) bool {
 // DISPATCH_BENCH_TIMING is set as well as DISPATCH_BENCH_DATABASE_URL: a person runs it on a quiet
 // machine, and CI never does.
 func TestRelatedTermsRefreshTiming(t *testing.T) {
-	t.Parallel()
-	if os.Getenv("DISPATCH_BENCH_TIMING") == "" {
-		t.Skip("DISPATCH_BENCH_TIMING is unset: protocol 3's times are read on a quiet machine, never in CI")
-	}
+	// Not parallel: its assertion compares two timings, the rounds' medians against the pass with
+	// no change, and a reading taken beside another test's work is that test's reading too. It runs
+	// only where DISPATCH_BENCH_TIMING is set, which CI never sets, and the marker holds all the
+	// same: the rule is about what the test does when it runs, not how often it does.
+	benchtime.Timing(t, os.Getenv(benchtime.TimingEnv))
 	runner := benchtime.Open(t, os.Getenv(benchtime.DatabaseURLEnv))
 	project := runner.Subjects().Project
 	// The refresh runs each project of a pass in a transaction of its own, so it takes a pool

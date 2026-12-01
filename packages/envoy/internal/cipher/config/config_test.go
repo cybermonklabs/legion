@@ -4,6 +4,7 @@ package config
 //ci:reads packages/envoy/docker/rds-global-bundle.pem TestLoadSignsInByIAMOnlyForAPasswordlessRDSURL and TestLoadLeavesAPasswordLibpqSuppliesToSignIn Load the URL whose sslrootcert is this bundle (rdsBundle), which pgx reads to build the root pool
 
 import (
+	"fmt"
 	"maps"
 	"net/netip"
 	"os"
@@ -20,7 +21,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -366,8 +370,8 @@ func TestLoadReadsTheDrainSeconds(t *testing.T) {
 // TestLoadRefusesALeaseAnOutageCanRunOut pins the exact boundary of the lease refusal at the two
 // sweeps the documents and the tests name, from the model of the renewers' own retry schedules
 // (internal/cipher/leasetime): the largest refused lease is refused naming both settings, the
-// gap and the floor, and one second more is accepted. The defaults pass, and so does the pair
-// cmd/cipherd's outage test runs at, so no deployment and no test stops on this refusal.
+// gap and the floor, and one second more is accepted. The defaults pass, so no deployment stops on
+// this refusal.
 func TestLoadRefusesALeaseAnOutageCanRunOut(t *testing.T) {
 	model := leasetime.Production()
 	for _, sweep := range []int{5, 60} {
@@ -397,12 +401,9 @@ func TestLoadRefusesALeaseAnOutageCanRunOut(t *testing.T) {
 		}
 		t.Logf("lease %s at a sweep of %d is accepted", accepted, sweep)
 	}
-	// The defaults, and the lease and sweep TestABrokerOutageLongerThanALease runs at, which it
-	// takes from the same model.
-	outageLease := int(model.Shortest(time.Second) / time.Second)
+	// The defaults, and the default lease at the longest sweep.
 	for _, c := range []struct{ lease, sweep string }{
 		{"", ""},
-		{strconv.Itoa(outageLease), "1"},
 		{"900", "60"},
 	} {
 		e := validEnv()
@@ -415,6 +416,33 @@ func TestLoadRefusesALeaseAnOutageCanRunOut(t *testing.T) {
 			continue
 		}
 		t.Logf("lease %d at a sweep of %d is accepted", cfg.LeaseSeconds, cfg.SweepSeconds)
+	}
+}
+
+// TestLoadReadsTheLeaseTestSeconds pins BROKER_LEASE_TEST_SECONDS: unset it is 0, and
+// BROKER_LEASE_SECONDS holds; a whole number of seconds from 1 to 3600 is read, a lease the floor
+// refuses as BROKER_LEASE_SECONDS at the same sweep among them; anything else refuses the start
+// naming the variable.
+func TestLoadReadsTheLeaseTestSeconds(t *testing.T) {
+	if cfg, err := Load(env(validEnv())); err != nil || cfg.LeaseTestSeconds != 0 || cfg.LeaseSeconds != 900 {
+		t.Fatalf("Load with BROKER_LEASE_TEST_SECONDS unset = (test %d, lease %d, %v), want 0 and the default 900", cfg.LeaseTestSeconds, cfg.LeaseSeconds, err)
+	}
+	e := validEnv()
+	e["BROKER_LEASE_SECONDS"], e["BROKER_SWEEP_SECONDS"] = "30", "1"
+	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_LEASE_SECONDS (30) is too short") {
+		t.Fatalf("Load(BROKER_LEASE_SECONDS=30, BROKER_SWEEP_SECONDS=1) = %v, want the floor's refusal", err)
+	}
+	e = validEnv()
+	e["BROKER_LEASE_TEST_SECONDS"], e["BROKER_SWEEP_SECONDS"] = "30", "1"
+	if cfg, err := Load(env(e)); err != nil || cfg.LeaseTestSeconds != 30 || cfg.LeaseSeconds != 900 {
+		t.Fatalf("Load(BROKER_LEASE_TEST_SECONDS=30, BROKER_SWEEP_SECONDS=1) = (test %d, lease %d, %v), want 30 read beside the default lease", cfg.LeaseTestSeconds, cfg.LeaseSeconds, err)
+	}
+	for _, bad := range []string{"0", "3601", "thirty", "-1", "2.5"} {
+		e := validEnv()
+		e["BROKER_LEASE_TEST_SECONDS"] = bad
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_LEASE_TEST_SECONDS") {
+			t.Errorf("BROKER_LEASE_TEST_SECONDS = %q: err = %v, want a refusal naming the variable", bad, err)
+		}
 	}
 }
 
@@ -2233,7 +2261,7 @@ func TestLoadRequiresTheNamespaceAndItsKey(t *testing.T) {
 		}
 	}
 	cfg, err := Load(env(validEnv()))
-	if err != nil || cfg.SecretsPrefix != "example/agent-secrets/" || cfg.SecretsKMSKey != validEnv()["BROKER_SECRETS_KMS_KEY_ARN"] {
+	if err != nil || cfg.Secrets.Prefix() != "example/agent-secrets/" || cfg.Secrets.Settings()["kms_key_arn"] != validEnv()["BROKER_SECRETS_KMS_KEY_ARN"] {
 		t.Fatalf("Load(valid) = %+v, %v", cfg, err)
 	}
 }
@@ -2246,24 +2274,24 @@ func TestLoadRequiresTheNamespaceAndItsKey(t *testing.T) {
 // naming both.
 func TestLoadReadsTheSecretStore(t *testing.T) {
 	cfg, err := Load(env(validEnv()))
-	if err != nil || cfg.SecretsStore != secrets.StoreAWS || cfg.SecretsKMSKey != validEnv()["BROKER_SECRETS_KMS_KEY_ARN"] {
-		t.Fatalf("Load(unset store) = %+v, %v; want %s", cfg, err, secrets.StoreAWS)
+	if err != nil || cfg.Secrets.Store() != aws.Name || cfg.Secrets.Settings()["kms_key_arn"] != validEnv()["BROKER_SECRETS_KMS_KEY_ARN"] {
+		t.Fatalf("Load(unset store) = %+v, %v; want %s", cfg.Secrets, err, aws.Name)
 	}
 
-	gcp := func() map[string]string {
+	gcpEnv := func() map[string]string {
 		e := validEnv()
-		e["BROKER_SECRETS_STORE"] = secrets.StoreGCP
+		e["BROKER_SECRETS_STORE"] = gcp.Name
 		e["BROKER_SECRETS_PREFIX"] = "projects/000000000000/secrets/agent-secrets-"
 		delete(e, "BROKER_SECRETS_KMS_KEY_ARN")
 		e["BROKER_SECRETS_KMS_KEY_NAME"] = "projects/example-project/locations/global/keyRings/agent-secrets/cryptoKeys/agent-secrets"
 		return e
 	}
-	cfg, err = Load(env(gcp()))
-	if err != nil || cfg.SecretsStore != secrets.StoreGCP || cfg.SecretsPrefix != "projects/000000000000/secrets/agent-secrets-" || cfg.SecretsKMSKey != gcp()["BROKER_SECRETS_KMS_KEY_NAME"] {
-		t.Fatalf("Load(gcp) = %+v, %v", cfg, err)
+	cfg, err = Load(env(gcpEnv()))
+	if err != nil || cfg.Secrets.Store() != gcp.Name || cfg.Secrets.Prefix() != "projects/000000000000/secrets/agent-secrets-" || cfg.Secrets.Settings()["kms_key_name"] != gcpEnv()["BROKER_SECRETS_KMS_KEY_NAME"] {
+		t.Fatalf("Load(gcp) = %+v, %v", cfg.Secrets, err)
 	}
 
-	e := gcp()
+	e := gcpEnv()
 	e["BROKER_MINT_TARGETS"] = "ANY_OLD_VALUE"
 	if _, err := Load(env(e)); err == nil || !strings.HasPrefix(err.Error(), "BROKER_MINT_TARGETS is removed; ") {
 		t.Fatalf("Load(BROKER_MINT_TARGETS) = %v, want a refusal naming the removed setting", err)
@@ -2273,10 +2301,10 @@ func TestLoadReadsTheSecretStore(t *testing.T) {
 		edit func(map[string]string)
 		want string
 	}{
-		"an unknown store": {func(e map[string]string) { e["BROKER_SECRETS_STORE"] = "vault" }, "BROKER_SECRETS_STORE must be aws-secrets-manager or gcp-secret-manager"},
+		"an unknown store": {func(e map[string]string) { e["BROKER_SECRETS_STORE"] = "vault" }, `BROKER_SECRETS_STORE must be one of aws-secrets-manager, gcp-secret-manager, memory, got "vault"`},
 		"gcp with the ARN set": {func(e map[string]string) {
 			e["BROKER_SECRETS_KMS_KEY_ARN"] = validEnv()["BROKER_SECRETS_KMS_KEY_ARN"]
-		}, "BROKER_SECRETS_KMS_KEY_ARN is not read with BROKER_SECRETS_STORE=gcp-secret-manager; set BROKER_SECRETS_KMS_KEY_NAME instead"},
+		}, "BROKER_SECRETS_KMS_KEY_ARN is not read with BROKER_SECRETS_STORE=gcp-secret-manager; it is a variable of BROKER_SECRETS_STORE=aws-secrets-manager"},
 		"gcp with no key name": {func(e map[string]string) { delete(e, "BROKER_SECRETS_KMS_KEY_NAME") }, "BROKER_SECRETS_KMS_KEY_NAME is required"},
 		"gcp with a project id": {func(e map[string]string) {
 			e["BROKER_SECRETS_PREFIX"] = "projects/example-project/secrets/agent-secrets-"
@@ -2289,28 +2317,61 @@ func TestLoadReadsTheSecretStore(t *testing.T) {
 			e["BROKER_SECRETS_KMS_KEY_NAME"] = "projects/example-project/locations/us-west1/keyRings/r/cryptoKeys/k"
 		}, "BROKER_SECRETS_KMS_KEY_NAME: a Cloud KMS key name is projects/"},
 	} {
-		e := gcp()
+		e := gcpEnv()
 		tc.edit(e)
 		if _, err := Load(env(e)); err == nil || !strings.HasPrefix(err.Error(), tc.want) {
 			t.Fatalf("Load(%s) = %v, want a refusal opening %q", name, err, tc.want)
 		}
 	}
 
-	aws := validEnv()
-	aws["BROKER_SECRETS_KMS_KEY_NAME"] = gcp()["BROKER_SECRETS_KMS_KEY_NAME"]
-	if _, err := Load(env(aws)); err == nil || !strings.HasPrefix(err.Error(), "BROKER_SECRETS_KMS_KEY_NAME is not read with BROKER_SECRETS_STORE=aws-secrets-manager; set BROKER_SECRETS_KMS_KEY_ARN instead") {
+	awsEnv := validEnv()
+	awsEnv["BROKER_SECRETS_KMS_KEY_NAME"] = gcpEnv()["BROKER_SECRETS_KMS_KEY_NAME"]
+	if _, err := Load(env(awsEnv)); err == nil || !strings.HasPrefix(err.Error(), "BROKER_SECRETS_KMS_KEY_NAME is not read with BROKER_SECRETS_STORE=aws-secrets-manager; it is a variable of BROKER_SECRETS_STORE=gcp-secret-manager") {
 		t.Fatalf("Load(aws with the key name set) = %v, want a refusal naming both", err)
+	}
+
+	memoryEnv := validEnv()
+	memoryEnv["BROKER_SECRETS_STORE"] = "memory"
+	delete(memoryEnv, "BROKER_SECRETS_KMS_KEY_ARN")
+	memoryEnv["BROKER_MEMORY_SECRETS_FILE"] = "/srv/memory-secrets.json"
+	cfg, err = Load(env(memoryEnv))
+	if err != nil || cfg.Secrets.Store() != "memory" || cfg.Secrets.Settings()["memory_secrets_file"] != "/srv/memory-secrets.json" {
+		t.Fatalf("Load(memory) = %+v, %v; want the memory store on its file", cfg.Secrets, err)
+	}
+	memoryEnv["BROKER_SECRETS_KMS_KEY_ARN"] = validEnv()["BROKER_SECRETS_KMS_KEY_ARN"]
+	if _, err := Load(env(memoryEnv)); err == nil || err.Error() != "BROKER_SECRETS_KMS_KEY_ARN is not read with BROKER_SECRETS_STORE=memory; it is a variable of BROKER_SECRETS_STORE=aws-secrets-manager" {
+		t.Fatalf("Load(memory with the ARN set) = %v, want a refusal naming both stores", err)
+	}
+}
+
+// TestABuildWithoutTheDefaultStoreNamesIt: a build that leaves out the default store
+// (cipher_no_aws) refuses a start that names no store, naming the default it does not hold,
+// rather than the registry's list, which would not say why a deployment that set nothing fails.
+func TestABuildWithoutTheDefaultStoreNamesIt(t *testing.T) {
+	t.Cleanup(func() { lookupStore = backends.Lookup })
+	lookupStore = func(name string) (secretstore.Backend, error) {
+		if name == secretstore.DefaultName {
+			return nil, fmt.Errorf("BROKER_SECRETS_STORE must be one of gcp-secret-manager, memory, got %q", name)
+		}
+		return backends.Lookup(name)
+	}
+	e := validEnv()
+	delete(e, "BROKER_SECRETS_STORE")
+	_, err := Load(env(e))
+	if want := "BROKER_SECRETS_STORE is unset, and this build holds no aws-secrets-manager store, the default"; err == nil || err.Error() != want {
+		t.Fatalf("Load(no store, no default store) = %v, want %q", err, want)
 	}
 }
 
 // TestSecondPrefixSetting pins BROKER_SECRETS_SECOND_PREFIX, the prefix a store move leaves or
 // reaches. Unset or empty, Load reads none, on either store, and the broker is the one it was. A
 // Secret Manager prefix beside gcp-secret-manager, in another project or the same one, is read as
-// it is. Load refuses to start, naming the setting and the rule it breaks: any value under
-// aws-secrets-manager, saying that an AWS source is an ARN a move always changes; a value
-// secrets.ValidGCPPrefix refuses; a value equal to BROKER_SECRETS_PREFIX; and a value that starts
-// with BROKER_SECRETS_PREFIX, or that BROKER_SECRETS_PREFIX starts with, since a secret under the
-// longer of two such prefixes is under both.
+// it is, and so is any prefix beside the memory store, the development store. Load refuses to
+// start, naming the setting and the rule it breaks: any value under aws-secrets-manager, saying
+// that an AWS source is an ARN a move always changes; a value gcp.ValidPrefix refuses; a value
+// equal to BROKER_SECRETS_PREFIX; and a value that starts with BROKER_SECRETS_PREFIX, or that
+// BROKER_SECRETS_PREFIX starts with, since a secret under the longer of two such prefixes is under
+// both, on Secret Manager and on the memory store.
 //
 // The named reverts: drop the store check, and the aws-secrets-manager row starts; drop the nesting
 // check, and the two nested rows start; check only that the two differ, and the nested rows start
@@ -2320,9 +2381,9 @@ func TestSecondPrefixSetting(t *testing.T) {
 		prefix  = "projects/000000000000/secrets/agent-secrets-"
 		keyName = "projects/example-project/locations/global/keyRings/agent-secrets/cryptoKeys/agent-secrets"
 	)
-	gcp := func() map[string]string {
+	onGCP := func() map[string]string {
 		e := validEnv()
-		e["BROKER_SECRETS_STORE"] = secrets.StoreGCP
+		e["BROKER_SECRETS_STORE"] = gcp.Name
 		e["BROKER_SECRETS_PREFIX"] = prefix
 		delete(e, "BROKER_SECRETS_KMS_KEY_ARN")
 		e["BROKER_SECRETS_KMS_KEY_NAME"] = keyName
@@ -2334,25 +2395,43 @@ func TestSecondPrefixSetting(t *testing.T) {
 	}
 
 	for name, e := range map[string]map[string]string{
-		"gcp, unset":  gcp(),
-		"gcp, empty":  with(gcp(), ""),
+		"gcp, unset":  onGCP(),
+		"gcp, empty":  with(onGCP(), ""),
 		"aws, unset":  validEnv(),
 		"aws, empty":  with(validEnv(), ""),
-		"gcp, absent": func() map[string]string { e := gcp(); delete(e, "BROKER_SECRETS_SECOND_PREFIX"); return e }(),
+		"gcp, absent": func() map[string]string { e := onGCP(); delete(e, "BROKER_SECRETS_SECOND_PREFIX"); return e }(),
 	} {
 		cfg, err := Load(env(e))
-		if err != nil || cfg.SecretsSecondPrefix != "" {
-			t.Fatalf("Load(%s) = second prefix %q, %v; want none, and the broker it was", name, cfg.SecretsSecondPrefix, err)
+		if err != nil || cfg.Secrets.SecondPrefix() != "" {
+			t.Fatalf("Load(%s) = second prefix %q, %v; want none, and the broker it was", name, cfg.Secrets.SecondPrefix(), err)
 		}
 	}
 	for _, second := range []string{
 		"projects/111111111111/secrets/cipher-",
 		"projects/000000000000/secrets/cipher-",
 	} {
-		cfg, err := Load(env(with(gcp(), second)))
-		if err != nil || cfg.SecretsSecondPrefix != second || cfg.SecretsPrefix != prefix {
-			t.Fatalf("Load(gcp, second prefix %q) = second prefix %q, prefix %q, %v; want both read as given", second, cfg.SecretsSecondPrefix, cfg.SecretsPrefix, err)
+		cfg, err := Load(env(with(onGCP(), second)))
+		if err != nil {
+			t.Fatalf("Load(gcp, second prefix %q) = %v; want both prefixes read as given", second, err)
 		}
+		if cfg.Secrets.SecondPrefix() != second || cfg.Secrets.Prefix() != prefix {
+			t.Fatalf("Load(gcp, second prefix %q) = second prefix %q, prefix %q; want both read as given", second, cfg.Secrets.SecondPrefix(), cfg.Secrets.Prefix())
+		}
+	}
+	// The development store reads one as given, so a local run or a test can rehearse a move, and
+	// a nested one is refused there as on Secret Manager.
+	onMemory := func() map[string]string {
+		e := validEnv()
+		e["BROKER_SECRETS_STORE"] = "memory"
+		delete(e, "BROKER_SECRETS_KMS_KEY_ARN")
+		e["BROKER_MEMORY_SECRETS_FILE"] = "/srv/memory-secrets.json"
+		return e
+	}
+	if cfg, err := Load(env(with(onMemory(), "example/old-agent-secrets/"))); err != nil || cfg.Secrets.SecondPrefix() != "example/old-agent-secrets/" {
+		t.Fatalf("Load(memory, second prefix) = second prefix %q, %v; want it read as given", cfg.Secrets.SecondPrefix(), err)
+	}
+	if _, err := Load(env(with(onMemory(), validEnv()["BROKER_SECRETS_PREFIX"]+"old-"))); err == nil || !strings.Contains(err.Error(), "one starts with the other") {
+		t.Fatalf("Load(memory, a second prefix that nests) = %v; want the nesting refused", err)
 	}
 
 	for name, row := range map[string]struct {
@@ -2360,21 +2439,21 @@ func TestSecondPrefixSetting(t *testing.T) {
 		says []string
 	}{
 		"under aws-secrets-manager": {with(validEnv(), "projects/111111111111/secrets/cipher-"),
-			[]string{"BROKER_SECRETS_STORE=gcp-secret-manager", "aws-secrets-manager", "an AWS Secrets Manager source is an ARN", "a move to another name always changes"}},
-		"equal to BROKER_SECRETS_PREFIX": {with(gcp(), prefix),
+			[]string{"is not read with BROKER_SECRETS_STORE=aws-secrets-manager", "an AWS Secrets Manager source is an ARN", "a move to another name always changes"}},
+		"equal to BROKER_SECRETS_PREFIX": {with(onGCP(), prefix),
 			[]string{"is BROKER_SECRETS_PREFIX itself", prefix}},
-		"starting with BROKER_SECRETS_PREFIX": {with(gcp(), prefix+"old-"),
+		"starting with BROKER_SECRETS_PREFIX": {with(onGCP(), prefix+"old-"),
 			[]string{"BROKER_SECRETS_PREFIX", "one starts with the other", prefix + "old-"}},
-		"that BROKER_SECRETS_PREFIX starts with": {with(gcp(), "projects/000000000000/secrets/agent-"),
+		"that BROKER_SECRETS_PREFIX starts with": {with(onGCP(), "projects/000000000000/secrets/agent-"),
 			[]string{"BROKER_SECRETS_PREFIX", "one starts with the other", "projects/000000000000/secrets/agent-"}},
-		"that secrets.ValidGCPPrefix refuses": {with(gcp(), "projects/example-project/secrets/cipher-"),
+		"that gcp.ValidPrefix refuses": {with(onGCP(), "projects/example-project/secrets/cipher-"),
 			[]string{"a Google Secret Manager prefix is projects/<project number>/secrets/", "projects/example-project/secrets/cipher-"}},
-		"with no trailing dash": {with(gcp(), "projects/111111111111/secrets/cipher"),
+		"with no trailing dash": {with(onGCP(), "projects/111111111111/secrets/cipher"),
 			[]string{"a Google Secret Manager prefix is projects/<project number>/secrets/"}},
 	} {
 		cfg, err := Load(env(row.env))
 		if err == nil {
-			t.Fatalf("Load(a second prefix %s) accepted it as %q; want a refusal naming BROKER_SECRETS_SECOND_PREFIX", name, cfg.SecretsSecondPrefix)
+			t.Fatalf("Load(a second prefix %s) accepted it as %q; want a refusal naming BROKER_SECRETS_SECOND_PREFIX", name, cfg.Secrets.SecondPrefix())
 		}
 		if !strings.HasPrefix(err.Error(), "BROKER_SECRETS_SECOND_PREFIX") {
 			t.Fatalf("Load(a second prefix %s) = %v; want a refusal opening with BROKER_SECRETS_SECOND_PREFIX", name, err)
@@ -2935,10 +3014,14 @@ func TestLoadReadsTheExchangeWorkflows(t *testing.T) {
 }
 
 // TestLoadReadsTheExchangeResultWorkflows pins BROKER_EXCHANGE_RESULT_WORKFLOWS:
-// <repository>=<workflow>=<ref pattern>=<project>=<person> entries in order, none when unset,
-// one workflow under two patterns, and refusals naming the setting and the entry for one that is
-// not of that form, a ref pattern exchange.CheckRefPattern refuses, and one workflow under one
-// pattern twice. It needs GitHub's issuer and audience, whose tokens its runs present.
+// <repository>=<workflow>=<workflow ref>=<ref pattern>=<project>=<person> entries in order, none
+// when unset, one workflow under two patterns, and refusals naming the setting and the entry for
+// one that is not of that form, a workflow ref exchange.CheckWorkflowRef refuses, a ref pattern
+// exchange.CheckRefPattern refuses, and one workflow under one pattern twice. An entry of the old
+// five-field form, with no workflow ref, is refused naming the setting, the entry and the new
+// form: the defect it catches is a broker reading the old form's pattern as the workflow ref, or
+// taking the entry with no ref to take its workflow at, so a branch's own copy of the workflow
+// writes results again. It needs GitHub's issuer and audience, whose tokens its runs present.
 func TestLoadReadsTheExchangeResultWorkflows(t *testing.T) {
 	cfg, err := Load(env(validEnv()))
 	if err != nil {
@@ -2953,7 +3036,7 @@ func TestLoadReadsTheExchangeResultWorkflows(t *testing.T) {
 		e["BROKER_EXCHANGE_GITHUB_AUDIENCE"] = "dispatch-exchange"
 		return e
 	}
-	const workflow = "example-org/example-repo=.github/workflows/ci-results.yaml"
+	const workflow = "example-org/example-repo=.github/workflows/ci-results.yaml=refs/heads/main"
 	e := withGitHub()
 	e["BROKER_EXCHANGE_RESULT_WORKFLOWS"] = workflow + "=refs/heads/*=EXAMPLE=ada@example.com\n " + workflow + "=refs/heads/*/*=EXAMPLE=ada@example.com "
 	cfg, err = Load(env(e))
@@ -2961,8 +3044,8 @@ func TestLoadReadsTheExchangeResultWorkflows(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []exchange.ResultWorkflowEntry{
-		{Repository: "example-org/example-repo", Workflow: ".github/workflows/ci-results.yaml", RefPattern: "refs/heads/*", Project: "EXAMPLE", Person: "ada@example.com"},
-		{Repository: "example-org/example-repo", Workflow: ".github/workflows/ci-results.yaml", RefPattern: "refs/heads/*/*", Project: "EXAMPLE", Person: "ada@example.com"},
+		{Repository: "example-org/example-repo", Workflow: ".github/workflows/ci-results.yaml", WorkflowRef: "refs/heads/main", RefPattern: "refs/heads/*", Project: "EXAMPLE", Person: "ada@example.com"},
+		{Repository: "example-org/example-repo", Workflow: ".github/workflows/ci-results.yaml", WorkflowRef: "refs/heads/main", RefPattern: "refs/heads/*/*", Project: "EXAMPLE", Person: "ada@example.com"},
 	}
 	if !slices.Equal(cfg.ExchangeResultWorkflows, want) {
 		t.Fatalf("ExchangeResultWorkflows = %v, want %v", cfg.ExchangeResultWorkflows, want)
@@ -2971,11 +3054,23 @@ func TestLoadReadsTheExchangeResultWorkflows(t *testing.T) {
 		"example-org/example-repo", workflow + "=refs/heads/*=EXAMPLE",
 		workflow + "==EXAMPLE=ada@example.com", workflow + "=refs/heads/*=EXAMPLE=ada@example.com=a-session",
 		workflow + "=refs/*/main=EXAMPLE=ada@example.com", workflow + "=refs/heads/[x=EXAMPLE=ada@example.com",
+		"example-org/example-repo=.github/workflows/ci-results.yaml=refs/heads/*=refs/heads/*=EXAMPLE=ada@example.com",
+		"example-org/example-repo=.github/workflows/ci-results.yaml=main=refs/heads/*=EXAMPLE=ada@example.com",
+		"example-org/example-repo=.github/workflows/ci-results.yaml=refs/tags/v1=refs/heads/*=EXAMPLE=ada@example.com",
 	} {
 		e := withGitHub()
 		e["BROKER_EXCHANGE_RESULT_WORKFLOWS"] = bad
 		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_EXCHANGE_RESULT_WORKFLOWS") || !strings.Contains(err.Error(), strconv.Quote(bad)) {
 			t.Errorf("BROKER_EXCHANGE_RESULT_WORKFLOWS = %q: err = %v, want a refusal naming the setting and the entry", bad, err)
+		}
+	}
+	const oldForm = "example-org/example-repo=.github/workflows/ci-results.yaml=refs/heads/*=EXAMPLE=ada@example.com"
+	e = withGitHub()
+	e["BROKER_EXCHANGE_RESULT_WORKFLOWS"] = oldForm
+	_, err = Load(env(e))
+	for _, named := range []string{"BROKER_EXCHANGE_RESULT_WORKFLOWS", strconv.Quote(oldForm), "<repository>=<workflow path>=<workflow ref>=<ref pattern>=<project>=<person>"} {
+		if err == nil || !strings.Contains(err.Error(), named) {
+			t.Errorf("BROKER_EXCHANGE_RESULT_WORKFLOWS of the old form %q: err = %v, want a refusal naming %s", oldForm, err, named)
 		}
 	}
 	e = withGitHub()

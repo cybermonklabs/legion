@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import { DISPATCH_TEXT_REFERENCES } from "@legion/contracts";
+import { DISPATCH_TEXT_REFERENCES } from "@legion/contracts/dispatch-text-references";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
@@ -142,7 +142,7 @@ function cacheOf(row: (typeof DISPATCH_TEXT_REFERENCES)[number], server: string)
       questionsOf(row.questions)
     );
   }
-  for (const reference of readTextReferences(row.body, { origin: server }).needs.prefixes) {
+  for (const reference of readTextReferences(row.body, { origins: [server] }).needs.prefixes) {
     const answer = prefixAnswer(reference, row.items ?? {});
     if (answer !== undefined) {
       queryClient.setQueryData(["references", "to", reference], answer);

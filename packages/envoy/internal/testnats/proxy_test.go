@@ -1,3 +1,5 @@
+//go:build unix
+
 package testnats
 
 import (
@@ -42,6 +44,7 @@ func proxiedClient(t *testing.T, proxy *Proxy) (conn *natsgo.Conn, disconnected,
 // once and every dial is refused while it stays cut. Restore lets the client reconnect, and a new
 // client connect, through the same URL.
 func TestAProxyRelaysUntilCutAndAgainOnceRestored(t *testing.T) {
+	t.Parallel()
 	proxy := StartProxy(t, URL(t))
 	conn, disconnected, reconnected := proxiedClient(t, proxy)
 	if err := conn.FlushWithContext(Context(t)); err != nil {
@@ -90,6 +93,7 @@ func TestAProxyRelaysUntilCutAndAgainOnceRestored(t *testing.T) {
 // reach a subscriber, and a flush gets no answer. Restore delivers what was held, and the
 // connection that stayed open answers again.
 func TestAFrozenProxyKeepsTheConnectionAndMovesNothingUntilRestored(t *testing.T) {
+	t.Parallel()
 	uri := URL(t)
 	proxy := StartProxy(t, uri)
 	conn, _, _ := proxiedClient(t, proxy)
@@ -165,6 +169,7 @@ func echoListener(t *testing.T) string {
 // half the round trip away from the moment that leg's bytes were read, and nothing moves until the
 // test moves the clock to it.
 func TestAProxyWithLatencyHoldsEachLegHalfTheRoundTrip(t *testing.T) {
+	t.Parallel()
 	const rtt = 200 * time.Millisecond
 	start := time.Date(2026, 11, 14, 9, 0, 0, 0, time.UTC)
 	fake := clocktest.New(start)
@@ -198,6 +203,58 @@ func TestAProxyWithLatencyHoldsEachLegHalfTheRoundTrip(t *testing.T) {
 	}
 	fake.Advance(rtt / 2)
 	if answer := receive(t, boundOf(t), "the bytes echoed back through the proxy", echoed); answer != "ping" {
+		t.Fatalf("the client read %q through the proxy, want the bytes it wrote", answer)
+	}
+}
+
+// SetLatency slows a proxy that is running: bytes read before it cross at once, and each leg read
+// after it is held half the new round trip, as ProxyLatency holds it from the start. A row that
+// measures a client over a slow link connects first and slows the link after
+// (TestAReadBackOverALinkSlowerThanTheFirstReadWaitFindsTheUpdate). The fake clock never moves
+// before SetLatency, so a proxy that held those first bytes would never echo them.
+func TestSetLatencyHoldsOnlyWhatTheProxyReadsAfterIt(t *testing.T) {
+	t.Parallel()
+	const rtt = 200 * time.Millisecond
+	start := time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
+	fake := clocktest.New(start)
+	proxy := StartProxy(t, "nats://"+echoListener(t), ProxyClock(fake))
+	client, err := net.Dial("tcp", strings.TrimPrefix(proxy.URL(), "nats://"))
+	if err != nil {
+		t.Fatalf("dial the proxy: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	echo := func(sent string) <-chan string {
+		echoed := make(chan string, 1)
+		go func() {
+			answer := make([]byte, len(sent))
+			if _, err := io.ReadFull(client, answer); err != nil {
+				echoed <- "the read of the echo failed: " + err.Error()
+				return
+			}
+			echoed <- string(answer)
+		}()
+		if _, err := client.Write([]byte(sent)); err != nil {
+			t.Fatalf("write through the proxy: %v", err)
+		}
+		return echoed
+	}
+
+	if answer := receive(t, boundOf(t), "the bytes written before SetLatency echoed back at once", echo("fast")); answer != "fast" {
+		t.Fatalf("the client read %q through the proxy, want the bytes it wrote", answer)
+	}
+	proxy.SetLatency(rtt)
+	echoed := echo("slow")
+	armed := fake.AwaitArmed(t, "the proxy holding the leg to the server", 1)
+	if want := start.Add(rtt / 2); !armed[0].Equal(want) {
+		t.Fatalf("the proxy holds the leg to the server until %s, want %s, half the %s round trip after it read the bytes", armed[0], want, rtt)
+	}
+	fake.Advance(rtt / 2)
+	armed = fake.AwaitArmed(t, "the proxy holding the leg back to the client", 1)
+	if want := start.Add(rtt); !armed[0].Equal(want) {
+		t.Fatalf("the proxy holds the leg back until %s, want %s, half the %s round trip after the echo answered", armed[0], want, rtt)
+	}
+	fake.Advance(rtt / 2)
+	if answer := receive(t, boundOf(t), "the bytes written after SetLatency echoed back through the proxy", echoed); answer != "slow" {
 		t.Fatalf("the client read %q through the proxy, want the bytes it wrote", answer)
 	}
 }
@@ -243,6 +300,7 @@ func sinkListener(t *testing.T) (string, *atomic.Int64) {
 // The test moves the fake to each wait the proxy arms and sums the waits, so what it reads is the
 // proxy's own charge for the bytes and no machine's speed.
 func TestAProxyWithARateMovesNoFasterThanIt(t *testing.T) {
+	t.Parallel()
 	const rate = 200_000
 	fake := clocktest.New(time.Date(2026, 11, 14, 9, 0, 0, 0, time.UTC))
 	sink, received := sinkListener(t)

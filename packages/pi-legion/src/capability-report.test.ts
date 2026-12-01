@@ -9,6 +9,7 @@ import {
 } from "@legion/contracts/legion-api";
 import { envoyToolSpecs } from "@legion/envoy-client/tool-contract";
 import { turn } from "@legion/test-fixtures/fake-clock";
+import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import {
   CAPABILITY_CHECK_TIMEOUT_MS,
   CAPABILITY_REPORT_TIMEOUT_MS,
@@ -806,7 +807,7 @@ describe("github", () => {
       "--jq",
       ".data.viewer.login",
     ]);
-    expect(run?.cwd).toBe(workspace);
+    expect(run?.cwd).toBe("/");
   });
 
   test("fails with gh's first stderr line, else its exit code", async () => {
@@ -863,6 +864,50 @@ describe("github", () => {
     const rows = await measure(fakeHost({ run: installationToken }));
     expect(rows.github.ok).toBe(true);
     expect(rows.github.detail).toContain("legion-reviewer[bot]");
+  });
+
+  test("measures the credential from a fork checkout whose remotes name two owners", async () => {
+    // A fork checkout's remotes name two owners (origin cybermonklabs, upstream can1357), and the
+    // `legion gh` wrapper, given a command that names no repository, reads the working directory's
+    // remotes and refuses to send a token when they name more than one owner. The row measures the
+    // role's credential, so it must pass from such a workspace. Git runs with no gitconfig of the
+    // machine's: an `insteadOf` rewriting https://github.com/ would leave the remotes naming no
+    // owner, and the test would pass whatever directory the row ran its command from.
+    const repo = path.join(workspace, "fork");
+    await mkdir(repo, { recursive: true });
+    const env = {
+      PATH: process.env.PATH ?? "",
+      ...versionControlEnvironment(path.join(workspace, "fork-git-home")),
+    };
+    for (const args of [
+      ["init", "--quiet"],
+      ["remote", "add", "origin", "https://github.com/cybermonklabs/oh-my-pi"],
+      ["remote", "add", "upstream", "https://github.com/can1357/oh-my-pi"],
+    ]) {
+      expect(Bun.spawnSync(["git", "-C", repo, ...args], { env, stderr: "pipe" }).exitCode).toBe(0);
+    }
+    const wrapper: CapabilityHost["run"] = async (command, args, options) => {
+      if (command !== "gh") return fakeHost().run(command, args, options);
+      const remotes = Bun.spawnSync(["git", "-C", options.cwd, "remote", "-v"], {
+        env,
+        stderr: "pipe",
+      });
+      const owners = new Set<string>();
+      if (remotes.exitCode === 0) {
+        for (const match of remotes.stdout.toString().matchAll(/github\.com[/:]([^/\s]+)\//g))
+          owners.add(match[1] as string);
+      }
+      return owners.size >= 2
+        ? {
+            code: 2,
+            stdout: "",
+            stderr:
+              "legion gh: the command names more than one owner, can1357 (...) and cybermonklabs (...), so it sends no token; name one repository\n",
+          }
+        : { code: 0, stdout: "legion-implementer[bot]\n", stderr: "" };
+    };
+    const rows = await measure(fakeHost({ run: wrapper }), { cwd: repo });
+    expect(rows.github).toEqual({ ok: true, detail: "gh viewer login: legion-implementer[bot]" });
   });
 });
 
@@ -949,14 +994,12 @@ describe("cleanDetail", () => {
   // eight passes for each, which every row fails. JavaScriptCore counts no step a regular
   // expression takes, so the count does not catch a pass that backtracks within itself.
   //
-  // The limit on each row is a hang guard. The JWT rule made quadratic by hand cost 13,570 to
-  // 14,088 ms on a 2-CPU gVisor agent pod, which the 10 s guard fails; CI is about 4.5 times
-  // faster, where that same regression would cost about 3 s and pass (an estimate from those
-  // ratios, not a run on CI), so a rule made quadratic is not caught on CI, a risk INFRA-985's
-  // architect accepted on 2026-11-07. On bun 1.4.4 a per-test limit is reported for a body that
-  // blocks the thread only once that body comes back, so the guard ends a blow-up that returns at
-  // all, and a rule that never returns is ended by the pi-legion job's own limit
-  // (timeout-minutes: 28, .github/workflows/ci-job-pi-legion.yaml).
+  // No clock carries the verdict, since no limit on time holds a 2-CPU pod and CI alike: the count
+  // above is one verdict, and recheck's reading of each pattern
+  // (`capability-report-patterns.test.ts`) is the other, which holds each pass linear where no
+  // count reaches. Four rules have no verdict from recheck, a risk INFRA-3149's architect accepted
+  // (`WITHOUT_VERDICT` there): for those, this count is the one check, and it does not see a pass
+  // that backtracks within itself.
   const RULES = CREDENTIAL_RULES.length;
   const READINGS = HELD_READINGS.length;
   for (const { name, unit } of redaction.linear) {
@@ -973,7 +1016,7 @@ describe("cleanDetail", () => {
         handed,
         `cleaning 64 KiB of ${name} handed the rules ${handed} characters, where at most ${allowed} (${RULES} rules, each over the ${text.length} characters once and once more after each of ${READINGS} readings, and over the ${MAX_DETAIL_BYTES} the cut keeps) are allowed`
       ).toBeLessThanOrEqual(allowed);
-    }, 10_000);
+    });
   }
 });
 

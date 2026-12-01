@@ -24,33 +24,28 @@ EOF
 ## A clear defect another role writes to you
 
 A clear defect another role writes to you comes as a Dispatch comment that mentions your role, its first line `Clear defect from <role>`, or as the controller's reply under one, `Not filed: dispatch://<KEY>; role:<token> is mentioned here` (`skill://legion-architect/SKILL.md`, "Escalation judgment").
-Carry it in this tree: in an open pull request, or in a child.
+Carry it in this tree: in its own pull request from `main`, or in a child.
 Reply under its evidence comment with the issue that carries it.
 It changes the root spec only where it changes the Summary, a requirement, a check or the scope (`skill://legion-architect/references/design-gate.md`, "After approval").
 
 ## The token the secrets broker lends
 
-The implement App token the secrets broker lends (`skill://agent-secrets`) takes three GitHub writes of your tree's work: a re-run of your tree's CI run, the enqueue, arming, dequeue or disarming of a pull request no merger merges, and a comment on a pull request your `gh` does not reach. Any other write your `gh` cannot make is a finding (`skill://legion-worker/references/findings.md`). Take it narrowed to the one repository, and call `curl`, never `gh`:
+The implement App token the secrets broker lends as `LEGION_IMPLEMENT_APP` (`skill://agent-secrets`) takes three GitHub writes of your tree's work: a re-run of your tree's CI run, the enqueue, arming, dequeue or disarming of a pull request no merger merges, and a comment on a pull request your `gh` does not reach. Any other write your `gh` cannot make is a finding (`skill://legion-worker/references/findings.md`). Take it narrowed to the one repository, read `<owner>`'s token out of it as `agent-secrets --help` shows, and make the write with `curl -fsS`, never `gh`.
 
-```sh
-agent-secrets LEGION_IMPLEMENT_APP --reason '<KEY>: <the write, and why>' --github-owner <owner> --github-repo <repo> --github-token -- sh -c 'printf "Authorization: Bearer %s\n" "$LEGION_IMPLEMENT_APP" | curl -fsS -X POST -H @- --data-binary "$1" <url>' sh '<the JSON body>'
-```
-
-- Keep the call in single quotes and give `curl` the header on standard input, so the token is in no command's arguments. Never print the token.
+- Keep the call in single quotes, give `curl` the JSON body as the inner shell's first argument (`--data-binary "$1"`), and give it the header on standard input, so the token is in no command's arguments. Never print the token.
 - Name in `--reason` the write, why you make it, and your issue's key.
 - Exit 77 with no `agent-secrets:` grant line is a denial, and exit 22 is GitHub's refusal, whose status curl prints. A denial and a 4xx are final: ask no other session to make the write. After a 5xx, make it once more at a later wake. Name a denial, a 4xx or a second failure in your summary.
 
 ## A pull request no merger merges
 
-An issue's merger merges the pull request its issue records, and no other. Enqueue a pull request of your tree only when its head branch is your tree's (`<root key, lower case>/…`, or `legion/<KEY>` of an issue of your tree), no issue's `read_record` names it as `pullRequest`, and a review approves its head. The controller holds no enqueue: it writes its own request, or a person's in the person's words, to you by a mention.
+An issue's merger merges the pull request its issue records, and no other. Enqueue a pull request of your tree only when its head branch is your tree's (`<root key, lower case>/…`, or `legion/<KEY>` of an issue of your tree), no issue's `read_record` names it as `pullRequest`, a review approves its head, and the merge window does not hold that head (read `skill://legion-architect/references/merge-window.md` before you enqueue it or turn its auto-merge on). The controller holds no enqueue: it writes its own request, or a person's in the person's words, to you by a mention.
 
-1. `gh pr view <n> -R <owner>/<repo> --json id,title,state,headRefName,headRefOid,autoMergeRequest`. `headRefOid` is `<head sha>`. A `state` other than `OPEN` ends the procedure. A non-null `autoMergeRequest` was armed at a head you did not read: turn it off (step 7), then begin again.
+1. `gh pr view <n> -R <owner>/<repo> --json id,title,state,headRefName,headRefOid,autoMergeRequest`. `headRefOid` is `<head sha>`. A `state` other than `OPEN` ends the procedure. A non-null `autoMergeRequest` was armed at a head you did not read: turn it off (step 6), then begin again.
 2. `gh api --paginate repos/<owner>/<repo>/pulls/<n>/reviews`: the head is approved when an `APPROVED` review's Legion footer names `<head sha>`, or, with no footer, its `commit_id` does (`skill://legion-worker/references/merge-gate.md`). Else enqueue nothing.
-3. Read the merge holds as `skill://legion-architect/references/acceptance.md#a-merge-hold` says. A line that holds `<owner>/<repo>`, or a failed read, means enqueue nothing: name it in your summary, and read the document again on each wake before you enqueue.
-4. Read the base's rules (`gh api --paginate repos/<owner>/<repo>/rules/branches/<base>`) and `squash_merge_commit_message` (`gh api repos/<owner>/<repo>`). On a `merge_queue` base whose setting is `COMMIT_MESSAGES`, enqueue nothing and open a `dispatch ask` on your root: only a person changes the setting.
-5. On a merge-queue base, post `enqueuePullRequest(input:{pullRequestId, expectedHeadOid: <head sha>})` to `https://api.github.com/graphql` with the token. On any other base, post `enablePullRequestAutoMerge` at that head with `mergeMethod: SQUASH`, `commitHeadline: "<title> (#<n>)"` and an empty `commitBody`. `curl` exits 0 on a refusal too: an `errors` array is GitHub's refusal. A refusal for a repository setting or an App permission is a `dispatch ask` on your root.
-6. Read the pull request again (`headRefOid`, `mergeQueueEntry`, `autoMergeRequest`), and again on each later wake while it is open.
-7. When the head moved after step 5, no review approved it: post `dequeuePullRequest` or `disablePullRequestAutoMerge` at once, then begin again at step 1.
+3. Read the base's rules (`gh api --paginate repos/<owner>/<repo>/rules/branches/<base>`) and `squash_merge_commit_message` (`gh api repos/<owner>/<repo>`). On a `merge_queue` base whose setting is `COMMIT_MESSAGES`, enqueue nothing and open a `dispatch ask` on your root: only a person changes the setting.
+4. On a merge-queue base, post `enqueuePullRequest(input:{pullRequestId, expectedHeadOid: <head sha>})` to `https://api.github.com/graphql` with the token. On any other base, post `enablePullRequestAutoMerge` at that head with `mergeMethod: SQUASH`, `commitHeadline: "<title> (#<n>)"` and an empty `commitBody`. `curl` exits 0 on a refusal too: an `errors` array is GitHub's refusal. A refusal for a repository setting or an App permission is a `dispatch ask` on your root.
+5. Read the pull request again (`headRefOid`, `mergeQueueEntry`, `autoMergeRequest`), and again on each later wake while it is open.
+6. When the head moved after step 4, no review approved it: post `dequeuePullRequest` or `disablePullRequestAutoMerge` at once, then begin again at step 1.
 
 ## A re-run of your tree's CI run
 

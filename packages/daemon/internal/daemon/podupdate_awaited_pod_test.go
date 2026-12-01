@@ -679,10 +679,10 @@ func TestTheRoundReadsThePodAClaimsLaunchWaitsOn(t *testing.T) {
 	t.Run("the drift is read through the awaited pod", func(t *testing.T) {
 		waiting := waitingOn(t, claim.RoleImplementer, podUpdatePod, "", true)
 		rt := fake.NewRuntime()
-		rt.ScriptPodDrift(waiting.Token, podUpdateExchangeDrift)
+		rt.ScriptPodDrift(waiting.Token, runtime.DriftReason{Kind: runtime.DriftExchangeIdentity, Text: strings.TrimPrefix(podUpdateExchangeDrift, runtime.BreakingDrift)})
 		s := &supervision{runtime: rt, log: quietLogger()}
 		drift := s.groupDrift(context.Background(), podUpdateIssue, []supervise.Claim{waiting})
-		if drift.reading != podRead || !slices.Equal(drift.reasons, []string{podUpdateExchangeDrift}) {
+		if drift.reading != podRead || drift.reasons.String() != podUpdateExchangeDrift {
 			t.Fatalf("groupDrift = %q, reading %d; want %q, podRead", drift.reasons, drift.reading, podUpdateExchangeDrift)
 		}
 		asked := rt.CallsOf("PodDrift")

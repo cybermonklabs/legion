@@ -168,10 +168,9 @@ type asOfCostRow struct {
 	note           string
 }
 
-// asOfCostRig sends the timed reads to the server, as asOfCostReader. A rig that records refusals
-// keeps a run answered other than 200 in its row and sends the next run: a search whose meaning
-// statement the server ends at searchMeaningStatementBound answers 500, and that answer and its
-// time are what such a row measures. Any other rig stops the test at that run.
+// asOfCostRig sends the timed reads to the server, as asOfCostReader. The elapsed time includes
+// any keyword fallback. A rig that records refusals keeps a non-200 run in its row and
+// continues. Other rigs stop at that run.
 type asOfCostRig struct {
 	handler         http.Handler
 	tracer          *asOfCostTracer
@@ -303,6 +302,11 @@ func asOfCostTargetsAt(t *testing.T, database *store.Store, cut asof.Cut) asOfCo
 // holds an embedding, so a search with meaning is not timed. A database that holds no
 // corpus.events, such as a restored dump, is read as it stands, with no such notes.
 func TestAsOfCostOnACorpusCopy(t *testing.T) {
+	// Not parallel: it times reads with a wall clock and holds each run to its bound (asOfCostBound,
+	// or a search's present median and asOfCostSearchMargin: a run over it is the last), and the
+	// clock, the cores and Postgres's shared buffers are the whole process's and server's, which the
+	// package's parallel tests use at the same time. It runs only where DISPATCH_ASOF_CORPUS_URL is
+	// set, which CI never sets, and the marker holds all the same.
 	databaseURL := os.Getenv(asOfCorpusURLEnv)
 	if databaseURL == "" {
 		t.Skip(asOfCorpusURLEnv + " must name a database that holds a copy of production's event log in corpus.events " +

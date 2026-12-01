@@ -361,9 +361,9 @@ type relatedPick struct {
 // request's header asked for decides it, on this path as on every read of the same answer, and
 // the caller resolves its own reader once this returns.
 func (s *server) relatedCheck(ctx context.Context, input relatedInput) *model.Suggestions {
-	started := time.Now()
+	started := s.clock().Now()
 	suggestions, record := s.runRelatedCheck(ctx, input, started)
-	record.totalMS = int(time.Since(started).Milliseconds())
+	record.totalMS = int(s.clock().Now().Sub(started).Milliseconds())
 	if input.record {
 		s.recordRelatedChecks(ctx, relatedCheckRecord{source: input.source, suggestions: suggestions, record: record})
 	}
@@ -440,7 +440,8 @@ func (s *server) runRelatedCheck(
 	}
 	exclusion := relatedExclusion{issueKey: cmp.Or(input.source.issueKey, input.excludeIssue), artifactID: input.source.artifactID}
 	excluded := input.excluded()
-	stagesStarted := time.Now()
+	clk := s.clock()
+	stagesStarted := clk.Now()
 	pick := &relatedPick{ready: make(chan struct{})}
 	keyword := make(chan relatedStage, 1)
 	s.goReadWorker(func() {
@@ -456,7 +457,7 @@ func (s *server) runRelatedCheck(
 		default:
 			stage.response, stage.err = s.relatedSearch(keywordCtx, s.deps.Store.Pool, relatedKeywordStatement, project, pick.terms, excluded)
 		}
-		stage.took = time.Since(stagesStarted)
+		stage.took = clk.Now().Sub(stagesStarted)
 		keyword <- stage
 	})
 
@@ -475,7 +476,7 @@ func (s *server) runRelatedCheck(
 	case s.deps.Embedder == nil:
 		reason = relatedReasonNoEmbedder
 	default:
-		meaningCtx, endMeaning = context.WithDeadline(bounded, started.Add(meaningAllowance))
+		meaningCtx, endMeaning = clk.WithDeadline(bounded, started.Add(meaningAllowance))
 		defer endMeaning()
 		meaningRead, err := store.ForConcurrentRead(meaningCtx)
 		if err != nil {
@@ -515,7 +516,7 @@ func (s *server) runRelatedCheck(
 		meaning = make(chan relatedStage, 1)
 		s.goReadWorker(func() {
 			stage := s.relatedMeaningStage(meaningRead, crossRead, project, input.text, pick, excluded, input.trees != nil)
-			stage.took = time.Since(stagesStarted)
+			stage.took = clk.Now().Sub(stagesStarted)
 			meaning <- stage
 		})
 	}
@@ -555,7 +556,7 @@ func (s *server) runRelatedCheck(
 			case stage = <-meaning:
 				got = true
 			default:
-				record.meaningMS = milliseconds(time.Since(stagesStarted))
+				record.meaningMS = milliseconds(clk.Now().Sub(stagesStarted))
 				reason = relatedReasonMeaningTimeout
 			}
 		}
@@ -573,7 +574,7 @@ func (s *server) runRelatedCheck(
 	// meaning stage, that wait with it (D7).
 	if answered && answer.cross != nil {
 		answer.otherProjects = s.awaitCrossProject(meaningCtx, answer.cross)
-		record.meaningMS = milliseconds(time.Since(stagesStarted))
+		record.meaningMS = milliseconds(clk.Now().Sub(stagesStarted))
 	}
 	// The check needs nothing more of the meaning context: what still runs on it is a
 	// cross-project leg the grace left behind, or the leg of a stage that did not answer, which
@@ -638,14 +639,15 @@ func (s *server) runRelatedCheck(
 // that found nothing leaves that response whole, with no reason recorded and no cross-project
 // item.
 //
-// A meaning search this stage's own context ended, and one the server ended itself at
-// searchMeaningScan's statement bound, are the same thing to the caller: the meaning search did
-// not answer, so the check answers by keywords alone and says so (INFRA-148). Which of the two
-// clocks ran out first is not the caller's business, and only one of them shows in ctx: a
-// statement Postgres ended arrives as SQLSTATE 57014 (meaningStatementEnded) and may arrive
-// while this stage's own context is still live, so the reason is read from the error too. Were
-// it not, the bound this server holds on its own query would reach the writer as "meaning search
-// failed", which is what the check says when something broke.
+// A meaning search this stage's own context ended, and one the server ended itself at the bound
+// beginSearchScan sets on each search statement (searchStatementBound), are the same thing to
+// the caller: the meaning search did not answer, so the check answers by keywords alone and says
+// so. Which of the two clocks ran out first is not the caller's business, and only
+// one of them shows in ctx: a statement Postgres ended arrives as SQLSTATE 57014
+// (searchStatementEnded) and may arrive while this stage's own context is still live, so the
+// reason is read from the error too. Were it not, the bound this server holds on its own query
+// would reach the writer as "meaning search failed", which is what the check says when something
+// broke.
 //
 // trees says the check's caller asked for the display trees (relatedInput.trees). The leg makes
 // a reader of its own from it rather than registering with the caller's: it runs on a goroutine
@@ -657,7 +659,7 @@ func (s *server) relatedMeaningStage(
 	ctx, crossRead context.Context, project, text string, pick *relatedPick, excluded []string, trees bool,
 ) relatedStage {
 	failed := func(reason string, err error) relatedStage {
-		if ctx.Err() != nil || meaningStatementEnded(err) {
+		if ctx.Err() != nil || searchStatementEnded(err) {
 			reason = relatedReasonMeaningTimeout
 		}
 		if err != nil {
@@ -714,7 +716,7 @@ func (s *server) relatedMeaningStage(
 // them at random; an answer that is already there when the grace ends is taken, as
 // runRelatedCheck takes the stage's own.
 func (s *server) awaitCrossProject(meaningCtx context.Context, cross <-chan []model.SearchResult) []model.SearchResult {
-	grace, endGrace := context.WithTimeout(meaningCtx, cmp.Or(s.crossProjectWait, crossProjectGrace))
+	grace, endGrace := s.clock().WithTimeout(meaningCtx, cmp.Or(s.crossProjectWait, crossProjectGrace))
 	defer endGrace()
 	select {
 	case results := <-cross:
@@ -732,9 +734,10 @@ func (s *server) awaitCrossProject(meaningCtx context.Context, cross <-chan []mo
 // relatedMeaningSearch runs the check's meaning statement in a read transaction of its own
 // (beginMeaningScan), so that the check's meaning query reads the index as search's own does: it
 // runs the same arms, and searchMeaningScan, which that transaction sets, is what either of them
-// needs of the index scan (searchMeaningScan says what each setting is for) - the bound the
-// server holds on the statement included, which its caller reports as the meaning search not
-// answering (relatedMeaningStage).
+// needs of the index scan (searchMeaningScan says what each setting is for). beginSearchScan
+// sets the bound the server holds on the statement (searchStatementBound) ahead of those
+// settings, and relatedMeaningStage, the caller, reports a statement that bound ends as the
+// meaning search not answering.
 func (s *server) relatedMeaningSearch(
 	ctx context.Context, project string, picked relatedTerms, vector []float32, excluded []string,
 ) (model.SearchResponse, error) {
@@ -1064,7 +1067,7 @@ const relatedCheckInsert = `
 // (retryRecord). Each row's id is chosen here and the insert does nothing where it exists, since
 // the first attempt's statement may still land after its context gave up on it.
 func (s *server) recordRelatedChecks(ctx context.Context, rows ...relatedCheckRecord) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), relatedRecordTimeout)
+	ctx, cancel := s.clock().WithTimeout(context.WithoutCancel(ctx), relatedRecordTimeout)
 	defer cancel()
 	var inserts [][]any
 	for _, row := range rows {
@@ -1123,7 +1126,7 @@ func (s *server) retryRecord(err error, write func(context.Context) error, messa
 	}
 	s.detached.goDetached(func() {
 		defer s.relatedRecordRetrying.Add(-1)
-		ctx, cancel := context.WithTimeout(s.lifetime, relatedRecordRetryTimeout)
+		ctx, cancel := s.clock().WithTimeout(s.lifetime, relatedRecordRetryTimeout)
 		defer cancel()
 		if err := write(ctx); err != nil {
 			slog.Warn(message, logged(err)...)

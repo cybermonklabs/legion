@@ -1,31 +1,36 @@
 #!/usr/bin/env bash
 # Tests for `harness-pool.sh`: harnesses started by one step run beside each other, never more at
 # once than the slots and in the order queued, each in its own session with the starting step's
-# environment and working directory and SIGINT at its default; starts at the same moment take
-# entries of their own; a harness's CPU seconds are its own, and unknown rather than 0 when they
-# cannot be read; a harness started with --minutes sees its deadline and is stopped at its bound;
-# each line of a harness's log is stamped with the time it was written, a last line without a
-# newline included, the record says whether it covers the whole log, and nothing the record does
-# reaches a harness's verdict, its CPU seconds, its slot or the wait's; and the wait is the
-# verdict on every one of them, a failure, a harness that signals its own process group, a
+# environment and working directory and SIGINT at its default; a harness queued behind one that
+# has not started waits for that start before it starts its stamper; starts at the same moment
+# take entries of their own; a harness's CPU seconds are its own, and unknown rather than 0 when
+# they cannot be read; a harness started with --minutes sees its deadline and is stopped at its
+# bound; each line of a harness's log is stamped with the time it was written, a last line
+# without a newline included, the record says whether it covers the whole log, and nothing the
+# record does reaches a harness's verdict, its CPU seconds, its slot or the wait's; and the wait
+# is the verdict on every one of them, a failure, a harness that signals its own process group, a
 # recorder that was killed (before or after its harness started, or replaced by another process
-# of its pid), and a wait stopped by an INT or a TERM included, and on none started.
+# of its pid), and a wait stopped by an INT included, and on none started, while a TERM ends the
+# wait at once with no verdict.
 #
 # Every case drives the script CI runs, in a pool directory of its own. The harnesses are small
 # bash commands that wait on marker files the case writes, and each wait for a file gives up after
-# 20 s and fails its case by name rather than hanging. Ten checks lean on a clock. Nine lean in
+# 20 s and fails its case by name rather than hanging. Twelve checks lean on a clock. Ten lean in
 # the direction where a slow machine can only let a broken pool pass, never fail a working one:
-# the slot case gives a pool that ignored the slot 1 s to start a harness it must not, and the
-# drain case gives a wait that did not wait for a status 1 s to judge without it; the bound case
-# shortens a minute to one second through HARNESS_POOL_SECONDS_PER_MINUTE and requires that a
-# harness which would sleep 300 s is stopped; the CPU case requires a loop of a million
+# the slot case gives a pool that ignored the slot 1 s to start a harness it must not, the
+# next-in-line case gives a pool that started a harness's stamper as it was queued 1 s to start
+# it, and the drain case gives a wait that did not wait for a status 1 s to judge without it; the
+# bound case shortens a minute to one second through HARNESS_POOL_SECONDS_PER_MINUTE and requires
+# that a harness which would sleep 300 s is stopped; the CPU case requires a loop of a million
 # iterations to cost more than 0.3 s of CPU and a sleep to cost less, and the stamper's CPU case
 # requires a harness that sleeps beside a stamper that ran that loop to cost less, CPU seconds
 # that a busy machine does not add to; and the three line-time gaps require a second's sleep
 # between two lines to show as half a second or more between their stamps, which a record
-# written at the harness's end could not show at all. The tenth leans the other way: a last line
-# without a newline, printed three seconds before its harness ends, must carry a time a second or
-# more before that end, which a stamper that read it more than two seconds late would not give.
+# written at the harness's end could not show at all. The eleventh and twelfth lean the other way:
+# a last line without a newline, printed three seconds before its harness ends, must carry a time
+# a second or more before that end, which a stamper that read it more than two seconds late would
+# not give; and a wait sent a TERM while it polls every 5 s must be gone within 1 s, which a wait
+# that trapped the TERM, asleep in its poll, would not be.
 #
 # Run from anywhere: .github/scripts/harness-pool.test.sh
 # CI runs it in ci.yaml's test job.
@@ -140,6 +145,39 @@ check "but only once the second, queued before it, had ended" "$(is "$([[ -e $m/
 run_wait
 check "all three passed" "$(is "$status" 0)"
 check "and the wait gives each its seconds waiting for a slot" "$(contains "$out" '^::group::third: exit 0, [0-9.]* s, [0-9.]* s of CPU, after [0-9.]* s waiting for a slot$')"
+
+echo "case: a harness queued behind one that has not started waits for that start, and only then starts its stamper"
+fresh next-in-line
+export HARNESS_POOL_SLOTS=1
+# The real stamper, once it has written when it began, under its entry's number.
+# shellcheck disable=SC2016 # the stamper, not this shell, expands these
+printf '#!/usr/bin/env bash\nentry=${1##*/}\ndate +%%s.%%N > %q/"${entry%%.log}.stamper-began"\nexec %q "$@"\n' "$m" "$script_dir/harness_line_times.py" > "$m/timed-stamper"
+chmod +x "$m/timed-stamper"
+export HARNESS_POOL_LINE_TIMES="$m/timed-stamper"
+"$pool" start holder bash -c "touch '$m/holder-started'; until [[ -e '$m/release-holder' ]]; do sleep 0.05; done"
+check "the first holds the one slot" "$(appears "$m/holder-started")"
+"$pool" start ahead bash -c "touch '$m/ahead-started'; until [[ -e '$m/release-ahead' ]]; do sleep 0.05; done"
+"$pool" start behind bash -c "echo behind ran; touch '$m/behind-started'"
+# The second is next in line, the first having started: it starts its stamper while it waits for
+# the slot, so that the stamper is reading by the time the slot comes.
+check "the harness next in line starts its stamper while it waits for the slot" "$(appears "$m/001.stamper-began")"
+# Long enough for a pool that starts a harness's stamper as it is queued to have started the
+# third's. A stamper's command line names its entry's log, which pgrep reads.
+sleep 1
+check "the harness behind it, whose predecessor has not started, has no stamper process and no stamp file" "$(is "$(if pgrep -f -- "$HARNESS_POOL_DIR/002.log" > /dev/null || [[ -e $m/002.stamper-began || -e $HARNESS_POOL_DIR/002.lines ]]; then echo stamper; else echo none; fi)" none)"
+check "and neither it nor the one ahead of it has started" "$(is "$([[ -e $HARNESS_POOL_DIR/001.started || -e $HARNESS_POOL_DIR/002.started || -e $m/ahead-started || -e $m/behind-started ]] && echo started || echo waiting)" waiting)"
+touch "$m/release-holder"
+check "the one ahead of it starts once the slot is free" "$(appears "$m/ahead-started")"
+check "and the harness behind it then starts its stamper" "$(appears "$m/002.stamper-began")"
+check "no earlier than the start of the one ahead of it" "$(is "$(awk -v b="$(< "$m/002.stamper-began")" -v s="$(< "$HARNESS_POOL_DIR/001.started")" 'BEGIN { print (b >= s) ? "yes" : "no: " b " before " s }')" yes)"
+check "while its own harness still waits for the one slot" "$(is "$([[ -e $HARNESS_POOL_DIR/002.started || -e $m/behind-started ]] && echo started || echo waiting)" waiting)"
+touch "$m/release-ahead"
+check "it runs once the slot is free again" "$(appears "$m/behind-started")"
+run_wait
+check "all three pass" "$(is "$status" 0)"
+check "and the stamper it started while next in line read its log whole" "$(is "$(cat "$HARNESS_POOL_DIR/002.lines.end" 2> /dev/null || echo none)" "$(stat -c %s "$HARNESS_POOL_DIR/002.log")")"
+unset HARNESS_POOL_LINE_TIMES
+export HARNESS_POOL_SLOTS=2
 
 echo "case: a harness takes the starting step's environment and working directory"
 fresh environment
@@ -611,18 +649,67 @@ start_waiter() {
   done
   check "the wait says it is waiting" "$waiting"
 }
-# A cancel's INT alone first.
+# A cancel's INT alone first: the runner sends a step an INT first when it cancels it, when it
+# times out and when the runner itself shuts down, and the wait answers it with its report and 1.
 start_waiter "$m/int.out"
 kill -INT -- "-$waiter"
 status=0
 wait "$waiter" || status=$?
 out=$(cat "$m/int.out")
-check "an INT alone stops the wait, which fails" "$(is "$status" 1)"
+check "an INT alone stops the wait, which exits 1" "$(is "$status" 1)"
 check "naming the harness still running" "$(contains "$out" '^::error title=hung::was still running after [0-9.]* s when the wait was stopped; ')"
-# Then an INT followed by TERMs, as the runner sends one 7.5 s after the INT, here one every 10 ms
-# until the wait has ended, so some land while it writes its report.
+# A TERM alone ends the wait at once, with 143 and no report, as it ends the shell of a plain
+# step: the runner records no exit status for a step it stops itself, so only a TERM from outside
+# the runner that ends a step first leaves a status .github/scripts/runner-shutdown.sh can read,
+# and a report with an exit 1 would hide it. The TERM goes to the wait's pid alone, as the runner
+# signals a step, and the wait polls every 5 s, so a wait that trapped the TERM would still be
+# asleep in its poll a second later.
+HARNESS_POOL_POLL=5 start_waiter "$m/term.out"
+kill -TERM "$waiter"
+gone=false
+deadline=$(($(date +%s%N) + 1000000000))
+while (($(date +%s%N) < deadline)); do
+  if ! kill -0 "$waiter" 2> /dev/null; then
+    gone=true
+    break
+  fi
+  sleep 0.01
+done
+status=0
+wait "$waiter" || status=$?
+out=$(cat "$m/term.out")
+check "a TERM alone ends the wait within 1 s, though it polls every 5 s" "$gone"
+check "and it exits 143" "$(is "$status" 143)"
+check "with no report: it names no harness as still running" "$(is "$(contains "$out" '^::error title=hung::')" false)"
+check "and counts none unfinished" "$(is "$(contains "$out" 'unfinished when the wait was stopped')" false)"
+# A TERM to the wait's own pid, as the runner signals a step (actions/runner's ProcessInvoker
+# signals the step's process, not its group), and an INT 0.2 s later, as a runner cancel can
+# follow the TERM of a machine's shutdown: the TERM ends the wait at once with its default
+# action, before the INT comes, so its status is 143.
+start_waiter "$m/term-int.out"
+kill -TERM "$waiter"
+sleep 0.2
+kill -INT "$waiter" 2> /dev/null || true
+status=0
+wait "$waiter" || status=$?
+check "a TERM to the wait's pid and an INT 0.2 s later exit 143, for the TERM that stopped it first" "$(is "$status" 143)"
+# Then an INT followed by TERMs, as the runner sends one 7.5 s after the INT to a step still
+# running, here one every 10 ms from the report's first line until the wait has ended, so some
+# land while it writes its report, which ignores them. A TERM before that line, while the wait
+# still polls, would end it at once as above, so the first TERM waits for it: the ended harness's
+# group, read with mapfile, which forks nothing, so that the TERMs begin while the report runs.
 start_waiter "$m/wait.out"
 kill -INT -- "-$waiter"
+reporting=false
+deadline=$((SECONDS + 20))
+while ((SECONDS < deadline)); do
+  mapfile -t lines < "$m/wait.out"
+  if [[ ${lines[*]} == *'::group::finished: exit 0, '* ]]; then
+    reporting=true
+    break
+  fi
+done
+check "the INT starts the report" "$reporting"
 while kill -0 "$waiter" 2> /dev/null; do
   kill -TERM -- "-$waiter" 2> /dev/null || true
   sleep 0.01
@@ -644,7 +731,7 @@ check "and leaves that record as a part, not as a whole one" "$(is "$hung_record
 check "--now fails at once" "$(is "$status_now" 1)"
 check "and says the job was cancelled" "$(contains "$out_now" '^harness-pool: the job was cancelled; judging the 3 harnesses queued as they are now$')"
 check "naming the harness still running" "$(contains "$out_now" '^::error title=hung::was still running after [0-9.]* s when the wait was stopped; ')"
-check "the stopped wait fails" "$(is "$status" 1)"
+check "the stopped wait exits 1, whatever TERMs followed the INT during its report" "$(is "$status" 1)"
 check "it names the harness still running, with its seconds" "$(contains "$out" '^::group::hung: still running after [0-9.]* s when the wait was stopped; its log so far$')"
 check "and prints its log so far" "$(contains "$out" '^before the hang$')"
 check "and an error naming it" "$(contains "$out" '^::error title=hung::was still running after [0-9.]* s when the wait was stopped; ')"

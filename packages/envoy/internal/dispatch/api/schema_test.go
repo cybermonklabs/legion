@@ -34,15 +34,30 @@ func TestBlockSchemaRouteServesEmbeddedSchema(t *testing.T) {
 	for index, typ := range schema.Types {
 		names[index] = typ.Name
 	}
-	if schema.Version != 7 || !slices.Equal(names, []string{"callout", "ask", "requirement", "plan_task", "check"}) {
-		t.Fatalf("schema = version %d, types %v; want version 7 and callout, ask, requirement, plan_task, check", schema.Version, names)
+	want := []string{"callout", "ask", "requirement", "plan_task", "check", "decision", "reading"}
+	if schema.Version != 12 || !slices.Equal(names, want) {
+		t.Fatalf("schema = version %d, types %v; want version 12 and %v", schema.Version, names, want)
 	}
 	if ciCheck, declared := schema.Types[4].Attributes.Lookup("ci_check"); !declared || ciCheck.Kind != pmdoc.BlockAttributeString {
 		t.Fatalf("check attribute ci_check = %+v (declared %v), want a string", ciCheck, declared)
 	}
+	if parents := schema.Types[6].Parents; !slices.Equal(parents, []string{"decision", "ask"}) {
+		t.Fatalf("reading parents = %v, want decision and ask", parents)
+	}
+	// decision and reading are read from version 12 and created from version 13: this build reads a
+	// store the slice that gives them nodes wrote, and refuses to create them before it.
+	for _, typ := range schema.Types[5:] {
+		if typ.Since != 12 || typ.CreatableSince != 13 {
+			t.Fatalf("typed block %s = since %d, creatable_since %d; want it read from version 12 and created from version 13", typ.Name, typ.Since, typ.CreatableSince)
+		}
+	}
+	if shaped, declared := schema.Types[1].Attributes.Lookup("shaped"); !declared || shaped.Since != 12 || shaped.CreatableSince != 13 {
+		t.Fatalf("ask attribute shaped = %+v (declared %v), want it read from version 12 and created from version 13", shaped, declared)
+	}
 	if steps, declared := schema.Types[3].Attributes.Lookup("steps"); !declared || steps.Kind != pmdoc.BlockAttributeString || steps.Since != 5 || steps.CreatableSince != 5 {
 		t.Fatalf("plan_task attribute steps = %+v (declared %v), want a string read and created from version 5", steps, declared)
 	}
+	// check's subject and program are read from version 6 and created from version 7.
 	if subject, declared := schema.Types[4].Attributes.Lookup("subject"); !declared || subject.Kind != pmdoc.BlockAttributeEnum ||
 		!slices.Equal(subject.Choices, []string{"code", "production", "graph"}) || subject.Since != 6 || subject.CreatableSince != 7 {
 		t.Fatalf("check attribute subject = %+v (declared %v), want an enum of code, production and graph, read from version 6 and created from 7", subject, declared)
@@ -52,5 +67,12 @@ func TestBlockSchemaRouteServesEmbeddedSchema(t *testing.T) {
 	}
 	if parent, declared := schema.Types[3].Attributes.Lookup("parent"); !declared || parent.Kind != pmdoc.BlockAttributeBlockList || parent.Since != 7 || parent.CreatableSince != 8 {
 		t.Fatalf("plan_task attribute parent = %+v (declared %v), want a block[] read from version 7 and created from version 8", parent, declared)
+	}
+	if owner, declared := schema.Types[3].Attributes.Lookup("owner"); !declared || owner.Kind != pmdoc.BlockAttributeString || owner.Since != 8 || owner.CreatableSince != 9 {
+		t.Fatalf("plan_task attribute owner = %+v (declared %v), want a string read from version 8 and created from 9", owner, declared)
+	}
+	if merges, declared := schema.Types[3].Attributes.Lookup("merges"); !declared || merges.Kind != pmdoc.BlockAttributeEnum ||
+		!slices.Equal(merges.Choices, []string{"true", "false"}) || merges.Since != 11 || merges.CreatableSince != 12 {
+		t.Fatalf("plan_task attribute merges = %+v (declared %v), want an enum of true and false, read from version 11 and created from 12", merges, declared)
 	}
 }

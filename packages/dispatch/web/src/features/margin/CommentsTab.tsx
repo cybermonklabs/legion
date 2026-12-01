@@ -4,12 +4,8 @@ import type { Ask } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
-import {
-  borderDefault,
-  highlightRing,
-  textMutedOnSurfaceMuted,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+import { highlightRing, textPrimaryOnSurface } from "../../theme/classes";
+import { borderDefault, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import type { ComposerAnchor, ComposerKind, ComposerOwner } from "../conversation/composer-model";
 import { useHeldSend, useHeldSends } from "../conversation/held-sends";
 import { DraftOffer, KIND_WORDS } from "../conversation/KeptDraftOffers";
@@ -48,6 +44,9 @@ export interface MarginComposer {
 interface CommentsTabProps {
   actionFailure: CommentActionFailure | undefined;
   answeredAsksPending: boolean;
+  /** The margin has not yet arrived on the document (`MarginSheetModel`'s `arriving`): the card
+   *  list is `aria-busy` until it has. The tabs above the list stay outside it. */
+  arriving: boolean;
   artifactSlug: string;
   asksPending: boolean;
   commentsError: boolean;
@@ -238,6 +237,7 @@ export function MarginAskCard({
 export function CommentsTab({
   actionFailure,
   answeredAsksPending,
+  arriving,
   artifactSlug,
   asksPending,
   commentsError,
@@ -308,7 +308,11 @@ export function CommentsTab({
   }
   return (
     <div className="space-y-3 pt-3">
-      <section aria-label="Margin review items" className="space-y-3">
+      <section
+        aria-busy={arriving || undefined}
+        aria-label="Margin review items"
+        className="space-y-3"
+      >
         {askRows}
         {onRetryAnsweredAsk === undefined ? null : (
           <QueryError

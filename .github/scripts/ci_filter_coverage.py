@@ -2,8 +2,9 @@
 beside it, is the data it reads: each ci.yaml gate's go commands and static reads, and the files
 tests read outside their packages. ci_workflow_rules.py, also beside it, holds the rules that
 read none of that - what no if: condition of ci.yaml may say, what every job's `if:` must say, what
-the cache fill workflows must save for the entries ci.yaml restores, and that ci.yaml is the only workflow
-of this repository running on a merge group - and main() runs them.
+the cache fill workflows must save for the entries ci.yaml restores, and that ci.yaml is the only
+workflow of this repository running on a merge group - and ci_report_rule.py the rule that a job
+running the results action runs go test only as a line of its list; main() runs them all.
 
 check-ci-filters.sh runs it from the repository root with this directory on PYTHONPATH, through
 `import ci_filter_coverage` rather than as a script, so ci_job_reads.py gets these very classes
@@ -49,7 +50,8 @@ from pathlib import Path
 import yaml
 from audited_scripts import Unreadable, reading_of
 from go_build_tags import constraint_names, decode_stream, go_files, go_skips_dir, is_tag, platforms
-from workflow_paths import PathsFilter, UniqueKeyLoader, events, glob_regex, unread_filter_patterns
+from workflow_paths import (MERGE_GROUP_CHECK_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, PathsFilter, UniqueKeyLoader,
+                            events, glob_regex, merge_group_check_name, unread_filter_patterns)
 
 WORKFLOW = ".github/workflows/ci.yaml"
 # The workflow that fills, on a push to main, the Go cache families WORKFLOW's jobs restore.
@@ -289,8 +291,31 @@ class TagRun:
 
 
 # Every workflow step a why cites through at(), checked to exist so a renamed step fails here.
-# Each entry is (the workflow file that holds the step, the job, the step).
+# Each entry is (the workflow file that holds the step, the job, the step). A why that cites a
+# step is also the table's word that the step starts the Run's script, which rule 4 reads back.
 CITED: list = []
+
+
+def citation(workflow: str, job: str, step: str) -> str:
+    """The text at() writes into a why for a step, and rule 4 looks for in a why again."""
+    return f'{os.path.basename(workflow)} {job} "{step}"'
+
+
+def cited_in(why: str, index: dict) -> set:
+    """The steps a why cites, given `index` ({citation() text: the CITED entries that make it}):
+    each entry whose text is in the why, unless that occurrence lies inside an occurrence of a
+    longer text of the index, which is the one at() wrote there. So `ci.yaml app "Build"` is not
+    read inside `long+ci.yaml app "Build"`: the longer citation was made by at() too, and only
+    at() makes one. The workflows are files of one directory, so a basename names one file."""
+    found = []
+    for text in index:
+        end = 0
+        while (start := why.find(text, end)) != -1:
+            end = start + len(text)
+            found.append((start, end, text))
+    kept = {text for start, end, text in found
+            if not any(s <= start and end <= e and e - s > end - start for s, e, _ in found)}
+    return set().union(*(index[text] for text in kept))
 
 
 def at(job: str, step: str, workflow: str = WORKFLOW) -> str:
@@ -298,7 +323,7 @@ def at(job: str, step: str, workflow: str = WORKFLOW) -> str:
     `workflow` is the file that holds the job. It is ci.yaml, or a workflow ci.yaml calls: a job
     that calls a reusable workflow keeps its gate here and its steps there."""
     CITED.append((workflow, job, step))
-    return f'{os.path.basename(workflow)} {job} "{step}"'
+    return citation(workflow, job, step)
 
 
 # ---------------------------------------------------------------- the workflow documents
@@ -939,64 +964,61 @@ def apply_rules(session: Session, rules: dict, source: str, seen: set) -> list:
     return reads
 
 
-TIE_WILD = re.compile(r"[*?\\[]")
-
-
-def tie_entry(glob: str) -> str | None:
-    """The narrowest Tie entry that contains every repository path glob can select: the glob
-    itself when it holds no wildcard; the directory before its first wildcard part with `*` when
-    that part is the last one and holds no `**` and no `[` class, which stays inside one directory;
-    and that directory with `**` otherwise, since a later part, a `**` or a class reaches below it:
-    glob_regex reads `**` as any run of characters, `/` included, so `a/b**` selects `a/bc/d`, and
-    copies a class into its regex, where `[^x]` matches `/`, so `a/b[^x]c` selects `a/b/c`. None
-    when the first part holds a wildcard, which leaves no directory before it."""
-    parts = glob.split("/")
-    wild = next((i for i, part in enumerate(parts) if TIE_WILD.search(part)), None)
-    if wild is None:
-        return glob
-    if wild == 0:
-        return None
-    if wild == len(parts) - 1 and "**" not in parts[wild] and "[" not in parts[wild]:
-        return "/".join(parts[:wild] + ["*"])
-    return "/".join(parts[:wild] + ["**"])
-
-
-def test_reads(workdir: str, pkgs: list, env: dict) -> tuple:
-    """Read the closure of `go test <pkgs>` in workdir for spec-check citations."""
-    # ci_job_reads imports this module, so import its rules only after this module loads.
-    import ci_job_reads as data
-
-    session = Session()
-    why = f"go test {' '.join(pkgs)} in {workdir}"
-    tested = run(workdir, pkgs, why, env=env)
-    reads = closure(session, data.RULES, tested, set())
-    for pkg in session.named(tested):
-        if not pkg.get("Dir") and not pkg.get("Standard"):
-            cause = " ".join((pkg.get("Error") or {}).get("Err", "").split())[:300]
-            session.problems.append(error(None, f"go list finds no directory of {pkg.get('ImportPath')} for {why}, so "
-                                                f"its closure is unknown: {cause}"))
-    entries = set()
-    for read in reads:
-        if not read.glob:
-            continue
-        entry = tie_entry(read.glob)
-        if entry is None:
-            session.problems.append(error(None, f"{read.glob} has no form of a tie, so the closure of {why} is unknown"))
-        else:
-            entries.add(entry)
-    return sorted(entries), [problem.message for problem in session.problems]
-
 
 GO_FILE_NAMES = ("go.mod", "go.sum", "go.work", "go.work.sum")
 
 
-def module_trees_and_go_files(files: list) -> list:
+def own_workspace_modules(files: list) -> list:
+    """Each module with a workspace of its own: a directory other than the root that holds both a
+    go.mod and a go.work and lies under no other module's directory (packages/envoy/infra holds
+    both but lies under packages/envoy, so it is none). go reads such a module only for a command
+    run in its workspace, which its own go.work makes the one inside it, or in a workspace whose
+    go.work uses it."""
+    held = defaultdict(set)
+    for f in files:
+        if os.path.basename(f) in ("go.mod", "go.work"):
+            held[os.path.dirname(f)].add(os.path.basename(f))
+    modules = {d for d, names in held.items() if "go.mod" in names}
+    return sorted(d for d, names in held.items()
+                  if d and names == {"go.mod", "go.work"}
+                  and not any(other == "" or d.startswith(other + "/") for other in modules - {d}))
+
+
+def modules_left_out(files: list, own_modules: list, workdir: str, text: str) -> frozenset:
+    """The modules of own_modules (own_workspace_modules: each module with a workspace of its own)
+    that a go command this check does not reduce cannot read: each that is not `workdir`, the
+    directory its Run declares, nor a directory above it, whose last path element (which its path
+    holds too) `text` does not hold, and whose last path element no go.work outside it holds, so
+    that no other workspace uses it. `text` is the command and all that can move it: its step's
+    directory, the env and defaults around it, the steps up to it and its script, or a script's
+    whole text and the steps of each job that may run it. A module named anywhere in it is kept, so
+    a move into one by name widens what the command reads. A move that reaches one without its name
+    (a glob such as `cd ../t*`, or a path the command builds as it runs) is the one move that reads
+    files this check counts as unread: the exception trades that for not counting every go command
+    of the repository as reading the module, which only its own Runs read."""
+    here = clean_dir(os.path.normpath(workdir))
+    works = [f for f in files if os.path.basename(f) == "go.work"]
+    out = set()
+    for module in own_modules:
+        name = os.path.basename(module)
+        if here == module or here.startswith(module + "/") or name in text:
+            continue
+        if any(name in read_repository_text(REPO / w) for w in works if not w.startswith(module + "/")):
+            continue
+        out.add(module)
+    return frozenset(out)
+
+
+def module_trees_and_go_files(files: list, left_out: frozenset) -> list:
     """What a claimed command this check does not reduce counts as reading: every file under the
     directory of every Go module (each directory holding a go.mod, nested ones included: testdata,
     embedded files and all), every .go file anywhere, and every go.mod, go.sum, go.work and
-    go.work.sum, the root's included. A cd, `go -C` or any other move of the command can then
-    only widen what it reads, never narrow it."""
+    go.work.sum, the root's included, less every file under each module of left_out, the modules
+    with a workspace of their own that modules_left_out gives for the command. A cd, `go -C` or
+    any other move of the command then widens what it reads, but for a move into a module of
+    left_out that does not name it (modules_left_out)."""
     modules = {os.path.dirname(f) for f in files if os.path.basename(f) == "go.mod"}
+    prefixes = tuple(module + "/" for module in left_out)
 
     def in_module(path: str) -> bool:
         parent = os.path.dirname(path)
@@ -1006,7 +1028,8 @@ def module_trees_and_go_files(files: list) -> list:
             parent = os.path.dirname(parent)
         return True
 
-    return [f for f in files if f.endswith(".go") or os.path.basename(f) in GO_FILE_NAMES or in_module(f)]
+    return [f for f in files if not f.startswith(prefixes)
+            and (f.endswith(".go") or os.path.basename(f) in GO_FILE_NAMES or in_module(f))]
 
 
 # ---------------------------------------------------------------- files and filters
@@ -1206,6 +1229,14 @@ SCOPE_OUTPUT = "every_job"
 # How every output of the changes job but REF_OUTPUT opens; then `'true' ||` its own term, or
 # filter_verdicts' `'{}' ||` the filter step's outputs as JSON.
 EVERY_JOB_TERM = f"${{{{ steps.{SCOPE_STEP_ID}.outputs.{SCOPE_OUTPUT} && "
+# The scope step's other output, two_builds_alone: true on a dispatch that names the two-build
+# job's previous build (ci.yaml's two-builds-previous input), which runs that job alone
+# (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
+# The two outputs that select the job and its Go step may read it, and only as their second term,
+# right after the every-job term; ci-router-outputs.test.sh holds what such a dispatch selects.
+TWO_BUILDS_OUTPUT = "two_builds_alone"
+TWO_BUILDS_OUTPUTS = ("dispatch_two_builds", "dispatch_two_builds_go")
+TWO_BUILDS_TERM = f"{EVERY_JOB_TERM}'true' || steps.{SCOPE_STEP_ID}.outputs.{TWO_BUILDS_OUTPUT} && 'true' || "
 
 
 def handed_on(document: dict) -> set:
@@ -1229,7 +1260,10 @@ def check_output_steps(document: dict, filters: dict, problems: list[Annotation]
     EVERY_JOB_TERM: an output that does not, an older `github.event_name == 'workflow_dispatch' &&
     'true'` term among them, selects its job on every dispatch of a branch, or leaves it off
     main's, and a job without the step has no term to open its outputs with. Both are refused
-    here; no other rule of this check sees them.
+    here; no other rule of this check sees them. The scope step's TWO_BUILDS_OUTPUT is no filter's
+    verdict either: the outputs TWO_BUILDS_OUTPUTS may read it, as the term TWO_BUILDS_TERM opens
+    them with, and any other read of it is refused, since it would select another job on a
+    dispatch that runs the two-build job alone.
 
     LIST_OUTPUT reads `steps.filter.outputs.changes`, the action's own list of the filters that
     matched, which no filter names: it is held here to exactly LIST_OUTPUT_VALUE instead, since a
@@ -1334,6 +1368,13 @@ def check_output_steps(document: dict, filters: dict, problems: list[Annotation]
                                                 f"so the output is empty on every run"))
             elif step_id == SCOPE_STEP_ID and name == SCOPE_OUTPUT and step_id not in filter_steps:
                 continue
+            elif step_id == SCOPE_STEP_ID and name == TWO_BUILDS_OUTPUT and step_id not in filter_steps:
+                if output not in TWO_BUILDS_OUTPUTS or not " ".join(text.split()).startswith(TWO_BUILDS_TERM):
+                    problems.append(error(WORKFLOW, f"the changes job's output {output} reads "
+                                                    f"steps.{SCOPE_STEP_ID}.outputs.{TWO_BUILDS_OUTPUT}, which only "
+                                                    f"{' and '.join(TWO_BUILDS_OUTPUTS)} may read, each opening with "
+                                                    f"`{TWO_BUILDS_TERM}`: a dispatch that names the two-build job's "
+                                                    f"previous build runs that job alone"))
             elif step_id not in filter_steps:
                 problems.append(error(WORKFLOW, f"the changes job's output {output} reads "
                                                 f"steps.{step_id}.outputs.{name}, and step {step_id} is no "
@@ -1703,11 +1744,85 @@ def squash(text: str) -> str:
     return " ".join(text.split())
 
 
+GOTESTSUM_RUN = re.compile(
+    r'(?<![^ \t\n])gotestsum[ \t]+--jsonfile[ \t]+"\$RUNNER_TEMP/go-test-events/[A-Za-z0-9._-]+\.jsonl"'
+    r'[ \t]+--format[ \t]+standard-(?:quiet|verbose)[ \t]+--raw-command[ \t]+--'
+    r'[ \t]+go[ \t]+test[ \t]+-json(?=[ \t\n]|$)'
+)
+
+
+def as_go_test(text: str) -> str:
+    """Read the CI gotestsum form as `go test`, without its added `-json`.
+
+    Keep the command's arguments and anything before the prefix, such as assignments or xargs.
+    Leave other forms alone for the caller to read or refuse.
+    """
+    return GOTESTSUM_RUN.sub("go test", text)
+
+
+def gotestsum_prefix(name: str, verbose: bool = False) -> str:
+    """The CI gotestsum command through `go test -json`, before the test arguments."""
+    format_ = "standard-verbose" if verbose else "standard-quiet"
+    return (f'gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/{name}.jsonl" '
+            f'--format {format_} --raw-command -- go test -json')
+
+
 def script_lines(text: str) -> list:
     """The lines of a run: script as bash splits them (at \\n alone), stripped of spaces and tabs,
-    comments and blank lines aside."""
+    comments and blank lines aside, with CI gotestsum commands read as their go test."""
     stripped = (line.strip(" \t") for line in text.split("\n"))
-    return [line for line in stripped if line and not line.startswith("#")]
+    return [as_go_test(line) for line in stripped if line and not line.startswith("#")]
+
+
+@functools.lru_cache(maxsize=None)
+def composite_steps(folder: Path) -> tuple:
+    """The steps of a composite action in a resolved directory, if present."""
+    action = next((folder / name for name in ("action.yml", "action.yaml") if (folder / name).is_file()), None)
+    if action is None:
+        return ()
+    runs = (load_repository_yaml(action) or {}).get("runs") or {}
+    return tuple(runs.get("steps") or ()) if runs.get("using") == "composite" else ()
+
+
+def step_texts(step: dict):
+    """The texts rule 4 reads in a step: its run:, or its with: values and the run: of each step
+    of each composite action of this repository that it uses, directly or through another such
+    action. One walk per step keeps the set of action folders it has read, so each action is read
+    once (a cycle ends there too) and the time is linear in the number of actions; a uses: path
+    that resolves outside the repository is not followed, and no inner step's with: is read."""
+    if "uses" in step and "run" not in step:
+        yield from (str(value) for value in (step.get("with") or {}).values())
+    seen = set()
+    pending = [step]
+    while pending:
+        inner = pending.pop()
+        if "run" in inner:
+            yield str(inner["run"])
+        elif (uses := str(inner.get("uses", ""))).startswith("./"):
+            folder = (REPO / uses).resolve()
+            if not folder.is_relative_to(REPO) or folder in seen:
+                continue
+            seen.add(folder)
+            pending.extend(reversed(composite_steps(folder)))
+
+
+SCRIPT_SEPARATORS = str.maketrans({char: " " for char in """'"=;&|()<>"""})
+
+
+def names_script(word: str, script: str) -> bool:
+    """Whether a word names a script: the shorter of the two is the end of the longer, whole or
+    after a `/`. Plain string tests, so the time is linear in the word, whatever the text holds."""
+    longer, shorter = (word, script) if len(word) >= len(script) else (script, word)
+    start = len(longer) - len(shorter)
+    return longer.endswith(shorter) and (start == 0 or longer[start - 1] == "/")
+
+
+def scripts_named(text: str, scripts: set) -> set:
+    """The declared scripts a text names, as rule 4 reads it: the text split into words at blanks,
+    quotes, = and ;&|()<>, one leading ./ removed from each word, each word tested with
+    names_script against each script."""
+    words = (word.removeprefix("./") for word in text.translate(SCRIPT_SEPARATORS).split())
+    return {script for word in words for script in scripts if names_script(word, script)}
 
 
 def odd_character(text: str) -> str | None:
@@ -1726,8 +1841,8 @@ def script_reason(text: str) -> str:
 # The anchored alternation of whole test names ci_job_reads.py writes into the -run or -skip of a
 # pinned script, `-run '^(Name|Name)$'`, each name a Go identifier. Where those lists are all a
 # step's line and its pin differ in, the refusal names the tests either side lacks rather than
-# quoting the line, which can run past a thousand characters: the text-check step's -run holds
-# eighteen names. A list holding any other pattern (`TestA.*`) is quoted like any other line,
+# quoting the line, which can run past a thousand characters. A list holding any other pattern
+# (`TestA.*`) is quoted like any other line,
 # since which tests a pattern selects is go's to say, not a set difference of its text.
 NAME_LIST = re.compile(r"(-run|-skip) '\^\(([A-Za-z_][A-Za-z0-9_]*(?:\|[A-Za-z_][A-Za-z0-9_]*)*)\)\$'")
 # A run of what bash splits words at, which the "spaces or tabs alone" reading compares lines by:
@@ -1856,6 +1971,7 @@ def reduce_line(line: str) -> tuple:
     with -race, the directory its `go -C` names or "", ""), any other as (None, None, None, None,
     None, the first reason it is not one of them)."""
     unreduced = (None, None, None, None, None)
+    line = as_go_test(line)
     special = next((c for c in line if c in NOT_SIMPLE), None)
     if special:
         return *unreduced, f"it has `{special}`"
@@ -1929,6 +2045,15 @@ ENV_ALLOWED = frozenset({
     # that script would count as unreduced and go_notices would have to match every Go file of the
     # repository again. go reads it nowhere.
     "CI_FILTERS_FILE",
+    # The env of the lint job's later steps: BASE, the commit the ShellCheck gate diffs the change
+    # with, and IMAGE and CHECK, the ShellCheck image it runs and the loop each container runs; and
+    # the quality report's GH_TOKEN, HEAD_SHA, CHECK_NAME, SUMMARY_FILE, DETAILS_URL and
+    # EXTERNAL_ID, which .github/scripts/post-check-run.sh reads to post its check run. around_job
+    # reads the env of every step of the job that runs go-release-notices.sh, as for
+    # CI_FILTERS_FILE above, so without these names every go command of that script would count
+    # as unreduced, and go_notices would match every Go file again. go reads none of them.
+    "BASE", "CHECK", "CHECK_NAME", "DETAILS_URL", "EXTERNAL_ID", "GH_TOKEN", "HEAD_SHA", "IMAGE",
+    "SUMMARY_FILE",
     "DATABASE_URL",
     "DISPATCH_E2E_FILE_STORE_BUCKET", "DISPATCH_E2E_FILE_STORE_ENDPOINT", "DISPATCH_FIRST_ROLLOUT_BUILD",
     "DISPATCH_PREVIOUS_BUILD", "DISPATCH_TEST_DATABASE_URL",
@@ -1945,14 +2070,20 @@ ENV_ALLOWED = frozenset({
     "GOCACHE",
     "GOPROXY",
     # The job's state, success, failure or cancelled, which the step "Wait for the script
-    # harnesses and judge them" of the test job and envoy-go-checks hands .github/scripts/
-    # harness-pool.sh to choose --allow-none and --now. go reads it nowhere.
+    # harnesses and judge them" of envoy-go-checks and envoy-session-stall hands
+    # .github/scripts/harness-pool.sh to choose --allow-none. go reads it nowhere.
     "JOB_STATUS",
     # The job's timeout-minutes, which .github/scripts/gh-read.sh's wait for a spent API budget
     # stays within. Every job whose steps call GitHub's API sets it in its own env, the jobs that
     # run go commands among them, and around_job reads a job's env. go reads it nowhere.
     "JOB_TIMEOUT_MINUTES",
-    "LEGION_E2E", "LEGION_E2E_DISPATCH_STACK", "LEGION_E2E_ENVOY_STACK", "LEGION_E2E_PG_DSN", "LEGION_KEPT_PROPERTY_RUNS",
+    "LEGION_E2E", "LEGION_E2E_DISPATCH_STACK", "LEGION_E2E_ENVOY_STACK", "LEGION_E2E_PG_DSN",
+    # Where a live test writes its evidence: the daemon's own log file, and the step-models
+    # chain's directory. The chain writes its records, transcripts, captures and verdicts to that
+    # directory. Each is read at run time by the test that writes it. So go compiles the same
+    # files and runs the same tests with it set as without.
+    "LEGION_E2E_DAEMON_LOG", "LEGION_E2E_STEP_MODELS_EVIDENCE",
+    "LEGION_KEPT_PROPERTY_RUNS",
     "LEGION_RUN_FUZZ_ITERS", "LEGION_TEST_NATS_URL", "LEGION_TEST_PG_DSN",
     # The commit envoy-go-build's edited-migrations step compares a bypass run's tree with:
     # .github/scripts/edited-migrations-base.sh, which that step runs, reads it and hands the base
@@ -1960,11 +2091,11 @@ ENV_ALLOWED = frozenset({
     "MIGRATION_BASE",
     "PREVIOUS_COMMIT",
     "TESTCONTAINERS_RYUK_DISABLED",
-    # The deployment's term list .github/scripts/check-private-names.sh reads. The private-names
-    # jobs of ci-job-lint.yaml and docs-site.yaml map it from the secret of that name, and this
-    # check reads every step of a called file beside the go commands its other job runs. go reads
-    # it nowhere.
-    "PRIVATE_NAME_TERMS",
+    # .github/scripts/check-private-names.sh's public-only switch. The private-names jobs of
+    # ci-job-lint.yaml and docs-site.yaml set it, since a pull request's own workflow files run them
+    # and they hold no secret, and this check reads every step of a called file beside the go
+    # commands its other job runs. go reads it nowhere.
+    "PRIVATE_NAME_PUBLIC_ONLY",
 })
 
 
@@ -2167,6 +2298,63 @@ def declared(g: Gate) -> str:
                  and r.glob.endswith(".py") and "*" not in r.glob), ".github/scripts/ci_job_reads.py")
 
 
+def check_script_steps(data, units: list, caller_jobs: dict, inputs_of: dict,
+                       excluded: dict, problems: list[Annotation]) -> None:
+    """See the script half of rule 4 in check-ci-filters.sh's header.
+
+    Read the caller's if:, the called job's if: and the step's if:. Resolve inputs through the
+    caller's with:. A citation counts only when no other step of the job answers to it.
+    """
+    index = defaultdict(set)  # a citation() text -> the CITED entries that make it
+    for entry in CITED:
+        index[citation(*entry)].add(entry)
+    scripts = set()
+    cited = defaultdict(set)  # (script, filter, caller job) -> the citations for that script
+    gate_jobs = {(g.filter, g.job) for g in data.GATES}
+    for g in data.GATES:
+        for r in gate_runs(g):
+            if r.source:
+                scripts.add(r.source)
+                cited[(r.source, g.filter, g.job)] |= cited_in(r.why, index)
+    for own, path, name_there, _, job in units:
+        caller = caller_jobs.get(own) or {}
+        passed = inputs_of.get((path, own), {})
+        around = set(gated_filters(str(caller.get("if", ""))))
+        if path != WORKFLOW:
+            around |= set(gated_filters(resolve_condition(str(job.get("if", "")), passed)))
+        steps = job.get("steps") or []
+        for step in steps:
+            own_if = set(gated_filters(resolve_condition(str(step.get("if", "")), passed)))
+            gating = (around | own_if) - {REF_OUTPUT} - set(excluded)
+            if not gating:
+                continue
+            named = {script for text in step_texts(step) for script in scripts_named(text, scripts)}
+            if not named:
+                continue
+            where = f"{where_job(path, name_there, own)} step \"{step_label(step)}\""
+            for script in sorted(named):
+                for f in sorted(gating):
+                    refs = {ref for p, j, ref in cited.get((script, f, own), ())
+                            if (p, j) == (path, name_there) and step_matches(step, ref)}
+                    if any(sum(1 for s in steps if step_matches(s, ref)) == 1 for ref in refs):
+                        continue
+                    if (f, own) not in gate_jobs:
+                        reason = (f"a script a Run of {GATES_DIR} lists go commands of, and filter {f} gates "
+                                  f"the step, but no gate of {GATES_DIR} covers it (a gate of {f} on job {own}), "
+                                  f"so that filter is held to nothing the script compiles there; add a gate of "
+                                  f"{f} on job {own} with a Run of the script whose why cites the step with at()")
+                    elif refs:
+                        reason = (f"and a Run of it in gate {f} on job {own} cites the step only as "
+                                  f"\"{min(refs)}\", which more than one step of the job answers to, so it "
+                                  f"declares none of them; cite each step by its own id: or run: text")
+                    else:
+                        reason = (f"a script a Run of {GATES_DIR} lists go commands of, but no Run of it in gate "
+                                  f"{f} on job {own}, which gates this step, cites the step, so filter {f}, which "
+                                  f"can skip the step, is held to nothing the script compiles there; add a Run of "
+                                  f"the script to that gate whose why cites the step with at()")
+                    problems.append(error(path, f"{where} runs {script}, {reason}"))
+
+
 def check_table(documents: dict, data, files: set, problems: list[Annotation]) -> dict:
     """The table must say what ci.yaml says: every gate a filter the changes job hands on to a
     real job, every go command a job's run: steps start listed, every pin and citation still
@@ -2305,7 +2493,9 @@ def check_table(documents: dict, data, files: set, problems: list[Annotation]) -
     claims = defaultdict(list)  # (the ci.yaml job, step label) -> pinned texts
     exacts = defaultdict(list)  # (the ci.yaml job, step label) -> (the gate's filter, Exact)
     owner = {}  # id(Run) -> the gate's filter
-    unreduced = defaultdict(list)  # filter -> (Run, the command as the job runs it, why it is not reduced)
+    # filter -> (Run, the command as the job runs it, why it is not reduced, the text of all that can
+    # move it, which modules_left_out reads for a module it names)
+    unreduced = defaultdict(list)
     for g in data.GATES:
         for r in g.runs:
             if not (r.step or r.source) or not r.text:
@@ -2332,7 +2522,7 @@ def check_table(documents: dict, data, files: set, problems: list[Annotation]) -
             mine = [r for (j, ref), rs in claims.items() if j == own and step_matches(step, ref) for r in rs]
             for line in go_lines(script):
                 where = f"{where_job(path, name_there, own)} step \"{step_label(step)}\" runs `{line}`"
-                pinned = [r for r in mine if squash(r.text) in squash(line)]
+                pinned = [r for r in mine if squash(as_go_test(r.text)) in squash(line)]
                 if not pinned:
                     problems.append(error(path, f"{where}, which no Run of a gate in {GATES_DIR} lists; add it "
                                                  f"to the job's gate so its closure is computed"))
@@ -2343,12 +2533,16 @@ def check_table(documents: dict, data, files: set, problems: list[Annotation]) -
                                                           (None, None, None, None, None, reason))
                 # The directory the command itself runs in: the step's, moved by its `go -C`.
                 here = clean_dir(os.path.normpath(os.path.join(workdir, chdir))) if chdir else workdir
+                # What can move the command: the directory it runs in, the env and defaults of the
+                # file, and the job up to and including its step (the job's env, defaults and
+                # container, and each of those steps' script, env and directory).
+                moves = repr((here, holder.get("env"), holder.get("defaults"), job_up_to(job, step)))
                 for r in pinned:
                     if here != clean_dir(r.workdir):
-                        unreduced[owner[id(r)]].append((r, where, reason or f"its step runs in {here}, the Run in {r.workdir}"))
+                        unreduced[owner[id(r)]].append((r, where, reason or f"its step runs in {here}, the Run in {r.workdir}", moves))
                         continue
                     if reason:
-                        unreduced[owner[id(r)]].append((r, where, reason))
+                        unreduced[owner[id(r)]].append((r, where, reason, moves))
                         continue
                     parts = []
                     extra = sorted(named - set(r.pkgs))
@@ -2377,11 +2571,12 @@ def check_table(documents: dict, data, files: set, problems: list[Annotation]) -
                                                  f"which is not one run: step of it; update or remove the entry"))
     for (job_id, ref), rs in claims.items():
         steps = [s for s in owner_steps(units, job_id) if step_matches(s, ref)]
-        text = squash(" ".join(str(s.get("run", "")) for s in steps))
+        text = squash(" ".join(as_go_test(str(s.get("run", ""))) for s in steps))
         for r in rs:
-            if not steps or squash(r.text) not in text:
+            if not steps or squash(as_go_test(r.text)) not in text:
                 problems.append(error(GATES_DIR, f"job {job_id} step \"{ref}\" no longer runs `{r.text}`; update or "
                                                  f"remove the Run"))
+    check_script_steps(data, units, caller_jobs, inputs_of, excluded, problems)
     # A script's go command is held exact rather than reduced: the line holding the pinned text is
     # that text alone, uncontinued, and no env:, shell: or defaults.run.shell of the workflow, the
     # job or its steps, no container: and no environment write of the job can move it - over every
@@ -2411,7 +2606,11 @@ def check_table(documents: dict, data, files: set, problems: list[Annotation]) -
                 elif not reason and continued(lines, i):
                     reason = "it is part of a backslash continuation"
             if reason:
-                unreduced[g.filter].append((r, f"{r.source}, which job {g.job} runs, runs `{r.text}`", reason))
+                # What can move the command: the whole script, and each job that may run it with
+                # the env and defaults of the file that holds it, read as around_job reads them.
+                moves = source_text + "\n" + repr([(holder.get("env"), holder.get("defaults"), job)
+                                                   for own, _, _, holder, job in units if own == g.job])
+                unreduced[g.filter].append((r, f"{r.source}, which job {g.job} runs, runs `{r.text}`", reason, moves))
     # A citation names the workflow file that holds the step: ci.yaml, or a workflow one of its
     # jobs calls. The step must still be there, so a rename or a move fails here. The set already
     # holds every workflow ci.yaml calls, so only a citation naming another file is read here.
@@ -2485,7 +2684,11 @@ CALLER_VALUE = re.compile(r"\$\{\{\s*inputs\.([A-Za-z0-9_-]+)\s*\}\}")
 # alone: on a dispatch of main too it is `pr-title (dispatch)`, which main's ruleset does not read.
 # What keeps a skipped pr-title from posting a pass named pr-title is that its name is an
 # expression at all.
-REQUIRED_CHECKS = ("ci-ok", "pr-title")
+#
+# A MERGE_GROUP_CHECKS check (workflow_paths.py) is posted on a pull request's head by another
+# workflow, so its ci.yaml job runs on a merge group's first attempt alone (MERGE_GROUP_CHECK_IF)
+# and carries merge_group_check_name's expression, whose condition is that `if:`: every other run
+# skips it, evaluates no name, and posts the expression's text, never the check.
 VERDICT_JOB = "ci-ok"
 REF_OUTPUT = "ref_is_main"
 REF_OUTPUT_VALUE = "${{ steps.ref.outputs.is_main }}"
@@ -2529,9 +2732,10 @@ def quoted_names(named: str) -> set:
 # ci.yaml's env entry naming the jobs outside ci-ok's accounting: the job that exists to stop a
 # doomed merge-group run, which runs only on merge_group, holds `actions: write`, runs no
 # dependency code, reports no result to ci-ok and is no job a verdict waits for, VERDICT_JOB,
-# which reports no verdict to itself and judges the jobs its needs: names, and the other
-# REQUIRED_CHECKS job, whose own check run is a required check of its own: the queue reads it
-# rather than the verdict, so it carries no report step and the verdict waits for nothing of it.
+# which reports no verdict to itself and judges the jobs its needs: names, and every other
+# REQUIRED_CHECKS job (pr-title, and private-names, which runs on a merge group alone), whose own
+# check run is a required check of its own: the queue reads it rather than the verdict, so it
+# carries no report step and the verdict waits for nothing of it.
 EXEMPT_LIST = "CI_OK_EXEMPT"
 # ENV_ALLOWED above and ci-ok-report.sh's yq read write the same keys again.
 
@@ -2545,7 +2749,8 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
     with the report step, or a merge-group run that job's failure decides posts no ci-ok until
     the verdict job has waited for every other job, and a job that calls
     a workflow must hand that workflow `ci-ok-changes` for its job's report step. Each
-    REQUIRED_CHECKS name is a job of this file that carries the name dispatch_name gives it, no
+    REQUIRED_CHECKS name is a job of this file that carries the name dispatch_name gives it, or for
+    a MERGE_GROUP_CHECKS name the one merge_group_check_name gives it, no
     other job carries it or a name expression that can evaluate to it, VERDICT_JOB's reconcile
     step (RECONCILE_STEP) carries RECONCILE_IF, and VERDICT_JOB must need every job of the file
     but itself and
@@ -2622,16 +2827,19 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
     for job_id, job in jobs.items():
         named = str((job or {}).get("name", job_id))
         if job_id in REQUIRED_CHECKS:
-            want_name = dispatch_name(job_id)
+            merge_group = job_id in MERGE_GROUP_CHECKS
+            want_name = merge_group_check_name(job_id) if merge_group else dispatch_name(job_id)
             if named != want_name:
-                carried = "carries no `name:`" if named == job_id else f"carries `name: {named}`"
+                carried = f"carries `name: {named}`" if "name" in (job or {}) else "carries no `name:`"
+                kind = " that another workflow posts on a pull request's head" if merge_group else ""
+                why = (f"it reports {job_id} on a merge group's first attempt alone and every run that skips it "
+                       f"posts the expression's text, never a passing {job_id}" if merge_group else
+                       f"a workflow_dispatch run of any ref but exactly refs/heads/main, which tests that ref's tree "
+                       f"rather than a merge with the base, reports under a name of its own and never sits beside "
+                       f"the pull request's {job_id} on the branch's head, while every other run that runs the job "
+                       f"reports {job_id}")
                 problems.append(error(WORKFLOW, f"job {job_id} {carried}, and {job_id} is a check main's "
-                                                f"ruleset requires: give it `name: {want_name}`, so that a "
-                                                f"workflow_dispatch run of any ref but exactly refs/heads/main, which "
-                                                f"tests that ref's tree rather than a merge with the base, reports "
-                                                f"under a name of its own and never sits beside the pull request's "
-                                                f"{job_id} on the branch's head, while every other run that runs the job "
-                                                f"reports {job_id}"))
+                                                f"ruleset requires{kind}: give it `name: {want_name}`, so that {why}"))
             continue
         if named in REQUIRED_CHECKS:
             problems.append(error(WORKFLOW, f"job {job_id} is named {named}, a check main's ruleset "
@@ -2671,7 +2879,12 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
                                         f"must hold exactly one, named \"{REF_STEP_NAME}\", with no `if:` and `run: "
                                         f"{REF_STEP_RUN}`: it is what writes {REF_OUTPUT}, and {why_shell}"))
     for check in REQUIRED_CHECKS:
-        if check != VERDICT_JOB and check not in jobs:
+        if check in MERGE_GROUP_CHECKS and check not in jobs:
+            problems.append(error(WORKFLOW, f"this file has no {check} job, a check main's ruleset requires "
+                                            f"that another workflow posts on a pull request's head: its own check run "
+                                            f"is that check on a merge group, and the queue cannot merge a group nothing "
+                                            f"reports it on"))
+        elif check != VERDICT_JOB and check not in jobs:
             problems.append(error(WORKFLOW, f"this file has no {check} job, a check main's ruleset "
                                             f"requires: its own check run is that check on a pull request and on a merge group, "
                                             f"and the queue cannot merge a group nothing reports it on"))
@@ -2681,6 +2894,12 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
                                         f"`if: {PR_TITLE_IF}`, so that it runs on a dispatch too and its check run is "
                                         f"named pr-title (dispatch), not the name expression's literal text, which "
                                         f"GitHub writes for a job it skips"))
+    for check in MERGE_GROUP_CHECKS:
+        merge_job = jobs.get(check)
+        if isinstance(merge_job, dict) and str(merge_job.get("if", "")).strip() != MERGE_GROUP_CHECK_IF:
+            problems.append(error(WORKFLOW, f"job {check} carries `if: {squash(str(merge_job.get('if', '')))}`: "
+                                            f"give it `if: {MERGE_GROUP_CHECK_IF}`, the condition its name holds, "
+                                            f"so it runs on a merge group's first attempt and nowhere else"))
     verdict = jobs.get(VERDICT_JOB)
     if verdict is None:
         problems.append(error(WORKFLOW, f"this file has no {VERDICT_JOB} job, the check main's ruleset "
@@ -2888,7 +3107,8 @@ def step_go_lines(document: dict, job: dict, step: dict) -> list:
     read out of it, whose SHA-256 the expansion harness checks. No script is read here: what a
     script runs depends on its control flow, which a line-by-line reading cannot see. Raises
     audited_scripts.Unreadable for a run: that names such a script in a form no entry reads."""
-    run = str(step.get("run", ""))
+    # An events filename is not a reference to an audited script, even if it shares its name.
+    run = as_go_test(str(step.get("run", "")))
     reading = reading_of(step_workdir(document, job, step), run)
     return [line for line in script_lines(run if reading is None else reading.script) if TAG_RUN_TEST.search(line)]
 
@@ -3419,14 +3639,18 @@ class GateFiles:
     wheres: list = field(default_factory=list)
 
 
-def verbatim_globs(g: Gate) -> set:
+def verbatim_globs(g: Gate, own_modules=()) -> set:
     """The globs a gate declares that its filter carries as written, beside the files they match
-    now: each wildcard read the gate itself declares whose `but` leaves out Go test files alone.
-    Such a glob also selects a file a change deletes or adds under it, which the files of the
-    tree the changes job computes on cannot name, and the Go test files it matches that the job
-    does not compile are kept out by the filter's computed `!` patterns, as `but` says."""
+    now: each wildcard read the gate itself declares whose `but` leaves out Go test files, a module
+    with a workspace of its own (`<module>/**`, one of own_modules), or both. Such a glob also
+    selects a file a change deletes or adds under it, which the files of the tree the changes job
+    computes on cannot name; the Go test files it matches that the job does not compile are kept
+    out by the filter's computed `!` patterns, as `but` says, and so is each file of such a module
+    it matches that no read of the filter names, by a `!` pattern of that file's path
+    (compute_filters)."""
+    allowed = {f"**/*{TEST_SUFFIX}"} | {f"{m}/**" for m in own_modules}
     return {r.glob for r in g.reads
-            if any(c in r.glob for c in "*?[") and set(r.but) <= {f"**/*{TEST_SUFFIX}"}}
+            if any(c in r.glob for c in "*?[") and set(r.but) <= allowed}
 
 
 # ---------------------------------------- the filters, computed from what each job reads
@@ -3624,11 +3848,11 @@ def gate_read_sets(session: Session, data, files: list, expander: Expander, unre
     """(per filter, the GateFiles of the gates on it; the report lines). A gate reads the
     closure of each go command it runs, the RULES of the files those compile, and its declared
     reads; a go command this check does not reduce counts as reading every Go file of the
-    repository and every file under a Go module's directory (module_trees_and_go_files), which
-    the report names. A gate on a job's own `if:` reads what each gate on one of that job's steps
-    reads too: a step runs only in a run its job's filter selected, so a change only the step
-    reads must start the job, which is why the test job's filter holds every harness its steps
-    test."""
+    repository and every file under a Go module's directory, but for a module with a workspace of
+    its own that it neither runs in nor names (module_trees_and_go_files), which the report names.
+    A gate on a job's own `if:` reads what each gate on one of that job's steps reads too: a step
+    runs only in a run its job's filter selected, so a change only the step reads must start the
+    job, which is why the test job's filter holds every harness its steps test."""
     gate_files: dict = defaultdict(GateFiles)
     own: dict = defaultdict(set)  # id of a gate -> the files it reads
     report = []
@@ -3640,7 +3864,8 @@ def gate_read_sets(session: Session, data, files: list, expander: Expander, unre
     jobs = session.prefetch(runs)
     report.append(f"go commands: {len(session.cache)} answers prefetched for {len(set(runs))} commands, "
                   f"{jobs} at a time")
-    fallback = None
+    fallback: dict = {}  # the modules left out -> what a command that leaves them out counts as reading
+    own_modules = own_workspace_modules(files)
     for g in data.GATES:
         found: dict = {}  # (glob, but) -> one Read of it; whys are kept on the Reads themselves
         seen: set = set()
@@ -3651,15 +3876,21 @@ def gate_read_sets(session: Session, data, files: list, expander: Expander, unre
             found.setdefault((read.glob, read.but), read)
         reads = set().union(*(read_files(read, expander) for read in found.values()))
         widened = []
-        for r, command, why_not in unreduced.get(g.filter, []):
-            if fallback is None:
-                fallback = module_trees_and_go_files(files)
-            reads.update(fallback)
-            widened.append(f"{command}, which this check does not reduce ({why_not})")
+        for r, command, why_not, moves in unreduced.get(g.filter, []):
+            text = f"{command}\n{moves}"
+            left_out = modules_left_out(files, own_modules, r.workdir, text)
+            if left_out not in fallback:
+                fallback[left_out] = module_trees_and_go_files(files, left_out)
+            reads.update(fallback[left_out])
+            less = ""
+            if left_out:
+                kind = "a module with its own go.work" if len(left_out) == 1 else "modules with their own go.work"
+                less = f", reading nothing under {' and '.join(sorted(left_out))} ({kind} that the command neither runs in nor names)"
+            widened.append(f"{command}, which this check does not reduce ({why_not}){less}")
         own[id(g)] = reads
         where = g.job + (f' step "{g.step}"' if g.step else "")
         gate_files[g.filter].reads.update(reads)
-        gate_files[g.filter].globs.update(verbatim_globs(g))
+        gate_files[g.filter].globs.update(verbatim_globs(g, own_modules))
         gate_files[g.filter].wheres.append(where)
         note = (f"; every Go file and every file under a Go module's directory, since {'; '.join(widened)}"
                 if widened else "")
@@ -3669,7 +3900,7 @@ def gate_read_sets(session: Session, data, files: list, expander: Expander, unre
         name = jobs.get((g.workflow, g.job))
         if g.step and name and name != g.filter:
             gate_files[name].reads.update(own[id(g)])
-            gate_files[name].globs.update(verbatim_globs(g))
+            gate_files[name].globs.update(verbatim_globs(g, own_modules))
     return gate_files, report
 
 
@@ -3685,6 +3916,7 @@ def compute_filters(data, gate_files: dict, listed: dict, files: list, expander:
     tree = Tree(files)
     tests = [f for f in files if f.endswith(TEST_SUFFIX)]
     known = set(files)
+    own_modules = own_workspace_modules(files)
     held = tag_held_files(data, gate_files, selection, listed)
     computed = {}
     for name in sorted(gate_files):
@@ -3699,6 +3931,10 @@ def compute_filters(data, gate_files: dict, listed: dict, files: list, expander:
         picked = selected([*positives, *block], expander)
         read_tests = {f for f in read if f.endswith(TEST_SUFFIX)}
         negations = negation_patterns({f for f in picked if f.endswith(TEST_SUFFIX)} - read_tests, read_tests, tests)
+        # A glob as written whose `but` leaves out a module with a workspace of its own selects that
+        # module's files too: each one no read names is kept out by its own path (verbatim_globs).
+        negations += [f"!{f}" for f in sorted(picked - read - set(block))
+                      if not f.endswith(TEST_SUFFIX) and any(f.startswith(m + "/") for m in own_modules)]
         result = Computed(tuple(positives), block, tuple(negations))
         got = selected(result.patterns, expander)
         if got != read | set(block):
@@ -3929,6 +4165,7 @@ def check() -> int:
     # own. It is imported here, not at the top, because it imports this module's constants and
     # helpers: by the time main() runs, this module is loaded whole.
     import ci_workflow_rules as rules
+    import ci_report_rule
 
     quantifier = changes_quantifier(document, problems)
     files = repo_files()
@@ -4008,8 +4245,12 @@ def check() -> int:
     rules.check_cache_round_trip(documents, problems)
     rules.check_race_fill_packages(data.RACE_FILLS, problems)
     rules.check_race_fill_scripts(data.RACE_FILL_SCRIPTS, problems)
+    rules.check_binaries_fill(data.BINARIES_FILLS, problems)
     rules.check_workspace_table(data.WORKSPACES, problems)
     rules.check_one_merge_group_workflow(problems)
+    # Rule 26: a job that runs the results action runs go test only as a line of its list. Its
+    # line says what it read of the jobs that run the action, zero included.
+    report += ci_report_rule.check_report_steps(rules.directory_workflows(), problems)
     # Rule 20: a vet for another platform passes over no file a build tag would compile.
     report += check_vet_tags(session, data, problems)
     problems += session.problems

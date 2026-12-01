@@ -451,7 +451,7 @@ From this directory:
 ```sh
 bun run test
 bun test extensions/envoy.test.ts -t "<name>"   # one test
-bun run typecheck   # renders the Dispatch API types from the document first, then tsc --noEmit
+bun run typecheck   # renders the Dispatch API types from the documents first, then tsc --noEmit
 bun run lint
 bun run build
 ```
@@ -610,12 +610,23 @@ A command that writes to an owner names either an issue (`--issue`, a native `KE
 session may omit `--issue`: `LEGION_ISSUE` names its issue, and a bare issue number there is read
 against the GitHub repository of the working directory. `dispatch doc-read` and `dispatch read`
 also accept `--ref` with a `dispatch://` reference, including `dispatch://PROJECT/artifact/<slug>`.
-`dispatch search` needs only `--query`. `dispatch edit-ask`, `dispatch resolve-ask`, and
-`dispatch follow` instead identify an existing ask with `--ask`, and `dispatch resolve-comment` a
-comment with `--comment`. No result carries a subscription topic: opening an ask, or replying to
-one with `dispatch comment --reply-to-ask`, makes the session a follower of that ask (its answer
-and replies reach the session directly, server-side), and the command prints
-`Following ask <id> on <owner>: …` after its result the first time the session follows that ask.
+`dispatch search` needs only `--query`. `dispatch edit-ask` and `dispatch resolve-ask` instead
+identify an existing ask with `--ask`, and `dispatch resolve-comment` a comment with `--comment`;
+`dispatch follow` and `dispatch unfollow` each take one of the two, `--ask` for an ask or
+`--comment` for the comment thread that comment is in. No result carries a subscription topic:
+opening an ask, or replying to one with `dispatch comment --reply-to-ask`, makes the session a
+follower of that ask (its answer and replies reach the session directly, server-side), and the
+command prints `Following ask <id> on <owner>: …` after its result the first time the session
+follows that ask. Writing a comment in a thread makes the session a follower of that thread in
+the same way: its later replies, and their edits and deletes, reach the session. The thread's
+resolution and reopening reach the author of its first comment, and a person's also reach the
+issue's claim holder and the session the issue is routed to. `dispatch unfollow --comment <id>`
+stops what reached the session as the thread's follower, including what reached it as a writer of
+the thread's document or of the issue's spec. After it, a reply that mentions the session still
+reaches it, and the session's next comment in the thread rejoins it, as does
+`dispatch follow --comment <id>`. The session that holds the issue's claim keeps getting every
+reply until it releases the claim (`dispatch claim --release`), and a session the issue is routed
+to keeps getting them while the route names it.
 Whole-issue or whole-document subscription is the model's own `envoy_subscribe` of the topic a
 write result names (`notifications.dispatch.issue.<KEY>.>` or
 `notifications.dispatch.document.<PROJECT>.<SLUG>.>`), which it names only when none of the
@@ -642,11 +653,22 @@ EOF
 ```
 
 Inline content is stored as a Markdown document, so `--content`, `--content-file` and a call with
-neither flag take only a `--name` that ends in `.md` or `.markdown` or has no extension. The
-command refuses any other name (`rows.jsonl`, `sizes.tsv`, `rows.jsonl.1`, `plan v1.2`) before it
-sends anything and names `--path`, which stores a file whose path does not end in `.md` or
-`.markdown` as its bytes, unchanged, under that name. A document title with a dot near its end
-takes `--content` once it ends in `.md`.
+neither flag take only a `--name` whose extension is `.md` or `.markdown`, or one with no
+extension. The command refuses any other name (`rows.jsonl`, `sizes.tsv`, `rows.jsonl.1`) before
+it sends anything and names `--path`, which stores the file as its bytes, unchanged, under that
+name, whatever its path. A document title with a dot near its end takes `--content` once it ends
+in `.md`.
+
+A `--path` upload is sent as the type its `--name` says. A name whose extension is `.md` or
+`.markdown` is sent as Markdown whatever the path's extension, so `--name plan.md --path plan.txt`
+stores a document. A name with any other extension is sent as that extension's type whatever the
+path, so `--name cases.txt --path cases.md` stores a file whose bytes are the file's. Only a name
+with no extension is sent as the path's type, so `--name 'Design notes' --path notes.md` stores a
+document. A name's trailing extension of the digits 0 to 9 alone does not count, so `Plan v1.2`
+has no extension and `rows.jsonl.1` has `.jsonl`. A path skips no such extension: the path, as the
+command resolves it, must itself end in `.md` or `.markdown`, so `--name plan --path plan.md.1`
+stores a file. The answer names the kind Dispatch stored: `a document (kind doc; …)`,
+`a file (kind file; …)` or `a picture (kind image; …)`.
 
 An upload over a document the owner already holds under that name replaces every word of it, so it names the token of the version it replaces.
 That token is the one `dispatch doc-read` prints as `Document token: sha256:…`, and it travels in `--precondition-json '{"document":"sha256:…"}'`, beside the `--force` that asks the command for the document's next version.
@@ -681,8 +703,9 @@ the reason and the fix. A call that opens a new ask for a person also gets the r
   carries no body, so what is under review is the call itself, which names the post it takes down
 - `dispatch issue` with `--spec` or `--spec-file`
 - `dispatch artifact` when it uploads a markdown document: inline text (`--content`,
-  `--content-file`), a `--path` file whose name ends in `.md` or `.markdown`, or a `--name` that
-  ends in `.md`
+  `--content-file`), or a `--path` file the command sends as Markdown, which its `--name` decides
+  as above: a name whose extension is `.md` or `.markdown`, or a name with no extension and a path
+  that, as the command resolves it, ends in `.md` or `.markdown`
 
 Every other Dispatch command is outside the gate, and its text posts unreviewed: among them
 `dispatch issue-update --reason`, `dispatch resolve-ask --reason` and `dispatch suggest`.

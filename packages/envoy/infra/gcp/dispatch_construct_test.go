@@ -118,6 +118,30 @@ func TestConstructTakesDispatchInputsFromAnotherResource(t *testing.T) {
 	require.Equal(t, readGolden(t, "dispatch-serve.golden"), data["serve.json"])
 }
 
+// Construct decodes the identity's three plain fields before registration. Without a key input
+// the front door still renders, but the component must not register an auth-key Secret.
+func TestConstructTakesADispatchTailnetIdentity(t *testing.T) {
+	inputs := dispatchConstructInputs()
+	inputs["tailnetIdentity"] = property.New(property.NewMap(map[string]property.Value{
+		"clientId":             property.New(dispatchTailnetClientID),
+		"audience":             property.New(dispatchTailnetAudience),
+		"googleServiceAccount": property.New(dispatchTailnetGoogleAccount),
+	}))
+	inputs["natsUrl"] = property.New(inClusterNatsURL)
+	inputs["natsSeedSecret"] = property.New("projects/example-project/secrets/example-nats-seed")
+	inputs["signInClientSecret"] = property.New("example-client-secret").WithSecret(true)
+
+	m, _, err := constructDispatch(t, inputs, false)
+	require.NoError(t, err)
+	const frontDoor = "example-dispatch-tailnet"
+	require.NotContains(t, registrationNames(registrationsOf(m, "kubernetes:core/v1:Secret")), frontDoor+"-auth-key")
+	tailscale := podContainer(t, deploymentPodTemplate(t, m, frontDoor), "tailscale")
+	env := frontDoorEnv(t, tailscale)
+	require.Equal(t, dispatchTailnetClientID+"?ephemeral=true&preauthorized=true", env["TS_CLIENT_ID"])
+	require.Equal(t, dispatchTailnetAudience, env["TS_AUDIENCE"])
+	require.NotContains(t, env, "TS_AUTHKEY")
+}
+
 // dispatchConstructChildURN is the URN of the constructed component's child of type typ and name.
 func dispatchConstructChildURN(typ, name string) string {
 	return "urn:pulumi:stack::project::" + dispatchType + "$" + typ + "::" + name
@@ -272,9 +296,35 @@ func TestConstructRefusesDispatchDisruptionInputsFromAnotherResource(t *testing.
 // tailnetAuthKey, signInClientSecret, natsSeedSecret and existingDatabaseInstance are Inputs, which
 // the component reads only once they resolve: a value holding an nkey seed is refused then, naming
 // the input and never the value, so no child is registered with it, plainly or as a secret. Each
-// arrives as another resource's output, as a consumer's does.
+// arrives as another resource's output, as a consumer's does. servedOrigins and formerOrigins are
+// plain lists of strings, which arrive as the program's own values, since Construct refuses
+// another resource's output in a plain input before it reads a seed
+// (TestConstructRefusesDispatchPlainInputFromAnotherResource): a seed in an entry is refused naming
+// the entry's path, before any child is registered with it.
 func TestConstructRefusesASeedInADispatchInput(t *testing.T) {
 	seed, _ := testnats.User(t)
+	// refused sends value as key, beside the inputs of a whole deployment, and requires the
+	// refusal to name path and never the value, and no child to hold the value.
+	refused := func(t *testing.T, key string, value property.Value, path string) {
+		t.Helper()
+		inputs := dispatchConstructInputs()
+		inputs["tailnetAuthKey"] = property.New("tskey-auth-example-0123456789").WithSecret(true)
+		inputs["natsUrl"] = property.New("nats://example-hub.example-tailnet.ts.net:4222")
+		inputs["natsSeedSecret"] = property.New("projects/example-project/secrets/example-nats-seed")
+		inputs["agentSecretsUrl"] = property.New("https://example-broker.internal.example")
+		inputs["agentSecretsAudience"] = property.New("example-broker-audience")
+		setConstructApp(inputs)
+		inputs["signInClientSecret"] = property.New("example-client-secret").WithSecret(true)
+		inputs[key] = value
+		m, _, err := constructDispatch(t, inputs, false)
+		require.ErrorContains(t, err, "envoy-infra:gcp:Dispatch example-dispatch: "+path+" holds an nkey seed (not echoed)")
+		require.NotContains(t, strings.ToUpper(err.Error()), seed)
+		for _, r := range m.Registrations() {
+			for _, s := range allStrings(resource.NewProperty(r.Inputs)) {
+				require.NotContains(t, strings.ToUpper(s), seed, "%s %s holds the seed", r.Type, r.Name)
+			}
+		}
+	}
 	for _, row := range []struct {
 		name, input string
 		value       property.Value
@@ -285,23 +335,19 @@ func TestConstructRefusesASeedInADispatchInput(t *testing.T) {
 		{"a seed inside the existing database instance's name", "existingDatabaseInstance", property.New("example-project:us-central1:" + seed)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			inputs := dispatchConstructInputs()
-			inputs["tailnetAuthKey"] = property.New("tskey-auth-example-0123456789").WithSecret(true)
-			inputs["natsUrl"] = property.New("nats://example-hub.example-tailnet.ts.net:4222")
-			inputs["natsSeedSecret"] = property.New("projects/example-project/secrets/example-nats-seed")
-			inputs["agentSecretsUrl"] = property.New("https://example-broker.internal.example")
-			inputs["agentSecretsAudience"] = property.New("example-broker-audience")
-			setConstructApp(inputs)
-			inputs["signInClientSecret"] = property.New("example-client-secret").WithSecret(true)
-			inputs[row.input] = row.value.WithDependencies([]resource.URN{upstream})
-			m, _, err := constructDispatch(t, inputs, false)
-			require.ErrorContains(t, err, "envoy-infra:gcp:Dispatch example-dispatch: "+row.input+" holds an nkey seed (not echoed)")
-			require.NotContains(t, strings.ToUpper(err.Error()), seed)
-			for _, r := range m.Registrations() {
-				for _, s := range allStrings(resource.NewProperty(r.Inputs)) {
-					require.NotContains(t, strings.ToUpper(s), seed, "%s %s holds the seed", r.Type, r.Name)
-				}
-			}
+			refused(t, row.input, row.value.WithDependencies([]resource.URN{upstream}), row.input)
+		})
+	}
+	lower := strings.ToLower(seed)
+	for _, row := range []struct {
+		name, input, path string
+		value             property.Value
+	}{
+		{"a seed inside a served address", "servedOrigins", "servedOrigins[1]", stringArray("https://b.example.com", "https://"+lower+".example.com")},
+		{"a seed inside a former address", "formerOrigins", "formerOrigins[0]", stringArray("https://" + lower + ".example.test")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			refused(t, row.input, row.value, row.path)
 		})
 	}
 }
@@ -593,6 +639,37 @@ func TestConstructRefusesASeedInAnAnswererInput(t *testing.T) {
 	}
 }
 
+// dispatchAPIV1End is apiV1End as a deployment sets it: the instant /api/v1 ends, in UTC.
+const dispatchAPIV1End = "2027-01-01T00:00:00Z"
+
+// apiV1End reaches Dispatch as DISPATCH_API_V1_END on the app's envoy-dispatch container, as
+// written, in any form time.RFC3339 parses (an offset, a fraction of a second), so the server ends
+// /api/v1 at the instant the deployment set, and nothing else in the app's, the listener's or the
+// front door's pods changes. Unset, no such variable renders and /api/v1 has no end
+// (TestDispatchPodMatchesGolden pins that pod whole). It arrives over the wire a consumer's SDK
+// uses, which is how a deployment arms the end with an envoy-infra release alone.
+func TestConstructRendersTheAPIV1End(t *testing.T) {
+	unset, _, err := constructDispatch(t, dispatchConstructBaseInputs(), false)
+	require.NoError(t, err)
+	require.NotContains(t, appEnv(t, unset), "DISPATCH_API_V1_END")
+	for _, end := range []string{dispatchAPIV1End, "2027-06-30T23:59:59.5+02:00"} {
+		t.Run(end, func(t *testing.T) {
+			inputs := dispatchConstructBaseInputs()
+			inputs["apiV1End"] = property.New(end)
+			m, _, err := constructDispatch(t, inputs, false)
+			require.NoError(t, err)
+			require.Equal(t, end, appEnv(t, m)["DISPATCH_API_V1_END"])
+			want := deploymentPodTemplate(t, unset, "example-dispatch")
+			app := podContainer(t, want, "envoy-dispatch")
+			app["env"] = append(app["env"].([]any), map[string]any{"name": "DISPATCH_API_V1_END", "value": end})
+			require.Equal(t, want, deploymentPodTemplate(t, m, "example-dispatch"))
+			for _, workload := range []string{"example-dispatch-listener", "example-dispatch-tailnet"} {
+				require.Equal(t, deploymentPodTemplate(t, unset, workload), deploymentPodTemplate(t, m, workload), workload)
+			}
+		})
+	}
+}
+
 // The issuer and subject an Azure federated credential trusts are outputs, so the Azure side reads
 // them rather than rebuilding them: the cluster's token issuer, and the app's ServiceAccount
 // <hostname> in the component's namespace. Neither is secret, and both are there with no Azure
@@ -653,7 +730,7 @@ func TestConstructOutputsTheServiceAccountUid(t *testing.T) {
 // the component and the input, before anything registers, and never quotes a secret one
 // (provider's TestConstructRefusesAFractionInEveryIntegerInput covers every component's).
 func TestConstructRefusesAFractionalDispatchInteger(t *testing.T) {
-	for _, input := range []string{"replicas", "pprofPort", "azureEmbedTokensPerMinute", "azureChatTokensPerMinute"} {
+	for _, input := range []string{"replicas", "pprofPort", "azureEmbedTokensPerMinute", "azureChatTokensPerMinute", "preStopSeconds", "terminationGracePeriodSeconds"} {
 		for _, row := range []struct {
 			value property.Value
 			want  string
@@ -698,10 +775,10 @@ func constructDispatchClusterOnly(t *testing.T, dryRun bool) (*pulumitest.Mocks,
 	}, dryRun, map[tokens.Package]p.ProviderReference{"gcp": dispatchConstructGCP})
 }
 
-// A cluster-only component answers with all nine outputs. Three carry the cluster's own values,
+// A cluster-only component answers with all ten outputs. Three carry the cluster's own values,
 // which a consumer reads to reach it: the cluster's name, the service-account token issuer built
 // from the project, the location and the name, and the exec-plugin kubeconfig rendered from the
-// cluster the mocks compute. The six Dispatch would decide are an explicit empty string, present
+// cluster the mocks compute. The seven Dispatch would decide are an explicit empty string, present
 // and known: a field left unset would await as unknown, one value in preview and another in
 // update, while "" is the same in both and is what a consumer already reads as "not applied".
 // Hence the preview row: an empty string must be the same value there as in an update.
@@ -714,15 +791,16 @@ func TestConstructOutputsTheClusterOnlyState(t *testing.T) {
 			_, response, err := constructDispatchClusterOnly(t, row.dryRun)
 			require.NoError(t, err)
 			for output, want := range map[string]string{
-				"clusterName":           "example-dispatch",
-				"serviceAccountIssuer":  azureIssuer,
-				"kubeconfig":            gcp.DispatchKubeconfig("example-endpoint", "ZXhhbXBsZS1jYQ==", "example-dispatch"),
-				"url":                   "",
-				"databaseInstance":      "",
-				"principal":             "",
-				"agentToken":            "",
-				"serviceAccountSubject": "",
-				"serviceAccountUid":     "",
+				"clusterName":               "example-dispatch",
+				"serviceAccountIssuer":      azureIssuer,
+				"kubeconfig":                gcp.DispatchKubeconfig("example-endpoint", "ZXhhbXBsZS1jYQ==", "example-dispatch"),
+				"url":                       "",
+				"databaseInstance":          "",
+				"principal":                 "",
+				"agentToken":                "",
+				"serviceAccountSubject":     "",
+				"serviceAccountUid":         "",
+				"listenerServiceAccountUid": "",
 			} {
 				value, ok := response.State.GetOk(output)
 				require.True(t, ok, "%s is in the state", output)
@@ -751,10 +829,10 @@ func TestConstructRefusesADispatchInputWithClusterOnly(t *testing.T) {
 }
 
 // existingCluster reaches the plugin as the object a consumer's SDK sends, in an update and in a
-// preview. The component looks the cluster up, registers no Cluster, and answers with all nine
+// preview. The component looks the cluster up, registers no Cluster, and answers with all ten
 // outputs: the three the cluster decides name the existing cluster, and are known in the preview
 // too, since they wait on the lookup's plain values, the project and the component's Network's
-// name alone; the six Dispatch decides are there as on the component's own cluster. In the update
+// name alone; the seven Dispatch decides are there as on the component's own cluster. In the update
 // the principal output is existingClusterPrincipal, the one the component's own cluster gives,
 // since a cluster in the same project shares its Workload Identity pool.
 func TestConstructTakesAnExistingCluster(t *testing.T) {
@@ -780,7 +858,7 @@ func TestConstructTakesAnExistingCluster(t *testing.T) {
 				require.True(t, value.IsString(), "%s is a known string, not %s", output, value)
 				require.Equal(t, want, value.AsString(), output)
 			}
-			for _, output := range []string{"url", "databaseInstance", "principal", "agentToken", "serviceAccountSubject", "serviceAccountUid"} {
+			for _, output := range []string{"url", "databaseInstance", "principal", "agentToken", "serviceAccountSubject", "serviceAccountUid", "listenerServiceAccountUid"} {
 				_, ok := response.State.GetOk(output)
 				require.True(t, ok, "%s is in the state", output)
 			}

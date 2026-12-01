@@ -36,6 +36,7 @@ func startTriesOf(t *testing.T, server *testnats.Server, name string) int {
 // error names the ensure's own failure and not the credential wait. The start once tried such an
 // ensure again a second later, ten times, and ended saying the credential wait ran out.
 func TestAnEnsureThatFailsForAnotherReasonEndsTheStartAtItsFirstTry(t *testing.T) {
+	t.Parallel()
 	server, uri := testnats.Start(t)
 	name := "ensure-fails-" + t.Name()
 	var refused atomic.Int32
@@ -68,6 +69,7 @@ func TestAnEnsureThatFailsForAnotherReasonEndsTheStartAtItsFirstTry(t *testing.T
 // try's own error, naming the step that failed, and not with words of the credential wait it never
 // needed.
 func TestACredentialWaitThatMetNoRefusalEndsWithItsLastTrysOwnError(t *testing.T) {
+	t.Parallel()
 	other := errors.New("nats: no servers available for connection")
 	clock := &fakeStartClock{at: time.Date(2026, 11, 22, 0, 3, 50, 0, time.UTC)}
 	tries := 0

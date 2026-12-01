@@ -147,7 +147,7 @@ func TestWorkerShimBridgesTheChildAndExitsWithItsStatus(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if frame, err := shimwire.Decode(line); err != nil || frame != (shimwire.Hello2{BootToken: "boot-token"}) {
+			if frame, err := shimwire.Decode(line); err != nil || frame != (shimwire.Hello2{BootToken: "boot-token", ModelTotals: true}) {
 				return errors.New("the first frame was " + string(line))
 			}
 			return shimwire.NewWriter(conn).WriteFrame(shimwire.HelloAck{})
@@ -333,7 +333,7 @@ init) mkdir -p .codegraph; : > .codegraph/begun; echo $$ > '` + building + `'; e
 index) exit 0 ;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "codegraph"), []byte(standIn), 0o700); err != nil {
+	if err := execfile.Write(filepath.Join(bin, "codegraph"), []byte(standIn), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -397,9 +397,6 @@ esac
 
 	secondDaemon := acknowledgeHello(ln)
 	var stdout, stderr bytes.Buffer
-	// The agent waits for the warm-up's second `status`, which runs under the lease, then for the
-	// lease's release, which follows whatever the warm-up decided; it gives up after a minute and
-	// ends 9, which the exit status below reads as the failure it is.
 	waiting := `echo '{"type":"fake_ready"}'; ticks=0
 while [ "$(grep -c '^status$' "$0")" -lt 2 ] || [ -e "$1" ]; do
   [ "$ticks" -lt 1200 ] || exit 9
@@ -454,9 +451,6 @@ func TestWorkerShimStartsAPodsAgentOnTheBaselineAndAPanesAsBefore(t *testing.T) 
 	for _, name := range podsafety.ScratchVariables {
 		told += ` "$` + name + `"`
 	}
-	// $3 is the directory the pod's shim made under the state home, or "" for a pane, whose state
-	// home must then hold nothing. $4 is the temporary directory the pod's shim made on the role's
-	// scratch, or "" for a pane, which must find none of the scratch it was told of made at all.
 	check := `touch "$0"; [ "$PI_CONFIG_FILES" = "$1" ] && [ "${OMP_SESSION_STORAGE-unset}" = "$2" ]` +
 		` && case "$3" in "") [ ! -e "$XDG_STATE_HOME/omp" ];; *) [ -d "$3" ];; esac` +
 		` && case "$4" in "") [ -n "$TMPDIR" ];; *) [ "$TMPDIR" = "$4" ] && [ -d "$4" ];; esac` +

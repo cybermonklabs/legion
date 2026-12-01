@@ -9,14 +9,15 @@ import { issueQuery } from "../../api/queries";
 import type { DisplayTree } from "../../api/types";
 import { AttentionBadge } from "../../components/Badge";
 import { LabelPill, StatusPill } from "../../components/Pill";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { priorityBadge, textPrimaryOnSurface } from "../../theme/classes";
 import {
   card,
   linkText,
-  priorityBadge,
   textMutedOnSurface,
-  textPrimaryOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
+import { issuePriority } from "../issue/issue-priority";
 import { type IssueStatus, statusLabel } from "../project/board-model";
 import { AgentName } from "./AgentName";
 import { type BlockItemKind, itemOfBlock } from "./block-reference";
@@ -40,7 +41,6 @@ import {
   useReferenceQuery,
 } from "./reference-target";
 import {
-  buildDispatchReference,
   type DispatchReferenceRoute,
   isProjectRoute,
   parseNodeReference,
@@ -152,14 +152,6 @@ function subscribe(notify: () => void): () => void {
   return () => {
     subscribers.delete(notify);
   };
-}
-
-/** The attribute a React-rendered link spreads to become a hover-card trigger; the Markdown and
- * Proof surfaces carry the same attributes on the anchors they render themselves. */
-export function referenceTriggerProps(route: DispatchReferenceRoute): {
-  "data-dispatch-ref": string;
-} {
-  return { "data-dispatch-ref": buildDispatchReference(route) };
 }
 
 function triggerOf(node: EventTarget | null): HTMLElement | null {
@@ -434,6 +426,7 @@ function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
     specText !== undefined && "markdown" in specText ? specText.markdown : undefined;
   const specTree =
     specText !== undefined && "markdown_tree" in specText ? specText.markdown_tree : undefined;
+  const priority = issuePriority(issue);
   return (
     <>
       <Heading>
@@ -442,13 +435,21 @@ function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
       </Heading>
       <span className="mt-2 flex flex-wrap items-center gap-2">
         <StatusPill>{statusLabel(issue.status as IssueStatus)}</StatusPill>
-        {issue.priority === null ? null : (
+        {priority.level === null ? null : (
           // Read-only on purpose: the card is a tooltip whose body is one link, so the editable
-          // `PriorityControl` every other surface uses cannot live inside it.
-          <span
-            className={`inline-flex shrink-0 items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold ${priorityBadge[issue.priority].bg} ${priorityBadge[issue.priority].text}`}
-          >
-            P{issue.priority}
+          // `PriorityControl` every other surface uses cannot live inside it, and the issue an
+          // inherited priority comes from is its key's text, not the link other surfaces draw.
+          <span className="inline-flex flex-wrap items-baseline">
+            <span
+              className={`inline-flex shrink-0 items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold ${priorityBadge[priority.level].bg} ${priorityBadge[priority.level].text}`}
+            >
+              P{priority.level}
+            </span>
+            {priority.from === null ? null : (
+              <span className={`ml-1 text-xs ${textMutedOnSurface}`}>
+                {` · from ${priority.from}`}
+              </span>
+            )}
           </span>
         )}
         {(issue.labels ?? []).map((label) => (
@@ -767,7 +768,7 @@ export function RefPreviewHost(_props: { surface?: DispatchReadingSurface }): Re
     // layer, so Escape dismisses it alone and leaves the dialog beneath (the search palette)
     // open. With no open card the key passes through untouched.
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing) return;
+      if (inputMethodKey(event)) return;
       if (event.key === "Escape" && state?.phase === "open") {
         event.stopPropagation();
         closeRefPreview();

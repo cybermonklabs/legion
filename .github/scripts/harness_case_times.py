@@ -97,7 +97,7 @@ the `gh` CLI, with gh's own credentials, and holds no token and makes no HTTP re
     harness_case_times.py --run <run id> [--repo <owner/name>] [--job <job id>]...
     harness_case_times.py --from-dir <dir> --jobs-json <file> [--job <job id>]...
 
-`--run` asks gh for the run's jobs and artifacts, a page of 100 at a time, and downloads each
+`--run` asks gh for the run's jobs, 30 a page, and its artifacts, 100 a page, and downloads each
 job's artifact into a temporary directory of its own, which it removes at the end. `--from-dir`
 reads no network: <dir> holds one directory `harness-times-<job id>` per job, each the artifact's
 files, and <file> the jobs payload of the run (`GET /repos/{owner}/{repo}/actions/runs/{run_id}/
@@ -117,9 +117,14 @@ import sys
 import tempfile
 
 DEFAULT_REPO = "cybermonklabs/legion"
-# The largest page GitHub gives. Both listings share the REST budget of every agent and job, so a
-# listing stops at the first page short of a full one, or once it holds the total it was told of.
+# The largest page GitHub gives, for the artifacts. Both listings share the REST budget of every
+# agent and job, so a listing stops at the first page short of a full one, or once it holds the
+# total it was told of.
 PAGE = 100
+# The jobs listing's page. GitHub's time to answer a page of jobs grows with the jobs it holds: on
+# 2026-11-28 the jobs of run 46179591750 with filter=all, 488 of them, answered HTTP 502 after 11 s
+# on pages 3, 4 and 5 of 5 at 100 to a page, and each of the 17 pages at 30 answered in 1.5 to 5.8 s.
+JOBS_PAGE = 30
 POOL_STEPS = frozenset(
     {
         "Wait for the script harnesses and judge them",
@@ -164,9 +169,10 @@ def listing(repo: str, run: int, path: str, key: str) -> list[object]:
     """Every item of one of the run's listings, `jobs` or `artifacts`, a page at a time."""
     items: list[object] = []
     page = 1
+    query = "filter=all&" if key == "jobs" else ""
+    size = JOBS_PAGE if key == "jobs" else PAGE
     while True:
-        query = "filter=all&" if key == "jobs" else ""
-        endpoint = f"repos/{repo}/actions/runs/{run}/{path}?{query}per_page={PAGE}&page={page}"
+        endpoint = f"repos/{repo}/actions/runs/{run}/{path}?{query}per_page={size}&page={page}"
         done = run_gh(["api", endpoint])
         if done.returncode != 0:
             raise Failure(f"gh api {endpoint} exited {done.returncode}: {last_line(done.stderr)}")
@@ -179,7 +185,7 @@ def listing(repo: str, run: int, path: str, key: str) -> list[object]:
             raise Failure(f"gh api {endpoint} gave no {key} list")
         items.extend(batch)
         total = payload.get("total_count")
-        if len(batch) < PAGE or (isinstance(total, int) and len(items) >= total):
+        if len(batch) < size or (isinstance(total, int) and len(items) >= total):
             return items
         page += 1
 

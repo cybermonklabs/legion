@@ -1,4 +1,4 @@
-import { dispatchWritingBox } from "@legion/contracts";
+import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
@@ -16,31 +16,33 @@ import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   backdrop40,
-  card,
-  dangerText,
   focusBorder,
-  focusVisibleRing,
   growingField,
   pageFailedText,
   pageHairBorder,
   pageHeaderControl,
   pageInkBorder,
+  pagePaperBg,
+  primaryButtonDisabled,
+  textPrimaryOnSurface,
+} from "../../theme/classes";
+import {
+  card,
+  dangerText,
+  focusVisibleRing,
   pageInkFill,
   pageInkText,
   pageLineBorder,
   pageMutedText,
-  pagePaperBg,
   pageQuietText,
   primaryButtonBg,
-  primaryButtonDisabled,
   primaryButtonEnabledHoverBg,
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
   textMutedOnSurface,
-  textPrimaryOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { MentionField } from "../conversation/MentionField";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
@@ -66,8 +68,8 @@ import {
  * Each colour the chip, its two actions and its two dialogs draw inside `NoTooltips`, the new
  * issue page's, by the role `main`'s colour has: a dialog is the page's paper inside its hairline
  * rule over the icon rail's dark, the one page colour dark in both schemes; its heading and a
- * review are the ink, the reviewer's reason and a label the muted grey, Close, a pending read and
- * the line under the reason box the quiet grey, a refusal the failed red; Approve and the
+ * review are the ink, the reviewer's reason and a label the muted grey, Close and a pending read
+ * the quiet grey, a refusal the failed red; Approve and the
  * dialog's Request changes are filled with the ink, as the header's one filled control is, and
  * the other actions are the header's control. The reason box keeps `main`'s focus rule, the
  * application's one focus indicator.
@@ -86,7 +88,6 @@ const ON_PAGE = {
   failure: pageFailedText,
   filled: `${pageInkFill} refused:cursor-not-allowed refused:bg-page-hair refused:text-page-muted`,
   heading: pageInkText,
-  hint: pageQuietText,
   label: pageMutedText,
   pending: pageQuietText,
   reason: pageMutedText,
@@ -305,7 +306,6 @@ function RequestChangesDialog({
             fieldRef={(handle) => {
               textareaRef.current = handle?.textarea() ?? null;
             }}
-            hintClassName={page === null ? undefined : `text-xs ${ON_PAGE.hint}`}
             issueKey={issueKey}
             label="Reason"
             labelClassName={

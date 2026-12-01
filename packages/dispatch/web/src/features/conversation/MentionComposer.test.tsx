@@ -1,7 +1,8 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
-import { type DispatchWritingBox, IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
+import type { DispatchWritingBox } from "@legion/contracts";
+import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import { type MutationKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, an IME composition key, a key and an edit into the control a send holds disabled, the same-batch pairs inside act, and the hand-made beforeinput an edit's blocks are followed by
+// biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, a key and an edit into the control a send holds disabled, the same-batch pairs inside act, and the hand-made beforeinput an edit's blocks are followed by
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { createRef, type ReactNode, useState } from "react";
@@ -10,6 +11,12 @@ import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { heldNotDisabled } from "../../__tests__/held-press";
+import {
+  COMPOSING,
+  pressAsInputMethod,
+  pressInputMethodKey,
+} from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import {
   architectureTree,
@@ -51,10 +58,10 @@ import type {
   ReplyParent,
   ReplyTarget,
 } from "./composer-model";
+import { composerNameOf } from "./composer-names";
 import type { OutlineLook } from "./MentionComposer";
 import { MentionComposer } from "./MentionComposer";
 import { unsentDraftsOf } from "./unsent-drafts";
-import { composerNameOf } from "./useKeptDrafts";
 
 /** What each attempt of a send is held to, beside the request it carries: its deadline and the
  *  key that names the press, sent as `Idempotency-Key`. */
@@ -205,6 +212,12 @@ function holdControls(): HTMLFieldSetElement {
   if (!(controls instanceof HTMLFieldSetElement))
     throw new Error("expected composer control fieldset");
   return controls;
+}
+
+/** Whether a send holds the composer's controls: their fieldset is `aria-disabled`. It is never
+ *  `disabled`, which takes the focus off the control the reader sent from. */
+function composerHeld(): boolean {
+  return heldNotDisabled(holdControls(), "the composer's control fieldset");
 }
 
 /** Every source the picker reads when a door opens over the composer, and a read no handler
@@ -518,12 +531,13 @@ test("a draft's bare key and #id get the titled pills a reader of the stored tex
 
 // The record the write will have decides which question map a draft's `#id` reads, and nothing
 // else does (`draftSource`): a reply to a comment on an issue is in its parent's scope, so its
-// `#q2` gets the pill that scope declares, never the one the issue's spec would.
+// `#q2` gets the pill that scope declares, never the one the issue's spec would. The reply's
+// source names its document, `notes-1`, whose map the draft then reads (`useQuestionMap`).
 test("a reply's #id gets the pill its parent comment's scope declares, not the spec's", async () => {
   const user = userEvent.setup();
   const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockImplementation(
-    async (kind) =>
-      kind === "comment"
+    async (kind, id) =>
+      (kind === "comment" && id === "comment-9") || (kind === "artifact" && id === "notes-1")
         ? {
             document: "notes-1",
             questions: [{ ask: "ask-2", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-2" }],
@@ -548,7 +562,10 @@ test("a reply's #id gets the pill its parent comment's scope declares, not the s
         { href: "/issues/CORE-1/asks/ask-2", name: "Which way round?" },
       ])
     );
-    expect(getReferenceQuestions.mock.calls).toEqual([["comment", "comment-9"]]);
+    expect(getReferenceQuestions.mock.calls).toEqual([
+      ["comment", "comment-9"],
+      ["artifact", "notes-1"],
+    ]);
   } finally {
     view.unmount();
     getReferenceQuestions.mockRestore();
@@ -1624,6 +1641,91 @@ test("opening the picker refetches the live agents", async () => {
   }
 });
 
+// A reader typing Chinese, Japanese or Korean drops a candidate with Escape: that Escape is the
+// input method's, marked `isComposing`, or sent unmarked with keyCode 229 after the composition's
+// end, as Safari sends it (WebKit bug 165004). With the picker open it closes nothing: the field
+// leaves it to the host (`MentionField.test.tsx`), and the composer reads it as the input
+// method's too, so it asks no Discard either. A plain Escape after it closes the picker alone.
+test("an input method's Escape leaves the open mention picker open, and a plain Escape closes it", async () => {
+  const user = userEvent.setup();
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
+  const { view } = renderComposer({ agents: [planner] });
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.paste("hello @pla");
+    await screen.findByTestId("ref-picker");
+
+    pressAsInputMethod(field, "Escape", {
+      beforePlain: () => {
+        expect(screen.queryByTestId("ref-picker")).not.toBeNull();
+        expect(screen.queryByRole("button", { name: "Discard" })).toBeNull();
+      },
+    });
+    await waitFor(() => expect(screen.queryByTestId("ref-picker")).toBeNull());
+    expect(field.value).toBe("hello @pla");
+    expect(screen.queryByRole("button", { name: "Discard" })).toBeNull();
+  } finally {
+    view.unmount();
+    listAgents.mockRestore();
+  }
+});
+
+// A reader typing Chinese, Japanese or Korean confirms a word with Enter: that Enter is the input
+// method's, marked `isComposing`, or sent unmarked with keyCode 229 after the composition's end, as
+// Safari sends it (WebKit bug 165004). With the picker open and a row highlighted it picks
+// nothing; a plain Enter after it takes the row.
+test("the Enter that confirms an input method's word picks no mention, and a plain Enter does", async () => {
+  const user = userEvent.setup();
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
+  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const { view } = renderComposer({ agents: [planner] });
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.paste("@");
+    await screen.findByRole("option", { name: /^Planner\b/ });
+
+    expect(
+      pressAsInputMethod(field, "Enter", {
+        beforePlain: () => {
+          expect(field.value).toBe("@");
+          expect(screen.queryByTestId("ref-picker")).not.toBeNull();
+        },
+      })
+    ).toEqual({ composing: true, plain: false, safari: true });
+    await waitFor(() => expect(field.value).toBe("[@Planner](dispatch://agent/A)"));
+    expect(createComment).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    listAgents.mockRestore();
+    createComment.mockRestore();
+  }
+});
+
+// The ask builder's option label adds an option on Enter, and not on the Enter that confirms an
+// input method's word in it, marked or sent with keyCode 229 as above.
+test("the Enter that confirms an input method's word in an option's label adds no option, and a plain Enter adds one", () => {
+  const { view } = renderComposer({ kind: "ask" });
+
+  try {
+    const labels = () => screen.getAllByLabelText<HTMLTextAreaElement>(/^Option \d+ label$/);
+    const before = labels().length;
+    const first = labels()[0];
+    if (first === undefined) throw new Error("the ask builder drew no option label");
+    expect(
+      pressAsInputMethod(first, "Enter", {
+        beforePlain: () => expect(labels()).toHaveLength(before),
+      })
+    ).toEqual({ composing: true, plain: false, safari: true });
+    expect(labels()).toHaveLength(before + 1);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a mention survives its target going offline before Send", async () => {
   const user = userEvent.setup();
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
@@ -1757,29 +1859,6 @@ test("Enter in an ask option takes the picker's row, and adds an option once it 
     expect(screen.queryByRole("textbox", { name: "Option 2 label" })).toBeNull();
 
     // With the list closed the same key is the box's own, as it always was.
-    await user.keyboard("{Enter}");
-    await screen.findByRole("textbox", { name: "Option 2 label" });
-  } finally {
-    view.unmount();
-    listAgents.mockRestore();
-  }
-});
-
-// A key that ends an IME composition is the input method's: the Enter that commits the reader's
-// words in an ask option adds no option, and the same key once the composition is over does.
-test("an Enter that ends an IME composition in an ask option adds no option", async () => {
-  const user = userEvent.setup();
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
-  const { view } = renderComposer({ agents: [planner], kind: "ask" });
-
-  try {
-    const label = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Option 1 label" });
-    await user.click(label);
-    await user.paste("Left");
-    // user-event has no form for this: it cannot mark a key as an IME composition.
-    fireEvent.keyDown(label, { isComposing: true, key: "Enter" });
-    expect(screen.queryByRole("textbox", { name: "Option 2 label" })).toBeNull();
-
     await user.keyboard("{Enter}");
     await screen.findByRole("textbox", { name: "Option 2 label" });
   } finally {
@@ -2230,8 +2309,7 @@ test("Ctrl+Enter sends while Enter, whitespace, and IME composition leave the dr
     await user.click(field);
     await user.keyboard("{Control>}a{/Control}");
     await user.paste("still composing");
-    // user-event has no form for this: it cannot mark a key as an IME composition.
-    fireEvent.keyDown(field, { isComposing: true, key: "Enter" });
+    pressInputMethodKey(field, "Enter", COMPOSING, { ctrlKey: true });
     expect(createComment).not.toHaveBeenCalled();
     field.focus();
     await user.keyboard("{Control>}{Enter}{/Control}");
@@ -2292,10 +2370,11 @@ test("reply mode shows the quote, sends reply_to, and cancels by chip or Escape"
   }
 });
 
-// An Escape that ends an IME composition is the input method's too: it cancels no reply and
-// raises no `Discard draft?` over the reader's words, and the same key once the composition is
-// over does each.
-test("an Escape that ends an IME composition ends no reply and asks nothing", async () => {
+// An Escape that ends an IME composition is the input method's too, marked `isComposing`, or sent
+// unmarked with keyCode 229 after the composition's end, as Safari sends it (WebKit bug 165004):
+// it cancels no reply and raises no `Discard draft?` over the reader's words, and a plain Escape
+// after it does each.
+test("an input method's Escape, marked composing or sent with keyCode 229, ends no reply and asks nothing, and a plain Escape does each", async () => {
   const user = userEvent.setup();
   let cancelled = 0;
   const reply = renderComposer({
@@ -2313,10 +2392,9 @@ test("an Escape that ends an IME composition ends no reply and asks nothing", as
   try {
     const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
     await user.click(field);
-    // user-event has no form for this: it cannot mark a key as an IME composition.
-    fireEvent.keyDown(field, { isComposing: true, key: "Escape" });
-    expect(cancelled).toBe(0);
-    await user.keyboard("{Escape}");
+    expect(
+      pressAsInputMethod(field, "Escape", { beforePlain: () => expect(cancelled).toBe(0) })
+    ).toEqual({ composing: true, plain: false, safari: true });
     expect(cancelled).toBe(1);
   } finally {
     reply.view.unmount();
@@ -2328,11 +2406,12 @@ test("an Escape that ends an IME composition ends no reply and asks nothing", as
     await user.click(field);
     await user.keyboard("{Control>}a{/Control}");
     await user.paste("Half a thought");
-    // user-event has no form for this: it cannot mark a key as an IME composition.
-    fireEvent.keyDown(field, { isComposing: true, key: "Escape" });
-    expect(screen.queryByRole("button", { name: "Discard" })).toBeNull();
-    field.focus();
-    await user.keyboard("{Escape}");
+    pressAsInputMethod(field, "Escape", {
+      beforePlain: () => {
+        expect(screen.queryByRole("button", { name: "Discard" })).toBeNull();
+        expect(field.value).toBe("Half a thought");
+      },
+    });
     await screen.findByRole("button", { name: "Discard" });
   } finally {
     draft.view.unmount();
@@ -2928,8 +3007,8 @@ test("a refused send's Retry asks what Send asks, and Discard takes the notice w
 
 // A message on its way is the server's until it answers, so its draft is not the reader's to
 // discard: sending takes a `Discard draft?` already up with it, and Escape raises none while the
-// send is out - from a control that stays enabled then, such as a margin composer's Replacement.
-// The outcome then lands on the draft that was sent: a refusal hands it back with its notice.
+// send is out - from the held box, which keeps taking the focus then. The outcome then lands on
+// the draft that was sent: a refusal hands it back with its notice.
 test("a send takes the Discard prompt with it and Escape raises none until the server answers", async () => {
   const refused = Promise.withResolvers<Comment>();
   const createComment = spyOn(api, "createComment").mockReturnValueOnce(refused.promise);
@@ -2941,15 +3020,14 @@ test("a send takes the Discard prompt with it and Escape raises none until the s
     await user.click(field);
     await user.keyboard("{Control>}a{/Control}");
     await user.paste("@Planner hello");
-    field.focus();
+    act(() => field.focus());
     await user.keyboard("{Escape}");
     expect(screen.getByRole("button", { name: "Discard" })).toBeDefined();
     await user.click(screen.getByRole("button", { name: "Send" }));
-    await waitFor(() => expect(holdControls().disabled).toBe(true));
+    await waitFor(() => expect(composerHeld()).toBe(true));
     expect(screen.queryByRole("button", { name: "Discard" })).not.toBeInTheDocument();
-    // user-event has no form for this: the send holds the field disabled, and a disabled control
-    // takes no focus and no key - the guard this line reaches past.
-    fireEvent.keyDown(field, { key: "Escape" });
+    act(() => field.focus());
+    await user.keyboard("{Escape}");
     expect(screen.queryByRole("button", { name: "Discard" })).not.toBeInTheDocument();
 
     refused.reject(commentRefused);
@@ -2984,10 +3062,12 @@ test("a send holds every suggestion control and a refusal restores the replaceme
     await user.keyboard("{Control>}a{/Control}");
     await user.paste("quick");
     await user.click(screen.getByRole("button", { name: "Send" }));
-    // user-event refuses to write into a disabled control, which the send holds this one.
+    // user-event refuses to write into a read-only control, which the send holds this one.
     fireEvent.change(replacement, { target: { value: "quick edited while sending" } });
 
-    await waitFor(() => expect(holdControls().disabled).toBe(true));
+    await waitFor(() => expect(composerHeld()).toBe(true));
+    expect(replacement).toHaveAttribute("aria-disabled", "true");
+    expect(replacement.readOnly).toBe(true);
 
     refused.reject(commentRefused);
     await screen.findByText(`Couldn't send — ${COMMENT_REFUSED}`);
@@ -3051,7 +3131,7 @@ test("a send closes the reference picker open over its draft", async () => {
     await user.paste("hello @Pl");
     await screen.findByTestId("ref-picker");
     await user.click(screen.getByRole("button", { name: "Send" }));
-    await waitFor(() => expect(holdControls().disabled).toBe(true));
+    await waitFor(() => expect(composerHeld()).toBe(true));
     expect(screen.queryByTestId("ref-picker")).not.toBeInTheDocument();
 
     refused.reject(commentRefused);
@@ -3089,7 +3169,7 @@ test("a refused reply keeps the reply its send started with until the server ans
     await user.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
     const cancel = screen.getByRole("button", { name: "Cancel reply" }) as HTMLButtonElement;
-    expect(holdControls().disabled).toBe(true);
+    expect(composerHeld()).toBe(true);
     await user.click(cancel);
     expect(cancelled).toBe(0);
 
@@ -3312,11 +3392,11 @@ test("a send the server answers at 35 s posts once: the deadline offers no Retry
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     expect(screen.getByText(stillSending)).toBeTruthy();
     expect(field.value).toBe("Slow but sure");
-    expect(holdControls().disabled).toBe(true);
+    expect(composerHeld()).toBe(true);
     expect(holds()).toBe("Reply held, Back free");
-    // Ctrl+Enter is Send's other way in, and the send is still out. user-event has no form for
-    // this: the send holds the field disabled, and it takes no focus and no key.
-    fireEvent.keyDown(field, { ctrlKey: true, key: "Enter" });
+    // Ctrl+Enter is Send's other way in, and the send is still out.
+    act(() => field.focus());
+    await user.keyboard("{Control>}{Enter}{/Control}");
 
     await act(async () => {
       jest.advanceTimersByTime(5_000);
@@ -3363,7 +3443,7 @@ test("a refusal after the deadline hands the draft back with Retry", async () =>
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(screen.queryByText(stillSending)).not.toBeInTheDocument();
     expect(field.value).toBe("Refused late");
-    expect(holdControls().disabled).toBe(false);
+    expect(composerHeld()).toBe(false);
     expect(screen.getByTestId("host-holds").textContent).toBe("Reply free, Back free");
   } finally {
     realClock();
@@ -3592,7 +3672,7 @@ test("a send kept failing shows Stop trying once late, which stops it for Retry 
     expect(screen.getByText(stoppedText)).toBeTruthy();
     expect(screen.queryByText(KEYED_SEND_LATE_TEXT)).not.toBeInTheDocument();
     expect(field.value).toBe("Status please");
-    expect(holdControls().disabled).toBe(false);
+    expect(composerHeld()).toBe(false);
     expect(screen.getByRole("button", { name: "Discard draft" })).toBeTruthy();
     await jump(30 * 60_000);
     expect(createAgentMessage).toHaveBeenCalledTimes(5);
@@ -3976,7 +4056,7 @@ test("a closed suggestion composer shows only a send of its own still out, then 
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
     rerender({ anchor, closed: true, kind: "suggestion" });
     expect(screen.getByRole("form", { name: "Comment composer" })).toBeTruthy();
-    expect(holdControls().disabled).toBe(true);
+    expect(composerHeld()).toBe(true);
 
     refused.reject(new ApiError(409, { code: "ISSUE_CLOSED", error: "issue is closed" }));
     await screen.findByText("Couldn't send — issue is closed");
@@ -4178,6 +4258,70 @@ test("the issue page's box draws its host's Retry word beside a refused upload a
   }
 });
 
+// The issue page's box sends on Enter (`sendOnEnter`). A reader typing Chinese, Japanese or Korean
+// confirms a word with Enter: that Enter is the input method's, marked `isComposing`, or sent
+// unmarked with keyCode 229 after the composition's end, as Safari sends it (WebKit bug 165004),
+// and it sends nothing. A plain Enter after it sends the words.
+test("the Enter that confirms an input method's word in the issue page's box sends nothing, and a plain Enter sends", async () => {
+  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const user = userEvent.setup();
+  const { view } = renderComposer({ box: "issue-page-composer", outline: hostLook });
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.paste("Agreed");
+    expect(
+      pressAsInputMethod(field, "Enter", {
+        beforePlain: () => expect(createComment).not.toHaveBeenCalled(),
+      })
+    ).toEqual({ composing: true, plain: false, safari: true });
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+  } finally {
+    view.unmount();
+    createComment.mockRestore();
+  }
+});
+
+// The issue page's box sends on Enter (`sendOnEnter`). With the reference picker open the field
+// hands Ctrl/Cmd+Enter to the box (`MentionField`), which sends, and a plain Enter the picker
+// leaves - no row under it - is the field's own newline, which sends nothing.
+test("in the issue page's box, Ctrl+Enter with the reference picker open sends the draft, and a plain Enter with it open sends nothing", async () => {
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
+  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const user = userEvent.setup();
+  const { view } = renderComposer({
+    agents: [planner],
+    box: "issue-page-composer",
+    outline: hostLook,
+  });
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.paste("hello @zzz");
+    await screen.findByTestId("ref-picker");
+    await user.keyboard("{Enter}");
+    expect(field.value).toBe("hello @zzz\n");
+
+    await user.paste("@pla");
+    await screen.findByRole("option", { name: /^Planner\b/ });
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await waitFor(() =>
+      expect(createComment).toHaveBeenCalledWith(
+        "CORE-1",
+        { body: "hello @zzz\n@pla" },
+        keyedAttempt
+      )
+    );
+    expect(createComment).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    listAgents.mockRestore();
+    createComment.mockRestore();
+  }
+});
+
 /** The server's answer to an upload of `name` as `slug`, at `version`. */
 function uploaded(slug: string, name: string, version: number) {
   return {
@@ -4239,11 +4383,10 @@ test("a send waits for a pasted picture still uploading, by Send and by Ctrl+Ent
     fireEvent.paste(field, { clipboardData: { files: [file] } });
 
     const send = await screen.findByRole("button", { name: "Uploading file…" });
-    expect(send.hasAttribute("disabled")).toBe(true);
+    expect(send).toHaveAttribute("aria-disabled", "true");
+    expect(send).not.toHaveAttribute("disabled");
     await user.click(send);
-    act(() => {
-      field.focus();
-    });
+    act(() => field.focus());
     await user.keyboard("{Control>}{Enter}{/Control}");
     // A send's mutation function runs a task after the press (`pressSend`).
     await tick(20);
@@ -4252,7 +4395,7 @@ test("a send waits for a pasted picture still uploading, by Send and by Ctrl+Ent
     land();
     const body = "Look ![shot.png](dispatch://CORE-1/artifact/shot-png@v1)";
     await waitFor(() => expect(field.value).toBe(body));
-    field.focus();
+    act(() => field.focus());
     await user.keyboard("{Control>}{Enter}{/Control}");
     await waitFor(() =>
       expect(createComment).toHaveBeenCalledWith("CORE-1", { body }, keyedAttempt)
@@ -4381,7 +4524,7 @@ test("a reply composer mounted again while its send is out holds it, and then sh
     await toggle();
     await toggle();
     expect(screen.getByLabelText<HTMLTextAreaElement>("Reply").value).toBe("Out of view");
-    expect(holdControls().disabled).toBe(true);
+    expect(composerHeld()).toBe(true);
 
     await toggle();
     await act(async () => {
@@ -4391,7 +4534,7 @@ test("a reply composer mounted again while its send is out holds it, and then sh
     await toggle();
     expect(screen.getByText(`Couldn't send — ${COMMENT_REFUSED}`)).toBeTruthy();
     expect(screen.getByLabelText<HTMLTextAreaElement>("Reply").value).toBe("Out of view");
-    expect(holdControls().disabled).toBe(false);
+    expect(composerHeld()).toBe(false);
 
     await user.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
@@ -4432,7 +4575,7 @@ test("a reply that lands while its composer is unmounted refreshes the thread an
 
     await toggle();
     expect(screen.getByLabelText<HTMLTextAreaElement>("Reply").value).toBe("");
-    expect(holdControls().disabled).toBe(false);
+    expect(composerHeld()).toBe(false);
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
   } finally {
     view.unmount();

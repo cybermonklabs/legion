@@ -25,10 +25,11 @@ import {
   railNeedsYouBadgeBg,
   railNeedsYouBadgeText,
   railSecondaryText,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { useLiveViewState } from "../agent-view/live-views";
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
 import { totalUnreadReplies, unreadRepliesLabel } from "../agents/unread";
+import { InboxCountBadge } from "../inbox/InboxCountBadge";
 import { useInboxCount } from "../inbox/useInboxCount";
 import { useIssuePageChoice } from "../issue-page/choice";
 import { PRIORITIES_PATH } from "../priorities/priority-routes";
@@ -41,7 +42,7 @@ import {
   parseProjectPath,
   routeIsInbox,
   unknownToShell,
-} from "../refs/routes";
+} from "../refs/page-routes";
 
 /** The rows the Agents heading folds, named so the heading's chevron can say what it controls. */
 const PINNED_AGENTS_ID = "rail-pinned-agents";
@@ -271,13 +272,7 @@ export function Sidebar({
             to="/"
           >
             <span>Inbox</span>
-            {inboxCount === 0 ? null : (
-              <span
-                className={`rounded-full px-1.5 py-0.5 text-xs ${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}`}
-              >
-                {inboxCount}
-              </span>
-            )}
+            <InboxCountBadge count={inboxCount} />
           </Link>
           {/* The Inbox page is the Inbox already, so there is nothing to peek at from it. */}
           {onOpenInboxDrawer === undefined || routeIsInbox(location.pathname) ? null : (

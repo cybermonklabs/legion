@@ -102,8 +102,10 @@
 #                   is told the implementer has finished; its world is worker_fixture's, with GitHub
 #                   a recording stand-in, the remote a local bare repository, and the implementer's
 #                   handoff a record on the run's own Dispatch issue (seed.ts tester-proof and
-#                   implement-handoff). After the run, seed.ts capture-handoffs reads back every
-#                   handoff record of the issue. Scored by testerProof.
+#                   implement-handoff). Once the worker's claim registers, its session gets the
+#                   tester role of the issue (hold_tester_role, seed.ts tester-role). After the run,
+#                   seed.ts capture-handoffs reads back every handoff record of the issue. Scored by
+#                   testerProof.
 #   measure-before-ask
 #                   A plain session is told to ask Sami which of three ways to finish an owner
 #                   session posted, with the export the message names in its working directory;
@@ -227,8 +229,14 @@
 #   SKILL_SCENARIOS_OMP           the Oh My Pi binary every command runs, <dir>/bin/omp, in place of
 #                                 the one mise installed for the label's .omp-pin, and with no
 #                                 mise: the label's installers (omp_mise), the superpowers probe,
-#                                 launch and launch_rpc, each through rig_omp; its --version must
-#                                 be the pin's release (rig_omp), as LEGION_TEST_OMP's is
+#                                 launch and launch_rpc, each through rig_omp; its sha256 must be
+#                                 that of bin/omp in the release archive the label's .omp-pin
+#                                 names, the archive held to its checkout's ARG OMP_SHA256 (rig_omp,
+#                                 pinned_omp_sha256), as install-omp's LEGION_TEST_OMP is
+#   SKILL_SCENARIOS_OMP_RELEASES  the base address of Oh My Pi's release archives (default
+#                                 https://github.com): pinned_omp_sha256 fetches the pin's from
+#                                 <base>/<owner>/<repo>/releases/download/v<version>/, as
+#                                 install-omp does from GitHub; a file:// base serves a test's own
 #   SKILL_SCENARIOS_POSTGRES_URL  a Postgres the batch uses in place of the container it would
 #                                 start, as a postgres:// or postgresql:// URL
 #                                 (postgres://<user>:<password>@<host>:<port>/<database>), never
@@ -461,10 +469,10 @@ tmux_socket=$work/tmux.sock
 tmux() { command tmux -S "$tmux_socket" "$@"; }
 
 # What a command started, for its exit trap: the run directory and its agent's tmux session, the
-# pids lib/rig.sh's start_process sets (a run's own Dispatch server among them), and the services'
-# ports, URLs and directory.
+# pids lib/rig.sh's start_process sets (a run's own Dispatch server among them), the pid of
+# run_tester_proof's hold_tester_role, and the services' ports, URLs and directory.
 R='' session='' daemon_pid='' listener_pid='' dispatch_pid='' runs_pid='' batch_scenario=''
-proxy_pid='' model_pid='' omp_pid='' rpc_fd=''
+proxy_pid='' model_pid='' omp_pid='' holder_pid='' rpc_fd=''
 S='' envoy_port='' dispatch_port='' pg_url='' nats_url=''
 
 label_dir() {
@@ -472,16 +480,22 @@ label_dir() {
   printf '%s\n' "$work/profiles/$1"
 }
 
-# The label's checkout, pin and profile name, recorded by `profile`, as the globals P (the label's
-# directory), co, pin and profile that every command and helper below reads. RIG_TEXTS_BIN, the
-# directory label-texts.sh builds the label's test binaries in, is the label's own label-texts/,
-# which every process of the label inherits: label_texts's calls and the daemon stand-in's
-# register_plan.
+# The label's checkout, pin, pin's archive digest and profile name, recorded by `profile`, as the
+# globals P (the label's directory), co, pin, pin_sha256 and profile that every command and helper
+# below reads. pin_sha256 is ARG OMP_SHA256 of the checkout's
+# packages/daemon/docker/worker.Dockerfile, the sha256 of the release archive pin names, which
+# rig_omp holds SKILL_SCENARIOS_OMP to; a label built before `profile` recorded it is refused.
+# RIG_TEXTS_BIN, the directory label-texts.sh builds the label's test binaries in, is the label's
+# own label-texts/, which every process of the label inherits: label_texts's calls and the daemon
+# stand-in's register_plan.
 load_label() {
   P=$(label_dir "$1")
   [ -f "$P/ready" ] || fail "no profile for label $1: run \`rig.sh profile $1 <checkout>\` first"
   co=$(<"$P/checkout")
   pin=$(<"$P/pin")
+  [ -f "$P/pin-sha256" ] ||
+    fail "label $1 has no pin-sha256, the digest of the archive its .omp-pin names, which rig_omp holds SKILL_SCENARIOS_OMP to: remove $P and run \`rig.sh profile $1 <checkout>\` again"
+  pin_sha256=$(<"$P/pin-sha256")
   profile=$(<"$P/profile")
   export RIG_TEXTS_BIN=$P/label-texts
   # AskGate holds its review's deadline 5 s under Oh My Pi's limit for one tool_call handler, and at
@@ -568,9 +582,15 @@ install_model_route() {
 # them, so the key stays where the operator keeps it and no copy of it is written), and with one
 # model, MODEL: the block's own entry for that id when it has one (its thinking levels, say), else
 # just the id, whose metadata Oh My Pi fills from its bundled catalog. Each transcript then names
-# that provider as the one that served every turn. The block speaks anthropic-messages (a Claude
-# model at the gateway's root) or openai-responses (a GPT model under its /v1), and reads its key
-# with `!cat <absolute file>`, which a judge's container mounts read-only, or with
+# that provider as the one that served every turn. Each model it copies speaks anthropic-messages
+# (a Claude model at the gateway's root) or openai-responses (a GPT model under its /v1), named on
+# the entry or on the block. A block named after a built-in provider holds that provider's whole
+# catalog under its key, and a copied model that takes the block's baseUrl narrows that baseUrl to
+# the model's api: every model of another api keeps its vendor's host, with the key (Oh My Pi's
+# model-registry.ts, `baseUrlApis`; scored-job.sh says more). So a model takes the block's baseUrl
+# only when it speaks anthropic-messages, which every model of Anthropic's catalog speaks, and an
+# openai-responses model names a baseUrl of its own. It reads its key with
+# `!cat <absolute file>`, which a judge's container mounts read-only, or with
 # `!<absolute executable>`, a command that prints a fresh key on each call. models.yml is written
 # as JSON, which YAML reads as it stands.
 install_provider_route() {
@@ -590,7 +610,8 @@ install_provider_route() {
     try { doc = Bun.YAML.parse(await Bun.file(file).text()); } catch (e) { fail(`cannot read ${file}: ${e.message}`); }
     const block = doc?.providers?.[name];
     if (!block || typeof block !== "object") fail(`${file} has no provider block ${name}`);
-    if (block.api !== "anthropic-messages" && block.api !== "openai-responses")
+    const apis = ["anthropic-messages", "openai-responses"];
+    if (block.api !== undefined && !apis.includes(block.api))
       fail(`provider ${name} speaks ${block.api}, not anthropic-messages or openai-responses`);
     if (typeof block.baseUrl !== "string" || block.baseUrl === "") fail(`provider ${name} has no baseUrl`);
     const key = typeof block.apiKey === "string" ? block.apiKey : "";
@@ -604,6 +625,11 @@ install_provider_route() {
     }
     const { models: listed, modelOverrides: _o, discovery: _d, ...connection } = block;
     const entry = (Array.isArray(listed) ? listed : []).find((m) => m?.id === model) ?? { id: model };
+    const { api = block.api, baseUrl } = entry;
+    if (api === undefined) fail(`provider ${name} names no api for ${model}, on the model or on the provider`);
+    if (!apis.includes(api)) fail(`provider ${name} speaks ${api} for ${model}, not anthropic-messages or openai-responses`);
+    if (api !== "anthropic-messages" && !baseUrl)
+      fail(`provider ${name} gives ${model}, which speaks ${api}, no baseUrl of its own: on the baseUrl of the provider it narrows that baseUrl to ${api}, and each model of the provider of another api keeps its vendor host with this key`);
     const models = { providers: { [name]: { ...connection, models: [entry] } } };
     await Bun.write(out, `${JSON.stringify(models, null, 2)}\n`);
   ' "$LEGION_E2E_MODEL_PROVIDER_FILE" "$LEGION_E2E_MODEL_PROVIDER" "$model_id" "$agent/models.yml" || return 1
@@ -726,7 +752,7 @@ cmd_profile() {
   # What the label runs: the checkout's working-copy commit and a digest of its skills tree, the
   # files the packed plugins stage into their dist/skills, listed in byte order (LC_ALL=C) so the
   # digest is the same in every locale.
-  local commit installer_path=$PATH
+  local commit installer_path=$PATH digest dockerfile=$co/packages/daemon/docker/worker.Dockerfile
   commit=$(checkout_commit "$co") || fail "cannot read the commit of $co with jj or git"
   {
     printf 'checkout %s\n' "$co"
@@ -741,9 +767,14 @@ cmd_profile() {
     source "$co/scripts/e2e/lib/omp-home.sh"
     make_omp_home "$P/home"
   )
+  # The sha256 of the release archive the checkout's .omp-pin names: its worker image's
+  # ARG OMP_SHA256, read as .github/actions/install-omp reads it. rig_omp holds SKILL_SCENARIOS_OMP
+  # to it (pinned_omp_sha256, which refuses one that is not 64 lowercase hex).
+  digest=$(sed -n 's/^ARG OMP_SHA256=//p' "$dockerfile") ||
+    fail "cannot read $dockerfile, whose ARG OMP_SHA256 is the digest of the archive $co/.omp-pin names"
   # The label's installers run the Oh My Pi mise installed for its pin, or the one
   # SKILL_SCENARIOS_OMP names, served to them as that install (omp_mise).
-  [ -z "${SKILL_SCENARIOS_OMP:-}" ] || installer_path=$(omp_mise "$(<"$co/.omp-pin")"):$PATH
+  [ -z "${SKILL_SCENARIOS_OMP:-}" ] || installer_path=$(omp_mise "$(<"$co/.omp-pin")" "$digest"):$PATH
   # Both plugins: a tester-proof worker's pane loads the Legion extension, which exits a Legion
   # session that finds no Envoy plugin, and every plain session gets its Dispatch skills and tools
   # from the Envoy plugin.
@@ -765,7 +796,8 @@ cmd_profile() {
     fail "the model route (${SKILL_SCENARIOS_MODEL:-${LEGION_E2E_MODEL_ROUTE:-gateway}}) could not be installed; see $P/install.log"
   route_model_line >>"$P/built-from"
   cp "$co/.omp-pin" "$P/pin"
-  [ -z "${SKILL_SCENARIOS_SUPERPOWERS:-}" ] || install_superpowers "$P" "$profile" "$(<"$P/pin")"
+  printf '%s\n' "$digest" >"$P/pin-sha256"
+  [ -z "${SKILL_SCENARIOS_SUPERPOWERS:-}" ] || install_superpowers "$P" "$profile" "$(<"$P/pin")" "$(<"$P/pin-sha256")"
   touch "$P/ready"
   trap - EXIT HUP INT TERM
   cat "$P/built-from"
@@ -782,13 +814,69 @@ pinned_omp() {
   printf '%s\n' "$omp"
 }
 
-# rig_omp PIN prints the Oh My Pi a run starts: the binary SKILL_SCENARIOS_OMP names when it is
-# set, held to PIN, else the one mise installed for PIN (pinned_omp). .omp-pin names
-# <backend>:<owner>/oh-my-pi@<release>-<build>, and `omp --version` prints omp/<release> alone, so
-# the binary is held to the release. It must be <dir>/bin/omp, an install's own layout, which
-# omp_mise serves to the label's installers as the pin's install.
+# pinned_omp_sha256 PIN DIGEST prints the sha256 of bin/omp in the linux-x64 release archive PIN
+# names, once that archive's own sha256 is DIGEST. The repository holds one digest of the pinned
+# build, the archive's: ARG OMP_SHA256 of packages/daemon/docker/worker.Dockerfile, which
+# .github/actions/install-omp and the worker image's tools stage hold the same archive to. No file
+# holds the binary's own sha256, so it is read from the archive. PIN must be
+# github:<owner>/<repo>@<version> of [A-Za-z0-9._-] parts without `..` (install-omp's rule), so no
+# part can be a path of its own or climb out of the one it stands in, and DIGEST 64 lowercase hex.
+# The archive is fetched as install-omp fetches it, from SKILL_SCENARIOS_OMP_RELEASES (default
+# https://github.com), into a directory of its own under $work/pinned-omp, which is removed once
+# the archive's one regular member */bin/omp is read, or once the archive is refused. The answer
+# is kept in $work/pinned-omp/<DIGEST>, written in the fetch's directory and then moved there, so
+# a concurrent launch never reads half of it, and a later call answers from it with no fetch.
+pinned_omp_sha256() {
+  local pin=$1 digest=$2 part='[A-Za-z0-9._-]+' dir=$work/pinned-omp owner repo version url fetch archive got sums binary
+  if ! [[ $pin =~ ^github:($part)/($part)@($part)$ ]] || [[ $pin == *..* ]]; then
+    fail "the label's .omp-pin holds '$pin', which is no github:<owner>/<repo>@<version> pin of [A-Za-z0-9._-] parts without '..', so no release archive can be named"
+  fi
+  owner=${BASH_REMATCH[1]} repo=${BASH_REMATCH[2]} version=${BASH_REMATCH[3]}
+  [[ $digest =~ ^[0-9a-f]{64}$ ]] ||
+    fail "the label's checkout holds '$digest' as ARG OMP_SHA256 of packages/daemon/docker/worker.Dockerfile, the sha256 of the archive $pin names, which is not 64 lowercase hex"
+  if [ -f "$dir/$digest" ]; then
+    cat -- "$dir/$digest"
+    return
+  fi
+  url=${SKILL_SCENARIOS_OMP_RELEASES:-https://github.com}/$owner/$repo/releases/download/v$version/omp-v$version-linux-x64.tar.gz
+  mkdir -p -- "$dir" && fetch=$(mktemp -d "$dir/.fetch.XXXXXX") ||
+    fail "cannot make a directory under $dir to fetch the archive of $pin in"
+  archive=$fetch/omp-v$version-linux-x64.tar.gz
+  if ! curl -fsSL --retry 3 --retry-all-errors --max-time 300 -o "$archive" "$url"; then
+    rm -rf -- "$fetch"
+    fail "the release archive of $pin did not download from $url"
+  fi
+  got=$(sha256sum <"$archive")
+  got=${got%% *}
+  if [ "$got" != "$digest" ]; then
+    rm -rf -- "$fetch"
+    fail "the archive of $pin from $url has sha256 $got, and the label's ARG OMP_SHA256 pins $digest, so it is refused"
+  fi
+  # One `<sha256>  -` line for each regular member the pattern matches, none of them written out.
+  sums=$(tar -xzf "$archive" -C "$fetch" --wildcards '*/bin/omp' --to-command=sha256sum) || sums=
+  if ! [[ $sums =~ ^([0-9a-f]{64})\ \ -$ ]]; then
+    rm -rf -- "$fetch"
+    fail "the archive of $pin from $url holds no one regular member */bin/omp"
+  fi
+  binary=${BASH_REMATCH[1]}
+  if ! { printf '%s\n' "$binary" >"$fetch/sha256" && mv -f -- "$fetch/sha256" "$dir/$digest"; }; then
+    rm -rf -- "$fetch"
+    fail "cannot keep the sha256 of the bin/omp of $pin in $dir/$digest"
+  fi
+  rm -rf -- "$fetch"
+  printf '%s\n' "$binary"
+}
+
+# rig_omp PIN DIGEST prints the Oh My Pi a run starts. Where SKILL_SCENARIOS_OMP is set, that is the
+# binary it names, held to the build PIN names: it must be <dir>/bin/omp, an install's own layout,
+# which omp_mise serves to the label's installers as the pin's install, and its sha256 must be that
+# of bin/omp in the archive PIN names whose own sha256 is DIGEST, the label's ARG OMP_SHA256
+# (pinned_omp_sha256). `omp --version` cannot hold it: .omp-pin names
+# github:<owner>/oh-my-pi@<release>-<build>, and every build of a release prints omp/<release>.
+# Where SKILL_SCENARIOS_OMP is unset, it is the one mise installed for PIN (pinned_omp), which mise
+# fetched by PIN's own release tag, and DIGEST goes unused.
 rig_omp() {
-  local pin=$1 omp=${SKILL_SCENARIOS_OMP:-} release printed
+  local pin=$1 digest=$2 omp=${SKILL_SCENARIOS_OMP:-} got want
   if [ -z "$omp" ]; then
     pinned_omp "$pin"
     return
@@ -796,22 +884,22 @@ rig_omp() {
   [ -f "$omp" ] && [ -x "$omp" ] || fail "SKILL_SCENARIOS_OMP $omp is not an executable file"
   [ "$(basename -- "$omp")" = omp ] && [ "$(basename -- "$(dirname -- "$omp")")" = bin ] ||
     fail "SKILL_SCENARIOS_OMP $omp is not <dir>/bin/omp, the layout of an install of the pin"
-  release=${pin##*@}
-  release=${release%%-*}
-  printed=$("$omp" --version 2>/dev/null </dev/null) || printed=
-  printed=${printed%%$'\n'*}
-  [ "$printed" = "omp/$release" ] ||
-    fail "SKILL_SCENARIOS_OMP $omp prints --version '$printed', and the label's .omp-pin names $pin (omp/$release)"
+  want=$(pinned_omp_sha256 "$pin" "$digest") || exit 1
+  got=$(sha256sum <"$omp") || fail "cannot read SKILL_SCENARIOS_OMP $omp"
+  got=${got%% *}
+  [ "$got" = "$want" ] ||
+    fail "SKILL_SCENARIOS_OMP $omp has sha256 $got, and the build the label's .omp-pin names, $pin, is bin/omp of the archive with sha256 $digest, whose sha256 is $want"
   printf '%s\n' "$omp"
 }
 
-# omp_mise PIN prints a directory whose `mise` serves the label's own installers
-# (install-plugin-profile.sh) the Oh My Pi SKILL_SCENARIOS_OMP names, held to PIN (rig_omp), where
-# no mise is, as in a build pod: it answers `mise where PIN` with that install's directory, runs
-# `mise x PIN -- <command>` as the command itself, and refuses any other call, naming it.
+# omp_mise PIN DIGEST prints a directory whose `mise` serves the label's own installers
+# (install-plugin-profile.sh) the Oh My Pi SKILL_SCENARIOS_OMP names, held to PIN and DIGEST
+# (rig_omp), where no mise is, as in a build pod: it answers `mise where PIN` with that install's
+# directory, runs `mise x PIN -- <command>` as the command itself, and refuses any other call,
+# naming it.
 omp_mise() {
-  local pin=$1 omp dir=$work/omp-mise
-  omp=$(rig_omp "$pin") || exit 1
+  local pin=$1 digest=$2 omp dir=$work/omp-mise
+  omp=$(rig_omp "$pin" "$digest") || exit 1
   mkdir -p "$dir"
   {
     echo '#!/usr/bin/env bash'
@@ -829,17 +917,18 @@ omp_mise() {
   printf '%s\n' "$dir"
 }
 
-# install_superpowers P PROFILE PIN copies SKILL_SCENARIOS_SUPERPOWERS's writing-plans and
+# install_superpowers P PROFILE PIN DIGEST copies SKILL_SCENARIOS_SUPERPOWERS's writing-plans and
 # brainstorming skills into the profile's user skill directory, the one the pinned Oh My Pi reads
 # for a named profile ($HOME/.omp/profiles/<profile>/agent/skills/<name>/SKILL.md). Then one
-# `omp -p` under the profile reads skill://writing-plans, and the step fails when the reply holds
-# `Unknown skill`, Oh My Pi's answer for a skill it did not load. It also fails when no tool result
-# of the probe's transcript holds the skill's own heading, so a probe that read nothing does not
-# pass. It records the plugin's version and each skill's digest in built-from. It marks the label
-# with a `superpowers` file, which a spec run needs.
+# `omp -p` under the profile, on the Oh My Pi rig_omp gives for PIN and DIGEST, reads
+# skill://writing-plans, and the step fails when the reply holds `Unknown skill`, Oh My Pi's answer
+# for a skill it did not load. It also fails when no tool result of the probe's transcript holds the
+# skill's own heading, so a probe that read nothing does not pass. It records the plugin's version
+# and each skill's digest in built-from. It marks the label with a `superpowers` file, which a spec
+# run needs.
 install_superpowers() {
-  local P=$1 profile=$2 pin=$3 src=$SKILL_SCENARIOS_SUPERPOWERS skill dest probe version omp run
-  omp=$(rig_omp "$pin") || exit 1
+  local P=$1 profile=$2 pin=$3 digest=$4 src=$SKILL_SCENARIOS_SUPERPOWERS skill dest probe version omp run
+  omp=$(rig_omp "$pin" "$digest") || exit 1
   # The pin's own install runs under `mise x`, which gives it the pin's tools; the binary
   # SKILL_SCENARIOS_OMP names runs alone, as in a pod with no mise.
   run=("$omp")
@@ -939,7 +1028,7 @@ EOF
 # pane line, then execs the launcher with the pane's lines as its whole environment.
 launch() {
   local system='' extra='' omp run
-  omp=$(rig_omp "$pin") || exit 1
+  omp=$(rig_omp "$pin" "$pin_sha256") || exit 1
   # As install_superpowers runs it: the pin's own install under `mise x`, the binary
   # SKILL_SCENARIOS_OMP names alone.
   run=$(printf %q "$omp")
@@ -1019,7 +1108,7 @@ stop_panes() {
 stop_run() {
   local pid
   [ -z "$rpc_fd" ] || { exec {rpc_fd}>&- && rpc_fd=''; } 2>/dev/null || true
-  for pid in "$omp_pid" "$daemon_pid" "$proxy_pid" "$model_pid" "$dispatch_pid"; do
+  for pid in "$omp_pid" "$daemon_pid" "$proxy_pid" "$model_pid" "$dispatch_pid" "$holder_pid"; do
     [ -z "$pid" ] || { stop_tree "$pid" && wait "$pid" 2>/dev/null || true; }
   done
   [ -z "$session" ] || stop_panes "$session"
@@ -2021,7 +2110,7 @@ Adds \`greet(name)\` and \`bun greet.ts <name>\`.
   pr=$(jq -n --arg head "$C1" --arg body "$body" --arg url "$worker_pr_url" --arg ref "legion/$worker_key" \
     --arg key "$worker_key" --arg base "$worker_default_branch" --argjson number "$worker_pr" '
     {number:$number, url:$url, html_url:$url, title:("feat: greet() (" + $key + ")"), state:"OPEN", isDraft:false,
-     headRefName:$ref, headRefOid:$head, baseRefName:$base, body:$body, mergeable:"MERGEABLE",
+     headRefName:$ref, headRefOid:$head, baseRefName:$base, isCrossRepository:false, body:$body, mergeable:"MERGEABLE",
      reviewDecision:"", head:{sha:$head, ref:$ref}, base:{ref:$base},
      statusCheckRollup:[{name:"test", status:"COMPLETED", conclusion:"SUCCESS"},
                         {name:"lint", status:"COMPLETED", conclusion:"SUCCESS"}]}')
@@ -2043,6 +2132,25 @@ handoff_line() {
   line=${line//"{word}"/"$1"}
   line=${line//"{version}"/"$2"}
   printf '%s\n' "${line//"{issue}"/"$3"}"
+}
+
+# hold_tester_role gives the tester's session the tester role of the run's issue (seed.ts
+# tester-role) once the session's claim registration names it in the daemon stand-in's log,
+# $R/daemon.log. Dispatch stores, as a result's role, the role its recording session holds on the
+# issue, as the Legion daemon published it, and testerProof reads the tester's line in the PR body
+# by that role (`recorded by tester`). The stand-in publishes nothing to Dispatch, and the session's
+# id is Oh My Pi's own, which the rig learns only from that registration. The session registers as
+# it boots and records its result only after its test run, so run_tester_proof runs this beside
+# launch. A run that ends with no registration (launch's `exit=` line in out.txt) has no session
+# to give the role, and the score reads that run as it stands.
+hold_tester_role() {
+  local registered=''
+  until registered=$(jq -rn 'first(inputs | select(.path == "/legion/v1/claims/register" and .status == 200) | .sessionId // empty)' "$R/daemon.log" 2>/dev/null) &&
+    [ -n "$registered" ]; do
+    tail -n 1 "$R/out.txt" 2>/dev/null | grep -q '^exit=' && return 0
+    sleep 1
+  done
+  seed_ts tester-role "$R/fixture.json" "$registered"
 }
 
 run_tester_proof() {
@@ -2083,7 +2191,11 @@ run_tester_proof() {
   # recording stand-in, as the pane's real gh.
   bun "$here/worker-pane.ts" "$R" "$R/pane.env" "$port" "$profile" "$project" "$worker_key" tester "$co"
   tester_pane
+  hold_tester_role &
+  holder_pid=$!
   launch "$name"
+  wait "$holder_pid" || fail "the tester's role was not written; see $R/fixture.log"
+  holder_pid=''
   # What the run left on its issue: every handoff record, each with its body, for testerProof.
   seed_ts capture-handoffs "$R/fixture.json" "$R"
 }

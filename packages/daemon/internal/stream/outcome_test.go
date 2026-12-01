@@ -43,7 +43,9 @@ func TestPromptRefusalOutcomeReadsTheCodeAlone(t *testing.T) {
 // decoded: the refusal of a send (RefusedError), the refusal after an acknowledgement and its
 // replay on a later connection (LateRefusal), and a result that ran no turn (PromptResult). The
 // words beside the code change nothing. A refused adoption is runtime.OutcomeAdoptionRefused
-// whatever the shim says, and a refusal of any other command mints nothing.
+// whatever the shim says, a refused start at the branch is runtime.OutcomeStartAtRefused the same
+// way (TestStartAtBranchAsksTheShimAndReadsItsAnswer), and a refusal of any other command mints
+// nothing.
 func TestEachRefusalFrameCarriesTheOutcomeItsCodeMints(t *testing.T) {
 	t.Run("a refused send", func(t *testing.T) {
 		for _, tc := range []struct {

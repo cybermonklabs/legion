@@ -60,6 +60,7 @@ func TestDrainLetsAnInFlightDeliveryFinish(t *testing.T) {
 // A drain that cannot finish closes the connection at its deadline, so a handler that never
 // returns cannot keep a shutting-down process alive.
 func TestDrainClosesTheConnectionAtItsDeadline(t *testing.T) {
+	t.Parallel()
 	client, _ := connectWithHandler(t, 5*time.Second)
 	started := time.Now()
 	err := client.Drain(200 * time.Millisecond)
@@ -186,6 +187,7 @@ func TestAPublishAfterDrainDoesNotReconnect(t *testing.T) {
 // A delivery subscription whose handler outlasts the deadline does not hold the drain: Drain waits
 // for the subscriptions it drains only until the deadline, then closes the connection.
 func TestDrainClosesAtItsDeadlineWhileADeliverySubscriptionDrains(t *testing.T) {
+	t.Parallel()
 	_, uri := startNATS(t)
 	client, err := bus.ConnectOwningStream([]string{uri})
 	if err != nil {
@@ -220,6 +222,7 @@ func TestDrainClosesAtItsDeadlineWhileADeliverySubscriptionDrains(t *testing.T) 
 // reconnecting reaches the server, so a drained subscription would keep its server-side SUB (a
 // reconnect re-sends it) and the drain would only run out its deadline.
 func TestDrainWhileReconnectingClosesAtOnce(t *testing.T) {
+	t.Parallel()
 	srv, uri := testnats.Start(t)
 	client, err := bus.ConnectOwningStream([]string{uri})
 	if err != nil {
@@ -247,6 +250,7 @@ func TestDrainWhileReconnectingClosesAtOnce(t *testing.T) {
 // what it holds and says what it left to the server (kvwatch.Watcher.End), where a drain that ran
 // none left the listener's KV watchers unended and said nothing of them.
 func TestADrainWhileReconnectingRunsItsHooksOnAnEndedContext(t *testing.T) {
+	t.Parallel()
 	srv, uri := testnats.Start(t)
 	client, err := bus.ConnectOwningStream([]string{uri})
 	if err != nil {
@@ -286,6 +290,7 @@ func TestADrainWhileReconnectingRunsItsHooksOnAnEndedContext(t *testing.T) {
 // budget, would spend it on a subscription that delivers nothing yet. Drain returns once the
 // connection has drained, and the close ends the bind, which binds nothing.
 func TestDrainDoesNotWaitForABindInFlight(t *testing.T) {
+	t.Parallel()
 	_, uri := startNATS(t)
 	proxy := startRelayProxy(t, uri)
 	client, err := bus.ConnectOwningStream([]string{proxy.url()})
@@ -308,7 +313,15 @@ func TestDrainDoesNotWaitForABindInFlight(t *testing.T) {
 		_, err := client.Subscribe("", func(msg *natsgo.Msg) { _ = msg.Ack() }, natsgo.Bind(bus.Stream, consumer), natsgo.ManualAck())
 		bound <- err
 	}()
-	testwait.Receive(t, "the bind's consumer lookup to reach the link", proxy.swallowed)
+	waitFor(t, "the bind's consumer lookup to reach the link", func() bool {
+		failIfReturned(t, "the bind", "its consumer lookup reached the link", bound)
+		select {
+		case <-proxy.swallowed:
+			return true
+		default:
+			return false
+		}
+	})
 	proxy.drop()
 	waitFor(t, "the connection to reconnect in place", func() bool {
 		return client.Connected() && client.Conn.Stats().Reconnects > 0
@@ -347,6 +360,7 @@ func TestDrainDoesNotWaitForABindInFlight(t *testing.T) {
 // delivery in its handler finish, and returns once the connection has drained. Closing the
 // connection there would end Drain at once on the CLOSED event and cut the delivery off.
 func TestDrainKeepsAConnectionThatReconnectedBeforeIt(t *testing.T) {
+	t.Parallel()
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
@@ -391,7 +405,10 @@ func TestDrainKeepsAConnectionThatReconnectedBeforeIt(t *testing.T) {
 	})
 	drained := make(chan error, 1)
 	go func() { drained <- client.Drain(5 * time.Second) }()
-	waitFor(t, "Drain to drain the connection", conn.IsDraining)
+	waitFor(t, "Drain to drain the connection", func() bool {
+		failIfReturned(t, "Drain", "it drained the connection", drained)
+		return conn.IsDraining()
+	})
 
 	// nats.go's close() sends the CLOSED event synchronously, so a callback that closed the
 	// connection has sent it by the time the callback returns.
@@ -425,6 +442,7 @@ func TestDrainKeepsAConnectionThatReconnectedBeforeIt(t *testing.T) {
 // so nats.go has no request subscription to drain. The test repeats the close/drain overlap and
 // requires each drain to return with a closed connection.
 func TestDrainEndsWhenTheConnectionClosesWhileNATSDrainsIt(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	for attempt := 1; attempt <= 10; attempt++ {
 		client, err := bus.Connect([]string{uri})
@@ -450,7 +468,10 @@ func TestDrainEndsWhenTheConnectionClosesWhileNATSDrainsIt(t *testing.T) {
 		drained := make(chan error, 1)
 		go func() { drained <- client.Drain(5 * time.Second) }()
 		// The delivery in its handler holds nats.go's drain of the connection's subscriptions.
-		waitFor(t, "Drain to drain the connection", conn.IsDraining)
+		waitFor(t, "Drain to drain the connection", func() bool {
+			failIfReturned(t, "Drain", "it drained the connection", drained)
+			return conn.IsDraining()
+		})
 		conn.Close()
 		releaseHandler()
 		// The bound under test, not a wait: a close while nats.go drains ends the drain at once

@@ -149,7 +149,7 @@ func relaunched(machine *supervise.Machine) error {
 func askToldOnce(t *testing.T, pool *store.Pool, publisher *holderPublisher, ask record.MergeForwardMessage, launch uint64) {
 	t.Helper()
 	_, delivered := publisher.snapshot()
-	if len(delivered) != 1 || delivered[0].message != ask.Message("LEGION-208", record.PullRequest{Repo: "acme/widgets"}) {
+	if len(delivered) != 1 || delivered[0].message != ask.Message("LEGION-208", "acme/widgets") {
 		t.Errorf("the %s was told %d messages (%+v), want the ask once, at its launch %d", ask.Role, len(delivered), delivered, launch)
 	}
 	if rows := outboxRowsOfKind(t, pool, "LEGION-208", record.OutboxKindMergeForward); rows != 0 {
@@ -201,6 +201,74 @@ func TestTheReadyOfTheLaunchAnAskWasDeliveredToSendsNothing(t *testing.T) {
 	machine.Wait()
 	drainAt(t, runner, 20*time.Minute, "a later attempt")
 	askToldOnce(t, pool, publisher, owedAsk, launch)
+}
+
+// An older listener can answer a publish with 200 without naming the session that took the ask.
+// The daemon publishes only once the launch it reads has registered
+// its session, so the delivery is credited to that launch: the act's own ask carries no launch it
+// was sent at, and a delivery credited to no launch had the end send the ask to the same launch
+// again, and the ready of that launch after the delivery send it a second time too. Each way, the
+// implementer is told the ask once, and the record's ask names the launch told.
+func TestAnAskDeliveredWhileTheListenerNamesNoHolderIsToldItsLaunchOnce(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		readyFirst bool
+	}{
+		{"the launch is ready before the delivery", true},
+		{"the launch comes ready after the delivery", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			runner, pool, publisher, machine := wokenByTheAsk(t)
+			publisher.holdBy(func() string { return "" })
+			comesUp(t, machine, tc.readyFirst)
+			publisher.setAbsent()
+			drainAt(t, runner, 10*time.Minute, "the attempt once the woken session holds the role")
+			launch := machine.Claim().Generation
+			if !tc.readyFirst {
+				if err := machine.Handle(context.Background(), supervise.RequestReady{Claim: machine.Claim().Token, Generation: launch,
+					Session: machine.Claim().Session}); err != nil {
+					t.Fatalf("the implementer's ready: %v", err)
+				}
+				machine.Wait()
+			}
+			drainAt(t, runner, 20*time.Minute, "a later attempt")
+			drainAt(t, runner, 30*time.Minute, "the attempt after it")
+			askToldOnce(t, pool, publisher, owedAsk, launch)
+		})
+	}
+}
+
+// An ask whose role has no claim yet - its start still owed, as the merger's is when the move into
+// merging asks it in the transaction that queues that start - waits for the claim's first launch to
+// register its session (deliverHeld), whatever the listener would answer. The listener here takes
+// every publish: it names no holder while no session of the claim has registered, and the session
+// the claim records once one has, as the real listener names the session it stored a message for
+// (notify.Publisher.Publish). A delivery before that launch reaches no session of the claim and
+// credits no launch, so the ready of the claim's first launch would send the ask a second time. The
+// row is delivered once the launch has registered, credited to that launch, and the implementer is
+// told the ask once.
+func TestAnAskToARoleWithNoClaimYetWaitsForItsLaunch(t *testing.T) {
+	t.Parallel()
+	publisher := &holderPublisher{}
+	asked := implementersAsk()
+	runner, sup, pool, _ := mergeForwardRunner(t, publisher, &asked)
+	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
+	publisher.holdBy(func() string { return runner.supervisedClaim(token).Session })
+	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger())
+	sup.OnDurableState((&workflowRuntime{pool: pool, records: runner.records, handlers: []intake.Handler{engine}, log: quietLogger()}).terminal)
+	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", owedAsk, time.Now().Add(-time.Minute)))
+	drainAt(t, runner, 0, "the ask's attempt while the implementer has no claim")
+	if _, delivered := publisher.snapshot(); len(delivered) != 0 {
+		t.Fatalf("the ask was published %+v while the implementer had no claim, want it to wait for the claim's launch", delivered)
+	}
+
+	launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleImplementer)
+	drainAt(t, runner, 10*time.Minute, "the attempt once the launch has registered")
+	drainAt(t, runner, 20*time.Minute, "a later attempt")
+	machine, _ := sup.Machine(token)
+	askToldOnce(t, pool, publisher, owedAsk, machine.Claim().Generation)
 }
 
 // A launch that resumes the session an earlier launch was told the ask in can be told the ask a
@@ -269,6 +337,55 @@ func failedWithTheAsk(t *testing.T, at phase.Phase, asked record.MergeForward, a
 	publisher.holdBy(func() string { return machine.View().Claim.Session })
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", ask, time.Now().Add(-time.Minute)))
 	return runner, pool, publisher, machine
+}
+
+// The row carries the launch after the one last told. If launch 2 was already told, the row
+// ends without a publish or a change to the record. If only launch 1 was told, the row reaches
+// launch 2 and records it.
+func TestAnAskRowSentPastTheLaunchLastToldTellsOnlyALaterLaunch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		sent uint64
+		want int
+	}{
+		{name: "the live launch was told before", sent: 2},
+		{name: "the role was relaunched since", sent: 1, want: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			asked, rowAsk := implementersAsk(), owedAsk
+			asked.SentLaunch, rowAsk.SentLaunch = tc.sent, tc.sent+1
+			runner, pool, publisher, machine := failedWithTheAsk(t, phase.Testing, asked, rowAsk)
+			if err := relaunched(machine); err != nil {
+				t.Fatal(err)
+			}
+			live := machine.Claim()
+			if live.Generation != 2 || live.Session == "" {
+				t.Fatalf("the implementer is at launch %d with session %q, want launch 2 with a registered session", live.Generation, live.Session)
+			}
+
+			drainAt(t, runner, 0, "the ask row sent past the launch last told")
+
+			attempts, delivered := publisher.snapshot()
+			if attempts != tc.want || len(delivered) != tc.want {
+				t.Errorf("launch 2 had %d publish attempts and %d deliveries, want %d of each", attempts, len(delivered), tc.want)
+			}
+			if tc.want == 1 {
+				askToldOnce(t, pool, publisher, rowAsk, live.Generation)
+				if len(delivered) == 1 && delivered[0].holder != live.Session {
+					t.Errorf("the listener stored the ask for %q, want the session of launch 2, %q", delivered[0].holder, live.Session)
+				}
+			} else {
+				if rows := outboxRowsOfKind(t, pool, "LEGION-208", record.OutboxKindMergeForward); rows != 0 {
+					t.Errorf("the outbox holds %d merge-forward rows of LEGION-208, want none", rows)
+				}
+				if sent := recordedSentLaunch(t, pool); sent != live.Generation {
+					t.Errorf("the record's ask was told launch %d, want it unchanged at launch %d", sent, live.Generation)
+				}
+			}
+		})
+	}
 }
 
 // relaunchBeforeTheEnd runs the row failedWithTheAsk queued with the operator's retry of the failed
@@ -382,7 +499,7 @@ func TestAnAskReachesTheFreshSessionOfTheLaunchWhileTheOldSessionHoldsTheRole(t 
 	publisher.holdBy(func() string { return "ses-implementer" })
 	retriedIntoAFreshSession(t, runner, machine)
 	drainAt(t, runner, 0, "the ask's attempt while launch 2 comes up")
-	want := owedAsk.Message("LEGION-208", record.PullRequest{Repo: "acme/widgets"})
+	want := owedAsk.Message("LEGION-208", "acme/widgets")
 	if told := freshSessionTold(t, runner, publisher, machine, "ses-fresh-implementer", want); told != 1 {
 		_, delivered := publisher.snapshot()
 		t.Errorf("the fresh session of launch 2 was told the ask %d times (every delivery: %+v), want once", told, delivered)
@@ -431,10 +548,12 @@ func TestARemovalReachesTheFreshSessionOfTheMergersLaunchWhileTheOldSessionHolds
 // The merger was asked to merge the base forward in merging, and the architect moved the issue
 // back to accepting, where that ask is owed to nobody, before the ask's row ran; the merger's
 // claim has failed. The row's attempt reads that the workflow no longer delivers it. Before the
-// row ends, the issue moves into merging again, where the ask is owed once more and the move asks
-// nothing again (mergeForwardOnEntry), and the operator's retry relaunches the merger, whose new
-// launch comes ready while the row is still queued and sends nothing. The end reads the ask's
-// owing again under the fact lock, so the merger's new launch is told the ask once.
+// row ends, the issue stands in merging again, where the ask is owed once more: the test writes
+// the issue's record there (PutIssue) rather than moving it through the engine, and a move
+// through the engine would send nothing for this claim, since a failed claim reads as launch 0 at
+// the move (askMergerAtEntry). The operator's retry relaunches the merger, whose new launch comes
+// ready while the row is still queued and sends nothing. The end reads the ask's owing again
+// under the fact lock, so the merger's new launch is told the ask once.
 func TestAMergersAskOwedAgainBeforeItsRowEndsReachesItsNewLaunch(t *testing.T) {
 	t.Parallel()
 	ask := record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardAsk, Head: owedAskHead, Base: "main",
@@ -579,7 +698,7 @@ func endedAndRetried(machine *supervise.Machine, ready bool) error {
 func toldAtTwoLaunches(t *testing.T, pool *store.Pool, publisher *holderPublisher, first, second uint64) {
 	t.Helper()
 	_, delivered := publisher.snapshot()
-	want := owedAsk.Message("LEGION-208", record.PullRequest{Repo: "acme/widgets"})
+	want := owedAsk.Message("LEGION-208", "acme/widgets")
 	if len(delivered) != 2 || delivered[0].message != want || delivered[1].message != want {
 		t.Errorf("the implementer was told %d messages (%+v), want the ask once at its launch %d and once at its launch %d",
 			len(delivered), delivered, first, second)

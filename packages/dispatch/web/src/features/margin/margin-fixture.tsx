@@ -3,7 +3,9 @@ import { useNavigate } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import type { Artifact, Ask, Comment, IssueDetails } from "../../api/types";
-import { buildIssuePath } from "../refs/routes";
+import { addressPath } from "../../lib/page-address";
+import { buildIssuePath } from "../refs/page-routes";
+import { documentItemPath } from "../refs/routes";
 import { KEEPS_DETAILS_ATTRIBUTE } from "./Margin";
 import { type DocumentBridge, useMargin } from "./margin-context";
 
@@ -58,6 +60,8 @@ export const issue: IssueDetails = {
   resolved_repo: null,
   status: "open",
   priority: null,
+  priority_from: null,
+  resolved_priority: null,
   rank: "U",
   title: "Review the spec",
   open_asks: [],
@@ -126,7 +130,10 @@ export const anchoredAsk: Ask = {
  *  outline on the comment's node, and the margin in Details only marks its card there
  *  (`useMarginSheet.ts`'s `routeItemBesideDocument`, R20). */
 export function markedCommentPath(id: string): string {
-  return `${buildIssuePath({ key: "CORE-1", kind: "artifact", slug: "spec" })}?mark=${id}`;
+  return addressPath(
+    buildIssuePath({ key: "CORE-1", kind: "artifact", slug: "spec" }),
+    new URLSearchParams({ mark: id })
+  );
 }
 
 export function CommentLink(): ReactNode {
@@ -148,9 +155,7 @@ export function SameCommentLink(): ReactNode {
 
   return (
     <button
-      onClick={() =>
-        navigate(`${buildIssuePath({ key: "CORE-1", kind: "spec" })}?comment=comment-1`)
-      }
+      onClick={() => navigate(documentItemPath(specArtifact, { id: "comment-1", kind: "comment" }))}
       type="button"
     >
       Open the same comment

@@ -56,16 +56,19 @@ import {
 // signed by a key no real issuer holds, so a broker that verifies GitHub's tokens refuses it on
 // its signature.
 
-// Destructured: claude-envoy's typecheck, which compiles this package's test files, forbids
-// `process.env.X`.
 const { PATH: SHELL_PATH = "" } = process.env;
 
 /** The project the stack's result entry writes, whose default repository is {@link REPOSITORY}. */
 const PROJECT = "ACME";
 /** The repository whose runs the result entry takes. */
 const REPOSITORY = "local-org/local-repo";
-/** The workflow the result entry lists, as ci-results.yaml is listed in production. */
-const WORKFLOW = ".github/workflows/ci-results.yaml";
+/** The workflow the result entry lists, as ci-results.yaml is listed in production, and the file
+ *  Dispatch reads at a run's commit to know which job makes a check run. */
+export const WORKFLOW = ".github/workflows/ci-results.yaml";
+/** The ref the result entry takes {@link WORKFLOW} at: the repository's default branch, whose copy
+ *  the workflow on each run's branch calls as a reusable workflow, so each run's job is written in
+ *  that copy (its token's `job_workflow_ref`). */
+const WORKFLOW_REF = "refs/heads/main";
 /** The workflow file at each commit {@link CIResultsStack.setFiles} sets: the jobs go-checks and
  *  lint, which the probe checks name, each with no matrix, so a check run named exactly the job
  *  is that job's (Dispatch reads the file to know which job makes a check run, spec_results.go
@@ -110,11 +113,10 @@ const BROKER_COUNT = 2;
 const DISPATCH_ACCOUNT = "system:serviceaccount:example-ns:example-dispatch";
 const CLUSTER_AUDIENCE = "example-broker-pod";
 const SIGNIN_CLIENT = "ci-results-broker";
-/** The secrets the broker is started with: none, under the example prefix and key
- *  dev-broker.sh uses, since nothing here asks for a secret. */
+/** The secrets the broker is started with: none, on the memory store (the development store, the
+ *  one whose start takes the airlock's and the result grant's test settings) under the example
+ *  prefix dev-broker.sh uses, since nothing here asks for a secret. */
 const SECRETS_PREFIX = "example/agent-secrets/";
-const SECRETS_KMS_KEY_ARN =
-  "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab";
 
 /** The session and the principal a results token of the entry writes under. */
 const RESULT_SESSION = `ci-results:${REPOSITORY}/${WORKFLOW}`;
@@ -194,11 +196,20 @@ export interface StoredResult {
   readonly id: string;
   readonly seq: number;
   readonly attestation: {
+    readonly subject: readonly { readonly digest: { readonly gitCommit: string } }[];
     readonly predicate: {
       readonly check: string;
+      readonly procedure_digest: string;
       readonly verdict: string;
       readonly observed: string;
-      readonly run: { readonly check_run_id: string };
+      readonly job: string;
+      readonly leg: string;
+      readonly recorded_at: string;
+      readonly run: {
+        readonly run_id: string;
+        readonly attempt: number;
+        readonly check_run_id: string;
+      };
     };
   };
 }
@@ -559,8 +570,8 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
     const dispatchLog = path.join(dispatchWork, "dispatch.log");
     const dispatchAddress = new URL(dispatch.url).host;
 
-    const fakeSecrets = path.join(work, "fake-secrets.json");
-    writeFileSync(fakeSecrets, JSON.stringify({ secrets: [] }), { mode: 0o600 });
+    const memorySecrets = path.join(work, "memory-secrets.json");
+    writeFileSync(memorySecrets, JSON.stringify({ secrets: [] }), { mode: 0o600 });
     // C8's profile: a name and a proxy block alone, Dispatch's public host alone, kind dpop, the
     // placeholder in Authorization alone, and a POST under the projects' and the issues' routes
     // alone.
@@ -593,8 +604,8 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
       BROKER_METRICS_LISTEN_ADDR: "127.0.0.1:0",
       BROKER_DRAIN_SECONDS: "0",
       BROKER_SECRETS_PREFIX: SECRETS_PREFIX,
-      BROKER_SECRETS_KMS_KEY_ARN: SECRETS_KMS_KEY_ARN,
-      BROKER_FAKE_SECRETS_FILE: fakeSecrets,
+      BROKER_SECRETS_STORE: "memory",
+      BROKER_MEMORY_SECRETS_FILE: memorySecrets,
       BROKER_PROFILES_FILE: profilesFile,
       BROKER_AIRLOCK_LISTEN_ADDR: "127.0.0.1:0",
       BROKER_AIRLOCK_PROXY_URL: `http://${proxyFront.address}`,
@@ -614,7 +625,7 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
       BROKER_SIGNIN_DOMAIN: PERSON.split("@")[1] ?? "",
       BROKER_EXCHANGE_GITHUB_ISSUER: github.url,
       BROKER_EXCHANGE_GITHUB_AUDIENCE: ACTIONS_AUDIENCE,
-      BROKER_EXCHANGE_RESULT_WORKFLOWS: `${REPOSITORY}=${WORKFLOW}=${REF_PATTERN}=${PROJECT}=${PERSON}`,
+      BROKER_EXCHANGE_RESULT_WORKFLOWS: `${REPOSITORY}=${WORKFLOW}=${WORKFLOW_REF}=${REF_PATTERN}=${PROJECT}=${PERSON}`,
       ...(options.grantSeconds === undefined
         ? {}
         : { BROKER_RESULT_GRANT_TEST_SECONDS: String(options.grantSeconds) }),
@@ -698,6 +709,7 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
         const request = github.addRun({
           repository: REPOSITORY,
           workflow: WORKFLOW,
+          jobWorkflowRef: `${REPOSITORY}/${WORKFLOW}@${WORKFLOW_REF}`,
           ref: run.ref,
           sha: run.sha,
           runId,
@@ -802,6 +814,7 @@ async function forgeOnly(): Promise<void> {
   const request = github.addRun({
     repository: "cybermonklabs/legion",
     workflow: WORKFLOW,
+    jobWorkflowRef: `cybermonklabs/legion/${WORKFLOW}@${WORKFLOW_REF}`,
     ref: "refs/heads/probe/forge",
     sha: "f0".repeat(20),
     runId: 1,

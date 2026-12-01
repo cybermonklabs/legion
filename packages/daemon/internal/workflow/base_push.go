@@ -38,20 +38,16 @@ import (
 // start, or for a round waiting on the merge state - fills the base, and from then on its base's
 // pushes find it.
 //
-// The one walk both records the move and decides the read a moved base calls for (mergeStateOwed,
-// under the gate's base-push reason, classify.MergeStateFactBasePush), which is why a base push is
-// the one fact Apply's askMergeState leaves alone: what tells a redelivered push from a first
-// delivery is the commit the record held when the push arrived, and this walk is the last reader
-// of it. The reads it owes are asked for together, once the transaction commits
-// (Config.ReadBaseMergeStates): one batch of reads of the base for every pull request the push
-// owes one, where a read of each was asked for apiece before, so the daemon reads the owed pull
-// requests of a base a few to a GraphQL query rather than one REST read each.
+// The same walk records the move and asks for a read of each active issue's open pull request.
+// Only the walk still has the previous base commit that distinguishes a new push from a
+// redelivery. It collects all the reads and queues them after the transaction commits so the
+// daemon reads the pull requests in GraphQL batches instead of one REST call per pull request.
 func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) (intake.Result, error) {
 	open, err := e.store.OpenPullRequestsOnBase(ctx, tx, fact.Repo, fact.Branch)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	var owed []string
+	var owed []BaseRead
 	for _, pr := range open {
 		if pr.BaseMoved == fact.After {
 			// The same push redelivered, or a push that returned the base to the commit the
@@ -75,21 +71,21 @@ func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) 
 		// issue in reviewing, or to conflicting, which needs a merge forward once the issue's
 		// review is over (dispatch://INFRA-4374 R0) and leaves a record in testing or reviewing
 		// reading a state GitHub no longer answers (R4). So every pull request this push moved is
-		// read for where the push owes a read (mergeStateOwed): an issue in testing through
-		// merging, by the gate (classify.MergeStateReadOwed), or a round that waits on the merge
-		// state. The read is decided here rather than from Apply's askMergeState because the line
+		// read for an active issue with an open pull request. An issue in merging is read once
+		// rather than by a ladder (classify.MergeStateReadOnce).
+		// Apply does not schedule a second read: the write
 		// above has just overwritten what tells a redelivery from a first delivery: a second walk
 		// after the handler would find every pull request on the base recorded at this push's
 		// commit and ask for all of their reads again, however many times the push was delivered.
 		if e.cfg.ReadBaseMergeStates == nil {
 			continue
 		}
-		read, err := e.mergeStateOwed(ctx, tx, own, classify.MergeStateFactBasePush)
+		read, issue, err := e.mergeStateOwed(ctx, tx, own, true)
 		if err != nil {
 			return intake.Result{}, err
 		}
 		if read {
-			owed = append(owed, own.Issue)
+			owed = append(owed, BaseRead{Issue: own.Issue, Once: classify.MergeStateReadOnce(*issue)})
 		}
 	}
 	if len(owed) > 0 {
@@ -97,4 +93,13 @@ func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) 
 		store.OnCommit(ctx, func() { e.cfg.ReadBaseMergeStates(repo, base, owed) })
 	}
 	return intake.Result{}, nil
+}
+
+// BaseRead identifies a pull request by issue for a read of its merge state in its base's batch
+// (Config.ReadBaseMergeStates). Once asks for a single read rather than a ladder of reads
+// (classify.MergeStateReadOnce). GitHub answers unknown for a head in the merge queue, and that
+// answer needs no follow-up when Once is set.
+type BaseRead struct {
+	Issue string
+	Once  bool
 }

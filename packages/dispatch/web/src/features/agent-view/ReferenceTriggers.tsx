@@ -5,6 +5,7 @@ import {
   type Unstable_TriggerMatcher,
   unstable_useTriggerPopoverScopeContext,
 } from "@assistant-ui/react";
+import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -17,19 +18,18 @@ import {
 } from "react";
 
 import { TruncatedText } from "../../components/TruncatedText";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
-  card,
   cardHoverBorder,
   selectedCardBg,
   selectedCardBorder,
-  textMutedOnSurface,
   textOptionDescription,
 } from "../../theme/classes";
+import { card, textMutedOnSurface } from "../../theme/shell-classes";
 import { RefKindIcon } from "../refs/kind-icons";
 import { RefPartsControl, RefPickerNotes, RefRowDetail, RefRowLabel } from "../refs/RefPickerList";
 import {
   insertionText,
-  isCompositionKey,
   orderedRows,
   REF_PICKER_HEADINGS,
   REF_PICKER_TRIGGERS,
@@ -59,6 +59,10 @@ import { type RefPicker, useRefPicker } from "../refs/useRefPicker";
 /** What the composer's input hands the reference doors before assistant-ui reads the key: the
  *  doors stop the one key they serve themselves, and leave every other to the composer. */
 export type ReferenceKeys = (event: KeyboardEvent<HTMLTextAreaElement>) => void;
+
+/** This box's row of the writing list: one box, one write - a message to this session. The
+ *  picker reads from it whether a picked party is told (`delivers`). */
+const WRITING = dispatchWritingBox("agent-live-composer", "agent-message");
 
 /** The characters that open each door, as the picker reads them. */
 function doorChars(door: RefPickerDoor): string {
@@ -241,6 +245,7 @@ export function ReferenceTriggers({ keys }: { keys: RefObject<ReferenceKeys | nu
   const text = opened === undefined ? "" : `${doorChars(opened.door)}${opened.query}`;
   const picker = useRefPicker({
     caret: text.length,
+    delivers: WRITING.delivers,
     enabled: opened !== undefined,
     text,
   });
@@ -305,7 +310,7 @@ export function ReferenceTriggers({ keys }: { keys: RefObject<ReferenceKeys | nu
   useEffect(() => {
     keys.current = (event) => {
       // A composition's keys are the input method's: its arrows move between the word's segments.
-      if (isCompositionKey(event.nativeEvent)) {
+      if (inputMethodKey(event)) {
         // assistant-ui skips a key marked `isComposing` itself, but not Safari's confirming
         // Enter, which carries only the IME key code 229. Its default is prevented, so the
         // library's own key handler never runs: Radix's `composeEventHandlers` skips it after a

@@ -1,5 +1,8 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import { ID_AMBIGUOUS, IDEMPOTENCY_ANSWER_NOT_KEPT } from "@legion/contracts";
+import {
+  ID_AMBIGUOUS,
+  IDEMPOTENCY_ANSWER_NOT_KEPT,
+} from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -14,6 +17,7 @@ import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { pickNamed } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
 import {
   artifactRecordHandler,
@@ -102,6 +106,8 @@ const issue = {
   resolved_repo: null,
   status: "todo",
   priority: null,
+  priority_from: null,
+  resolved_priority: null,
   rank: "U",
   title: "Review the spec",
   updated_at: "2026-09-09T00:00:00Z",
@@ -290,7 +296,12 @@ function answerIssuePageReads(): void {
     ),
     http.get("/api/v1/artifacts/:id/blocks", () => Response.json([])),
     http.get("/api/v1/artifacts/:id/text", () =>
-      Response.json({ markdown: "", token: "sha256:empty", version: null } satisfies ArtifactText)
+      Response.json({
+        markdown: "",
+        token: "sha256:empty",
+        version: null,
+        unsettled: true,
+      } satisfies ArtifactText)
     ),
     http.get("/api/v1/artifacts/:id/versions/:version", ({ params }) =>
       Response.json({
@@ -1536,6 +1547,8 @@ test("IssuePage opens the Spec tab and leaves open asks out of the main column",
       ...openIssueAsk,
       last_reply: null,
       priority: issue.priority,
+      priority_from: issue.priority_from,
+      resolved_priority: issue.resolved_priority,
       snoozed_until: null,
       thread: {
         answers: [],
@@ -1752,6 +1765,7 @@ test("IssuePage keeps the Spec mounted across tabs", async () => {
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "The mounted specification",
     version: 1,
+    unsettled: false,
     token: "sha256:mounted-specification",
   });
   const view = renderIssuePage("/issues/CORE-1/spec", undefined, "The mounted specification");
@@ -1928,6 +1942,7 @@ test("IssuePage highlights a historical quote from its comment deep link", async
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "SQLite is local",
     version: 1,
+    unsettled: false,
     token: "sha256:sqlite-local",
   });
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
@@ -2005,6 +2020,7 @@ test("IssuePage reports an ambiguous historical quote as changed text", async ()
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "SQLite and SQLite",
     version: 1,
+    unsettled: false,
     token: "sha256:sqlite",
   });
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
@@ -2132,6 +2148,7 @@ test("IssuePage does not mount an image as the hidden Spec document", async () =
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Primary",
     version: 1,
+    unsettled: false,
     token: "sha256:primary",
   });
   const view = renderIssuePage("/issues/CORE-1/spec", "/issues/CORE-1/artifacts/diagram-png");
@@ -2184,6 +2201,7 @@ test("IssuePage opens a non-spec document at its version route", async () => {
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Design",
     version: 1,
+    unsettled: false,
     token: "sha256:design",
   });
   const view = renderIssuePage("/issues/CORE-1/artifacts/design");
@@ -2191,8 +2209,9 @@ test("IssuePage opens a non-spec document at its version route", async () => {
   try {
     await screen.findByRole("tab", { name: "Artifacts 2", selected: true });
     expect(screen.getByRole("heading", { name: "design.md" })).not.toBeNull();
-    expect(screen.getAllByRole("combobox", { name: "Version" })).toHaveLength(1);
-    await user.selectOptions(screen.getByRole("combobox", { name: "Version" }), "1");
+    expect(screen.getAllByRole("button", { name: pickNamed("Version") })).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: pickNamed("Version") }));
+    await user.click(screen.getByRole("option", { name: "Version 1 — Initial design" }));
     await waitFor(() =>
       expect(screen.getByTestId("current-route").textContent).toBe(
         "/issues/CORE-1/artifacts/design?v=1"
@@ -2297,6 +2316,7 @@ test("IssuePage opens a document at its current name when its slug kept an earli
     markdown: "# Notes",
     version: 1,
     token: "sha256:notes",
+    unsettled: false,
   });
   const view = renderIssuePage("/issues/CORE-1/artifacts/launch-notes");
 
@@ -2364,6 +2384,7 @@ test("IssuePage encodes primary-document version selection in the artifact route
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Primary",
     version: 1,
+    unsettled: false,
     token: "sha256:primary",
   });
   const view = renderIssuePage("/issues/CORE-1/spec");
@@ -2396,6 +2417,7 @@ test("IssuePage renders exactly one Version combobox on the Spec tab", async () 
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Primary",
     version: 1,
+    unsettled: false,
     token: "sha256:primary",
   });
   const view = renderIssuePage("/issues/CORE-1/spec");
@@ -2420,6 +2442,7 @@ test("IssuePage keeps version controls in the active Spec tab row", async () => 
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Primary",
     version: 1,
+    unsettled: false,
     token: "sha256:primary",
   });
   const view = renderIssuePage("/issues/CORE-1/spec");
@@ -2456,6 +2479,7 @@ test("IssuePage copies the issue key on click, its reference on a modifier click
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Primary",
     version: 1,
+    unsettled: false,
     token: "sha256:primary",
   });
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
@@ -2822,6 +2846,7 @@ test("IssuePage shows a failed historical document version", async () => {
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Primary",
     version: 1,
+    unsettled: false,
     token: "sha256:primary",
   });
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockRejectedValue(
@@ -2853,6 +2878,7 @@ test("IssuePage closes an issue and reopens it into Backlog", async () => {
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "The mounted specification",
     version: 1,
+    unsettled: false,
     token: "sha256:mounted-specification",
   });
   const closeSave = Promise.withResolvers<IssueDetails>();

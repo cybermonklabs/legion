@@ -116,12 +116,13 @@ env:
     packages/envoy/internal/dispatch/text/ packages/envoy/internal/dpopproof/ packages/envoy/internal/fold/
     packages/envoy/internal/googleidentity/ packages/envoy/internal/id/
     packages/envoy/internal/oauthrefusal/ packages/envoy/internal/oidc/ packages/envoy/internal/redact/
-    packages/envoy/internal/redirects/ packages/envoy/internal/tlsalert/ packages/envoy/listenerwire/
+    packages/envoy/internal/redirects/ packages/envoy/internal/tlsalert/ packages/envoy/internal/weborigin/
+    packages/envoy/listenerwire/
     packages/envoy/listenfd/
-    packages/envoy/migrationid/ packages/envoy/natsconn/ packages/envoy/natsurl/ packages/envoy/natsversion/ packages/envoy/pgdsn/
+    packages/envoy/migrationid/ packages/envoy/natsconn/ packages/envoy/natscred/ packages/envoy/natsurl/ packages/envoy/natsversion/ packages/envoy/pgdsn/ packages/envoy/programfile/
     packages/envoy/roleholder/
     packages/envoy/sessiontiming/ packages/envoy/steprecord/ packages/envoy/subjectforms/
-    packages/envoy/go.mod packages/envoy/go.sum go.work
+    packages/envoy/go.mod packages/envoy/go.sum go.work go.work.sum
     scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh .github/go-release-targets.json
 
   # why: .github/ci-notes/release.md#why-goproxy-falls-through-to-direct
@@ -174,11 +175,7 @@ jobs:
       - name: Resolve plugin versions for the smoke test and worker image
         id: plugin_versions
         run: .github/scripts/release-plugin-versions.sh
-      # The stamp of this commit's contract entries in main's merge order, which the build links in
-      # (.github/scripts/release-build-legion.sh says why it refuses to build without one). The
-      # checkout's fetch-depth 0 holds this commit's history and main's: it fetches every branch
-      # into refs/remotes/origin, so refs/remotes/origin/main is there, the main the script reads.
-      # As the tags are, it is read before setup-go, so no dependency code has run yet.
+      # why: .github/ci-notes/release.md#how-legion_build-stamps-the-contract-order
       - name: Read the contract entries' merge order
         id: contract_order
         if: steps.version.outputs.skip != 'true'
@@ -214,13 +211,7 @@ jobs:
           LEGION_CONTRACT_ORDER: ${{ steps.contract_order.outputs.stamp }}
         run: .github/scripts/release-build-legion.sh
 
-      # `legion version` names the release, the commit and the linked plugin pair. Then `legion
-      # version --contracts` is held line by line to the stamp the build linked: `contract` L plus
-      # the stamp's count of ids, L the greatest number of
-      # packages/contracts/fixtures/daemon-api/released-contracts.json; `order stamped`, for the
-      # stamp `v1:` of no entry too; and each id of the stamp in its order, the k-th numbered L + k
-      # and followed by its slug. An archive linked with no stamp prints `order id`, so it fails
-      # here even where its ids fall in the stamp's order.
+      # why: .github/ci-notes/release.md#how-legion_build-stamps-the-contract-order
       - name: Smoke test
         if: steps.version.outputs.skip != 'true'
         env:
@@ -251,10 +242,7 @@ jobs:
       - uses: ./.github/actions/install-changie
         if: steps.version.outputs.skip != 'true'
 
-      # This release's own changelog entries, as in pi_envoy_build and for the reasons
-      # .github/ci-notes/release.md#what-the-envoy-plugins-changelog-step-renders gives: the
-      # fragments under packages/daemon/.changes/unreleased/ that this release's own commits first
-      # added, and the `notes` line fold-notes prints says whether there were any.
+      # why: .github/ci-notes/release.md#what-the-envoy-plugins-changelog-step-renders
       - name: Render this release's changelog entries
         id: notes
         if: steps.version.outputs.skip != 'true'
@@ -278,15 +266,24 @@ jobs:
   legion_names:
     needs: legion_build
     if: always() && needs.legion_build.result == 'success' && needs.legion_build.outputs.skip != 'true'
-    # contents: read is for the called workflow's checkout.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: release
+      deployment: false
     permissions:
       contents: read
-    uses: ./.github/workflows/release-notes-names.yaml
-    with:
-      artifact: legion-notes
-      notes: ${{ needs.legion_build.outputs.notes }}
-    secrets:
-      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.legion_build.outputs.notes == 'true'
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - uses: ./.github/actions/private-names-release-notes
+        if: needs.legion_build.outputs.notes == 'true'
+        with:
+          artifact: legion-notes
+          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
 
   # why: .github/ci-notes/release.md#what-pi_envoy_build-hands-to-publish
   pi_envoy_build:
@@ -402,15 +399,24 @@ jobs:
   pi_envoy_names:
     needs: pi_envoy_build
     if: always() && needs.pi_envoy_build.result == 'success' && needs.pi_envoy_build.outputs.skip != 'true'
-    # contents: read is for the called workflow's checkout.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: release
+      deployment: false
     permissions:
       contents: read
-    uses: ./.github/workflows/release-notes-names.yaml
-    with:
-      artifact: pi-envoy-notes
-      notes: ${{ needs.pi_envoy_build.outputs.notes }}
-    secrets:
-      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.pi_envoy_build.outputs.notes == 'true'
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - uses: ./.github/actions/private-names-release-notes
+        if: needs.pi_envoy_build.outputs.notes == 'true'
+        with:
+          artifact: pi-envoy-notes
+          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
 
   # The Legion Oh My Pi plugin, @sjawhar/pi-legion, built and published as @sjawhar/pi-envoy is.
   pi_legion_build:
@@ -529,15 +535,24 @@ jobs:
   pi_legion_names:
     needs: pi_legion_build
     if: always() && needs.pi_legion_build.result == 'success' && needs.pi_legion_build.outputs.skip != 'true'
-    # contents: read is for the called workflow's checkout.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: release
+      deployment: false
     permissions:
       contents: read
-    uses: ./.github/workflows/release-notes-names.yaml
-    with:
-      artifact: pi-legion-notes
-      notes: ${{ needs.pi_legion_build.outputs.notes }}
-    secrets:
-      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.pi_legion_build.outputs.notes == 'true'
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - uses: ./.github/actions/private-names-release-notes
+        if: needs.pi_legion_build.outputs.notes == 'true'
+        with:
+          artifact: pi-legion-notes
+          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
 
   # why: .github/ci-notes/release.md#what-claude_envoy_build-packs-and-why-it-builds-the-plugin-first
   claude_envoy_build:
@@ -668,6 +683,10 @@ jobs:
     if: always() && needs.claude_envoy_build.result == 'success' && needs.claude_envoy_build.outputs.skip != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # why: .github/ci-notes/release.md#why-the-jobs-that-read-a-secret-run-on-the-release-environment
+    environment:
+      name: release
+      deployment: false
     # contents: read is for the checkout.
     permissions:
       contents: read
@@ -694,6 +713,10 @@ jobs:
     if: always() && needs.ref.result == 'success' && needs.ref.outputs.main == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # why: .github/ci-notes/release.md#why-the-jobs-that-read-a-secret-run-on-the-release-environment
+    environment:
+      name: release
+      deployment: false
     # why: .github/ci-notes/release.md#why-the-publish-job-holds-each-of-its-scopes
     permissions:
       contents: write
@@ -1111,9 +1134,9 @@ jobs:
           git clean -ffdx
           dir="$RUNNER_TEMP/legion-assets"
           archives=()
-          targets=$(jq -r '.legion[]' .github/go-release-targets.json)
-          [ -n "$targets" ] || { echo "::error::.github/go-release-targets.json lists no legion target"; exit 1; }
-          for target in $targets; do
+          list=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" legion-targets)
+          mapfile -t targets <<<"$list"
+          for target in "${targets[@]}"; do
             os=${target%/*}
             arch=${target#*/}
             archives+=("legion-$os-$arch.tar.gz")

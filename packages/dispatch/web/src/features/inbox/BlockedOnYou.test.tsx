@@ -3,7 +3,7 @@ import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import type { CredentialPendingRow, InboxRow } from "../../api/types";
-import { BlockedOnYou } from "./BlockedOnYou";
+import { BlockedOnYou } from "./BlockedOnYouLink";
 import { withWaitingOnPerson } from "./inbox-fixture";
 
 function request(record_id: string, requested_at: string): CredentialPendingRow {
@@ -54,6 +54,8 @@ function ask(id: string, overrides: Partial<InboxRow> = {}): InboxRow {
       route_status_reason: null,
     },
     priority: null,
+    priority_from: null,
+    resolved_priority: null,
     snoozed_until: null,
     question: "Which approach?",
     state: "open",

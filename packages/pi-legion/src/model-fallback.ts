@@ -1,4 +1,7 @@
+import { existsSync, type FSWatcher, readFileSync, watch } from "node:fs";
+import { basename, dirname } from "node:path";
 import { messageFor } from "@legion/envoy-client/errors";
+import { jsonLineRecord } from "@legion/envoy-client/json-line-record";
 import {
   type FallbackChainContext,
   type FallbackChainLog,
@@ -17,15 +20,16 @@ import type {
   ModelChangeEntry,
   RetryFallbackAppliedEvent,
   SessionContext,
+  ThinkingLevelChangeEntry,
 } from "@legion/pi-shared/pi-types";
 import { classifyProviderError, classifyTurnEnd } from "@legion/pi-shared/provider-refusal";
-import { turnGoesOn } from "./turn-end";
+import { createRunEnds, turnGoesOn } from "./turn-end";
 
 /**
  * The session's model across a provider's refusal (INFRA-956 R1): a content filter that refuses a
  * Legion role's turn sends the next request to the next model of Oh My Pi's fallback chain, in
- * the same session, and the session comes back to its own model after a cooldown that grows each
- * time that model is refused again.
+ * the same session, and the session comes back to its own model, at the thinking level it ran at
+ * before the fallback, after a cooldown that grows each time that model is refused again.
  *
  * Every collaborator is a field of `ModelFallbackDeps`, the shape
  * `packages/pi-shared/src/phase-reminder.ts` has: this module imports nothing of Oh My Pi, so a
@@ -59,6 +63,11 @@ export interface ModelFallbackDeps {
   /** `pi.setModel`: switches the session's model as `/model` does, and answers false when no
    * credential of this session serves it. */
   readonly setModel: (model: HostModel) => Promise<boolean>;
+  /** `pi.setThinkingLevel`: sets the session's thinking level as `/thinking` does. `setModel`
+   * keeps the level the session runs at, the fallback model's, for a model that names no default
+   * level of its own (`#reapplyThinkingLevel`, `session/model-controls.ts:347-349` at tag
+   * `v18.18.6-sami.20261130-161159`), so the return sets the level after the model. */
+  readonly setThinkingLevel: (level: string) => void;
   /** Persists the state where a relaunch of this worker reads it again (the Oh My Pi transcript
    * entry `LEGION_FALLBACK_ENTRY`), on every change of it. */
   readonly saveState: (state: FallbackCooldownState) => void;
@@ -87,6 +96,131 @@ export interface ModelFallbackDeps {
    * session the pane is on, or undefined when it is on none, or on one that is no Legion role's.
    * The runner itself checks that it is the session whose fallback state it holds. */
   readonly paneContext: () => Promise<ModelFallbackContext | undefined>;
+  /** Tests only: told of each check of a refusal's arming, whichever trigger of the return made
+   *  it (`ModelFallback.maybeRestore`: a run's `before_agent_start`, a request's `context`, the
+   *  timer on an idle pane), with the moment it read (`now`), the due time it read it against and
+   *  whether that made it due, so a test reads the program's own record of the checks that waited
+   *  and the one that came back (`fallbackCheckRecord`). Unset in production. */
+  readonly recordRestoreCheck?: ((check: RestoreCheck) => void) | undefined;
+}
+
+/** One check of a refusal's arming, for `ModelFallbackDeps.recordRestoreCheck`. */
+export interface RestoreCheck {
+  readonly at: number;
+  readonly dueAt: number;
+  readonly due: boolean;
+}
+
+/** Tests only: the file `fallbackCheckRecord` appends each `RestoreCheck` to, one JSON line each.
+ *  Unset, as every deployment runs, nothing is written. */
+export const FALLBACK_CHECK_RECORD_FILE = "LEGION_FALLBACK_CHECK_RECORD_FILE";
+
+/** The `recordRestoreCheck` the file `env` names takes, or undefined where it names none. */
+export function fallbackCheckRecord(
+  env: Record<string, string | undefined>
+): ((check: RestoreCheck) => void) | undefined {
+  return jsonLineRecord<RestoreCheck>(env, FALLBACK_CHECK_RECORD_FILE);
+}
+
+/** Tests only: the file whose reading, epoch ms, is the model fallback's clock where it names one
+ *  (`fallbackClock`). Unset, as every deployment runs, the fallback reads `Date.now()` and arms
+ *  the pane's own host timer. */
+export const FALLBACK_CLOCK_FILE = "LEGION_FALLBACK_CLOCK_FILE";
+
+/** A clock a test holds from outside the pane's process (`fallbackClock`). */
+export interface FallbackClock {
+  /** The clock's reading now. */
+  readonly now: () => number;
+  /** Runs `due` once the reading is `delayMs` past the reading now: at once where that is now, and
+   *  otherwise at the test's write that reaches it, or, once the clock has fallen back to the wall
+   *  clock, on a timer of the process for what is left. */
+  readonly arm: (due: () => void, delayMs: number) => void;
+}
+
+/**
+ * The fallback clock the file `env` names, or undefined where it names none. Its reading is the
+ * file's content, epoch ms, and it holds until the test that owns the file writes another, as a
+ * new file renamed over it, so that no read meets half a reading; each such write runs every timer
+ * the new reading has reached. So the test, and not the time a loaded machine takes, decides when
+ * a return's wait is over (`ModelFallbackDeps.now` and `armTimer`). The watch on the file's
+ * directory holds no process open, and ends once the test has removed the file.
+ *
+ * A clock that cannot run never takes the pane down: a directory that cannot be watched (one that
+ * does not exist, say) gives no clock, so the pane reads `Date.now()` and arms its host's timer as
+ * every deployment does; a read of the file that fails, or that holds no reading, turns the clock
+ * into the wall clock for good, each timer still armed and every later one running on a timer of
+ * the process for what is left of it. Either writes one warning to `log`.
+ */
+export function fallbackClock(
+  env: Record<string, string | undefined>,
+  log: FallbackChainLog
+): FallbackClock | undefined {
+  const file = env[FALLBACK_CLOCK_FILE];
+  if (file === undefined || file === "") return undefined;
+  const armed = new Set<{ readonly at: number; readonly due: () => void }>();
+  /** Whether a read of the file has failed: the clock is the wall clock from then on. */
+  let wall = false;
+  const toWall = (cause: string): number => {
+    if (!wall) {
+      wall = true;
+      log.warn(
+        "legion: the model fallback's held clock could not be read; it reads the wall clock from now on",
+        { file, cause }
+      );
+      for (const timer of armed) setTimeout(timer.due, Math.max(0, timer.at - Date.now()));
+      armed.clear();
+    }
+    return Date.now();
+  };
+  const now = (): number => {
+    if (wall) return Date.now();
+    let text: string;
+    try {
+      text = readFileSync(file, "utf8");
+    } catch (error) {
+      return toWall(messageFor(error));
+    }
+    const reading = Number(text.trim());
+    return Number.isFinite(reading) ? reading : toWall(`${file} holds no clock reading`);
+  };
+  const runReached = (reading: number): void => {
+    for (const timer of [...armed]) {
+      if (timer.at > reading) continue;
+      armed.delete(timer);
+      timer.due();
+    }
+  };
+  const name = basename(file);
+  let watcher: FSWatcher;
+  try {
+    watcher = watch(dirname(file), (_event, changed) => {
+      if (changed !== name) return;
+      if (!existsSync(file)) {
+        watcher.close();
+        return;
+      }
+      runReached(now());
+    });
+  } catch (error) {
+    log.warn(
+      "legion: the model fallback's held clock cannot be watched; the fallback reads the wall clock",
+      { file, cause: messageFor(error) }
+    );
+    return undefined;
+  }
+  watcher.unref();
+  return {
+    now,
+    arm: (due, delayMs) => {
+      const reading = now();
+      if (wall) {
+        setTimeout(due, delayMs);
+        return;
+      }
+      armed.add({ at: reading + delayMs, due });
+      runReached(reading);
+    },
+  };
 }
 
 export interface ModelFallback {
@@ -98,15 +232,28 @@ export interface ModelFallback {
   /** The host's `retry_fallback_applied`: the host walked the chain itself, and its own reason
    * says whether a content filter is what it walked for. */
   readonly armFromEvent: (event: RetryFallbackAppliedEvent, ctx: ModelFallbackContext) => void;
+  /** The host's `agent_start` of one of this pane's own runs. The host drops a deferred end when a
+   * run starts, so no end after it repeats an end before it (`createRunEnds` in `./turn-end`). */
+  readonly runStarted: () => void;
+  /** The host's `session_stop` pass tells whether the run produced a reply of its own. */
+  readonly stopPassed: (lastAssistantMessage: unknown) => void;
   /** The host's `agent_end`: a turn that has settled, which the provider ended cleanly, with a
    * content filter, or with some other failure. That is every end but one the host goes on from
-   * itself; an end that waits only on a background job's result has settled. It makes no return:
-   * a return the timer found the pane too busy for is made at the timer's first firing on an idle
-   * pane (`maybeRestore`). */
+   * itself; an end that waits only on a background job's result has settled. An end the pinned
+   * host publishes again (`createRunEnds`) is not read when the end it repeats was read: that
+   * would step the session down a second time for the same refusal. It is read when the end it
+   * repeats went on, as when the host drops the retry it had scheduled for a refusal: it is then
+   * the run's first settled end. If the host already walked for that refusal, the plugin keeps
+   * that step and does not take another. A run with no reply of its own (`createRunEnds`)
+   * neither walks the fallback chain nor resets a cooldown. It makes no return: a return the
+   * timer found the pane too busy for is made at the timer's first firing on an idle pane
+   * (`maybeRestore`). */
   readonly turnSettled: (event: AgentEndEvent, ctx: ModelFallbackContext) => Promise<void>;
   /**
-   * The return to the model the session fell back from, which this runner makes in one place:
-   * one check of whether the arming is due, with these triggers.
+   * The return to the model the session fell back from, at the thinking level the session ran at
+   * before the fallback (`FallbackArming.thinkingLevel`) unless that level changed since the
+   * fallback's switch, which this runner makes in one place: one check of whether the arming is
+   * due, with these triggers.
    *
    * - The host's `before_agent_start`, for any arming: it runs before the first request of a run
    *   a prompt starts.
@@ -157,6 +304,13 @@ interface NewestChange {
    * branch holds none: the model the session was on before this walk down the chain, which is
    * what an arming returns to (`restoreTarget`). */
   readonly walkedFrom: ModelChangeEntry | undefined;
+  /** The thinking level the session ran at before the first step of this walk (`levelBefore`), or
+   * undefined when the branch records none: the level an arming sets again with the model. */
+  readonly walkedFromLevel: string | undefined;
+  /** The level the session runs at now, as the branch's newest `thinking_level_change` names it
+   * (`levelBefore` at the branch's end): read when an arming is made, it is the level the switch
+   * left (`FallbackArming.fallbackLevel`); read at the return, it is compared with that. */
+  readonly currentLevel: string | undefined;
 }
 
 /** A `model_change` as `getBranch()` hands it back (`ModelChangeEntry`, `src/pi-types.ts`). The
@@ -168,6 +322,20 @@ function isModelChange(entry: unknown): entry is ModelChangeEntry {
     entry !== null &&
     "type" in entry &&
     entry.type === "model_change" &&
+    "id" in entry &&
+    typeof entry.id === "string" &&
+    entry.id !== ""
+  );
+}
+
+/** A `thinking_level_change` as `getBranch()` hands it back (`ThinkingLevelChangeEntry`,
+ * `src/pi-types.ts`): its type and its id, read as `isModelChange` reads its own. */
+function isThinkingLevelChange(entry: unknown): entry is ThinkingLevelChangeEntry {
+  return (
+    typeof entry === "object" &&
+    entry !== null &&
+    "type" in entry &&
+    entry.type === "thinking_level_change" &&
     "id" in entry &&
     typeof entry.id === "string" &&
     entry.id !== ""
@@ -191,6 +359,29 @@ function modelChangeBefore(branch: readonly unknown[], end: number): number {
   return -1;
 }
 
+/**
+ * The thinking level the session ran at just before `end`: what the newest `thinking_level_change`
+ * before that index names, undefined when that entry names no level (a model that does not
+ * think), and `auto` when the branch holds no such entry there. The host writes the entry each
+ * time the level changes (`setThinkingLevel`, `session/model-controls.ts:576-626` at tag
+ * `v18.18.6-sami.20261130-161159`), and each switch of the model writes its `model_change` before
+ * the level it sets (`:331` and `:349`, and `session/turn-recovery.ts:3153-3155` for the host's
+ * own walk), so the newest entry before a walk's first step is the level the session ran at before
+ * that walk. `configured` is read first: it keeps `auto`, which `thinkingLevel` names as the level
+ * one turn resolved it to. A new session writes its level at once unless it starts on `auto`, which
+ * writes nothing until a turn resolves it (`sdk.ts:5595-5599`), so a branch with no entry is one
+ * still on `auto`.
+ */
+function levelBefore(branch: readonly unknown[], end: number): string | undefined {
+  for (let index = Math.min(end, branch.length) - 1; index >= 0; index -= 1) {
+    const entry = branch[index];
+    if (!isThinkingLevelChange(entry)) continue;
+    const level = entry.configured ?? entry.thinkingLevel;
+    return typeof level === "string" && level !== "" ? level : undefined;
+  }
+  return "auto";
+}
+
 function sameModel(a: HostModel | undefined, b: HostModel | undefined): boolean {
   return a !== undefined && b !== undefined && a.provider === b.provider && a.id === b.id;
 }
@@ -205,26 +396,33 @@ function newestModelChange(ctx: ModelFallbackContext): NewestChange | undefined 
   if (!isModelChange(entry)) return undefined;
   const beforeAt = modelChangeBefore(branch, at);
   const before = beforeAt < 0 ? undefined : branch[beforeAt];
+  const start = walkStart(branch, at);
+  const fromAt = modelChangeBefore(branch, start);
+  const from = fromAt < 0 ? undefined : branch[fromAt];
   return {
     entry,
     previous: isModelChange(before) ? before : undefined,
-    walkedFrom: walkedFrom(branch, at),
+    walkedFrom: isModelChange(from) ? from : undefined,
+    walkedFromLevel: levelBefore(branch, start),
+    currentLevel: levelBefore(branch, branch.length),
   };
 }
 
-/** The model the walk ending at `at` started from, as the branch records it: the steps of one
- * walk are the run of fallback entries before `at`, so the entry this answers is the newest one
- * before them that is no step of a walk — the operator's `/model`, the host's own restore, the
- * model the session was given to begin with. */
-function walkedFrom(branch: readonly unknown[], at: number): ModelChangeEntry | undefined {
+/** The index of the first step of the walk ending at `at`, as the branch records it: the steps of
+ * one walk are the run of fallback entries before `at`, so this is the oldest of that run, or `at`
+ * itself when the change before it is no step of a walk. The `model_change` before this index is
+ * the model the walk started from — the operator's `/model`, the host's own restore, the model the
+ * session was given to begin with. */
+function walkStart(branch: readonly unknown[], at: number): number {
+  let start = at;
   let index = modelChangeBefore(branch, at);
   while (index >= 0) {
     const entry = branch[index];
-    if (!isModelChange(entry)) return undefined;
-    if (!isLiveFallback(entry)) return entry;
+    if (!isModelChange(entry) || !isLiveFallback(entry)) break;
+    start = index;
     index = modelChangeBefore(branch, index);
   }
-  return undefined;
+  return start;
 }
 
 /** When the branch says an entry was written, or undefined when this build cannot read it: the
@@ -268,8 +466,14 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
   const claimed = new Set<string>();
   /** The fallback the host applied since the last settled turn: the `model_change` entry its walk
    * wrote, and whether the event said what it walked for. An event that named a reason has
-   * already answered the refusal it walked, so a filter that settles after it is another one. */
+   * already answered the refusal it walked, so a filter that settles after it is another one,
+   * unless the end is the host's republication of the original refusal. */
   let appliedThisTurn: { readonly entryId: string; readonly reasoned: boolean } | undefined;
+  /** The pane's runs' ends, which tell an end the host publishes again (`./turn-end`). */
+  const runEnds = createRunEnds();
+  /** Whether the last end read was a settled one, which this runner read; the host's republish
+   * of that end is then not read again. */
+  let lastEndSettled = false;
 
   /** Keeps the state and persists it, and only when the step changed it: every unchanged step of
    * the machine answers the state it was given. */
@@ -396,8 +600,10 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
   };
 
   /**
-   * The selector a new arming returns to: the model the session was on before the first step of
-   * the walk this step belongs to, never one the chain handed it in the middle.
+   * The selector a new arming returns to, with the thinking level it returns at: the model the
+   * session was on before the first step of the walk this step belongs to, never one the chain
+   * handed it in the middle, and the level the session ran at before that first step, never the
+   * level a step of the walk set.
    *
    * Two records say what that model is, and the live arming is read first. A step continues a
    * walk when the `model_change` it arms on follows the arming's own entry: nothing moved the
@@ -408,25 +614,32 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
    *
    * The branch says it for every walk this process holds no arming for: a relaunch into a walk
    * an older build left, a host walk `ownFallback` did not claim. Its steps are the run of
-   * fallback entries before this one (`walkedFrom`), and the entry before them names the model
+   * fallback entries before this one (`walkStart`), and the entry before them names the model
    * the walk started on. A walk after any other model change — the operator's `/model`, the
    * host's own restore — finds that change there and arms on the model it is leaving, which is
-   * the same one.
+   * the same one. The level is the newest the branch records before that run (`levelBefore`).
    *
    * The cooldown keys its doubling level by this selector, so a continued walk raises the level
    * of the model the session will return to rather than one in the middle of the chain.
    */
-  const restoreTarget = (change: NewestChange, leaving: string): string => {
+  const restoreTarget = (
+    change: NewestChange,
+    leaving: string
+  ): { readonly restoreTo: string; readonly thinkingLevel: string | undefined } => {
     const arming = state.arming;
-    if (arming !== undefined && change.previous?.id === arming.entryId) return arming.restoreTo;
-    return change.walkedFrom?.model ?? leaving;
+    if (arming !== undefined && change.previous?.id === arming.entryId)
+      return { restoreTo: arming.restoreTo, thinkingLevel: arming.thinkingLevel };
+    return {
+      restoreTo: change.walkedFrom?.model ?? leaving,
+      thinkingLevel: change.walkedFromLevel,
+    };
   };
 
   /**
    * The plugin's own step down the chain, for a content filter the host did not walk: the host
    * leaves a refusal that lands after the model has already sent text where it is
    * (`turn-recovery.ts:2177-2211` and `:3605-3615` at tag
-   * `v18.18.6-sami.20261127-055727`).
+   * `v18.18.6-sami.20261130-161159`).
    *
    * The arming names the `model_change` entry **this** call wrote, read back from `getBranch()`
    * after it. The host's own fallback claim would not do: `pi.setModel` clears the active retry
@@ -481,7 +694,8 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
     save(
       step({
         kind: "fallback-applied",
-        restoreTo: restoreTarget(change, selector),
+        ...restoreTarget(change, selector),
+        fallbackLevel: change.currentLevel,
         entryId: change.entry.id,
         cause: "refusal",
         now: deps.now(),
@@ -519,20 +733,24 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
     );
   };
 
-  const settled = async (event: AgentEndEvent, ctx: ModelFallbackContext): Promise<void> => {
+  const settled = async (
+    event: AgentEndEvent,
+    ctx: ModelFallbackContext,
+    republished: boolean
+  ): Promise<void> => {
     // The host is about to go on with this turn itself (`turnGoesOn`), so it has not settled;
-    // acting on it would step the session down twice (`session/agent-session.ts:6359-6367` at the
+    // acting on it would step the session down twice (`session/agent-session.ts:6487-6495` at the
     // pinned tag). An end that waits only on a background job's result has settled, and the job's
     // result starts the next turn on the model this end leaves the session on.
     //
     // One window stays open there. The host does not wait for this handler (it fires the
-    // extensions' `agent_end` without awaiting them, `session/agent-session.ts:7091` at the pinned
+    // extensions' `agent_end` without awaiting them, `session/agent-session.ts:7239` at the pinned
     // tag), and it picks each request's model before that request's `context` hook runs
-    // (`agent/src/agent-loop.ts:2090-2093`). What a request does wait for is a switch already under
+    // (`agent/src/agent-loop.ts:2092-2095`). What a request does wait for is a switch already under
     // way: `pi.setModel` runs the switch inside `trackModelSwitch`
     // (`session/model-controls.ts:329-351`), and each main request waits for it before the host
     // reads its model (`settleModelSwitch`, `session/session-tools.ts:2406-2417`, a hook that
-    // `agent-session.ts:3947` registers and `agent-loop.ts:1469` runs before each model call). So a
+    // `agent-session.ts:4007` registers and `agent-loop.ts:1471` runs before each model call). So a
     // request of a run a job's result starts goes to the model that refused only when the host
     // selects it before the switch has started: while the walk below still awaits the chain's next
     // model, the model's key or its metadata (`refreshSelectedModelMetadata`,
@@ -563,6 +781,8 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
           step({
             kind: "fallback-applied",
             restoreTo: state.arming.restoreTo,
+            thinkingLevel: state.arming.thinkingLevel,
+            fallbackLevel: state.arming.fallbackLevel,
             entryId: state.arming.entryId,
             cause: "refusal",
             now: deps.now(),
@@ -570,6 +790,10 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
         );
         return;
       }
+      // A dropped retry republishes the original end, not a reply from the fallback model
+      // (`session/agent-session.ts:7291-7298, 7341-7352` at the pinned tag). When the host
+      // already walked for this refusal, it needs no second step.
+      if (republished && applied !== undefined) return;
       // Every other filter that ended a settling turn is one no fallback was applied **for**,
       // and the plugin steps the session down itself. A refusal of the fallback model after the
       // host walked an earlier one in the same turn is one of those: the host's own event said
@@ -600,7 +824,12 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
     // wait that is. The `superseded` and `restored` bookkeeping skipped while an arming waits
     // moves no model: it is read again at the first request after the wait is over.
     const suppressed = () => ctx.modelRegistry?.isSelectorSuppressed?.(arming.restoreTo) === true;
-    if (restoreDue(state, deps.now(), suppressed) === undefined) return;
+    const now = deps.now();
+    const due = restoreDue(state, now, suppressed);
+    if (arming.cause === "refusal") {
+      deps.recordRestoreCheck?.({ at: now, dueAt: arming.dueAt, due: due !== undefined });
+    }
+    if (due === undefined) return;
     const newest = newestModelChange(ctx);
     // Any model change since the fallback — the operator's `/model`, the host's own restore,
     // another session resumed in this process — is not this arming's to undo.
@@ -651,6 +880,13 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
       });
       return;
     }
+    // The return sets the level the session ran at before the fallback (`setModel` leaves the
+    // fallback's level or sets the target's default, `ModelFallbackDeps.setThinkingLevel`) while
+    // the branch's level, read before the switch, is still the one the fallback's switch left. A
+    // level set since (a person's `/thinking`) is not the fallback's move, and the return leaves
+    // it, as the host's own restore does (`session/turn-recovery.ts:3713-3721` at the pinned tag).
+    if (arming.thinkingLevel !== undefined && newest.currentLevel === arming.fallbackLevel)
+      deps.setThinkingLevel(arming.thinkingLevel);
     // `restore` can replace the state while the switch is awaited: this arming's return is not
     // that state's to record.
     if (state.arming !== arming) return;
@@ -684,7 +920,7 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
         // and the session comes back when the wait from that moment is over.
         const change = newestModelChange(ctx);
         if (change === undefined) return;
-        const { entry, walkedFrom } = change;
+        const { entry, walkedFrom, walkedFromLevel } = change;
         if (!isLiveFallback(entry)) return;
         // Where that walk started, which `restoreTarget` reads for a live one: the branch is the
         // whole record here, since a session with no arming of its own holds no other. A walk of
@@ -708,6 +944,8 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
           step({
             kind: "fallback-applied",
             restoreTo: walkedFrom.model,
+            thinkingLevel: walkedFromLevel,
+            fallbackLevel: change.currentLevel,
             entryId: entry.id,
             cause: "refusal",
             now: changedAt(entry) ?? deps.now(),
@@ -727,7 +965,7 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
         appliedThisTurn = { entryId: own.entry.id, reasoned: event.reason !== undefined };
         // What the host walked for, in the provider's own words: it names the reason as
         // `Request failed: ` and the error text of the message that failed
-        // (`session/turn-recovery.ts` at tag `v18.18.6-sami.20261127-055727`), so
+        // (`session/turn-recovery.ts` at tag `v18.18.6-sami.20261130-161159`), so
         // `Request failed: Refusal (cyber): Declined` reads as Anthropic's `cyber` filter and
         // arms the same refusal the plugin's own walk arms, category and all.
         //
@@ -743,14 +981,16 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
         // `settled` keeps the path that re-arms such a fallback as a refusal once the turn ends
         // on the filter's own message. That is why both paths exist, and why `appliedThisTurn`
         // carries which build this is: after an event that named its reason, a filter that ends
-        // the turn is a second refusal and `settled` steps the session down for it.
+        // the turn is a second refusal and `settled` steps the session down for it, unless the
+        // host republishes the original refusal after dropping the retry.
         const refusal =
           event.reason === undefined ? undefined : classifyProviderError(event.reason);
         save(
           step({
             kind: "fallback-applied",
             cause: refusal?.kind === "content-filter" ? "refusal" : "other",
-            restoreTo: restoreTarget(own, event.from),
+            ...restoreTarget(own, event.from),
+            fallbackLevel: own.currentLevel,
             entryId: own.entry.id,
             now: deps.now(),
           })
@@ -759,9 +999,19 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
         contained("arm the cooldown of a fallback the host applied", error);
       }
     },
+    runStarted: runEnds.started,
+    stopPassed: runEnds.stopPassed,
     turnSettled: async (event, ctx) => {
+      const end = runEnds.ended(event);
+      const republished = end === "republished";
+      if (republished && lastEndSettled) return;
+      lastEndSettled = !turnGoesOn(event);
+      if (end === "no-reply") {
+        appliedThisTurn = undefined;
+        return;
+      }
       try {
-        await settled(event, ctx);
+        await settled(event, ctx, republished);
       } catch (error) {
         contained("read how the provider ended this turn", error);
       }

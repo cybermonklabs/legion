@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
   act,
   type BoundFunctions,
-  // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for a blur while the window has no focus and an Escape that ends an IME composition, neither of which user-event has a form for
+  // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for a blur while the window has no focus, which user-event has no form for
   fireEvent,
   type queries,
   type RenderResult,
@@ -15,6 +15,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
 import { graphNode } from "../../__tests__/graph-fixture";
+import { COMPOSING, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { artifact as specDocument } from "../../__tests__/proof-document";
 import { answerIssuePatches } from "../../__tests__/send-answers";
@@ -43,20 +44,22 @@ import { PinButton } from "../../components/PinButton";
 import { RefusableButton } from "../../components/RefusableButton";
 import { withoutEllipsis } from "../../components/tooltips";
 import {
-  borderDefault,
-  focusVisibleRing,
-  inputClasses,
   pageFailedText,
   pageHairBorder,
   pageHeaderControl,
+  pagePaperBg,
+  textPrimaryOnSurface,
+} from "../../theme/classes";
+import {
+  borderDefault,
+  focusVisibleRing,
+  inputClasses,
   pageInkText,
   pageLineBorder,
   pageMutedText,
-  pagePaperBg,
   pageQuietText,
   textMutedOnSurface,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { ConnectionDot } from "../doc/ConnectionDot";
 import { AskCard } from "../inbox/AskCard";
@@ -69,6 +72,7 @@ import { GitHubLink } from "../issue/GitHubLink";
 import type { StepEntry } from "../issue/gated-steps";
 import { IssueComponentsLine } from "../issue/IssueComponentsLine";
 import { IssueLabels } from "../issue/IssueLabels";
+import { issuePriority } from "../issue/issue-priority";
 import { PriorityControl, PriorityEditor } from "../issue/PriorityControl";
 import { RepoControl } from "../issue/RepoControl";
 import {
@@ -226,6 +230,7 @@ beforeEach(() => {
       markdown: "The live document",
       token: "sha256:spec-text",
       version: null,
+      unsettled: true,
     }),
     getDocumentRead: spyOn(api, "getDocumentRead").mockImplementation(async (id) => ({
       artifact_id: id,
@@ -623,12 +628,15 @@ test("the header variant draws the person and the priority bars over the same se
       <PriorityEditor
         issueKey="CORE-1"
         variant="header"
-        write={{ ...idlePriorityWrite, shown: level }}
+        write={{ ...idlePriorityWrite, shown: issuePriority({ priority: level }) }}
       />,
       "inside"
     );
     const badge = draw(
-      <PriorityEditor issueKey="CORE-1" write={{ ...idlePriorityWrite, shown: level }} />,
+      <PriorityEditor
+        issueKey="CORE-1"
+        write={{ ...idlePriorityWrite, shown: issuePriority({ priority: level }) }}
+      />,
       "inside"
     );
     try {
@@ -1478,6 +1486,7 @@ test("chipClassName replaces the chip's class and lets labels wrap", async () =>
     <IssueLabels
       chipClassName={chipClassName}
       disabled={false}
+      externalLinks={[]}
       labels={["api", "frontend"]}
       onSave={async () => undefined}
       project="CORE"
@@ -1538,6 +1547,7 @@ test("inside NoTooltips a label chip wraps a long label and is never cut", () =>
           <IssueLabels
             chipClassName={chipClassName}
             disabled={false}
+            externalLinks={[]}
             labels={[long]}
             onSave={async () => undefined}
             project="CORE"
@@ -1589,6 +1599,7 @@ test("inside NoTooltips the empty labels control says Add a label", () => {
         const view = draw(
           <IssueLabels
             disabled={false}
+            externalLinks={[]}
             issueKey={issueKey}
             labels={[]}
             onSave={async () => undefined}
@@ -1647,6 +1658,7 @@ test("inside NoTooltips the saving labels control is named by its visible words"
         const view = draw(
           <IssueLabels
             disabled={false}
+            externalLinks={[]}
             issueKey={issueKey}
             labels={labels}
             onSave={async () => undefined}
@@ -2186,9 +2198,9 @@ test("the default shapes keep their recorded class strings", async () => {
     "ConnectionDot notice": "text-xs text-slate-500 dark:text-slate-400",
 
     "MultiSelect trigger":
-      "min-h-11 rounded-lg border px-3 py-2 text-sm font-semibold border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300",
+      "rounded-lg border text-sm font-semibold min-h-11 px-3 py-2 border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300",
     "MultiSelect panel":
-      "z-50 max-h-72 w-64 max-w-[calc(100vw-1rem)] overflow-auto rounded-lg border shadow-lg border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800",
+      "max-h-72 w-64 max-w-[calc(100vw-1rem)] overflow-auto rounded-lg border shadow-lg border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800",
     "MultiSelect search's host":
       "sticky top-0 border-b p-2 border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900",
     "MultiSelect search":
@@ -2250,7 +2262,7 @@ test("the default shapes keep their recorded class strings", async () => {
     "AskCard asker":
       "flex min-w-0 items-center gap-1 text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300",
     // `main`'s features/inbox/AskCard.tsx: the asker's `AgentName`, its class after `main`'s
-    // `AGENT_SPAN_CLASS` (features/refs/AgentName.tsx).
+    // `AGENT_SPAN_CLASS` (features/refs/SessionName.tsx).
     "AskCard asker's name":
       "min-w-0 [overflow-wrap:anywhere] flex min-w-0 items-center whitespace-pre",
     "AskCard hand-on line":
@@ -2339,13 +2351,16 @@ test("the default shapes keep their recorded class strings", async () => {
         <AssigneeControl assignee={null} issueKey="CORE-2" />
       </div>
       <div data-case="P0">
-        <PriorityControl issueKey="CORE-1" priority={0} />
+        <PriorityControl issueKey="CORE-1" priority={issuePriority({ priority: 0 })} />
       </div>
       <div data-case="P1">
-        <PriorityEditor issueKey="CORE-2" write={{ ...idlePriorityWrite, shown: 1 }} />
+        <PriorityEditor
+          issueKey="CORE-2"
+          write={{ ...idlePriorityWrite, shown: issuePriority({ priority: 1 }) }}
+        />
       </div>
       <div data-case="no priority">
-        <PriorityControl issueKey="CORE-3" priority={null} />
+        <PriorityControl issueKey="CORE-3" priority={issuePriority({ priority: null })} />
       </div>
       <div data-case="held">
         <ClaimChip claim={sessionClaim(LIVE_SESSION)} />
@@ -2384,6 +2399,7 @@ test("the default shapes keep their recorded class strings", async () => {
       <div data-case="labels">
         <IssueLabels
           disabled={false}
+          externalLinks={[]}
           labels={["api"]}
           onSave={async () => undefined}
           project="CORE"
@@ -2393,6 +2409,7 @@ test("the default shapes keep their recorded class strings", async () => {
       <div data-case="rail labels">
         <IssueLabels
           disabled={false}
+          externalLinks={[]}
           labels={["api"]}
           onSave={async () => undefined}
           project="CORE"
@@ -5537,6 +5554,7 @@ test("inside NoTooltips Rebuild keeps its focus until the rebuilt document is re
             markdown: "The live document",
             token: "sha256:spec-text",
             version: null,
+            unsettled: true,
           });
           await waitFor(() => expect(rebuild.isConnected).toBe(false));
           await settleReads();
@@ -5803,7 +5821,8 @@ interface DraftControl {
 }
 
 /** Each control a reader types or picks a draft in that its own Escape closes: the route and
- *  parent editors, and the repository box opened from a row of Details. */
+ *  parent editors. The repository box opened from a row of Details takes the same keys in
+ *  `RepoControl.test.tsx`, marked either way. */
 const DRAFT_CONTROLS: readonly DraftControl[] = [
   ...FIELD_EDITORS.map(
     ([field, label]): DraftControl => ({
@@ -5822,26 +5841,6 @@ const DRAFT_CONTROLS: readonly DraftControl[] = [
       surface: "inside",
     })
   ),
-  {
-    draft: "acme/web",
-    fieldOf: (view) =>
-      within(view.container).queryByRole("combobox", { name: "Repository of CORE-1" }),
-    node: <RepoControl inRow issueKey="CORE-1" project="CORE" repo={null} resolvedRepo={null} />,
-    open: async (view, user, draft) => {
-      const scope = within(view.container);
-      const none = scope.getByRole("button", {
-        name: `${CONTROL_LABELS.none}, Repository of CORE-1`,
-      });
-      // The sheet's first focus lands on the row's text before the case presses anything.
-      await waitFor(() => expect(document.activeElement).toBe(none));
-      await settleReads();
-      await user.keyboard("{Enter}");
-      const box = scope.getByRole("combobox", { name: "Repository of CORE-1" }) as HTMLInputElement;
-      await user.keyboard(draft);
-      return box;
-    },
-    surface: "inside",
-  },
 ];
 
 // An Escape that ends an IME composition gives up what the reader was composing, not the control
@@ -5873,8 +5872,7 @@ test("an Escape that ends an IME composition leaves each open control and its dr
       expect(field.value).toBe(control.draft);
       expect(document.activeElement).toBe(field);
 
-      // user-event has no form for this: it cannot mark a key as an IME composition.
-      fireEvent.keyDown(field, { isComposing: true, key: "Escape" });
+      pressInputMethodKey(field, "Escape", COMPOSING);
       await settleReads();
       expect(control.fieldOf(view)).toBe(field);
       expect(field.value).toBe(control.draft);

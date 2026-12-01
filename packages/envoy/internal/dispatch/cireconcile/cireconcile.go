@@ -1,98 +1,72 @@
-// Package cireconcile fills Envoy's CI records in from GitHub's own answers.
+// Package cireconcile fills Envoy's CI records in from GitHub's own answers, for the heads an event
+// says may be behind GitHub, and for no other.
 //
-// The listener records a check run or a check suite from the webhook GitHub sends it, and the
-// Legion daemon reads the settlement those records produce (`ci-ok`, `pr-title`). A webhook that
-// reaches no record leaves that head's record behind GitHub: a run whose end it missed holds the
-// head for ever, and the daemon waits for an answer that never comes, and a run it missed whole
-// is absent, so the head settles while GitHub still runs it and the daemon reads the head as done.
-// GitHub holds the same objects the webhook carries, so every Interval a pass reads each open
-// pull request's head and records every check run, finished or not, in one write of the head's
-// record, and every completed check suite the listener's record of that head lacks (recordRuns).
+// The listener records a check run and a check suite from the webhook GitHub sends it, and the
+// Legion daemon reads the settlement those records produce. A webhook that reaches no record
+// leaves that head's record behind GitHub: a run whose end it missed holds the head for ever, and a
+// run it missed whole is absent, so the head settles while GitHub still runs it. Most of that the
+// redelivery sweep repairs, sending again each delivery the listener failed, for the 72 hours
+// GitHub keeps one (redeliver). Past that, this package reads one head at a time, where an event or
+// the listener says that head may be behind:
 //
-// A pass reads GitHub in batches, over GraphQL: one query answers twenty open pull requests of
-// one repository with every check suite and every check run of each one's head commit
-// (headsQuery). Reading the same heads over REST takes two requests of each head, three where
-// the token holds Commit statuses (readStatuses), and one of each page of each repository's open
-// pull requests. Before the pass read statuses that measured, for 833 heads of 16 repositories,
-// 1,720 requests and 26 minutes 25 seconds -- five passes' worth of a 5-minute interval, which no
-// pass finishes within its bound and which leaves the loop looking dead for the whole of it. The
-// same read in queries is about 53 of them, about 318 points of the App's GraphQL budget and
-// about 178 seconds of GitHub's own processing time.
+//   - A head an event left unread (Pass): every open pull request's head Dispatch stores
+//     (delivery's pull_request_heads, which each `pull_request` event writes) whose CI no pass has
+//     looked at since that event moved the head. Once the head's webhooks have had a grace to
+//     arrive (UnreadGrace), a pass asks the CI bucket whether the head's record carries it on by
+//     itself, which is no GitHub call: where it does, the pass stamps the head read; where it does
+//     not, the pass reads the head from GitHub whole and records what it read. A head whose record
+//     no webhook has marked (cistore's State.Webhook) -- a fork's head, whose webhooks name no pull
+//     request, and a head whose record was written before the mark, until a webhook of the head
+//     marks it -- is read again on the pass's own doubling wait while its pull request is open at
+//     that commit (waits.go).
+//   - A head the listener holds on a run whose end may be lost (Verify, read requests): the
+//     listener's summary loop asks for a read of a record a webhook marked that waits on a check
+//     run or a suite that has not finished, once it has had no event for ten minutes and again on a
+//     doubling wait while it stays so (cistore's read requests), and the verify loop reads such a
+//     head whole.
+//   - A head whose settlement the listener holds until a GitHub read (Verify, verify requests,
+//     ENVOY_CI_VERIFY on): the verify loop reads it whole and stamps the record's VerifiedRev.
 //
-// What a query cannot answer whole is read over REST: paged, conditional on the ETags the pass
-// kept, and recorded through the same writes. That is a head with more check suites than one
-// query asks for, a head one of whose suites has more check runs than one query asks for, a
-// head whose Checks fields GitHub refused or answered null, and every head of a page GitHub
-// refused, gave up on, or answered past githubapp's 1 MiB response limit (walk.sweep,
-// walk.restPage).
+// No pass lists a repository's open pull requests: the open heads are Dispatch's own rows, kept
+// by the `pull_request` events, and a head is read only for one of the three reasons above. So two
+// losses past the redelivery window are not repaired. A run GitHub never delivered whole, on a head
+// other webhooks recorded, is absent from the record, and the head settles without it; with
+// ENVOY_CI_VERIFY on, the verify read before the settlement brings it only where GitHub created it
+// before that read. And a pull request whose `opened`, `synchronize` or `reopened` delivery was
+// lost, or one opened before the App was installed, has no row or no head move, so no pass takes
+// that head up until the pull request's next event.
 //
-// An object read either way maps through contracts.GithubCIObservation, the mapping the
-// webhook's own body goes through, so a pass over a run the listener already recorded changes
-// nothing: the observation is the one the webhook made, and cistore's write applies an unchanged
-// observation as no change. A query's answer is mapped field by field into the shape the
-// webhook's body carries before that (checkRunObject, checkSuiteObject), so a run read in a
-// query and the same run delivered by webhook are one observation. The pass writes with a
-// cistore writer, which binds the listener's bucket and creates none (cistore.OpenWriter), so
-// one record per head is shared by both processes.
+// An object read from GitHub maps through contracts.GithubCIObservation, the mapping the webhook's
+// own body goes through, so a read over a run the listener already recorded changes nothing: the
+// observation is the one the webhook made, and cistore's write applies an unchanged observation
+// as no change. Reads write with a cistore writer, which binds the listener's bucket and creates
+// none (cistore.OpenWriter), so one record per head is shared by both processes.
 //
-// Where the token the pass holds for a repository holds Commit statuses, the pass reads the
-// commit statuses of each of its heads as well: in the same query (headsQueryWithStatuses), and
-// over REST, after the check runs and suites, for a head the query could not answer whole
-// (readStatuses). Each status in success, failure or error is mapped through
+// Where the token a read holds for a repository holds Commit statuses, it reads the commit
+// statuses of the head as well. Each status in success, failure or error is mapped through
 // contracts.GithubStatusObservation and recorded, and a pending one is not. GitHub refusing a
-// head's statuses costs that head its statuses alone. Where the token does not hold Commit
-// statuses the pass asks GitHub for no status, and reads the repository as it did before it read
-// any.
+// head's statuses costs that head its statuses alone.
 //
-// A query's answer carries no ETag of its own -- it is one answer for twenty heads, which
-// GitHub's conditional reads do not cover -- so what an ETag does for a REST read a fingerprint
-// does for a query: the pass keeps a hash of the objects it mapped for each head a query
-// answered whole (queryHead.fingerprint), and a head whose next answer fingerprints the same is
-// written nothing at all. Without it every completed run and every completed suite of every
-// head is recorded again at every pass, each one a read of that head's record from NATS, an
-// unmarshal of it and a hash: some 30,000 of them for 833 heads of about 39 checks each, where
-// a head read over REST is written nothing at all when its listings answer 304, which 752 of
-// those 833 do.
-//
-// GitHub budgets the App, not a process, so the pass reads as GitHub asks a poller to: serially,
-// one request after another and never two at once. A query is paced by GitHub's secondary limit
-// on GraphQL processing time (graphQLPace); a REST request is paced by the gap the pass sets
-// itself from the work it expects (Reconciler.gap); every REST read is conditional on the ETag
-// the pass kept from its last read of that same page, which costs the budget nothing when GitHub
-// has not changed the page; and the shared rate limits every Dispatch process obeys
-// (githubapp/ratelimit) are read before the pass starts, before each repository, before each
-// query and before each head, with a limit in force ending the pass where it stands. GitHub
-// budgets GraphQL apart from REST and answers a GraphQL limit in its own way, so a primary
-// limit a query meets -- the App's GraphQL points spent -- is recorded under
-// githubapp.GraphQLScope and leaves every REST read of every process going, while a secondary
-// limit, which GitHub shares between an installation's REST calls and its queries, is recorded
-// under that installation's own scope and holds both (githubapp.GraphQLRateLimit).
+// GitHub budgets the App, not a process, so a pass reads as GitHub asks a poller to: serially, one
+// request after another, with RequestPace between two of them; and the shared rate limits every
+// Dispatch process obeys (githubapp/ratelimit) are read before the pass starts and before each
+// head it reads, with a limit in force ending the pass where it stands and leaving the heads it did
+// not reach unread for the pass after it. Once an hour a pass also compares the repositories
+// projects default to with the App's installations, and names at WARN each one the App is missing
+// from (checkApp).
 //
 // One pass is bound at the interval its loop runs it on (Reconciler.PassTimeout), so it always
-// ends before the pass after it is due and always logs its one line. The pass walks one stable
-// order -- the repositories covered() answers, every project's default repository and every
-// repository an issue names as its own, and within each its open pull requests by number --
-// from the first repository to the last page of the last one, and keeps a cursor in it. A pass
-// cut off by its bound or by a rate limit leaves the cursor at the first page or REST head it
-// did not finish and the pass after it takes up there; a pass that reaches the end of the order
-// ends there rather than beginning again, and leaves the cursor at the start of the order for
-// the pass after it. No head starves behind the heads the order holds before it.
-//
-// One sweep from the start of the order to the end of it is a cycle, which takes as many passes
-// as their bounds leave them, and what the Reconciler keeps of a head is forgotten only where a
-// cycle closes and only when no pass of that cycle saw the head: a cut head keeps its ETags,
-// since a cut is the pass ending rather than a head that failed.
-//
-// The pass is a read of GitHub and a write of NATS; it holds no lease of its own. Lease names the
-// one a caller's loop runs it under, so one process's pass is what the App's budget pays for in a
-// period however many processes run.
+// ends before the pass after it is due and always logs its one line. The pass is a read of
+// Postgres, the CI bucket and GitHub, and a write of the CI bucket and of the heads it stamps; it
+// holds no lease of its own. Lease names the one a caller's loop runs it under, so one process's
+// pass is what the App's budget pays for in a period however many processes run.
 package cireconcile
 
 import (
 	"context"
 	"fmt"
 	"log/slog"
-	"maps"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -100,50 +74,44 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
-	// Interval is how often the running pass reads GitHub.
+	// Interval is how often the running pass takes up the heads an event left unread.
 	Interval = 5 * time.Minute
 
 	// Lease names the lease one pass runs under. It is not what makes the pass safe to run twice
 	// -- every write it makes is a compare-and-swap that applies an observation GitHub already
-	// holds, so two passes at once write one record -- it is the GitHub budget: each pass reads
-	// every open pull request of every covered repository, and N processes passing is N times those
-	// reads for one result.
+	// holds, and a head two passes stamp is stamped with the one commit -- it is the GitHub
+	// budget: two processes passing at once would each read the heads whose record carries nothing.
 	Lease = "ci-reconcile"
 
-	// AbsentAppRecheck is how long a pass holds GitHub's answer that the App is not installed
-	// on a repository before it asks again. A pass runs every Interval and the answer changes
-	// only when a person installs the App, so asking every pass is twelve requests an hour, for
-	// good, about each repository an issue names that the App will never be on.
-	//
-	// The hold has a cost. After an operator installs Dispatch's App on a repository, the repair
-	// of that repository can lag by up to an hour. That is accepted because the live webhook
-	// path carries the repository's new events to the listener from the moment the App is
-	// installed, so what waits out the hold is only the repair of a webhook GitHub never
-	// delivered. The hold is an hour because a shorter one saves little against a pass every
-	// five minutes, and a longer one makes that lag longer.
-	AbsentAppRecheck = time.Hour
+	// UnreadGrace is how long after the event that moved a head a pass waits before it takes the
+	// head up (unreadHeads): the head's check runs are created by the push the event reports, and
+	// their webhooks reach the listener within seconds, so a head taken up sooner would be read
+	// from GitHub for a record the webhooks were about to make. Ten minutes is the listener's own
+	// wait before it names a held head (cistore's heldAfter).
+	UnreadGrace = 10 * time.Minute
+
+	// UnreadPerPass is the most unread heads one pass takes up. A head whose record a webhook
+	// marked costs one read of the CI bucket and no GitHub call. The first passes of this release
+	// take up every open head once (migration 20261130021129), and each costs a read of two or
+	// three requests, RequestPace apart, since no record written before this release carries the
+	// mark: some 200 heads fill a pass's five minutes, so those passes end on their bound and the
+	// heads they did not reach stay unread for the passes after them.
+	UnreadPerPass = 500
 )
 
 // Reconciler reads GitHub for the CI observations the listener's records lack and writes them.
 // Its collaborators are fields its caller sets, as redeliver.Sweeper's are, so a test passes its
-// own. One Reconciler runs one pass at a time: it remembers between passes the ETags GitHub
-// answered with and the pages they belong to, and nothing guards that memory.
+// own. One Reconciler runs one pass and one verify pass at a time.
 type Reconciler struct {
-	// Pool reads the repositories a pass covers: every project's default repository, and the
-	// ones issues name as their own (covered).
+	// Pool reads the open pull request heads an event left unread and stamps the ones a pass
+	// takes up (unreadHeads, stampRead), and the head a read request names (openHead).
 	Pool *store.Pool
-	// Renames is the rename pairs the boot read (store.ReadRepoRenames). covered names each
-	// repository by its canonical name under them, so no pass asks GitHub about a name a
-	// repository was renamed away from. The zero value holds no pairs, which names every
-	// repository as it is stored.
-	Renames refs.Renames
-	// GitHub reads the repositories, their open pull requests and each head's check objects, as
-	// the App the listener's webhook is of (R5: no credential of its own).
+	// GitHub reads each head's check objects, as the App the listener's webhook is of (R5: no
+	// credential of its own).
 	GitHub *githubapp.Client
 	// Limits is the GitHub rate limits every Dispatch process shares (github_rate_limits). Nil
 	// shares none: the pass then stops only at GitHub's own answers, which is what a test that is
@@ -153,7 +121,9 @@ type Reconciler struct {
 	// bucket. Every pass calls it and writes through the writer it answers with, binding afresh
 	// rather than keeping one. It fails while NATS is not connected, and while the listener has
 	// not made the bucket; a pass it fails for reads GitHub nothing and leaves the binding to a
-	// later one.
+	// later one. Every writer it binds lists the verify requests from one watch of them that its
+	// caller keeps for the process's life (cistore.VerifyWatch), so a verify pass makes no watch
+	// of its own.
 	Open func() (Writer, error)
 	// ReviewerAppID is the review App's id, Dispatch's DISPATCH_REVIEWER_APP_ID. A verdict check
 	// (`tester`, `architect`) is recorded only when that App created it
@@ -161,21 +131,20 @@ type Reconciler struct {
 	ReviewerAppID string
 	// VerdictAppID is the verdict App's id, Dispatch's DISPATCH_VERDICT_APP_ID, the App that
 	// writes `legion-verdict`. Its check suites are no CI result, and the listener leaves them out
-	// of the record (contracts.VerdictAppsOwnSuite); the pass leaves them out too. Unset, the pass
+	// of the record (contracts.VerdictAppsOwnSuite); a read leaves them out too. Unset, a read
 	// records every App's completed suite.
 	VerdictAppID string
 	// Logger takes the one INFO line each pass writes and the WARN lines of what it skipped. It is
 	// required.
 	Logger *slog.Logger
-	// Pace is the pause left between requests to GitHub, and the slowest a pass ever reads: the
-	// gap a pass sets itself from the work it expects is never above it (Reconciler.gap). Zero
-	// waits for nothing.
+	// Pace is the pause a pass leaves between two requests to GitHub (RequestPace). Zero waits for
+	// nothing.
 	Pace time.Duration
 	// PassTimeout is how long one pass may run, which its caller sets to the interval its loop
-	// runs the pass on. A pass that has not covered every head by then ends where it stands,
-	// logs its one line and leaves the next pass the cursor it reached. Zero is unbounded. A
-	// rate limit GitHub answers as the bound falls is still written to the shared ledger after
-	// it, for up to githubapp's limitRecordTimeout (5 s), so a pass's last write can end that
+	// runs the pass on. A pass that has not taken up every unread head by then ends where it
+	// stands, logs its one line and leaves the rest unread for the next pass. Zero is unbounded.
+	// A rate limit GitHub answers as the bound falls is still written to the shared ledger after
+	// it, for up to githubapp's LimitRecordTimeout (5 s), so a pass's last write can end that
 	// much past PassTimeout.
 	PassTimeout time.Duration
 	// Instance answers this process's row in the registry of live server processes, the id
@@ -191,71 +160,49 @@ type Reconciler struct {
 	// GitHubReads records each pass as the newest attempt of githubreads.CIReconcile, which
 	// GET /healthz answers: whether a GitHub read of the pass failed, and the first failure. It is
 	// a record apart from ci_reconcile_passes, which says how the pass ended: a pass can complete
-	// there and still have failed here, on a repository it skipped. Nil records nothing.
+	// there and still have failed here, on a head it could not read. Nil records nothing.
 	GitHubReads githubreads.Recorder
 	// VerifyLeases is the lease-pool reservation the verify loop answers its requests under
 	// (Verify, VerifyLease): one of its own, apart from the one the reconcile pass holds its lease
 	// on, since both can be inside a lease at once. Nil answers with no lease, which is a test's
 	// Reconciler.
 	VerifyLeases duty.Leases
-	// now is the clock the answers held in absent are timed by, and time.Now when it is nil,
-	// which is every Reconciler but a test's: a test of how long an answer is held moves its
-	// own clock rather than waiting out AbsentAppRecheck.
+	// now is the clock the verify loop's backoffs are timed by, and time.Now when it is nil, which
+	// is every Reconciler but a test's.
 	now func() time.Time
-	// passClock owns pass deadlines, pacing gaps and query durations. Nil uses clock.Real.
+	// passClock owns pass deadlines and pacing gaps. Nil uses clock.Real.
 	passClock clock.Clock
 
-	// rows is what the last pass learned of each repository the pass read, keyed by the canonical
-	// name it read it under, which an old name and the name it was renamed to share as one entry:
-	// the ETag of GitHub's answer about it, and the name and id that answer gave.
-	rows map[string]rowState
-	// absent is the repositories GitHub said the App is not installed on, keyed as rows is,
-	// each with when a pass asks about it again (AbsentAppRecheck). githubapp remembers only an
-	// installation it found, so without this every pass would ask again about a repository an
-	// issue names and the App is not on, which is no fault and never mends (resolve).
-	absent map[string]absentApp
-	// pulls is each repository's open pull request pages as the last pass read them over REST,
-	// keyed by the id GitHub gave the repository, so two rows naming one repository share one
-	// listing. Only a repository a query was refused a page of is listed over REST at all
-	// (walk.restPage), so most repositories hold no entry here.
-	pulls map[int64][]pageOf[githubapp.PullRequestHead]
-	// listed is how many open heads each repository's listings answered with, keyed by the id
-	// GitHub gave the repository: what the pass's line reports as the heads it knows there are,
-	// and what a pass that reads no head of a repository still knows of it. A page counts here
-	// whether a query or the REST listing answered it, by the one rule (countHeads). It is
-	// built up as a repository's pages are read, over however many passes the cursor takes
-	// them, and reset where a pass begins that repository at its first page.
-	listed map[int64]int
-	// heads is what the last pass kept of each head it read: the ETags of a head read over REST
-	// (pullHead.key), and for a head a query answered whole, which costs no REST request and so
-	// holds no ETag, the fingerprint of the objects that answer carried (headState).
-	heads map[string]headState
-	// resume is where the next pass starts: the first page or REST head the last pass did not
-	// finish, and the zero cursor -- the start of the order -- after a pass that reached the end
-	// of it. reconcile is the one place that writes it, from the ending the walk of the order
-	// answered with.
-	resume cursor
-	// starved says the pass's own bound ended a pass before it reached a head, and no pass has
-	// reached one since: the passes in between read at the floor, and gap says why. Pass is the
-	// one place that writes it.
-	starved bool
-	// seenRows, seenRepositories and seenHeads are everything the passes of the cycle now
-	// running have reached, keyed as the maps above are. They are what the pass closing the
-	// cycle forgets by, and they are cleared with it.
-	//
-	// They are the cycle's rather than one pass's because a cycle takes as many passes as its
-	// bound leaves it: a pass forgetting by what it alone saw would drop the ETags of every
-	// head the passes before it read, and the cycle after would read every one of those heads
-	// in full. In production 752 of 833 heads answer 304, which is what those ETags buy.
-	seenRows         map[string]struct{}
-	seenRepositories map[int64]struct{}
-	seenHeads        map[string]struct{}
-	// verifyFailed is the heads the verify loop could not answer, by head (pullHead.key), each
-	// with the episode and revision it failed at, how often in a row that episode failed, when the
-	// loop reads the head again and whether it gave the episode up (Verify, verifyRetryAfter,
-	// permanentVerifyFailure). Only Verify touches it, never a pass, and a head is forgotten
-	// verifyForget after its last failure.
+	// verifyFailed is the heads the verify loop could not answer a verify request of, by head
+	// (pullHead.key), each with the episode and revision it failed at, how often in a row that
+	// episode failed, when the loop reads the head again and whether it gave the episode up
+	// (Verify, verifyRetryAfter, permanentVerifyFailure); readFailed is the same of the read
+	// requests, whose episode is always zero. Only Verify touches them, never a pass, and a head is
+	// forgotten verifyForget after its last failure.
 	verifyFailed map[string]verifyFailure
+	readFailed   map[string]verifyFailure
+	// headWaits is the heads the pass left unread on purpose, to read again after a wait: a head
+	// whose read failed, and a head whose record carries nothing after its read -- no webhook has
+	// marked it, or it holds no check run (waits.go). Only Pass touches it.
+	headWaits map[headKey]headWait
+	// githubNames is the name GitHub gives each row's repository, as a head's read answered it
+	// (learnGitHubName), keyed by the row's name. appCheckedAt is when a pass last compared the
+	// repositories projects default to with the App's installations (checkApp). Only Pass touches
+	// them.
+	githubNames  map[string]string
+	appCheckedAt time.Time
+	// readsListedAt is when the verify loop last listed the read requests (ReadRequestInterval).
+	// Only Verify touches it.
+	readsListedAt time.Time
+
+	// readRequestsRead counts the read requests this process's verify loop answered with a whole
+	// read since the last pass line, and readRequestCalls the GitHub requests every read of a read
+	// request sent meanwhile, answered or not. The pass line reports both and starts them again
+	// (report). A process that answers read requests and runs no pass never writes a pass line, so
+	// each answer's requests are also on the verify loop's own line for it ("ci verify read a held
+	// head from GitHub"). They are atomic: the verify loop and the pass run apart.
+	readRequestsRead atomic.Int64
+	readRequestCalls atomic.Int64
 }
 
 // stop is the rate limit that ended a pass: the scope it was found or answered under, and when
@@ -317,15 +264,6 @@ func scopes(tokenScope string) []string {
 	return []string{githubapp.AppScope, tokenScope}
 }
 
-// withGraphQL is those scopes with GitHub's GraphQL budget beside them, which is what a query
-// is held by: GitHub budgets GraphQL apart from REST, so a query is stopped by a limit on
-// either.
-func withGraphQL(headScopes []string) []string {
-	held := make([]string, 0, len(headScopes)+1)
-	held = append(held, headScopes...)
-	return append(held, githubapp.GraphQLScope)
-}
-
 // remember writes one entry of a map the Reconciler keeps between passes, making the map on the
 // first entry there is.
 func remember[K comparable, V any](held *map[K]V, key K, value V) {
@@ -335,13 +273,7 @@ func remember[K comparable, V any](held *map[K]V, key K, value V) {
 	(*held)[key] = value
 }
 
-// see adds one key to a set the Reconciler keeps across the passes of one cycle, making the set
-// on the first key there is: remember for a set, whose value is the empty struct.
-func see[K comparable](held *map[K]struct{}, key K) {
-	remember(held, key, struct{}{})
-}
-
-// clock is the time the Reconciler's held answers are timed by (Reconciler.now).
+// clock is the time the verify loop's backoffs are timed by (Reconciler.now).
 func (r *Reconciler) clock() time.Time {
 	if r.now != nil {
 		return r.now()
@@ -349,21 +281,11 @@ func (r *Reconciler) clock() time.Time {
 	return time.Now()
 }
 
-// deadlineClock supplies pass deadlines, pacing gaps and query durations. A test can set
-// passClock to advance them together; nil preserves the real clock and its timer semantics.
+// deadlineClock supplies pass deadlines and pacing gaps. A test can set passClock to advance
+// them together; nil preserves the real clock and its timer semantics.
 func (r *Reconciler) deadlineClock() clock.Clock {
 	if r.passClock != nil {
 		return r.passClock
 	}
 	return clock.Real()
-}
-
-// forget drops every entry of held the cycle that has just closed did not reach, so what the
-// Reconciler keeps follows the open pull requests there are rather than every one the process
-// has ever read.
-func forget[K comparable, V any](held map[K]V, seen map[K]struct{}) {
-	maps.DeleteFunc(held, func(key K, _ V) bool {
-		_, ok := seen[key]
-		return !ok
-	})
 }
