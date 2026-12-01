@@ -802,7 +802,9 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		// The manager mints at the same GitHub root as the workflow reads (empty is
 		// api.github.com).
 		var counter *githubrate.Counter
-		owned, counter = countingTokens(cfg.GitHubApps, githubAPI, log)
+		projectRefusals := newProjectRefusals(cfg.Project, log)
+		projectRefusals.open(st.Pool())
+		owned, counter = countingTokens(cfg.GitHubApps, githubAPI, log, projectRefusals.tell)
 		tokens = owned
 		rates = newRateReader(owned, counter, cfg.GitHubApps, cfg.Project, githubAPI, log)
 	}
@@ -869,6 +871,10 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	w.recordStore = record.NewStore()
 	w.records = projectRecords{Store: w.recordStore, project: cfg.Project, wake: w.wakeOutbox, live: w.wakeLive, log: log, catchUps: w.catchUps}
 	w.pool = st.Pool()
+	w.defaultBranches.tellRefusal = w.boundaryRefusals(cfg.Project)
+	if rates != nil {
+		rates.tellRefusal = w.boundaryRefusals(cfg.Project)
+	}
 	engineCfg := engineConfig(cfg, reviewAppLogin, hookPrompts)
 	// The engine reads and writes the pod tables of the idle release through the store's own
 	// view of this project (store.Store.PodRecordsOf), which derives the claim token's spelling
@@ -2133,7 +2139,7 @@ func (w *workflowRuntime) recordedIssue(ctx context.Context, key string) (*recor
 // one still in it, so a replayed event that predates the move it fell out on cannot be admitted
 // before the move's own event ever arrives.
 func (w *workflowRuntime) reconcile(ctx context.Context) error {
-	issues, err := w.dispatch.ListIssues(ctx, w.dispatchProject, nil)
+	issues, err := w.listProjectIssues(ctx)
 	if err != nil {
 		return fmt.Errorf("list Dispatch issues for admission: %w", err)
 	}

@@ -116,12 +116,21 @@ func (m *Manager) answered(response *http.Response, body []byte, err error) *Ans
 // outage (httpoutage.Is: a 5xx, a 408 or a 429), or a rate limit (the answer's RateLimited,
 // githubrest.RateLimited, which reads the body for a secondary limit GitHub names there alone).
 // Either way err carries GitHub's answer (answered).
-func (m *Manager) transient(response *http.Response, body []byte, err error) error {
+func (m *Manager) transient(op fault.Op, response *http.Response, body []byte, err error) error {
 	refused := m.answered(response, body, err)
 	if fault.GitHub(fault.GitHubApp, response.StatusCode, response.Header, refused.Answer.Body) == fault.Transient {
 		return &TransientError{Err: refused}
 	}
+	m.tellAnswer(response.Request.Context(), op, refused)
 	return refused
+}
+
+func (m *Manager) tellAnswer(ctx context.Context, op fault.Op, refused *AnswerError) {
+	if m.tellRefusal != nil {
+		if failure := refused.Answer.Fault(op); failure.Class == fault.Permanent {
+			m.tellRefusal(ctx, failure)
+		}
+	}
 }
 
 // refusalBody is the body GitHub sent with a refusal, read whole, and the response closed. One
@@ -209,13 +218,16 @@ type Tokens interface {
 // answers it, so the calls made with it count on that installation wherever they go through the
 // counter's transport. The daemon's boot sets it beside an HTTPClient on that transport; nil
 // registers nothing.
+//
+// TellRefusal, when set, receives each permanent GitHub refusal of the manager's operations.
 type Options struct {
-	BaseURL    string
-	HTTPClient *http.Client
-	Now        func() time.Time
-	Stderr     io.Writer
-	Log        *slog.Logger
-	Counter    *githubrate.Counter
+	BaseURL     string
+	HTTPClient  *http.Client
+	Now         func() time.Time
+	Stderr      io.Writer
+	Log         *slog.Logger
+	Counter     *githubrate.Counter
+	TellRefusal func(context.Context, *fault.Error)
 }
 
 // Manager caches installation tokens by App and owner, and bot identities by App id. An App
@@ -227,11 +239,12 @@ type Manager struct {
 	client  *http.Client
 	// noRedirect is client following no redirect, so a 3xx is the answer the caller reads
 	// (InstalledUnder).
-	noRedirect *http.Client
-	now        func() time.Time
-	stderr     io.Writer
-	log        *slog.Logger
-	counter    *githubrate.Counter
+	noRedirect  *http.Client
+	now         func() time.Time
+	stderr      io.Writer
+	log         *slog.Logger
+	counter     *githubrate.Counter
+	tellRefusal func(context.Context, *fault.Error)
 
 	mu                sync.Mutex
 	leases            map[scope]Lease
@@ -352,6 +365,7 @@ func New(apps config.GitHubApps, options Options) *Manager {
 		stderr:               stderr,
 		log:                  log,
 		counter:              options.Counter,
+		tellRefusal:          options.TellRefusal,
 		leases:               map[scope]Lease{},
 		pending:              map[scope]*pendingLease{},
 		installations:        map[AppRole]map[string]string{},
@@ -1037,7 +1051,7 @@ func (m *Manager) listInstallations(ctx context.Context, jwt string) (listed []L
 			return nil, "", &TransientError{Err: fmt.Errorf("GitHub App installation discovery: %w", err)}
 		}
 		if fault.GitHub(fault.GitHubREST, response.StatusCode, nil, "") != fault.NoFault {
-			return nil, "", m.transient(response, refusalBody(response), fmt.Errorf("GitHub App installation discovery failed (%d)", response.StatusCode))
+			return nil, "", m.transient(fault.GitHubApp, response, refusalBody(response), fmt.Errorf("GitHub App installation discovery failed (%d)", response.StatusCode))
 		}
 		body, err := readBody(response, "GitHub App installation discovery", responseBound)
 		if err != nil {
@@ -1165,7 +1179,7 @@ func (m *Manager) botIdentity(ctx context.Context, login, installationToken stri
 		return GitIdentity{}, &TransientError{Err: fmt.Errorf("GitHub App bot identity lookup: %w", err)}
 	}
 	if fault.GitHub(fault.GitHubREST, response.StatusCode, nil, "") != fault.NoFault {
-		return GitIdentity{}, m.transient(response, refusalBody(response), fmt.Errorf("GitHub App bot identity lookup failed (%d)", response.StatusCode))
+		return GitIdentity{}, m.transient(fault.GitHubApp, response, refusalBody(response), fmt.Errorf("GitHub App bot identity lookup failed (%d)", response.StatusCode))
 	}
 	body, err := readBody(response, "GitHub App bot identity lookup", responseBound)
 	if err != nil {
@@ -1200,7 +1214,7 @@ func (m *Manager) appSlug(ctx context.Context, jwt string) (string, error) {
 		return "", &TransientError{Err: fmt.Errorf("GitHub App identity lookup: %w", err)}
 	}
 	if fault.GitHub(fault.GitHubREST, response.StatusCode, nil, "") != fault.NoFault {
-		return "", m.transient(response, refusalBody(response), fmt.Errorf("GitHub App identity lookup failed (%d)", response.StatusCode))
+		return "", m.transient(fault.GitHubApp, response, refusalBody(response), fmt.Errorf("GitHub App identity lookup failed (%d)", response.StatusCode))
 	}
 	body, err := readBody(response, "GitHub App identity lookup", responseBound)
 	if err != nil {

@@ -630,7 +630,7 @@ func (m *Manager) viewerLogin(ctx context.Context, role AppRole, token string) (
 		return "", &TransientError{Err: fmt.Errorf("read %s: %w", what, err)}
 	}
 	if fault.GitHub(fault.GitHubREST, response.StatusCode, nil, "") != fault.NoFault {
-		return "", m.transient(response, refusalBody(response), fmt.Errorf("read %s failed (%d)", what, response.StatusCode))
+		return "", m.transient(fault.GitHubApp, response, refusalBody(response), fmt.Errorf("read %s failed (%d)", what, response.StatusCode))
 	}
 	body, err := readBody(response, "read "+what, responseBound)
 	if err != nil {
@@ -662,7 +662,7 @@ func (m *Manager) checkAppID(ctx context.Context, role AppRole, slug, appID, tok
 		return &TransientError{Err: fmt.Errorf("read %s: %w", what, err)}
 	}
 	if fault.GitHub(fault.GitHubREST, response.StatusCode, nil, "") != fault.NoFault {
-		return m.transient(response, refusalBody(response), fmt.Errorf("read %s failed (%d)", what, response.StatusCode))
+		return m.transient(fault.GitHubApp, response, refusalBody(response), fmt.Errorf("read %s failed (%d)", what, response.StatusCode))
 	}
 	body, err := readBody(response, "read "+what, responseBound)
 	if err != nil {
@@ -743,7 +743,7 @@ func (m *Manager) listInstallation(ctx context.Context, role AppRole, repo ghrep
 			return false, true, m.answered(response, refusalBody(response), fmt.Errorf("%s failed (401)", what))
 		}
 		if fault.GitHub(fault.GitHubREST, response.StatusCode, nil, "") != fault.NoFault {
-			return false, false, m.transient(response, refusalBody(response), fmt.Errorf("%s failed (%d)", what, response.StatusCode))
+			return false, false, m.transient(fault.GitHubInstallationRepositories, response, refusalBody(response), fmt.Errorf("%s failed (%d)", what, response.StatusCode))
 		}
 		body, err := readBody(response, what, responseBound)
 		if err != nil {

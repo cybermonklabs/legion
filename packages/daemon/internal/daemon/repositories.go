@@ -1365,7 +1365,7 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 	names := slices.Sorted(maps.Keys(repos))
 	attempt, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
 	defer cancel()
-	issues, err := w.dispatch.ListIssues(attempt, w.dispatchProject, nil)
+	issues, err := w.listProjectIssues(attempt)
 	// deferred is each issue of the listing that the pass reads GitHub for and does not record:
 	// unrecorded, in scope, one admission would record (admissionBound), and resolved to a
 	// repository still unread as the pass took its set. An issue admission would not record reads
@@ -3227,7 +3227,7 @@ func (w *workflowRuntime) followListing(ctx context.Context, only map[string]boo
 	if len(issues) == 0 {
 		return nil, nil
 	}
-	listed, err := w.dispatch.ListIssues(reading, w.dispatchProject, nil)
+	listed, err := w.listProjectIssues(reading)
 	if err != nil {
 		return nil, fmt.Errorf("list Dispatch issues for the follow of Dispatch's resolution: %w", err)
 	}

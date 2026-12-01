@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/subtle"
 	"errors"
 	"fmt"
@@ -880,6 +881,11 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 		return true
 	}
 	github := githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(s.githubAPI, repository)}
+	if s.tellRefusal != nil {
+		github = github.WithRefusals(fault.GitHubREST, func(ctx context.Context, failure *fault.Error) {
+			s.tellRefusal(ctx, issue.Key, failure)
+		})
+	}
 	// The owner this asks under is the resolved repository's, and it has to be: the read is the
 	// `head=<owner>:<branch>` query, and GitHub translates no part of it across a transfer, so a
 	// query naming the owner a record was written under answers an empty list on the repository

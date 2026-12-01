@@ -119,7 +119,7 @@ func brokerOperations() []Operation {
 	return []Operation{
 		{BrokerBoundary, BrokerRefusal, Controller, []KnownError{{"4xx except outage, expired pod token or unlisted registrar", Permanent}, {"credential absent, outage, expiry or registrar absent", Transient}}},
 		{BrokerBoundary, BrokerRoute, Controller, []KnownError{{"404 or 405", Gone}}},
-		{BrokerBoundary, BrokerLogin, Log, []KnownError{{"outage", Transient}, {"other non-200 answer", Permanent}}},
+		{BrokerBoundary, BrokerLogin, Controller, []KnownError{{"outage", Transient}, {"other non-200 answer", Permanent}}},
 		{BrokerBoundary, BrokerEnroll, Controller, []KnownError{{"outage or 400 INVALID_ENROLLMENT naming an unknown field", Transient}, {"other non-200/201 answer", Permanent}}},
 		{BrokerBoundary, BrokerRevoke, Controller, []KnownError{{"404", Gone}, {"outage", Transient}, {"other refusal", Permanent}}},
 		{BrokerBoundary, BrokerProof, Log, []KnownError{{"401", Transient}}},
@@ -129,6 +129,6 @@ func brokerOperations() []Operation {
 		{BrokerBoundary, BrokerRateLimit, Log, []KnownError{{"429", Transient}}},
 		{BrokerBoundary, BrokerTokenExpired, Controller, []KnownError{{"POD_TOKEN_EXPIRED", Transient}}},
 		{BrokerBoundary, BrokerRegistrar, Controller, []KnownError{{"403 POD_REGISTRAR_NOT_LISTED", Transient}}},
-		{BrokerBoundary, BrokerTradeOp, Log, []KnownError{{"exchange client reports a permanent refusal", Permanent}}},
+		{BrokerBoundary, BrokerTradeOp, Controller, []KnownError{{"exchange client reports a permanent refusal", Permanent}}},
 	}
 }

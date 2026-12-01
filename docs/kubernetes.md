@@ -2756,6 +2756,7 @@ An earlier release reads no such row, so the rollback needs no statement for tho
 #### Rolling back the release that reports a permanent boundary refusal
 
 This release queues a `boundary_refused` notice to an issue's architect or the project's controller.
+The daemon queues these notices for Dispatch writes and reads, GitHub issue and project operations, and broker operations.
 An earlier release cannot decode a notice of this kind.
 It retries the notice forever, and the notice can fail reads of the project's state.
 Stop the daemon before you run this statement.

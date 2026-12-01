@@ -12,6 +12,7 @@ If a skill disagrees with the code, a command's output or its `--help`, follow t
 line of the skill is wrong.
 
 A `boundary_refused` notice means an outside system permanently refused a project operation.
+The daemon can send this notice for Dispatch project reads, GitHub repository and App operations, or broker operations.
 Use the boundary, operation and code in the notice to find the failed operation in the daemon log.
 Repair its cause before asking the daemon to repeat the operation.
 

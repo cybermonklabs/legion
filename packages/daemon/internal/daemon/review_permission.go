@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -70,11 +69,11 @@ func (w *workflowRuntime) reviewerCanWrite(ctx context.Context, review intake.Pu
 	if review.Author == w.reviewAppLogin {
 		return false, nil
 	}
-	repository, recorded, err := w.reviewedRepository(ctx, review)
+	repository, issue, err := w.reviewedRepository(ctx, review)
 	if err != nil {
 		return false, err
 	}
-	if !recorded {
+	if issue == "" {
 		return false, nil
 	}
 	key := permissionKey{repository: strings.ToLower(repository.String()), login: strings.ToLower(review.Author)}
@@ -84,7 +83,7 @@ func (w *workflowRuntime) reviewerCanWrite(ctx context.Context, review intake.Pu
 	if left := w.rateLimitLeft(); left > 0 {
 		return false, rateLimitRefusal(left, fmt.Sprintf("read %s's permission on %s", review.Author, repository.String()))
 	}
-	canWrite, err := w.readPermission(ctx, repository, review.Author)
+	canWrite, err := w.readPermission(ctx, repository, issue, review.Author)
 	if err != nil {
 		return false, err
 	}
@@ -94,34 +93,31 @@ func (w *workflowRuntime) reviewerCanWrite(ctx context.Context, review intake.Pu
 	return canWrite, nil
 }
 
-// reviewedRepository says whether the pull request review is on is recorded, and parses its
-// repository, the one lookup reviewerCanWrite and reviewBody both need before either reads
-// GitHub. Whether it is recorded is all either reads of the record, so it asks that alone
-// (record.PullRequestRecorded, PullRequestByNumber's lookup), in one read-only transaction for
-// every name it asks under. It asks under the name the review carries and then, when that finds
-// nothing, under the other name of the pair that names it (ghrepo.Under, repositories.renames): a
-// pull request already open when its repository was transferred is recorded under the name it
-// moved from, while the review names the one it moved to. A review on a pull request neither name
-// finds answers recorded=false, which both callers take as nothing left to do: the workflow drops
-// such a review unread, so no check of it is ever read.
-func (w *workflowRuntime) reviewedRepository(ctx context.Context, review intake.PullRequestReview) (repository ghrepo.Repository, recorded bool, err error) {
+// reviewedRepository finds the pull request's owning issue and parses its repository.
+// It reads the recorded row under the review's name and then under its configured
+// alternate name: a transferred pull request keeps the name it opened under.
+// A review neither name finds needs no GitHub read.
+func (w *workflowRuntime) reviewedRepository(ctx context.Context, review intake.PullRequestReview) (repository ghrepo.Repository, issue string, err error) {
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		recorded, err = ghrepo.Under(w.repositories.renames, review.Repo, func(name string) (bool, error) {
-			return record.PullRequestRecorded(ctx, tx, name, review.Number)
+		issue, err = ghrepo.Under(w.repositories.renames, review.Repo, func(name string) (string, error) {
+			pr, err := w.records.PullRequestRowByNumber(ctx, tx, name, review.Number)
+			if err != nil || pr == nil {
+				return "", err
+			}
+			return pr.Issue, nil
 		})
 		return err
 	}); err != nil {
-		return ghrepo.Repository{}, false, fmt.Errorf("read the record of pull request %s#%d: %w", review.Repo, review.Number, err)
+		return ghrepo.Repository{}, "", fmt.Errorf("read the record of pull request %s#%d: %w", review.Repo, review.Number, err)
 	}
-	if !recorded {
-		return ghrepo.Repository{}, false, nil
+	if issue == "" {
+		return ghrepo.Repository{}, "", nil
 	}
 	repository, err = ghrepo.Parse("the review's repository", review.Repo)
 	if err != nil {
-		return ghrepo.Repository{}, false, err
+		return ghrepo.Repository{}, "", err
 	}
-	return repository, true, nil
+	return repository, issue, nil
 }
 
 // rateLimitRefusal is the intake.RetryLater a read answers when GitHub's rate limit already
@@ -201,7 +197,7 @@ func (w *workflowRuntime) reviewAppClient(ctx context.Context, repository ghrepo
 }
 
 // readPermission reads login's permission on repository from GitHub, as reviewerCanWrite says.
-func (w *workflowRuntime) readPermission(ctx context.Context, repository ghrepo.Repository, login string) (bool, error) {
+func (w *workflowRuntime) readPermission(ctx context.Context, repository ghrepo.Repository, issue, login string) (bool, error) {
 	ctx = githubrate.WithCaller(ctx, callerReviewPermission)
 	// The mint and every call below are made on the repository GitHub holds this one under now,
 	// so repository is that one from here on and each log line and refusal names what was read.
@@ -230,12 +226,14 @@ func (w *workflowRuntime) readPermission(ctx context.Context, repository ghrepo.
 			return false, &intake.RetryLater{After: refused.RetryAfter,
 				Err: fmt.Errorf("read %s's permission on %s: GitHub's rate limit, retry in %s: %w", login, repository.String(), refused.RetryAfter, err)}
 		}
-		switch fault.GitHub(fault.GitHubReviewPermission, refused.Status, nil, "") {
+		failure := refused.Fault(fault.GitHubReviewPermission)
+		switch failure.Class {
 		case fault.Gone:
 			w.log.Info("workflow: GitHub gives the review's author no write access to the repository",
 				"repo", repository.String(), "login", login, "status", refused.Status)
 			return false, nil
 		case fault.Permanent:
+			w.tellRefusal(ctx, issue, failure)
 			w.log.Error("workflow: GitHub refuses the review App's installation a review author's repository permission, so the review decides nothing; while the installation may not read the repository's collaborators, no review but the review App's decides a round",
 				"app", appauth.Review, "bot", lease.Identity.Name, "installation_owner", repository.Owner(), "repo", repository.String(), "login", login, "status", refused.Status, "body", refused.Body)
 			return false, nil

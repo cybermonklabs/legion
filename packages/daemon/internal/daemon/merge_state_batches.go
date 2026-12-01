@@ -594,6 +594,9 @@ func (w *workflowRuntime) readChunk(ctx context.Context, key string, repo ghrepo
 		return chunkOutcome{failed: true, unminted: true}
 	}
 	if err != nil {
+		for _, read := range part {
+			w.tellGitHubRefusal(ctx, read.issue, err)
+		}
 		after, _ := githubrest.RetryAfter(err)
 		w.log.Warn("github: read the merge state of the open pull requests on a base whose reads were asked for; their records stand as they were, and they are read again",
 			"repo", repo.String(), "base", base, "asked", numbers, "timedOut", got.timedOut, "retryAfter", after, "error", err)

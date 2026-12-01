@@ -171,11 +171,11 @@ func githubOperations() []Operation {
 	ordinary := []KnownError{{"outage or rate limit", Transient}, {"other non-2xx answer", Permanent}}
 	return []Operation{
 		{GitHubBoundary, GitHubREST, Architect, ordinary},
-		{GitHubBoundary, GitHubApp, Log, ordinary},
-		{GitHubBoundary, GitHubExchange, Log, []KnownError{{"404", Gone}, {"422 carrying a rate limit", Transient}, {"422 refusing a permissions grant", CallerFault}, {"outage", Transient}, {"other refusal", Permanent}}},
-		{GitHubBoundary, GitHubInstallation, Log, append([]KnownError{{"404", Gone}}, ordinary...)},
-		{GitHubBoundary, GitHubOwnInstallation, Log, append([]KnownError{{"404 or 3xx", Gone}}, ordinary...)},
-		{GitHubBoundary, GitHubInstallationRepositories, Log, append([]KnownError{{"401", CallerFault}}, ordinary...)},
+		{GitHubBoundary, GitHubApp, Controller, ordinary},
+		{GitHubBoundary, GitHubExchange, Controller, []KnownError{{"404", Gone}, {"422 carrying a rate limit", Transient}, {"422 refusing a permissions grant", CallerFault}, {"outage", Transient}, {"other refusal", Permanent}}},
+		{GitHubBoundary, GitHubInstallation, Controller, append([]KnownError{{"404", Gone}}, ordinary...)},
+		{GitHubBoundary, GitHubOwnInstallation, Controller, append([]KnownError{{"404 or 3xx", Gone}}, ordinary...)},
+		{GitHubBoundary, GitHubInstallationRepositories, Controller, append([]KnownError{{"401", CallerFault}}, ordinary...)},
 		{GitHubBoundary, GitHubRepository, Controller, append([]KnownError{{"404", Gone}}, ordinary...)},
 		{GitHubBoundary, GitHubRateLimit, Controller, []KnownError{{"429 or 403 with rate limit signals", Transient}}},
 		{GitHubBoundary, GitHubRepositoryLimit, Controller, []KnownError{{"403 naming the primary rate limit", Transient}}},

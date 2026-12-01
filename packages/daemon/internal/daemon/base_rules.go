@@ -79,7 +79,7 @@ type githubBranch struct {
 // on it reads them, so GitHub's 304, which costs the installation's rate limit nothing, answers
 // most of them with the rules read before.
 func (w *workflowRuntime) readBaseRules(ctx context.Context, github githubrest.Client, pr record.PullRequest, base string) record.BaseRules {
-	rules := baseRules(ctx, github.WithETags(w.etags), base)
+	rules := baseRules(ctx, github.WithETags(w.etags).WithRefusals(fault.GitHubBaseRules, w.boundaryRefusals(pr.Issue)), base)
 	attributes := []any{"repo", pr.Repo, "pullRequest", pr.Number, "base", base,
 		"required", rules.Required, "strict", rules.Strict, "unread", rules.Unread}
 	if rules.Unread != "" {

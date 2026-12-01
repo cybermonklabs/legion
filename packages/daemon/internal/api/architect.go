@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -1076,6 +1077,9 @@ func (s *server) cachedIssueReader(operation string) issueReader {
 func (s *server) listedIssues(ctx context.Context) (map[string]dispatch.IssueSummary, error) {
 	summaries, err := s.dispatch.ListIssues(ctx, s.dispatchProject, nil)
 	if err != nil {
+		if s.tellRefusal != nil {
+			s.tellRefusal(ctx, s.dispatchProject, fault.Dispatch(fault.DispatchReach, err))
+		}
 		return nil, err
 	}
 	listed := make(map[string]dispatch.IssueSummary, len(summaries))

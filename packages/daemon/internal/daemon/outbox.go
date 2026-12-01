@@ -5924,6 +5924,9 @@ func (r *outbox) createBranch(ctx context.Context, issue record.Issue) error {
 	if err != nil {
 		return fmt.Errorf("mint the implement App token for %s: %w", repo, err)
 	}
+	github = github.WithRefusals(fault.GitHubBranchCreate, func(ctx context.Context, failure *fault.Error) {
+		writeBoundaryRefused(ctx, r.pool, r.records, r.log, issue.Key, failure)
+	})
 	return ghbranch.Create(ctx, github, repo, workspace.Bookmark(issue.Key), issue.DefaultBranch, r.privateNameRules)
 }
 

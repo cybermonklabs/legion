@@ -3930,6 +3930,7 @@ func designReview(decision DecisionKind) bool {
 // `boundary_refused` tells an architect that a boundary permanently refused an operation of its
 // issue. The controller's form is a project operation. The daemon's tellBoundaryRefused records
 // each target, boundary, operation and code once, in the same transaction as the notice.
+// writeBoundaryRefused uses that writer in its own transaction for a refusal outside settlement.
 var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "worker-silent", WorkerBackgroundStalledNotice, "held",
 	"pr-blocked", "pr-merged", "pr-closed-unmerged", "pull-request-missing", "message-refused",

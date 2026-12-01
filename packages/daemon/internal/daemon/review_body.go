@@ -38,11 +38,11 @@ func (w *workflowRuntime) reviewBody(ctx context.Context, review intake.PullRequ
 	if review.Author != w.reviewAppLogin {
 		return review.Body, nil
 	}
-	repository, recorded, err := w.reviewedRepository(ctx, review)
+	repository, issue, err := w.reviewedRepository(ctx, review)
 	if err != nil {
 		return "", err
 	}
-	if !recorded {
+	if issue == "" {
 		return review.Body, nil
 	}
 	if left := w.rateLimitLeft(); left > 0 {
@@ -67,8 +67,12 @@ func (w *workflowRuntime) reviewBody(ctx context.Context, review intake.PullRequ
 			return "", &intake.RetryLater{After: refused.RetryAfter,
 				Err: fmt.Errorf("read review %d's body on %s#%d: GitHub's rate limit, retry in %s: %w", review.ID, repository.String(), review.Number, refused.RetryAfter, err)}
 		}
-		if errors.As(err, &refused) && fault.GitHub(fault.GitHubReviewBody, refused.Status, nil, "") == fault.CallerFault {
-			return "", w.tokenRefused(repository, lease, fmt.Errorf("read review %d's body on %s#%d: %w", review.ID, repository.String(), review.Number, err))
+		if errors.As(err, &refused) {
+			failure := refused.Fault(fault.GitHubReviewBody)
+			if failure.Class == fault.CallerFault {
+				return "", w.tokenRefused(repository, lease, fmt.Errorf("read review %d's body on %s#%d: %w", review.ID, repository.String(), review.Number, err))
+			}
+			w.tellRefusal(ctx, issue, failure)
 		}
 		return "", fmt.Errorf("read review %d's body on %s#%d: %w", review.ID, repository.String(), review.Number, err)
 	}

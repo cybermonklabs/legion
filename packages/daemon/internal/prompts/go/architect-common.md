@@ -132,6 +132,7 @@ A `hook-prompt-undelivered` notice is a hook's prompt to a role of an issue of y
 A `claim-write-refused` notice is a write of a claim of your tree that the daemon's store refused for good: the store judged the row the daemon held, so the same write would be refused again. Its reason names the claim's role and generation, the store call, the state the store holds and the state the daemon tried to write, the SQLSTATE and the constraint. The daemon kept none of that decision. It put the claim back to the row the store holds, and it asks the agent for its state before it sends the agent anything. The controller is told too, and files the refusal as a defect of the daemon. Act only when the role stays stuck for more than one probe interval. Then send the claim and the notice to the controller, in a Dispatch comment on the claim's issue that mentions the controller's role, as `skill://legion-architect/references/operations.md`, "An agent of your tree that needs an action", says.
 
 A `boundary_refused` notice means an outside system permanently refused an operation for your issue.
+The daemon can send this notice for Dispatch outbox writes and catch-up reads, or for GitHub issue operations.
 The notice gives the boundary, operation, class and code.
 Check which effect did not occur before you continue.
 Tell the controller if the repair is outside your tree's authority.
