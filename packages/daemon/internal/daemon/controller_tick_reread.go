@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -57,7 +56,7 @@ func (w *workflowRuntime) waitedOn(ctx context.Context) ([]string, []string, err
 	var keys, parents []string
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		keys, parents, err = blockers.WaitedOn(ctx, tx, w.records, w.dispatchProject, w.gatedSteps, record.MainRule, w.clockNow())
+		keys, parents, err = blockers.WaitedOn(ctx, tx, w.records, w.dispatchProject, w.gatedSteps, w.clockNow())
 		return err
 	})
 	return keys, parents, err

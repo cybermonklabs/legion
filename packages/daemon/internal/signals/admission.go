@@ -1,6 +1,9 @@
 package signals
 
-import "time"
+import (
+	"slices"
+	"time"
+)
 
 // The pure half of admission by signals: what a pass reads of the signals (Snapshot), the kind of
 // pass that reads it (PassKind), the mode it admits in (Mode), and what the rule decides for one
@@ -191,12 +194,8 @@ type Crossing struct {
 // Earliest is the earliest of crossings, the first of them among crossings at one moment, and
 // whether there is one: the project's deadline.
 func Earliest(crossings []Crossing) (Crossing, bool) {
-	var first Crossing
-	found := false
-	for _, crossing := range crossings {
-		if !found || crossing.At.Before(first.At) {
-			first, found = crossing, true
-		}
+	if len(crossings) == 0 {
+		return Crossing{}, false
 	}
-	return first, found
+	return slices.MinFunc(crossings, func(a, b Crossing) int { return a.At.Compare(b.At) }), true
 }

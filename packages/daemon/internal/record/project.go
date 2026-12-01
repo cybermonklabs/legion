@@ -731,7 +731,7 @@ func (f LineFacts) KeepsSlot(issue Issue) bool {
 // and it keeps a slot where it stands (KeepsSlot). The release (admit's releaseSlots) and the
 // line (Waiting) both ask it, so no pass offers a slot to an issue the release would free.
 func (f LineFacts) NeedsSlot(issue, root Issue, live bool) bool {
-	return live && !root.Lingers() && f.KeepsSlot(issue)
+	return f.Rule.NeedsSlot(issue, root, live)
 }
 
 // InSlotlessPhase is the complement of KeepsSlot over the working phases
@@ -1313,8 +1313,9 @@ func AtWork(issue Issue, gate TreeGate) bool {
 //
 // It is the daemon's own rule's half (MainRule.KeepsSlot). The readers inside the admission pass,
 // the engine and the projection ask the rule they were given (LineFacts.KeepsSlot,
-// SlotRule.KeepsSlot), and nothing outside the tests calls this; it stays because it is the name
-// the repository's comments and two migration headers state the rule under
+// SlotRule.KeepsSlot). It is read outside any pass where the daemon's own rule is what is meant:
+// api's restartedIssue reads it of an issue a claim start restarts. It is also the name the
+// repository's comments and two migration headers state the rule under
 // (20261109060737_drop_awaiting_slot_notice, 20261110233602_past_review_starts_unmarked), so the
 // rule they name is still stated where they point.
 func KeepsSlot(issue Issue) bool {

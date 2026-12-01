@@ -25,16 +25,16 @@ const ReadFanout = 25
 // deciders themselves make, read rather than remade (Blocked), over every root on the waiting line
 // (record.Waiting), every recorded child a blocker holds at phase.Admitted, every open Dispatch
 // child holding a parent's own first phase (record.ChildWaitsOf), and every open child a parent
-// waiting in awaiting_children waits on (ChildRows), judged under rule with the deployment's gated
-// steps. A candidate the rule exempts is read for nothing, as promotion admits it whatever its
-// links say and nothing consults the answer (Exempt), and the keys come out in that judgement's
-// own order, by the issue waiting on them. Then come the open children of every other started
-// parent (record.LineFacts.StartedParentWaits), which the admission pass moves into
-// awaiting_children or leaves where it stands from the same judgement, and of every parent held
-// before its retro (record.RetroHolds.Open, in record.LineFacts.RetroHolds), whose retro the
-// admission pass starts once none of them is open (admit's childrenWaits). Both kinds of parent
-// are sorted together by key, and each parent's open children are added in that order, a key
-// already added keeping the place it took first.
+// waiting in awaiting_children waits on (ChildRows), judged under the daemon's own rule
+// (record.ReadLineFacts) with the deployment's gated steps. A candidate the rule exempts is read
+// for nothing, as promotion admits it whatever its links say and nothing consults the answer
+// (Exempt), and the keys come out in that judgement's own order, by the issue waiting on them.
+// Then come the open children of every other started parent (record.LineFacts.StartedParentWaits),
+// which the admission pass moves into awaiting_children or leaves where it stands from the same
+// judgement, and of every parent held before its retro (record.RetroHolds.Open, in
+// record.LineFacts.RetroHolds), whose retro the admission pass starts once none of them is open
+// (admit's childrenWaits). Both kinds of parent are sorted together by key, and each parent's open
+// children are added in that order, a key already added keeping the place it took first.
 //
 // An open child is in the set because the tick's re-read is what writes its row of the copy
 // again: a reading of all five values, each of which replaces the one an older reading wrote. A
@@ -55,7 +55,7 @@ const ReadFanout = 25
 // It is the one selection of what a tick re-reads, which the daemon's tick (internal/daemon's
 // waitedOn) calls. The judgement drops the held rows, so now decides nothing here; it is the
 // caller's own clock.
-func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep, rule record.SlotRule,
+func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep,
 	now time.Time,
 ) (keys, parents []string, err error) {
 	issues, err := store.LiveIssues(ctx, tx, project)
@@ -66,7 +66,7 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 	if err != nil {
 		return nil, nil, fmt.Errorf("list the admission slots: %w", err)
 	}
-	facts, err := record.ReadLineFactsUnder(ctx, tx, store, project, issues, steps, rule)
+	facts, err := record.ReadLineFacts(ctx, tx, store, project, issues, steps)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -34,14 +34,14 @@ const AwaitingChildrenNoticeKind = record.NoticeKind("awaiting-children")
 // one, and the parent stands in none (dispatch://INFRA-3320 R11).
 const waitingOnChildren = "WAITING_ON_CHILDREN"
 
-// ParentWaitsLine and ParentReturnsLine are the lines the engine writes once its fact commits at
+// parentWaitsLine and parentReturnsLine are the lines the engine writes once its fact commits at
 // each move of a parent into awaiting_children (awaitChildren: its issue, its tree, the phase it
 // left, the start it holds and its open children) and at each return out of it
 // (ReturnFromChildren: its issue, its tree, the start it held, the phase it goes back to and
 // whether its pull request merged during the wait).
 const (
-	ParentWaitsLine   = "workflow: a parent waits on its open children"
-	ParentReturnsLine = "workflow: a parent's open children are finished, so it goes back to the step its return takes"
+	parentWaitsLine   = "workflow: a parent waits on its open children"
+	parentReturnsLine = "workflow: a parent's open children are finished, so it goes back to the step its return takes"
 )
 
 // childrenHold is one move of a parent into awaiting_children (Engine.awaitChildren): the start
@@ -197,7 +197,7 @@ func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issu
 			dropped = &record.DroppedMergeForward{Head: asked.Head, Base: asked.Base, Role: asked.Asked()}
 		}
 	}
-	e.logOnCommit(ctx, ParentWaitsLine, "issue", issue.Key, "tree", issue.Tree,
+	e.logOnCommit(ctx, parentWaitsLine, "issue", issue.Key, "tree", issue.Tree,
 		"from", from, "holds", hold.Start, "children", openChildNames(hold.Open))
 	if err := e.notice(ctx, tx, issue.Key, awaitingChildrenNotice(issue.Key, from, hold)); err != nil {
 		return err
@@ -674,7 +674,7 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 		return err
 	}
-	e.logOnCommit(ctx, ParentReturnsLine, "issue", issue.Key,
+	e.logOnCommit(ctx, parentReturnsLine, "issue", issue.Key,
 		"tree", issue.Tree, "held", held.Start, "to", back.Phase, "merged", merged)
 	if err := e.clearHandoff(ctx, tx, issue.Key, role); err != nil {
 		return err

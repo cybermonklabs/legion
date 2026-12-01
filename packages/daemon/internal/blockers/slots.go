@@ -73,7 +73,7 @@ type SlotsInputs struct {
 // SlotsReading is the project's slots reading (record.SlotsReadingOf) over what in holds, and
 // each holder by its key, with the state it is in and the time it entered it: the reading the
 // state serves as `admission.slots` and the tick notice carries as `slots`, and the state and time
-// each holder's `slot` carries. Each holder is read by SlotHolderState, so the two callers read
+// each holder's `slot` carries. Each holder is read by slotHolderState, so the two callers read
 // one holder alike, and is placed against the first issue that waits for a slot in the line's own
 // order by the priority that would place it in the line (record.PriorityOf, as Waiting places an
 // entry) and by its tree root's rank, both read off the one record of its tree root: the records'
@@ -109,7 +109,7 @@ func SlotsReading(in SlotsInputs) (record.SlotsReading, map[string]record.SlotHo
 		if !own {
 			continue
 		}
-		state, since := SlotHolderState(issue, slot, claimsOf[issue.Key], stranded, in.Rows, in.Facts)
+		state, since := slotHolderState(issue, slot, claimsOf[issue.Key], stranded, in.Rows, in.Facts)
 		root := rootOf(issue)
 		holder := record.SlotHolder{Issue: issue, Priority: record.PriorityOf(issue, root),
 			RootRank: root.Rank, State: state, Since: since}
@@ -139,13 +139,13 @@ func SlotsReading(in SlotsInputs) (record.SlotsReading, map[string]record.SlotHo
 	return record.SlotsReadingOf(in.Cap, holders, members, waitingParents), byHolder
 }
 
-// SlotHolderState is the state issue, holding slot, stands in as the slots reading reads a holder,
+// slotHolderState is the state issue, holding slot, stands in as the slots reading reads a holder,
 // and the time it entered it (record.HolderStateOf), from the facts gathered here: its claims
 // (claims, its issue's own, record.HolderClaimFacts, with the tokens nothing will wake in
 // stranded), the start it is owed (record.LineFacts.Owed), its hold, its root's wait on a person
 // that nobody has answered, and the waits it keeps its slot through (KeptWaits, over rows and
 // facts). The slots reading reads each holder by it.
-func SlotHolderState(issue record.Issue, slot record.Slot, claims []record.HolderClaim, stranded map[claim.Token]bool,
+func slotHolderState(issue record.Issue, slot record.Slot, claims []record.HolderClaim, stranded map[claim.Token]bool,
 	rows map[string]Row, facts record.LineFacts,
 ) (record.HolderState, *time.Time) {
 	holder := record.HolderFacts{Issue: issue, AdmittedAt: slot.AdmittedAt, WaitSince: slot.WaitsSince}

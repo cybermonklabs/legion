@@ -267,12 +267,12 @@ func (e *Engine) now() time.Time { return e.cfg.Clock().UTC() }
 // of each start and the pass's judgement read one rule.
 func (e *Engine) SlotRule() record.SlotRule { return e.cfg.SlotRule }
 
-// PhaseHeldLine is the line the engine writes once its fact commits at a failed claim's move into
+// phaseHeldLine is the line the engine writes once its fact commits at a failed claim's move into
 // held (claimFailed) and at each escalation of a hold (retryOrEscalate), naming the issue, its
 // tree, the phase it was held from, the role and the reason. The other two moves into held write
 // lines of their own: the stop of a task `workflow: a task is stopped` (stopTask), and a parent's
 // hold before its retro `workflow: a parent is held before its retro` (holdBeforeRetro).
-const PhaseHeldLine = "workflow: a phase is held"
+const phaseHeldLine = "workflow: a phase is held"
 
 // ExperimentSource is the random source every `random` experiment is drawn with
 // (Config.ExperimentSource): this engine's draw of each child it records, and admission's of each
@@ -673,21 +673,21 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 		}
 		return e.restartTask(ctx, tx, released, w, restartReason)
 	}
-	ended, err := e.retryPhase(ctx, tx, released, issue.Hold.From, ReleaseReason, false)
+	ended, err := e.retryPhase(ctx, tx, released, issue.Hold.From, releaseReason, false)
 	if err != nil {
 		return err
 	}
 	return e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(PhaseStatus(ended), fact.Status, ""))
 }
 
-// ReleaseReason is the daemon's own reason for that release, which the restarted role's task and
+// releaseReason is the daemon's own reason for that release, which the restarted role's task and
 // the log line of the release both carry: it names the status write that made it, since no caller
 // of the status route names a reason of its own (R7).
-const ReleaseReason = "the issue was set to todo while its phase was held"
+const releaseReason = "the issue was set to todo while its phase was held"
 
-// OperatorRetryReason is the reason of the operator's retry of a phase (restartPhase), which the
+// operatorRetryReason is the reason of the operator's retry of a phase (restartPhase), which the
 // restarted role's task and the log line of the retry carry.
-const OperatorRetryReason = "the operator retried this phase's worker"
+const operatorRetryReason = "the operator retried this phase's worker"
 
 // restartReason is the daemon's own reason for a todo's end of a stopped task's stop, which the task
 // of its first step's worker and the log line of the restart carry, for the same reason, and the log
@@ -1520,11 +1520,11 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if err := e.holdBegan(ctx, tx, issue.Key, from); err != nil {
 		return intake.Result{}, err
 	}
-	// The hold's beginning is a line of its own once the fact commits, so a window of the daemon's
-	// log read later says when the phase stopped and why: the cause the failed claim names, or
+	// The hold's beginning is a line of its own once the fact commits, so the daemon's log says
+	// when the phase stopped and why: the cause the failed claim names, or
 	// unrecorded for a fact that names none (noticeFailure), which a phase changed line does not
 	// carry.
-	e.logOnCommit(ctx, PhaseHeldLine, "issue", issue.Key, "tree", issue.Tree, "from", from,
+	e.logOnCommit(ctx, phaseHeldLine, "issue", issue.Key, "tree", issue.Tree, "from", from,
 		"role", fact.Role, "reason", cmp.Or(string(fact.Cause), string(supervise.CauseUnrecorded)))
 	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "held", Role: fact.Role, Phase: from,
 		Failure: failure}); err != nil {
@@ -2479,7 +2479,7 @@ func (e *Engine) retryOrEscalate(ctx context.Context, tx pgx.Tx, fact intake.Ret
 		// (claimFailed): it is the moment the hold became the controller's to act on. The role is
 		// the held phase's, as the held notice names it (HeldNotice).
 		held := HeldNotice(*issue)
-		e.logOnCommit(ctx, PhaseHeldLine, "issue", issue.Key, "tree", issue.Tree, "from", held.Phase,
+		e.logOnCommit(ctx, phaseHeldLine, "issue", issue.Key, "tree", issue.Tree, "from", held.Phase,
 			"role", held.Role, "reason", held.Reason)
 		// The architect's own words where it named any, beside the cause the hold already names:
 		// the controller must act on this hold, and why the architect escalated it is what it
@@ -2530,7 +2530,7 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 	if lingers {
 		return refusedLingering(*issue, fmt.Sprintf("the operator's restart of the %s", fact.Role)), nil
 	}
-	_, err = e.retryPhase(ctx, tx, *issue, working, OperatorRetryReason, fact.FreshSession)
+	_, err = e.retryPhase(ctx, tx, *issue, working, operatorRetryReason, fact.FreshSession)
 	return intake.Result{}, err
 }
 
