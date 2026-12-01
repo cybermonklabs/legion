@@ -18,7 +18,8 @@ const nonEmptyString = z.string().min(1);
  * roles' contract entry), a name of the step grammar but the controller's and the names an issue
  * pod uses for itself (`isStepRole`). */
 export const legionStepRole = z.string().refine(isStepRole, {
-  message: "a role of the step grammar, ^[a-z][a-z0-9-]{0,31}$, and not the controller or a name an issue pod uses for itself",
+  message:
+    "a role of the step grammar, ^[a-z][a-z0-9-]{0,31}$, and not the controller or a name an issue pod uses for itself",
 });
 
 /** `api.ClaimRequest`, what either of the two recoveries names: the agent on `role` of
