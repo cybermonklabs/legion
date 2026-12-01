@@ -585,12 +585,18 @@ func TestARegistrationsOwnRepairGivesBackTheTopicAnotherListenersRestoreLeftOut(
 // record of the session and before the repair reads the bucket again (beforeRepairPlan,
 // repairRegistered). That is where the entry write of a registration made on another listener
 // lands, and giving such a session its consumer back is what the repair is for. It runs once,
-// so a repair that passes twice writes once, and the hook is off when the case ends.
+// so a repair that passes twice writes once, and the hook is off when the case ends. The cleanup
+// that sets it back waits first for m's consumer deletes (awaitConsumerDeletes): one a
+// deregistration started reads the hook on a goroutine of its own, and a cleanup registered with
+// the rig would run after this one.
 func raceTheDeleteWithARegistration(t *testing.T, m *sessionDelivery, write func()) {
 	t.Helper()
 	var registered sync.Once
 	m.beforeRepairPlan = func() { registered.Do(write) }
-	t.Cleanup(func() { m.beforeRepairPlan = nil })
+	t.Cleanup(func() {
+		awaitConsumerDeletes(t, m, "beforeRepairPlan is set back")
+		m.beforeRepairPlan = nil
+	})
 }
 
 // awaitLockWaitOrDone holds the test's interleaving until the second caller queues on the lock

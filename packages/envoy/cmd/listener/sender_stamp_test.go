@@ -172,7 +172,7 @@ func TestTheSenderStampReadsTheInterestRecordBeforeTheSessionEntry(t *testing.T)
 	if _, err := sessions.Get(sender); !errors.Is(err, nats.ErrKeyNotFound) {
 		t.Fatalf("the listener's session cache answers %s with %v: its entry read would not go to the bucket", sender, err)
 	}
-	stallSessionReads(t, sessions)
+	stallSessionReads(t, nil, sessions)
 
 	started := time.Now()
 	stamp := senderStamp(context.Background(), registry, sessions, sender)
@@ -324,7 +324,7 @@ func TestASenderStampLogsAtWarnTheReadThroughThatDidNotAnswer(t *testing.T) {
 		uncachedEntry(t, titleFailed)
 		failure := errors.New("the session bucket's read failed")
 		sessions.StopWatch()
-		swapSessionBucket(t, sessions, func(kv nats.KeyValue) nats.KeyValue {
+		swapSessionBucket(t, nil, sessions, func(kv nats.KeyValue) nats.KeyValue {
 			return bucketThatFails{KeyValue: kv, err: failure}
 		})
 		stamp := senderStamp(context.Background(), registry, sessions, titleFailed)

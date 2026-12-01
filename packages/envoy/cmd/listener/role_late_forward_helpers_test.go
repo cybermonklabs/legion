@@ -81,6 +81,7 @@ func (rig *crashRig) depsOn(url, machine string) *listenerDeps {
 		rig.t.Fatalf("open listener %s's session delivery: %v", machine, err)
 	}
 	rig.t.Cleanup(delivery.close)
+	awaitConsumerDeletesAtEnd(rig.t, delivery)
 	cfg.consumerGrant = answeredBy(delivery.holdsConsumerGrant)
 	cfg = wireTestRoleForwarder(rig.t, cfg)
 	return &listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions,

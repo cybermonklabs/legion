@@ -281,7 +281,7 @@ func TestTheRoutesServeAListenerWithNoKnownSessionStore(t *testing.T) {
 		t.Fatal("the deps hold a known-session store, so this test is not the listener without one")
 	}
 	rig.subscribe(t, consumerRegistration("ses_degraded", "e", "notifications.team.deploy-squad"))
-	stopSession(t, rig.mux, "ses_degraded", "")
+	stopSessionAwaitingDelete(t, rig.mux, rig.deps.consumers, "ses_degraded", "")
 }
 
 // A listener whose NATS user may not open the bucket yet carries neither recipient count, as one

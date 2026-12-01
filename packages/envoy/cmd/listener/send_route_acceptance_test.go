@@ -818,7 +818,7 @@ func TestSendRefusesTheBusRatherThanTheSessionWhenTheStoreReadDoesNotAnswer(t *t
 		"source_session": sender,
 	})
 
-	stallSessionReads(t, observer.sessions)
+	stallSessionReads(t, observer.consumers, observer.sessions)
 	unanswered, unansweredRecord, elapsed := send()
 	if unanswered.Code != http.StatusServiceUnavailable {
 		t.Fatalf("a send whose bucket read never answered: status %d, body %s; want 503, since nothing was learned about %s", unanswered.Code, unanswered.Body.String(), target)

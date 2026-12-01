@@ -60,7 +60,7 @@ func TestASessionThatStopsAndResumesTakesItsMessageExactlyOnce(t *testing.T) {
 	// The session shuts down cleanly: its plugin deregisters and its process, and with it the
 	// connection holding its relay subject, goes away.
 	clock.Advance(time.Minute)
-	stopSession(t, rig.mux, sessionID, "")
+	stopSessionAwaitingDelete(t, rig.mux, rig.deps.consumers, sessionID, "")
 	first.close()
 	if _, err := rig.harness.sessions.Get(sessionID); err == nil {
 		t.Fatalf("%s still holds a session entry, so it did not stop", sessionID)

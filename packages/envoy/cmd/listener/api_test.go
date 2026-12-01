@@ -1200,9 +1200,11 @@ func (kv stalledReadKV) NewestFromLeader(ctx context.Context, key string) (nats.
 // while it reads the field (SessionRegistry.following): stopping the watcher first does not wait
 // for an apply already past its generation check, and that apply still reads the field after
 // the swap (review 5911599468 of cybermonklabs/legion#4087 made that interleaving with a delay).
-func swapSessionBucket(t *testing.T, sessions *session.SessionRegistry, wrap func(nats.KeyValue) nats.KeyValue) {
+// delivery is the session delivery of the listener sessions belongs to, whose consumer deletes
+// the swap waits for (swapSessionHandle).
+func swapSessionBucket(t *testing.T, delivery *sessionDelivery, sessions *session.SessionRegistry, wrap func(nats.KeyValue) nats.KeyValue) {
 	t.Helper()
-	swapSessionHandle(t, sessions, func(old bus.KeyValue) bus.KeyValue {
+	swapSessionHandle(t, delivery, sessions, func(old bus.KeyValue) bus.KeyValue {
 		return bus.NewKeyValue(wrap(old.Legacy()), old.WatchHandle(), old.Streams())
 	})
 }
@@ -1210,8 +1212,18 @@ func swapSessionBucket(t *testing.T, sessions *session.SessionRegistry, wrap fun
 // swapSessionHandle is swapSessionBucket for a test that replaces more than the legacy handle: the
 // jetstream context the bucket's stream is read through (bus.KeyValue.Streams), which the stream
 // leader's reads take, among them.
-func swapSessionHandle(t *testing.T, sessions *session.SessionRegistry, swap func(bus.KeyValue) bus.KeyValue) {
+//
+// It waits first for every consumer delete delivery runs off a deregistration's goroutine
+// (awaitConsumerDeletes): such a delete reads sessions' handle without the mutex the write below
+// takes (deleteConsumer's leader read, registeredTarget's read of the record), and a stop the test
+// made earlier answered before its delete ended. delivery is the session delivery of the listener
+// whose routes read sessions, nil for a test that holds a registry and no listener; one with no
+// session consumers starts no delete, and the wait returns at once. A test that swaps while it
+// holds such a delete on purpose would wait here until the shared give-up and fail, so it passes
+// nil and orders the swap after the delete itself.
+func swapSessionHandle(t *testing.T, delivery *sessionDelivery, sessions *session.SessionRegistry, swap func(bus.KeyValue) bus.KeyValue) {
 	t.Helper()
+	awaitConsumerDeletes(t, delivery, "the session registry's bucket handle is swapped")
 	registry := reflect.ValueOf(sessions).Elem()
 	field := registry.FieldByName("watcher")
 	watcher := reflect.NewAt(field.Type(), unsafe.Pointer(field.UnsafeAddr())).Elem()
@@ -1232,21 +1244,23 @@ func swapSessionHandle(t *testing.T, sessions *session.SessionRegistry, swap fun
 // stallSessionReads makes bucket reads of sessions stall until the test ends, keeping its writes:
 // the reads of keys, or every read when keys names none. A read that does not answer must take
 // nothing from a role holder. It returns each read it stalls as that read begins (stalledRead),
-// for a test that moves its clock past a read's bound only once the read is under way.
-func stallSessionReads(t *testing.T, sessions *session.SessionRegistry, keys ...string) *testwait.Stream[stalledRead] {
+// for a test that moves its clock past a read's bound only once the read is under way. delivery
+// is the session delivery of the listener sessions belongs to, whose consumer deletes the swap of
+// its handle waits for (swapSessionHandle).
+func stallSessionReads(t *testing.T, delivery *sessionDelivery, sessions *session.SessionRegistry, keys ...string) *testwait.Stream[stalledRead] {
 	t.Helper()
-	return stallSessionReadsWhen(t, sessions, func(read stalledRead) bool { return len(keys) == 0 || slices.Contains(keys, read.key) })
+	return stallSessionReadsWhen(t, delivery, sessions, func(read stalledRead) bool { return len(keys) == 0 || slices.Contains(keys, read.key) })
 }
 
 // stallSessionReadsWhen is stallSessionReads for the reads stalls reports true for, asked of each
 // read as it is about to begin, for a test whose stall turns on more than the key: which read of
 // a key it is, or whether it is a direct get (a stalledRead with no context).
-func stallSessionReadsWhen(t *testing.T, sessions *session.SessionRegistry, stalls func(stalledRead) bool) *testwait.Stream[stalledRead] {
+func stallSessionReadsWhen(t *testing.T, delivery *sessionDelivery, sessions *session.SessionRegistry, stalls func(stalledRead) bool) *testwait.Stream[stalledRead] {
 	t.Helper()
 	released := make(chan struct{})
 	t.Cleanup(func() { close(released) })
 	began := &testwait.Stream[stalledRead]{}
-	swapSessionHandle(t, sessions, func(old bus.KeyValue) bus.KeyValue {
+	swapSessionHandle(t, delivery, sessions, func(old bus.KeyValue) bus.KeyValue {
 		stalled := stalledReadKV{KeyValue: old.Legacy(), leader: old, stalls: stalls, began: began, released: released}
 		return bus.NewKeyValue(stalled, old.WatchHandle(), old.Streams())
 	})
@@ -1371,7 +1385,7 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 		t.Parallel()
 		claimant, observer := trailingListeners(t)
 		claimRole(t, claimant, "ses_holder", "unread")
-		began := stallSessionReads(t, observer.sessions, "ses_holder")
+		began := stallSessionReads(t, observer.consumers, observer.sessions, "ses_holder")
 		fake := clocktest.New(time.Now())
 		observer.clock = fake
 		answered := serveOnItsOwn(roleGetHandler(observer, logging.New("test")), httptest.NewRequest(http.MethodGet, "/v1/roles/unread", nil))
@@ -1391,7 +1405,7 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 		if err := observer.sessions.Put("ses_resumer", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 			t.Fatalf("register ses_resumer: %v", err)
 		}
-		began := stallSessionReads(t, observer.sessions, "ses_holder")
+		began := stallSessionReads(t, observer.consumers, observer.sessions, "ses_holder")
 		fake := clocktest.New(time.Now())
 		observer.clock = fake
 		answered := serveOnItsOwn(roleSetHandler(observer, "test-machine", logging.New("test")), httptest.NewRequest(http.MethodPost, "/v1/roles/set",
@@ -1421,7 +1435,7 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 		// (startHandover), which reads ses_holder's session through the harness's registry too:
 		// it has ended before the stall, so the one read the stall holds is the role lane's.
 		awaitKeptHandoversIdle(t, &harness.config, "unread")
-		began := stallSessionReads(t, harness.sessions, "ses_holder")
+		began := stallSessionReads(t, nil, harness.sessions, "ses_holder")
 		fake := clocktest.New(time.Now())
 		var forwards atomic.Int32
 		cfg := harness.config
@@ -1460,7 +1474,7 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 		t.Parallel()
 		claimant, observer := trailingListeners(t)
 		claimRole(t, claimant, "ses_holder", "unread")
-		began := stallSessionReads(t, observer.sessions, "ses_holder")
+		began := stallSessionReads(t, observer.consumers, observer.sessions, "ses_holder")
 		fake := clocktest.New(time.Now())
 		live := func(sessionID string) bool {
 			return roleHolderMayBeLive(logging.New("test"), fake, observer.sessions, sessionID)
@@ -2141,7 +2155,7 @@ func TestRoleSetHandlerSoftClaimPredecessorInstance(t *testing.T) {
 		claimant, observer := trailingListeners(t) // a pair of its own, whose observer the row stalls
 		claimRole(t, claimant, "ses_pred", "unread-predecessor")
 		registerInstance(t, observer.sessions, "ses_claimant", claimantInstance)
-		began := stallSessionReads(t, observer.sessions, "ses_pred")
+		began := stallSessionReads(t, observer.consumers, observer.sessions, "ses_pred")
 		fake := clocktest.New(time.Now())
 		observer.clock = fake
 		answered := serveOnItsOwn(roleSetHandler(observer, "test-machine", logging.New("test")), httptest.NewRequest(http.MethodPost, "/v1/roles/set",
@@ -4558,7 +4572,7 @@ func TestSessionEntryRouteAnswersServiceUnavailableWhenTheStoreReadDoesNotAnswer
 	if err := claimant.sessions.Put("ses_unread", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register ses_unread: %v", err)
 	}
-	began := stallSessionReads(t, observer.sessions)
+	began := stallSessionReads(t, observer.consumers, observer.sessions)
 	fake := clocktest.New(time.Now())
 	observer.clock = fake
 	answered := serveOnItsOwn(sessionEntryHandler(observer), httptest.NewRequest(http.MethodGet, "/v1/registry/ses_unread", nil))
