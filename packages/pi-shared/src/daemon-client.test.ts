@@ -543,13 +543,25 @@ test("posts every Stage 3 workflow request through its matching route", async ()
     [
       "issueStatus",
       "/legion/v1/issues/status",
-      { grantId: "grant-208", issue: "LEGION-208", status: "backlog", expectedSequence: 10, children: "unlink" },
+      {
+        grantId: "grant-208",
+        issue: "LEGION-208",
+        status: "backlog",
+        expectedSequence: 10,
+        children: "unlink",
+      },
       "issue-status.json",
     ],
     [
       "issueStatus",
       "/legion/v1/issues/status",
-      { grantId: "grant-208", issue: "LEGION-208", status: "todo", expectedSequence: 10, parent: "include" },
+      {
+        grantId: "grant-208",
+        issue: "LEGION-208",
+        status: "todo",
+        expectedSequence: 10,
+        parent: "include",
+      },
       "issue-status.json",
     ],
     [

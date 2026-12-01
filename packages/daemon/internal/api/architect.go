@@ -1100,11 +1100,8 @@ func (s *server) waveRelease(w http.ResponseWriter, r *http.Request) {
 	}
 	caller := callerOf(grant)
 	for _, child := range children {
-		switch child.view.Status {
-		case "triage", "backlog", "icebox":
-			if s.unfencedWrite(w, r, intake.ReleaseChildrenCall, caller, child.view, "todo") {
-				return
-			}
+		if intake.ReleaseChildrenWrites(child.view.Status) && s.unfencedWrite(w, r, intake.ReleaseChildrenCall, caller, child.view, "todo") {
+			return
 		}
 	}
 	// The records are read before anything is written, so releaseOutcome counts a child the

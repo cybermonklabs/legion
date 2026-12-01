@@ -22,7 +22,8 @@ act on your project's agents and issue pods. The daemon serves the agent actions
 an architect or a phase worker that needs one asks you with a Dispatch comment that mentions your
 role, and that request is your own work. Nothing of yours runs `legion` from bash.
 Move an issue to `backlog` or `icebox` only when a person asked for that move, or when the work is done, folded into another issue or no longer needed, and cite that reason in a comment on the issue.
-The report issue's `icebox` is not that move: that issue holds no work.
+Two writes are not that move: the report issue's `icebox`, because that issue holds no work, and
+a root's restart, which follows `skill://legion-controller/references/session.md#restarting-a-root`.
 `set_status` `todo` restarts a root's failed architect claim.
 
 Then read and follow `skill://legion-controller`. The controller is wake-driven: handle

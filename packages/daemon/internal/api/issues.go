@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
@@ -154,10 +153,9 @@ func (s *server) issueOfOwnProject(w http.ResponseWriter, r *http.Request, key s
 		return false
 	}
 	if !s.ownDispatchIssue(key) {
-		project, _, _ := strings.Cut(key, "-")
 		s.writeFailure(w, r, http.StatusForbidden, "ISSUE_OF_ANOTHER_PROJECT", fmt.Sprintf(
 			"%s is an issue of the Dispatch project %s, and this daemon runs the Dispatch project %s, so it does not write the status of %s. Nothing was read or written for any issue of this request.",
-			key, project, s.dispatchProject, key))
+			key, claim.KeyProject(key), s.dispatchProject, key))
 		return false
 	}
 	return true

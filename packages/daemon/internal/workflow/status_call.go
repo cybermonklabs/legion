@@ -186,10 +186,10 @@ func (e *Engine) judgeCallIssue(ctx context.Context, tx pgx.Tx, chains *record.C
 		write.status = "todo"
 		write.newRun = observed == "backlog" || observed == "icebox"
 	case intake.ReleaseChildrenCall:
-		switch observed {
-		case "triage", "backlog", "icebox":
+		switch {
+		case intake.ReleaseChildrenWrites(observed):
 			write.status = "todo"
-		case "todo":
+		case observed == "todo":
 		default:
 			return callWrite{}, &intake.Refusal{Status: 409, Code: "ISSUE_ALREADY_RELEASED", Message: fmt.Sprintf(
 				"%s is %s; release_children releases only a triage, backlog, or icebox child", key, observed)}, nil
@@ -414,6 +414,9 @@ func (e *Engine) applyCallWrite(ctx context.Context, tx pgx.Tx, chains *record.C
 		}
 		if err := queue(); err != nil {
 			return err
+		}
+		if len(dropped) == 0 {
+			return nil
 		}
 		kept := make([]string, len(write.moved))
 		for i, m := range write.moved {

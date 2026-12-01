@@ -1110,7 +1110,8 @@ export function createLegionTool(deps: {
         "for one issue in one turn, leave the issue to the next wake and say so in your reply. The daemon refuses an issue of " +
         "another Dispatch project before any write (ISSUE_OF_ANOTHER_PROJECT). " +
         "With set_status, the controller moves an issue to backlog or icebox only when a person asked for that move, or when the work is done, folded into another issue or no longer needed, and cites that reason in a comment on the issue. " +
-        "One write is not that move: the controller's report issue's icebox, because that issue holds no work. " +
+        "Two writes are not that move: the controller's report issue's icebox, because that issue holds no work, and a root's " +
+        "restart, which follows skill://legion-controller/references/session.md#restarting-a-root. " +
         "A todo on an issue in Legion's work writes no status, and on a root whose architect claim failed it starts that " +
         "claim again in its session. " +
         "Dispatch keeps a parent in work while a child of it is: a backlog or icebox that would leave a child in work under " +

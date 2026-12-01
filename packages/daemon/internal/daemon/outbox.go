@@ -680,7 +680,7 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		refusal, _ := dispatch.PermanentRefusal(cause)
 		r.log.Error("outbox status write refused by Dispatch and dropped; the issue's later writes go on",
 			"row", row.ID, "issue", row.Issue, "status", refusal.Status, "code", refusal.Code, "error", kept)
-		if value.Includes() && !statusSet(cause) {
+		if value.Includes() && !statusWritesOf(cause).status {
 			// The settle of the row's end told the architect in its own fact, which may have
 			// dropped the row (settleMoved), so nothing follows and a row gone is finished.
 			finish = r.records.FinishOutbox
@@ -889,6 +889,19 @@ func (e *statusWriteFailure) Error() string { return e.err.Error() }
 
 func (e *statusWriteFailure) Unwrap() error { return e.err }
 
+// statusWritesOf is which of a status row's two writes stand by err, the failure that ended its
+// run (statusWriteFailure): a refusal for good of the reason alone left the status set all the
+// same, since the executor wrote the status after that refusal, and every other refusal for good
+// left the status unwritten. A cause carrying none ended the run before either write — the issue
+// read that opens it — and leaves both still to be made.
+func statusWritesOf(err error) statusWrites {
+	var failure *statusWriteFailure
+	if errors.As(err, &failure) {
+		return failure.wrote
+	}
+	return statusWrites{}
+}
+
 // statusWriteRefused is the architect's notice of a status row Dispatch refused: what it refused,
 // and which of the row's two writes stand (wrote, which finishRefused reads off the failure).
 // Each outcome leaves the architect something else to do. A reason refused beside a status that
@@ -930,14 +943,9 @@ func statusWriteRefused(issue string, payload record.StatusWrite, cause error, w
 // (statusWriteRefused). The row's finish queues it beside the finish (finishRefused), and the
 // settle of an include write in the fact that takes back the row's counts (settleMoved). Which of
 // the row's two writes stand is known only to the run that made them, so the status executor
-// carries that back on the failure it ends with (statusWriteFailure); a cause carrying none ended
-// the run before either write — the issue read that opens it — and leaves both still to be made.
+// carries that back on the failure it ends with (statusWritesOf).
 func (r *outbox) statusRefusalTold(row record.OutboxRow, payload record.StatusWrite, cause error) (func(context.Context, pgx.Tx) error, func()) {
-	var failure *statusWriteFailure
-	var wrote statusWrites
-	if errors.As(cause, &failure) {
-		wrote = failure.wrote
-	}
+	wrote := statusWritesOf(cause)
 	follow := func(ctx context.Context, tx pgx.Tx) error {
 		return record.EnqueueFenced(ctx, tx, r.records, row.Issue, statusWriteRefused(row.Issue, payload, cause, wrote), r.now().UTC())
 	}
@@ -1216,10 +1224,10 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 // (readStands).
 //
 // The row's own issue keeps the count the record put on it at every end but a refusal for good
-// of its status (statusSet): where Dispatch moved it, or where the record has moved it since; so
-// a write whose option names no recorded issue settles nothing at any other end. At that refusal
-// the same fact takes back the row's own issue's count too, to the status Dispatch shows of it,
-// before the issues its option moves (intake.MovedSettled.Kept false, workflow's
+// of its status (statusWritesOf): where Dispatch moved it, or where the record has moved it
+// since; so a write whose option names no recorded issue settles nothing at any other end. At that
+// refusal the same fact takes back the row's own issue's count too, to the status Dispatch
+// shows of it, before the issues its option moves (intake.MovedSettled.Kept false, workflow's
 // undoRefusedRow), whatever the copy named when the row was queued, so no pass reads one of them
 // in work under another still counted out of work. That fact is applied even where the write names
 // no moved issue or each stands where its count put it, and before the row finishes, since it
@@ -1244,7 +1252,7 @@ func (r *outbox) settleMoved(ctx context.Context, row record.OutboxRow, write re
 	if r.pool == nil || err != nil && (dispatch.NoRoute(err) || !permanentRefusal(row, err)) {
 		return err
 	}
-	kept := err == nil || statusSet(err)
+	kept := err == nil || statusWritesOf(err).status
 	if write.Moved == nil && kept {
 		return err
 	}
@@ -1294,19 +1302,10 @@ func (follow outboxFollow) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) 
 	return intake.Result{}, follow(ctx, tx)
 }
 
-// statusSet says whether err, the refusal for good that ended a status row's run
-// (permanentRefusal), left the row's status set on the issue all the same: Dispatch refused only
-// the reason posted beside it, and the executor wrote the status after that refusal
-// (statusWriteFailure). Every other refusal for good left the status unwritten.
-func statusSet(err error) bool {
-	var failure *statusWriteFailure
-	return errors.As(err, &failure) && failure.wrote.status
-}
-
 // movedToUndo reads from Dispatch each issue of moved, the issues row's option moves whose
 // statuses the record counted (record.StatusWrite.Moved), and answers each that Dispatch shows on
 // the other side of the edge of the workflow from its counted status: Dispatch did not move it,
-// so its count is to be taken back (settleMoved, parentRuleRefused). A read Dispatch refuses for
+// so its count is to be taken back (settleMoved, applyRefusal). A read Dispatch refuses for
 // good (dispatch.PermanentRefusal, an issue it does not know) passes that issue over; any other
 // failure of a read is answered as the error, with no issue.
 func (r *outbox) movedToUndo(ctx context.Context, row record.OutboxRow, moved []record.MovedStatus) ([]record.MovedStatus, error) {

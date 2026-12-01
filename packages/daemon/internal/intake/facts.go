@@ -1768,8 +1768,9 @@ type StatusRefused struct {
 // StatusWriteLanded and StatusWriteNotLanded are the two lines a status call's write leaves in
 // the log (daemon API contract entry 20261129202346), one for each write: the first where Dispatch
 // took the write the call queued (the daemon's outbox), the second where it did not, because the
-// route refused it before anything was queued (api's applyStatusCall: ISSUE_CHANGED over the copy,
-// STATUS_WRITE_UNFENCED) or Dispatch refused the queued write. Each names the route, the issue,
+// route refused it before anything was queued (ISSUE_CHANGED over the copy, which api's
+// applyStatusCall answers, or STATUS_WRITE_UNFENCED, which api's unfencedWrite answers itself
+// before any call is applied) or Dispatch refused the queued write. Each names the route, the issue,
 // the status, the caller and the sequence the write is fenced on, and the second its code and its
 // error. A production check reads the first by its message. Neither holds an apostrophe, so a
 // log filter quotes it plainly.
@@ -1843,6 +1844,17 @@ const (
 	IncludeArgument = "include"
 	UnlinkArgument  = "unlink"
 )
+
+// ReleaseChildrenWrites says whether release_children (ReleaseChildrenCall) writes todo on a child
+// Dispatch shows at status: a triage, backlog or icebox child. It takes a todo child as released
+// already, and refuses one at any other status (the workflow's ISSUE_ALREADY_RELEASED).
+func ReleaseChildrenWrites(status string) bool {
+	switch status {
+	case "triage", "backlog", "icebox":
+		return true
+	}
+	return false
+}
 
 // StatusCall is an API call that asks the daemon to write the status of issues in Dispatch: the
 // controller's set_status, an architect's rerun_child, or an architect's release_children
@@ -2492,9 +2504,10 @@ type RefusedWrite struct {
 // Reasons is set on a refused plan alone (PlanRefused): the reasons of its causes, each naming
 // its task where it has one, which the route writes beside the code; every other refusal is its
 // code and its sentence, and carries none. Write is set on a status call's refusal of a status
-// write it would have queued (ISSUE_CHANGED, STATUS_WRITE_UNFENCED): the issue, the status and
-// the sequence of the caller's reading, which the route's log line of the write names
-// (StatusWriteNotLanded); nil on every other refusal.
+// write it would have queued (ISSUE_CHANGED): the issue, the status and the sequence of the
+// caller's reading, which the route's log line of the write names (StatusWriteNotLanded); nil on
+// every other refusal. The route's own STATUS_WRITE_UNFENCED (api's unfencedWrite) is no call's
+// refusal and carries none.
 type Refusal struct {
 	Status  int
 	Code    string

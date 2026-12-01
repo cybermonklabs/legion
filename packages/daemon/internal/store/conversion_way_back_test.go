@@ -404,13 +404,21 @@ func TestTheTreeConversionWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 			continue
 		}
 		// The step leaves the count of returns each row was queued at, a column the release before
-		// names nowhere, and the roll forward reads the row at the count its issue still stands at:
-		// at the run and the entry the row names, the count alone makes it no late effect.
+		// names nowhere: 1 on each row of the root that returned once, 0 on any other. The roll
+		// forward reads the row at the count its issue still stands at (issues.returns): at the run
+		// and the entry the row names, the count alone makes it no late effect.
+		want := int64(0)
+		if issue == root {
+			want = 1
+		}
+		if returns != want {
+			t.Errorf("%s carries %d returns after the way back, want %d, the count of %s it was queued at", q.name, returns, want, issue)
+		}
 		now, _ := record.FenceOf(decoded)
-		if now.Returns = map[bool]int64{true: 1, false: 0}[issue == root]; returns != now.Returns {
-			t.Errorf("%s carries %d returns after the way back, want %d, the count of %s it was queued at", q.name, returns, now.Returns, issue)
+		if err := store.Pool().QueryRow(ctx, `select returns from issues where key = $1`, issue).Scan(&now.Returns); err != nil {
+			t.Errorf("read the count of returns %s stands at after the way back: %v", issue, err)
 		} else if record.LateAt(now, decoded) {
-			t.Errorf("%s is late at the count of returns %s still stands at after the way back, want it current: the step leaves no row below its issue's count", q.name, issue)
+			t.Errorf("%s is late at the count of returns %s still stands at after the way back, %d, want it current: the step leaves no row below its issue's count", q.name, issue, now.Returns)
 		}
 	}
 	// A row the release before queues after the step names no count, and the trigger gives it the

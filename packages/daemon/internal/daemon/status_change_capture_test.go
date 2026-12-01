@@ -59,7 +59,7 @@ func captureMidwayRefusal(t *testing.T, d *scratchDispatch) {
 	for attempt := 1; attempt <= 5; attempt++ {
 		parent, seq := openChildren(t, d, fmt.Sprintf("midway refusal %d", attempt), childrenPerCall)
 		body := backlogWithChildren(t, parent, seq)
-		answered := make(chan routeAnswer, 1)
+		answered := make(chan statusChangeAnswer, 1)
 		go func() { answered <- sendStatusChange(d, parent, fmt.Sprintf("midway-refusal-%d", attempt), body) }()
 		awaitSteps(t, d, parent, seq, midwaySteps)
 		written := asScratchPerson(t, http.MethodPatch, d.base+"/api/v1/issues/"+url.PathEscape(parent),
@@ -86,7 +86,7 @@ func captureKeyedRepeat(t *testing.T, d *scratchDispatch) {
 	parent, seq := openChildren(t, d, "keyed repeat", childrenPerCall)
 	body := backlogWithChildren(t, parent, seq)
 	const requestKey = "keyed-repeat-1"
-	lost := make(chan routeAnswer, 1)
+	lost := make(chan statusChangeAnswer, 1)
 	go func() { lost <- sendStatusChange(d, parent, requestKey, body) }()
 	awaitSteps(t, d, parent, seq, 1)
 	d.kill()
@@ -96,7 +96,7 @@ func captureKeyedRepeat(t *testing.T, d *scratchDispatch) {
 	d.start()
 	// The killed run holds its key until the key's lease lapses (Dispatch's IdempotencyLease, a
 	// minute): until then a repeat is answered 409 KEY_IN_FLIGHT and asked again after Retry-After.
-	var answer routeAnswer
+	var answer statusChangeAnswer
 	if !testwait.Holds(3*time.Minute, time.Second, func() bool {
 		answer = sendStatusChange(d, parent, requestKey, body)
 		if answer.err != nil {
@@ -116,15 +116,21 @@ func openChildren(t *testing.T, d *scratchDispatch, name string, count int) (str
 	t.Helper()
 	ctx := context.Background()
 	client := dispatch.New(d.base, dispatch.BearerTransport(d.token, nil))
-	parent := createScratchDispatchIssueUnder(t, d.base, name+": the parent", "")
-	if _, err := client.SetStatus(ctx, parent, "in_progress"); err != nil {
-		t.Fatalf("move %s into work: %v", parent, err)
-	}
-	for child := 1; child <= count; child++ {
-		key := createScratchDispatchIssueUnder(t, d.base, fmt.Sprintf("%s: child %d", name, child), parent)
-		if _, err := client.SetStatus(ctx, key, "in_progress"); err != nil {
+	// into moves key into work at the sequence of a read of it, as every status write is fenced.
+	into := func(key string) {
+		t.Helper()
+		issue, err := client.GetIssue(ctx, key)
+		if err != nil {
+			t.Fatalf("read %s: %v", key, err)
+		}
+		if _, err := client.SetStatusAt(ctx, issue, "in_progress"); err != nil {
 			t.Fatalf("move %s into work: %v", key, err)
 		}
+	}
+	parent := createScratchDispatchIssueUnder(t, d.base, name+": the parent", "")
+	into(parent)
+	for child := 1; child <= count; child++ {
+		into(createScratchDispatchIssueUnder(t, d.base, fmt.Sprintf("%s: child %d", name, child), parent))
 	}
 	issue, err := client.GetIssue(ctx, parent)
 	if err != nil {
@@ -161,9 +167,9 @@ func awaitSteps(t *testing.T, d *scratchDispatch, parent string, seq int64, step
 	})
 }
 
-// routeAnswer is one answer of the route: whole as it came (raw), its status, and the code and
-// the committed entries its body names.
-type routeAnswer struct {
+// statusChangeAnswer is one answer of the route: whole as it came (raw), its status, and the code
+// and the committed entries its body names.
+type statusChangeAnswer struct {
 	raw     []byte
 	status  int
 	code    string
@@ -173,20 +179,20 @@ type routeAnswer struct {
 
 // sendStatusChange posts body to the status-change route of key under requestKey, with the
 // headers the client sends, and returns the answer.
-func sendStatusChange(d *scratchDispatch, key, requestKey string, body []byte) routeAnswer {
+func sendStatusChange(d *scratchDispatch, key, requestKey string, body []byte) statusChangeAnswer {
 	response, raw, err := captureAnswer(d, http.MethodPost, "/api/v1/issues/"+url.PathEscape(key)+"/status-change", body,
 		5*time.Minute, map[string]string{"Idempotency-Key": requestKey})
 	if err != nil {
-		return routeAnswer{err: err}
+		return statusChangeAnswer{err: err}
 	}
 	var members struct {
 		Code    string            `json:"code"`
 		Changed []json.RawMessage `json:"changed"`
 	}
 	if err := json.NewDecoder(response.Body).Decode(&members); err != nil {
-		return routeAnswer{err: fmt.Errorf("decode the answer %d: %w", response.StatusCode, err)}
+		return statusChangeAnswer{err: fmt.Errorf("decode the answer %d: %w", response.StatusCode, err)}
 	}
-	return routeAnswer{raw: raw, status: response.StatusCode, code: members.Code, changed: members.Changed}
+	return statusChangeAnswer{raw: raw, status: response.StatusCode, code: members.Code, changed: members.Changed}
 }
 
 // captureAnswer sends body to path of the scratch Dispatch d by method, under the scratch

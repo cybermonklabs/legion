@@ -2394,12 +2394,24 @@ test("every request the plugin sends parses and names its required fields", () =
     [
       "issue status with its children argument",
       LegionIssueStatusRequest,
-      { grantId: "grant-208", issue: "LEGION-208", status: "backlog", expectedSequence: 10, children: "include" },
+      {
+        grantId: "grant-208",
+        issue: "LEGION-208",
+        status: "backlog",
+        expectedSequence: 10,
+        children: "include",
+      },
     ],
     [
       "issue status with its parent argument",
       LegionIssueStatusRequest,
-      { grantId: "grant-208", issue: "LEGION-208", status: "todo", expectedSequence: 10, parent: "include" },
+      {
+        grantId: "grant-208",
+        issue: "LEGION-208",
+        status: "todo",
+        expectedSequence: 10,
+        parent: "include",
+      },
     ],
     [
       "project pause",

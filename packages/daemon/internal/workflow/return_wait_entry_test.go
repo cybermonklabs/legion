@@ -4,7 +4,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -33,23 +32,11 @@ func rwSeedRows(t *testing.T, pool *pgxpool.Pool) {
 		EntryRaisedAt: cwAt.Add(-3 * time.Hour)})
 }
 
-// rwFence is LEGION-208's fence as the store holds it now (record.ReadFence).
-func rwFence(t *testing.T, pool *pgxpool.Pool) record.Fence {
-	t.Helper()
-	var fence record.Fence
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		var err error
-		fence, err = record.ReadFence(t.Context(), tx, record.NewStore(), cwParent, false)
-		return err
-	})
-	return fence
-}
-
 // rwStopAndReturn applies a person's backlog on LEGION-208 and then a person's todo, and answers
 // the fence the issue stood at before the stop and the suspends the stop queued.
 func rwStopAndReturn(t *testing.T, pool *pgxpool.Pool, engine *Engine) (record.Fence, []record.SuperviseRequest) {
 	t.Helper()
-	before := rwFence(t, pool)
+	before := rcFence(t, pool, cwParent)
 	apply := applyFacts(t, pool, engine)
 	apply("moved-to-backlog", intake.DispatchIssue{Key: cwParent, Seq: 2, Type: "issue.updated", Status: "backlog", Title: "parent", Rank: "U"})
 	stops := superviseRowsOf(t, pool, cwParent, "suspend")
@@ -65,7 +52,7 @@ func rwStopAndReturn(t *testing.T, pool *pgxpool.Pool, engine *Engine) (record.F
 // role a task or an entry.
 func rwAssertRaised(t *testing.T, pool *pgxpool.Pool, before record.Fence, stops []record.SuperviseRequest, role claim.Role, was int64, from phase.Phase) {
 	t.Helper()
-	fence := rwFence(t, pool)
+	fence := rcFence(t, pool, cwParent)
 	if fence.Generation != before.Generation || fence.Entry != before.Entry+1 {
 		t.Fatalf("LEGION-208 stands at %+v after the return, want %+v one entry up: the return raises the entry as a move back raises one", fence, before)
 	}

@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -25,11 +24,13 @@ import (
 // fencedDispatch is Dispatch's fence on a status write as the PATCH route keeps it: a write whose
 // reading is not at the issue's last_seq is refused 409 ISSUE_CHANGED and changes nothing, and any
 // other is written, the issue's sequence moved on by one. It answers events, the issue's log after
-// any sequence the outbox asks from, and keeps the sequence each write was fenced on.
+// any sequence the outbox asks from, and keeps the sequence each write was fenced on. landing is
+// an event someone else makes right after the outbox's first read of the log, nil for none.
 type fencedDispatch struct {
 	outboxDispatch
-	events []json.RawMessage
-	at     []int64
+	events  []json.RawMessage
+	landing json.RawMessage
+	at      []int64
 }
 
 func (d *fencedDispatch) SetStatusAt(_ context.Context, reading dispatch.Issue, status string) (dispatch.Issue, error) {
@@ -42,21 +43,15 @@ func (d *fencedDispatch) SetStatusAt(_ context.Context, reading dispatch.Issue, 
 	return d.issue, nil
 }
 
+// EventsAfter answers the issue's log; the event landing joins it once this read has answered,
+// and moves the issue's sequence on by one.
 func (d *fencedDispatch) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
-	return d.events, nil
-}
-
-// fencedEvent is one event of key's Dispatch log at seq, of type, by actor (`<kind>:<id>`), as
-// Dispatch's event routes serve it.
-func fencedEvent(t *testing.T, key string, seq int64, kind, actor string, changed ...string) json.RawMessage {
-	t.Helper()
-	actorKind, actorID, _ := strings.Cut(actor, ":")
-	raw, err := json.Marshal(map[string]any{"id": seq, "issue_key": key, "seq": seq, "type": kind,
-		"actor": map[string]string{"kind": actorKind, "id": actorID}, "payload": map[string]any{"changed": changed}})
-	if err != nil {
-		t.Fatalf("encode the event at %d: %v", seq, err)
+	events := d.events
+	if d.landing != nil {
+		d.events, d.landing = append(d.events, d.landing), nil
+		d.issue.LastSeq++
 	}
-	return raw
+	return events, nil
 }
 
 // The controller's set_status backlog of an issue in Legion's work is fenced on its reading at
@@ -68,30 +63,42 @@ func fencedEvent(t *testing.T, key string, seq int64, kind, actor string, change
 // icebox after the caller's reading: the row writes at the caller's 5, Dispatch refuses it
 // ISSUE_CHANGED and keeps the icebox, and the refusal is Dispatch's refusal of the write
 // (decision 12): the record takes back its count, the controller is told, and the write's line
-// names ISSUE_CHANGED.
+// names ISSUE_CHANGED. A person's comment that lands at 7, after the fence read the log at 6, is
+// no event the fence checked: the row writes at the 6 the fence read, never at a later read the
+// fence did not check, so Dispatch refuses it ISSUE_CHANGED, the fence reads the comment, and the
+// write at the caller's 5 is Dispatch's refusal of the write as before.
 func TestAStatusCallsWriteIsFencedOnItsCallersReading(t *testing.T) {
 	t.Parallel()
+	released := func(key string) json.RawMessage {
+		return issueEvent(key, 6, "issue.released", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(key)}, nil)
+	}
 	for _, tc := range []struct {
 		name string
 		// event is the one event after the caller's reading, at sequence 6, and status what
-		// Dispatch shows of the issue at 6.
-		event  func(t *testing.T, key string) json.RawMessage
-		status string
-		// at is the sequence of each write Dispatch was sent, written the ones it took.
+		// Dispatch shows of the issue at 6; landing, if any, an event at 7 that lands right
+		// after the fence's read of the log.
+		event   func(key string) json.RawMessage
+		landing func(key string) json.RawMessage
+		status  string
+		// at is the sequence of each write Dispatch was sent, written the ones it took, and
+		// refused the sequence of each write Dispatch refused ISSUE_CHANGED, none where it took
+		// the write.
 		at      []int64
 		written []string
-		refused bool
+		refused []int64
 	}{
-		{name: "the daemon's own claim release after the caller's reading", status: "in_progress",
-			event: func(t *testing.T, key string) json.RawMessage {
-				return fencedEvent(t, key, 6, "issue.released", "session:"+dispatch.DaemonSession(key))
-			},
+		{name: "the daemon's own claim release after the caller's reading", status: "in_progress", event: released,
 			at: []int64{6}, written: []string{"backlog"}},
 		{name: "a person's icebox after the caller's reading", status: "icebox",
-			event: func(t *testing.T, key string) json.RawMessage {
-				return fencedEvent(t, key, 6, "issue.updated", "user:person", "status")
+			event: func(key string) json.RawMessage {
+				return issueEvent(key, 6, "issue.updated", dispatch.Actor{Kind: "user", ID: "person"}, map[string]any{"changed": []string{"status"}})
 			},
-			at: []int64{5}, refused: true},
+			at: []int64{5}, refused: []int64{5}},
+		{name: "a person's comment right after the fence read the log", status: "in_progress", event: released,
+			landing: func(key string) json.RawMessage {
+				return issueEvent(key, 7, "comment.created", dispatch.Actor{Kind: "user", ID: "person"}, nil)
+			},
+			at: []int64{6, 5}, refused: []int64{6, 5}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -101,10 +108,15 @@ func TestAStatusCallsWriteIsFencedOnItsCallersReading(t *testing.T) {
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger())
 			admission := admit.New(records, engine, 1, "LEGION", quietLogger())
 			// The issue as the call counted it: its backlog taken by the record before Dispatch
-			// echoes it, Dispatch last seen in progress at the caller's reading.
+			// echoes it, Dispatch last seen in progress at the caller's reading. The record has
+			// seen each event Dispatch holds, the one that lands after the fence's read too.
+			seen := int64(6)
+			if tc.landing != nil {
+				seen = 7
+			}
 			putOutboxIssue(t, pool, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Project: "LEGION", Tree: key, Title: key, Phase: phase.Implementing, Generation: 1, Status: "backlog", DispatchStatus: "in_progress",
-				LastDispatchSeq: 5, SeenSeq: 6, HandedOver: true})
+				LastDispatchSeq: 5, SeenSeq: seen, HandedOver: true})
 			payload := record.OrdinaryStatusWrite("backlog", "in_progress", "")
 			payload.Controller, payload.ObservedSeq, payload.Call, payload.Caller = true, 5, "set_status", "controller session ses_controller"
 			var row record.OutboxRow
@@ -116,7 +128,10 @@ func TestAStatusCallsWriteIsFencedOnItsCallersReading(t *testing.T) {
 				t.Fatalf("queue the call's status row: %v", err)
 			}
 			client := &fencedDispatch{outboxDispatch: outboxDispatch{issue: dispatch.Issue{Key: key, Project: "LEGION", Status: tc.status, Title: key,
-				ResolvedRepo: "acme/widgets", LastSeq: 6}}, events: []json.RawMessage{tc.event(t, key)}}
+				ResolvedRepo: "acme/widgets", LastSeq: 6}}, events: []json.RawMessage{tc.event(key)}}
+			if tc.landing != nil {
+				client.landing = tc.landing(key)
+			}
 			var logs bytes.Buffer
 			runner := &outbox{pool: pool, records: records, dispatch: client, handlers: []intake.Handler{engine, admission},
 				log: slog.New(slog.NewJSONHandler(&logs, nil))}
@@ -133,7 +148,7 @@ func TestAStatusCallsWriteIsFencedOnItsCallersReading(t *testing.T) {
 				and payload->>'kind' = 'message-refused' and payload->>'reason' like '%ISSUE_CHANGED%'`, key).Scan(&notices); err != nil {
 				t.Fatalf("count the controller's notices: %v", err)
 			}
-			if !tc.refused {
+			if len(tc.refused) == 0 {
 				if len(landed) != 1 || landed[0]["caller"] != "controller session ses_controller" || landed[0]["sequence"] != float64(6) || len(notLanded) != 0 {
 					t.Fatalf("the write's lines are %v landed and %v not, want one landed line naming its caller and sequence 6", landed, notLanded)
 				}
@@ -142,15 +157,65 @@ func TestAStatusCallsWriteIsFencedOnItsCallersReading(t *testing.T) {
 				}
 				return
 			}
-			if len(notLanded) != 1 || notLanded[0]["code"] != "ISSUE_CHANGED" || notLanded[0]["sequence"] != float64(5) || len(landed) != 0 {
-				t.Fatalf("the write's lines are %v landed and %v not, want one line of a write not landed naming ISSUE_CHANGED at 5", landed, notLanded)
+			if len(landed) != 0 || len(notLanded) != len(tc.refused) {
+				t.Fatalf("the write's lines are %v landed and %v not, want a line of a write not landed for each refused at %v", landed, notLanded, tc.refused)
+			}
+			for i, line := range notLanded {
+				if line["code"] != "ISSUE_CHANGED" || line["sequence"] != float64(tc.refused[i]) {
+					t.Fatalf("the write's lines not landed are %v, want each naming ISSUE_CHANGED at %v", notLanded, tc.refused)
+				}
 			}
 			if notices != 1 {
 				t.Fatalf("the controller was told %d refusals naming ISSUE_CHANGED, want one", notices)
 			}
-			if client.issue.Status != "icebox" {
-				t.Fatalf("Dispatch shows %s %s, want the person's icebox kept", key, client.issue.Status)
+			if client.issue.Status != tc.status {
+				t.Fatalf("Dispatch shows %s %s, want its %s kept", key, client.issue.Status, tc.status)
 			}
 		})
+	}
+}
+
+// overtakenKeyRule is the key-rule Dispatch (keyRuleDispatch) whose issue log holds events.
+type overtakenKeyRule struct {
+	*keyRuleDispatch
+	events []json.RawMessage
+}
+
+func (d *overtakenKeyRule) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
+	return d.events, nil
+}
+
+// The controller's set_status backlog with include_children, fenced on its reading at sequence 5,
+// which a person's comment overtook, is written at that reading on the status-change route
+// (callFence) under its attempt's key, and leaves one log line, at the answer that ends the write
+// (daemon API contract entry 20261129202346). A 502 from in front of Dispatch ends nothing: the
+// same attempt goes again under its key on the row's next run, so the 502 leaves no line. Taken
+// then, the write leaves one line, that it landed.
+func TestAStatusCallsOptionWriteAtItsCallersReadingLeavesOneLine(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-41"
+	write := record.OrdinaryStatusWrite("backlog", "in_progress", "")
+	write.IncludeChildren, write.Controller = true, true
+	write.Call, write.Caller, write.ObservedSeq = "set_status", "controller session ses_controller", 5
+	row := queueStatusRow(t, isolatedOutboxPool(t), issue, write, nil,
+		keyAnswer{err: &dispatch.Error{Status: http.StatusBadGateway, Message: "Bad Gateway"}}, keyAnswer{file: "status_change_include_children.http"})
+	row.runner.dispatch = &overtakenKeyRule{keyRuleDispatch: row.client,
+		events: []json.RawMessage{issueEvent(issue, 11, "comment.created", dispatch.Actor{Kind: "user", ID: "person"}, nil)}}
+	lines := func() (landed, notLanded []map[string]any) {
+		return loggedLines(t, row.logs.String(), intake.StatusWriteLanded), loggedLines(t, row.logs.String(), intake.StatusWriteNotLanded)
+	}
+
+	row.run()
+	if landed, notLanded := lines(); !row.queued() || len(landed) != 0 || len(notLanded) != 0 {
+		t.Fatalf("after the 502, the row is queued %t and its write's lines are %v landed and %v not, want it queued with none", row.queued(), landed, notLanded)
+	}
+	row.run()
+	row.wantKeys(1, 1, 1)
+	if sent := row.client.sent; sent[0] != sent[1] || sent[0].ExpectedSequence != 5 {
+		t.Fatalf("status changes sent = %+v, want the same body twice, at the caller's reading", sent)
+	}
+	landed, notLanded := lines()
+	if row.queued() || len(landed) != 1 || landed[0]["sequence"] != float64(5) || len(notLanded) != 0 {
+		t.Fatalf("the row is queued %t and its write's lines are %v landed and %v not, want it finished with one landed line at 5", row.queued(), landed, notLanded)
 	}
 }

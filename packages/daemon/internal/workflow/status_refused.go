@@ -38,7 +38,7 @@ func (e *Engine) statusRefused(ctx context.Context, tx pgx.Tx, fact intake.Statu
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if fence.Outlives(record.Fence{Generation: fact.Generation, Entry: fact.Entry}) || fact.Returns < fence.Returns {
+	if record.LateAt(fence, record.StatusWrite{Generation: fact.Generation, Entry: fact.Entry, Returns: fact.Returns}) {
 		undone, err := e.undoMoved(ctx, tx, fact.Undo)
 		if err != nil {
 			return intake.Result{}, err
@@ -66,14 +66,16 @@ func (e *Engine) statusRefused(ctx context.Context, tx pgx.Tx, fact intake.Statu
 	if err != nil {
 		return intake.Result{}, err
 	}
-	named := "an issue it did not name"
-	if len(fact.Issues) > 0 {
-		named = strings.Join(fact.Issues, ", ")
-	}
-	reason := fmt.Sprintf("Dispatch refused the daemon's write of %s on %s with PARENT_STATUS_CONFLICT, since it would leave a parent's status out of line with its children's: %s. The write is not made again, and %s. Move those issues, or ask for the write again with the option that moves or unlinks them.",
-		fact.Status, fact.Issue, named, holds)
+	var reason string
 	if fact.Code == "ISSUE_CHANGED" {
 		reason = issueChangedReason(fact, holds)
+	} else {
+		named := "an issue it did not name"
+		if len(fact.Issues) > 0 {
+			named = strings.Join(fact.Issues, ", ")
+		}
+		reason = fmt.Sprintf("Dispatch refused the daemon's write of %s on %s with PARENT_STATUS_CONFLICT, since it would leave a parent's status out of line with its children's: %s. The write is not made again, and %s. Move those issues, or ask for the write again with the option that moves or unlinks them.",
+			fact.Status, fact.Issue, named, holds)
 	}
 	e.logOnCommit(ctx, "workflow: a refused status write is undone and its caller told", "issue", fact.Issue, "status", fact.Status,
 		"code", fact.Code, "call", fact.Call, "issues", fact.Issues, "controller", fact.Controller, "undone", undone)
@@ -161,9 +163,7 @@ func (e *Engine) movedSettled(ctx context.Context, tx pgx.Tx, fact intake.MovedS
 		if err != nil {
 			return intake.Result{}, err
 		}
-		if back != "" {
-			undone = append(undone, back)
-		}
+		undone = append(undone, back...)
 	}
 	moved, err := e.undoMoved(ctx, tx, fact.Undo)
 	if err != nil {
@@ -184,29 +184,21 @@ func (e *Engine) movedSettled(ctx context.Context, tx pgx.Tx, fact intake.MovedS
 // ran (dropStatusWrites), changes nothing of the issue, which stands where that move put it; nor
 // does a row late at its issue's fence (record.LateAt: of an earlier run or phase entry, or queued
 // before a return), since the issue no longer stands where the write was asked for. It answers
-// the issue as "KEY (status)" with the status Dispatch shows of it where the record took that
-// status again, and "" where it took none.
-func (e *Engine) undoRefusedRow(ctx context.Context, tx pgx.Tx, key string, id int64) (string, error) {
+// the issue as undoMoved does, "KEY (status)" with the status Dispatch shows of it, where the
+// record took that status again, and nothing where it took none.
+func (e *Engine) undoRefusedRow(ctx context.Context, tx pgx.Tx, key string, id int64) ([]string, error) {
 	write, queued, err := e.store.QueuedStatusWrite(ctx, tx, id, key)
 	if err != nil || !queued {
-		return "", err
+		return nil, err
 	}
 	fence, err := record.ReadFence(ctx, tx, e.store, key, false)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if record.LateAt(fence, write) {
-		return "", nil
+		return nil, nil
 	}
-	issue, err := e.store.Issue(ctx, tx, key)
-	if err != nil || issue == nil {
-		return "", err
-	}
-	back, err := e.undoRefusedStatus(ctx, tx, *issue, write.Status)
-	if err != nil || !back {
-		return "", err
-	}
-	return fmt.Sprintf("%s (%s)", issue.Key, issue.DispatchStatus), nil
+	return e.undoMoved(ctx, tx, []record.MovedStatus{{Issue: key, Status: write.Status}})
 }
 
 // dropStatusWrites drops every status write the daemon queued for issue at a move that takes it

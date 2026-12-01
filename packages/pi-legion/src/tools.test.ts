@@ -3064,10 +3064,19 @@ test("set_status children", async () => {
   ] as const) {
     await expect(
       run({ op: "set_status", issue: "LEGION-208", status, sequence: 10, children })
-    ).resolves.toEqual({ content: [{ type: "text", text: JSON.stringify(queued) }], details: queued });
+    ).resolves.toEqual({
+      content: [{ type: "text", text: JSON.stringify(queued) }],
+      details: queued,
+    });
     expect(calls.at(-1)).toEqual([
       "issueStatus",
-      { grantId: "controller-grant-1", issue: "LEGION-208", status, expectedSequence: 10, children },
+      {
+        grantId: "controller-grant-1",
+        issue: "LEGION-208",
+        status,
+        expectedSequence: 10,
+        children,
+      },
     ]);
   }
   expect(minted).toEqual(["ses_controller", "ses_controller"]);
@@ -3120,7 +3129,12 @@ test("set_status parent", async () => {
   ]);
   await run({ op: "set_status", issue: "LEGION-209", status: "todo", sequence: 10 });
   const [, plain] = calls.at(-1) ?? [];
-  expect(Object.keys(plain ?? {}).sort()).toEqual(["expectedSequence", "grantId", "issue", "status"]);
+  expect(Object.keys(plain ?? {}).sort()).toEqual([
+    "expectedSequence",
+    "grantId",
+    "issue",
+    "status",
+  ]);
   expect(minted).toEqual(["ses_controller", "ses_controller"]);
 
   const before = calls.length;
