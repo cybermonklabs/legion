@@ -1245,3 +1245,30 @@ func (r *kindTreeRig) dispatchStatus(issue string) string {
 	r.dispatch.agentGet("/api/v1/issues/"+issue, &listed)
 	return listed.Status
 }
+
+// operatorStatus writes status on issue from the operator shell, over the operator bearer: `legion
+// issue status <issue> <status> --sequence <last_seq>` at the issue's last_seq, read from Dispatch
+// right before each attempt, the reading the daemon fences the write on. Only an answer that
+// holds ISSUE_CHANGED, an event that moved last_seq between the read and the write, is read again
+// and written again, up to five attempts; any other refusal fails the test at once, naming it,
+// STATUS_APPLY_BACKOFF's 409 among them, since its write landed in Dispatch.
+func (r *kindTreeRig) operatorStatus(issue, status string) {
+	r.t.Helper()
+	const attempts = 5
+	for attempt := 1; ; attempt++ {
+		var listed kindListedIssue
+		r.dispatch.agentGet("/api/v1/issues/"+issue, &listed)
+		sequence := strconv.FormatInt(listed.LastSeq, 10)
+		out, err := stage4bRun(r.legion, "issue", "status", issue, status, "--sequence", sequence,
+			"--operator-token-file", filepath.Join(r.work, "operator-token"), "--config", r.configPath)
+		switch {
+		case err == nil:
+			return
+		case !strings.Contains(out, "409 Conflict (ISSUE_CHANGED):"):
+			r.t.Fatalf("legion issue status %s %s --sequence %s from the operator shell: %v %s", issue, status, sequence, err, out)
+		case attempt == attempts:
+			r.t.Fatalf("legion issue status %s %s from the operator shell was refused ISSUE_CHANGED on all %d attempts, the last at --sequence %s: %s", issue, status, attempts, sequence, out)
+		}
+		r.note("legion issue status %s %s --sequence %s was refused ISSUE_CHANGED (attempt %d/%d); reading last_seq again", issue, status, sequence, attempt, attempts)
+	}
+}

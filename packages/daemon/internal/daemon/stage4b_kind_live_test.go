@@ -47,7 +47,6 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -327,7 +326,8 @@ func (r *stage4bLive) advertiseHost() {
 // given a task that names that held start and asks for the round on the head merged with the tip
 // of the pull request's base branch. The round itself is a real tester's and reviewer's work (this
 // file's header). The root is then taken out of the workflow from the operator shell (`legion
-// issue status … backlog`), which frees its slot and its pod for issue-independence.
+// issue status … backlog --sequence <last_seq>`, operatorStatus), which frees its slot and its pod
+// for issue-independence.
 func (r *stage4bLive) awaitingChildren() {
 	t := r.t
 	root, children := r.accepting, []string{r.child3, r.child4}
@@ -422,9 +422,7 @@ func (r *stage4bLive) awaitingChildren() {
 	r.note("%s held its acceptance in awaiting_children while %s and %s were open, refused two sign-offs naming the children still open, and went back to testing in place of the acceptance once both were on the backlog; its tester runs in pod %s",
 		root, r.child3, r.child4, tester.Locator.Sandbox.Name)
 
-	if out, err := stage4bRun(r.legion, "issue", "status", root, "backlog", "--operator-token-file", filepath.Join(r.work, "operator-token"), "--config", r.configPath); err != nil {
-		t.Fatalf("legion issue status %s backlog from the operator shell: %v %s", root, err, out)
-	}
+	r.operatorStatus(root, "backlog")
 	r.await(root+" to leave the workflow and Dispatch to show it in backlog", 2*time.Minute, kindPoll, func() bool {
 		return !slices.Contains(r.state().Admission.Active, root) && r.dispatchStatus(root) == "backlog"
 	})
