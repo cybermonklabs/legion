@@ -5,6 +5,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -46,7 +47,7 @@ func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) 
 	if err != nil {
 		return intake.Result{}, err
 	}
-	var owed []string
+	var owed []BaseRead
 	for _, pr := range open {
 		if pr.BaseMoved == fact.After {
 			// The same push redelivered, or a push that returned the base to the commit the
@@ -70,7 +71,8 @@ func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) 
 		// issue in reviewing, or to conflicting, which needs a merge forward once the issue's
 		// review is over (dispatch://INFRA-4374 R0) and leaves a record in testing, reviewing or
 		// step reading a state GitHub no longer answers (R4). So every pull request this push
-		// moved is read for an active issue with an open pull request.
+		// moved is read for an active issue with an open pull request. An issue in merging is
+		// read once rather than by a ladder (classify.MergeStateReadOnce).
 		// Apply does not schedule a second read: the write
 		// above has just overwritten what tells a redelivery from a first delivery: a second walk
 		// after the handler would find every pull request on the base recorded at this push's
@@ -78,12 +80,12 @@ func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) 
 		if e.cfg.ReadBaseMergeStates == nil {
 			continue
 		}
-		read, err := e.mergeStateOwed(ctx, tx, own, true)
+		read, issue, err := e.mergeStateOwed(ctx, tx, own, true)
 		if err != nil {
 			return intake.Result{}, err
 		}
 		if read {
-			owed = append(owed, own.Issue)
+			owed = append(owed, BaseRead{Issue: own.Issue, Once: classify.MergeStateReadOnce(*issue)})
 		}
 	}
 	if len(owed) > 0 {
@@ -91,4 +93,13 @@ func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) 
 		store.OnCommit(ctx, func() { e.cfg.ReadBaseMergeStates(repo, base, owed) })
 	}
 	return intake.Result{}, nil
+}
+
+// BaseRead identifies a pull request by issue for a read of its merge state in its base's batch
+// (Config.ReadBaseMergeStates). Once asks for a single read rather than a ladder of reads
+// (classify.MergeStateReadOnce). GitHub answers unknown for a head in the merge queue, and that
+// answer needs no follow-up when Once is set.
+type BaseRead struct {
+	Issue string
+	Once  bool
 }
