@@ -208,7 +208,9 @@ type PlanStep struct {
 	AgentKey   string
 	// Agent is the name of the step's agent, the last part of its claim token, which NameAgents
 	// gives before the step is written and nothing else writes. A step of the key owner holds
-	// none (20261128145833 named every other step a release before the column wrote).
+	// none (20261128145833 named every other step a release before the column wrote), and so
+	// does a step of the project's default steps whose agent would take a name a key held
+	// (workflow's defaultRows).
 	Agent claim.Agent
 }
 
@@ -219,8 +221,8 @@ func (s PlanStep) PlanAgent() plan.Agent {
 }
 
 // AgentName is the name of the step's agent, the last part of its claim token: every reader of the
-// name reads Agent through it but the store's write (PutPlan), which stores Agent as NameAgents
-// gave it. A step of the key owner has none, since its agent is the owner of the issue's
+// name reads Agent through it but the store's write of the step (PutPlan), which stores Agent as
+// NameAgents gave it. A step of the key owner has none, since its agent is the owner of the issue's
 // acceptance, the issue's own architect (OwnerClaim), whose token ends in the architect's role and
 // no name of the plan.
 func (s PlanStep) AgentName() claim.Agent {
@@ -361,7 +363,9 @@ func (p *StoredPlan) Running() ([]RunningStep, error) {
 // transaction stays usable. A task the generation holds already takes v's text and attributes and
 // keeps where it stands, which the walk writes; a new task is written as given. The steps of each
 // task v gives are replaced by the steps v gives it, each with the name of its agent as it is given
-// (NameAgents names them before this write; PutPlan has no rule of its own).
+// (NameAgents names them before this write; PutPlan has no rule of its own). Each name a step of a
+// key but the owner's holds is kept in the lasting record of the names keys held (KeyNames), with
+// the latest generation that gave it, which no write or deletion of a plan removes.
 func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks []PlanTask, steps []PlanStep) error {
 	describe := fmt.Sprintf("put version %d of the plan of %s at generation %d", v.Version, v.Issue, v.Generation)
 	given := make([]string, 0, len(tasks))
@@ -418,6 +422,16 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 			values ($1, $2, $3, $4, $5, $6, $7, $8)`,
 			v.Issue, int64(v.Generation), step.Task, step.Position, step.Role, step.Type, step.AgentKey, string(step.Agent)); err != nil {
 			return fmt.Errorf("%s: step %d of task %s: %w", describe, step.Position, step.Task, err)
+		}
+		// The name a key's agent holds is kept in the lasting record too (KeyNames), with the
+		// latest generation that gave it: this write deletes the task's earlier rows, and the first
+		// step of a run deletes an earlier owner's plan, but the name stays that key's.
+		if name := step.AgentName(); step.AgentKey != "" && name != "" {
+			if _, err := tx.Exec(ctx, `insert into plan_key_names (issue, name, agent_key, generation) values ($1, $2, $3, $4)
+				on conflict (issue, name) do update set agent_key = excluded.agent_key,
+				generation = greatest(plan_key_names.generation, excluded.generation)`, v.Issue, string(name), step.AgentKey, int64(v.Generation)); err != nil {
+				return fmt.Errorf("%s: the name %s of key %s: %w", describe, name, step.AgentKey, err)
+			}
 		}
 	}
 	noteRecordWrite(ctx)
@@ -509,6 +523,31 @@ func (s *Postgres) PlanStepsOf(ctx context.Context, tx pgx.Tx, issue string) ([]
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
 	return steps, nil
+}
+
+// KeyNames is every name a key's agent held on issue, by name (plan_key_names): the lasting record
+// PutPlan writes for each step of a key, which no deletion of a plan removes. No code removes a
+// row: the table names no issues row (a plan can be given before its issue is recorded), and a
+// name a key held stays that key's for as long as the issue does, since the name's claim would
+// record that key's session across the issue's generations. NameAgents reserves each name it
+// answers for its key, beside the names the issue's plan_steps rows hold.
+func (s *Postgres) KeyNames(ctx context.Context, tx pgx.Tx, issue string) ([]KeyName, error) {
+	describe := fmt.Sprintf("read the names the keys of %s held", issue)
+	rows, err := tx.Query(ctx, `select name, agent_key, generation from plan_key_names where issue = $1 order by name`, issue)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	held, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (KeyName, error) {
+		var h KeyName
+		var generation int64
+		err := row.Scan(&h.Name, &h.AgentKey, &generation)
+		h.Generation = uint64(generation)
+		return h, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	return held, nil
 }
 
 // PlanTasksOf is every task of the plan of each issue of the Dispatch project at the issue's
@@ -662,7 +701,8 @@ func plansInForceWhere(ctx context.Context, store Store, tx pgx.Tx, issue Issue,
 // the plan starts from its start: each task waits at no act with every count 0. Neither copies a
 // count of starts, which step_starts keeps by place alone. Where from has no plan rows it writes
 // nothing, so an issue that ran before plans goes on as it did; a generation to that holds a plan
-// already is refused.
+// already is refused. The names keys held (KeyNames) are the issue's in every generation, so the
+// copy keeps them where they stand and writes none.
 func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error {
 	describe := fmt.Sprintf("carry the plan of %s from generation %d to %d", issue, from, to)
 	if from == to {

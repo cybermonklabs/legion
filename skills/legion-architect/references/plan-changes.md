@@ -14,6 +14,8 @@ Your role prompt says what `stop_task` does, what holds a stopped task and what 
 - A later version that changes only the text of a running task is taken, and the task goes on at its step.
   Any other change of a running task needs `stop_task` first.
 
+- Each agent is named for the role of its first step, so a later version that needs a fresh agent of a role whose name another agent of the plan holds is refused (`PLAN_REFUSED`).
+
 ## A decision for an agent
 
 Your role prompt holds the rules for a decision for an agent: where the decision goes, when you also send it by message, which block holds the text of the task `default`, and when a comment and a message take the place of the text.

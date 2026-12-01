@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `register_plan`'s description says which key a step may carry after its role: `acceptance`
+  carries `owner` and no other, and any other role any key but `owner` or none. It also names the
+  `PLAN_REFUSED` of a later version in which a step's agent would take the name that another
+  agent of the plan holds, a key's from an earlier version among them.
+time: 2026-12-01T07:20:42.000000000Z
+custom:
+  Issue: pr0000

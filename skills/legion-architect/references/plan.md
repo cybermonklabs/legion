@@ -25,6 +25,9 @@ writes it for them. For each step, a fresh agent or the agent of an earlier step
 - This release gives each role one agent for each issue, the session that role keeps after the issue leaves the workflow too.
   It cannot carry out your choice of a fresh or an earlier agent yet; write the choice all the same, because retro rates the plan's steps and the agent that worked each against it.
 
+- A step may carry a key after its role, as `implementer:a`: `acceptance` carries `owner` and no other key, and any other role any key but `owner` or none.
+  This release stores each step's key and the name of its agent, but still runs each step in the agent of its role.
+
 ## The roles and their order
 
 Name the steps in `steps` in the order they run.

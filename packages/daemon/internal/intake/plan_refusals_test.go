@@ -70,6 +70,18 @@ func TestThePlanRefusalsSayWhy(t *testing.T) {
 			Code: "PLAN_REFUSED", Message: "Legion refused this plan and recorded nothing: LEGION-208 started its work before Legion took plans, " +
 				"so it runs the steps it started with to their end. This plan changed nothing.",
 			Reasons: []plan.Refusal{{Reason: "LEGION-208 started its work before Legion took plans, so it runs the steps it started with to their end. This plan changed nothing."}}}},
+		{"a version whose agent would take a name a key holds", PlanRefused([]plan.Refusal{AgentUnnamed("a", 1, "implementer", "k")}), Refusal{Status: http.StatusConflict,
+			Code: "PLAN_REFUSED", Message: "Legion refused this plan and recorded nothing: step 1 of task a needs an agent of its own, and key k, from this version or an earlier one, " +
+				"holds the name implementer, which this step's agent would take; a name a key held is that key's alone, and this release runs one agent of each role for an issue. " +
+				"This release of Legion does not carry it out yet.",
+			Reasons: []plan.Refusal{{Task: "a", Reason: "step 1 of task a needs an agent of its own, and key k, from this version or an earlier one, holds the name implementer, " +
+				"which this step's agent would take; a name a key held is that key's alone, and this release runs one agent of each role for an issue. This release of Legion does not carry it out yet."}}}},
+		{"a version whose agent would take a name an agent with no key holds", PlanRefused([]plan.Refusal{AgentUnnamed("a", 2, "tester", "")}), Refusal{Status: http.StatusConflict,
+			Code: "PLAN_REFUSED", Message: "Legion refused this plan and recorded nothing: step 2 of task a needs an agent of its own, and another agent of this plan, with no key, " +
+				"holds the name tester, which this step's agent would take; a name a key held is that key's alone, and this release runs one agent of each role for an issue. " +
+				"This release of Legion does not carry it out yet.",
+			Reasons: []plan.Refusal{{Task: "a", Reason: "step 2 of task a needs an agent of its own, and another agent of this plan, with no key, holds the name tester, " +
+				"which this step's agent would take; a name a key held is that key's alone, and this release runs one agent of each role for an issue. This release of Legion does not carry it out yet."}}}},
 		{"a plan given at a generation the issue has left", PlanStaleGeneration("LEGION-208", 1, 2), Refusal{Status: http.StatusConflict, Code: "PLAN_STALE_GENERATION",
 			Message: "the plan was given for generation 1 of LEGION-208, and LEGION-208 is on generation 2 now. Give the plan again. This plan changed nothing."}},
 		{"a plan of an issue whose group runs the default steps", PlanNotTaken("LEGION-208", inPlanningB), Refusal{Status: http.StatusConflict,
