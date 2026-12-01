@@ -13,8 +13,10 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // durableRig is a lone server with the stream, a listener client in the given naming mode with
@@ -190,6 +192,62 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 			t.Fatalf("the spy heard %v over %d removals: it heard too little to judge", creates, len(removed))
 		}
 	})
+}
+
+// TestAFreshDurableWithNoRecordIsCreatedAtDeliverPolicyNew: in the fresh mode a listener whose
+// durable has no record creates it at deliver policy new, as the fixed mode's create does
+// (ensureFixedDurable): a create happens only for a machine with no durable or one whose durable
+// was deleted, so every message the stream stored before it is one this listener never held, and
+// its handler never takes one. The first message the handler takes is the one stored after the
+// bind. The record saves the sequence after the stream's last at the reservation, the start a
+// recovery creates at, though the rig's cutover boundary is 1. The control is the same row with
+// the durable's first create at deliver policy all, where the handler first took the message
+// stored before the create.
+func TestAFreshDurableWithNoRecordIsCreatedAtDeliverPolicyNew(t *testing.T) {
+	t.Parallel()
+	r := newDurableRig(t, consumernames.ModeFresh)
+	store := func(name string) uint64 {
+		t.Helper()
+		ack, err := r.client.JS().Publish(contracts.LegacyAgentSubject("ses_durable_first_create_"+name), []byte(name))
+		if err != nil {
+			t.Fatalf("store the message %s: %v", name, err)
+		}
+		return ack.Sequence
+	}
+	before := store("before")
+	taken := make(chan uint64, 64)
+	sub, err := startListenerSubscription(r.client, r.durable, func(msg *natsgo.Msg) {
+		if meta, err := msg.Metadata(); err == nil {
+			taken <- meta.Sequence.Stream
+		}
+		_ = msg.Ack()
+	})
+	if err != nil {
+		t.Fatalf("bind %s: %v", r.durable, err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	if err := awaitDurableBound(context.Background(), clock.Real(), r.client, r.durable, 25*time.Millisecond, 10*time.Second); err != nil {
+		t.Fatalf("wait for %s bound: %v", r.durable, err)
+	}
+	current := r.current(t)
+	info, err := r.client.JS().ConsumerInfo(bus.Stream, current)
+	if err != nil {
+		t.Fatalf("read the durable's current %s: %v", current, err)
+	}
+	if info.Config.DeliverPolicy != natsgo.DeliverNewPolicy {
+		t.Errorf("the durable %s with no record was created at deliver policy %s, want \"new\"", current, deliverPolicyName(info.Config.DeliverPolicy))
+	}
+	record, _, err := r.client.SelectionStore().Read(context.Background(), consumernames.DurableKey(r.durable))
+	if err != nil {
+		t.Fatalf("read the record of %s: %v", r.durable, err)
+	}
+	if record.Start != before+1 {
+		t.Errorf("the record of %s saves start %d, want %d, the sequence after the stream's last at the reservation", r.durable, record.Start, before+1)
+	}
+	after := store("after")
+	if first := testwait.Receive(t, "the durable's handler to take a message", taken); first != after {
+		t.Fatalf("the durable's handler first took the message at %d, want %d, the one stored after the bind: the message at %d was stored before the create", first, after, before)
+	}
 }
 
 // TestEveryReaderFindsTheCurrentName: after the durable was created again under a fresh name, every

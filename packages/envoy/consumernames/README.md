@@ -200,7 +200,9 @@ revision:
   rule, and for a session key with no record no later than the cutover boundary B. The call
   reserves the operation and the start in one conditional write, creates the candidate once, then
   publishes it. `Config.NativeFirstCreate` keeps a family's native first create (the daemon's
-  deliver policy new) for a logical name that never existed.
+  deliver policy new, and the listener's own durable's, as its fixed-mode create) for a logical
+  name that never existed. The listener's durable saves the sequence after the stream's last at
+  the reservation as its start, the one a recovery creates it at.
 - **Replace:** reserve, create at the saved start, publish, retire and delete the predecessor. A
   predecessor that is the key's fixed name (a convert's replace) is deleted and never retired: the
   replace stays open, naming it, until the server confirms its delete, so a failed delete is
