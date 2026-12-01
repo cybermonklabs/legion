@@ -156,7 +156,7 @@ func (s *Service) SetAskBlockText(
 				return err
 			}
 			if edit.QuestionMarkdown {
-				if err := refuseDroppedInlines(block.node.Children, children); err != nil {
+				if err := refuseDroppedInlines(block.node, &pmdoc.Node{Type: block.node.Type, Children: children}); err != nil {
 					return err
 				}
 			}
@@ -239,7 +239,7 @@ func asksQuestion(current askBlock, edit AskBlockEdit) bool {
 	if !edit.QuestionMarkdown {
 		return question == current.question
 	}
-	markdown, err := questionMarkdownOf(current.node.Children)
+	markdown, err := questionMarkdownOf(current.node)
 	return err == nil && question == markdown
 }
 
@@ -265,10 +265,12 @@ func asksQuestion(current askBlock, edit AskBlockEdit) bool {
 // of it is refused on its empty question (refuseEmptyQuestionEdit). An options edit of such a
 // block is refused, since the merge pairs each sent option with the item of one list
 // (mergeAskOptions) and such a block gives it no way to say which, so rebuilding across them
-// would move a person's words from one list into another.
+// would move a person's words from one list into another. The readings the block closes with
+// (pmdoc.TypedContent) are no part of the question or the options, and close it as they stand.
 func askBlockChildren(current askBlock, edit AskBlockEdit, budget *pmdoc.WriteBudget) ([]*pmdoc.Node, error) {
+	content, readings := pmdoc.TypedContent(current.node)
 	paragraphs := []*pmdoc.Node{}
-	for _, child := range current.node.Children {
+	for _, child := range content {
 		if child.Type != "bullet_list" {
 			paragraphs = append(paragraphs, child)
 		}
@@ -306,7 +308,8 @@ func askBlockChildren(current askBlock, edit AskBlockEdit, budget *pmdoc.WriteBu
 	}
 
 	children := append([]*pmdoc.Node{}, paragraphs...)
-	return append(children, lists...), nil
+	children = append(children, lists...)
+	return append(children, readings...), nil
 }
 
 // askBlockLists is every bullet list block holds, in document order.
@@ -395,14 +398,16 @@ func AskBlockQuestionMarkdown(markdown, blockID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return questionMarkdownOf(block.node.Children)
+	return questionMarkdownOf(block.node)
 }
 
-// questionMarkdownOf is the markdown the question paragraphs among an ask block's children render
-// to, trimmed as a question is (normalizeAskQuestion); the option lists are left out.
-func questionMarkdownOf(children []*pmdoc.Node) (string, error) {
+// questionMarkdownOf is the markdown the question paragraphs of an ask block render to, trimmed
+// as a question is (normalizeAskQuestion); the option lists and the readings the block closes
+// with (pmdoc.TypedContent), which are no part of its question, are left out.
+func questionMarkdownOf(block *pmdoc.Node) (string, error) {
+	content, _ := pmdoc.TypedContent(block)
 	paragraphs := []*pmdoc.Node{}
-	for _, child := range children {
+	for _, child := range content {
 		if child.Type != "bullet_list" {
 			paragraphs = append(paragraphs, child)
 		}
@@ -420,7 +425,7 @@ func questionMarkdownOf(children []*pmdoc.Node) (string, error) {
 // them (INFRA-3231's R7), and the reviewer weighs the markdown it read before it writes
 // (reviewer.Preserve); this is the write's own guard, over the trees, which a picture written as
 // a bare address or a link written as plain text cannot pass.
-func refuseDroppedInlines(before, after []*pmdoc.Node) error {
+func refuseDroppedInlines(before, after *pmdoc.Node) error {
 	pictures, links := inlineTargets(before)
 	keptPictures, keptLinks := inlineTargets(after)
 	for _, picture := range pictures {
@@ -437,9 +442,9 @@ func refuseDroppedInlines(before, after []*pmdoc.Node) error {
 }
 
 // inlineTargets is the address of every picture and of every link in the question paragraphs
-// among an ask block's children (the option lists left out), in document order. A link whose
-// mark spans several text nodes is named once for each.
-func inlineTargets(children []*pmdoc.Node) (pictures, links []string) {
+// of an ask block (the option lists and the readings it closes with, pmdoc.TypedContent, left
+// out), in document order. A link whose mark spans several text nodes is named once for each.
+func inlineTargets(block *pmdoc.Node) (pictures, links []string) {
 	var walk func(node *pmdoc.Node)
 	walk = func(node *pmdoc.Node) {
 		if node.Type == "image" {
@@ -456,7 +461,8 @@ func inlineTargets(children []*pmdoc.Node) (pictures, links []string) {
 			walk(child)
 		}
 	}
-	for _, child := range children {
+	content, _ := pmdoc.TypedContent(block)
+	for _, child := range content {
 		if child.Type != "bullet_list" {
 			walk(child)
 		}
@@ -787,9 +793,11 @@ func normalizeAskOptions(options []model.AskOption) []model.AskOption {
 // has been told to change a document with a document edit rather than to upload its name again
 // (the dispatch_artifact tool's own description), and only the reason above lets it do otherwise
 // here. The block and the paragraph are quoted as data (quotedAskChild), never written into the
-// reason raw.
+// reason raw. The readings the block closes with stay as they are (askBlockChildren), so none is
+// weighed.
 func refuseEmptyQuestionEdit(block askBlock, edit AskBlockEdit) error {
-	for _, child := range block.node.Children {
+	content, _ := pmdoc.TypedContent(block.node)
+	for _, child := range content {
 		if child.Type == "bullet_list" || writesNothingButItsText(child) {
 			continue
 		}

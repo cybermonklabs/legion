@@ -14,7 +14,7 @@ import { createPortal } from "react-dom";
 
 import { hearPresses } from "../features/issue-page/focus-keeper";
 import { PAGE_KEYS_ATTRIBUTE, PANEL_ATTRIBUTE } from "../features/shell/keymap";
-import { inputMethodKey } from "../lib/input-method-key";
+import { inputMethodKey } from "../hooks/inputMethodKey";
 import { CLIPPING_OVERFLOW, firstFocusableIn, focusableIn } from "./focus-place";
 
 /** The panel's widest, before the 8 px margin it keeps from each viewport edge. */

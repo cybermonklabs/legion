@@ -285,6 +285,7 @@ export type {
   Suggestion,
   Suggestions,
   TargetCandidate,
+  TextAsk,
   TextRewrite,
   TextWording,
   TmuxPlace,

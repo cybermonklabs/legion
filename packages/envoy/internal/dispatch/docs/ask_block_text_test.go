@@ -67,6 +67,25 @@ func TestSetAskBlockTextWritesAMarkdownQuestionWithItsPicture(t *testing.T) {
 	}
 }
 
+// A decision block a newer build wrote may close with a reading (pmdoc.TypedContent), which is no
+// part of its question: the question a rewrite reads (AskBlockQuestionMarkdown) leaves it out, its
+// link with it, so a rewrite neither weighs the reading's words as the question's nor writes them
+// into the question it writes back.
+func TestAskBlockQuestionMarkdownLeavesOutTheReadingsABlockClosesWith(t *testing.T) {
+	t.Parallel()
+	markdown := "::::ask{#flip urgency=\"med\" multiple=\"false\"}\n" +
+		"Should the audit run first? See [the run](https://ci.test/runs/7)\n\n" +
+		"- Ship: Release it\n- Hold: Wait for review\n\n" +
+		":::reading{#r1}\nThe agent reads it as [Ship](https://ci.test/ship).\n:::\n::::\n"
+	question, err := AskBlockQuestionMarkdown(markdown, "flip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "Should the audit run first? See [the run](https://ci.test/runs/7)"; question != want {
+		t.Fatalf("the block's question is %q, want %q, without the reading it closes with", question, want)
+	}
+}
+
 // Every other edit's question is plain text, as it always was: the same markdown sent without
 // QuestionMarkdown is written as the words it spells, and the block holds no picture.
 func TestSetAskBlockTextWritesAPlainQuestionAsText(t *testing.T) {

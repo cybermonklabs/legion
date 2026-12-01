@@ -368,8 +368,6 @@ jobs:
     with:
       upload-pages-artifact: true
       save-cache: true
-    secrets:
-      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
 
   # Says whether the run is on main, for deploy's `if:`, which cannot test that itself: GitHub
   # compares `github.ref` with a string ignoring case, so a branch named `Main` would deploy.
@@ -387,11 +385,42 @@ jobs:
           if [ "$GITHUB_REF" = refs/heads/main ]; then main=true; else main=false; fi
           echo "main=$main" >> "$GITHUB_OUTPUT"
 
+  # The built site, checked for the deployment's own term list before it deploys. docs-site.yaml's
+  # private-names job runs for pull requests too, whose own workflow files can change it, so it
+  # holds no secret and checks the rules the script spells alone. This job runs on main alone, from
+  # main's workflow file, reads the list from the private-names Environment, which admits main
+  # alone, and runs main's script over the site the build job uploaded, with no dependency code.
+  site_names:
+    needs: [build, ref]
+    if: needs.ref.outputs.main == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: private-names
+      deployment: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: docs-site-dist
+          path: docs/site/dist
+      - name: Check the built site names no term of the deployment's own list
+        env:
+          PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" docs/site/dist
+
   # No concurrency of its own: the workflow's group already holds the next run until this one's
   # deploy ends. The if: holds the deployment to main: a workflow_dispatch of a branch builds the
-  # site and uploads the artifact, and publishes nothing to the live site.
+  # site and uploads the artifact, and publishes nothing to the live site. It needs site_names, so
+  # it publishes nothing that job refused.
   deploy:
-    needs: [build, ref]
+    needs: [build, ref, site_names]
     if: needs.ref.outputs.main == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
