@@ -3510,8 +3510,9 @@ function InboxBody({
             ref={regionRef}
           >
             {/* The selection bar stays mounted in one place for its focus hand-off. On a phone
-                it takes the usual 44 px slot, in flow above any notices. */}
-            {selectionBar}
+                it takes the usual 44 px slot, in flow above any notices. The wrapper keeps the
+                region's spacing off the fixed bar without adding a layout box. */}
+            <div className="contents">{selectionBar}</div>
             <div hidden={readingView}>{aboveList}</div>
             {/* Leave the phone header mounted: its navigation button tells the shell
                 not to draw a second header. */}

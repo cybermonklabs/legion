@@ -1280,6 +1280,33 @@ test("selecting a row moves no row, and the bar that appears is fixed over the l
   }
 });
 
+test("the Inbox selection bar sits 16 px above the viewport bottom on the page and in the drawer", async ({
+  page,
+}) => {
+  const { askId, issueKey } = await seedAsk("Ship the drawer behind a flag?");
+  const markAndReadBottom = async (root: Locator, where: string) => {
+    await inboxList(root).locator(`[data-inbox-row="${askId}"]`).getByRole("checkbox").check();
+    const bar = root.getByRole("toolbar", { name: "Selected rows" });
+    await expect(bar).toBeVisible();
+    await expect
+      .poll(
+        () => bar.evaluate((node) => window.innerHeight - node.getBoundingClientRect().bottom),
+        `${where}: pixels between the selection bar and the viewport bottom`
+      )
+      .toBeCloseTo(16, 0);
+  };
+
+  await page.setViewportSize({ height: 768, width: 1024 });
+  await page.goto("/");
+  await expect(readingView(page)).toHaveCount(0);
+  await markAndReadBottom(page.getByTestId("main-content"), "Inbox page at 1024x768");
+
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto(`/issues/${issueKey}`);
+  await peekTrigger(page).click();
+  await markAndReadBottom(drawer(page), "Inbox drawer at 1440x900");
+});
+
 // SLOW(>=2s): three pages at two widths, a press in each shared control that takes away, hides or
 // holds the control it was made on.
 // WebKit: when Mark all read goes, focus moves to Blocked on you inside the open Inbox options panel.
