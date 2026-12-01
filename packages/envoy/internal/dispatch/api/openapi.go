@@ -28,6 +28,7 @@ import (
 	"github.com/swaggest/jsonschema-go"
 	"github.com/swaggest/openapi-go/openapi31"
 
+	"github.com/sjawhar/envoy/internal/dispatch/admission"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -985,7 +986,10 @@ var callerCodes = []apicode.Code{
 //
 //   - every route: the query decoder's (QUERY_KEY_UNKNOWN, INVALID_QUERY, and INVALID_LIMIT and
 //     INVALID_OFFSET where the query pages), the parameter check's (NUL_CHARACTER, INVALID_UTF8,
-//     refuseUnstorableParameters), and the server's own fault (INTERNAL);
+//     refuseUnstorableParameters), the server's own fault (INTERNAL), and a call the database did
+//     not serve (DATABASE_BUSY, which writeHandlerError asks admission.WriteUnserved for first);
+//   - a route of a method other than GET and HEAD, whose calls may commit (admission.Reads): a
+//     write's call the database never answered, COMMIT_OUTCOME_UNKNOWN;
 //   - a route outside the read class: READ_ONLY_TOKEN; a read that holds no history
 //     (asOfNoHistory), which refuses a token that carries a cut: AS_OF_TOKEN_NOT_SERVED; a route
 //     that does not state ResultsScope, which is every /api/v2 route: RESULTS_ONLY_TOKEN; a route
@@ -1018,7 +1022,11 @@ var callerCodes = []apicode.Code{
 // slow-write test hook's SLOW_WRITE_CUT_OFF, and DATABASE_UNAVAILABLE, which only a server built
 // with no store answers.
 func openAPIOperationCodes(route apiRoute) map[string]any {
-	codes := []apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8, apicode.InternalError}
+	codes := []apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8, apicode.InternalError,
+		apicode.DatabaseBusy}
+	if !admission.Reads(route.Method) {
+		codes = append(codes, apicode.CommitOutcomeUnknown)
+	}
 	for _, refusal := range route.Refusals {
 		codes = append(codes, refusal.Code)
 	}

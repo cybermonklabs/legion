@@ -244,6 +244,55 @@ func TestClosedByClientIsOnlyTheClientsOwnCancel(t *testing.T) {
 	}
 }
 
+// ClientGone marks the line through the one mark MarkClosedByClient sets, from the request's
+// context alone: a request whose own context its client ended reads 499 in place of the 502 its
+// handler answered, which the client is still sent. A context the server ended under a request
+// whose client is still there - a handler's own, cancelled with no cause - marks nothing, and its
+// line keeps the 502. ClientLeft reads net/http's plain cancel as the client's leaving, and a
+// context ended with a cause of the server's, or not ended at all, as none.
+func TestClientGoneMarksTheLineOnlyWhereTheRequestsOwnContextEnded(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		// clientClosed is whether the request's own context, the one net/http cancels when its
+		// client goes, has ended; the handler's context it passes to ClientGone ends either way.
+		clientClosed bool
+		want         string
+	}{
+		{"its client closed it", true, "status=499 "},
+		{"the server ended the handler's context", false, "status=502 "},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			logged := capture(t)
+			request, closeClient := context.WithCancel(context.Background())
+			defer closeClient()
+			if test.clientClosed {
+				closeClient()
+			}
+			response := httptest.NewRecorder()
+			Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				handler, endHandler := context.WithCancel(r.Context())
+				endHandler()
+				if !ClientLeft(handler) {
+					t.Error("ClientLeft = false for a context ended by a plain cancel")
+				}
+				ClientGone(handler)
+				w.WriteHeader(http.StatusBadGateway)
+			})).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(request))
+			carries(t, line(t, logged), " "+test.want)
+			if response.Code != http.StatusBadGateway {
+				t.Errorf("the client was sent %d, want the 502 the handler wrote", response.Code)
+			}
+		})
+	}
+	t.Run("a cause of the server's, and a live context, are no client gone", func(t *testing.T) {
+		ended, cancel := context.WithCancelCause(context.Background())
+		cancel(errors.New("the server ended it"))
+		if ClientLeft(ended) || ClientLeft(context.Background()) {
+			t.Fatal("ClientLeft = true for a context the server ended with a cause, or for a live one")
+		}
+	})
+}
+
 // writerWithoutReadFrom is a response writer with no ReadFrom of its own.
 type writerWithoutReadFrom struct {
 	header http.Header

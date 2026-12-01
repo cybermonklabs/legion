@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/admission"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -126,10 +127,26 @@ func deletedPostError(kind refs.ItemKind) *apiError {
 	return errorf(apicode.PostDeleted, "this %s is deleted", kind)
 }
 
+// writeHandlerError answers r, whose handler failed with err, in r's version. A request the server
+// could not serve - one of its calls the database did not serve, after which nothing of it can
+// have committed - and a write's call the database never answered, whose outcome is unknown, are
+// admission.WriteUnserved's to answer, and it is asked first: 503 DATABASE_BUSY with Retry-After,
+// or 500 COMMIT_OUTCOME_UNKNOWN. Only then is err mapped to the failure it names.
+//
+// Whether this request can have written is what WriteUnserved's answer turns on, and the route's
+// method is what says so (admission.Reads), the four GET rows that write included (their
+// declarations' Read class readWritesState): none of them hands a write's error here. The three
+// delivery reads' insert of a run's configuration warning fails open, logged, and the read
+// answers on (firstToWarn); the going stream writes its run's ending only once its answer has
+// begun, where a failure ends the stream (streamGoingAnswer, endGoingRun). So a GET's call the
+// database never answered is a read's, and is answered as one, 503 DATABASE_BUSY.
 func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err error) {
 	// Only what the operator reads changes for a request its own client closed: its line says
 	// 499 and no ERROR line calls it a server fault (accesslog.ClosedByClient).
 	closed := accesslog.ClosedByClient(w, err)
+	if admission.WriteUnserved(w, r.Context(), err, !admission.Reads(r.Method)) {
+		return
+	}
 	// A refusal of the form of The Spec carries every finding beside its words, so it is written
 	// whole, at 409 SPEC_FORM (spec_form.go), under the name and the status r's version answers it
 	// with.

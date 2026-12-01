@@ -927,8 +927,10 @@ func commitTimedOut(ctx context.Context, readOnly bool, err error) error {
 // already ended - its client went away, or its own deadline passed - and nothing it wrote is worth
 // the locks and the event horizon a commit holds while it runs, for an answer nobody will read.
 // Nothing was committed, which a caller may rely on; the caller's deferred rollback ends the
-// transaction, and the API answers it as it answers every request the server could not serve
-// (admission.WriteUnserved): nothing written, and a 499 line for a client that went away.
+// transaction. It wraps the context's own error (CommitRefusal), so the API answers a request
+// whose client went away as it answers any other failure of such a request
+// (admission.WriteUnserved, accesslog.ClosedByClient): its line says 499, and it is still answered
+// the error it met, which a client that only half-closed its side reads.
 var ErrRequestEnded = errors.New("the request ended before its commit began; nothing was committed")
 
 // CommitRefusal is the error a commit on ctx is refused with when ctx has already ended, or its

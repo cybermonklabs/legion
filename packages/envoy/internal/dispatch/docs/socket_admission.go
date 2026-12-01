@@ -253,7 +253,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	actor, err := s.requestActor(r)
 	if err != nil {
 		if errors.Is(err, identity.ErrSignInUnavailable) {
-			identity.WriteError(w, err)
+			identity.WriteError(w, r, err)
 			return
 		}
 		http.Error(w, "unauthorized", http.StatusUnauthorized)

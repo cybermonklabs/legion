@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -1171,10 +1172,13 @@ func closureBoundHit(err error) bool {
 // issueClosure is the issue's references read, one hop in each direction, as who reads it, that
 // both versions' reads of it answer (issueReferenceMembers, issueReferenceRowsV2), run under
 // referencesClosureBound (boundedClosure): a read that reaches the bound reads nothing and is
-// refused 503 REFERENCES_TIMEOUT, to be asked again later.
+// refused 503 REFERENCES_TIMEOUT, to be asked again later. A read a pool refused as busy is the
+// server's busy refusal instead, which the caller's writeHandlerError answers 503 DATABASE_BUSY
+// with Retry-After: the pool's ErrPoolBusy wraps context.DeadlineExceeded, which closureBoundHit
+// would otherwise read as the read's own bound.
 func (s *server) issueClosure(ctx context.Context, who model.Actor, issueKey string) (refs.References, error) {
 	closure, err := s.boundedClosure(ctx, who, issueKey)
-	if err != nil && closureBoundHit(err) {
+	if err != nil && !store.IsPoolBusy(err) && closureBoundHit(err) {
 		return refs.References{}, errorf(apicode.ReferencesTimeout,
 			"the issue's reference closure ran past its %s bound, so no reference was read; try again later", referencesClosureBound)
 	}

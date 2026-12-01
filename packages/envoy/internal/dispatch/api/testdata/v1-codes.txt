@@ -290,6 +290,8 @@ CHECK_RUN_NOT_SHOWN 403 # #4184, a CI run's token writes its project's results a
 CHECK_RUN_NOT_THE_RUNS 403 # #4184, a CI run's token writes its project's results and nothing else
 CHECK_RUN_UNREADABLE 503 # #4184, a CI run's token writes its project's results and nothing else
 COMMIT_NOT_THE_RUNS 403 # #4184, a CI run's token writes its project's results and nothing else
+COMMIT_OUTCOME_UNKNOWN 500 # INFRA-6216, a write the database never answered may have committed, and is answered so with no Retry-After
+DATABASE_BUSY 503 # INFRA-6216, a request whose database connection ends, or that the store refuses as busy, is answered 503 with Retry-After
 DELETE_CONTENDED 409 # #3512, the author of a comment or an issue message can correct or delete it
 DEPLOY_COMMIT_UNKNOWN 400 # #5416, a deploy names a commit its repository holds
 DEPLOY_INPUT 400 # #5416, record a program's deployed build

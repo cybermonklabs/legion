@@ -108,7 +108,8 @@ type recorder struct {
 	// connection stops reading or writing (MarkClosedByClient), and which no layer of Dispatch
 	// cancels.
 	request context.Context
-	// closedByClient is set by MarkClosedByClient, on the handler's goroutine as status is.
+	// closedByClient is set by MarkClosedByClient and ClientGone, on the handler's goroutine as
+	// status is.
 	closedByClient bool
 	// timing is what the request spent waiting on others (TimingOf), added from any goroutine.
 	timing Timing
@@ -370,17 +371,46 @@ func MarkClosedByClient(w http.ResponseWriter) bool {
 	for {
 		switch layer := w.(type) {
 		case *recorder:
-			if !errors.Is(layer.request.Err(), context.Canceled) {
-				return false
-			}
-			layer.closedByClient = true
-			return true
+			return layer.markClosedByClient()
 		case interface{ Unwrap() http.ResponseWriter }:
 			w = layer.Unwrap()
 		default:
 			return false
 		}
 	}
+}
+
+// markClosedByClient is MarkClosedByClient and ClientGone on the request's own recorder: it gives
+// the line StatusClientClosed where the request's own context has ended, and reports whether it
+// did.
+func (rec *recorder) markClosedByClient() bool {
+	if !errors.Is(rec.request.Err(), context.Canceled) {
+		return false
+	}
+	rec.closedByClient = true
+	return true
+}
+
+// ClientGone is MarkClosedByClient for a layer that holds the request's context rather than its
+// writer: where the client of the request ctx is a context of has closed it, the request's line
+// says StatusClientClosed, through the one mark MarkClosedByClient sets, whatever status the
+// request is answered with. Like MarkClosedByClient it reads the request's own context, so a
+// context the server ended under a request whose client is still there marks nothing, and it
+// changes nothing the client is sent. admission.WriteUnserved calls it for a failure that is the
+// client's own leaving (ClientLeft), and leaves the answer to its caller, as ClosedByClient's
+// callers answer such a request. It runs on the handler's goroutine, as MarkClosedByClient does.
+func ClientGone(ctx context.Context) {
+	if rec, _ := ctx.Value(callerKey{}).(*recorder); rec != nil {
+		rec.markClosedByClient()
+	}
+}
+
+// ClientLeft reports whether ctx, a request's context, ended the way net/http ends it when its
+// client leaves: with the plain context.Canceled and no cause of its own. A context the server
+// ended with a cause of its own - a refusal of the units a request asked back, a busy pool's
+// error - is no client gone: that client is still there and is owed an answer.
+func ClientLeft(ctx context.Context) bool {
+	return context.Cause(ctx) == context.Canceled
 }
 
 // closedByClientMessage is the one debug line ClosedByClient writes for a request its client
