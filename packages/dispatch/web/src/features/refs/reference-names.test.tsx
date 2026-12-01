@@ -32,6 +32,8 @@ function publication(statuses: Readonly<Record<string, string>> | undefined): Pu
   return {
     ambiguous: new Set(),
     asked: new Set(references),
+    deleted: new Map(),
+    edited: new Set(),
     gone: new Set(),
     readings: new Map(references.map((reference) => [reference, { words: "title" }])),
     ...(statuses === undefined ? {} : { statuses: new Map(Object.entries(statuses)) }),

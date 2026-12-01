@@ -2274,9 +2274,11 @@ test("a chip naming an edited comment, message or block of one carries its words
     // A row's link draws the published words, then the mark (`rowReferenceWords`).
     const [link] = rowReferences(`see ${ref}`, [], naming.ambiguous);
     if (link === undefined) throw new Error("the text holds one reference");
-    expect(rowReferenceWords(link, namesOf(reads), undefined, naming.edited).words, kind).toBe(
-      "Hold it. · edited"
-    );
+    const statuses = naming.statuses ?? new Map<string, string>();
+    expect(
+      rowReferenceWords(link, namesOf(reads), statuses, undefined, naming.edited).words,
+      kind
+    ).toBe("Hold it. · edited");
   }
 });
 

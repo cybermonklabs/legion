@@ -235,8 +235,10 @@ test("a reference is named by its deleted line, else its chip's line, else its p
   if (ofNotes === undefined || ofUnnamed === undefined) {
     throw new Error("the text holds five references");
   }
-  expect(rowReferenceWords(ofNotes, names, ISSUE).words).toBe(NODE_TYPE_NAMES.document);
-  expect(rowReferenceWords(ofUnnamed, names, ISSUE).words).toBe(unnamed);
+  expect(rowReferenceWords(ofNotes, names, NO_STATUSES, ISSUE).words).toBe(
+    NODE_TYPE_NAMES.document
+  );
+  expect(rowReferenceWords(ofUnnamed, names, NO_STATUSES, ISSUE).words).toBe(unnamed);
 });
 
 test("the pass links what painted words cite, and names it again when the names arrive", () => {
@@ -373,21 +375,24 @@ test("an edited post whose words are longer than the cut keeps ` · edited` afte
   const [link] = rowReferences(`see ${EDITED}`, []);
   if (link === undefined) throw new Error("the text holds one reference");
   const names = new Map([[EDITED, LONG_WORDS]]);
-  expect(rowReferenceWords(link, names, undefined, new Set([EDITED]))).toEqual({
+  expect(rowReferenceWords(link, names, NO_STATUSES, undefined, new Set([EDITED]))).toEqual({
     key: undefined,
     words: `${LONG_HEAD} · edited`,
   });
   // A post nobody edited is cut the same way and takes no mark.
-  expect(rowReferenceWords(link, names, undefined)).toEqual({ key: undefined, words: LONG_HEAD });
+  expect(rowReferenceWords(link, names, NO_STATUSES, undefined)).toEqual({
+    key: undefined,
+    words: LONG_HEAD,
+  });
   // A target the read has not named reads as the words its writer wrote, unmarked (R8).
-  expect(rowReferenceWords(link, new Map(), undefined, new Set([EDITED]))).toEqual({
+  expect(rowReferenceWords(link, new Map(), NO_STATUSES, undefined, new Set([EDITED]))).toEqual({
     key: undefined,
     words: EDITED,
   });
   // The pass draws the same words.
   const root = document.createElement("div");
   root.innerHTML = `<p>See ${EDITED} today</p>`;
-  linkRowReferences(root, names, [], undefined, undefined, new Set([EDITED]));
+  linkRowReferences(root, names, NO_STATUSES, [], undefined, undefined, new Set([EDITED]));
   expect(root.textContent).toBe(`See ${LONG_HEAD} · edited today`);
 });
 
