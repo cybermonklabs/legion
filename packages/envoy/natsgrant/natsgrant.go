@@ -816,7 +816,17 @@ func (intake DispatchIntake) entries(machineID string) []string {
 // leader-answered message get, which reads the bucket's sentinel and the listener's own record,
 // and the write of that one record's key alone (consumernames.DurableKey of its durable), never
 // the bucket's wildcard. No other call of the bucket's stream is granted, its info included, so
-// it changes no record but its own, creates no bucket, and binds no nats.go KV handle.
+// it writes no other key, creates no bucket, and binds no nats.go KV handle. A write to its one
+// key, $KV.envoy_session_consumers.durable.listener-<machine id>, may still carry the header
+// Nats-Rollup: all, which the bucket's stream takes, since nats.go creates every bucket with
+// AllowRollup set and DenyPurge unset (nats.go's CreateKeyValue, which consumernames' createBucket
+// calls), and answers by purging every key of the bucket (nats-server v2.15.1 server/stream.go,
+// processJetStreamMsgWithRollup): every session's record, every other durable's and the sentinel
+// (consumernames.SentinelKey). Every fresh-mode listener then refuses its consumer calls, since
+// the bucket holds no sentinel (consumernames.ErrNoSentinel), until an operator recovers the
+// bucket. The holders of Dispatch's credential are trusted with that, as they are with that
+// credential's STREAM.UPDATE of ENVOY_NOTIFICATIONS (listenerGrant) and its _INBOX.>
+// subscription, which receives every reply any client gets.
 //
 // The get takes the key in its body, so it reads any key of the bucket, and that is kept on
 // purpose: the listener runs with Dispatch's credential, which already reaches every delivery

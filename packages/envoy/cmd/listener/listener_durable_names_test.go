@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -313,5 +314,90 @@ func TestEveryReaderFindsTheCurrentName(t *testing.T) {
 	}
 	if !strings.Contains(" "+strings.Join(byLogical, " ")+" ", " "+current+" ") {
 		t.Fatalf("a listing by envoy.logical held %v, without the durable %s: the control cannot fail", byLogical, current)
+	}
+}
+
+// TestAFreshListenerSettlesAConvertsOpenReplaceOfItsFixedName: a fresh-mode listener whose record
+// holds a convert's open replace of its durable's fixed name, with that fixed consumer on the
+// server, settles the replace at its start's Ensure: Step 0 reads the fixed name and deletes it on
+// the listener's own client (durableServer), closes the replace with the fixed name never retired,
+// and the start binds a generation of the durable. The replace comes in two shapes: one published,
+// its candidate already the current, whose fixed name Step 0 deletes first (finishFixedDelete); and
+// one whose candidate the server never created, which the start retires for a fresh candidate it
+// creates and publishes before it deletes the fixed name. The calls on the fixed name leave the
+// listener's client running, and a name that is neither the fixed name nor a generation of the
+// durable, another machine's fixed name, is still refused. The control is an -overlay of
+// listener_durable_names.go whose durableServer sends the fixed name's calls to a cleanup
+// connection as it sends a retired generation's (durableConns.cleanup), which refuses the fixed
+// name as no generation of the durable: the published replace's start fails at Step 0, and the
+// other's leaves the fixed consumer on the server under an open replace, which the bound wait's
+// read then fails on.
+func TestAFreshListenerSettlesAConvertsOpenReplaceOfItsFixedName(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		published bool
+	}{
+		{name: "a published replace whose fixed name is still held", published: true},
+		{name: "a replace whose candidate the server never created"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newDurableRig(t, consumernames.ModeFresh)
+			ctx := context.Background()
+			js, err := r.conn.JetStream()
+			if err != nil {
+				t.Fatal(err)
+			}
+			fixed := listenerDurableConfig(r.client, r.durable, bus.StreamSubjects())
+			fixed.DeliverPolicy = natsgo.DeliverNewPolicy
+			if _, err := js.AddConsumer(bus.Stream, &fixed); err != nil {
+				t.Fatalf("create the fixed name %s: %v", r.durable, err)
+			}
+			candidate := r.durable + "~CONVERTEDBYTHECUTOVER0"
+			record := consumernames.Record{Start: 1, Op: &consumernames.Op{
+				Kind: consumernames.OpReplace, Owner: "converter", Old: r.durable, Candidate: candidate, ReservedAt: time.Now().Add(-time.Hour),
+			}}
+			if tc.published {
+				made := durableCreateConfig(r.client, candidate, r.durable, bus.StreamSubjects())
+				made.DeliverPolicy, made.OptStartSeq = natsgo.DeliverByStartSequencePolicy, record.Start
+				if _, err := js.AddConsumer(bus.Stream, &made); err != nil {
+					t.Fatalf("create the candidate %s: %v", candidate, err)
+				}
+				record.Current = candidate
+			}
+			key := consumernames.DurableKey(r.durable)
+			if _, err := r.client.SelectionStore().Write(ctx, key, record, 0); err != nil {
+				t.Fatal(err)
+			}
+
+			r.bind(t)
+			if _, err := js.ConsumerInfo(bus.Stream, r.durable); !errors.Is(err, natsgo.ErrConsumerNotFound) {
+				t.Fatalf("the fixed name %s after the start read %v, want it deleted", r.durable, err)
+			}
+			settled, _, err := r.client.SelectionStore().Read(ctx, key)
+			if err != nil {
+				t.Fatalf("read the record of %s: %v", r.durable, err)
+			}
+			if settled.Op != nil || !strings.HasPrefix(settled.Current, r.durable+"~") || slices.Contains(settled.Retired, r.durable) {
+				t.Fatalf("the record after the start is %+v; want the replace closed, a generation of %s current, and %s never retired", settled, r.durable, r.durable)
+			}
+			if tc.published && settled.Current != candidate {
+				t.Fatalf("the start selected %s, want the published candidate %s", settled.Current, candidate)
+			}
+			select {
+			case <-r.client.Stopped():
+				t.Fatal("the calls on the fixed name stopped the listener's client")
+			default:
+			}
+
+			_, server := durableNames(r.client, r.durable)
+			other := bus.ListenerDurable("another-machine")
+			if _, err := server.Info(ctx, other); err == nil || !strings.Contains(err.Error(), "is no generation of") {
+				t.Fatalf("the info of %s, another machine's fixed name, = %v; want it refused as no generation of %s", other, err, r.durable)
+			}
+			if err := server.Delete(ctx, other); err == nil || !strings.Contains(err.Error(), "is no generation of") {
+				t.Fatalf("the delete of %s, another machine's fixed name, = %v; want it refused as no generation of %s", other, err, r.durable)
+			}
+		})
 	}
 }

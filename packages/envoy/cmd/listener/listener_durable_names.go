@@ -25,10 +25,13 @@ import (
 // the start's check and bind, as the JetStream handle's own wait bounds each of today's reads.
 const durableNamesTimeout = 10 * time.Second
 
-// durableServer is the listener's durables on the stream as consumernames.Server, each call on a
-// connection its generation is granted on (durableConns): a generation's own intake connection
-// where the listener holds one, else a cleanup connection opened for the call. A read the grant
-// refuses is bus.ErrPublishDenied as today's is.
+// durableServer is the listener's durables on the stream as consumernames.Server. A call on a
+// generation of the durable goes on a connection named for that generation (durableConns): its
+// intake connection where the listener holds one, else a cleanup connection opened for the call. A
+// call on the durable's fixed name, which Step 0 reads and deletes when it settles a convert's open
+// replace of it, goes on the listener's own client, which the call leaves open. A call on any other
+// name is refused (durableConns.cleanup). A read the grant refuses is bus.ErrPublishDenied as
+// today's is.
 type durableServer struct {
 	conns *durableConns
 }
@@ -50,11 +53,11 @@ func (s *durableServer) Info(ctx context.Context, name string) (*jetstream.Consu
 }
 
 func (s *durableServer) Delete(ctx context.Context, name string) error {
-	conn, err := s.conns.cleanup(ctx, name)
+	conn, done, err := s.deleteConn(ctx, name)
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
+	defer done()
 	err = conn.JS().DeleteConsumer(bus.Stream, name, nats.Context(ctx))
 	if errors.Is(err, nats.ErrConsumerNotFound) {
 		return nil
@@ -62,11 +65,21 @@ func (s *durableServer) Delete(ctx context.Context, name string) error {
 	return err
 }
 
-// conn is a connection granted name's info, and what to call once the call is done: the intake
-// connection the listener holds for name, or a cleanup connection, closed when done.
+// conn is the connection for name's info, and what to call once the call is done: the intake
+// connection the listener holds for name, else deleteConn's.
 func (s *durableServer) conn(ctx context.Context, name string) (*bus.Client, func(), error) {
 	if held := s.conns.held(name); held != nil {
 		return held, func() {}, nil
+	}
+	return s.deleteConn(ctx, name)
+}
+
+// deleteConn is the connection for name's info and delete, and what to call once the call is done:
+// the listener's own client for the durable's fixed name, left open, else a cleanup connection of
+// name's generation (durableConns.cleanup), closed when done.
+func (s *durableServer) deleteConn(ctx context.Context, name string) (*bus.Client, func(), error) {
+	if name == s.conns.durable {
+		return s.conns.client, func() {}, nil
 	}
 	conn, err := s.conns.cleanup(ctx, name)
 	if err != nil {

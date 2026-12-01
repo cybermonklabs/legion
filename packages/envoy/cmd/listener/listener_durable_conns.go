@@ -4,9 +4,12 @@
 // (natsgrant.ParseDispatchConnection): listener-intake/<machine id>/<generation> creates it, reads
 // it, binds it and acknowledges its messages, and listener-cleanup/<machine id>/<generation> reads
 // and deletes a retired one. So in the fresh mode every call on a generation goes on such a
-// connection, opened beside the listener's client (bus.Client.Sibling) with its credential. A
-// listener with a grant of its own reaches every consumer on any connection, so for it the names
-// change nothing.
+// connection, opened beside the listener's client (bus.Client.Sibling) with its credential, for
+// every listener whatever its grant. The durable's fixed name is no generation: its calls, the read
+// and the delete Step 0 makes when it settles a convert's open replace of it, go on the listener's
+// own client (durableServer), whose grant decides them. A listener's own grant (natsgrant.Listener)
+// holds both; Dispatch's holds the fixed name's read and no delete of it (natsgrant.listenerGrant,
+// natsgrant.Dispatch), so on that grant Step 0's delete of the fixed name is refused.
 
 package main
 
