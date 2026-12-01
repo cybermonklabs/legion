@@ -186,3 +186,23 @@ func TestRenameTransform(t *testing.T) {
 		}
 	})
 }
+
+// A non-Go target's mention of a file the tree holds beside the moved directory, asks.go beside
+// asks/, names that file, not the directory, and is left alone; a mention of a file under the
+// directory is rewritten.
+func TestRenameTransformLeavesASiblingFilesNameAlone(t *testing.T) {
+	testrepo.Isolate(t)
+	r, dir, tree := repo(t, map[string]string{
+		"go.mod":                         "module example.com/m\n\ngo 1.27\n",
+		"internal/dispatch/asks/asks.go": "package asks\n",
+		"internal/dispatch/asks.go":      "package dispatch\n",
+		"docs/notes.md":                  "See internal/dispatch/asks.go and internal/dispatch/asks/asks.go.\n",
+	})
+	got, err := transform.Apply(context.Background(), r, tree, asksMap())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if notes := testrepo.Show(t, dir, got, "docs/notes.md"); notes != "See internal/dispatch/asks.go and internal/dispatch/modules/asks/asks.go." {
+		t.Fatalf("docs/notes.md = %q", notes)
+	}
+}
