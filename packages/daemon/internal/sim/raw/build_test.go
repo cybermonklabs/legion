@@ -497,3 +497,48 @@ func TestBuildKeepsTheRemovalReasonsApartFromEveryRun(t *testing.T) {
 		t.Errorf("stay 0 without reasons = %+v; want conflict from classifier", staysNoFile[0])
 	}
 }
+
+// raw.json lists each repository the collector was told to read nothing of, with the issues that
+// name it, and each other input it could not read, with why; the window lists each as an input it
+// lacks, the skipped repository by its name with the issues that name it.
+func TestBuildListsEachSkippedRepositoryAndEachUnreadInput(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	logData := []byte(`{"time":"2001-03-05T09:30:10Z","level":"INFO","msg":"legion daemon started","project":"ACME","admissionCap":4}` + "\n")
+	if err := os.WriteFile(filepath.Join(dir, RawLogFile), logData, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(logData)
+	manifest := RawManifest{
+		Format:       RawFormat,
+		Project:      "ACME",
+		From:         mustAt(t, "2001-03-05T10:00:00Z"),
+		To:           mustAt(t, "2001-03-05T12:00:00Z"),
+		Before:       window.Duration(time.Hour),
+		TickInterval: window.Duration(5 * time.Minute),
+		Parts:        []RawPart{{Start: mustAt(t, "2001-03-05T09:00:00Z"), Release: "legion-v20.42.5", Rule: "legion-v20.42.5"}},
+		Skipped:      []RawSkipped{{Repo: "acme/repo-2", Issues: []string{"ACME-3", "ACME-7"}}, {Repo: "acme/repo-4"}},
+		Unread: []window.UnreadableInput{{Kind: "merges", Subject: "acme/repo-1:legion/ACME-9", Reason: "http-404",
+			Detail: "GitHub answered 404 Not Found"}},
+		Files: map[string]string{RawLogFile: hex.EncodeToString(sum[:])},
+	}
+	manifestBytes, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, RawManifestFile), manifestBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w, err := Build(dir, BuildOptions{})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	want := []window.UnreadableInput{
+		{Kind: "repository", Subject: "acme/repo-2", Reason: "skipped", Detail: "named by ACME-3, ACME-7"},
+		{Kind: "repository", Subject: "acme/repo-4", Reason: "skipped"},
+		{Kind: "merges", Subject: "acme/repo-1:legion/ACME-9", Reason: "http-404", Detail: "GitHub answered 404 Not Found"},
+	}
+	if !reflect.DeepEqual(w.Unreadable, want) {
+		t.Errorf("Unreadable =\n  %+v\nwant\n  %+v", w.Unreadable, want)
+	}
+}

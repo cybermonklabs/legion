@@ -62,6 +62,7 @@ packages/daemon:
       - internal/repocache                      # 20 s
       - cmd/legion-sim
       - internal/sim
+      - internal/sim/collect
       - internal/sim/raw
       - internal/sim/window
     2:

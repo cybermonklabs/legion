@@ -1,0 +1,460 @@
+package collect
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"maps"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/sim/raw"
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
+)
+
+// projectKey is a Dispatch project key: the letters an issue key begins with.
+var projectKey = regexp.MustCompile(`^[A-Z][A-Z0-9]*$`)
+
+// repoName is a repository as owner/name.
+var repoName = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+
+// DefaultConcurrency is how many issues a collection reads from Dispatch at once where its caller
+// names no other bound: enough to read a project's few thousand event logs in minutes, few enough
+// that Dispatch serves its other callers meanwhile.
+const DefaultConcurrency = 8
+
+// Config is one collection of a recorded window into a raw directory (Collect).
+type Config struct {
+	// Project is the Dispatch project key of the daemon the lines are from.
+	Project string
+	// From and To bound the window, Before is how far before From its inputs reach and After how
+	// far past To (the run-out): the inputs kept are those of [From − Before, To + After), the
+	// inputs' reach.
+	From, To      time.Time
+	Before, After time.Duration
+
+	// DispatchURL is the base URL of the Dispatch the issues' events and the project's settings
+	// are read from, and DispatchToken the token each read sends as its Authorization header, and
+	// which is written nowhere.
+	DispatchURL, DispatchToken string
+	// Concurrency bounds how many issues are read from Dispatch at once; 0 is DefaultConcurrency.
+	Concurrency int
+
+	// GitHubAPI is GitHub's REST API (DefaultGitHubAPI), every page read from its scheme and host,
+	// and GitHubToken the token each read sends as its Authorization header, and which is written
+	// nowhere.
+	GitHubAPI, GitHubToken string
+	// Reserve and Rate are the collection's share of the GitHub quota the daemon and the other
+	// roles share: the requests it leaves them, and the most requests a second it sends; 0 turns
+	// either off.
+	Reserve int
+	Rate    float64
+
+	// Logs is each file or directory of the daemon's lines an operator gathered (every file under
+	// a directory is read): a log export's hourly objects, `kubectl logs` output with or without
+	// its timestamps, or the daemon's own standard error, as JSON lines or one JSON array, gzipped
+	// or not. LauncherLogs is the same of the launcher's lines of the project's issue pods, and
+	// Provider the file of the deployment's record of the model provider, one line a minute.
+	Logs, LauncherLogs []string
+	Provider           string
+	// Manifests is each file of sha256 digests of the gathered files, as sha256sum writes them
+	// (`<hex>  <name>`): a file whose name a manifest holds must hash to it, so a log object that
+	// did not arrive whole fails the collection rather than leaving a hole in the window.
+	Manifests []string
+
+	// GitDirs is the local clone of each repository, by its owner/name: the collection runs git in
+	// it and reaches no remote. A repository with no clone here has every head and base commit of
+	// it as an input the window lacks.
+	GitDirs map[string]string
+	// MemoryCap is the memory guard's cap on git's processes, in bytes; 0 is DefaultMemoryCap.
+	MemoryCap int64
+
+	// SkipRepositories is each repository the collection reads nothing of, of GitHub or of git:
+	// the raw directory's manifest names it with the issues whose inputs name it.
+	SkipRepositories []string
+
+	// TickInterval, GateSteps, DefaultAssignee and Parts are what the window records beside its
+	// inputs: the deployment's settings at collection, and which release, commit and rule ran each
+	// part of the span (each part's Start is where the reader looks for its boot line).
+	TickInterval    time.Duration
+	GateSteps       []string
+	DefaultAssignee string
+	Parts           []raw.RawPart
+	// Collector is the commit of the repository the collection runs from.
+	Collector string
+
+	// Out is the raw directory the collection is written to, which must be missing or empty.
+	Out string
+
+	// Wait is how a read a server refused for now waits before it is tried again; nil waits on a
+	// timer. OnGit, where set, is told the command line of each git command before it runs.
+	// Stderr is where the collection tells its waits, os.Stderr where nil.
+	Wait   func(ctx context.Context, d time.Duration) error
+	OnGit  func(argv []string)
+	Stderr io.Writer
+}
+
+// Collected is what a collection read and wrote.
+type Collected struct {
+	// LogLines is how many of the daemon's lines the window holds, LauncherLines the launcher's
+	// and ProviderMinutes the provider's.
+	LogLines, LauncherLines, ProviderMinutes int
+	// Issues is how many issues' events the window holds, Missing each issue Dispatch answers it
+	// does not have, and MissingAncestors those of them on the parent chain of an issue it holds.
+	Issues                    int
+	Missing, MissingAncestors []string
+	// Repositories is each repository read, sorted, PullRequests how many pull requests of them
+	// the window holds, and Heads, Verdicts, Conflicts and Pairs what git read of them. Skipped
+	// is each repository the collection read nothing of, Unread each other input it could not
+	// read, Files the sha256 of each file it wrote, and PeakMemory the most memory git held.
+	Repositories               []string
+	PullRequests               int
+	Heads, Verdicts, Conflicts int
+	Pairs, PairConflicts       int
+	Skipped                    []raw.RawSkipped
+	Unread                     []window.UnreadableInput
+	Files                      map[string]string
+	PeakMemory                 int64
+	DispatchReads, GitHubReads int
+}
+
+// Want is a commit a window needs that no clone given holds: the repository, the commit, and the
+// pull request whose head it is (0 for a base commit).
+type Want struct {
+	Repo string
+	SHA  string
+	PR   int
+}
+
+// Collect reads the recorded window cfg names and writes it as the raw directory cfg.Out, the
+// layout internal/sim/raw documents and its Build reads: the daemon's and the launcher's lines
+// and the provider's minutes of the inputs' reach, from the files an operator gathered; from
+// Dispatch, with GET alone, the project's settings events, the events of every issue the lines,
+// the listing or the event log names, of every blocker and child those name, and of every issue
+// on the Dispatch parent chain of each of those, in any project, up to 32 levels above it; from
+// GitHub's REST API, with GET alone, each pull request of those issues and of the queue's other
+// entries with its timeline, each base branch's commits with the pull request GitHub records as
+// merged as each, the Actions runs of the window, and each queue's settings; and from the clones
+// cfg.GitDirs names, with no transport at all, git's verdict of each head against the base
+// commits it meets and of each pair of pull requests whose stretches and paths meet.
+//
+// It writes that directory and nothing else: no file of a clone, and no write of any kind to
+// Dispatch or GitHub. An input it could not read is a line of the manifest rather than a
+// failure: a head no clone holds, a pull request GitHub answers 404 for, a ruleset history GitHub
+// refuses, an issue Dispatch does not have, and each repository cfg.SkipRepositories names, with
+// the issues whose inputs name it.
+func Collect(ctx context.Context, cfg Config) (Collected, error) {
+	c, err := newCollection(cfg)
+	if err != nil {
+		return Collected{}, err
+	}
+	if err := c.read(ctx); err != nil {
+		return Collected{}, err
+	}
+	if err := c.readGit(ctx); err != nil {
+		return Collected{}, err
+	}
+	if err := c.writeManifest(); err != nil {
+		return Collected{}, err
+	}
+	return c.collected(), nil
+}
+
+// GitWants is each commit the window cfg names that no clone of cfg.GitDirs holds: the heads of
+// its pull requests and the base commits their verdicts rest on. It reads Dispatch, GitHub and
+// the clones as Collect does, writes nothing at all, and takes no cfg.Out: an operator fetches
+// what it prints into the clones, and the collection that follows reaches no remote.
+func GitWants(ctx context.Context, cfg Config) ([]Want, error) {
+	cfg.Out = ""
+	c, err := newCollection(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.read(ctx); err != nil {
+		return nil, err
+	}
+	return c.wanted(ctx)
+}
+
+// collection is one run of Collect: its configuration, the reach of its inputs, what each system
+// gave it, and the sha256 of every file it has written.
+type collection struct {
+	cfg        Config
+	reach, end time.Time
+	out        string
+	guard      *gitGuard
+	dispatch   *dispatchReader
+	github     *githubReader
+	lines      lineFacts
+	issues     map[string]*issueFacts
+	missing    []string
+	ancestors  []string
+	repos      []*repoReads
+	skipped    []raw.RawSkipped
+	unread     []window.UnreadableInput
+	counts     Collected
+	mu         sync.Mutex
+	files      map[string]string
+}
+
+// newCollection is the run of cfg, with its configuration checked and its output directory ready
+// to be written into.
+func newCollection(cfg Config) (*collection, error) {
+	if err := cfg.check(); err != nil {
+		return nil, err
+	}
+	c := &collection{
+		cfg:    cfg,
+		reach:  cfg.From.Add(-cfg.Before).UTC(),
+		end:    cfg.To.Add(cfg.After).UTC(),
+		out:    cfg.Out,
+		guard:  &gitGuard{limit: cmpOr(cfg.MemoryCap, DefaultMemoryCap)},
+		issues: map[string]*issueFacts{},
+		files:  map[string]string{},
+	}
+	c.dispatch = newDispatchReader(cfg, &c.counts.DispatchReads, &c.mu)
+	reader, err := newGitHubReader(cfg, &c.counts.GitHubReads, &c.mu)
+	if err != nil {
+		return nil, err
+	}
+	c.github = reader
+	return c, nil
+}
+
+// read reads the window's local files, Dispatch and GitHub, writing each input of the raw
+// directory as it is read.
+func (c *collection) read(ctx context.Context) error {
+	if err := c.readLogs(); err != nil {
+		return err
+	}
+	if err := c.readDispatch(ctx); err != nil {
+		return err
+	}
+	return c.readGitHub(ctx)
+}
+
+// check refuses a Config no collection can run: a project that is no Dispatch project key, an
+// empty span, a negative reach or run-out, no log, no Dispatch or GitHub to read, no collector,
+// no tick interval, a part that names no rule, a clone named for no repository, and an output
+// directory that holds files already.
+func (cfg Config) check() error {
+	switch {
+	case !projectKey.MatchString(cfg.Project):
+		return fmt.Errorf("collect: %q is no Dispatch project key", cfg.Project)
+	case !cfg.From.Before(cfg.To):
+		return fmt.Errorf("collect: the span [%s, %s) is empty", stamp(cfg.From), stamp(cfg.To))
+	case cfg.Before < 0 || cfg.After < 0:
+		return fmt.Errorf("collect: the reach before the span is %s and the run-out after it %s; neither may be below zero",
+			cfg.Before, cfg.After)
+	case len(cfg.Logs) == 0:
+		return errors.New("collect: no file of the daemon's lines is named")
+	case cfg.DispatchURL == "" || cfg.DispatchToken == "":
+		return errors.New("collect: no Dispatch URL or no Dispatch token is given")
+	case cfg.GitHubToken == "":
+		return errors.New("collect: no GitHub token is given")
+	case cfg.Collector == "":
+		return errors.New("collect: the collector's commit is not known")
+	case cfg.TickInterval <= 0:
+		return errors.New("collect: the tick interval must be above zero")
+	}
+	for _, part := range cfg.Parts {
+		if part.Rule == "" || part.Start.IsZero() {
+			return fmt.Errorf("collect: the part %+v has no rule or no start", part)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(cfg.GitDirs)) {
+		if !repoName.MatchString(name) {
+			return fmt.Errorf("collect: %q is no owner/name of a repository", name)
+		}
+	}
+	for _, name := range cfg.SkipRepositories {
+		if !repoName.MatchString(name) {
+			return fmt.Errorf("collect: %q is no owner/name of a repository", name)
+		}
+	}
+	if cfg.Out == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(cfg.Out)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return fmt.Errorf("collect: read the output directory: %w", err)
+	case len(entries) > 0:
+		return fmt.Errorf("collect: the output directory %s holds %s already; name a missing or empty one",
+			cfg.Out, entries[0].Name())
+	}
+	return nil
+}
+
+// skips says whether the collection reads nothing of the repository.
+func (c *collection) skips(repo string) bool {
+	return slices.Contains(c.cfg.SkipRepositories, repo)
+}
+
+// put writes one input file of the raw directory and records its sha256 in the manifest; a
+// collection with no output directory (GitWants) writes nothing and records nothing.
+func (c *collection) put(name string, content []byte) error {
+	return c.putLines(name, []json.RawMessage{content}, false)
+}
+
+// putLines writes one input file of the raw directory from its lines, each on a line of its own
+// where lines says so, hashing as it writes, and records its sha256 in the manifest.
+func (c *collection) putLines(name string, elements []json.RawMessage, lines bool) error {
+	if c.out == "" {
+		return nil
+	}
+	file := filepath.Join(c.out, filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		return fmt.Errorf("collect: make %s: %w", filepath.Dir(file), err)
+	}
+	handle, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return fmt.Errorf("collect: write %s: %w", name, err)
+	}
+	digest := sha256.New()
+	write := func(p []byte) error {
+		if _, err := handle.Write(p); err != nil {
+			return err
+		}
+		_, err := digest.Write(p)
+		return err
+	}
+	for _, element := range elements {
+		if err = write(element); err != nil {
+			break
+		}
+		if lines {
+			if err = write([]byte("\n")); err != nil {
+				break
+			}
+		}
+	}
+	if closed := handle.Close(); err == nil {
+		err = closed
+	}
+	if err != nil {
+		return fmt.Errorf("collect: write %s: %w", name, err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.files[name] = hex.EncodeToString(digest.Sum(nil))
+	return nil
+}
+
+// cannotRead keeps an input the collection could not read, which the window lists among the
+// inputs it lacks.
+func (c *collection) cannotRead(kind, subject, reason, detail string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.unread = append(c.unread, window.UnreadableInput{Kind: kind, Subject: subject, Reason: reason, Detail: detail})
+}
+
+// writeManifest writes raw.json, the raw directory's manifest: the window's span and reach, the
+// settings and parts the caller gave, the issues whose ancestors Dispatch does not have, the
+// repositories the collection read nothing of, the other inputs it could not read, and the
+// sha256 of every file it wrote.
+func (c *collection) writeManifest() error {
+	if c.out == "" {
+		return nil
+	}
+	manifest := raw.RawManifest{
+		Format:           raw.RawFormat,
+		Project:          c.cfg.Project,
+		From:             c.cfg.From.UTC(),
+		To:               c.cfg.To.UTC(),
+		Before:           window.Duration(c.cfg.Before),
+		After:            window.Duration(c.cfg.After),
+		Parts:            slices.Clone(c.cfg.Parts),
+		TickInterval:     window.Duration(c.cfg.TickInterval),
+		GateSteps:        slices.Clone(c.cfg.GateSteps),
+		DefaultAssignee:  c.cfg.DefaultAssignee,
+		Collector:        c.cfg.Collector,
+		MissingAncestors: c.ancestors,
+		Skipped:          c.skipped,
+		Unread:           c.unread,
+		Files:            maps.Clone(c.files),
+	}
+	content, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		return fmt.Errorf("collect: encode %s: %w", raw.RawManifestFile, err)
+	}
+	file := filepath.Join(c.out, raw.RawManifestFile)
+	if err := os.MkdirAll(c.out, 0o755); err != nil {
+		return fmt.Errorf("collect: make %s: %w", c.out, err)
+	}
+	if err := os.WriteFile(file, append(content, '\n'), 0o644); err != nil {
+		return fmt.Errorf("collect: write %s: %w", raw.RawManifestFile, err)
+	}
+	return nil
+}
+
+// collected is what the run read and wrote.
+func (c *collection) collected() Collected {
+	counted := c.counts
+	counted.Issues = len(c.issues)
+	counted.Missing = c.missing
+	counted.MissingAncestors = c.ancestors
+	counted.Skipped = c.skipped
+	counted.Unread = c.unread
+	counted.Files = maps.Clone(c.files)
+	counted.PeakMemory = c.guard.mostMemory()
+	for _, repo := range c.repos {
+		counted.Repositories = append(counted.Repositories, repo.name)
+		counted.PullRequests += len(repo.numbers)
+	}
+	slices.Sort(counted.Repositories)
+	return counted
+}
+
+// stamp is a time as a window's own text.
+func stamp(at time.Time) string { return at.UTC().Format(time.RFC3339) }
+
+// cmpOr is value where it is not the zero of its type, else other.
+func cmpOr[T comparable](value, other T) T {
+	var zero T
+	if value == zero {
+		return other
+	}
+	return value
+}
+
+// repoDir is the repository's directory name under a raw directory's pulls, timelines, runs and
+// rulesets: owner__name, as the layout gives it.
+func repoDir(name string) string {
+	owner, repo, _ := strings.Cut(name, "/")
+	return owner + "__" + repo
+}
+
+// rawPath is the slash-separated path of one input file of the raw directory.
+func rawPath(parts ...string) string { return path.Join(parts...) }
+
+// bytesOf is the pages of a listing as plain byte slices, which the raw parsers take.
+func bytesOf(pages []json.RawMessage) [][]byte {
+	plain := make([][]byte, len(pages))
+	for i, page := range pages {
+		plain[i] = page
+	}
+	return plain
+}
+
+// orEmpty is s where it holds something, else an empty slice: a line of the raw directory holds
+// every member its kind names, and a nil slice would be written as null, which no reader takes.
+func orEmpty[S ~[]E, E any](s S) S {
+	if s == nil {
+		return S{}
+	}
+	return s
+}

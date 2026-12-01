@@ -1,0 +1,536 @@
+package collect
+
+import (
+	"bufio"
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/sim/raw"
+)
+
+// kubectlPrefix is what `kubectl logs` writes before a container's own line: the pod and
+// container --prefix names, then the time --timestamps writes, either or both.
+var kubectlPrefix = regexp.MustCompile(`^(?:\[[^\]]*\]\s+)?(?:\d{4}-\d{2}-\d{2}T[0-9:.]+(?:Z|[+-]\d{2}:\d{2})\s+)?`)
+
+// namedPull is a pull request a line of the window's log names, with the issue it names.
+type namedPull struct {
+	issue  string
+	number int
+}
+
+// mergeStateRead is a read of a pull request's merge state the window's log holds: the issue and
+// the repository, the pull request, the heads GitHub answered for and the record stood at, and
+// when the read was made.
+type mergeStateRead struct {
+	issue, repo           string
+	number                int
+	headSHA, recordedHead string
+	base                  string
+	at                    time.Time
+}
+
+// lineFacts is what the window's daemon lines name beside the lines themselves: every issue they
+// name, every pull request with the issue it is named for, and every read of a merge state.
+type lineFacts struct {
+	issues map[string]bool
+	pulls  map[namedPull]bool
+	reads  []mergeStateRead
+}
+
+// readLogs reads the daemon's lines, the launcher's lines and the provider's minutes of the
+// inputs' reach from the files an operator gathered, writes each as an input of the raw
+// directory, and keeps what the daemon's lines name (lineFacts).
+func (c *collection) readLogs() error {
+	digests, err := readManifests(c.cfg.Manifests)
+	if err != nil {
+		return err
+	}
+	c.lines = lineFacts{issues: map[string]bool{}, pulls: map[namedPull]bool{}}
+	files, err := filesOf(c.cfg.Logs, nil)
+	if err != nil {
+		return err
+	}
+	type kept struct {
+		at  time.Time
+		raw json.RawMessage
+	}
+	var lines []kept
+	seen := map[[sha256.Size]byte]bool{}
+	for _, file := range files {
+		if err := checkDigest(file, digests); err != nil {
+			return err
+		}
+		err := readElements(file, func(file string, at int, element []byte) error {
+			line, ok := daemonLine(element)
+			if !ok {
+				return nil
+			}
+			parsed, err := raw.ParseLogLine(line)
+			if err != nil {
+				return fmt.Errorf("collect: %s line %d: %w", file, at, err)
+			}
+			if parsed == nil {
+				return nil
+			}
+			when := parsed.Head().Time
+			if when.Before(c.reach) || !when.Before(c.end) {
+				return nil
+			}
+			identity, err := lineIdentity(line)
+			if err != nil {
+				return fmt.Errorf("collect: %s line %d: %w", file, at, err)
+			}
+			if seen[identity] {
+				return nil
+			}
+			seen[identity] = true
+			lines = append(lines, kept{at: when, raw: bytes.Clone(line)})
+			c.lines.keep(parsed)
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	slices.SortStableFunc(lines, func(a, b kept) int { return a.at.Compare(b.at) })
+	content := make([]json.RawMessage, 0, len(lines))
+	for _, line := range lines {
+		content = append(content, line.raw)
+	}
+	c.counts.LogLines = len(content)
+	if err := c.putLines(raw.RawLogFile, content, true); err != nil {
+		return err
+	}
+	if err := c.readLauncherLogs(digests); err != nil {
+		return err
+	}
+	return c.readProvider(digests)
+}
+
+// keep adds what one daemon line names to the facts the lines give.
+func (f *lineFacts) keep(line raw.LogLine) {
+	for _, key := range issuesOfLine(line) {
+		if key != "" {
+			f.issues[key] = true
+		}
+	}
+	switch l := line.(type) {
+	case raw.QueueLeftNothingRead:
+		f.pulls[namedPull{issue: l.Issue, number: l.PullRequest}] = true
+	case raw.QueueLeftReadOnce:
+		f.pulls[namedPull{issue: l.Issue, number: l.PullRequest}] = true
+	case raw.MergedCloseWaits:
+		f.pulls[namedPull{issue: l.Issue, number: l.PullRequest}] = true
+	case raw.MergeStateRead:
+		f.pulls[namedPull{issue: l.Issue, number: l.PullRequest}] = true
+		at := l.ReadAt
+		if at.IsZero() {
+			at = l.Head().Time
+		}
+		f.reads = append(f.reads, mergeStateRead{issue: l.Issue, repo: l.Repo, number: l.PullRequest, headSHA: l.HeadSHA,
+			recordedHead: l.RecordedHead, base: l.Base, at: at.UTC()})
+	}
+}
+
+// issuesOfLine is every issue key a line names: its issue, its tree, the blockers it waits on,
+// the issue its claim token names, the issues a pass's slots and candidates name, and the issues
+// a merged issue's close waits for.
+func issuesOfLine(line raw.LogLine) []string {
+	switch l := line.(type) {
+	case raw.PhaseChanged:
+		return []string{l.Issue, l.Tree}
+	case raw.SlotTaken:
+		return []string{l.Issue}
+	case raw.SlotReleased:
+		return []string{l.Issue}
+	case raw.WaitsOnIssues:
+		return append([]string{l.Issue}, l.Blockers...)
+	case raw.SlotBackWorkReturned:
+		return []string{l.Issue}
+	case raw.SlotBackWaitEnded:
+		return []string{l.Issue}
+	case raw.WaitsForChildren:
+		return []string{l.Issue, l.Tree}
+	case raw.WaitsOnPerson:
+		return []string{l.Issue, l.Tree}
+	case raw.GateOpened:
+		return []string{l.Issue}
+	case raw.GateClosed:
+		return []string{l.Issue}
+	case raw.GateRegistered:
+		return []string{l.Issue}
+	case raw.HoldReleased:
+		return []string{l.Issue}
+	case raw.LeftWorkflow:
+		return []string{l.Issue, l.Tree}
+	case raw.TreeLingers:
+		return []string{l.Tree}
+	case raw.LingerClosed:
+		return []string{l.Tree}
+	case raw.TurnStarted:
+		return []string{l.Claim.Issue}
+	case raw.TurnEnded:
+		return []string{l.Claim.Issue}
+	case raw.Launched:
+		return []string{l.Claim.Issue}
+	case raw.Suspended:
+		return []string{l.Claim.Issue}
+	case raw.ClaimFailed:
+		return []string{l.Claim.Issue}
+	case raw.ProcessEnded:
+		return []string{l.Claim.Issue}
+	case raw.StartFailure:
+		return []string{l.Claim.Issue}
+	case raw.GuardKill:
+		return []string{l.Issue, l.Claim.Issue}
+	case raw.PodStarted:
+		return []string{l.Claim.Issue}
+	case raw.PodReleased:
+		return []string{l.Issue, l.Tree}
+	case raw.QueueLeftNothingRead:
+		return []string{l.Issue}
+	case raw.QueueLeftReadOnce:
+		return []string{l.Issue}
+	case raw.PassMovedSlots:
+		keys := make([]string, 0, len(l.Given)+len(l.Taken)+len(l.Passed))
+		for _, given := range l.Given {
+			keys = append(keys, given.Issue)
+		}
+		for _, taken := range l.Taken {
+			keys = append(keys, taken.Issue)
+		}
+		for _, passed := range l.Passed {
+			keys = append(keys, passed.Issue)
+		}
+		return keys
+	case raw.RootJoined:
+		return []string{l.Issue, l.Tree}
+	case raw.CheckClosed:
+		return []string{l.Issue}
+	case raw.MergeForwardAsked:
+		return []string{l.Issue}
+	case raw.MergeForwardLanded:
+		return []string{l.Issue}
+	case raw.MergeStateRead:
+		return []string{l.Issue}
+	case raw.MergedCloseWaits:
+		return append([]string{l.Issue, l.Tree}, l.WaitingFor...)
+	}
+	return nil
+}
+
+// launcherLine is one launcher line as the raw directory holds it.
+type launcherLine struct {
+	Time time.Time `json:"time"`
+	Pod  string    `json:"pod"`
+	Text string    `json:"text"`
+}
+
+// readLauncherLogs writes the launcher's lines of the project's issue pods in the inputs' reach,
+// in time order, each once.
+func (c *collection) readLauncherLogs(digests map[string]string) error {
+	if len(c.cfg.LauncherLogs) == 0 {
+		return nil
+	}
+	files, err := filesOf(c.cfg.LauncherLogs, signalInputFile)
+	if err != nil {
+		return err
+	}
+	var lines []raw.LauncherLine
+	seen := map[raw.LauncherLine]bool{}
+	for _, file := range files {
+		if err := checkDigest(file, digests); err != nil {
+			return err
+		}
+		err := readElements(file, func(file string, at int, element []byte) error {
+			line, err := raw.ParseLauncherEntry(element)
+			if err != nil {
+				return fmt.Errorf("collect: %s line %d: %w", file, at, err)
+			}
+			if line.Time.Before(c.reach) || !line.Time.Before(c.end) || seen[line] {
+				return nil
+			}
+			seen[line] = true
+			lines = append(lines, line)
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	slices.SortStableFunc(lines, func(a, b raw.LauncherLine) int { return a.Time.Compare(b.Time) })
+	content := make([]json.RawMessage, 0, len(lines))
+	for _, line := range lines {
+		element, err := json.Marshal(launcherLine{Time: line.Time.UTC(), Pod: line.Pod, Text: line.Text})
+		if err != nil {
+			return fmt.Errorf("collect: encode a launcher line: %w", err)
+		}
+		content = append(content, element)
+	}
+	c.counts.LauncherLines = len(content)
+	return c.putLines(raw.RawLauncherFile, content, true)
+}
+
+// readProvider writes the deployment's record of the model provider over the inputs' reach, in
+// time order. It refuses a minute the record holds twice, which no reading could tell apart.
+func (c *collection) readProvider(digests map[string]string) error {
+	if c.cfg.Provider == "" {
+		return nil
+	}
+	if err := checkDigest(c.cfg.Provider, digests); err != nil {
+		return err
+	}
+	type kept struct {
+		at  time.Time
+		raw json.RawMessage
+	}
+	var minutes []kept
+	seen := map[time.Time]bool{}
+	err := readElements(c.cfg.Provider, func(file string, at int, element []byte) error {
+		minute, err := raw.ParseProviderMinute(element)
+		if err != nil {
+			return fmt.Errorf("collect: %s line %d: %w", file, at, err)
+		}
+		if minute.Minute.Before(c.reach) || !minute.Minute.Before(c.end) {
+			return nil
+		}
+		if seen[minute.Minute] {
+			return fmt.Errorf("collect: %s holds the minute %s twice", file, stamp(minute.Minute))
+		}
+		seen[minute.Minute] = true
+		minutes = append(minutes, kept{at: minute.Minute, raw: bytes.Clone(element)})
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	slices.SortStableFunc(minutes, func(a, b kept) int { return a.at.Compare(b.at) })
+	content := make([]json.RawMessage, 0, len(minutes))
+	for _, minute := range minutes {
+		content = append(content, minute.raw)
+	}
+	c.counts.ProviderMinutes = len(content)
+	return c.putLines(raw.RawProviderFile, content, true)
+}
+
+// signalInputSuffixes is the ends of the names of the files a directory of a signal's record
+// holds that a collection reads: JSON lines or one JSON array, gzipped or not. An export's other
+// files beside them, its manifest of their digests among them, are no record.
+var signalInputSuffixes = []string{".jsonl", ".jsonl.gz", ".json", ".json.gz"}
+
+// signalInputFile says whether name is the name of a file a collection reads under a directory of
+// a signal's record.
+func signalInputFile(name string) bool {
+	return slices.ContainsFunc(signalInputSuffixes, func(suffix string) bool { return strings.HasSuffix(name, suffix) })
+}
+
+// readManifests is the sha256 of each file the manifests name, by the file's base name, as
+// sha256sum writes them: the digest, two spaces or a space and a star, and the name. It refuses a
+// manifest line of another shape, and two manifests that give one name two digests.
+func readManifests(manifests []string) (map[string]string, error) {
+	digests := map[string]string{}
+	for _, manifest := range manifests {
+		content, err := os.ReadFile(manifest)
+		if err != nil {
+			return nil, fmt.Errorf("collect: read the manifest %s: %w", manifest, err)
+		}
+		for number, line := range strings.Split(string(content), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			digest, name, found := strings.Cut(line, " ")
+			name = strings.TrimPrefix(strings.TrimSpace(name), "*")
+			if _, err := hex.DecodeString(digest); !found || len(digest) != 64 || err != nil || name == "" {
+				return nil, fmt.Errorf("collect: the manifest %s line %d is %q, no sha256 and file name", manifest, number+1, line)
+			}
+			base := filepath.Base(name)
+			if held, ok := digests[base]; ok && held != digest {
+				return nil, fmt.Errorf("collect: the manifests give %s the digests %s and %s", base, held, digest)
+			}
+			digests[base] = digest
+		}
+	}
+	return digests, nil
+}
+
+// checkDigest refuses a file whose sha256 is not the one a manifest gives for its name; a file no
+// manifest names is read as it is.
+func checkDigest(file string, digests map[string]string) error {
+	want, named := digests[filepath.Base(file)]
+	if !named {
+		return nil
+	}
+	handle, err := os.Open(file)
+	if err != nil {
+		return fmt.Errorf("collect: read %s: %w", file, err)
+	}
+	defer handle.Close()
+	digest := sha256.New()
+	if _, err := io.Copy(digest, handle); err != nil {
+		return fmt.Errorf("collect: read %s: %w", file, err)
+	}
+	if got := hex.EncodeToString(digest.Sum(nil)); got != want {
+		return fmt.Errorf("collect: %s has the sha256 %s, and its manifest gives %s: the file did not arrive whole", file, got, want)
+	}
+	return nil
+}
+
+// filesOf is every file paths names, in the order paths gives and, under a directory, every
+// regular file beneath it by file name whose name keep keeps, or every one where keep is nil. A
+// file paths names itself is read whatever its name.
+func filesOf(paths []string, keep func(name string) bool) ([]string, error) {
+	var files []string
+	for _, each := range paths {
+		info, err := os.Stat(each)
+		if err != nil {
+			return nil, fmt.Errorf("collect: %w", err)
+		}
+		if !info.IsDir() {
+			files = append(files, each)
+			continue
+		}
+		err = filepath.WalkDir(each, func(file string, entry fs.DirEntry, err error) error {
+			if err == nil && entry.Type().IsRegular() && (keep == nil || keep(entry.Name())) {
+				files = append(files, file)
+			}
+			return err
+		})
+		if err != nil {
+			return nil, fmt.Errorf("collect: %w", err)
+		}
+	}
+	return files, nil
+}
+
+// readElements hands keep each JSON element of file with its place in the file: the entries of a
+// file that holds one JSON array, and otherwise each line, its `kubectl logs` prefix cut off. A
+// gzipped file is read through its compression, whatever its name.
+func readElements(file string, keep func(file string, at int, element []byte) error) error {
+	handle, err := os.Open(file)
+	if err != nil {
+		return fmt.Errorf("collect: %w", err)
+	}
+	defer handle.Close()
+	buffered := bufio.NewReaderSize(handle, 1<<20)
+	if magic, _ := buffered.Peek(2); bytes.Equal(magic, []byte{0x1f, 0x8b}) {
+		unzipped, err := gzip.NewReader(buffered)
+		if err != nil {
+			return fmt.Errorf("collect: %s: %w", file, err)
+		}
+		defer unzipped.Close()
+		buffered = bufio.NewReaderSize(unzipped, 1<<20)
+	}
+	first, err := firstByte(buffered)
+	if err != nil {
+		return fmt.Errorf("collect: %s: %w", file, err)
+	}
+	if first == '[' {
+		decoder := json.NewDecoder(buffered)
+		if _, err := decoder.Token(); err != nil {
+			return fmt.Errorf("collect: %s: %w", file, err)
+		}
+		for at := 1; decoder.More(); at++ {
+			var element json.RawMessage
+			if err := decoder.Decode(&element); err != nil {
+				return fmt.Errorf("collect: %s entry %d: %w", file, at, err)
+			}
+			if err := keep(file, at, element); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	scanner := bufio.NewScanner(buffered)
+	scanner.Buffer(make([]byte, 0, 1<<20), 64<<20)
+	for at := 1; scanner.Scan(); at++ {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		// The prefix is optional, so it matches every line, the empty prefix included.
+		line = line[kubectlPrefix.FindIndex(line)[1]:]
+		if err := keep(file, at, line); err != nil {
+			return err
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return fmt.Errorf("collect: %s: %w", file, err)
+	}
+	return nil
+}
+
+// firstByte is the first byte of r that is not white space, left unread; 0 for an empty r.
+func firstByte(r *bufio.Reader) (byte, error) {
+	for {
+		b, err := r.Peek(1)
+		if errors.Is(err, io.EOF) {
+			return 0, nil
+		}
+		if err != nil {
+			return 0, err
+		}
+		if !strings.ContainsRune(" \t\r\n", rune(b[0])) {
+			return b[0], nil
+		}
+		if _, err := r.ReadByte(); err != nil {
+			return 0, err
+		}
+	}
+}
+
+// daemonLine is the daemon's own line in element: element itself where it is a line of the
+// daemon's stderr, or the jsonPayload of a Cloud Logging row. ok is false for an element that is
+// no JSON object with a string msg.
+func daemonLine(element []byte) (line []byte, ok bool) {
+	var probe struct {
+		Payload json.RawMessage `json:"jsonPayload"`
+		Msg     *string         `json:"msg"`
+	}
+	if !bytes.HasPrefix(element, []byte("{")) || json.Unmarshal(element, &probe) != nil {
+		return nil, false
+	}
+	if len(probe.Payload) > 0 {
+		return daemonLine(bytes.TrimSpace(probe.Payload))
+	}
+	if probe.Msg == nil {
+		return nil, false
+	}
+	return element, true
+}
+
+// lineIdentity is what tells two copies of one line apart from two lines: the hash of the line's
+// attributes in one order, so a line read from the daemon's stderr and the same line from a log
+// export, whose attributes come sorted, are one line.
+func lineIdentity(line []byte) ([sha256.Size]byte, error) {
+	decoder := json.NewDecoder(bytes.NewReader(line))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		return [sha256.Size]byte{}, err
+	}
+	canonical, err := json.Marshal(value)
+	if err != nil {
+		return [sha256.Size]byte{}, err
+	}
+	return sha256.Sum256(canonical), nil
+}
+
+// sortedKeys is the keys of m, sorted, which a collection reads its maps in.
+func sortedKeys[V any](m map[string]V) []string {
+	return slices.Sorted(maps.Keys(m))
+}

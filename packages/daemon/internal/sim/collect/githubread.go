@@ -1,0 +1,865 @@
+package collect
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"math"
+	"net/http"
+	"net/url"
+	"os"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
+	"github.com/sjawhar/legion/daemon/internal/sim/raw"
+)
+
+// DefaultGitHubAPI is GitHub's REST API, which a collection reads where its caller names no other
+// (a GitHub Enterprise server's, or a test's).
+const DefaultGitHubAPI = "https://api.github.com"
+
+// The share of the GitHub quota a collection takes where its caller names one: it leaves the
+// daemon and the other roles that share the installation's quota DefaultGitHubReserve requests,
+// and sends at most DefaultGitHubRate requests a second.
+const (
+	DefaultGitHubReserve = 3000
+	DefaultGitHubRate    = 0.6
+)
+
+// githubSlowestRate is the slowest pace a reader takes, one request an hour: a slower one is no
+// pace a collection could finish under.
+const githubSlowestRate = 1.0 / 3600
+
+// pageSize is how many items a page of a GitHub listing holds, its largest, and pageLimit bounds
+// the pages of one listing, so a listing that never ends is refused rather than read for ever.
+const (
+	pageSize  = 100
+	pageLimit = 1000
+)
+
+// mergesMargin is how far before the inputs' reach a base branch's commits are listed from: a
+// commit's first parent can be committed a little before it, so a walk through the reach's
+// commits can pass through a commit of the margin with no read of its own.
+const mergesMargin = 24 * time.Hour
+
+// runsBound is the most runs GitHub's listing of a repository's Actions runs serves of one
+// range; a range of as many is split in two, so no run of the window is left unread.
+const runsBound = 1000
+
+// The bounds of the waits for GitHub's rate limit. rateLimitLongestWait bounds one wait: an hour,
+// the window of GitHub's primary limit, and five minutes more for the margin and a clock a little
+// behind GitHub's. rateLimitWaits bounds the waits of one read, and rateLimitMargin is how long
+// after x-ratelimit-reset the read is tried again.
+const (
+	rateLimitLongestWait = 65 * time.Minute
+	rateLimitWaits       = 5
+	rateLimitMargin      = 5 * time.Second
+)
+
+// nextPage is the next page's URL in a Link header GitHub writes on a listing's page.
+var nextPage = regexp.MustCompile(`<([^>]+)>;\s*rel="next"`)
+
+// githubReader reads GitHub's REST API with a token, GET alone: the token goes in the
+// Authorization header of each request and nowhere else. The installation's quota is shared with
+// the daemon and the other roles, so where reserve is set the reader leaves them part of it and
+// where rate is set it spaces its own requests; a read the rate limit refuses waits out the time
+// GitHub names, which it tells on stderr.
+type githubReader struct {
+	api     *url.URL
+	token   string
+	client  *http.Client
+	wait    func(ctx context.Context, d time.Duration) error
+	stderr  io.Writer
+	now     func() time.Time
+	reserve int
+	rate    float64
+	share   *githubShare
+	reads   *int
+	mu      *sync.Mutex
+}
+
+// githubShare is what the reader keeps of its use of the quota, under mu: the moment the reserve
+// holds the next request until, with the answer that set it, and the moment the pace lets the
+// next request go.
+type githubShare struct {
+	mu               sync.Mutex
+	heldUntil        time.Time
+	remaining, limit string
+	next             time.Time
+}
+
+// newGitHubReader is the reader of the GitHub cfg names, counting its reads under mu.
+func newGitHubReader(cfg Config, reads *int, mu *sync.Mutex) (*githubReader, error) {
+	api, err := url.Parse(strings.TrimRight(cmpOr(cfg.GitHubAPI, DefaultGitHubAPI), "/"))
+	if err != nil || (api.Scheme != "https" && api.Scheme != "http") || api.Host == "" {
+		return nil, fmt.Errorf("collect: %q is no http or https URL of GitHub's API", cfg.GitHubAPI)
+	}
+	switch {
+	case cfg.Reserve < 0:
+		return nil, fmt.Errorf("collect: the GitHub reserve %d is below zero", cfg.Reserve)
+	case math.IsNaN(cfg.Rate) || math.IsInf(cfg.Rate, 0) || cfg.Rate < 0 || (cfg.Rate > 0 && cfg.Rate < githubSlowestRate):
+		return nil, fmt.Errorf("collect: the GitHub rate %v is no number of requests a second from one an hour up, nor 0 for no pacing",
+			cfg.Rate)
+	}
+	stderr := cfg.Stderr
+	if stderr == nil {
+		stderr = os.Stderr
+	}
+	return &githubReader{
+		api: api, token: cfg.GitHubToken, client: &http.Client{Timeout: time.Minute}, wait: cfg.Wait, stderr: stderr,
+		reserve: cfg.Reserve, rate: cfg.Rate, share: &githubShare{}, reads: reads, mu: mu,
+	}, nil
+}
+
+// clock is the reader's time now.
+func (r *githubReader) clock() time.Time {
+	if r.now != nil {
+		return r.now()
+	}
+	return time.Now()
+}
+
+// hold waits, before page is requested, while the reserve holds the next request, telling each
+// such wait on stderr, then until the pace lets the request go. The lock is never held across a
+// wait.
+func (r *githubReader) hold(ctx context.Context, page *url.URL) error {
+	s := r.share
+	for {
+		s.mu.Lock()
+		now, until, remaining, limit := r.clock(), s.heldUntil, s.remaining, s.limit
+		s.mu.Unlock()
+		if !now.Before(until) {
+			break
+		}
+		wait := until.Sub(now)
+		if wait > rateLimitLongestWait {
+			return fmt.Errorf("collect: GitHub's quota left %s requests, at or below the reserve of %d, until %s, %s from now, "+
+				"past the %s one wait lasts at most", remaining, r.reserve, stamp(until), wait.Round(time.Second), rateLimitLongestWait)
+		}
+		fmt.Fprintf(r.stderr, "collect: GitHub's quota left %s of its %s requests, at or below the reserve of %d this collection "+
+			"leaves the daemon and the other roles that share it; waiting %s, until %s, before GET %s\n",
+			remaining, cmpOr(limit, "?"), r.reserve, wait.Round(time.Second), stamp(until), page.Redacted())
+		if err := r.waitFor(ctx, wait); err != nil {
+			return err
+		}
+		r.release(until)
+	}
+	if r.rate <= 0 {
+		return nil
+	}
+	s.mu.Lock()
+	now := r.clock()
+	slot := now
+	if slot.Before(s.next) {
+		slot = s.next
+	}
+	s.next = slot.Add(time.Duration(float64(time.Second) / r.rate))
+	s.mu.Unlock()
+	if !slot.After(now) {
+		return nil
+	}
+	return r.waitFor(ctx, slot.Sub(now))
+}
+
+// waitFor waits d as the configuration says, on a timer where it says nothing.
+func (r *githubReader) waitFor(ctx context.Context, d time.Duration) error {
+	if r.wait == nil {
+		return sleep(ctx, d)
+	}
+	return r.wait(ctx, d)
+}
+
+// release ends the reserve's hold where it ends by until: the reader waited for it otherwise, as
+// for a rate limit's reset.
+func (r *githubReader) release(until time.Time) {
+	r.share.mu.Lock()
+	defer r.share.mu.Unlock()
+	if !r.share.heldUntil.After(until) {
+		r.share.heldUntil = time.Time{}
+	}
+}
+
+// spent reads an answer's headers for the quota left: one at or below the reserve holds the next
+// request until the answer's reset and rateLimitMargin after it (hold).
+func (r *githubReader) spent(header http.Header) {
+	if r.reserve <= 0 {
+		return
+	}
+	remaining, err := strconv.Atoi(header.Get("X-RateLimit-Remaining"))
+	if err != nil || remaining > r.reserve {
+		return
+	}
+	reset, err := strconv.ParseInt(header.Get("X-RateLimit-Reset"), 10, 64)
+	if err != nil {
+		return
+	}
+	r.share.mu.Lock()
+	defer r.share.mu.Unlock()
+	if until := time.Unix(reset, 0).Add(rateLimitMargin); until.After(r.share.heldUntil) {
+		r.share.heldUntil = until
+		r.share.remaining, r.share.limit = header.Get("X-RateLimit-Remaining"), header.Get("X-RateLimit-Limit")
+	}
+}
+
+// pages reads first and every page its Link headers lead to, in order. A next page on another
+// scheme or host than the API's is refused, so the token goes nowhere else.
+func (r *githubReader) pages(ctx context.Context, first *url.URL) ([]json.RawMessage, error) {
+	var pages []json.RawMessage
+	for next := first; next != nil; {
+		if len(pages) == pageLimit {
+			return nil, fmt.Errorf("collect: the listing %s runs past %d pages", first.Path, pageLimit)
+		}
+		if next.Scheme != r.api.Scheme || next.Host != r.api.Host {
+			return nil, fmt.Errorf("collect: the next page is at %s://%s, not at the API's %s://%s",
+				next.Scheme, next.Host, r.api.Scheme, r.api.Host)
+		}
+		body, link, err := r.read(ctx, next)
+		if err != nil {
+			return nil, err
+		}
+		pages = append(pages, body)
+		next = nil
+		if match := nextPage.FindStringSubmatch(link); match != nil {
+			if next, err = url.Parse(match[1]); err != nil {
+				return nil, fmt.Errorf("collect: the next page %q is no URL: %w", match[1], err)
+			}
+		}
+	}
+	return pages, nil
+}
+
+// read reads one page. A read GitHub refuses for now (a 5xx, no answer) is tried again with a
+// growing wait, and one GitHub's rate limit refuses is tried again after the wait GitHub names,
+// each wait told on stderr, at most rateLimitWaits times.
+func (r *githubReader) read(ctx context.Context, page *url.URL) (json.RawMessage, string, error) {
+	for waited := 0; ; waited++ {
+		var body []byte
+		var link string
+		err := retry(ctx, r.wait, retryableGitHub, func() (err error) {
+			body, link, err = r.get(ctx, page)
+			return err
+		})
+		var refusal *serverRefusal
+		if !errors.As(err, &refusal) || !rateLimited(refusal) {
+			return body, link, err
+		}
+		now := r.clock()
+		at, wait := rateLimitWait(refusal, now, waited)
+		switch {
+		case waited == rateLimitWaits:
+			return nil, "", fmt.Errorf("collect: GitHub's rate limit refuses the read again after %d waits, the most one read makes, "+
+				"and names %s to try again: %w", rateLimitWaits, stamp(at), err)
+		case wait > rateLimitLongestWait:
+			return nil, "", fmt.Errorf("collect: GitHub's rate limit refuses the read until %s, %s from now, past the %s one wait "+
+				"lasts at most: %w", stamp(at), at.Sub(now).Round(time.Second), rateLimitLongestWait, err)
+		}
+		fmt.Fprintf(r.stderr, "collect: GitHub's rate limit refused GET %s (%v); waiting %s, until %s, wait %d of at most %d "+
+			"for this read\n", page.Redacted(), err, wait.Round(time.Second), stamp(now.Add(wait)), waited+1, rateLimitWaits)
+		if err := r.waitFor(ctx, wait); err != nil {
+			return nil, "", err
+		}
+		// The wait for the rate limit's reset is the reserve's wait too, which is not made twice.
+		r.release(now.Add(wait))
+	}
+}
+
+// get sends one GET to GitHub: its body and its Link header. It sends the request once the
+// reader's share of the quota lets it (hold), and reads the quota the answer leaves (spent).
+func (r *githubReader) get(ctx context.Context, page *url.URL) ([]byte, string, error) {
+	if err := r.hold(ctx, page); err != nil {
+		return nil, "", err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, page.String(), nil)
+	if err != nil {
+		return nil, "", err
+	}
+	request.Header.Set("Accept", "application/vnd.github+json")
+	request.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	request.Header.Set("Authorization", "Bearer "+r.token)
+	r.mu.Lock()
+	*r.reads++
+	r.mu.Unlock()
+	response, err := r.client.Do(request)
+	if err != nil {
+		return nil, "", fmt.Errorf("collect: GET %s: %w: %w", page.Path, errUnanswered, err)
+	}
+	defer response.Body.Close()
+	r.spent(response.Header)
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		return nil, "", fmt.Errorf("collect: GET %s: %w: %w", page.Path, errUnanswered, err)
+	}
+	if response.StatusCode == http.StatusNotFound {
+		return nil, "", fmt.Errorf("collect: GET %s: %w", page.Path, errNotFound)
+	}
+	if response.StatusCode/100 != 2 {
+		return nil, "", &serverRefusal{what: "GitHub", target: page.Path, status: response.StatusCode,
+			body: string(trimBody(body)), header: response.Header.Clone()}
+	}
+	return body, response.Header.Get("Link"), nil
+}
+
+// rateLimited says whether GitHub's rate limit refused the read, as the daemon reads every answer
+// of GitHub's (githubrest.RateLimited): a 429, or a 403 with x-ratelimit-remaining 0, a
+// retry-after or a message naming the secondary limit.
+func rateLimited(refusal *serverRefusal) bool {
+	response := &http.Response{StatusCode: refusal.status, Header: refusal.header}
+	if response.Header == nil {
+		response.Header = http.Header{}
+	}
+	return githubrest.RateLimited(response, []byte(refusal.body))
+}
+
+// rateLimitWait is when GitHub's rate limit, which refused a read after waited waits for it, lets
+// the read be tried again, and how long from now to wait for it, as GitHub's REST documentation
+// says: a retry-after of N seconds, N seconds from now, a day at most; else, with
+// x-ratelimit-remaining 0, the x-ratelimit-reset epoch second, waited to rateLimitMargin past it;
+// else a minute, doubled for each wait before.
+func rateLimitWait(refusal *serverRefusal, now time.Time, waited int) (time.Time, time.Duration) {
+	header := refusal.header
+	if header == nil {
+		header = http.Header{}
+	}
+	if seconds, err := strconv.ParseInt(header.Get("Retry-After"), 10, 64); err == nil && seconds > 0 {
+		wait := time.Duration(min(seconds, int64(24*time.Hour/time.Second))) * time.Second
+		return now.Add(wait), wait
+	}
+	if reset, err := strconv.ParseInt(header.Get("X-RateLimit-Reset"), 10, 64); err == nil && header.Get("X-RateLimit-Remaining") == "0" {
+		if at := time.Unix(reset, 0); at.After(now) {
+			return at, at.Add(rateLimitMargin).Sub(now)
+		}
+	}
+	wait := time.Minute << waited
+	return now.Add(wait), wait
+}
+
+// githubTooManyFiles is the message of GitHub's 422 refusal of a read of a pull request whose
+// diff it cannot compute: the same read answered 200 OK five minutes later, so it is a refusal
+// for now.
+const githubTooManyFiles = "The request could not be processed because too many files changed"
+
+// retryableGitHub says whether GitHub refused a read for now: a 5xx, its 422 of a pull request
+// whose diff it cannot compute, or no whole answer. A refusal of its rate limit is tried again
+// after the wait GitHub names instead.
+func retryableGitHub(err error) bool {
+	var refusal *serverRefusal
+	if errors.As(err, &refusal) {
+		return !rateLimited(refusal) && (refusal.status >= 500 || tooManyFiles(refusal))
+	}
+	return errors.Is(err, errUnanswered) && !errors.Is(err, context.Canceled)
+}
+
+// tooManyFiles says whether a refusal is GitHub's 422 of a pull request whose diff it cannot
+// compute. No other 422 is one.
+func tooManyFiles(refusal *serverRefusal) bool {
+	return refusal.status == http.StatusUnprocessableEntity && strings.Contains(refusal.body, githubTooManyFiles)
+}
+
+// repoReads is what a collection read of one repository: its name, the pull requests it read with
+// their timelines, the base branches of those, the first-parent commits of each branch, the
+// window's Actions runs, and the reads of a merge state the window's log holds of it.
+type repoReads struct {
+	name      string
+	numbers   []int
+	pulls     map[int]raw.PullRequest
+	timelines map[int][]raw.TimelineEvent
+	branches  []string
+	merges    []raw.RawMerge
+	runs      []raw.Run
+	reads     []mergeStateRead
+}
+
+// repository is the API URL of the repository.
+func (c *collection) repository(name string) *url.URL {
+	owner, repo, _ := strings.Cut(name, "/")
+	return c.github.api.JoinPath("repos", owner, repo)
+}
+
+// chooseRepositories is each repository the window's inputs name: the repository of each issue
+// the collection read, the one each read of a merge state names, and the one each attribution
+// moves a pull request in. A repository the configuration skips is read of nothing, and the
+// manifest names it with the issues whose inputs name it.
+func (c *collection) chooseRepositories() {
+	naming := map[string]map[string]bool{}
+	name := func(repo, issue string) {
+		if !repoName.MatchString(repo) {
+			return
+		}
+		if naming[repo] == nil {
+			naming[repo] = map[string]bool{}
+		}
+		if issue != "" {
+			naming[repo][issue] = true
+		}
+	}
+	for _, key := range sortedKeys(c.issues) {
+		facts := c.issues[key]
+		name(facts.repo, key)
+		for _, moved := range facts.attributions {
+			name(moved.Repo, key)
+		}
+	}
+	for _, read := range c.lines.reads {
+		name(read.repo, read.issue)
+	}
+	for _, repo := range sortedKeys(naming) {
+		if c.skips(repo) {
+			c.skipped = append(c.skipped, raw.RawSkipped{Repo: repo, Issues: sortedKeys(naming[repo])})
+			continue
+		}
+		reads := &repoReads{name: repo, pulls: map[int]raw.PullRequest{}, timelines: map[int][]raw.TimelineEvent{}}
+		for _, read := range c.lines.reads {
+			if read.repo == repo {
+				reads.reads = append(reads.reads, read)
+			}
+		}
+		c.repos = append(c.repos, reads)
+	}
+}
+
+// readGitHub reads each repository the window's inputs name: its Actions runs, each pull request
+// of the window's issues and of the queue's other entries with its timeline, each base branch's
+// commits with the pull request GitHub records as merged as each, and each queue's settings.
+func (c *collection) readGitHub(ctx context.Context) error {
+	c.chooseRepositories()
+	for _, repo := range c.repos {
+		if err := c.readRuns(ctx, repo); err != nil {
+			return err
+		}
+		if err := c.readPullRequests(ctx, repo); err != nil {
+			return err
+		}
+		if err := c.readMerges(ctx, repo); err != nil {
+			return err
+		}
+		if err := c.readSettings(ctx, repo); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// readRuns reads the Actions runs of the window's reach, of the merge groups and of the pull
+// requests, and writes each page as it was served. A range GitHub's listing would cut at
+// runsBound runs is read as two halves, so no run of the window is left unread.
+func (c *collection) readRuns(ctx context.Context, r *repoReads) error {
+	for _, event := range []string{"merge_group", "pull_request"} {
+		var pages []json.RawMessage
+		if err := c.readRunRange(ctx, r, event, c.reach, c.end, &pages); err != nil {
+			return err
+		}
+		if len(pages) == 0 {
+			continue
+		}
+		if err := c.putLines(rawPath(raw.RawRunsDir, repoDir(r.name), event+".jsonl"), pages, true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// readRunRange reads the runs of one event in [from, to), splitting the range in two while its
+// listing holds as many runs as GitHub serves of one range.
+func (c *collection) readRunRange(ctx context.Context, r *repoReads, event string, from, to time.Time,
+	pages *[]json.RawMessage,
+) error {
+	first := c.repository(r.name).JoinPath("actions", "runs")
+	first.RawQuery = url.Values{
+		"event":    {event},
+		"created":  {createdRange(from, to)},
+		"per_page": {strconv.Itoa(pageSize)},
+	}.Encode()
+	body, link, err := c.github.read(ctx, first)
+	if err != nil {
+		return fmt.Errorf("collect: the %s runs of %s in [%s, %s): %w", event, r.name, stamp(from), stamp(to), err)
+	}
+	total, runs, err := raw.ParseRuns(body)
+	if err != nil {
+		return fmt.Errorf("collect: the %s runs of %s: %w", event, r.name, err)
+	}
+	if total >= runsBound && to.Sub(from) > time.Minute {
+		middle := from.Add(to.Sub(from) / 2).Truncate(time.Second)
+		if err := c.readRunRange(ctx, r, event, from, middle, pages); err != nil {
+			return err
+		}
+		return c.readRunRange(ctx, r, event, middle, to, pages)
+	}
+	*pages = append(*pages, body)
+	r.runs = append(r.runs, runs...)
+	for next := link; next != ""; {
+		match := nextPage.FindStringSubmatch(next)
+		if match == nil {
+			break
+		}
+		page, err := url.Parse(match[1])
+		if err != nil {
+			return fmt.Errorf("collect: the next page %q of the %s runs of %s is no URL: %w", match[1], event, r.name, err)
+		}
+		if page.Scheme != c.github.api.Scheme || page.Host != c.github.api.Host {
+			return fmt.Errorf("collect: the next page of the %s runs of %s is at %s://%s, not at the API's %s://%s",
+				event, r.name, page.Scheme, page.Host, c.github.api.Scheme, c.github.api.Host)
+		}
+		body, next, err = c.github.read(ctx, page)
+		if err != nil {
+			return fmt.Errorf("collect: the %s runs of %s: %w", event, r.name, err)
+		}
+		_, more, err := raw.ParseRuns(body)
+		if err != nil {
+			return fmt.Errorf("collect: the %s runs of %s: %w", event, r.name, err)
+		}
+		*pages = append(*pages, body)
+		r.runs = append(r.runs, more...)
+	}
+	return nil
+}
+
+// createdRange is [from, to) as GitHub's created filter writes a range, whose end it takes as
+// one it holds: a second before to.
+func createdRange(from, to time.Time) string {
+	return from.UTC().Format(time.RFC3339) + ".." + to.Add(-time.Second).UTC().Format(time.RFC3339)
+}
+
+// readPullRequests reads each pull request of the repository the window's issues name, each one
+// an attribution moves and each entry of the queue the window's merge groups hold, with its whole
+// timeline, and writes each as an input of the raw directory. A pull request GitHub does not have
+// is an input the window lacks, and its timeline is not read.
+func (c *collection) readPullRequests(ctx context.Context, r *repoReads) error {
+	numbers := map[int]bool{}
+	for named := range c.lines.pulls {
+		if facts, held := c.issues[named.issue]; held && facts.repo == r.name && named.number > 0 {
+			numbers[named.number] = true
+		}
+	}
+	for _, facts := range c.issues {
+		for _, moved := range facts.attributions {
+			if moved.Repo == r.name && moved.Number > 0 {
+				numbers[moved.Number] = true
+			}
+		}
+	}
+	for _, read := range r.reads {
+		if read.number > 0 {
+			numbers[read.number] = true
+		}
+	}
+	for _, run := range r.runs {
+		if run.Group != nil && run.Group.PullRequest > 0 {
+			numbers[run.Group.PullRequest] = true
+		}
+	}
+	r.numbers = slices.Sorted(maps.Keys(numbers))
+	for _, number := range r.numbers {
+		body, err := c.readPull(ctx, r, number)
+		if err != nil {
+			return err
+		}
+		if body == nil {
+			continue
+		}
+		if err := c.put(rawPath(raw.RawPullsDir, repoDir(r.name), strconv.Itoa(number)+".json"), body); err != nil {
+			return err
+		}
+		pages, err := c.github.pages(ctx, c.timelineURL(r.name, number))
+		if errors.Is(err, errNotFound) {
+			c.cannotRead("timeline", fmt.Sprintf("%s#%d", r.name, number), "http-404", "GitHub has no timeline of it")
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("collect: the timeline of %s#%d: %w", r.name, number, err)
+		}
+		events, err := raw.ParseTimeline(bytesOf(pages)...)
+		if err != nil {
+			return fmt.Errorf("collect: the timeline of %s#%d: %w", r.name, number, err)
+		}
+		r.timelines[number] = events
+		if err := c.putLines(rawPath(raw.RawTimelinesDir, repoDir(r.name), strconv.Itoa(number)+".jsonl"), pages, true); err != nil {
+			return err
+		}
+	}
+	r.numbers = slices.DeleteFunc(r.numbers, func(number int) bool { _, held := r.pulls[number]; return !held })
+	return nil
+}
+
+// timelineURL is the first page of a pull request's timeline.
+func (c *collection) timelineURL(repo string, number int) *url.URL {
+	first := c.repository(repo).JoinPath("issues", strconv.Itoa(number), "timeline")
+	first.RawQuery = url.Values{"per_page": {strconv.Itoa(pageSize)}}.Encode()
+	return first
+}
+
+// readPull reads one pull request whole and keeps it; its body is nil where GitHub has none, or
+// still refuses to read it after the reader's tries because it cannot compute its diff, each of
+// which is an input the window lacks.
+func (c *collection) readPull(ctx context.Context, r *repoReads, number int) (json.RawMessage, error) {
+	if _, held := r.pulls[number]; held {
+		return nil, nil
+	}
+	body, _, err := c.github.read(ctx, c.repository(r.name).JoinPath("pulls", strconv.Itoa(number)))
+	subject := fmt.Sprintf("%s#%d", r.name, number)
+	var refusal *serverRefusal
+	switch {
+	case errors.Is(err, errNotFound):
+		c.cannotRead("pull-request", subject, "http-404", "GitHub has no such pull request")
+		return nil, nil
+	case errors.As(err, &refusal) && tooManyFiles(refusal):
+		c.cannotRead("pull-request", subject, fmt.Sprintf("http-%d", refusal.status), githubTooManyFiles)
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("collect: the pull request %s: %w", subject, err)
+	}
+	pull, err := raw.ParsePullRequest(body)
+	if err != nil {
+		return nil, fmt.Errorf("collect: the pull request %s: %w", subject, err)
+	}
+	r.pulls[number] = pull
+	return body, nil
+}
+
+// readMerges reads the first-parent commits of each base branch the repository's pull requests
+// and merge groups name, places each at the merge event GitHub records of it, and writes those
+// that landed before the inputs' end: the commits before the reach among them, which the
+// verdicts of the window's heads rest on.
+func (c *collection) readMerges(ctx context.Context, r *repoReads) error {
+	branches := map[string]bool{}
+	for _, number := range r.numbers {
+		if base := r.pulls[number].BaseRef; base != "" {
+			branches[base] = true
+		}
+	}
+	for _, run := range r.runs {
+		if run.Group != nil && run.Group.Base != "" {
+			branches[run.Group.Base] = true
+		}
+	}
+	r.branches = sortedKeys(branches)
+	var merges []raw.RawMerge
+	for _, branch := range r.branches {
+		walked, err := c.readBranch(ctx, r, branch)
+		if err != nil {
+			return err
+		}
+		merges = append(merges, walked...)
+	}
+	slices.SortStableFunc(merges, func(a, b raw.RawMerge) int { return a.At.Compare(b.At) })
+	r.merges = merges
+	if len(merges) == 0 {
+		return nil
+	}
+	lines := make([]json.RawMessage, 0, len(merges))
+	for _, merge := range merges {
+		line, err := json.Marshal(merge)
+		if err != nil {
+			return fmt.Errorf("collect: encode a merge of %s: %w", r.name, err)
+		}
+		lines = append(lines, line)
+	}
+	return c.putLines(rawPath(raw.RawMergesDir, repoDir(r.name)+".jsonl"), lines, true)
+}
+
+// readBranch is the first-parent commits of one base branch that landed before the inputs' end,
+// each at the time GitHub records its merge: the walk of GitHub's listing from the branch's tip,
+// which reaches mergesMargin before the inputs' reach.
+func (c *collection) readBranch(ctx context.Context, r *repoReads, branch string) ([]raw.RawMerge, error) {
+	first := c.repository(r.name).JoinPath("commits")
+	first.RawQuery = url.Values{
+		"sha":      {branch},
+		"since":    {c.reach.Add(-mergesMargin).UTC().Truncate(time.Second).Format(time.RFC3339)},
+		"per_page": {strconv.Itoa(pageSize)},
+	}.Encode()
+	pages, err := c.github.pages(ctx, first)
+	if errors.Is(err, errNotFound) {
+		c.cannotRead("commits", r.name+":"+branch, "http-404", "GitHub has no such branch")
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("collect: the commits of %s %s: %w", r.name, branch, err)
+	}
+	walk, lacking, err := raw.ParseMerges(branch, bytesOf(pages)...)
+	if err != nil {
+		return nil, fmt.Errorf("collect: the commits of %s %s: %w", r.name, branch, err)
+	}
+	if lacking != "" {
+		c.cannotRead("commits", r.name+":"+branch, "cut-history",
+			fmt.Sprintf("GitHub's listing since %s lacks the first parent %s", stamp(c.reach.Add(-mergesMargin)), lacking))
+	}
+	merges := make([]raw.RawMerge, 0, len(walk))
+	for _, commit := range walk {
+		merge, err := c.mergeEvent(ctx, r, branch, commit)
+		if err != nil {
+			return nil, err
+		}
+		if merge.At.Before(c.end) {
+			merges = append(merges, merge)
+		}
+	}
+	return merges, nil
+}
+
+// mergeEvent is one first-parent commit of a branch placed at GitHub's merge event of it: the
+// pull request whose merge_commit_sha is the commit, whose base is the branch and which merged.
+// The pull request the commit's squash suffix names is a hint, read first and taken where it
+// matches; else the pull requests GitHub lists of the commit are read and the one that matches is
+// taken. A commit GitHub records no such merge of keeps its committer's time, an estimate.
+func (c *collection) mergeEvent(ctx context.Context, r *repoReads, branch string, commit raw.Merge) (raw.RawMerge, error) {
+	estimate := raw.RawMerge{SHA: commit.SHA, At: commit.At.UTC(), Committed: commit.At.UTC(), Branch: branch}
+	landed := func(pull raw.PullRequest) raw.RawMerge {
+		return raw.RawMerge{SHA: commit.SHA, At: pull.Merged.UTC(), Committed: commit.At.UTC(), Branch: branch,
+			PR: pull.Number, Event: true}
+	}
+	matches := func(pull raw.PullRequest) bool {
+		return pull.MergeCommit == commit.SHA && pull.BaseRef == branch && !pull.Merged.IsZero()
+	}
+	if commit.PR != 0 {
+		if _, err := c.readPull(ctx, r, commit.PR); err != nil {
+			return raw.RawMerge{}, err
+		}
+		if pull, held := r.pulls[commit.PR]; held && matches(pull) {
+			return landed(pull), nil
+		}
+	}
+	listing := c.repository(r.name).JoinPath("commits", commit.SHA, "pulls")
+	listing.RawQuery = url.Values{"per_page": {strconv.Itoa(pageSize)}}.Encode()
+	pages, err := c.github.pages(ctx, listing)
+	if errors.Is(err, errNotFound) {
+		c.cannotRead("commit-pulls", r.name+":"+commit.SHA, "http-404", "GitHub lists no pull request of the commit")
+		return estimate, nil
+	}
+	if err != nil {
+		return raw.RawMerge{}, fmt.Errorf("collect: the pull requests of the commit %s of %s: %w", commit.SHA, r.name, err)
+	}
+	var matched []raw.PullRequest
+	for _, page := range pages {
+		listed, err := raw.ParsePulls(page)
+		if err != nil {
+			return raw.RawMerge{}, fmt.Errorf("collect: the pull requests of the commit %s of %s: %w", commit.SHA, r.name, err)
+		}
+		for _, pull := range listed {
+			if pull.MergeCommit == "" && pull.BaseRef == branch && !pull.Merged.IsZero() {
+				// The listing may leave the merge commit out, so the pull request is read whole.
+				if _, err := c.readPull(ctx, r, pull.Number); err != nil {
+					return raw.RawMerge{}, err
+				}
+				if whole, held := r.pulls[pull.Number]; held {
+					pull = whole
+				}
+			}
+			if matches(pull) {
+				matched = append(matched, pull)
+			}
+		}
+	}
+	if len(matched) != 1 {
+		return estimate, nil
+	}
+	return landed(matched[0]), nil
+}
+
+// readSettings reads the merge queue's settings of each base branch: the rules that apply to the
+// branch, the ruleset they come from, and that ruleset's history, which GitHub refuses with every
+// credential a collection holds. The refusal is written whole, as an HTTP client receives it, so
+// the window names the settings it took and why.
+func (c *collection) readSettings(ctx context.Context, r *repoReads) error {
+	for _, branch := range r.branches {
+		body, _, err := c.github.read(ctx, c.repository(r.name).JoinPath("rules", "branches", branch))
+		if errors.Is(err, errNotFound) {
+			c.cannotRead("branch-rules", r.name+":"+branch, "http-404", "GitHub has no rules of the branch")
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("collect: the rules of %s %s: %w", r.name, branch, err)
+		}
+		queue, held, err := raw.ParseBranchRules(body)
+		if err != nil {
+			return fmt.Errorf("collect: the rules of %s %s: %w", r.name, branch, err)
+		}
+		if !held {
+			continue
+		}
+		set := raw.RawRuleset{ReadAt: c.github.clock().UTC(), BranchRules: body}
+		ruleset := strconv.FormatInt(queue.RulesetID, 10)
+		if body, _, err := c.github.read(ctx, c.repository(r.name).JoinPath("rulesets", ruleset)); err == nil {
+			set.Ruleset = body
+		} else if !errors.Is(err, errNotFound) {
+			var refusal *serverRefusal
+			if !errors.As(err, &refusal) {
+				return fmt.Errorf("collect: the ruleset %s of %s: %w", ruleset, r.name, err)
+			}
+			c.cannotRead("ruleset", r.name+":"+ruleset, fmt.Sprintf("http-%d", refusal.status), refusal.body)
+		}
+		if err := c.readHistory(ctx, r, branch, ruleset, &set); err != nil {
+			return err
+		}
+		content, err := json.Marshal(set)
+		if err != nil {
+			return fmt.Errorf("collect: encode the settings of %s %s: %w", r.name, branch, err)
+		}
+		if err := c.put(rawPath(raw.RawRulesetsDir, repoDir(r.name), branch+".json"), content); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// readHistory reads each version of the ruleset's history whole into the settings, or keeps
+// GitHub's refusal of the history as the answer an HTTP client receives: a window whose history
+// is refused takes the settings read at collection and names them as taken.
+func (c *collection) readHistory(ctx context.Context, r *repoReads, branch, ruleset string, set *raw.RawRuleset) error {
+	history := c.repository(r.name).JoinPath("rulesets", ruleset, "history")
+	history.RawQuery = url.Values{"per_page": {strconv.Itoa(pageSize)}}.Encode()
+	pages, err := c.github.pages(ctx, history)
+	var refusal *serverRefusal
+	switch {
+	case errors.As(err, &refusal):
+		set.HistoryRefusal = refusalAnswer(refusal)
+		c.cannotRead("ruleset-history", r.name+":"+branch, fmt.Sprintf("http-%d", refusal.status), refusal.body)
+		return nil
+	case errors.Is(err, errNotFound):
+		set.HistoryRefusal = refusalAnswer(&serverRefusal{status: http.StatusNotFound,
+			body: `{"message":"Not Found"}`, header: http.Header{}})
+		c.cannotRead("ruleset-history", r.name+":"+branch, "http-404", "GitHub has no history of the ruleset")
+		return nil
+	case err != nil:
+		return fmt.Errorf("collect: the history of the ruleset %s of %s: %w", ruleset, r.name, err)
+	}
+	for _, page := range pages {
+		versions, err := raw.ParseRulesetHistory(page)
+		if err != nil {
+			return fmt.Errorf("collect: the history of the ruleset %s of %s: %w", ruleset, r.name, err)
+		}
+		for _, version := range versions {
+			body, _, err := c.github.read(ctx, c.repository(r.name).JoinPath("rulesets", ruleset, "history",
+				strconv.FormatInt(version.ID, 10)))
+			if err != nil {
+				return fmt.Errorf("collect: the version %d of the ruleset %s of %s: %w", version.ID, ruleset, r.name, err)
+			}
+			if _, err := raw.ParseRulesetVersion(body); err != nil {
+				return fmt.Errorf("collect: the version %d of the ruleset %s of %s: %w", version.ID, ruleset, r.name, err)
+			}
+			set.HistoryVersions = append(set.HistoryVersions, body)
+		}
+	}
+	return nil
+}
+
+// refusalAnswer is GitHub's refusal as an HTTP client receives it, which the window's reader
+// reads: the status line, the headers GitHub sent, an empty line and the body.
+func refusalAnswer(refusal *serverRefusal) string {
+	answer := strings.Builder{}
+	fmt.Fprintf(&answer, "HTTP/1.1 %d %s\r\n", refusal.status, http.StatusText(refusal.status))
+	for _, name := range slices.Sorted(maps.Keys(refusal.header)) {
+		for _, value := range refusal.header[name] {
+			fmt.Fprintf(&answer, "%s: %s\r\n", name, value)
+		}
+	}
+	answer.WriteString("\r\n")
+	answer.WriteString(refusal.body)
+	return answer.String()
+}

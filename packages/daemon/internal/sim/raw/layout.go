@@ -61,6 +61,11 @@ type RawManifest struct {
 	Lines            []string                 `json:"lines,omitempty"`
 	Signals          map[string][]window.Span `json:"signals,omitempty"`
 	MissingAncestors []string                 `json:"missingAncestors,omitempty"`
+	// Skipped is each repository the collector read nothing of (`--skip-repository`), with the
+	// issues that name it; Unread is each other input it could not read, with why. The window lists
+	// both among the inputs it lacks.
+	Skipped []RawSkipped             `json:"skipped,omitempty"`
+	Unread  []window.UnreadableInput `json:"unread,omitempty"`
 	// Files maps every raw input file's slash-separated path relative to the raw directory to its
 	// lower-case hex sha256 digest.
 	Files map[string]string `json:"files"`
@@ -74,6 +79,13 @@ type RawPart struct {
 	Release string    `json:"release"`
 	Commit  string    `json:"commit"`
 	Rule    string    `json:"rule"`
+}
+
+// RawSkipped is a repository the collector was told to read nothing of, of GitHub or of git, and
+// the issues whose events name it, sorted.
+type RawSkipped struct {
+	Repo   string   `json:"repo"`
+	Issues []string `json:"issues,omitempty"`
 }
 
 // RawMerge is one line of merges/<owner>__<repo>.jsonl: a first-parent commit of a base branch

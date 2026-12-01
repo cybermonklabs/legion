@@ -85,8 +85,17 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 		}
 	}
 
-	// Unreadable inputs: trace unplaced + missing ancestors.
+	// Unreadable inputs: the trace's unplaced lines, each repository the collector read nothing
+	// of, each other input it could not read, and the ancestors whose history is missing.
 	w.Unreadable = append(w.Unreadable, trace.unplaced...)
+	for _, skipped := range manifest.Skipped {
+		entry := window.UnreadableInput{Kind: "repository", Subject: skipped.Repo, Reason: "skipped"}
+		if len(skipped.Issues) > 0 {
+			entry.Detail = "named by " + strings.Join(skipped.Issues, ", ")
+		}
+		w.Unreadable = append(w.Unreadable, entry)
+	}
+	w.Unreadable = append(w.Unreadable, manifest.Unread...)
 	missingSet := make(map[string]bool)
 	for _, k := range manifest.MissingAncestors {
 		missingSet[k] = true

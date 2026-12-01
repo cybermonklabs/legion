@@ -58,6 +58,7 @@ func newRoot(stdout, stderr io.Writer, rules *sim.Registry) *cobra.Command {
 		SilenceErrors: true,
 	},
 		newRulesCommand(stdout, rules),
+		newCollectCommand(stdout),
 		newBuildCommand(stdout),
 	)
 	root.SetErr(stderr)
@@ -199,13 +200,12 @@ func refuse(cmd *cobra.Command, format string, a ...any) int {
 	return 2
 }
 
-// group is cmd as a command that holds children: a word naming none of them is a usage error
-// with cobra's suggestions (commandNamed), and the group with no word prints its usage on stderr
-// and exits 2. cobra would answer both with the group's help and exit 0, and its suggestions read
-// SuggestionsMinimumDistance only where cobra itself looks a word up. Every flag error of cmd,
-// and of each command under it that sets none of its own, is a usage error; a word that names no
-// command, followed by a flag that is not cmd's, is refused for the word.
-func group(cmd *cobra.Command, children ...*cobra.Command) *cobra.Command {
+// holdsCommands is cmd as a command that holds children: a word naming none of them is a usage
+// error with cobra's suggestions (commandNamed), and every flag error of cmd, and of each
+// command under it that sets none of its own, is a usage error; a word that names no command,
+// followed by a flag that is not cmd's, is refused for the word. cobra's suggestions read
+// SuggestionsMinimumDistance only where cobra itself looks a word up.
+func holdsCommands(cmd *cobra.Command, children ...*cobra.Command) *cobra.Command {
 	cmd.Args = commandNamed
 	cmd.SetFlagErrorFunc(func(failed *cobra.Command, err error) error {
 		if words := failed.Flags().Args(); failed == cmd && len(words) > 0 {
@@ -214,12 +214,18 @@ func group(cmd *cobra.Command, children ...*cobra.Command) *cobra.Command {
 		return usageError{err}
 	})
 	cmd.SuggestionsMinimumDistance = 2
+	cmd.AddCommand(children...)
+	return cmd
+}
+
+// group is holdsCommands for a command that does nothing of its own: with no word it prints its
+// usage on stderr and exits 2, where cobra would print its help and exit 0.
+func group(cmd *cobra.Command, children ...*cobra.Command) *cobra.Command {
 	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
 		fmt.Fprint(cmd.ErrOrStderr(), cmd.UsageString())
 		return exitCode(2)
 	}
-	cmd.AddCommand(children...)
-	return cmd
+	return holdsCommands(cmd, children...)
 }
 
 // commandNamed refuses a word that names none of cmd's commands, suggesting the ones it may have

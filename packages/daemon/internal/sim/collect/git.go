@@ -1,0 +1,365 @@
+package collect
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/sim/raw"
+)
+
+// commitSHA is a whole commit id as git writes it.
+var commitSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// pairBound is the most pairs of pull requests of one repository a collection merges; past it a
+// pair is a missing input with the reason raw.GitPairBoundReason, so a repository of many
+// overlapping stretches cannot make a collection run for ever.
+const pairBound = 20000
+
+// gitMergeObjects is the directory, in the clone beside its objects, under which each merge
+// writes its merged trees and blobs, and which the collection removes as the merge ends: a
+// collection leaves the clone it was given as it found it.
+const gitMergeObjects = "sim-merge-objects"
+
+// gitClone is one clone a collection reads: its directory, the guard every command runs under,
+// the seam a test reads each command line from, and the directories git keeps its own files in,
+// which the first merge reads.
+type gitClone struct {
+	dir     string
+	guard   *gitGuard
+	onGit   func(argv []string)
+	gitDir  string
+	objects string
+}
+
+// command is git args in the clone, as every command of a collection is run: with no transport at
+// all (protocol.allow=never), with lazy fetching off (GIT_NO_LAZY_FETCH=1), never asking for a
+// credential on a terminal, never collecting garbage or running maintenance of its own, in the C
+// locale, and standing in the clone's own directory, so neither the process's own directory nor
+// its configuration can name another repository. The command line is told to the seam first.
+func (c *gitClone) command(args ...string) *exec.Cmd {
+	argv := append([]string{
+		"git", "-c", "protocol.allow=never", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-C", c.dir,
+	}, args...)
+	if c.onGit != nil {
+		c.onGit(slices.Clone(argv))
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Dir = c.dir
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C", "GIT_NO_LAZY_FETCH=1")
+	return cmd
+}
+
+// read runs one of the clone's reads.
+func (c *gitClone) read(ctx context.Context, stdin []byte, args ...string) gitRun {
+	return c.guard.run(ctx, c.command(args...), gitReadTime, stdin)
+}
+
+// where reads the clone's git directory and its object directory once: a clone with a working
+// tree keeps both under .git, and a bare one in the directory itself.
+func (c *gitClone) where(ctx context.Context) error {
+	if c.gitDir != "" && c.objects != "" {
+		return nil
+	}
+	for _, asked := range []struct {
+		args []string
+		into *string
+	}{
+		{args: []string{"rev-parse", "--absolute-git-dir"}, into: &c.gitDir},
+		{args: []string{"rev-parse", "--git-path", "objects"}, into: &c.objects},
+	} {
+		run := c.read(ctx, nil, asked.args...)
+		where := strings.TrimSpace(string(run.stdout))
+		if !run.ok() || where == "" {
+			return fmt.Errorf("collect: `git %s` in %s exited %d: %s", strings.Join(asked.args, " "), c.dir, run.code,
+				stderrSummary(run.stderr))
+		}
+		if !filepath.IsAbs(where) {
+			where = filepath.Join(c.dir, where)
+		}
+		*asked.into = where
+	}
+	return nil
+}
+
+// merge runs git merge-tree of two commits and leaves nothing of it in the clone:
+// GIT_OBJECT_DIRECTORY names a directory of the merge's own, which git writes the merged trees
+// and blobs into, and GIT_ALTERNATE_OBJECT_DIRECTORIES the clone's own objects, which it reads
+// the commits from. That directory sits under the clone's git directory, never its working
+// tree, and is removed once the command ends, however it ended.
+func (c *gitClone) merge(ctx context.Context, one, two string) gitRun {
+	if err := c.where(ctx); err != nil {
+		return gitRun{code: -1, err: err}
+	}
+	merges := filepath.Join(c.gitDir, gitMergeObjects)
+	if err := os.MkdirAll(merges, 0o755); err != nil {
+		return gitRun{code: -1, err: err}
+	}
+	defer os.RemoveAll(merges)
+	objects, err := os.MkdirTemp(merges, "")
+	if err != nil {
+		return gitRun{code: -1, err: err}
+	}
+	cmd := c.command("merge-tree", "--write-tree", "--no-messages", "--name-only", "-z", one, two)
+	cmd.Env = append(cmd.Env, "GIT_OBJECT_DIRECTORY="+objects, "GIT_ALTERNATE_OBJECT_DIRECTORIES="+gitAlternate(c.objects))
+	return c.guard.run(ctx, cmd, gitMergeTime, nil)
+}
+
+// gitAlternate is dir as the one entry of GIT_ALTERNATE_OBJECT_DIRECTORIES, which git splits on
+// ':': dir itself, but where it holds a ':' or a '"' or begins with white space, dir quoted as
+// git reads an entry that begins with a double quote (git help git).
+func gitAlternate(dir string) string {
+	if !strings.ContainsAny(dir, ":\"") && strings.TrimLeft(dir, " \t") == dir {
+		return dir
+	}
+	quoted := strings.Builder{}
+	quoted.WriteByte('"')
+	for _, b := range []byte(dir) {
+		switch {
+		case b == '\\' || b == '"':
+			quoted.WriteByte('\\')
+			quoted.WriteByte(b)
+		case b < 0x20 || b == 0x7f:
+			fmt.Fprintf(&quoted, "\\%03o", b)
+		default:
+			quoted.WriteByte(b)
+		}
+	}
+	quoted.WriteByte('"')
+	return quoted.String()
+}
+
+// present is each commit of shas the clone holds, read with lazy fetching off, so the asking
+// fetches nothing (git cat-file --batch-check). A check the clone does not answer leaves every
+// commit of it unheld.
+func (c *gitClone) present(ctx context.Context, shas []string) map[string]bool {
+	held := make(map[string]bool, len(shas))
+	if len(shas) == 0 {
+		return held
+	}
+	run := c.read(ctx, []byte(strings.Join(shas, "\n")+"\n"), "cat-file", "--batch-check")
+	if !run.ok() {
+		return held
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(run.stdout)), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && fields[1] == "commit" {
+			held[fields[0]] = true
+		}
+	}
+	return held
+}
+
+// paths is the paths a git command run with -z --name-only names, sorted, each once, and whether
+// it gave them: whether it exited 0 by itself.
+func gitPaths(run gitRun) ([]string, bool) {
+	if !run.ok() {
+		return nil, false
+	}
+	paths := slices.DeleteFunc(strings.Split(string(run.stdout), "\x00"), func(p string) bool { return p == "" })
+	slices.Sort(paths)
+	return slices.Compact(paths), true
+}
+
+// gitVerdict is git's verdict at base that run, a merge-tree --write-tree --name-only -z, gives,
+// and whether it gives one: exit 0 with the merged tree is clean, exit 1 with the merged tree a
+// conflict in the distinct paths it names after it, which it counts. Any other exit, an output
+// that begins with no tree, a clean merge that names a path and a conflict that names none give
+// none: git also exits 1 where it cannot merge at all.
+func gitVerdict(run gitRun, base string) (raw.GitVerdict, bool) {
+	if run.err != nil || run.killed != "" || (run.code != 0 && run.code != 1) {
+		return raw.GitVerdict{}, false
+	}
+	parts := strings.Split(string(run.stdout), "\x00")
+	if !commitSHA.MatchString(strings.TrimSpace(parts[0])) {
+		return raw.GitVerdict{}, false
+	}
+	paths := slices.DeleteFunc(parts[1:], func(p string) bool { return strings.TrimSpace(p) == "" })
+	if (run.code == 0) != (len(paths) == 0) {
+		return raw.GitVerdict{}, false
+	}
+	slices.Sort(paths)
+	return raw.GitVerdict{Base: base, Conflict: run.code == 1, PathCount: len(slices.Compact(paths))}, true
+}
+
+// The lines of the collector's git file, one type of each kind. Every member a line of its kind
+// holds is written, empty or not, because the reader refuses a line that lacks one.
+type (
+	gitCommitLine struct {
+		Kind  string   `json:"kind"`
+		SHA   string   `json:"sha"`
+		Paths []string `json:"paths"`
+	}
+	gitPullLine struct {
+		Kind        string      `json:"kind"`
+		PR          int         `json:"pr"`
+		Merge       string      `json:"merge"`
+		Base        string      `json:"base"`
+		BaseChanges []time.Time `json:"baseChanges"`
+		Heads       int         `json:"heads"`
+	}
+	gitHeadLine struct {
+		Kind string    `json:"kind"`
+		PR   int       `json:"pr"`
+		SHA  string    `json:"sha"`
+		At   time.Time `json:"at"`
+		From string    `json:"from"`
+	}
+	gitReadingLine struct {
+		Kind      string           `json:"kind"`
+		PR        int              `json:"pr"`
+		SHA       string           `json:"sha"`
+		Tip       string           `json:"tip"`
+		MergeBase string           `json:"mergeBase"`
+		Paths     []string         `json:"paths"`
+		Verdicts  []raw.GitVerdict `json:"verdicts"`
+	}
+	gitMissingLine struct {
+		Kind   string `json:"kind"`
+		PR     int    `json:"pr"`
+		Head   string `json:"head"`
+		Base   string `json:"base"`
+		Reason string `json:"reason"`
+		Detail string `json:"detail"`
+	}
+	gitDoneLine struct {
+		Kind string `json:"kind"`
+		PR   int    `json:"pr"`
+	}
+)
+
+// missingLine is the missing input of the pull request pr, the head and the base commit, with the
+// reason git's run gives: the guard's kill where it killed the command, else reason, with git's
+// own words.
+func missingLine(pr int, head, base, reason string, run gitRun, what string) gitMissingLine {
+	line := gitMissingLine{Kind: raw.GitMissingLine, PR: pr, Head: head, Base: base, Reason: reason}
+	switch {
+	case run.killed != "":
+		line.Reason = run.killed
+		line.Detail = fmt.Sprintf("%s was killed past the guard's %s", what, strings.ReplaceAll(run.killed, "-", " "))
+	case run.err != nil:
+		line.Detail = fmt.Sprintf("%s: %v", what, run.err)
+	case what != "":
+		line.Detail = strings.TrimSpace(fmt.Sprintf("%s exited %d: %s", what, run.code, stderrSummary(run.stderr)))
+	}
+	return line
+}
+
+// headAt is a head of a pull request before its reading: its commit, the moment it stood from,
+// where that moment comes from, and its place in the timeline, which tells two of one second
+// apart.
+type headAt struct {
+	sha   string
+	at    time.Time
+	from  string
+	place int
+}
+
+// later says whether the head a stood after b: by time, then a force push after a commit of the
+// same second, then the later event of the timeline.
+func later(a, b headAt) bool {
+	switch {
+	case !a.at.Equal(b.at):
+		return a.at.After(b.at)
+	case a.from != b.from:
+		return a.from == raw.GitHeadForcePush
+	default:
+		return a.place > b.place
+	}
+}
+
+// selectHeads is the heads of a pull request the git file holds: each head its timeline gives
+// whose moment falls in the window's inputs [reach, end), the one standing at that start, each
+// head a read of the window's log names, and, from those reads, each head a read names that the
+// timeline does not give, at the earliest read's time. Each head is written once, at its earliest
+// moment, a force push before a commit of that moment; by time, then commit.
+func selectHeads(timeline []raw.TimelineEvent, reads []headRead, reach, end time.Time) []raw.GitHead {
+	named := make(map[string]bool, len(reads))
+	for _, read := range reads {
+		named[read.sha] = true
+	}
+	var candidates []headAt
+	for place, event := range timeline {
+		switch {
+		case event.Kind == raw.EventCommitted:
+			candidates = append(candidates, headAt{sha: event.Commit, at: event.At, from: raw.GitHeadCommit, place: place})
+		case event.Kind == raw.EventForcePushed && event.Commit != "":
+			candidates = append(candidates, headAt{sha: event.Commit, at: event.At, from: raw.GitHeadForcePush, place: place})
+		}
+	}
+	kept := make(map[string]headAt)
+	keep := func(head headAt) {
+		if held, ok := kept[head.sha]; !ok || later(held, head) {
+			kept[head.sha] = head
+		}
+	}
+	var standing *headAt
+	for _, head := range candidates {
+		switch {
+		case head.at.Before(reach):
+			if standing == nil || later(head, *standing) {
+				standing = &headAt{sha: head.sha, at: head.at, from: head.from, place: head.place}
+			}
+		case head.at.Before(end), named[head.sha]:
+			keep(head)
+		}
+	}
+	if standing != nil {
+		keep(*standing)
+	}
+	for _, read := range reads {
+		if _, held := kept[read.sha]; !held {
+			keep(headAt{sha: read.sha, at: read.at, from: raw.GitHeadRead, place: -1})
+		}
+	}
+	heads := make([]raw.GitHead, 0, len(kept))
+	for _, head := range kept {
+		heads = append(heads, raw.GitHead{SHA: head.sha, At: head.at.UTC(), From: head.from})
+	}
+	slices.SortFunc(heads, func(a, b raw.GitHead) int {
+		if c := a.At.Compare(b.At); c != 0 {
+			return c
+		}
+		return strings.Compare(a.SHA, b.SHA)
+	})
+	return heads
+}
+
+// headRead is a head of a pull request that a read of its merge state in the window's log names,
+// with the moment of the read.
+type headRead struct {
+	sha string
+	at  time.Time
+}
+
+// prGit is one pull request of a repository as the git phase reads it: its number, the commit it
+// merged as where the window's merges hold one, its base branch and the times its base changed,
+// its heads, and the tip its heads are read against.
+type prGit struct {
+	number      int
+	merge       string
+	base        string
+	baseChanges []time.Time
+	heads       []raw.GitHead
+	tip         string
+	// stretch is from the pull request's first approval to its merge or close, and stretchHead the
+	// head standing at its start; the stretch is empty where no approval stands in the window's
+	// inputs.
+	from, to    time.Time
+	stretchHead string
+}
+
+// stretches says whether the two pull requests' stretches from their first approval to their
+// merge or close overlap, so that the conflict between them is one the record could have met.
+func (p prGit) overlaps(other prGit) bool {
+	if p.from.IsZero() || other.from.IsZero() {
+		return false
+	}
+	return p.from.Before(other.to) && other.from.Before(p.to)
+}

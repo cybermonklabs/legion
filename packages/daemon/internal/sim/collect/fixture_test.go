@@ -1,0 +1,443 @@
+package collect
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/sim/raw"
+)
+
+// The window every fixture of these tests collects: its span, the reach before it and the run-out
+// after it, so the inputs' reach is [09:00, 13:30).
+const (
+	fixtureFrom   = "2001-03-05T10:00:00Z"
+	fixtureTo     = "2001-03-05T13:00:00Z"
+	fixtureBefore = time.Hour
+	fixtureAfter  = 30 * time.Minute
+)
+
+// The credentials the fixture's servers take: a request that carries another is refused, so a
+// collect that reads with no token or the wrong one fails.
+const (
+	fixtureDispatchToken = "dispatch-token-of-the-test"
+	fixtureGitHubToken   = "github-token-of-the-test"
+)
+
+// The repository's ruleset, whose history GitHub refuses as it refuses the real one.
+const fixtureRuleset = 4242
+
+// request is one request a fixture's server served.
+type request struct {
+	method, path, query string
+}
+
+// served is what a fixture's server served, which the server's own goroutine writes and a test
+// reads.
+type served struct {
+	mu   sync.Mutex
+	list []request
+}
+
+// record keeps r, as githubtest.Spec's Record takes it.
+func (s *served) record(r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.list = append(s.list, request{method: r.Method, path: r.URL.Path, query: r.URL.RawQuery})
+}
+
+// all is every request served so far.
+func (s *served) all() []request {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.list)
+}
+
+// fixture is one window to collect: a real git repository the collector reads, fake Dispatch and
+// GitHub servers that answer the window's reads, and the record of what each served.
+type fixture struct {
+	clone                               string
+	base1, base2, base3, head10, head20 string
+	dispatch, github                    *served
+	// gitArgv is every git command line the collector ran, which its seam records.
+	gitArgv [][]string
+	mu      sync.Mutex
+	cfg     Config
+}
+
+// newFixture builds the repository, stands up the two servers and writes the local log, launcher
+// and provider files, and answers the fixture with the Config that collects it into out.
+func newFixture(t *testing.T, out string) *fixture {
+	t.Helper()
+	f := &fixture{dispatch: &served{}, github: &served{}}
+	f.clone, f.base1, f.base2, f.base3, f.head10, f.head20 = buildRepository(t)
+	dispatch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.dispatch.record(r)
+		f.serveDispatch(t, w, r)
+	}))
+	t.Cleanup(dispatch.Close)
+	github := githubtest.Server(t, githubtest.Spec{
+		Token:  fixtureGitHubToken,
+		Record: f.github.record,
+		Handle: func(w http.ResponseWriter, r *http.Request) { f.serveGitHub(t, w, r) },
+	})
+	inputs := t.TempDir()
+	write := func(name, content string) string {
+		path := filepath.Join(inputs, name)
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	logs := write("daemon.jsonl", f.daemonLog())
+	launcher := write("launcher.jsonl", f.launcherLog())
+	provider := write("provider.jsonl", f.providerRecord())
+	f.cfg = Config{
+		Project:         "ACME",
+		From:            at(t, fixtureFrom),
+		To:              at(t, fixtureTo),
+		Before:          fixtureBefore,
+		After:           fixtureAfter,
+		DispatchURL:     dispatch.URL,
+		DispatchToken:   fixtureDispatchToken,
+		GitHubAPI:       github,
+		GitHubToken:     fixtureGitHubToken,
+		Logs:            []string{logs},
+		LauncherLogs:    []string{launcher},
+		Provider:        provider,
+		GitDirs:         map[string]string{"acme/repo-1": f.clone},
+		TickInterval:    5 * time.Minute,
+		GateSteps:       []string{"spec"},
+		DefaultAssignee: "person-1",
+		Parts: []raw.RawPart{{
+			Start:   at(t, "2001-03-05T09:00:00Z"),
+			Release: "legion-v20.42.5",
+			Commit:  strings.Repeat("a", 40),
+			Rule:    "legion-v20.42.5",
+		}},
+		Collector: strings.Repeat("b", 40),
+		Out:       out,
+		Wait:      func(context.Context, time.Duration) error { return nil },
+		OnGit:     f.recordGit,
+	}
+	return f
+}
+
+// recordGit keeps one git command line the collector ran (Config.OnGit).
+func (f *fixture) recordGit(argv []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.gitArgv = append(f.gitArgv, slices.Clone(argv))
+}
+
+// gitCommands is every git command line the collector ran.
+func (f *fixture) gitCommands() [][]string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.gitArgv)
+}
+
+// at is s as a time, which a fixture's hand-written stamps are.
+func at(t *testing.T, s string) time.Time {
+	t.Helper()
+	parsed, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		t.Fatalf("parse %q: %v", s, err)
+	}
+	return parsed.UTC()
+}
+
+// buildRepository builds the repository the collector reads with git: a base branch of three
+// commits, and two pull request heads off the first that each change the file the second base
+// commit changes, so git's merge of either head with that base commit conflicts, and so does its
+// merge of the two heads with each other. The third base commit is the merge of the first pull
+// request, so the heads of that pull request are read against the second.
+func buildRepository(t *testing.T) (clone, base1, base2, base3, head10, head20 string) {
+	t.Helper()
+	run := fixturegit.Isolated(t, t.TempDir()).With(
+		"GIT_AUTHOR_DATE=2001-03-05T09:00:00Z", "GIT_COMMITTER_DATE=2001-03-05T09:00:00Z")
+	clone = filepath.Join(t.TempDir(), "repo-1")
+	run.Run("", fixturegit.InitWorkTree(clone, "main")...)
+	commit := func(message string, files map[string]string) string {
+		t.Helper()
+		for name, text := range files {
+			if err := os.WriteFile(filepath.Join(clone, name), []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		run.Run(clone, "git", "add", "--all")
+		run.Run(clone, "git", "commit", "--quiet", "--message", message)
+		return strings.TrimSpace(run.Out(clone, "git", "rev-parse", "HEAD"))
+	}
+	base1 = commit("base one", map[string]string{"shared.txt": "one\n", "a.txt": "a\n"})
+	base2 = commit("base two", map[string]string{"shared.txt": "two\n"})
+	base3 = commit("base three", map[string]string{"c.txt": "c\n"})
+	run.Run(clone, "git", "checkout", "--quiet", "-b", "head-10", base1)
+	head10 = commit("ten", map[string]string{"shared.txt": "ten\n"})
+	run.Run(clone, "git", "checkout", "--quiet", "-b", "head-20", base1)
+	head20 = commit("twenty", map[string]string{"shared.txt": "twenty\n"})
+	run.Run(clone, "git", "checkout", "--quiet", "main")
+	return clone, base1, base2, base3, head10, head20
+}
+
+// daemonLog is the daemon's lines the collector reads from a local file: a line before the reach,
+// which it leaves out; the boot the window's part stands on; a slot taken; the read of a merge
+// state, which names the repository and the pull request of ACME-1; a line of a kind the reader
+// keeps none of; a second pull request, which a queue line names; and a slot released.
+func (f *fixture) daemonLog() string {
+	lines := []string{
+		`{"time":"2001-03-05T08:30:00Z","level":"INFO","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}`,
+		`{"time":"2001-03-05T09:30:00Z","level":"INFO","msg":"legion daemon started","project":"ACME","admissionCap":4}`,
+		`{"time":"2001-03-05T10:05:00Z","level":"INFO","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}`,
+		fmt.Sprintf(`{"time":"2001-03-05T11:00:00Z","level":"INFO","msg":"workflow: GitHub's merge state of a pull request was read",`+
+			`"issue":"ACME-1","repo":"acme/repo-1","pullRequest":10,"head":%q,"recordedHead":%q,"base":"main","baseSha":%q,`+
+			`"mergeable":"MERGEABLE","mergeState":"clean","readAt":"2001-03-05T11:00:00Z"}`, f.head10, f.head10, f.base2),
+		fmt.Sprintf(`{"time":"2001-03-05T11:30:00Z","level":"INFO","msg":"workflow: a pull request in merging left the merge queue; `+
+			`the daemon reads it from GitHub once","issue":"ACME-1","pullRequest":20,"head":%q}`, f.head20),
+		`{"time":"2001-03-05T12:35:00Z","level":"INFO","msg":"a line of a kind the reader keeps none of","issue":"ACME-1"}`,
+		`{"time":"2001-03-05T12:40:00Z","level":"INFO","msg":"admission: slot released","issue":"ACME-1","slots":0,"cap":4}`,
+	}
+	return strings.Join(lines, "\n") + "\n"
+}
+
+// launcherLog is the launcher's lines of the project's pods, as an export writes them.
+func (f *fixture) launcherLog() string {
+	return `{"timestamp":"2001-03-05T10:10:00Z","pod":"legion-acme-acme-1","text":"launcher: memory guard: started act_percent=85 ` +
+		`floor_percent=10 wait=5s interval=100ms limit=8589934592 reading=23052288"}` + "\n" +
+		`{"timestamp":"2001-03-05T08:00:00Z","pod":"legion-acme-acme-1","text":"launcher: memory guard: started act_percent=85 ` +
+		`floor_percent=10 wait=5s interval=100ms limit=8589934592 reading=23052288"}` + "\n"
+}
+
+// providerRecord is the deployment's record of the model provider, one line a minute.
+func (f *fixture) providerRecord() string {
+	return `{"minute":"2001-03-05T10:00:00Z","uncached":2825036,"limit":5500000,"limit_source":"deployment-log",` +
+		`"limit_scope":"a-model","own":0,"provider":0}` + "\n" +
+		`{"minute":"2001-03-05T10:01:00Z","uncached":2408497,"limit":5500000,"limit_source":"deployment-log",` +
+		`"limit_scope":"a-model","own":1,"provider":0}` + "\n" +
+		`{"minute":"2001-03-05T08:00:00Z","uncached":11,"limit":5500000,"limit_source":"deployment-log",` +
+		`"limit_scope":"a-model","own":0,"provider":0}` + "\n"
+}
+
+// serveDispatch answers the reads of Dispatch a collect makes: a page of the whole event log, a
+// page of the project's issues, an issue's detail and an issue's events. The ancestor OTHERA-99,
+// which OTHERA-1 stands under, is one Dispatch does not have.
+func (f *fixture) serveDispatch(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	t.Helper()
+	if r.Header.Get("Authorization") != "Bearer "+fixtureDispatchToken {
+		http.Error(w, `{"error":"bad credentials"}`, http.StatusUnauthorized)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	path := r.URL.Path
+	switch {
+	case path == "/api/v1/events/log":
+		if r.URL.Query().Get("after") != "0" {
+			fmt.Fprint(w, "[]")
+			return
+		}
+		fmt.Fprint(w, `[`+
+			`{"id":1,"seq":1,"project":"ACME","type":"settings.project_default_assignee.updated",`+
+			`"actor":{"kind":"person","id":"person-1"},"created_at":"2001-03-05T08:00:00Z","payload":{"assignee":"person-1"}},`+
+			`{"id":101,"seq":1,"issue_key":"ACME-1","project":"ACME","type":"issue.created",`+
+			`"actor":{"kind":"person","id":"person-1"},"created_at":"2001-03-05T09:10:00Z","payload":{"status":"triage"}}`+
+			`]`)
+	case path == "/api/v1/issues":
+		if r.URL.Query().Get("offset") != "0" {
+			fmt.Fprint(w, `{"issues":[],"limit":250,"offset":1,"total":1}`)
+			return
+		}
+		fmt.Fprintf(w, `{"issues":[%s],"limit":250,"offset":0,"total":1}`, issueDetail("ACME-1"))
+	case strings.HasPrefix(path, "/api/v1/issues/") && strings.HasSuffix(path, "/events"):
+		key := strings.TrimSuffix(strings.TrimPrefix(path, "/api/v1/issues/"), "/events")
+		events, held := issueEvents[key]
+		if !held {
+			http.Error(w, `{"error":"no such issue"}`, http.StatusNotFound)
+			return
+		}
+		fmt.Fprint(w, events)
+	case strings.HasPrefix(path, "/api/v1/issues/"):
+		key := strings.TrimPrefix(path, "/api/v1/issues/")
+		if _, held := issueEvents[key]; !held {
+			http.Error(w, `{"error":"no such issue"}`, http.StatusNotFound)
+			return
+		}
+		fmt.Fprint(w, issueDetail(key))
+	default:
+		t.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.RequestURI())
+		http.Error(w, `{"error":"no such route"}`, http.StatusNotFound)
+	}
+}
+
+// issueEvents is each issue Dispatch has, by its key, with its events: ACME-1, the window's issue,
+// under the parent OTHERA-1 of another project, which stands under OTHERA-99, which Dispatch does
+// not have.
+var issueEvents = map[string]string{
+	"ACME-1": `[` +
+		`{"id":101,"seq":1,"issue_key":"ACME-1","project":"ACME","type":"issue.created",` +
+		`"actor":{"kind":"person","id":"person-1"},"created_at":"2001-03-05T09:10:00Z",` +
+		`"payload":{"key":"ACME-1","status":"triage","priority":2,"resolved_priority":2,"rank":"m","parent":"OTHERA-1",` +
+		`"repo":"acme/repo-1","labels":["legion"],"blocked_by":[],"changed":["status","repo","parent"]}},` +
+		`{"id":102,"seq":2,"issue_key":"ACME-1","project":"ACME","type":"issue.updated",` +
+		`"actor":{"kind":"person","id":"person-1"},"created_at":"2001-03-05T10:30:00Z",` +
+		`"payload":{"key":"ACME-1","status":"in_progress","priority":2,"resolved_priority":2,"rank":"m","parent":"OTHERA-1",` +
+		`"repo":"acme/repo-1","changed":["status"]}}` +
+		`]`,
+	"OTHERA-1": `[` +
+		`{"id":201,"seq":1,"issue_key":"OTHERA-1","project":"OTHERA","type":"issue.created",` +
+		`"actor":{"kind":"person","id":"person-2"},"created_at":"2001-03-04T08:00:00Z",` +
+		`"payload":{"key":"OTHERA-1","status":"triage","priority":0,"rank":"a","parent":"OTHERA-99","changed":["status"]}}` +
+		`]`,
+}
+
+// issueDetail is the issue key as Dispatch's detail serves it.
+func issueDetail(key string) string {
+	if key == "OTHERA-1" {
+		return `{"key":"OTHERA-1","project":"OTHERA","status":"triage","parent":"OTHERA-99","priority":0,"resolved_priority":0,` +
+			`"rank":"a","blocked_by":[],"labels":[],"created_at":"2001-03-04T08:00:00Z","updated_at":"2001-03-04T08:00:00Z",` +
+			`"closed_at":null,"last_seq":1}`
+	}
+	return `{"key":"ACME-1","project":"ACME","status":"in_progress","parent":"OTHERA-1","priority":2,"resolved_priority":2,` +
+		`"rank":"m","blocked_by":[],"labels":["legion"],"created_at":"2001-03-05T09:10:00Z","updated_at":"2001-03-05T10:30:00Z",` +
+		`"closed_at":null,"last_seq":2}`
+}
+
+// serveGitHub answers the reads of GitHub's REST API a collect makes: each pull request and its
+// timeline, the base branch's commits and the pull requests of each, the Actions runs of the
+// window, and the merge queue's settings, whose history it refuses as GitHub refuses the real one.
+func (f *fixture) serveGitHub(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	t.Helper()
+	const repo = "/repos/acme/repo-1"
+	path := r.URL.Path
+	switch {
+	case path == repo+"/pulls/10":
+		fmt.Fprint(w, f.pull10())
+	case path == repo+"/pulls/20":
+		fmt.Fprint(w, f.pull20())
+	case path == repo+"/pulls/77":
+		fmt.Fprint(w, f.pull77())
+	case path == repo+"/issues/10/timeline":
+		fmt.Fprint(w, f.timeline10())
+	case path == repo+"/issues/20/timeline":
+		fmt.Fprint(w, f.timeline20())
+	case path == repo+"/issues/77/timeline":
+		fmt.Fprint(w, f.timeline77())
+	case path == repo+"/commits":
+		fmt.Fprint(w, f.commits())
+	case path == repo+"/commits/"+f.base3+"/pulls":
+		fmt.Fprintf(w, `[%s]`, f.pull10())
+	case path == repo+"/commits/"+f.base2+"/pulls", path == repo+"/commits/"+f.base1+"/pulls":
+		fmt.Fprint(w, `[]`)
+	case path == repo+"/actions/runs":
+		fmt.Fprint(w, f.runs(r.URL.Query().Get("event")))
+	case path == repo+"/rules/branches/main":
+		fmt.Fprintf(w, `[{"type":"merge_queue","ruleset_id":%d,"parameters":%s}]`, fixtureRuleset, queueParameters)
+	case path == fmt.Sprintf("%s/rulesets/%d", repo, fixtureRuleset):
+		fmt.Fprintf(w, `{"id":%d,"name":"main","updated_at":"2001-03-01T00:00:00Z",`+
+			`"rules":[{"type":"merge_queue","parameters":%s}]}`, fixtureRuleset, queueParameters)
+	case path == fmt.Sprintf("%s/rulesets/%d/history", repo, fixtureRuleset):
+		w.Header().Set("X-Accepted-GitHub-Permissions", "administration=write")
+		w.WriteHeader(http.StatusForbidden)
+		fmt.Fprint(w, `{"message":"Resource not accessible by integration",`+
+			`"documentation_url":"https://docs.github.com/rest","status":"403"}`)
+	default:
+		githubtest.Unexpected(t, w, r)
+	}
+}
+
+// queueParameters is the merge queue rule's parameters, every member of them.
+const queueParameters = `{"merge_method":"SQUASH","max_entries_to_build":5,"min_entries_to_merge":1,"max_entries_to_merge":4,` +
+	`"min_entries_to_merge_wait_minutes":5,"grouping_strategy":"ALLGREEN","check_response_timeout_minutes":60}`
+
+// pull10 is the pull request of ACME-1, which merged as the third base commit.
+func (f *fixture) pull10() string {
+	return fmt.Sprintf(`{"number":10,"state":"closed","draft":false,"user":{"login":"person-1"},`+
+		`"head":{"ref":"legion/ACME-1","sha":%q},"base":{"ref":"main","sha":%q},"created_at":"2001-03-05T09:40:00Z",`+
+		`"closed_at":"2001-03-05T12:30:00Z","merged_at":"2001-03-05T12:30:00Z","merge_commit_sha":%q}`,
+		f.head10, f.base1, f.base3)
+}
+
+// pull20 is the second pull request of ACME-1, which is still open.
+func (f *fixture) pull20() string {
+	return fmt.Sprintf(`{"number":20,"state":"open","draft":false,"user":{"login":"person-1"},`+
+		`"head":{"ref":"legion/ACME-1-two","sha":%q},"base":{"ref":"main","sha":%q},"created_at":"2001-03-05T09:45:00Z",`+
+		`"closed_at":null,"merged_at":null,"merge_commit_sha":null}`, f.head20, f.base1)
+}
+
+// pull77 is a pull request of no issue of the window, which a merge group of the queue holds: an
+// entry of the queue the window's issues do not name, whose head no clone holds.
+func (f *fixture) pull77() string {
+	return fmt.Sprintf(`{"number":77,"state":"closed","draft":false,"user":{"login":"person-2"},`+
+		`"head":{"ref":"other","sha":%q},"base":{"ref":"main","sha":%q},"created_at":"2001-03-05T10:50:00Z",`+
+		`"closed_at":"2001-03-05T11:50:00Z","merged_at":null,"merge_commit_sha":null}`, strings.Repeat("c", 40), f.base1)
+}
+
+// timeline10 is the timeline of #10: its head, its approval, its stay in the merge queue, the
+// queue's removal of it and its merge.
+func (f *fixture) timeline10() string {
+	return fmt.Sprintf(`[`+
+		`{"event":"committed","sha":%q,"committer":{"date":"2001-03-05T09:50:00Z"}},`+
+		`{"event":"reviewed","id":5001,"state":"approved","submitted_at":"2001-03-05T11:00:00Z","commit_id":%q,`+
+		`"user":{"login":"person-2"}},`+
+		`{"event":"added_to_merge_queue","id":5002,"created_at":"2001-03-05T12:00:00Z","actor":{"login":"person-1"}},`+
+		`{"event":"removed_from_merge_queue","id":5003,"created_at":"2001-03-05T12:30:00Z",`+
+		`"actor":{"login":"github-merge-queue[bot]"}},`+
+		`{"event":"merged","id":5004,"created_at":"2001-03-05T12:30:00Z","commit_id":%q,`+
+		`"actor":{"login":"github-merge-queue[bot]"}}`+
+		`]`, f.head10, f.head10, f.base3)
+}
+
+// timeline77 is the timeline of the queue's other entry: one head, which no clone holds.
+func (f *fixture) timeline77() string {
+	return fmt.Sprintf(`[{"event":"committed","sha":%q,"committer":{"date":"2001-03-05T10:45:00Z"}}]`,
+		strings.Repeat("c", 40))
+}
+
+// timeline20 is the timeline of #20: its head and its approval, whose stretch overlaps #10's.
+func (f *fixture) timeline20() string {
+	return fmt.Sprintf(`[`+
+		`{"event":"committed","sha":%q,"committer":{"date":"2001-03-05T09:55:00Z"}},`+
+		`{"event":"reviewed","id":6001,"state":"approved","submitted_at":"2001-03-05T11:30:00Z","commit_id":%q,`+
+		`"user":{"login":"person-2"}}`+
+		`]`, f.head20, f.head20)
+}
+
+// commits is GitHub's listing of the base branch's commits, newest first. No subject names a
+// pull request, so the merge of each is read from the pull requests GitHub lists of the commit.
+func (f *fixture) commits() string {
+	return fmt.Sprintf(`[`+
+		`{"sha":%q,"commit":{"message":"base three","committer":{"date":"2001-03-05T12:28:00Z"}},"parents":[{"sha":%q}]},`+
+		`{"sha":%q,"commit":{"message":"base two","committer":{"date":"2001-03-05T11:40:00Z"}},"parents":[{"sha":%q}]},`+
+		`{"sha":%q,"commit":{"message":"base one","committer":{"date":"2001-03-05T08:00:00Z"}},"parents":[]}`+
+		`]`, f.base3, f.base2, f.base2, f.base1, f.base1)
+}
+
+// runs is GitHub's listing of the window's Actions runs of one event: the merge group of #10 and
+// one of #77, a pull request of the queue the window's issues do not name, and the check run of
+// #10's head.
+func (f *fixture) runs(event string) string {
+	if event == "merge_group" {
+		return fmt.Sprintf(`{"total_count":2,"workflow_runs":[`+
+			`{"id":9001,"name":"CI","event":"merge_group","head_branch":"gh-readonly-queue/main/pr-10-%s","head_sha":%q,`+
+			`"status":"completed","conclusion":"failure","run_attempt":1,"created_at":"2001-03-05T12:05:00Z",`+
+			`"run_started_at":"2001-03-05T12:06:00Z","updated_at":"2001-03-05T12:20:00Z"},`+
+			`{"id":9002,"name":"CI","event":"merge_group","head_branch":"gh-readonly-queue/main/pr-77-%s","head_sha":%q,`+
+			`"status":"completed","conclusion":"success","run_attempt":1,"created_at":"2001-03-05T11:05:00Z",`+
+			`"run_started_at":"2001-03-05T11:06:00Z","updated_at":"2001-03-05T11:20:00Z"}`+
+			`]}`, f.base2, strings.Repeat("d", 40), f.base1, strings.Repeat("e", 40))
+	}
+	return fmt.Sprintf(`{"total_count":1,"workflow_runs":[`+
+		`{"id":9100,"name":"CI","event":"pull_request","head_branch":"legion/ACME-1","head_sha":%q,`+
+		`"status":"completed","conclusion":"success","run_attempt":1,"created_at":"2001-03-05T09:51:00Z",`+
+		`"run_started_at":"2001-03-05T09:52:00Z","updated_at":"2001-03-05T10:05:00Z","pull_requests":[{"number":10}]}`+
+		`]}`, f.head10)
+}
