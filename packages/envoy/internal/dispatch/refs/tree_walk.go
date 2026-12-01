@@ -34,12 +34,15 @@ import (
 // and rank dated at or before the version's time, with every retraction dated before it applied
 // (R15), so a tuple a later write dates after that time changes nothing of it. Either takes the
 // issue's asks, comments and messages as of At, since the conversation test reads their rows by
-// their times (ConversationNodes). The zero TreeCut is no cut: a walk given it reads the head's
-// (HeadCut).
+// their times (ConversationNodes). Head says a record's cut is one HeadCut read, which no
+// version's row records yet: a walk at it judges the view and the issues above from the store as
+// it stands, and at any other record's cut from the chain the version's row recorded with it (docs'
+// readChainAt). The zero TreeCut is no cut: a walk given it reads the head's (HeadCut).
 type TreeCut struct {
 	At      time.Time
 	ReadSeq int64
 	Dated   bool
+	Head    bool
 }
 
 // bounds are the highest seq and the latest time a read of the cut takes a tuple at, which every
@@ -71,11 +74,11 @@ func cutBound(seq, at string) string { return `t.seq <= ` + seq + ` and t.at <= 
 // time must take them.
 const headCutStatement = `select coalesce((select seq from graph_tuples order by seq desc limit 1), 0), clock_timestamp()`
 
-// HeadCut is the cut of the store as q sees it now: the newest seq of the tuple log and the
-// database's clock. A version written in q's transaction records both, as the read_seq its record
-// was read at and the time it renders as of.
+// HeadCut is the cut of the store as q sees it now, the head's (Head): the newest seq of the tuple
+// log and the database's clock. A version written in q's transaction records both, as the
+// read_seq its record was read at and the time it renders as of.
 func HeadCut(ctx context.Context, q Queryer) (TreeCut, error) {
-	var cut TreeCut
+	cut := TreeCut{Head: true}
 	if err := q.QueryRow(ctx, headCutStatement).Scan(&cut.ReadSeq, &cut.At); err != nil {
 		return TreeCut{}, fmt.Errorf("read the head's cut of the tuple log: %w", err)
 	}
@@ -89,6 +92,7 @@ func QueueHeadCut(b *pgx.Batch, cut *TreeCut) {
 		if err := row.Scan(&cut.ReadSeq, &cut.At); err != nil {
 			return fmt.Errorf("read the head's cut of the tuple log: %w", err)
 		}
+		cut.Head = true
 		return nil
 	})
 }
@@ -240,7 +244,7 @@ func siblingClass(kind string, ranked bool) int {
 }
 
 // CompareSiblings orders two children of one parent in the tree's order, which the tree read
-// answers (R8 of the issue-tree spec) and the record of every query follows (R14 at spec v247: "the
+// answers (R8 of the issue-tree spec) and the record of every query follows (R14: "the
 // conversation nodes by the time each was made, then by address, then the children that hold a
 // rank in increasing rank, the lower address first on a tie, and then the other children that hold
 // no rank by the time each was made, then by address"). The conversation nodes come first because

@@ -42,7 +42,9 @@ const requirementType = "requirement"
 // - and, from the depth $3 up, whether it holds a requirement node: a document_blocks row of type
 // requirement of one of its artifacts, its tree's among them, which the block index writes for
 // every current requirement block and deletes once a version drops it. Below that depth it reads
-// no requirement node, so ViewOf reads none of the issue's own.
+// no requirement node, so ViewOf reads none of the issue's own. Last it reads each one's depth, 0
+// for the issue $1, which the rows are sorted by and which the aggregate of them orders by
+// (viewChainJSON).
 var viewChainStatement = `
 	with recursive chain as (
 		select i.key, i.parent_key, 0 as depth from issues i where i.key = $1
@@ -55,7 +57,8 @@ var viewChainStatement = `
 	       coalesce((v.converted = 'born' or v.converted = 't19b' and v.view_marked) and v.own_spec_at is null, false),
 	       c.depth >= $3 and exists (
 	           select 1 from document_blocks d join artifacts doc on doc.id = d.artifact_id
-	           where doc.issue_key = c.key and d.type = '` + requirementType + `')
+	           where doc.issue_key = c.key and d.type = '` + requirementType + `'),
+	       c.depth
 	from chain c
 	join issues i on i.key = c.key
 	left join issue_views v on v.issue_key = c.key
@@ -81,11 +84,12 @@ func readViewChain(ctx context.Context, q Queryer, key string, depth int) ([]cha
 	return collectViewChain(rows, key)
 }
 
-// collectViewChain is the chain the rows of viewChainStatement hold, read from the issue key up.
+// collectViewChain is the chain the rows of viewChainStatement hold, read from the issue key up;
+// it reads no row's depth, since the rows come in its order.
 func collectViewChain(rows pgx.Rows, key string) ([]chainIssue, error) {
 	chain, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (chainIssue, error) {
 		var issue chainIssue
-		return issue, row.Scan(&issue.Key, &issue.Done, &issue.Viewable, &issue.Requirement)
+		return issue, row.Scan(&issue.Key, &issue.Done, &issue.Viewable, &issue.Requirement, nil)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read the issues from %s up: %w", key, err)

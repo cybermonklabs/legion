@@ -671,7 +671,7 @@ func planRevisions(ctx context.Context, tx pgx.Tx, issueKey string) ([]queryRevi
 	if err != nil {
 		return nil, err
 	}
-	records := cutRecords{cut: cut, head: true}
+	records := cutRecords{cut: cut}
 	var revisions []queryRevision
 	for _, document := range documents {
 		record, err := records.record(ctx, tx, queryOf{issue: issueKey, query: document.query})

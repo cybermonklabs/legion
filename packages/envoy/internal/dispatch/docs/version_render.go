@@ -1231,13 +1231,12 @@ func (l *Ledger) readStatedDocuments(ctx context.Context) error {
 }
 
 // cutRecords builds the records of issues' queries at one cut, walking each issue's tree once
-// (WalkIssueTree) and building each query's record once (IssueTree.QueryRecord). head says the cut
-// is the head's, read by the caller in its own transaction, which no version's row records yet:
-// the walk then reads the chain of the issues above as it stands (readChainAt), and the fill's cut,
-// a version's, reads the chain its row recorded.
+// (WalkIssueTree) and building each query's record once (IssueTree.QueryRecord). A head's cut
+// (refs.TreeCut's Head), read by the caller in its own transaction, which no version's row records
+// yet, reads the chain of the issues above as it stands (readChainAt), and the fill's cut, a
+// version's, reads the chain its row recorded.
 type cutRecords struct {
 	cut     refs.TreeCut
-	head    bool
 	trees   map[string]IssueTree
 	records map[queryOf]QueryRecord
 }
@@ -1250,7 +1249,7 @@ func (c *cutRecords) record(ctx context.Context, q Queryer, of queryOf) (QueryRe
 	tree, walked := c.trees[of.issue]
 	if !walked {
 		var err error
-		if tree, err = walkIssueTree(ctx, q, of.issue, c.cut, nil, nil, !c.head); err != nil {
+		if tree, err = walkIssueTree(ctx, q, of.issue, c.cut, nil, nil); err != nil {
 			return QueryRecord{}, err
 		}
 		if c.trees == nil {
@@ -1405,7 +1404,7 @@ func (l *Ledger) statedRenders(ctx context.Context, tx pgx.Tx) ([]statedRender, 
 			if err != nil {
 				return nil, nil, err
 			}
-			records = &cutRecords{cut: cut, head: true}
+			records = &cutRecords{cut: cut}
 		}
 		record, err := records.record(ctx, tx, of)
 		if err != nil {

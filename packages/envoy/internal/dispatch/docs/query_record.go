@@ -207,7 +207,7 @@ type IssueTree struct {
 // document, two documents of one band by when each was created, then in one document the earlier
 // block first; then the ranked children by increasing rank; then the rest - a block that holds no
 // rank yet, new in a deferred version, or a result - by when each was made; each tie by the lower
-// address (R14 at spec v247). Under the issue's node the memo stands first, before the
+// address (R14). Under the issue's node the memo stands first, before the
 // conversation (memoFirst). A rank and an address compare byte for byte. The walk does not enter
 // an issue under the issue, nor a node of another issue, so a parent's record holds no node of a
 // child.
@@ -223,8 +223,8 @@ type IssueTree struct {
 // it judges them from the chain that row recorded with its cut (view_chain, readChainAt), so the
 // tree read of a version, a version's record read again at its cut and the fill of the digest a
 // version owes each answer the record the version was written with, whatever was written after it
-// - the close of an ancestor among them. At the head, and at a cut no version's row records, it
-// reads them as they stand.
+// - the close of an ancestor among them. At the head's cut (refs.TreeCut's Head), and at a cut no
+// version's row records, it reads them as they stand.
 //
 // The walk binds no reader's visibility: it is what the record a person approves is built from,
 // and what every gate compares a review's digest with, so it is the store as the server holds it,
@@ -233,13 +233,12 @@ type IssueTree struct {
 // read. A render of the tree leaves out what its reader may not see; the record does not.
 func WalkIssueTree(ctx context.Context, q Queryer, issueKey string, cut refs.TreeCut) (IssueTree, error) {
 	if cut == (refs.TreeCut{}) {
-		head, err := refs.HeadCut(ctx, q)
-		if err != nil {
+		var err error
+		if cut, err = refs.HeadCut(ctx, q); err != nil {
 			return IssueTree{}, err
 		}
-		return walkIssueTree(ctx, q, issueKey, head, nil, nil, false)
 	}
-	return walkIssueTree(ctx, q, issueKey, cut, nil, nil, true)
+	return walkIssueTree(ctx, q, issueKey, cut, nil, nil)
 }
 
 // Skeleton is what the walk of the skeleton of an issue's tree takes, which the tree read with no
@@ -263,7 +262,7 @@ type Skeleton struct {
 // conversation, or the typed block of another document that the comment's anchor lies in - names
 // that parent in Named. The tree read with no view walks so.
 func WalkIssueSkeleton(ctx context.Context, q Queryer, issueKey string, cut refs.TreeCut, heads *refs.HeadTree, skeleton Skeleton) (IssueTree, error) {
-	return walkIssueTree(ctx, q, issueKey, cut, heads, &skeleton, false)
+	return walkIssueTree(ctx, q, issueKey, cut, heads, &skeleton)
 }
 
 // WalkIssueView is the walk of the rows a view of the issue issueKey's tree reads at the head cut
@@ -275,13 +274,12 @@ func WalkIssueSkeleton(ctx context.Context, q Queryer, issueKey string, cut refs
 // (refs.ConversationPageNodesOfHeads). The head read of each view of the tree walks so; the record
 // of every query, and every read at a version, walks the tuples.
 func WalkIssueView(ctx context.Context, q Queryer, issueKey string, cut refs.TreeCut, heads *refs.HeadTree, comments []string) (IssueTree, error) {
-	return walkIssueTree(ctx, q, issueKey, cut, heads, &Skeleton{Comments: refs.CommentPage{IDs: comments}, whole: true}, false)
+	return walkIssueTree(ctx, q, issueKey, cut, heads, &Skeleton{Comments: refs.CommentPage{IDs: comments}, whole: true})
 }
 
 // walkIssueTree is the walk of the issue issueKey's tree at cut, read from heads where it is set
-// and from the tuples otherwise, the walk of its skeleton where skeleton is set. recorded says
-// whether cut may be one a version's row records, whose chain the walk then reads (readChainAt).
-func walkIssueTree(ctx context.Context, q Queryer, issueKey string, cut refs.TreeCut, heads *refs.HeadTree, skeleton *Skeleton, recorded bool) (IssueTree, error) {
+// and from the tuples otherwise, the walk of its skeleton where skeleton is set.
+func walkIssueTree(ctx context.Context, q Queryer, issueKey string, cut refs.TreeCut, heads *refs.HeadTree, skeleton *Skeleton) (IssueTree, error) {
 	walk := treeWalk{
 		issue:    refs.Target{Kind: graphstore.KindIssue, ID: issueKey},
 		owner:    issueKey,
@@ -305,7 +303,7 @@ func walkIssueTree(ctx context.Context, q Queryer, issueKey string, cut refs.Tre
 	// (viewChainStatement, as ViewOf reads it, or the chain a version's row recorded with the cut:
 	// readChainAt): the chain from the issue up, whose rows past the issue's own are
 	// refs.IssueAncestors' issues, in its order and to its depth.
-	chain, err := readChainAt(ctx, q, issueKey, cut, recorded)
+	chain, err := readChainAt(ctx, q, issueKey, cut)
 	if err != nil {
 		return IssueTree{}, fmt.Errorf("read the issues above %s: %w", issueKey, err)
 	}
@@ -361,12 +359,11 @@ func encodeChain(chain []chainIssue) ([]byte, error) {
 
 // viewChainJSON is the chain viewChainStatement reads, with its three parameters, as one jsonb
 // array in the shape a version_renders row records (encodeChain), the issue first, and the empty
-// array for an issue the store holds no row of. The array takes the rows in the order
-// viewChainStatement sorts them: that sort is the last step under the aggregate, with no join
-// between them to reorder its rows.
+// array for an issue the store holds no row of. The aggregate orders the rows by their depth
+// itself, whatever order the subquery's rows reach it in.
 var viewChainJSON = `(select coalesce(jsonb_agg(jsonb_build_object('key', climbed.key, 'done', climbed.done,
-		'viewable', climbed.viewable, 'requirement', climbed.requirement)), '[]'::jsonb)
-	from (` + viewChainStatement + `) as climbed (key, done, viewable, requirement))`
+		'viewable', climbed.viewable, 'requirement', climbed.requirement) order by climbed.depth), '[]'::jsonb)
+	from (` + viewChainStatement + `) as climbed (key, done, viewable, requirement, depth))`
 
 // recordedChainStatement is the chain of the issue $1 at the cut whose time is $4 and whose seq is
 // $5, read as viewChainStatement reads it with $2 and $3: the chain a version_renders row of a
@@ -381,12 +378,12 @@ var recordedChainStatement = `select coalesce(
 	` + viewChainJSON + `)`
 
 // readChainAt is the chain of the issue issueKey from it up at cut, read through q, with none of
-// the issue's own requirement nodes (readViewChain at depth 1). Where recorded is set and cut is a
-// record's cut, it is the chain a version's row recorded with cut, and where none recorded one, the
-// chain as it stands, both in one statement (recordedChainStatement); where recorded is unset, or
-// cut is a render's (Dated), which no row records, it is the chain as it stands.
-func readChainAt(ctx context.Context, q Queryer, issueKey string, cut refs.TreeCut, recorded bool) ([]chainIssue, error) {
-	if !recorded || cut.Dated {
+// the issue's own requirement nodes (readViewChain at depth 1). At a record's cut, it is the chain
+// a version's row recorded with cut, and where none recorded one, the chain as it stands, both in
+// one statement (recordedChainStatement); at the head's cut (Head), which no row records yet, and
+// at a render's (Dated), which no row records, it is the chain as it stands.
+func readChainAt(ctx context.Context, q Queryer, issueKey string, cut refs.TreeCut) ([]chainIssue, error) {
+	if cut.Head || cut.Dated {
 		return readViewChain(ctx, q, issueKey, 1)
 	}
 	var encoded []byte
