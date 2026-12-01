@@ -13,8 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// taskText answers supervise's Deps.TaskText: a phase worker's held task with the text of its
-// task's block as the plan in force gives it now, at the moment the task is about to be sent. A
+// taskText answers supervise's Deps.TaskText: a worker's held task with the text of its task's
+// block as the plan of its run gives it now, at the moment the task is about to be sent. A
 // later version of the plan can change only the text of a running task (plan.RunningChange), and
 // the claim of the step that runs then holds the start task it was given: waiting for its send, or
 // taken back from a turn its process could not finish and sent again to the relaunched agent, a
@@ -30,6 +30,19 @@ import (
 // it is, with no read of the record: the task of an issue with no plan rows, of the merge, and an
 // operator's own. So is a task of a run the issue has left, or of an issue the record does not
 // hold.
+//
+// The task is a phase worker's start, or the task of a retro of no phase (supervise.Delivery's
+// RetroRun), which ends with the owner's part as a step's start does (workflow's retroTask). The
+// run it is held to is the one the issue stood at when its start was queued (d.Generation), and
+// the plan read is the plan of the task's own run: a step's is that run, and a retro's is the run
+// the retro is of (d.RetroRun), whose walk its task was composed from (workflow's handRetroTask,
+// retroStood). Beside the merge the two runs are one, and the retro's task that waits for its send
+// carries a later version taken meanwhile. A retro after a close is of the issue's newest run,
+// which is behind the generation the issue stands at where a todo raised it and the close came
+// before that run started: the plan of the generation is then another run's. Once the issue is
+// closed, Legion takes no later version of the plan of the retro's run (a change of a task that is
+// done or left the workflow is refused, workflow's versionRefusal), so the read gives the text the
+// task was composed with, and WithTaskText answers the task as it is.
 //
 // It is the machine that asks, because the machine owns the pending delivery, in a short read-only
 // transaction of its own, as rootHears and designNews are asked. The issue and its plan are
@@ -47,6 +60,10 @@ func (w *workflowRuntime) taskText(ctx context.Context, c supervise.Claim, d sup
 	if !workflow.HoldsTaskText(own) {
 		return d.Task, d.News, nil
 	}
+	run := d.Generation
+	if d.RetroRun > 0 {
+		run = uint64(d.RetroRun)
+	}
 	var text string
 	var found bool
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
@@ -54,7 +71,7 @@ func (w *workflowRuntime) taskText(ctx context.Context, c supervise.Claim, d sup
 		if err != nil || issue == nil || issue.Generation != d.Generation {
 			return err
 		}
-		stored, err := w.records.Plan(ctx, tx, issue.Key, issue.Generation)
+		stored, err := w.records.Plan(ctx, tx, issue.Key, run)
 		if err != nil || stored == nil {
 			return err
 		}
