@@ -22,7 +22,7 @@ const installHint = "Install with `bash .github/actions/install-model-tools/inst
 
 // QuintRunner runs the pinned Quint in the repository containing the test package.
 type QuintRunner struct {
-	root, binary, home string
+	root, binary, home, version, evaluator string
 }
 
 // Quint finds and checks the pinned CLI and evaluator. Missing tools are test failures.
@@ -68,7 +68,7 @@ func findQuint(ctx context.Context) (QuintRunner, error) {
 	if _, err := exec.LookPath(path); err != nil {
 		return QuintRunner{}, fmt.Errorf("QUINT_HOME lacks the executable pinned evaluator %s: %w", path, err)
 	}
-	return QuintRunner{root: root, binary: binary, home: home}, nil
+	return QuintRunner{root: root, binary: binary, home: home, version: version, evaluator: evaluator}, nil
 }
 
 func repoRoot() (string, error) {
@@ -136,9 +136,34 @@ func (q QuintRunner) Run(t testing.TB, opts RunOptions) []Trace {
 	if !filepath.IsLocal(opts.Main) || opts.Traces < 1 || opts.Samples < 1 || opts.Steps < 1 || opts.Seed == "" {
 		t.Fatalf("model replay unavailable: invalid Quint run options: %+v", opts)
 	}
-	scratch := t.TempDir()
+	var dir string
+	if cache := os.Getenv(TraceCacheEnv); cache != "" {
+		dir = q.cached(t, cache, opts)
+	} else {
+		dir = t.TempDir()
+		q.generate(t, opts, dir)
+	}
+	files, err := filepath.Glob(filepath.Join(dir, "trace_*.itf.json"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("model replay unavailable: quint run %s left no ITF traces in %s (%v)", opts.Main, dir, err)
+	}
+	traces := make([]Trace, 0, len(files))
+	for _, path := range files {
+		trace, err := readTraceFile(path)
+		if err != nil {
+			t.Fatalf("model replay unavailable: %s: %v", filepath.Base(path), err)
+		}
+		t.Logf("read %s: %d states", trace.Name, len(trace.States))
+		traces = append(traces, trace)
+	}
+	return traces
+}
+
+// generate fails unless the pinned Quint ends cleanly with at least one trace.
+func (q QuintRunner) generate(t testing.TB, opts RunOptions, dir string) {
+	t.Helper()
 	file := filepath.Join(q.root, opts.Main)
-	args := []string{"run", file, "--mbt", "--out-itf=" + filepath.Join(scratch, "trace_{seq}.itf.json"),
+	args := []string{"run", file, "--mbt", "--out-itf=" + filepath.Join(dir, "trace_{seq}.itf.json"),
 		"--n-traces=" + strconv.Itoa(opts.Traces), "--max-samples=" + strconv.Itoa(opts.Samples),
 		"--max-steps=" + strconv.Itoa(opts.Steps), "--seed=" + opts.Seed,
 		"--n-threads=1", "--backend=rust", "--verbosity=1"}
@@ -155,20 +180,9 @@ func (q QuintRunner) Run(t testing.TB, opts RunOptions) []Trace {
 	if err != nil {
 		t.Fatalf("model replay unavailable: quint run %s: %v\n%s", opts.Main, err, out)
 	}
-	files, err := filepath.Glob(filepath.Join(scratch, "trace_*.itf.json"))
-	if err != nil || len(files) == 0 {
+	if files, err := filepath.Glob(filepath.Join(dir, "trace_*.itf.json")); err != nil || len(files) == 0 {
 		t.Fatalf("model replay unavailable: quint run %s wrote no ITF traces (%v)\n%s", opts.Main, err, out)
 	}
-	traces := make([]Trace, 0, len(files))
-	for _, path := range files {
-		trace, err := readTraceFile(path)
-		if err != nil {
-			t.Fatalf("model replay unavailable: %s: %v", filepath.Base(path), err)
-		}
-		t.Logf("read %s: %d states", trace.Name, len(trace.States))
-		traces = append(traces, trace)
-	}
-	return traces
 }
 
 func readTraceFile(path string) (Trace, error) {

@@ -149,6 +149,13 @@ From the repository root, run `bash .github/actions/install-model-tools/install.
 Add the directory of the printed `QUINT` to `PATH` and export the printed `QUINT_HOME`.
 The tests fail if Quint or its evaluator is missing.
 
+Set `LEGION_TEST_MODEL_TRACE_CACHE` to an absolute directory owned by one test run to share
+Quint traces across replay packages and fault trees. Entries include the pinned Quint and
+evaluator versions, every run option, and the relative names and contents of the main model
+and its transitive imports. Identical inputs reuse traces even in different checkout roots;
+a model or option change generates new traces. Concurrent producers share a file lock,
+and failed runs publish no traces. With the variable unset, each call generates its own.
+
 ## Merge window conflict worker
 
 `cmd/merge-window` (`internal/dispatch/mergewindow/conflicts`) answers the merge window's
