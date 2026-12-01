@@ -1,8 +1,9 @@
 import { dispatchWritingBox } from "@legion/contracts";
-import { type ReactNode, useCallback, useEffect, useRef } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 
 import type { DeclineAskInput, WriteBounds } from "../../api/client";
 import type { Ask } from "../../api/types";
+import { firstFocusableIn } from "../../components/focus-place";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
@@ -230,6 +231,7 @@ export function AskBody({
     setQuestionChoice,
     startChanging,
     submit,
+    takeChangeFocus,
     takeFormRefusalFocus,
     toggleOther,
     submitGuard,
@@ -270,6 +272,13 @@ export function AskBody({
     pending: mutation.isPending,
     takeFormRefusalFocus,
   });
+  // The change form takes the press's focus once, after its controls enter the page.
+  useLayoutEffect(() => {
+    const node = formRef.current;
+    if (changing && node !== null && takeChangeFocus()) {
+      firstFocusableIn(node, () => true)?.focus();
+    }
+  }, [changing, formRef, takeChangeFocus]);
   const tooltips = useTooltips();
   // Ask back instead takes the focus as it is drawn, once: its callback is stable across renders,
   // as the form's callback ref (`useAnswerFormFocus`) is, so a re-render cannot take the focus
