@@ -325,6 +325,44 @@ describe("the daemon's log, boot by boot", () => {
     expect(run("answer_dropped session-architect null").code).toBe(1);
   });
 
+  // Proof run 46652348391 (files): the daemon ended the architect's answer as its claim started,
+  // and the next pass found the claim running and forwarded the question at once, logging the
+  // move to `forwarded` and no `the agent's claim runs the conversation` line, which only the
+  // gate's refusal of an answer's start logs before the same move. Either path is the forward A7
+  // requires, after the ended answer and for its question.
+  test("answer_dropped reads the forward on both of the loop's paths, after the ended answer", () => {
+    const ended = {
+      msg: "answers: the answer ended with nothing posted; the question waits for a later pass",
+      question: "q-a7",
+      session: "s-arch",
+      fault: "ended",
+    };
+    const refused = {
+      msg: "answers: the agent's claim runs the conversation or is starting; the question is forwarded, nothing answered",
+      question: "q-a7",
+      session: "s-arch",
+    };
+    const forwarded = {
+      msg: "answers: question",
+      question: "q-a7",
+      session: "s-arch",
+      state: "forwarded",
+    };
+    const dropped = (lines: object[]) =>
+      run(`answer_dropped s-arch ${shq(JSON.stringify(lines))}`).code;
+    expect(dropped([ended, forwarded, forwarded])).toBe(0);
+    expect(dropped([ended, refused, forwarded])).toBe(0);
+    // The gate's line alone moved nothing to forwarded.
+    expect(dropped([ended, refused])).toBe(1);
+    // A forward before the answer ended, of another question, or of another session.
+    expect(dropped([forwarded, ended])).toBe(1);
+    expect(dropped([ended, { ...forwarded, question: "q-other" }])).toBe(1);
+    expect(dropped([ended, { ...forwarded, session: "s-other" }])).toBe(1);
+    // An answer that ended for another fault, or a question answered rather than forwarded.
+    expect(dropped([{ ...ended, fault: "lease" }, forwarded])).toBe(1);
+    expect(dropped([ended, { ...forwarded, state: "posted" }])).toBe(1);
+  });
+
   test("question_forwarded reads the role the question was handed to", () => {
     expect(run("question_forwarded implementer").code).toBe(0);
     expect(run("question_forwarded planner").code).toBe(1);
@@ -2096,6 +2134,140 @@ describe("the listener's answers", () => {
     const refused = `{"error":"no live session session-architect","state":"gone"}`;
     expect(run(`stored_for_stopped '${refused}' session-architect`).code).toBe(1);
     expect(run(`stored_for_stopped '' session-architect`).code).toBe(1);
+  });
+});
+
+// A daemon publishes a controller notice only once the session its record names as the controller
+// holds the controller's role live at the listener (internal/daemon's controllerHolds, main's
+// #5866). Proof run 46652348391's files pass registered no session, every notice waited, and A6's
+// first leg found no agent-decision notice at the controller stand-in. The rig registers the
+// stand-in with each pass's daemon as `legion controller start` registers the operator's own:
+// the operator's bearer buys the capability, and the stand-in's session registers with it.
+describe("the controller stand-in's registration with a pass's daemon", () => {
+  const root = join(dir, "controller-registration-root");
+  const work = join(dir, "controller-registration-work");
+  beforeAll(() => {
+    mkdirSync(join(root, "scripts"), { recursive: true });
+    writeFileSync(join(root, "scripts", "daemon-contract.sh"), "printf '321\\n'\n");
+    mkdirSync(work, { recursive: true });
+    writeFileSync(join(work, "operator-token"), "operator-bearer");
+  });
+  const live = `{"role":"legion-alf4242-controller","holder":"controller-session","holder_state":"live"}`;
+  const minted = `{"secret":"capability-1","designGateSteps":[],"watchedWorkflows":[]}`;
+  const registered = `{"claimToken":"legion-alf4242-controller","role":"controller","generation":3,"secret":"session-secret","watchedWorkflows":[]}`;
+  type Call = { url: string; header: string; body: unknown; stdin: boolean };
+  /** register_controller_stand_in against a listener whose role lookup answers HOLDER, and a
+   * daemon whose mint and registration answer MINT and REGISTER, each a body and a status. It
+   * prints what the run said and every call curl was given, the body it was handed and whether
+   * that came on its standard input. */
+  const register = (
+    name: string,
+    options: { holder?: string; mint?: [string, number]; register?: [string, number] } = {}
+  ) => {
+    const calls = join(dir, `controller-registration-${name}.jsonl`);
+    writeFileSync(calls, "");
+    const [mintBody, mintCode] = options.mint ?? [minted, 200];
+    const [registerBody, registerCode] = options.register ?? [registered, 200];
+    const result = run(`${rig("register_controller_stand_in")}
+root=${shq(root)}; work=${shq(work)}; port_daemon=4343; project=ALF4242
+fail() { printf 'FAIL %s\\n' "$*"; exit 1; }
+listener_url() { printf 'http://listener%s\\n' "$1"; }
+envoy() { printf '%s\\n' ${shq(options.holder ?? live)}; }
+curl() {
+  local arg prev='' header='' body='' stdin=false url=''
+  for arg in "$@"; do
+    if [ "$prev" = -H ] && [ "$arg" = @- ]; then header=$(cat); fi
+    if [ "$prev" = --data ] && [ "$arg" = @- ]; then body=$(cat) stdin=true; elif [ "$prev" = --data ]; then body=$arg; fi
+    prev=$arg url=$arg
+  done
+  jq -cn --arg u "$url" --arg h "$header" --arg b "$body" --argjson i "$stdin" \\
+    '{url: $u, header: $h, body: ($b | fromjson? // $b), stdin: $i}' >>${shq(calls)}
+  case "$url" in
+    */controller/secret) printf '%s\\n%s' ${shq(mintBody)} ${mintCode} ;;
+    */claims/register) printf '%s\\n%s' ${shq(registerBody)} ${registerCode} ;;
+  esac
+}
+register_controller_stand_in`);
+    const sent = readFileSync(calls, "utf8")
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => JSON.parse(line) as Call);
+    return { ...result, sent };
+  };
+
+  test("the operator's bearer buys the capability, and the stand-in's session registers with it", () => {
+    const { code, err, sent } = register("registers");
+    expect(code).toBe(0);
+    expect(sent.map((call) => call.url)).toEqual([
+      "http://127.0.0.1:4343/legion/v1/controller/secret",
+      "http://127.0.0.1:4343/legion/v1/claims/register",
+    ]);
+    expect(sent[0]).toEqual({
+      url: "http://127.0.0.1:4343/legion/v1/controller/secret",
+      header: "Authorization: Bearer operator-bearer",
+      body: { pluginContract: 321 },
+      stdin: false,
+    });
+    // The capability is the registration's boot token, handed to curl on its standard input.
+    expect(sent[1]?.stdin).toBe(true);
+    expect(sent[1]?.body).toMatchObject({
+      bootToken: "capability-1",
+      sessionId: "controller-session",
+      pluginContract: 321,
+    });
+    const body = sent[1]?.body as Record<string, string>;
+    expect(body.ompSessionFile).not.toBe("");
+    expect(body.agentId).not.toBe("");
+    expect(err).toContain(
+      '{"claimToken":"legion-alf4242-controller","role":"controller","generation":3}'
+    );
+    expect(err).not.toContain("session-secret");
+    expect(err).not.toContain("capability-1");
+  });
+
+  test("a role the stand-in does not hold live registers nothing", () => {
+    for (const [name, holder] of [
+      ["another-holder", `{"holder":"another-session","holder_state":"live"}`],
+      ["unresponsive", `{"holder":"controller-session","holder_state":"unresponsive"}`],
+      [
+        "unclaimed",
+        `{"error":"no holder for role legion-alf4242-controller","reason":"unclaimed"}`,
+      ],
+    ] as const) {
+      const { code, out, sent } = register(name, { holder });
+      expect(code, name).toBe(1);
+      expect(out, name).toContain("FAIL the listener names");
+      expect(sent, name).toEqual([]);
+    }
+  });
+
+  test("a refused mint or registration fails the run and names no secret", () => {
+    const refusedMint = register("mint-refused", {
+      mint: [`{"code":"INVALID_OPERATOR_TOKEN","error":"Invalid operator token"}`, 403],
+    });
+    expect(refusedMint.code).toBe(1);
+    expect(refusedMint.out).toContain(
+      "FAIL the files pass's daemon minted no controller capability: 403"
+    );
+    expect(refusedMint.sent.length).toBe(1);
+    const noSecret = register("mint-empty", { mint: [`{"secret":""}`, 200] });
+    expect(noSecret.code).toBe(1);
+    expect(noSecret.sent.length).toBe(1);
+    for (const [name, answer] of [
+      ["register-refused", [`{"code":"INVALID_BOOT_TOKEN","error":"invalid boot token"}`, 403]],
+      [
+        "another-claim",
+        [registered.replace("legion-alf4242-controller", "legion-alp4242-controller"), 200],
+      ],
+    ] as const) {
+      const { code, out, sent } = register(name, { register: [answer[0], answer[1]] });
+      expect(code, name).toBe(1);
+      expect(out, name).toContain(
+        "FAIL the files pass's daemon did not register the controller stand-in"
+      );
+      expect(out, name).not.toContain("session-secret");
+      expect(sent.length, name).toBe(2);
+    }
   });
 });
 

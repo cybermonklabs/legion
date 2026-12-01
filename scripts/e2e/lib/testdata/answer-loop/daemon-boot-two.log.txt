@@ -1,7 +1,7 @@
 {"time":"2026-11-08T22:30:00.100Z","level":"INFO","msg":"legion daemon starting","store":"files"}
 {"time":"2026-11-08T22:30:01.000Z","level":"INFO","msg":"answers: question","question":"q-two","issue":"ALX-1","role":"architect","session":"session-architect","state":"handed_off"}
 {"time":"2026-11-08T22:30:02.000Z","level":"INFO","msg":"answers: the answer ended with nothing posted; the question waits for a later pass","question":"q-two","session":"session-architect","fault":"ended"}
-{"time":"2026-11-08T22:30:02.500Z","level":"INFO","msg":"answers: the agent's claim runs the conversation or is starting; the question is forwarded, nothing answered","question":"q-two","session":"session-architect"}
+{"time":"2026-11-08T22:30:02.500Z","level":"INFO","msg":"answers: question","question":"q-two","issue":"ALX-1","role":"architect","session":"session-architect","state":"forwarded","kind":"envoy"}
 {"time":"2026-11-08T22:30:03.000Z","level":"INFO","msg":"answers: question","question":"q-three","issue":"ALX-4","role":"implementer","session":"session-implementer","state":"forwarded"}
 {"time":"2026-11-08T22:30:04.000Z","level":"INFO","msg":"answers: question handed off again; not answered again","question":"q-one","session":"session-planner","state":"posted"}
 {"time":"2026-11-08T22:30:05.000Z","level":"INFO","msg":"answers: answered","question":"q-four","issue":"ALX-2","role":"planner","session":"session-planner","model":"anthropic/claude-sonnet-5-5","kind":"refused","fault":"model_calls","calls":1,"inputTokens":5,"outputTokens":7,"cacheWriteTokens":0,"cacheReadTokens":2000,"costUSD":0.00072}

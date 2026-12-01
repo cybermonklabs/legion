@@ -1266,6 +1266,47 @@ claims_cmd() {
 }
 claim_json() { claims_cmd list --json | jq -ce --arg token "$1" '.claims[] | select(.token == $token)'; }
 claim_is() { claim_json "$1" | jq -e "$2" >/dev/null; }
+# register_controller_stand_in registers the controller stand-in (register_asker) with this pass's
+# daemon as its project's controller, as `legion controller start` registers the operator's own:
+# the operator's bearer buys a controller capability (POST /legion/v1/controller/secret, which
+# holds the plugin to the daemon API contract this checkout's daemon speaks,
+# scripts/daemon-contract.sh), and the stand-in's session registers with that capability as its
+# boot token (POST /legion/v1/claims/register, internal/api's registerController). The daemon
+# publishes a controller notice only once the session its record names as the controller holds
+# the controller's role live at the listener (internal/daemon's controllerHolds, main's #5866),
+# which the stand-in does (register_asker). With no session registered every notice waits: proof
+# run 46652348391's files pass logged each of its notices `waits for a controller to register`,
+# so A6's first leg found no agent-decision notice at the stand-in. The record is the pass's
+# database's, so every later boot of the pass keeps it. A role the listener does not name the
+# stand-in the live holder of, and a refusal of either call, fail the run. Neither answer is kept,
+# since each holds a secret, and the capability reaches curl on its standard input, never as an
+# argument.
+register_controller_stand_in() {
+  local contract role holder answer code
+  contract=$(bash "$root/scripts/daemon-contract.sh") ||
+    fail "scripts/daemon-contract.sh named no daemon API contract to register the controller stand-in with"
+  role=legion-${project,,}-controller
+  holder=$(envoy "$(listener_url "/v1/roles/$role")" | jq -r '[.holder // "no holder", .holder_state // "in no state"] | join(" ")') || holder=
+  [ "$holder" = "$controller_session live" ] ||
+    fail "the listener names ${holder:-nothing} for $role, not the controller stand-in $controller_session live"
+  answer=$(printf 'Authorization: Bearer %s\n' "$(<"$work/operator-token")" |
+    curl -sS --max-time 30 -H @- -H 'content-type: application/json' -w '\n%{http_code}' \
+      --data "$(jq -cn --argjson c "$contract" '{pluginContract: $c}')" \
+      "http://127.0.0.1:$port_daemon/legion/v1/controller/secret") || answer=
+  code=${answer##*$'\n'}
+  answer=${answer%$'\n'*}
+  { [ "$code" = 200 ] && jq -e '.secret | strings | length > 0' <<<"$answer" >/dev/null 2>&1; } ||
+    fail "the $store pass's daemon minted no controller capability: ${code:-no answer} $(jq -c 'del(.secret)' <<<"$answer" 2>/dev/null || true)"
+  answer=$(jq -c --arg s "$controller_session" --arg f "$work/controller-stand-in.jsonl" --argjson c "$contract" \
+    '{bootToken: .secret, sessionId: $s, ompSessionFile: $f, agentId: "answer-loop rig controller", pluginContract: $c}' <<<"$answer" |
+    curl -sS --max-time 30 -H 'content-type: application/json' -w '\n%{http_code}' --data @- \
+      "http://127.0.0.1:$port_daemon/legion/v1/claims/register") || answer=
+  code=${answer##*$'\n'}
+  answer=${answer%$'\n'*}
+  { [ "$code" = 200 ] && jq -e --arg r "$role" '.claimToken == $r' <<<"$answer" >/dev/null 2>&1; } ||
+    fail "the $store pass's daemon did not register the controller stand-in $controller_session as $role: ${code:-no answer} $(jq -c 'del(.secret)' <<<"$answer" 2>/dev/null || true)"
+  note "registered the controller stand-in $controller_session, which the listener names the live holder of $role, with the $store pass's daemon as $project's controller: $(jq -c '{claimToken, role, generation}' <<<"$answer")"
+}
 # gpt_bound_leg LEG COMMAND... runs COMMAND, a leg in which the loop answers the GPT-6.1 merger
 # (A10's GPT-6.1 clause, A23's GPT-6.1 search leg), on a daemon whose answers.bounds sets
 # answer_seconds to gpt_answer_seconds and nothing else, every other setting answers-<store>.yaml's,
@@ -6278,6 +6319,7 @@ for store in $stores; do
   answers_named=
   answers_pass_from=$(log_lines "$evidence/logs/daemon-$store.log") || answers_pass_from=0
   start_daemon "$work/branch/legion" "$work/answers-$store.yaml" "$evidence/logs/daemon-$store.log" "$branch_home" "$branch_profile"
+  register_controller_stand_in
   produce_agents
   save_conversations
   # The registry's 404 is retried each minute; a boot that has run past a minute shows it logged once.

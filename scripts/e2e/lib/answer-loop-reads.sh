@@ -80,18 +80,30 @@ newest_question() {
   boot_log | jq -s -r --arg s "$1" --arg st "$2" \
     '[.[] | select(.msg == "answers: question" and .session == $s and .state == $st) | .question] | last // ""'
 }
-# A7 requires both the interrupted run and its later forward, for the same question.
-# packages/daemon/internal/answerloop/question.go:223,322 at 0b0062c7.
+# answer_dropped SESSION [LINES]: this boot's log (LINES, a listing of it, boot_listing; read now
+# where not given) holds, for SESSION, an answer the daemon ended (`answers: the answer ended with
+# nothing posted; …` with fault `ended`: the claim started while the answer ran, and Engine.End
+# ended it, posting nothing) and, after that line, the same question moved to `forwarded`, the move
+# every forward logs (Loop.forward's move, logState). A7 requires both, for the same question. The
+# later pass forwards it on one of two paths: it finds the claim running before any answer starts
+# (generate's Gate.Running), which logs the move alone, or the gate refuses the answer's start,
+# which logs `the agent's claim runs the conversation or is starting; …` before the move. Proof
+# run 46652348391's files pass took the first, which a read of that second line alone never saw. A
+# forward with no ended answer before it, and an ended answer whose question was answered rather
+# than forwarded, show nothing.
+# packages/daemon/internal/answerloop/question.go:110-111,222-225,321-324,949-951 and
+# answerloop.go:748-755 at 215461f5.
 answer_dropped() {
   local lines=${2:-}
   [ -n "$lines" ] || lines=$(boot_listing)
   jq -e --arg s "$1" '
-    . as $lines | any($lines[]?;
-      .msg == "answers: the answer ended with nothing posted; the question waits for a later pass"
-      and .fault == "ended" and .session == $s and .question != null
-      and (.question as $q | any($lines[]?;
-        .msg == "answers: the agent\u0027s claim runs the conversation or is starting; the question is forwarded, nothing answered"
-        and .session == $s and .question == $q)))' <<<"$lines" >/dev/null
+    [.[]? | objects] as $lines
+    | any(range(0; $lines | length) as $i | $lines[$i]
+        | select(.msg == "answers: the answer ended with nothing posted; the question waits for a later pass"
+          and .fault == "ended" and .session == $s and .question != null)
+        | .question as $q
+        | any($lines[$i + 1:][]; .msg == "answers: question" and .state == "forwarded" and .session == $s and .question == $q);
+      .)' <<<"$lines" >/dev/null
 }
 # question_forwarded ROLE: this boot forwarded a question of ROLE's to its agent, which a resume
 # mid-answer does (A18).
