@@ -29,9 +29,11 @@ var v1CodeExceptions = map[string]string{
 	"HOST_MISMATCH 421":     "a routes code of c8a44f97, which answers every path in dev sign-in mode, unchanged",
 	"QUERY_KEY_UNKNOWN 400": bothVersionRowCode,
 	"STATE_INVALID 400":     bothVersionRowCode,
+	"STEP_NOT_FOUND 404":    bothVersionRowCode,
 }
 
-// bothVersionRowCode is why /api/v1 answers the decoder's codes no route of c8a44f97 answered.
+// bothVersionRowCode is why /api/v1 answers a code no route of c8a44f97 answered: the decoder's,
+// and the commits row's STEP_NOT_FOUND (PUT /issues/{key}/steps/{id}/commit-set).
 const bothVersionRowCode = "only a both-version routeRow's /api/v1 mount answers it, which none of c8a44f97's routes is " +
 	"(R2 of dispatch://INFRA-4071/spec: a new row is served in both versions by one declaration)"
 

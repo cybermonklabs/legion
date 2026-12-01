@@ -3747,7 +3747,7 @@ The earlier release names the column in no statement, and each row it inserts ta
 Its header's way back is owed to the roll-forward alone: it drops the column and deletes the migration's own row, so the roll-forward's `Migrate` runs the file again and adds the column back at 0 on every row:
 
 ```sh
-psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1 <<'SQL'
+PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 <<'SQL'
 begin;
 alter table phases drop column if exists return_to;
 delete from schema_version where version = 20261130205629;
@@ -3762,7 +3762,7 @@ This release writes nothing to the column, so a daemon of the earlier release, d
 Its header's way back is owed to the roll-forward and to that earlier daemon's reads: it empties `phases.verdict`, drops `phases.states_serial`, deletes the keys `head`, `waits_for`, `waiting` and `failing` from each queued notice, and deletes the migration's own row, so the roll-forward's `Migrate` runs the file again and adds the serial back at 0 on every row:
 
 ```sh
-psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1 <<'SQL'
+PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 <<'SQL'
 begin;
 update phases set verdict = '' where verdict <> '';
 alter table phases drop column if exists states_serial;
@@ -3779,7 +3779,7 @@ The `verdict` key needs nothing: the earlier release decodes a notice with no `v
 Then run the way back of `20261130205627_check_state_serials`, which drops the table `check_state_serials` and deletes that migration's row:
 
 ```sh
-psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1 <<'SQL'
+PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 <<'SQL'
 begin;
 drop table if exists check_state_serials;
 delete from schema_version where version = 20261130205627;
@@ -3836,6 +3836,78 @@ While the release before runs, an issue that closes with no retro in its last ru
 **Every daemon sharing the database moves together.**
 Several projects' daemons can share one database ([Daemon-launched controller](#daemon-launched-controller), step 3), and `outbox`, `claims` and `pending_task_deliveries` hold the rows of every project, so the block acts on the rows of every project.
 Roll back, and roll forward, every daemon of one database in the same change, and run the block only when all of those daemons are stopped.
+
+#### Rolling back the release that starts a fix beside the other steps
+
+This release starts a task's first implementation step again as a fix, in a working copy of its own, when a check that a CI job runs fails at the task's head, while the other steps of the task go on.
+Its migration `20261127131056_fix_beside_steps` adds the column `plan_tasks.fixes_ci`, the tables `task_fixes` and `ci_failures`, the columns `step_starts.start_commit`, `end_commit`, `fix_check`, `beside_fix` and `push_branch`, and the columns `pending_task_deliveries.fix`, `fix_from`, `move_to` and `fix_branch`.
+`task_fixes.pushed` holds, for each role, the head of that role's branch beside the fix that a push showed, and `step_starts.beside_fix` and `push_branch` the latest fix that ran beside a step's start and the branch beside a fix that step pushes to.
+It also adds `fix_job_read`, `ci_news` and `beside_branches_delete` to the outbox's kind check (`outbox_kind_check`), keeping every kind the database's check holds: it reads the list the check holds and writes it again with the three added, so a kind that a migration which ran before it added stays in it.
+A migration that runs after it and writes the whole list again drops the three, so this migration sorts after each migration that does.
+An earlier release names none of the two tables and none of the ten columns in a statement.
+It decodes a `notice`, a `controller_notice`, a `supervise` row, an `update_ask` row and a `step_record` row strictly (`record.DecodeOutboxPayload`, `DisallowUnknownFields`), and fails at every attempt a row that carries what it does not know.
+This release queues such rows: the `ci-failed` notice, a fix's start with `fix`, `fixFrom` and `fixBranch`, a start with `moveTo`, an update round's ask with `branch`, `ownFix` and `fixReads`, and a step record with `startCommit`, `endCommit` and `fixCheck`.
+It also records the fix that owns a merge forward under `fix` on the pull request's `merge_forward` and on each landing in its `earlier`, which the earlier release does not know.
+It also writes two new reasons of a hold on `issues.hold_reason`: `fix`, an issue held while its fix runs, and `ci`, an issue held until each check a CI job runs passes at its head.
+
+At the rollback, with every daemon of the database stopped and before the earlier image is pinned, run the way back below in one `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1` session, with `<PROJECT>` the key of the project whose daemon rolls back.
+The outbox and `pending_task_deliveries` hold the rows of every project that shares the database, and the tables and the columns are the database's, so every daemon of one database moves back together.
+Run the block once for each project: a later run drops nothing again, and deletes and strips that project's rows.
+
+```sql
+begin;
+delete from outbox where kind in ('notice', 'controller_notice') and payload->>'kind' = 'ci-failed' and split_part(issue, '-', 1) = '<PROJECT>';
+delete from outbox where kind = 'fix_job_read';
+delete from outbox where kind in ('ci_news', 'beside_branches_delete');
+update outbox set payload = payload - 'branch' - 'ownFix' - 'fixReads' where kind = 'update_ask' and payload ?| array['branch', 'ownFix', 'fixReads'] and split_part(issue, '-', 1) = '<PROJECT>';
+delete from outbox where kind = 'supervise' and (payload ? 'fix' or payload ? 'fixFrom') and split_part(issue, '-', 1) = '<PROJECT>';
+update outbox set payload = payload - 'moveTo' where kind = 'supervise' and payload ? 'moveTo' and split_part(issue, '-', 1) = '<PROJECT>';
+update outbox set payload = payload - 'startCommit' - 'endCommit' - 'fixCheck' where kind = 'step_record' and payload ?| array['startCommit', 'endCommit', 'fixCheck'] and split_part(issue, '-', 1) = '<PROJECT>';
+update step_starts set record = record - 'startCommit' - 'endCommit' - 'fixCheck' where record ?| array['startCommit', 'endCommit', 'fixCheck'] and split_part(issue, '-', 1) = '<PROJECT>';
+update pull_requests set merge_forward = (merge_forward - 'fix') || case when jsonb_typeof(merge_forward->'earlier') = 'array' then jsonb_build_object('earlier', (select coalesce(jsonb_agg(landed - 'fix' order by at), '[]'::jsonb) from jsonb_array_elements(merge_forward->'earlier') with ordinality as earlier(landed, at))) else '{}'::jsonb end where (merge_forward ? 'fix' or jsonb_path_exists(merge_forward, '$.earlier[*].fix')) and split_part(issue, '-', 1) = '<PROJECT>';
+delete from pending_task_deliveries delivery where (to_jsonb(delivery) ->> 'fix')::int > 0;
+alter table pending_task_deliveries drop column if exists move_to, drop column if exists fix_from, drop column if exists fix, drop column if exists fix_branch;
+update issues set hold_reason = null where hold_reason in ('fix', 'ci') and split_part(key, '-', 1) = '<PROJECT>';
+alter table step_starts drop column if exists push_branch, drop column if exists beside_fix, drop column if exists fix_check, drop column if exists end_commit, drop column if exists start_commit;
+drop table if exists ci_failures;
+drop table if exists task_fixes;
+alter table plan_tasks drop column if exists fixes_ci;
+do $$ declare held text[]; begin
+  select array_agg(m[1]) into held from pg_constraint c, regexp_matches(pg_get_constraintdef(c.oid), '''([a-z0-9_]+)''', 'g') as m where c.conrelid = 'outbox'::regclass and c.conname = 'outbox_kind_check';
+  if held is null then raise exception 'outbox_kind_check holds no kind list to take the fix''s kinds out of'; end if;
+  alter table outbox drop constraint outbox_kind_check;
+  execute format('alter table outbox add constraint outbox_kind_check check (kind in (%s))', (select string_agg(quote_literal(kind), ', ' order by kind) from unnest(held) as kind where kind not in ('fix_job_read', 'ci_news', 'beside_branches_delete')));
+end $$;
+delete from schema_version where version = 20261127131056;
+commit;
+```
+
+The header of `20261127131056_fix_beside_steps.up.sql` carries this same block.
+The deletes and the updates of the outbox, the update of `step_starts.record` and the update of `pull_requests.merge_forward` are owed to the earlier release.
+The record a step's start keeps is copied into a step record by the roll forward of a rollback below the release that records each step, so its three members go too.
+The update of the merge forward takes `fix` off the ask and off each earlier landing, and leaves every other member and the landings in their order.
+Three statements take the rows of every project, not only of `<PROJECT>`: the kind check the block writes again without the release's three kinds refuses a `fix_job_read`, a `ci_news` and a `beside_branches_delete` row of any project, and a pending delivery of a fix goes with the columns that name it.
+That delete reads the column through the row's JSON, so a later run, which finds the column dropped, deletes nothing.
+The block takes those three kinds out of the list the check holds and keeps every other kind in it, so a kind a later migration added stays taken after the way back.
+The drops and the deleted version row are owed to the roll-forward: its `Migrate` runs the migration again (`versionRecorded` in `internal/store/store.go` decides each migration on its own row), which creates the two tables again empty and adds the columns again at their defaults.
+
+What the way back costs is each fix that was reading or running at the rollback, and each telling of a failed check that was still queued.
+A deleted `ci-failed` notice is a failure the issue's architect is never told of; the failed check still stands on the pull request, where the earlier release reads the CI results.
+A deleted fix start, or a deleted pending delivery of a fix, is a fix that does not run, and the rows of `task_fixes` and `ci_failures` go with their tables, so nothing after the roll-forward resumes it.
+An issue whose `fix` or `ci` reason the way back cleared is a plain hold under the earlier release, and a retry of that release releases it without waiting for the fix or the checks.
+So read the CI checks at the head of its pull request before that retry, and move the issue back to its implementer where one fails.
+An idle release takes no pod whose workspace holds work origin does not hold, and the fix's working copy is a working copy of the same repository, so its unpushed commits are in that read (`workspace.WorkRevset`, `working_copies()`): the way back changes nothing of that.
+A deleted `ci_news` row is a report of CI runs or a prompt to read Dispatch that nobody gets; a step starts by reading Dispatch, so none is owed after the way back.
+A deleted `beside_branches_delete` row leaves its branches on GitHub, as the way back leaves every branch beside a fix.
+After the roll-forward, each task reads `fixes_ci` false, so a run that started before the rollback takes no fix, and its CI messages are as the earlier release sent them.
+
+The branches `legion-beside/<KEY>/<generation>/<task>/fix-<n>/<role>` on GitHub stay after the way back: no row of the earlier release deletes one.
+Each holds the commits a step pushed beside a fix, which the fix may not have taken yet, so a person reads each before deleting it.
+List them, for each repository the project works, with:
+
+```sh
+gh api --paginate repos/<owner>/<repo>/git/matching-refs/heads/legion-beside/<PROJECT>-
+```
 
 #### Rolling back the release that holds a parent's start while a child of it is open
 
@@ -4652,6 +4724,7 @@ A rollback of a store that cybermonklabs/legion#5310's release or a later one mi
 A rollback of a store that the release that backs a production check off a checking role that keeps failing migrated runs the way back in the header of `20261125000600_production_check_failed_looks.up.sql` first, with every daemon of the database stopped, which takes `wakeAt` off every queued `check_wake` row, drops `production_checks.failed_looks` and deletes that version's row, and then #5303's, since that release carries #5303; that store then reports the highest version it still records after the two blocks, #4392's 20261124182040, which that release carries too and which has no way back.
 A rollback of a store that the release that lets a message wake go ahead of the other paced wakes migrated runs the way back in the header of `20261125163328_message_wake_pacing.up.sql` first, with every daemon of the database stopped, which makes every catch-up that the wake pacing still holds due at once, takes `paced_turns` off every queued catch-up and clears every claim's message mark; it drops no column and deletes no version row, so that store then reports 20261125163328, whose two columns an earlier release names in no statement.
 A rollback of a store that #5285's release migrated runs the way back of the line above first, since #5285's release carries the release that lets a message wake go ahead and `20261125163328_message_wake_pacing` is the newest of the three migrations, then the ways back in the headers of `20261125023100_pod_replacements.up.sql` and `20261125023041_idle_release_declines_told_pod.up.sql`, newest first ([Rolling back the release that keeps no saved workspace](#rolling-back-the-release-that-keeps-no-saved-workspace)), which delete those two versions' rows, and then the steps of the line for the release that backs a production check off, since #5285's release carries that release too.
+A rollback of a store that the release that starts a fix beside the other steps migrated runs the way back of its own section, [Rolling back the release that starts a fix beside the other steps](#rolling-back-the-release-that-starts-a-fix-beside-the-other-steps), before each of those, the newest first, which deletes the row of 20261127131056 too.
 A rollback of a store that the release that counts each step's models migrated runs [its way back](#rolling-back-the-release-that-counts-each-steps-models), which deletes the row of 20261125171320, before every other way back here, the next line's among them.
 A rollback of a store that the release with `20261130205629_phase_return_to` migrated runs the ways back in the headers of that migration, `20261130205628_phase_verdict_gone` and `20261130205627_check_state_serials`, the newest first, as [Rolling back the release whose testing move follows Dispatch's check states](#rolling-back-the-release-whose-testing-move-follows-dispatchs-check-states) gives them, each of which deletes its version row too.
 A rollback of a store that the release that releases a left session's claim migrated runs the way back in the header of `20261127193428_claim_left.up.sql` first, with every daemon of the database stopped, which deletes each queued `claim_release` row that carries `session`, drops `issues.claim_left` and deletes that version's row ([Rolling back the release that releases a left session's claim](#rolling-back-the-release-that-releases-a-left-sessions-claim)).
@@ -4791,6 +4864,7 @@ That statement was run on 2026-11-26 at 01:26Z against PostgreSQL 18.7, on a scr
 The way back in the migration's own header, run with this release's daemon stopped before the earlier release starts, drops the two tables and deletes its version row, so the roll-forward creates them again empty: after the way back the daemon holds no check state until each check's next state event arrives.
 20261126163320_state_events, of dispatch://INFRA-3931, writes the outbox's kind check again after 20261126110259_merge_holds_changed does, with the three state kinds added to that migration's list, `conflict_confirm`, `merge_forward`, `design_changes`, `pending_basis_seed`, `reparent_seed` and `merge_holds_changed` among it, and adds the tables `state_publication` and `state_admission_blocks`, the columns `outbox.state_seq`, `outbox.state_at` and `outbox.state_tx`, and the commit trigger that fills them; it touches none of the six, so the block holds over it and leaves what it adds standing, and a rollback to a release before it takes the steps of its own section, [Rolling out and rolling back the release that publishes the daemon's state events](#rolling-out-and-rolling-back-the-release-that-publishes-the-daemons-state-events).
 20261126164240_run_retros, of dispatch://INFRA-5602, adds the table `run_retros` and the columns `claims.serving_retro_run` and `pending_task_deliveries.retro_run`, writes the outbox's kind check again after 20261126163320_state_events does, with `retro_bound` added to that migration's list, the three state kinds and `merge_holds_changed` among it, reads `phases.entry_raised_at` in its fill and writes none of the six, so the block holds over it; a rollback to a release before it takes the steps of its own section first, [Rolling back the release that runs a closed issue's retro after its close](#rolling-back-the-release-that-runs-a-closed-issues-retro-after-its-close), which delete the queued rows the release before cannot decode, drop the table and the two columns and delete its version row, with every daemon of the database stopped: `outbox`, `claims` and `pending_task_deliveries` hold the rows of every project that shares the database.
+20261127131056_fix_beside_steps adds `plan_tasks.fixes_ci`, five columns of `step_starts`, four columns of `pending_task_deliveries` and the tables `task_fixes` and `ci_failures`, and adds `fix_job_read`, `ci_news` and `beside_branches_delete` to the outbox's kind check, keeping every kind the check holds, and touches none of the six, so the block holds over it and leaves all of them standing; a rollback to a release before it runs the way back of its own section, [Rolling back the release that starts a fix beside the other steps](#rolling-back-the-release-that-starts-a-fix-beside-the-other-steps), first, which drops them and deletes its version row for the roll-forward.
 20261127171352_production_check_look_id, of dispatch://INFRA-3518, adds `production_checks.look_id`, `production_checks.look_id_look`, `production_checks.look_id_opened_at`, `production_checks.opened_generation` and `pending_task_deliveries.look_id`, null on every row it finds, and touches none of the six, so the block holds over it and leaves the five columns standing, which the earlier release names in no statement; a rollback to a release before it takes the steps of its own section first, with every daemon of the database stopped: [Rolling back the release whose look report gives its look id](#rolling-back-the-release-whose-look-report-gives-its-look-id) says what that section's block does and why, and the migration's own header carries that block.
 20261127193428_claim_left, of dispatch://INFRA-3144, adds `issues.claim_left`, null on every issue it finds, and touches none of the six, so the block holds over it; a rollback to a release before it runs the way back in its own header first, with every daemon of the database stopped, which deletes each queued `claim_release` row that carries `session`, a key the release before refuses as one it does not know, drops the column and deletes its version row ([Rolling back the release that releases a left session's claim](#rolling-back-the-release-that-releases-a-left-sessions-claim)).
 20261127204213_design_gate_verdict, of dispatch://INFRA-6065, adds ten columns of `design_gates`, each null on every row it finds but `carried`, which it sets true on each copy of a gate a hand-over carried at its root's current generation and false on every other row, the check `design_gates_verdict_check` and the table `design_gate_verdict_boots`, empty, and touches none of the six, so the block holds over it and leaves the columns and the table standing, which the earlier release names in no statement; its way back, which runs for the project that rolls back, with that project's daemon stopped, before the earlier image starts, first ends each basis below the latest version on a row of that project that owes its digest, then puts that project's rows in version mode with the columns cleared, and drops nothing and deletes no version row, so the daemons of this release that serve other projects from the same database go on ([Rolling back the release whose design gate follows Dispatch's approval verdict](#rolling-back-the-release-whose-design-gate-follows-dispatchs-approval-verdict)).
@@ -9581,8 +9655,8 @@ The round is recorded on every claim of the issue that has a session and has not
 One rule says which of those claims the round asks and which it waits for (`roundAsks`), so the round waits for each claim it asks and for no other (dispatch://INFRA-4109 R2).
 It asks each of them but a `failed` claim, a claim that left the round's pod, a claim the round passes over, and a claim whose launch waits on the round's pod (below).
 The daemon publishes one message to each role the round asks, on the role's own Envoy topic, the architect's included (`askRound`, `record.UpdateAsk`):
-it names the drift, the round's own id and the moment the round ends, it says that only the role's own push keeps its work, and it gives the role five steps in this order: push its work to the issue branch; let each subagent and background job it started finish, or stop one that cannot finish before the round ends, and push what it made; put a scratch file it needs as evidence on Dispatch; answer `ready_for_update` with that id; end its turn.
-The text is the one `supervise.UpdateTask` builds from the reasons and the opening the round recorded, so every role of one round reads one text.
+it names the drift, the round's own id and the moment the round ends, it says that only the role's own push keeps its work, and it gives the role five steps in this order: push its work to the issue branch, or, beside a running fix, to the branch of its own that the message names (the fix to the fix's own branch), while the implementer of a fix that still reads its job pushes nothing; let each subagent and background job it started finish, or stop one that cannot finish before the round ends, and push what it made; put a scratch file it needs as evidence on Dispatch; answer `ready_for_update` with that id; end its turn.
+The text is the one `supervise.UpdateTask` builds from the reasons, the opening the round recorded and where the role pushes (`supervise.UpdatePush`, which the record's `branch`, `ownFix` and `fixReads` copy), so every role of one round reads one text but for its first step.
 Each role the round asks that has not answered is asked once per round by an ask that reaches its session: the daemon marks the claim asked (the `update_tasked_at` column) when the publish reached a session, an ask that finds no live session on the role's topic marks nothing, the next sweep that finds the role ready asks it again, and no sweep asks a role while an ask of the round still waits for it in the outbox.
 The daemon asks a role only once its agent has said it is ready (`supervise.SaidReady`).
 A claim that is queued, launching, registered but not ready, or under a suspension that holds (the operator's or the controller's) has no live session on its role's topic, so the sweep asks it nothing yet and writes no mark on it, and the round waits for it all the same.
@@ -9866,7 +9940,7 @@ None of it reaches the next pod: the issue's scratch, a role's temporary directo
 A kept volume carries all of it to the issue's next pod ([A kept volume on a microVM pod](#a-kept-volume-on-a-microvm-pod)), and the round's message still tells each role to push, because a reset or a suspension of the issue deletes that volume.
 What does reach it is what lives elsewhere
 — each role's session, a row in the session database ([Selecting the store](#selecting-the-store));
-the issue's branch on GitHub, `legion/<KEY>`, which every pushed turn is in;
+the issue's branch on GitHub, `legion/<KEY>`, which every pushed turn is in, and, while a fix runs, the branches of their own that the fix and each step beside it push to;
 the issue's record in the daemon's own Postgres; and the repository's cache, which helps fill the
 next pod's clone.
 
@@ -10053,6 +10127,7 @@ The move to `backlog` suspends the issue, and the suspension deletes its Sandbox
 After the move to `todo`, the issue's next launch makes a new Sandbox, and its pod provisions on a new, empty volume.
 For a root, the two moves give every issue of its tree a new volume.
 Have each role push its work first, because the reset deletes all the work on the volume that no role pushed.
+The move to `backlog` also has the daemon delete the branches beside a fix of the issue's tasks, so let a running fix end, or copy those branches, before the reset.
 
 Never delete the claim by hand.
 Agent Sandbox then makes a new, empty claim under the live Sandbox.
@@ -10238,7 +10313,8 @@ The wakes are these:
 
 - a CI settlement the daemon records for the head of the issue's pull request, while a phase worker of the pod has its phase open (the Envoy listener's settlement fact: the daemon reads no check run of its own, and its own reads of a pull request run at the moments [Running Legion](https://cybermonklabs.github.io/legion/legion/running-legion/) names).
   While the issue stands in `accepting`, which no worker holds, the settlement wakes the architect that owns the acceptance instead: the issue's own architect while its claim holds its role, a released claim included, else the nearest one above it whose claim does, else the tree root's; its task names the settlement, the pull request and the `sign_off` or move back it owes, and the architect gets no `CI settled` role message of it.
-  One head can settle more than once as its checks finish, and each settlement wakes a released pod at most once;
+  One head can settle more than once as its checks finish, and each settlement wakes a released pod at most once.
+  On a task that takes a fix the settlement wakes nobody itself: its report of the runs that newly ended, and a prompt to read Dispatch when a check's state changes at the head (outbox rows of kind `ci_news`), wake the reader each names, the worker of the step that runs, the architect that owns the issue while the issue is in `accepting`, or the implementer of a running fix, as a hook prompt does;
 
 - a message published to the role topic of a role of the pod, which the Envoy listener reports to the daemon, one sent with `keep: false` included.
   A message that Envoy kept for the role reaches the woken role, for one hour after Envoy kept it: until the `kept_until` its publish answers with.
@@ -10296,6 +10372,9 @@ The wakes are these:
   The daemon sends such news to a worker level with its row's entry whatever it completed, such as a reviewer whose approval stands (`newsClaimTakes`, `internal/daemon/design_news_holders.go`).
   Once a send of it fails before any turn, no news reconcile, repair or silence sweep sends it again, so for such a worker the backstop is the one wake that delivers it.
   A worker also gets no backstop when a wake of it came while the release ran, since that wake already brings the worker back in the new pod.
+
+- the backstop for the implementer of a fix that runs beside the issue's step, at the same time after the release.
+  That implementer owes its fix whatever its phases row records, as the daemon's answer of what a claim owes says, so it gets the backstop while it serves the issue's run (`getsBackstop`), and a past-due reminder wake it reported holds its pod (`IdleRelease`, `internal/workflow/idle.go`).
 
 The run and the entry a worker serves are the ones the daemon's answer of what a claim owes reads (`Claim.ServingAt`, `internal/supervise/machine.go`), and the release, a pause's stop, a paused cancel of a release, a workspace check's paused decline of a release and the reminder hold read them the same way.
 A fresh claim whose first task is not yet delivered serves that task's run and entry, so it owes its phase: it gets the backstop, and a past-due reminder wake it reported holds its pod.

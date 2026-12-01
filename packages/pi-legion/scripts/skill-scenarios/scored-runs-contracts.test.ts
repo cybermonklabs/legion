@@ -301,7 +301,7 @@ test("a world request whose gate has no artifactId does not parse", () => {
   ).toEqual([]);
 });
 
-test("parseManifest reads each of the six verbs, and refuses another verb, naming its line", () => {
+test("parseManifest reads each of the seven verbs, and refuses another verb, naming its line", () => {
   const lines = [
     "# a comment, then a blank line",
     "",
@@ -311,6 +311,7 @@ test("parseManifest reads each of the six verbs, and refuses another verb, namin
     "unpatch controls/patches/two.patch",
     "drop    packages/c.md controls/drops/c.txt",
     "replace packages/d.md controls/drops/d-old.txt controls/drops/d-new.txt",
+    "tree    abc1234 packages/daemon/internal/prompts/roles",
   ];
   expect(parseManifest(`${lines.join("\n")}\n`)).toEqual([
     { kind: "file", commit: "abc1234^", path: "packages/a.md", line: 3, text: lines[2] ?? "" },
@@ -332,6 +333,13 @@ test("parseManifest reads each of the six verbs, and refuses another verb, namin
       line: 8,
       text: lines[7] ?? "",
     },
+    {
+      kind: "tree",
+      commit: "abc1234",
+      dir: "packages/daemon/internal/prompts/roles",
+      line: 9,
+      text: lines[8] ?? "",
+    },
   ]);
   const message = refusal(() =>
     parseManifest("file abc1234 packages/a.md\nmove packages/a.md packages/b.md\n")
@@ -349,6 +357,24 @@ test("parseManifest refuses a line with a wrong count of arguments, naming the l
   );
   expect(short).toContain("line 3");
   expect(short).toContain('"replace packages/d.md controls/drops/d-old.txt"');
+});
+
+// Catches: a `tree` line whose directory names the tree's root or a path outside it, which the rig
+// would remove whole before it writes the commit's copy (label_tree_apply).
+test("parseManifest refuses a tree directory that is not a plain relative path, naming the line", () => {
+  for (const dir of [
+    ".",
+    "./",
+    "skills/",
+    "/skills",
+    "skills//legion-worker",
+    "skills/..",
+    "../x",
+  ]) {
+    const message = refusal(() => parseManifest(`# main\n\ntree abc1234 ${dir}\n`));
+    expect(message).toContain(`manifest line 3 "tree abc1234 ${dir}": `);
+    expect(message).toContain("a directory relative to the tree's root");
+  }
 });
 
 const JUDGMENT = {

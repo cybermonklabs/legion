@@ -284,18 +284,34 @@ function answersOf(text: string): Answer[] | null | undefined {
 }
 
 /**
- * One run line of `dispatch steps` (packages/envoy-client/src/dispatch-commands/steps.ts). It has
- * 16 words: `<task> <step> <kind> <role> <type> attempt <a> <agent> <model> <started> <ended>
- * <result> set <set model> answered <answers>`. A line of the release before has 12 words, and is
- * unknown.
+ * One run line of `dispatch steps` (packages/envoy-client/src/dispatch-commands/steps.ts): 16
+ * words, `<task> <step> <kind> <role> <type> attempt <a> <agent> <model> <started> <ended>
+ * <result> set <set model> answered <answers>`, its first group; then ` at <start>..<end>` where
+ * its record holds a commit, each the commit's first 10 hex digits or `-` for one not recorded
+ * yet; then ` fix of <check>` for a fix of a failed CI check, the rest of the line: a plain word,
+ * with no space, quotation mark, backslash or control character, or one JSON string. The daemon's
+ * drivers read a run by the same pattern, `runLine` in
+ * packages/daemon/internal/daemon/step_line_test.go, which `runFields` matches. Go's `\s` is
+ * `[\t\n\f\r ]` alone, and this one's also holds the vertical tab, U+FEFF and each Unicode space
+ * and line separator, so a line holding one of those reads otherwise there.
  */
+const RUN_LINE =
+  /^(\S+(?: \S+){15})(?: at (?:-|[0-9a-f]{10})\.\.(?:-|[0-9a-f]{10}))?(?: fix of (?:[^\s"\\\p{Cc}]+|"(?:[^"\\\p{Cc}]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*"))?$/u;
+
+/** One run line of `dispatch steps` (RUN_LINE), read by its 16 words. A line of the release before
+ *  has 12 words, and is unknown, and so is a line with any other words after the 16. */
 function stepLine(issue: string, line: string): StepLine {
-  const words = line.trim().split(/\s+/);
-  if (words.length !== 16) {
+  const text = line.trim();
+  const run = RUN_LINE.exec(text);
+  if (run === null) {
+    const count = text.split(/\s+/).length;
     throw new Unknown([
-      `a line of ${issue} has ${words.length} words, not the 16 that name a step's models: ${line}`,
+      count < 16
+        ? `a line of ${issue} has ${count} words, not the 16 that name a step's models: ${line}`
+        : `a line of ${issue} has words after the 16 that name a step's models that are neither a run's commits nor the check of a fix: ${line}`,
     ]);
   }
+  const words = run[1].split(" ");
   const answers = answersOf(words[15]);
   const startedAt = words[9] === "-" ? null : instant(words[9]);
   if (

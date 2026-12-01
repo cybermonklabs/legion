@@ -1445,11 +1445,6 @@ func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[stri
 		RepositoryRenames:   cfg.RepositoryRenames, Hooks: engineHooks(cfg.Hooks, hookPrompts),
 		Experiments:  cfg.ExperimentsDeclared(),
 		WorkspaceDir: engineWorkspaceDir(cfg),
-		// The testing move reads every check, those a CI job runs among them: with the setting on,
-		// a task whose steps after testing hold no review and no acceptance would end with no step
-		// reading the checks a CI job runs. TestTheDaemonWiresTheTestingMoveToReadEveryCheck holds
-		// it false.
-		TestingLeavesCI: false,
 	}
 }
 
@@ -1506,6 +1501,21 @@ func engineWorkspaceDir(cfg config.Config) func(key string, repo ghrepo.Reposito
 			return ""
 		}
 		return dir
+	}
+}
+
+// issueWorkspaceDir is dir, the directory a runtime places the workspace of an issue key in on a
+// repository (engineWorkspaceDir), for an issue on the repository its record holds, as a
+// composing names it (workflow.WorkingCopy): what the state's `fix` names a running fix's
+// directory beside (projection.Inputs.WorkspaceDir). A record that holds no repository that
+// parses, which no launch can work either, names none.
+func issueWorkspaceDir(dir func(key string, repo ghrepo.Repository) string) func(record.Issue) string {
+	return func(issue record.Issue) string {
+		repo, err := issue.Repository()
+		if err != nil {
+			return ""
+		}
+		return dir(issue.Key, repo)
 	}
 }
 
@@ -1627,8 +1637,10 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 //
 // A claim on an issue the daemon does not record holds too. The workflow never deletes an issue,
 // so there is no record only for a claim the workflow never made — the operator's own spawn, whose
-// issue key need not be an issue key at all. The comparison itself is record.PhaseHolds, which a
-// test that wires this answer without a daemon calls too.
+// issue key need not be an issue key at all. A fix's task (fix above 0) runs beside the step of
+// the phase, so it holds while that fix runs on that run, whatever phase the issue stands in. The
+// comparison itself is record.PhaseHolds, which a test that wires this answer without a daemon
+// calls too.
 //
 // One task holds although its issue has left its phase: a task of the retro phase of run g while
 // the retro after the close of run g that was running at the close is open (record.RunRetro, its
@@ -1641,7 +1653,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 // (api's servedRetroRun, on the record's entry). A retro the close started instead (Entry 0) is
 // sent its own task of no phase, and the retro phase's task stays dropped, so the agent is not
 // handed the retro twice.
-func (w *workflowRuntime) phaseHolds(ctx context.Context, key string, queuedFor phase.Phase, generation uint64) (bool, error) {
+func (w *workflowRuntime) phaseHolds(ctx context.Context, key string, queuedFor phase.Phase, generation uint64, fix int) (bool, error) {
 	var issue *record.Issue
 	var retro *record.RunRetro
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -1649,7 +1661,7 @@ func (w *workflowRuntime) phaseHolds(ctx context.Context, key string, queuedFor 
 		if issue, err = w.records.Issue(ctx, tx, key); err != nil || issue == nil {
 			return err
 		}
-		if queuedFor == phase.Retro && generation > 0 && !record.PhaseHolds(issue, queuedFor, generation) {
+		if queuedFor == phase.Retro && generation > 0 && !record.PhaseHolds(issue, queuedFor, generation, fix) {
 			retro, err = w.records.RunRetro(ctx, tx, key, generation)
 		}
 		return err
@@ -1659,7 +1671,7 @@ func (w *workflowRuntime) phaseHolds(ctx context.Context, key string, queuedFor 
 	if retro != nil && retro.Open() && retro.Entry > 0 {
 		return true, nil
 	}
-	return record.PhaseHolds(issue, queuedFor, generation), nil
+	return record.PhaseHolds(issue, queuedFor, generation, fix), nil
 }
 
 // lookHolds answers supervise's Deps.LookHolds from the issue and production check records in one
@@ -1724,13 +1736,13 @@ func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, key string, 
 	return open, nil
 }
 
-// phaseRole answers supervise's Deps.PhaseRole from the issue record: the worker of key's open
-// phase (workflow.OpenPhaseRole), which the pod start gate puts first among the starts no request
+// phaseRole answers supervise's Deps.PhaseRole from the issue record: the first of key's open
+// roles (workflow.OpenRoles), which the pod start gate puts first among the starts no request
 // raised — deaths, a roles container's restart, a pod an update round replaced
 // (dispatch://INFRA-5297/spec R3). An issue in a phase the architect works (admitted, accepting)
-// has no phase worker, so the order falls back to claim.Roles there, and so does an issue the
-// daemon does not record, which has no phase: the answer is "" for both, as it is for a phase no
-// role works.
+// has no phase worker, so the order falls back to claim.Roles there unless a fix runs, whose
+// implementer is then the first open role; an issue the daemon does not record has no phase, and
+// the answer is "" for it, as it is for a phase no role works with no fix running.
 func (w *workflowRuntime) phaseRole(ctx context.Context, key string) (claim.Role, error) {
 	issue, err := w.recordedIssue(ctx, key)
 	if err != nil {
@@ -1739,7 +1751,10 @@ func (w *workflowRuntime) phaseRole(ctx context.Context, key string) (claim.Role
 	if issue == nil {
 		return "", nil
 	}
-	return workflow.OpenPhaseRole(issue.Phase), nil
+	if roles := workflow.OpenRoles(*issue); len(roles) > 0 {
+		return roles[0], nil
+	}
+	return "", nil
 }
 
 // rootHears answers supervise's Deps.RootHears from the issue record: a root architect's task of a
@@ -2069,6 +2084,10 @@ func resumeJSON(waiting *record.Awaiting) ([]byte, error) {
 // this send does. Where the line already names that workspace, the bytes the delivery carries
 // are answered unchanged.
 //
+// The task of a fix (supervise.Delivery.Fix) names the fix's own working copy beside the
+// workspace, which the fix works in (workflow.Engine.FixWorkingCopyAtSend), so its line is written
+// again under that copy beside the workspace the process works.
+//
 // A claim that records no working repository keeps the task as it is: one that records no
 // process, and one whose process an earlier release launched, which recorded none, so the line
 // stays as the task was composed until this release launches that claim. A held news the answer
@@ -2078,7 +2097,11 @@ func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, d su
 	if c.WorkingRepository == nil {
 		return d.Task, d.News, nil
 	}
-	task := w.engine.WorkingCopyAtSend(d.Task, c.Issue, *c.WorkingRepository)
+	atSend := w.engine.WorkingCopyAtSend
+	if d.Fix > 0 {
+		atSend = w.engine.FixWorkingCopyAtSend
+	}
+	task := atSend(d.Task, c.Issue, *c.WorkingRepository)
 	if len(d.News) == 0 {
 		return task, d.News, nil
 	}
@@ -2086,7 +2109,7 @@ func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, d su
 	if err != nil {
 		return "", nil, err
 	}
-	own := w.engine.WorkingCopyAtSend(carried.Task, c.Issue, *c.WorkingRepository)
+	own := atSend(carried.Task, c.Issue, *c.WorkingRepository)
 	if own == carried.Task {
 		return task, d.News, nil
 	}
@@ -2125,6 +2148,19 @@ func (w *workflowRuntime) recordedIssue(ctx context.Context, key string) (*recor
 		return err
 	})
 	return issue, err
+}
+
+// updatePushes is where each role of key pushes at an update round's ask
+// (supervision.updatePushes), the engine's one answer (workflow.(*Engine).UpdatePushes) read in a
+// transaction of its own, as recordedIssue reads: the sweep that asks holds no transaction.
+func (w *workflowRuntime) updatePushes(ctx context.Context, key string) (map[claim.Role]supervise.UpdatePush, error) {
+	var pushes map[claim.Role]supervise.UpdatePush
+	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		pushes, err = w.engine.UpdatePushes(ctx, tx, key)
+		return err
+	})
+	return pushes, err
 }
 
 // reconcile takes Dispatch's bounded boot read to admission. Only admission acts on a snapshot:
@@ -2526,7 +2562,9 @@ func (w *workflowRuntime) applySweepFacts(ctx context.Context, facts []sweptFact
 // (outboxWake). Whether an issue still holds its workspace, which a repository kept for an
 // unrecorded issue is answered while (keptRepository), is read from the runtime (workspaceHeldBy),
 // and so is the rule the end of an issue's pod runs the rename pass under, the outbox's podEnded,
-// which also drops that repository (podEndsOn).
+// which also drops that repository (podEndsOn). The outbox reads where each role pushes at an
+// update round's ask through the same read the sweep's ask is written from (updatePushes), so it
+// publishes an ask only while the role's push is the one the ask names (the outbox's updateAsk).
 func (w *workflowRuntime) attach(supervision *supervision) {
 	w.log.Info("legion workflow boot stage", "stage", "outbox")
 	w.outbox = newOutbox(w.pool, w.records, w.dispatch, notify.New(supervision.cfg.EnvoyURL, supervision.plan.secrets["ENVOY_TOKEN"]), supervision.supervisor,
@@ -2540,12 +2578,14 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.privateNameRules = supervision.plan.privateNameRules
 	w.outbox.podEnded = w.podEndsOn(supervision.supervisor.deps.Runtime)
 	w.outbox.prepareHandover = w.prepareHandover
+	w.outbox.updatePushes = w.updatePushes
 	w.outbox.sweepEvery = w.outboxSweep
 	w.outbox.catchUps = w.catchUps
 	w.outboxWake.Store(w.outbox)
 	w.limits = supervision.supervisor.deps.Limits
 	supervision.supervisor.OnDurableState(w.claimDurableState)
 	supervision.applySweepFacts = w.applySweepFacts
+	supervision.updatePushes = w.updatePushes
 	if w.pauses != nil {
 		// The flag is read again at each sweep (decision 18), so a pause made or ended through
 		// another daemon of a rolling restart reaches this daemon's machines within one sweep.

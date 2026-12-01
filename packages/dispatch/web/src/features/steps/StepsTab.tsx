@@ -23,9 +23,11 @@ import {
   textPrimaryOnSurface,
   textSecondaryOnCanvas,
 } from "../../theme/classes";
+import { shortCommit } from "../issue-page/verification-filter/statement-state";
 import {
   type PlannedStep,
   type ShownState,
+  type StepCommits,
   type StepRow,
   type StepTaskRows,
   stepTasks,
@@ -44,6 +46,7 @@ const COLUMNS = [
   "Result",
   "Set model",
   "Answered by",
+  "Commits",
 ] as const;
 
 /** A field the record does not hold: a merge GitHub made has no agent, a run that has not
@@ -270,6 +273,25 @@ function TaskSection({ task: { needs, planned, rows, task } }: { task: StepTaskR
   );
 }
 
+/** The commits the run's task's head was at when the run started and when it ended, each cut to
+ *  ten characters and both whole in the title, or the dash for a record that holds none. A line
+ *  may break after the `..`, as an agent's id breaks at its hyphens, so the column is no wider
+ *  than one commit; each commit stays whole. */
+function Commits({ commits }: { commits: StepCommits | null }): ReactNode {
+  if (commits === null) return NONE;
+  return (
+    <span title={`${commits.start ?? NONE}..${commits.end ?? NONE}`}>
+      <span className="whitespace-nowrap">
+        {commits.start === null ? NONE : shortCommit(commits.start)}..
+      </span>
+      <wbr />
+      <span className="whitespace-nowrap">
+        {commits.end === null ? NONE : shortCommit(commits.end)}
+      </span>
+    </span>
+  );
+}
+
 /** One task's runs, one row each, in the order the server read them. */
 function RunsTable({ rows, task }: { rows: readonly StepRow[]; task: string }): ReactNode {
   return (
@@ -290,6 +312,13 @@ function RunsTable({ rows, task }: { rows: readonly StepRow[]; task: string }): 
             <TableRow key={row.id}>
               <TableCell tone="primary" top weight="medium" wrap="nowrap">
                 {row.label}
+                {row.fixOf === null ? null : (
+                  <span
+                    className={`mt-0.5 block w-fit rounded-sm px-1.5 py-0.5 text-xs font-medium ${badgeMed.bg} ${badgeMed.text}`}
+                  >
+                    Fix of {row.fixOf}
+                  </span>
+                )}
               </TableCell>
               <TableCell tone="primary" top wrap="nowrap">
                 {row.role}
@@ -320,6 +349,9 @@ function RunsTable({ rows, task }: { rows: readonly StepRow[]; task: string }): 
               </TableCell>
               <TableCell mono tone="secondary" top>
                 <Answered text={row.answered} />
+              </TableCell>
+              <TableCell mono tone="secondary" top>
+                <Commits commits={row.commits} />
               </TableCell>
             </TableRow>
           ))}

@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -84,8 +85,9 @@ func (e *Engine) workerSilentWaiting(ctx context.Context, tx pgx.Tx, issue recor
 	if issue.ReleasedForWaitAt == nil {
 		return nil
 	}
-	found := workerSilentRecord(issue, fact.Role, fact.LastStep, now.Sub(fact.LastStep), waitSilence, workerSilentWaitDid)
-	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: workerSilentNotice, Role: fact.Role, Phase: issue.Phase, Reason: found}); err != nil {
+	standing := WorkStanding(issue, fact.Role)
+	found := workerSilentRecord(standing, fact.Role, fact.LastStep, now.Sub(fact.LastStep), waitSilence, workerSilentWaitDid)
+	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: workerSilentNotice, Role: fact.Role, Phase: standing.Phase, Reason: found}); err != nil {
 		return err
 	}
 	e.warnOnCommit(ctx, "workflow: a phase worker of an issue waiting on another issue was found silent past the day; its architect is told",
@@ -110,7 +112,7 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 	if issue.Generation != generation {
 		return nil, nil
 	}
-	if working := OpenPhaseRole(issue.Phase); working == "" || working != role {
+	if !slices.Contains(OpenRoles(*issue), role) {
 		return nil, nil
 	}
 	row, owed, err := PhaseWorkerOwedTurn(ctx, e.store, tx, *issue, role)
@@ -175,6 +177,8 @@ type phaseWorkerReading struct {
 // is what keeps the outbox from delivering a second prompt to a claim that holds its phase's
 // task by the time the start runs (record.SuperviseRequest.ResumeTask). It is built through
 // Engine.started, so it waits for the issue's admission slot as the boot's level start does.
+// The implementer of the fix that runs beside the issue's step is sent the fix's work either way,
+// at the same entry, as a start of the fix that waits for no slot (resumeFix).
 //
 // Neither start marks a movement of the issue (startMarks.reasserts). Both are the daemon
 // re-asserting work the record already owes the worker: nothing outside the daemon happened, and
@@ -195,7 +199,9 @@ func (e *Engine) repairSilence(ctx context.Context, tx pgx.Tx, issue, root recor
 		if err := e.sendOwedEntry(ctx, tx, issue, fact.Role, row, startMarks{}); err != nil {
 			return err
 		}
-	} else {
+	} else if sent, err := e.resumeFix(ctx, tx, issue, fact.Role, row, 0, startMarks{resumeTask: true}); err != nil {
+		return err
+	} else if !sent {
 		resume, err := e.ResumeTask(ctx, tx, issue)
 		if err != nil {
 			return err
@@ -209,8 +215,9 @@ func (e *Engine) repairSilence(ctx context.Context, tx pgx.Tx, issue, root recor
 	if err := e.holdSentWorker(ctx, tx, issue, fact.Role); err != nil {
 		return err
 	}
-	found := workerSilentRecord(issue, fact.Role, fact.LastStep, now.Sub(fact.LastStep), configuredSilence, workerSilentDid(behind, row.Entry, given))
-	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: workerSilentNotice, Role: fact.Role, Phase: issue.Phase, Reason: found}); err != nil {
+	standing := WorkStanding(issue, fact.Role)
+	found := workerSilentRecord(standing, fact.Role, fact.LastStep, now.Sub(fact.LastStep), configuredSilence, workerSilentDid(behind, row.Entry, given))
+	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: workerSilentNotice, Role: fact.Role, Phase: standing.Phase, Reason: found}); err != nil {
 		return err
 	}
 	e.warnOnCommit(ctx, "workflow: a phase worker nothing will prompt was found silent; its architect is told",
@@ -247,9 +254,11 @@ var waitSilence = fmt.Sprintf("the daemon gives a phase worker of an issue it re
 
 // workerSilentRecord is the notice's and the log line's text: what the daemon read, the bound the
 // silence passed, then what the daemon did, which workerSilentDid or workerSilentWaitDid composes.
-func workerSilentRecord(issue record.Issue, role claim.Role, lastStep time.Time, silent time.Duration, bound, did string) string {
+// standing is the issue where role's work stands (WorkStanding), whose phase the notice stands in
+// too, so a fix's implementer is told of the fix's work and not the phase the issue stands in.
+func workerSilentRecord(standing record.Issue, role claim.Role, lastStep time.Time, silent time.Duration, bound, did string) string {
 	return fmt.Sprintf("%s's %s is a phase worker nothing will prompt: its process is up and between turns, it holds no task of %s, and its agent last stepped at %s, %s ago, past the bound %s, so %s.",
-		issue.Key, role, issue.Phase, lastStep.UTC().Format(time.RFC3339), silent.Round(time.Minute), bound, did)
+		standing.Key, role, standing.Phase, lastStep.UTC().Format(time.RFC3339), silent.Round(time.Minute), bound, did)
 }
 
 // workerBackgroundStalled applies one intake.WorkerBackgroundStalled, deciding on the record read

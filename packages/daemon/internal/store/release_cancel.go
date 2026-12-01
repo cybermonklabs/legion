@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -383,29 +384,31 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 
 // ReleaseCancelPause is what a cancel made while the project is paused needs beside the store
 // (decision 12 of dispatch://INFRA-3759): the moment the stops it records, the pod's hold and a
-// backstop's due time are stamped with (At, the caller's clock), the backstop the stop of the
-// issue's open phase's worker arms (the idle release's backstop_minutes; zero arms none, as
-// where the deployment releases no pod), which role works an issue's open phase
-// (workflow.OpenPhaseRole), and whether such a worker gets a backstop (GetsBackstop), neither of
-// which the store restates. At is required of every cancel, since whether the project is paused
-// is read inside the cancel's own transaction; a cancel made while the project runs reads nothing
-// else of it. For the same reason a cancel whose Backstop is above zero needs both rules,
-// OpenPhaseRole and GetsBackstop, and one that lacks either is refused, naming the rule it lacks,
-// before it reads or writes anything (checkBackstopRules): the release stays marked and no stop,
-// hold or backstop is recorded. Such a cancel would otherwise arm no backstop for a worker that
-// gets one, in silence.
+// backstop's due time are stamped with (At, the caller's clock), the backstop the stop of each
+// worker of the issue's open phase arms (the idle release's backstop_minutes; zero arms none, as
+// where the deployment releases no pod), which roles work an issue's open phase, given its phase
+// and whether a fix runs beside its step (workflow.OpenRolesOf), and whether such a worker gets a
+// backstop (GetsBackstop), neither of which the store restates. At is required of every cancel,
+// since whether the project is paused is read inside the cancel's own transaction; a cancel made
+// while the project runs reads nothing else of it. For the same reason a cancel whose Backstop is
+// above zero needs both rules, OpenRoles and GetsBackstop, and one that lacks either is refused,
+// naming the rule it lacks, before it reads or writes anything (checkBackstopRules): the release
+// stays marked and no stop, hold or backstop is recorded. Such a cancel would otherwise arm no
+// backstop for a worker that gets one, in silence.
 //
-// GetsBackstop answers, through tx, whether c, a released claim of the worker of the phase at that
-// its issue stands at, gets a backstop: the rule a release's backstop reads (internal/daemon's
-// getsBackstop, record.PhaseOwed), which reads the workflow's record of the claim's role and which
-// this package cannot import (IdleRecords says why). That rule reads the run and the entry c
-// serves from the whole claim, as the owed answer reads them (supervise.Claim.ServingAt), so the
-// cancel reads no run of its own and asks it whatever run the claim was left serving: a fresh
-// claim whose first task of the issue's run is not yet delivered serves that task's run and owes
-// its phase. A worker that owes its phase nothing gets no backstop (dispatch://INFRA-2746 R1),
-// since a backstop would wake it to do nothing, but for the two kinds of claim that rule keeps,
-// each holding a task of the issue's run and phase that no turn has confirmed, which waits for
-// the claim to come back: internal/daemon's getsBackstop is their one statement.
+// GetsBackstop answers, through tx, whether c, a released claim of a worker of the open phase of
+// its issue, which stands at at with a fix beside its step where fixRunning, gets a backstop: the
+// rule a release's backstop reads (internal/daemon's getsBackstop, record.PhaseOwed), which reads
+// the workflow's record of the claim's role and which this package cannot import (IdleRecords
+// says why). That rule reads the run and the entry c serves from the whole claim, as the owed
+// answer reads them (supervise.Claim.ServingAt), so the cancel reads no run of its own and asks it
+// whatever run the claim was left serving: a fresh claim whose first task of the issue's run is
+// not yet delivered serves that task's run and owes its phase. A worker that owes its phase
+// nothing gets no backstop (dispatch://INFRA-2746 R1), since a backstop would wake it to do
+// nothing, but for the two kinds of claim that rule keeps, each holding a task of the issue's run
+// and phase that no turn has confirmed, which waits for the claim to come back: internal/daemon's
+// getsBackstop is their one statement. The implementer of a fix that runs beside the issue's step
+// owes the fix, and that rule says so too.
 //
 // WakeTask is the workflow's rule for the task of a wake the cancel keeps (workflow.PausedWakeTask):
 // it answers, from the wake kind and the detail the wake's start carries
@@ -421,25 +424,25 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 type ReleaseCancelPause struct {
 	At                time.Time
 	Backstop          time.Duration
-	OpenPhaseRole     func(phase.Phase) claim.Role
-	GetsBackstop      func(ctx context.Context, tx pgx.Tx, at phase.Phase, generation uint64, c supervise.Claim) (bool, error)
+	OpenRoles         func(phase.Phase, bool) []claim.Role
+	GetsBackstop      func(ctx context.Context, tx pgx.Tx, at phase.Phase, fixRunning bool, generation uint64, c supervise.Claim) (bool, error)
 	WakeTask          func(kind, detail, task string) string
 	TakenOverWakeTask func(kind, detail, task string) string
 }
 
 // checkBackstopRules refuses a cancel that carries a backstop with no rule of who arms it: a
-// Backstop above zero with OpenPhaseRole or GetsBackstop nil. The error names each rule that is
+// Backstop above zero with OpenRoles or GetsBackstop nil. The error names each rule that is
 // missing. A cancel with no backstop reads neither rule, and needs neither.
 func (p ReleaseCancelPause) checkBackstopRules() error {
 	if p.Backstop <= 0 {
 		return nil
 	}
 	var missing []string
-	if p.OpenPhaseRole == nil {
-		missing = append(missing, "ReleaseCancelPause.OpenPhaseRole, the workflow's rule of which role works an issue's open phase")
+	if p.OpenRoles == nil {
+		missing = append(missing, "ReleaseCancelPause.OpenRoles, the workflow's rule of which roles work an issue's open phase")
 	}
 	if p.GetsBackstop == nil {
-		missing = append(missing, "ReleaseCancelPause.GetsBackstop, the rule of whether that worker gets a backstop")
+		missing = append(missing, "ReleaseCancelPause.GetsBackstop, the rule of whether such a worker gets a backstop")
 	}
 	if len(missing) == 0 {
 		return nil
@@ -471,14 +474,14 @@ type ReleaseCancelled struct {
 // owes it one (openPodResume); on the first record of its stop, the pod's hold, whatever the
 // pod's other roles do, as the stop transaction holds it while its pause stands: an update round
 // past its bound or an idle rule would otherwise take a pod that holds the stopped roles'
-// unpushed work; and, for the worker of the issue's open phase that gets one
+// unpushed work; and, for each worker of the issue's open phase that gets one
 // (ReleaseCancelPause.GetsBackstop, of its whole claim, ClaimTx, since the run and the entry it
 // serves, supervise.Claim.ServingAt's, and the task it holds are read from what releasedRole does
 // not carry), its backstop, which the record arms only where the stop owes no launch. A paused
-// cancel with a backstop always carries both rules, OpenPhaseRole and GetsBackstop: the cancel
-// refused one that lacks either before its transaction (checkBackstopRules). A wake taken since is
-// left open: it is the launch the role is owed, and its start row runs at the resume. The caller
-// holds the issue's lock and held's row for share.
+// cancel with a backstop always carries both rules, OpenRoles and GetsBackstop: the cancel refused
+// one that lacks either before its transaction (checkBackstopRules). A wake taken since is left
+// open: it is the launch the role is owed, and its start row runs at the resume. The caller holds
+// the issue's lock and held's row for share.
 func stopReleasedForPause(ctx context.Context, tx pgx.Tx, project, issue string, held Pause, roles []releasedRole,
 	standing issueStanding, paused ReleaseCancelPause) error {
 	at := paused.At.UTC()
@@ -489,12 +492,12 @@ func stopReleasedForPause(ctx context.Context, tx pgx.Tx, project, issue string,
 		}
 		rec := PauseStopRecord{Pause: held, Stop: PauseStopClaim{Claim: r.token, Tree: r.tree, Issue: issue,
 			Role: r.role, Generation: r.generation}, At: at, LaunchOwed: owed, HoldPod: true}
-		if !owed && paused.Backstop > 0 && r.role == paused.OpenPhaseRole(standing.phase) {
+		if !owed && paused.Backstop > 0 && slices.Contains(paused.OpenRoles(standing.phase, standing.fixRunning), r.role) {
 			c, err := ClaimTx(ctx, tx, r.token)
 			if err != nil {
 				return err
 			}
-			gets, err := paused.GetsBackstop(ctx, tx, standing.phase, standing.generation, c)
+			gets, err := paused.GetsBackstop(ctx, tx, standing.phase, standing.fixRunning, standing.generation, c)
 			if err != nil {
 				return err
 			}
@@ -588,16 +591,18 @@ func retellWakesOf(ctx context.Context, tx pgx.Tx, project, issue string, roles 
 }
 
 // issueStanding is what a cancel reads of its issue before it queues a resume (resumeStanding):
-// the generation the resume names, the phase whose worker a paused cancel may arm a backstop for
-// (ReleaseCancelPause.GetsBackstop decides), whether the issue and its tree root are both still
-// the workflow's to run (pods.InWorkflowNotLingering), and what of a retro after a close its
-// resumes carry (retroMarks). retroOnly is whether the pod is live only because such a retro holds
-// it (retroHoldsPod), the issue or its root having left the workflow or lingering. retroRun and
+// the generation the resume names, the phase whose workers a paused cancel may arm a backstop for
+// (ReleaseCancelPause.GetsBackstop decides), whether a fix runs beside its step, whose implementer
+// works that phase too, whether the issue and its tree root are both still the workflow's to run
+// (pods.InWorkflowNotLingering), and what of a retro after a close its resumes carry
+// (retroMarks). retroOnly is whether the pod is live only because such a retro holds it
+// (retroHoldsPod), the issue or its root having left the workflow or lingering. retroRun and
 // retroAgent are the run of the issue's open retro after its close and the claim of that retro's
 // agent, 0 and "" where none is open.
 type issueStanding struct {
 	generation uint64
 	phase      phase.Phase
+	fixRunning bool
 	live       bool
 	retroOnly  bool
 	retroRun   uint64
@@ -605,23 +610,26 @@ type issueStanding struct {
 }
 
 // resumeStanding is issue's standing as a cancel reads it. An issue or a root the record no
-// longer holds is not live. A pod a retro after a close holds (retroHoldsPod) is live, as the pod
-// gate reads it. The same statement reads the issue's open retro after its close, the record the
-// resume of that retro's agent takes its run from (retroMarks): an issue holds one at most, and
-// were there two, the newest run's is the one read, as record.Postgres.OpenRetroOfIssue reads it.
+// longer holds is not live. Whether a fix runs is read by the expression every read of the issue
+// record reads it by (migrations.RunningFixSQL), over the issue's own row. A pod a retro after a
+// close holds (retroHoldsPod) is live, as the pod gate reads it. The same statement reads the
+// issue's open retro after its close, the record the resume of that retro's agent takes its run
+// from (retroMarks): an issue holds one at most, and were there two, the newest run's is the one
+// read, as record.Postgres.OpenRetroOfIssue reads it.
 func resumeStanding(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow func(status string) bool) (issueStanding, error) {
 	var generation, retroRun int64
 	var issuePhase, status, rootPhase, rootStatus, retroAgent string
 	var lingering, rootLingering, retroHolds bool
+	var fix int
 	err := tx.QueryRow(ctx, `select i.generation, i.phase, i.status, i.linger_until is not null,
-		root.phase, root.status, root.linger_until is not null, `+retroHoldsPod+`,
+		root.phase, root.status, root.linger_until is not null, `+migrations.RunningFixSQL("i")+`, `+retroHoldsPod+`,
 		coalesce(open_retro.generation, 0), coalesce(open_retro.agent, '')
 		from issues i join issues root on root.key = i.tree
 		left join lateral (select generation, agent from run_retros
 			where issue = i.key and opened_at is not null and ended_at is null
 			order by generation desc limit 1) open_retro on true
 		where i.key = $1`, issue).Scan(
-		&generation, &issuePhase, &status, &lingering, &rootPhase, &rootStatus, &rootLingering, &retroHolds, &retroRun, &retroAgent)
+		&generation, &issuePhase, &status, &lingering, &rootPhase, &rootStatus, &rootLingering, &fix, &retroHolds, &retroRun, &retroAgent)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return issueStanding{}, nil
 	}
@@ -633,8 +641,8 @@ func resumeStanding(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow 
 	ordinary := pods.InWorkflowNotLingering(own, root, outOfWorkflow)
 	own.RetroHolds = retroHolds
 	live := pods.InWorkflowNotLingering(own, root, outOfWorkflow)
-	return issueStanding{generation: uint64(generation), phase: phase.Phase(issuePhase), live: live, retroOnly: live && !ordinary,
-		retroRun: uint64(retroRun), retroAgent: claim.Token(retroAgent)}, nil
+	return issueStanding{generation: uint64(generation), phase: phase.Phase(issuePhase), fixRunning: fix > 0, live: live,
+		retroOnly: live && !ordinary, retroRun: uint64(retroRun), retroAgent: claim.Token(retroAgent)}, nil
 }
 
 // retroMarks is wake, what the cancel dropped of r's wake, with the marks of a retro after a close

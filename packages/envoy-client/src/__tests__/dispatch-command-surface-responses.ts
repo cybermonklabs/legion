@@ -303,7 +303,8 @@ export function handoffBody() {
 
 /** `GET /api/v1/issues/{key}/steps`: one ended run and one still running, so the record holds a
  *  line of each and the `-` of a field with no value. The ended run names its set model and two
- *  models that answered it, so the record holds a share of each. */
+ *  models that answered it, so the record holds a share of each. The ended run is a fix of a CI
+ *  check, with both its commits, and the running one holds its start commit alone. */
 export function stepsBody() {
   const run = {
     issue: ISSUE,
@@ -337,6 +338,9 @@ export function stepsBody() {
             started_at: AT,
             ended_at: AT,
             result: "passed",
+            start_commit: COMMIT,
+            end_commit: COMMIT,
+            fix_check: "k-ci",
           },
           {
             ...run,
@@ -352,6 +356,9 @@ export function stepsBody() {
             started_at: AT,
             ended_at: null,
             result: "",
+            start_commit: COMMIT,
+            end_commit: null,
+            fix_check: null,
           },
         ],
       },
@@ -399,6 +406,7 @@ export function plansBody() {
         duration_seconds: 5400,
         failed_steps: 1,
         set_model_steps: { on: 3, off: 1, unknown: 2 },
+        fixes: 1,
       },
     ],
   };

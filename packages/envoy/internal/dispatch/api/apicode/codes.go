@@ -578,6 +578,18 @@ var (
 	StateInvalid = both("STATE_INVALID", http.StatusBadRequest)
 )
 
+// The refusals of a row served in both versions that no route of c8a44f97 answered. /api/v1
+// answers each at that row's /api/v1 path as /api/v2 answers it at the row's /api/v2 path (a new
+// row is served in both versions by one declaration), while every route of the /api/v1 table
+// keeps the answer it gave.
+var (
+	// StepNotFound is a step record's {id} that no record holds, under a write that does not
+	// name the run's identity and so cannot make one (StepMissing). The step, rating and
+	// experiment routes of the /api/v1 table answer that write 400 STEP_INPUT; the commits row,
+	// PUT /issues/{key}/steps/{id}/commit-set, answers it 404 STEP_NOT_FOUND at both its paths.
+	StepNotFound = both("STEP_NOT_FOUND", http.StatusNotFound)
+)
+
 // The codes only /api/v2 answers.
 var (
 	// NoRoute is a path under /api/v2 that no route serves.
@@ -598,10 +610,6 @@ var (
 	// ThreadNotFound is a thread mark's {id} that names no ask, root comment or root message
 	// (ThreadMissing): /api/v1 wrote nothing for such an id and answered 204.
 	ThreadNotFound = v2Only("THREAD_NOT_FOUND", http.StatusNotFound)
-	// StepNotFound is a step record's {id} that no record holds, under a write that does not
-	// name the run's identity and so cannot make one (StepMissing): /api/v1 answers that write 400
-	// STEP_INPUT.
-	StepNotFound = v2Only("STEP_NOT_FOUND", http.StatusNotFound)
 )
 
 // The codes of the secrets broker's refusals on the routes Dispatch's /api/v2 credential routes

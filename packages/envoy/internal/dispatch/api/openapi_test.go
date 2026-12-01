@@ -267,17 +267,11 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 			operation, _ := paths[pattern].(map[string]any)[strings.ToLower(method)].(map[string]any)
 			response, _ := operation["responses"].(map[string]any)[status].(map[string]any)
 			schema, _ := response["content"].(map[string]any)["application/json"].(map[string]any)["schema"].(map[string]any)
-			alternatives, isAnyOf := schema["anyOf"].([]any)
-			if !isAnyOf {
+			if _, isAnyOf := schema["anyOf"].([]any); !isAnyOf {
 				t.Errorf("%s answers %s with %v, want an anyOf that holds %s beside its rich refusal", name, status, schema, plain)
 				continue
 			}
-			refs := make([]string, 0, len(alternatives))
-			for _, alternative := range alternatives {
-				if ref, isRef := alternative.(map[string]any)["$ref"].(string); isRef {
-					refs = append(refs, ref)
-				}
-			}
+			refs := openAPIAnyOfRefs(schema)
 			if !slices.Contains(refs, plain) || len(refs) < 2 {
 				t.Errorf("%s answers %s with %v, want %s beside its rich refusal", name, status, refs, plain)
 			}
@@ -299,6 +293,45 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 			t.Errorf("PATCH /api/v1/issues/{key} answers 409 with %s, which does not name %s", encoded, want)
 		}
 	}
+}
+
+// A route the decoder reads, at /api/v2 and at a both-version row's /api/v1 path alike, answers its
+// refusal of an undeclared query key at 400 (queryKeyUnknownBody), and its handler answers plain
+// refusals at 400 too: the commits row's 400 STEP_INPUT and INVALID_JSON at both of its paths. The
+// default answer covers only the statuses the document does not name, so each operation whose 400
+// names QueryKeyUnknownBody names ErrorBody beside it, in an anyOf, since the rich body carries
+// code and error as well.
+func TestAnUndeclaredQueryKeyStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
+	t.Parallel()
+	unknown, plain := openAPISchemaPrefix+"QueryKeyUnknownBody", openAPISchemaPrefix+"ErrorBody"
+	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
+		tree, _ := readOpenAPITreeOf(t, version)
+		paths, _ := tree.(map[string]any)["paths"].(map[string]any)
+		checked := 0
+		for _, pattern := range slices.Sorted(maps.Keys(paths)) {
+			item, _ := paths[pattern].(map[string]any)
+			for _, method := range slices.Sorted(maps.Keys(item)) {
+				operation, _ := item[method].(map[string]any)
+				schema := openAPIAt(operation, "responses", "400", "content", "application/json", "schema")
+				encoded, err := json.Marshal(schema)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(string(encoded), `"`+unknown+`"`) {
+					continue
+				}
+				checked++
+				refs := openAPIAnyOfRefs(schema)
+				if !slices.Contains(refs, unknown) || !slices.Contains(refs, plain) {
+					t.Errorf("%s %s answers 400 with %s, want an anyOf that holds %s beside %s",
+						strings.ToUpper(method), pattern, encoded, plain, unknown)
+				}
+			}
+		}
+		if checked == 0 {
+			t.Fatalf("no operation of the /api/v%d document answers 400 with %s, so this test read nothing", version, unknown)
+		}
+	})
 }
 
 // The committed artifacts are what the clients' types are rendered from, so a tree whose document
@@ -922,6 +955,19 @@ func openAPIAt(node map[string]any, path ...string) map[string]any {
 		node, _ = node[key].(map[string]any)
 	}
 	return node
+}
+
+// openAPIAnyOfRefs are the $refs among the alternatives of schema's anyOf, in its order, and none
+// where schema holds no anyOf.
+func openAPIAnyOfRefs(schema map[string]any) []string {
+	alternatives, _ := schema["anyOf"].([]any)
+	refs := make([]string, 0, len(alternatives))
+	for _, alternative := range alternatives {
+		if ref, isRef := alternative.(map[string]any)["$ref"].(string); isRef {
+			refs = append(refs, ref)
+		}
+	}
+	return refs
 }
 
 // Decision 3 of the plan of dispatch://INFRA-4071: the /api/v2 document lists every code /api/v2

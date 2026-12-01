@@ -141,5 +141,5 @@ if (filter !== undefined) {
   }
 }
 if (text !== "") process.stdout.write(text.endsWith("\n") ? text : `${text}\n`);
-if (route.stderr) process.stderr.write(route.stderr);
+if (stderr) process.stderr.write(stderr);
 exit(route.exit ?? 0);

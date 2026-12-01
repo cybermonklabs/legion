@@ -1782,6 +1782,145 @@ sleep() { command sleep 0.05; }`;
   });
 });
 
+// fix_prompt and beside_prompt write the task the label's own daemon composes in a world of
+// fix-judge (fix_task, fix-task.go), here this checkout's, in a run directory whose path holds a
+// space, so each word of a command the daemon quotes is quoted. The row holds each prompt to the
+// task fix-task.go composes, run on its own, for the world the row states;
+// TestAFixWorldsTasksAreTheTasksTheEngineWrites (packages/daemon/internal/workflow) holds that
+// task to the one the engine writes.
+const FIX_HEAD = "4f0c2b6a9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a";
+/** A host with no go composes no task of a fix's world. */
+const withoutGo = skipWithout("go");
+/** The caller's Go caches, as `go env` reads them under the caller's own environment, which each
+ * go run of the rows below is given: under the HOME of this file's children (childEnv), go would
+ * build the daemon into an empty cache of its own. */
+let goCaches: Record<string, string> | undefined;
+function goEnv(): Record<string, string> {
+  if (goCaches === undefined) {
+    const read = Bun.spawnSync(["go", "env", "-json", "GOCACHE", "GOMODCACHE", "GOPATH"], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (read.exitCode !== 0) throw new Error(`go env failed: ${read.stderr.toString().trim()}`);
+    goCaches = JSON.parse(read.stdout.toString()) as Record<string, string>;
+  }
+  return goCaches;
+}
+/** `call`, fix_prompt's or beside_prompt's, in a run of the issue LWEVAL-9, titled "Retry a
+ * refused send", whose #702 is at FIX_HEAD and whose implement record is at version 2, with this
+ * checkout as the label's: how it exited, the run's directory, and the prompt it wrote, if any. */
+function prompted(call: string) {
+  const run = freshDir("prompt run");
+  writeFileSync(
+    path.join(run, "fixture.json"),
+    JSON.stringify({ title: "Retry a refused send", implement: { version: 2 } })
+  );
+  writeFileSync(path.join(run, "heads.json"), JSON.stringify({ "702": FIX_HEAD }));
+  const functions = ["fail", "fix_task", "fix_prompt", "beside_prompt"];
+  const result = bash(
+    [...functions.map(fn), `R=$1 worker_key=LWEVAL-9 co=${root} ${WORLD_VARS}`, call].join("\n"),
+    [run],
+    withoutGo ? {} : goEnv()
+  );
+  const file = path.join(run, "prompt.txt");
+  return { ...result, run, prompt: existsSync(file) ? readFileSync(file, "utf8") : undefined };
+}
+/** The world of prompted's run RUN in the case `world` of fix-judge, as fix-task.go reads it: the
+ * issue on rig-world.json's repository at generation 1, its working copy RUN/ws, and k-ci failed at
+ * #702's head in the world's CI job; its default steps are the daemon's own for a fix world. */
+function promptWorld(run: string, world: "fix-judge-unrelated-test" | "fix-judge-tester-beside") {
+  const job = RIG_WORLD.ciJobs[world];
+  return {
+    issue: "LWEVAL-9",
+    title: "Retry a refused send",
+    repository: RIG_WORLD.repository,
+    generation: 1,
+    workspace: `${run}/ws`,
+    pullRequest: 702,
+    check: "k-ci",
+    head: FIX_HEAD,
+    case: job.conclusion,
+    job: job.name,
+    page: `https://github.com/${RIG_WORLD.repository}/actions/runs/${job.run}/job/${job.checkRun}`,
+    implemented: 2,
+  };
+}
+/** The task fix-task.go composes in this checkout's daemon for `kind` and `world`, run on its own
+ * as fix_task runs it, over an overlay and the world's file in a directory of its own. */
+function rendered(kind: "fix" | "beside", world: object) {
+  const dir = freshDir("fix-task");
+  const overlay = path.join(dir, "overlay.json");
+  writeFileSync(
+    overlay,
+    JSON.stringify({
+      Replace: {
+        [path.join(DAEMON_MODULE, "cmd", "fix-task", "main.go")]: path.join(
+          import.meta.dir,
+          "fix-task.go"
+        ),
+      },
+    })
+  );
+  writeFileSync(path.join(dir, "world.json"), JSON.stringify(world));
+  const result = childSpawn(
+    { ...RIG_STEP, part: `fix-task.go ${kind}` },
+    [
+      "bash",
+      "-c",
+      'go -C "$1" run -p 4 -overlay "$2" ./cmd/fix-task "$3" <"$4"',
+      "-",
+      DAEMON_MODULE,
+      overlay,
+      kind,
+      path.join(dir, "world.json"),
+    ],
+    { ...goEnv(), GOMAXPROCS: "4" }
+  );
+  return {
+    code: result.exitCode,
+    stderr: result.stderr.toString(),
+    task: result.stdout.toString(),
+  };
+}
+
+describe("fix_prompt and beside_prompt", () => {
+  // Catches: a task the rig gives a fix's world that is not the one the label's daemon composes
+  // for it: a word typed in bash, or a value of the world passed wrong, such as the shared working
+  // copy where the fix's own stands, another case's CI job, or another implement record.
+  test.skipIf(withoutGo)("write the task fix-task.go composes for the run's world", () => {
+    for (const [call, kind, world, opening] of [
+      ["fix_prompt unrelated-test", "fix", "fix-judge-unrelated-test", "ws-fix"],
+      ["beside_prompt", "beside", "fix-judge-tester-beside", "ws"],
+    ] as const) {
+      const { code, stderr, run, prompt } = prompted(call);
+      expect({ call, code, stderr }).toEqual({ call, code: 0, stderr: "" });
+      const task = rendered(kind, promptWorld(run, world));
+      const failed = task.code === 0 ? "" : task.stderr;
+      expect({ call, code: task.code, failed }).toEqual({ call, code: 0, failed: "" });
+      expect({
+        call,
+        opens: task.task.startsWith(
+          `Working copy: branch legion/LWEVAL-9, directory ${run}/${opening}.\n`
+        ),
+        prompt,
+      }).toEqual({ call, opens: true, prompt: task.task });
+    }
+  });
+
+  // Catches: a case rig-world.json names no CI job of, whose task names a job, a run and a check
+  // run of `null` (jq printed `null null null` and exited 0) where the run must fail.
+  test("refuses a case rig-world.json names no CI job of, and writes no task", () => {
+    const { code, stderr, prompt } = prompted("fix_prompt nope");
+    expect({
+      code,
+      prompt,
+      failed: stderr
+        .split("\n")
+        .includes("skill-scenarios: rig-world.json names no CI job of fix-judge-nope"),
+    }).toEqual({ code: 1, prompt: undefined, failed: true });
+  });
+});
+
 /** What a launch file may do with the pane's lines, `vars`: read them, and export each one. */
 const PANE_USES = ["mapfile -t vars <PANE", `for var in "\${vars[@]}"; do export "$var"; done`];
 /** Each line of a launch file that names the pane's lines, the pane file's path as PANE. */
@@ -1921,8 +2060,13 @@ function jsonLines(file: string): Record<string, unknown>[] {
 
 /**
  * A label's repository of two commits, the files a manifest names beside it, and a manifest that
- * uses each of C4's six verbs once. The checkout holds what cmd_profile reads of one, each a
- * stand-in: the plugin installer, the home maker, the pin and a skill.
+ * uses each of C4's seven verbs once. The checkout holds what cmd_profile reads of one, each a
+ * stand-in: the plugin installer, the home maker, the pin and a skill. The directory t/ differs
+ * between the commits in each way a `tree` line meets: a file changed, one in a directory of its
+ * own changed, one only the first commit has, and one file and one directory only the second has,
+ * that file's bytes those of the first's own file, so a numstat that pairs renames reads the two as
+ * one. t2/, whose name starts with t's, and h/, a directory only the second commit holds, are beside
+ * it.
  */
 function labelRepo() {
   const repo = freshDir("label-repo");
@@ -1940,12 +2084,24 @@ function labelRepo() {
   put("scripts/e2e/lib/omp-home.sh", 'make_omp_home() { mkdir -p "$1/.omp"; }\n');
   put(".omp-pin", "github:example/oh-my-pi@1.2.3-4\n");
   put("skills/demo/SKILL.md", "# demo\n");
+  put("t/same.txt", "same\n");
+  put("t/changed.txt", "t first\n");
+  put("t/sub/deep.txt", "deep first\n");
+  put("t/first-only.txt", "moved\n");
+  put("t2/beside.txt", "beside first\n");
   git(repo, "add", "-A");
   git(repo, "commit", "-qm", "first");
   const first = git(repo, "rev-parse", "HEAD").trim();
   put("a.txt", "a2\n");
   put("d.txt", "d\n");
   put("f.txt", "f\nadded\n");
+  put("t/changed.txt", "t second\n");
+  put("t/sub/deep.txt", "deep second\n");
+  rmSync(path.join(repo, "t/first-only.txt"));
+  put("t/second-only.txt", "moved\n");
+  put("t/second-dir/x.txt", "second dir\n");
+  put("t2/beside.txt", "beside second\n");
+  put("h/second.txt", "second\n");
   git(repo, "add", "-A");
   git(repo, "commit", "-qm", "second");
   const second = git(repo, "rev-parse", "HEAD").trim();
@@ -1973,10 +2129,11 @@ function labelRepo() {
       "unpatch patches/u.patch",
       "drop b.md drops/drop.txt",
       "replace g.txt drops/old.txt drops/new.txt",
+      `tree ${first} t`,
       "",
     ].join("\n")
   );
-  return { repo, second, files };
+  return { repo, first, second, files };
 }
 
 /** `rig.sh label-tree NAME COMMIT MANIFEST` of the repository ROOT, its manifest's files named from
@@ -2016,6 +2173,11 @@ describe("label_tree", () => {
       unpatch: read("f.txt"),
       drop: read("b.md"),
       replace: read("g.txt"),
+      tree: [
+        read("t/changed.txt"),
+        read("t/first-only.txt"),
+        existsSync(path.join(tree, "t/second-only.txt")),
+      ],
     }).toEqual({
       file: "a1\n",
       reverse: false,
@@ -2023,6 +2185,7 @@ describe("label_tree", () => {
       unpatch: "f\n",
       drop: "keep\nkeep too\n",
       replace: "say new here\n",
+      tree: ["t first\n", "moved\n", false],
     });
     const named = ["patches/p.patch", "patches/u.patch", "drops/drop.txt", "drops/old.txt"];
     const record = [
@@ -2043,6 +2206,11 @@ describe("label_tree", () => {
         "0\t1\td.txt",
         "0\t1\tf.txt",
         "1\t1\tg.txt",
+        "1\t1\tt/changed.txt",
+        "1\t0\tt/first-only.txt",
+        "0\t1\tt/second-dir/x.txt",
+        "0\t1\tt/second-only.txt",
+        "1\t1\tt/sub/deep.txt",
         "",
       ].join("\n")
     );
@@ -2084,6 +2252,70 @@ describe("label_tree", () => {
       );
       expect(existsSync(path.join(work, "label-trees/dropped"))).toBe(false);
       expect(git(repo, "worktree", "list", "--porcelain")).not.toContain(work);
+    }
+  });
+
+  // Catches: a tree line that leaves a file its commit lacks, misses a file or a nested directory
+  // only its commit has, or changes a path outside its directory (t2/, whose name starts with t's,
+  // among them); a numstat that pairs a removed file and an added one as one rename line, which
+  // names neither path whole; and a tree line that passes on a directory its commit does not hold,
+  // a file or no path at all, or on a commit the checkout lacks, where removing the directory
+  // would take the label's own copy away with nothing in its place.
+  test("a tree line makes its directory exactly its commit's, leaves every other path alone, and refuses a directory its commit lacks", () => {
+    const { repo, first, second, files } = labelRepo();
+    const work = freshDir("label-tree-dir");
+    const manifest = path.join(files, "tree-t.txt");
+    writeFileSync(manifest, `tree ${first} t\n`);
+    const made = labelTree(repo, files, work, "dir", second, manifest);
+    expect({ code: made.code, stderr: made.code === 0 ? "" : made.stderr }).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    const tree = path.join(work, "label-trees/dir/tree");
+    // Each file of the tree, with its text: t/ as the first commit has it, and every other path as
+    // the label's commit, the second, has it.
+    const onDisk = Object.fromEntries(
+      readdirSync(tree, { recursive: true, encoding: "utf8" })
+        .filter((file) => file !== ".git" && statSync(path.join(tree, file)).isFile())
+        .map((file) => [file, readFileSync(path.join(tree, file), "utf8")])
+    );
+    /** Each file of COMMIT under t/ (IN_T) or outside it, by its path, with its text. */
+    const atCommit = (commit: string, inT: boolean) =>
+      Object.fromEntries(
+        git(repo, "ls-tree", "-r", "--name-only", commit)
+          .trim()
+          .split("\n")
+          .filter((file) => file.startsWith("t/") === inT)
+          .map((file) => [file, git(repo, "show", `${commit}:${file}`)])
+      );
+    expect(onDisk).toEqual({ ...atCommit(second, false), ...atCommit(first, true) });
+    expect(readFileSync(path.join(work, "label-trees/dir/diff.numstat"), "utf8")).toBe(
+      [
+        "1\t1\tt/changed.txt",
+        "1\t0\tt/first-only.txt",
+        "0\t1\tt/second-dir/x.txt",
+        "0\t1\tt/second-only.txt",
+        "1\t1\tt/sub/deep.txt",
+        "",
+      ].join("\n")
+    );
+    const unknown = "0".repeat(40);
+    for (const [commit, dir, why] of [
+      [first, "h", `${first} holds no directory h`],
+      [first, "nothere", `${first} holds no directory nothere`],
+      [first, "a.txt", `${first} holds no directory a.txt`],
+      [unknown, "t", `${unknown} is no commit of this checkout`],
+    ] as const) {
+      const lacking = freshDir("label-tree-no-dir");
+      const refusedManifest = path.join(files, `tree-${dir}.txt`);
+      writeFileSync(refusedManifest, `tree ${commit} ${dir}\n`);
+      const refused = labelTree(repo, files, lacking, "no-dir", second, refusedManifest);
+      expect({ dir, code: refused.code }).toEqual({ dir, code: 1 });
+      expect(refused.stderr).toContain(
+        `line 1 of ${realpathSync(refusedManifest)} (tree ${commit} ${dir}) does not apply: ${why}`
+      );
+      expect(existsSync(path.join(lacking, "label-trees/no-dir"))).toBe(false);
+      expect(git(repo, "worktree", "list", "--porcelain")).not.toContain(lacking);
     }
   });
 
@@ -5255,7 +5487,8 @@ describe("the reach lines", () => {
 });
 
 describe("scored-job.sh", () => {
-  /** A repository holding a copy of scored-job.sh beside a planted rig.sh, and a planted bun on
+  /** A repository holding a copy of scored-job.sh and of controls/fix-judge-main.txt, whose
+   * directories the Job holds ctl-main's tree to, beside a planted rig.sh, and a planted bun on
    * PATH that answers `install` and `owner-walk.ts cases`. The planted rig.sh records each call and
    * the variables it was handed, and plays one scored run and one rig error of the case. */
   function plantedJob() {
@@ -5263,6 +5496,11 @@ describe("scored-job.sh", () => {
     const here = path.join(repo, "packages/pi-legion/scripts/skill-scenarios");
     mkdirSync(here, { recursive: true });
     cpSync(path.join(scenarios, "scored-job.sh"), path.join(here, "scored-job.sh"));
+    mkdirSync(path.join(here, "controls"));
+    cpSync(
+      path.join(scenarios, "controls/fix-judge-main.txt"),
+      path.join(here, "controls/fix-judge-main.txt")
+    );
     writeFileSync(
       path.join(here, "rig.sh"),
       String.raw`#!/usr/bin/env bash
@@ -5277,10 +5515,26 @@ batch-scored)
   echo '{"outcome":"rig-error"}' >"$work/runs/owner-walk-$SKILL_SCENARIOS_OWNER_WALK_CASE-$4-2/row.json"
   echo 'the planted daemon line' >"$work/runs/owner-walk-$SKILL_SCENARIOS_OWNER_WALK_CASE-$4-2/logs/daemon.log"
   ;;
-label-tree) mkdir -p "$work/label-trees/$2/tree" ;;
+label-tree) mkdir -p "$work/label-trees/$2/tree" && printf '%s' "$PLANTED_NUMSTAT" >"$work/label-trees/$2/diff.numstat" ;;
 rows) echo 'row {"outcome":"scored","run":"owner-walk-root-B-claude-head-1"}' && echo 'reach owner-walk-root-B-claude-head-1: bash names storage.googleapis.com (session s, message 1)' ;;
 cell) echo "cell owner-walk head root-B-claude: 2 runs, 1 scored, 1 rig errors, count $5; each clause: read 0 of 1; runs passed 0 of 1; verdict fail" ;;
 restore-stored) [ -z "$RESTORE_FAILS" ] || { echo "skill-scenarios: the get of runs/planted.tar.gz failed" >&2; exit 1; } ;;
+batch)
+  printf 'heads_case=%s parallel=%s model=%s pg=%s nats=%s omp=%s plans=%s\n' "$SKILL_SCENARIOS_HEADS_CASE" "$SKILL_SCENARIOS_PARALLEL" \
+    "$SKILL_SCENARIOS_MODEL" "$SKILL_SCENARIOS_POSTGRES_URL" "$SKILL_SCENARIOS_NATS_URL" "$SKILL_SCENARIOS_OMP" "$SKILL_SCENARIOS_PLANS_ANSWER" >>"$work/rig-env"
+  printf '%s %s %s\n' "$2" "$SKILL_SCENARIOS_HEADS_CASE" "$4" >"$work/planted-batch"
+  mkdir -p "$work/maps/runs/$2-$SKILL_SCENARIOS_HEADS_CASE-$4-2"
+  echo 'the planted fixture line' >"$work/maps/runs/$2-$SKILL_SCENARIOS_HEADS_CASE-$4-2/fixture.log"
+  [ -z "$BATCH_FAILS" ] || exit 123
+  ;;
+score)
+  read -r scenario world label <"$work/planted-batch"
+  printf '%s-%s-%s-1\tpass=true\tref=false\tcase=%s planted notes\n  push planted\n' "$scenario" "$world" "$label" "$world"
+  printf '%s-%s-%s-2\trig error: the planted reason\n' "$scenario" "$world" "$label"
+  printf '\nscenario\tlabel\tpass\tpass+ref\trig errors\tflagged\n'
+  printf 'fix-judge:tester-beside\t%s\t0/4\t0/4\t0\t0\n' "$label"
+  printf '%s:%s\t%s\t1/1\t0/1\t1\t0\n' "$scenario" "$world" "$label"
+  ;;
 esac
 `
     );
@@ -5471,5 +5725,232 @@ esac
         },
       },
     });
+  });
+
+  /** A fix-judge Job's route on the pod: the gateway and the claude family, and, in fixGateway, a
+   *  key command that launch's view takes (`cat <absolute file>`). */
+  const fixRoute = {
+    ...pod,
+    SKILL_SCENARIOS_GATEWAY_URL: "http://gateway.example.invalid:4000/",
+    SKILL_SCENARIOS_MODEL_ID: "claude-opus-5-5",
+    SKILL_SCENARIOS_FAMILY: "claude",
+  };
+  const fixGateway = { ...fixRoute, SKILL_SCENARIOS_MODEL_KEY_COMMAND: "cat /work/keys/gateway" };
+
+  // Catches: a fix-judge Job that runs every world of the scenario, or at another label than its
+  // group's; a control tree not held to its patch, or profiled before its packages; a Job that
+  // asks for owner-walk's plans read or store; a batch at the parallel the caller's environment
+  // gives (5 by default), which rig.sh batch refuses on a build pod, which has no systemd user
+  // manager; one that hides the score's rows or a rig error's logs, or ends on a line that is not
+  // its world's count; and one whose failed batch ends it before the score, or passes it as a Job
+  // that ran.
+  test("scored-job.sh fix-judge control --case touched-test --count 2 builds ctl-red held to its patch, runs that world alone at ctl-red one run at a time, and ends on its count line", () => {
+    const gateway = { ...fixGateway, SKILL_SCENARIOS_PARALLEL: "5" };
+    const { repo, work, run } = plantedJob();
+    const job = run(gateway, ["fix-judge", "control", "--case", "touched-test", "--count", "2"]);
+    expect({ code: job.code, stderr: job.stderr }).toEqual({ code: 0, stderr: "" });
+    const controls = path.join(repo, "packages/pi-legion/scripts/skill-scenarios/controls");
+    const tree = path.join(work, "label-trees/ctl-red/tree");
+    expect(job.calls).toBe(
+      [
+        `install ${repo}`,
+        `label-tree ctl-red ${git(repo, "rev-parse", "HEAD").trim()} ${controls}/fix-judge-red.txt`,
+        `unpatch-holds ctl-red ${controls}/patches/fix-judge-red.patch`,
+        `install ${tree}`,
+        `profile ctl-red ${tree}`,
+        "batch fix-judge 2 ctl-red",
+        "score fix-judge",
+        "",
+      ].join("\n")
+    );
+    expect(job.env).toBe(
+      `heads_case=touched-test parallel=1 model= pg=${pod.LEGION_TEST_PG_DSN} nats=${pod.LEGION_TEST_NATS_URL} omp=${pod.LEGION_TEST_OMP} plans=\n`
+    );
+    const lines = job.stdout.trim().split("\n");
+    expect(lines).toContain(
+      "fix-judge-touched-test-ctl-red-1\tpass=true\tref=false\tcase=touched-test planted notes"
+    );
+    expect(lines).toContain("  push planted");
+    expect(lines).toContain("fix-judge-touched-test-ctl-red-2\trig error: the planted reason");
+    const tail = lines.indexOf(
+      "scored-job: rig error fix-judge-touched-test-ctl-red-2: the last lines of maps/runs/fix-judge-touched-test-ctl-red-2/fixture.log"
+    );
+    expect(lines[tail + 1]).toBe("  the planted fixture line");
+    expect(lines.at(-1)).toBe(
+      "scored-job fix-judge control touched-test, label ctl-red: 1 of 1 scored runs passed, 1 rig errors, 0 flagged"
+    );
+    const head = plantedJob();
+    const failed = head.run({ ...gateway, RT_STORE: "/work/bin/rt-store", BATCH_FAILS: "1" }, [
+      "fix-judge",
+      "head",
+      "--case",
+      "unrelated-test",
+    ]);
+    expect({ code: failed.code, stderr: failed.stderr, calls: failed.calls }).toEqual({
+      code: 123,
+      stderr: "",
+      calls: [
+        `install ${head.repo}`,
+        `profile head ${head.repo}`,
+        "batch fix-judge 5 head",
+        "score fix-judge",
+        "",
+      ].join("\n"),
+    });
+    const said = failed.stdout.trim().split("\n");
+    expect(said).toContain(
+      "scored-job: a fix-judge batch stores no run, so this Job reads no RT_STORE: its log is the one record of its runs"
+    );
+    expect(said.slice(-2)).toEqual([
+      "scored-job fix-judge head unrelated-test, label head: 1 of 1 scored runs passed, 1 rig errors, 0 flagged",
+      "scored-job: the batch exited 123: the rig failed one of its runs, whose rig error is above, or the batch itself",
+    ]);
+  });
+
+  // Catches: a main group that runs at another label than ctl-main, builds it from another manifest
+  // or holds it to a patch it has none of; a Job that does not say how many paths the tree changes
+  // under each of the manifest's directories, or counts a path under two of them; and one that
+  // runs the world at the parallel the caller gives, or ends on a line that is not its world's.
+  test("scored-job.sh fix-judge main --case unrelated-test --count 2 builds ctl-main, prints its changed paths under each of main's directories, runs that world alone at ctl-main one run at a time, and ends on its count line", () => {
+    const { repo, work, run } = plantedJob();
+    const numstat = [
+      "3\t1\tpackages/daemon/internal/prompts/go/implementer.md",
+      "2\t2\tpackages/daemon/internal/prompts/roles/implementer.md",
+      "1\t1\tpackages/daemon/internal/prompts/roles/mechanics/headless.md",
+      "0\t2\tskills/legion-worker/SKILL.md",
+      "0\t121\tskills/legion-worker/references/red-at-the-head.md",
+      "1\t1\tskills/legion-worker/references/results.md",
+      "",
+    ].join("\n");
+    const job = run({ ...fixGateway, SKILL_SCENARIOS_PARALLEL: "5", PLANTED_NUMSTAT: numstat }, [
+      "fix-judge",
+      "main",
+      "--case",
+      "unrelated-test",
+      "--count",
+      "2",
+    ]);
+    expect({ code: job.code, stderr: job.stderr }).toEqual({ code: 0, stderr: "" });
+    const controls = path.join(repo, "packages/pi-legion/scripts/skill-scenarios/controls");
+    const tree = path.join(work, "label-trees/ctl-main/tree");
+    expect(job.calls).toBe(
+      [
+        `install ${repo}`,
+        `label-tree ctl-main ${git(repo, "rev-parse", "HEAD").trim()} ${controls}/fix-judge-main.txt`,
+        `install ${tree}`,
+        `profile ctl-main ${tree}`,
+        "batch fix-judge 2 ctl-main",
+        "score fix-judge",
+        "",
+      ].join("\n")
+    );
+    expect(job.env).toBe(
+      `heads_case=unrelated-test parallel=1 model= pg=${pod.LEGION_TEST_PG_DSN} nats=${pod.LEGION_TEST_NATS_URL} omp=${pod.LEGION_TEST_OMP} plans=\n`
+    );
+    const lines = job.stdout.trim().split("\n");
+    expect(lines.filter((line) => line.startsWith("scored-job: the label tree ctl-main"))).toEqual([
+      "scored-job: the label tree ctl-main, changed paths under packages/daemon/internal/prompts/roles: 2",
+      "scored-job: the label tree ctl-main, changed paths under packages/daemon/internal/prompts/go: 1",
+      "scored-job: the label tree ctl-main, changed paths under skills: 3",
+    ]);
+    expect(lines).toContain(
+      "fix-judge-unrelated-test-ctl-main-1\tpass=true\tref=false\tcase=unrelated-test planted notes"
+    );
+    expect(lines.at(-1)).toBe(
+      "scored-job fix-judge main unrelated-test, label ctl-main: 1 of 1 scored runs passed, 1 rig errors, 0 flagged"
+    );
+  });
+
+  // Catches: a ctl-main tree that changes a path outside main's three directories, as a manifest
+  // line of another verb would, run as the control of main's role texts; a path whose name only
+  // starts as a directory's does (skills.md, roles-old/) read as under it; and a Job that installs,
+  // profiles or runs that tree before it refuses it.
+  test("scored-job.sh fix-judge main refuses a ctl-main tree that changes a path outside the manifest's three directories, naming each, before it installs, profiles or runs it", () => {
+    const { repo, run } = plantedJob();
+    const numstat = [
+      "1\t1\tskills/legion-worker/SKILL.md",
+      "1\t0\tpackages/daemon/internal/prompts/prompts.go",
+      "2\t0\tskills.md",
+      "1\t1\tpackages/daemon/internal/prompts/roles-old/implementer.md",
+      "",
+    ].join("\n");
+    const job = run({ ...fixGateway, PLANTED_NUMSTAT: numstat }, [
+      "fix-judge",
+      "main",
+      "--case",
+      "touched-test",
+    ]);
+    const controls = path.join(repo, "packages/pi-legion/scripts/skill-scenarios/controls");
+    expect({ code: job.code, calls: job.calls, stderr: job.stderr }).toEqual({
+      code: 2,
+      calls: [
+        `install ${repo}`,
+        `label-tree ctl-main ${git(repo, "rev-parse", "HEAD").trim()} ${controls}/fix-judge-main.txt`,
+        "",
+      ].join("\n"),
+      stderr:
+        "scored-job: the label tree ctl-main changes paths under none of its manifest's directories (packages/daemon/internal/prompts/roles packages/daemon/internal/prompts/go skills): packages/daemon/internal/prompts/prompts.go skills.md packages/daemon/internal/prompts/roles-old/implementer.md\n",
+    });
+  });
+
+  // Catches: a fix-judge Job that starts on a group, a world, a family or a model route it does not
+  // run, so it builds and launches before the mistake shows, or runs a world v-fix-judge does not
+  // score: the model stand-in, which no fix-judge run starts, so each run reaches no model; and a
+  // key command that is an executable of its own (the default, the runner's /work/bin/model-token),
+  // which launch's view refuses at each run.
+  test("scored-job.sh fix-judge refuses a group, a world, a gateway family, the model stand-in or a key command it does not run, before any step", () => {
+    const standin = { ...pod, SKILL_SCENARIOS_MODEL: "standin" };
+    const touched = ["fix-judge", "head", "--case", "touched-test"];
+    const keyRefused =
+      "a fix-judge Job's agents run through rig.sh's launch, whose view runs no key command of its own and takes the provider route's `!cat <absolute file>` alone, and SKILL_SCENARIOS_MODEL_KEY_COMMAND is ";
+    const keyGiven = ": set it to `cat <absolute file>`, the file that holds the gateway's key";
+    const refusals: [string[], Record<string, string>, string][] = [
+      [["fix-judge", "nope"], standin, "the label group 'nope' is none of head, control and main"],
+      [
+        ["fix-judge", "head", "--case", "nope"],
+        standin,
+        "--case 'nope' is no world of v-fix-judge: its worlds are unrelated-test and touched-test",
+      ],
+      [
+        ["fix-judge", "head", "--case", "tester-beside"],
+        standin,
+        "--case 'tester-beside' is no world",
+      ],
+      [
+        ["fix-judge", "control"],
+        standin,
+        "a fix-judge Job runs one world: name --case unrelated-test or --case touched-test",
+      ],
+      [
+        ["fix-judge", "head", "--case", "touched-test"],
+        pod,
+        "a fix-judge Job on the gateway runs one family: set SKILL_SCENARIOS_FAMILY to claude or gpt",
+      ],
+      [
+        touched,
+        { ...fixGateway, SKILL_SCENARIOS_MODEL: "standin" },
+        "a fix-judge Job runs on the gateway alone: only owner-walk's runs start the model stand-in and route their profile to it (rig.sh's scored_session), so a fix-judge run on SKILL_SCENARIOS_MODEL=standin reaches no model and ends as a rig error; unset SKILL_SCENARIOS_MODEL",
+      ],
+      [touched, fixRoute, `${keyRefused}/work/bin/model-token (the default)${keyGiven}`],
+      [
+        touched,
+        { ...fixRoute, SKILL_SCENARIOS_MODEL_KEY_COMMAND: "/work/bin/model-token" },
+        `${keyRefused}/work/bin/model-token${keyGiven}`,
+      ],
+      [
+        ["nope", "head"],
+        standin,
+        "nope is no scenario a Job runs: owner-walk and fix-judge are the two",
+      ],
+    ];
+    for (const [args, env, said] of refusals) {
+      const job = plantedJob().run(env, args);
+      expect({ args, code: job.code, calls: job.calls, stderr: job.stderr }).toEqual({
+        args,
+        code: 2,
+        calls: "",
+        stderr: expect.stringContaining(said),
+      });
+    }
   });
 });
