@@ -1345,7 +1345,7 @@ func CanWaitOnPerson(root Issue, gate TreeGate, slotted bool) bool {
 // it. That test reads whether a file carries the words, never whether the sentence around them
 // is true, which is why it also bans, in every one of those files, the wording that claims a
 // position instead.
-const WaitingLineBand = "within its priority, among the issues whose work came back, oldest first"
+const WaitingLineBand = "within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first"
 
 // Waiting gathers the issues that wait for an admission slot. The cap counts issued slots,
 // not trees, so a child waits in this line as a root does. It returns work that came back in

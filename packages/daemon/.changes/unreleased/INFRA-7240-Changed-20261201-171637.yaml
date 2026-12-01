@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The waiting line follows Dispatch's delivery rank. The daemon starts nothing from the line
+  without a current decision. `legion state` reports the last decision and why it cannot be used.
+  `legion rank-readers --since` checks which configured projects have stored a rank object
+  since the reader release deployed.
+time: 2026-12-01T17:16:37Z
+custom:
+    Issue: INFRA-7240

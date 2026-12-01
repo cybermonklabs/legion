@@ -114,15 +114,11 @@ func decodedBlock(t *testing.T, encoded []byte) map[string]any {
 	return block
 }
 
-// sameServedBlock checks all the fields the state route serves. Until the projection
-// exposes rank, also require the published block to contain a rank object.
+// sameServedBlock checks every field, including the rank object a published block must carry.
 func sameServedBlock(t *testing.T, got, want map[string]any) bool {
 	t.Helper()
 	if _, ok := got["rank"].(map[string]any); !ok {
 		t.Fatal("the published admission block has no rank object")
-	}
-	if _, exposed := want["rank"]; !exposed {
-		delete(got, "rank")
 	}
 	return reflect.DeepEqual(got, want)
 }

@@ -6,6 +6,9 @@ body: |-
 
   The Dispatch contracts describe both answers of the delivery rank route and the latest Legion
   admission blocks, including the optional rank a daemon reports.
+
+  The Legion state schema reads `admission.rank`, including an unread decision.
+  Waiting line entries still accept `rootRank` from older daemons.
 time: 2026-12-01T14:16:45Z
 custom:
     Issue: INFRA-7240

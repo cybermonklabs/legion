@@ -719,6 +719,11 @@ func seedPopulatedRecord(s *seeding) (composition, populatedRows) {
 	})
 	// The daemon runs a workflow, so its store holds state events (seeding.published).
 	s.published(c.cfg.Project, at(22, 9, 17, 30))
+	// The answered P0 precedes the P1 root and the root without a priority.
+	s.ranked(c.cfg.Project, at(22, 9, 17, 30),
+		record.RankBand{Band: "P0", Returned: []string{"LEGION-212"}},
+		record.RankBand{Band: "P1", Starting: []string{"LEGION-211"}},
+		record.RankBand{Band: "none", Starting: []string{"LEGION-216"}})
 	return c, rows
 }
 

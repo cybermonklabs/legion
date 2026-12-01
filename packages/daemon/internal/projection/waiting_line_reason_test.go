@@ -15,7 +15,7 @@ import (
 // entries are built here and no database is read.
 func lineEntry(part record.LinePart, kind record.LineKind, place int, holds bool, tree string) record.LineEntry {
 	return record.LineEntry{Issue: record.Issue{Key: "LEGION-1", Tree: tree, Rank: "N", Priority: record.P1},
-		Kind: kind, Priority: record.P1, Part: part, PartPlace: place, Holds: holds}
+		Kind: kind, Band: "P1", Priority: record.P1, Part: part, PartPlace: place, Holds: holds}
 }
 
 // Every member of the waiting line is given the reason for its place in words
@@ -73,16 +73,8 @@ func TestWaitingLineReasonNamesTheMembersPlaceInWords(t *testing.T) {
 			entry:      lineEntry(record.PartStarting, record.LineQueuedRoot, 4, false, "LEGION-20"),
 			partLength: 18,
 			otherPart:  7,
-			want: "It has not started. It waits at P1, its own priority. It is 4th of 18 issues at P1 that have not started, by its own Dispatch rank, " +
+			want: "It has not started. It waits at P1, its own priority. It is 4th of 18 issues at P1 that have not started, in Dispatch's delivery rank, " +
 				"and 7 issues at P1 whose work came back stand ahead of all of them.",
-		},
-		{
-			name:       "a child's first phase in the starting part",
-			entry:      lineEntry(record.PartStarting, record.LineFirstPhase, 5, false, "LEGION-10"),
-			partLength: 18,
-			otherPart:  7,
-			want: "It has not started. It waits at P1, its own priority. It is 5th of 18 issues at P1 that have not started, " +
-				"by the Dispatch rank of its tree root LEGION-10, and 7 issues at P1 whose work came back stand ahead of all of them.",
 		},
 		// A member that gave its slot back to wait on another issue is passed over while it
 		// waits, so it is told when it takes a slot again rather than that it takes them first.
@@ -126,7 +118,7 @@ func TestWaitingLineReasonNamesTheMembersPlaceInWords(t *testing.T) {
 			entry:      lineEntry(record.PartStarting, record.LineQueuedRoot, 4, true, "LEGION-20"),
 			partLength: 18,
 			otherPart:  7,
-			want: "It has not started. It waits at P1, its own priority. It is 4th of 18 issues at P1 that have not started, by its own Dispatch rank. " +
+			want: "It has not started. It waits at P1, its own priority. It is 4th of 18 issues at P1 that have not started, in Dispatch's delivery rank. " +
 				"It already holds its admission slot, so it resumes at the next pass whatever the cap says.",
 		},
 		// 11 and 12 take `th`, where 1 and 2 take `st` and `nd`: the teens are the rule the
@@ -144,7 +136,7 @@ func TestWaitingLineReasonNamesTheMembersPlaceInWords(t *testing.T) {
 			entry:      lineEntry(record.PartStarting, record.LineQueuedRoot, 12, false, "LEGION-20"),
 			partLength: 21,
 			otherPart:  2,
-			want: "It has not started. It waits at P1, its own priority. It is 12th of 21 issues at P1 that have not started, by its own Dispatch rank, " +
+			want: "It has not started. It waits at P1, its own priority. It is 12th of 21 issues at P1 that have not started, in Dispatch's delivery rank, " +
 				"and 2 issues at P1 whose work came back stand ahead of all of them.",
 		},
 		// A count of 1 reads `1 issue` with its verb in the singular, in the part the member
@@ -162,7 +154,7 @@ func TestWaitingLineReasonNamesTheMembersPlaceInWords(t *testing.T) {
 			entry:      lineEntry(record.PartStarting, record.LineQueuedRoot, 1, false, "LEGION-20"),
 			partLength: 1,
 			otherPart:  1,
-			want: "It has not started. It waits at P1, its own priority. It is 1st of 1 issue at P1 that has not started, by its own Dispatch rank, " +
+			want: "It has not started. It waits at P1, its own priority. It is 1st of 1 issue at P1 that has not started, in Dispatch's delivery rank, " +
 				"and 1 issue at P1 whose work came back stands ahead of all of them.",
 		},
 		// Nothing has come back, so the sentence ends after the rank clause: there is no other
@@ -172,7 +164,7 @@ func TestWaitingLineReasonNamesTheMembersPlaceInWords(t *testing.T) {
 			entry:      lineEntry(record.PartStarting, record.LineQueuedRoot, 4, false, "LEGION-20"),
 			partLength: 18,
 			otherPart:  0,
-			want:       "It has not started. It waits at P1, its own priority. It is 4th of 18 issues at P1 that have not started, by its own Dispatch rank.",
+			want:       "It has not started. It waits at P1, its own priority. It is 4th of 18 issues at P1 that have not started, in Dispatch's delivery rank.",
 		},
 		// A member of the returned part whose record knows no moment names none: the clause ends
 		// at its verb (record.TreeGate.OpenedAt, which a gate registered from no event leaves
@@ -221,15 +213,15 @@ func TestWaitingLineReasonNamesTheMembersPlaceInWords(t *testing.T) {
 func TestWaitingLineReasonCountsNothingBeyondItsOwnEntry(t *testing.T) {
 	cameBack := time.Date(2026, 11, 10, 15, 11, 32, 0, time.UTC)
 	returned := record.LineEntry{Issue: record.Issue{Key: "LEGION-12", Tree: "LEGION-10", Rank: "O", Priority: record.P1},
-		Kind: record.LineReturning, Priority: record.P1, Part: record.PartReturned, PartPlace: 2, Since: cameBack}
+		Kind: record.LineReturning, Band: "P1", Priority: record.P1, Part: record.PartReturned, PartPlace: 2, Since: cameBack}
 	starting := record.LineEntry{Issue: record.Issue{Key: "LEGION-11", Tree: "LEGION-10", Rank: "N", Priority: record.P1},
-		Kind: record.LineFirstPhase, Priority: record.P1, Part: record.PartStarting, PartPlace: 1}
+		Kind: record.LineFirstPhase, Band: "P1", Priority: record.P1, Part: record.PartStarting, PartPlace: 1}
 	if got, want := waitingLineReason(returned, 3, 2), "Its work came back at 2026-11-10T15:11:32Z. "+
 		"It waits at P1, its own priority. It is 2nd of 3 issues at P1 whose work came back, and they take the free slots before the issues at P1 that have not started."; got != want {
 		t.Fatalf("the returned member's reason = %q, want %q", got, want)
 	}
 	if got, want := waitingLineReason(starting, 2, 3), "It has not started. It waits at P1, its own priority. It is 1st of 2 issues at P1 that have not started, "+
-		"by the Dispatch rank of its tree root LEGION-10, and 3 issues at P1 whose work came back stand ahead of all of them."; got != want {
+		"in Dispatch's delivery rank, and 3 issues at P1 whose work came back stand ahead of all of them."; got != want {
 		t.Fatalf("the starting member's reason = %q, want %q", got, want)
 	}
 	// The same two members with every number moved: the sentence moves with them and with

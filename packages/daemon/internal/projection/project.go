@@ -443,40 +443,41 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// already, so the place is set where the key is listed: the line is built from the project's
 	// live records, each of them an issue of `own` the loop above gave a view to.
 	//
-	// Beside the place, each member carries the line's own fields for a program to read
-	// (api.WaitingLineView): the priority that placed it, the part it waits in within that
-	// priority's band and why, its place within that band and part and the length of that band's
-	// part, whether it holds a slot, and what placed it — all of them read from the entry the
-	// line holds beside the issue (record.LineEntry), which the loop below walks, so that the
-	// fields a member carries and the key listed beside them come from one entry. The parts are
-	// counted once over the whole line before the loop, per band, because this pass holds every
-	// entry of it: a member's `partLength` is the count of the entries carrying its priority and
-	// its part and nothing else, and the count of the other part of its band is what the sentence
-	// below names.
+	// The parts are counted within the decision's bands. An unordered line still lists its
+	// members, but gives no place within a ranked part.
 	type bandPart struct {
-		priority record.Priority
-		part     record.LinePart
+		band string
+		part record.LinePart
 	}
-	parts := make(map[bandPart]int)
-	for _, entry := range line {
-		parts[bandPart{entry.Priority, entry.Part}]++
+	var parts map[bandPart]int
+	if facts.RankCurrent {
+		parts = make(map[bandPart]int)
+		for _, entry := range line {
+			parts[bandPart{entry.Band, entry.Part}]++
+		}
 	}
 	for i, entry := range line {
 		key := entry.Issue.Key
 		holds := entry.Holds
-		placed := api.PriorityView(entry.Priority)
-		standsIn := bandPart{entry.Priority, entry.Part}
+		standsIn := bandPart{entry.Band, entry.Part}
 		view := projected.Issues[key]
 		view.WaitingLine = &api.WaitingLineView{
 			Place: i + 1, Length: len(line),
 			Part: entry.Part.String(), Kind: entry.Kind.String(),
-			PartPlace: entry.PartPlace, PartLength: parts[standsIn],
+			PartPlace: entry.PartPlace,
 			HoldsSlot: &holds,
-			Priority:  &placed,
 		}
-		// Until the view changes, report the starting issue's own rank and tree key.
+		if facts.RankCurrent {
+			view.WaitingLine.PartLength = parts[standsIn]
+			if judged.Block.Rank.Setting == record.PriorityFirst {
+				placed := api.PriorityView(entry.Priority)
+				view.WaitingLine.Priority = &placed
+			}
+		}
+		// These identify the starting issue's own board place and the tree it belongs to.
 		if entry.Part == record.PartStarting {
 			view.WaitingLine.OwnRank, view.WaitingLine.RootKey = entry.Issue.Rank, entry.Issue.Tree
+			view.WaitingLine.LegacyRootRank = listed[entry.Issue.Tree].boardRank
 		}
 		// The moment the work came back is on a member of the returned part alone, and even
 		// there the record may not know it — a gate approved by a registration that read no
@@ -486,15 +487,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			since := entry.Since
 			view.WaitingLine.Since = &since
 		}
-		// The sentence a person reads (waitingLineReason), rendered from the entry itself, the
-		// length of the part of its band it stands in and the length of that band's other part,
-		// which is what a member of the starting part waits behind. The render reads those and
-		// nothing else, so the words have one source and a test of them needs no database.
-		other := bandPart{entry.Priority, record.PartReturned}
-		if entry.Part == record.PartReturned {
-			other.part = record.PartStarting
-		}
-		view.WaitingLine.Reason = waitingLineReason(entry, parts[standsIn], parts[other])
+		// New starts wait behind returned work in the same band.
+		returned := bandPart{entry.Band, record.PartReturned}
+		view.WaitingLine.Reason = waitingLineReason(entry, view.WaitingLine.PartLength, parts[returned])
 		projected.Issues[key] = view
 	}
 	// Why each issue that is not working now is not working, one rendered answer on its own view.
@@ -631,7 +626,8 @@ func Observe(ctx context.Context, in ObservedInputs) (api.State, error) {
 type listedIssue struct {
 	// observed is what Dispatch observes of the issue's own record (record.ObservationOf), and for
 	// an issue the workflow does not record its phase alone, api.Unrecorded.
-	observed record.IssueObservation
+	observed  record.IssueObservation
+	boardRank string
 	// slot is the admission slot the issue holds, nil where it holds none. Only an issue the record
 	// holds is given one.
 	slot *record.Slot
@@ -679,7 +675,7 @@ func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, slot
 	}
 	listed := make(map[string]listedIssue, len(issues))
 	for _, issue := range issues {
-		entry := listedIssue{observed: record.ObservationOf(issue)}
+		entry := listedIssue{observed: record.ObservationOf(issue), boardRank: issue.Rank}
 		rows := phases[issue.Key]
 		for i := range rows {
 			row := &rows[i]

@@ -20,7 +20,15 @@
     "waiting": [],
     "trees": [],
     "blocked": [],
-    "held": []
+    "held": [],
+    "rank": {
+      "order": [],
+      "readAt": null,
+      "unread": {
+        "reason": "No delivery rank decision has been read since the daemon started.",
+        "since": "2026-11-15T10:01:30Z"
+      }
+    }
   },
   "issues": {},
   "pendingStatusWrites": [],
