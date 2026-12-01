@@ -199,6 +199,56 @@ func TestGeneratedWorkspaceTakesItsGoVersionFromTheMembers(t *testing.T) {
 	}
 }
 
+// The runner adds tools as a member. Go refuses a workspace module the
+// go.work replaces at every version ("workspace module ... is replaced at all
+// versions"), so where the root go.work replaces tools that way with tools'
+// own directory without using it, the line is left out: the tree builds as
+// the checkout does, and Go loads the workspace from tools too, which nested
+// model commands need. A replacement with another directory stays, and Go
+// refuses the workspace, as it does where the root go.work uses the module.
+func TestGeneratedWorkspaceLeavesOutAnAddedMembersOwnReplacement(t *testing.T) {
+	for _, tc := range []struct {
+		name, use, replacement, want string
+	}{
+		{"tools' own directory", "", "./tools", "value app"},
+		{"another directory", "", "./fork", "is replaced at all versions in the go.work file"},
+		{"a module the root go.work uses", "\t./tools\n", "./tools", "is replaced at all versions in the go.work file"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			put(t, root, "go.work", "go 1.23\n\nuse (\n\t./app\n"+tc.use+")\n\nreplace example.com/tools => "+tc.replacement+"\n")
+			put(t, root, "app/go.mod", "module example.com/app\ngo 1.23\n")
+			put(t, root, "app/app_test.go", "package app\nimport \"testing\"\nfunc TestLib(t *testing.T) { t.Log(\"value\", \"app\") }\n")
+			for _, dir := range []string{"tools", "fork"} {
+				put(t, root, dir+"/go.mod", "module example.com/tools\ngo 1.23\n")
+			}
+			checkout := "value " + goTestValue(t, root, "")
+			if want := map[bool]string{true: "value app", false: tc.want}[tc.use == ""]; !strings.Contains(checkout, want) {
+				t.Fatalf("control: the checkout builds with %q, want %q", checkout, want)
+			}
+			w, err := Workspace(t.Context(), root, "app", "tools")
+			if err != nil {
+				t.Fatal(err)
+			}
+			tree := treeOf(t, root, w)
+			work := filepath.Join(tree, "go.work")
+			if got := "value " + goTestValue(t, tree, work); !strings.Contains(got, tc.want) {
+				data, _ := os.ReadFile(work)
+				t.Fatalf("the tree builds with %q, want %q:\n%s", got, tc.want, data)
+			}
+			if tc.replacement != "./tools" || tc.use != "" {
+				return
+			}
+			cmd := exec.CommandContext(t.Context(), "go", "list", "-m")
+			cmd.Dir = filepath.Join(tree, "tools")
+			cmd.Env = append(os.Environ(), "GOWORK="+work, "GOTOOLCHAIN=local", "GOFLAGS=")
+			if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "example.com/tools") {
+				t.Errorf("go list -m from the tree's tools: %v %s", err, out)
+			}
+		})
+	}
+}
+
 // A go.mod replacement whose target does not exist is left out of the walk,
 // and the path is recorded as missing, so a tree lacks it as the checkout
 // does. Go reads no such replacement where the go.work stands over it (with

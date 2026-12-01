@@ -401,6 +401,7 @@ func workspace(ctx context.Context, root, original string, reached []string, fil
 		newest(work.Go)
 	}
 	type goMod struct {
+		Module  struct{ Path string }
 		Go      string
 		Replace []struct{ Old, New modVersion }
 	}
@@ -579,9 +580,11 @@ func workspace(ctx context.Context, root, original string, reached []string, fil
 	// lines, and the order decides which replacement applies, or whether two
 	// conflict. So the members keep the root go.work's order, and a module
 	// the caller named that it does not use comes after them.
+	added := map[string]string{} // a member the root go.work does not use, and its module path
 	for _, local := range named {
 		if !slices.Contains(result.members, local) {
 			result.members = append(result.members, local)
+			added[local] = mods[filepath.Join(root, local)].Module.Path
 		}
 	}
 	for _, replace := range work.Replace {
@@ -590,6 +593,14 @@ func workspace(ctx context.Context, root, original string, reached []string, fil
 			declared, err := target(root, replace.New.Path)
 			if err != nil {
 				return result, err
+			}
+			// Go refuses a workspace module the go.work replaces at every
+			// version. A module the caller adds, such as tools, may be one
+			// the root go.work replaces so with its own directory without
+			// using it; the line is left out, since the member builds that
+			// directory anyway. Any other such line stays, and Go refuses.
+			if read, err := result.Resolve(declared); err == nil && replace.Old.Version == "" && added[read] == replace.Old.Path {
+				continue
 			}
 			entry = goReplacement{path: replace.Old.Path, version: replace.Old.Version, directory: declared}
 		}
