@@ -431,7 +431,7 @@ jobs:
           fi
           mv "$from" packages/dispatch/web/dist
       # why: .github/ci-notes/dispatch-browser.md#what-the-two-process-dashboard-step-runs-against
-      # B's build id: packages/dispatch/web/vite.config.ts#__DISPATCH_BUILD__.
+      # B's build id: `packages/dispatch/web/vite.config.ts#__DISPATCH_BUILD__`.
       - name: Build the second dashboard the two-process rows read
         run: bun run build:web-b
         working-directory: packages/dispatch
