@@ -43,7 +43,7 @@ func Print(w io.Writer, err error) int {
 	}
 	var refusal *Refusal
 	if errors.As(err, &refusal) {
-		_, _ = fmt.Fprintf(w, "legion-carry: REFUSED [%s]: %s: %s\nNext: %s\n", refusal.Kind, refusal.Subject, refusal.Reason, refusal.Next)
+		_, _ = fmt.Fprintf(w, "legion-carry: %s\nNext: %s\n", refusal.Error(), refusal.Next)
 		return 1
 	}
 	var failure *Failure

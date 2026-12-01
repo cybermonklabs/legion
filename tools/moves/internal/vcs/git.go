@@ -74,9 +74,6 @@ func (g *gitCheckout) Refuse(ctx context.Context) error {
 	return nil
 }
 
-// inProgress refuses a rebase in progress (ci-router-carry's rebasing(): a rebase-merge or
-// rebase-apply directory, or REBASE_HEAD), and a merge, cherry-pick or revert in progress. A
-// colocated jj workspace runs it too, before its first jj command.
 func (g *gitCheckout) inProgress(ctx context.Context) error {
 	root := g.quotedRoot()
 	rebasing := &refuse.Refusal{
@@ -119,9 +116,6 @@ func (g *gitCheckout) Head(ctx context.Context) (string, error) {
 }
 
 func (g *gitCheckout) Heads(ctx context.Context, target string) (string, string, error) {
-	if target == "" {
-		target = g.DefaultTarget()
-	}
 	g.target = target
 	head, err := g.Head(ctx)
 	if err != nil {
