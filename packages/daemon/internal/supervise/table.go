@@ -2020,7 +2020,9 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 // exists to end. Nothing of the delivery is lost by carrying on: the failed write left it
 // unsaved (saved), and settle writes the claim and the delivery together before the next
 // decision, so the taken-back confirmation and this record reach the store on the first write
-// the store takes.
+// the store takes. Where it took a confirmation back, every claim write until then carries the
+// delivery too (carryTakeBack), so a claim write that lands alone never stores the claim moved on
+// beside the confirmation the failed write left in the store.
 //
 // A confirmation the refusal takes back that the claim's handshake recorded goes from the
 // handshake too (takeBackConfirmation), and the write is then of the claim and the delivery
@@ -2048,12 +2050,12 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 	resend := m.helloDuringSend
 	m.helloDuringSend = false
 	p := m.claim.Pending
-	untold, handshakeMoved := false, false
+	untold, cleared, handshakeMoved := false, false, false
 	if !m.awaitsResult() {
 		// No prompt of the task is outstanding, acknowledged or held, so no copy of its news
 		// stands, and the write below ends the credit of a confirmation it takes back
 		// (Delivery.Carried, takeBackConfirmation).
-		handshakeMoved = m.takeBackConfirmation(p)
+		cleared, handshakeMoved = m.takeBackConfirmation(p)
 		untold = m.moveTelling(p.ID, "")
 	}
 	// The split: the outcome the send's error carries, as the one rule of the refusal paths reads
@@ -2087,6 +2089,7 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 		err = m.putPending(ctx)
 	}
 	if err != nil {
+		m.carryTakeBack(cleared)
 		m.log.Warn("supervise: the failed send was not recorded on the delivery; settle writes it again and the charge goes on",
 			"delivery", r.DeliveryID, "error", err)
 	}
