@@ -272,7 +272,8 @@ Changes to the family's repository generator program or files named by arguments
 Changes to a Go test's module pins, package, compiled repository-local dependencies or embedded files also select its model, including dependencies in local replacement modules. For a module under a linked directory, a change to its pins or package where the kernel reads them selects the model too, and manifest validation reads them there.
 A change to a local replacement's declared path, any symlink used to resolve it, or a directory that a `..` in link text goes up from also selects the model.
 Changes to the PostgreSQL service settings select models with a PostgreSQL Go test.
-Changes to root `go.work` or `go.work.sum` select all matching models, and so do changes to a module that `go.work` uses or replaces, whose requirements are part of every Go test's build.
+Changes to root `go.work` or `go.work.sum` select all matching models.
+A change to the `go.mod` or `go.sum` of a module in a Go test's workspace selects its model, because that module's requirements are part of the test's build: the test's own module, each module the root `go.work` uses, and each local replacement module. Another file of such a module selects the model only as a compiled dependency or an embedded file.
 If `go list` cannot find the packages, the runner selects the model and prints why.
 No matches select no models.
 

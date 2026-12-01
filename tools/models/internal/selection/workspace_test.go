@@ -43,11 +43,52 @@ func TestReplacementAndRootWorkspaceChangesSelectModel(t *testing.T) {
 	for _, tc := range []struct {
 		path string
 		want int
-	}{{"lib/lib.go", 1}, {"lib/data/file.txt", 1}, {"go.work", 1}, {"go.work.sum", 1}, {"elsewhere/file.go", 0}} {
+	}{{"lib/lib.go", 1}, {"lib/data/file.txt", 1}, {"lib/go.mod", 1}, {"go.work", 1}, {"go.work.sum", 1}, {"elsewhere/file.go", 0}} {
 		var stderr bytes.Buffer
 		got := Changed(t.Context(), root, []Model{model}, []string{tc.path}, p.List, &stderr)
 		if len(got) != tc.want || stderr.Len() != 0 {
 			t.Errorf("%s selected %+v, want %d, warnings: %s", tc.path, got, tc.want, &stderr)
+		}
+	}
+}
+
+// A module the root go.work uses is part of every Go test's build, so a change
+// to its go.mod or go.sum selects the model, as a change to the test's own
+// module's pins does; a file of that module no package compiles does not.
+func TestUsedModulePinsSelectModel(t *testing.T) {
+	root := t.TempDir()
+	for name, text := range map[string]string{
+		"go.work":                  "go 1.23\n\nuse (\n\t./app\n\t./other\n)\n",
+		"app/go.mod":               "module example.com/app\ngo 1.23\n",
+		"app/checks/check_test.go": "package checks\nimport \"testing\"\nfunc TestApp(t *testing.T){}\n",
+		"other/go.mod":             "module example.com/other\ngo 1.23\n",
+		"other/go.sum":             "",
+		"other/README.md":          "",
+		"other/other.go":           "package other\n",
+	} {
+		p := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	model := Model{Model: manifest.Model{ID: "example", Dir: "models/example", GoTests: []manifest.GoTest{{Module: "app", Package: "checks"}}}}
+	for _, tc := range []struct {
+		path string
+		want int
+	}{
+		{"app/checks/check_test.go", 1}, // compiled package control
+		{"other/go.mod", 1},
+		{"other/go.sum", 1},
+		{"other/README.md", 0}, // read by no build
+		{"other/other.go", 0},  // compiled by no test of the model
+	} {
+		packages := &Packages{Root: root, Run: checker.Capture}
+		var stderr bytes.Buffer
+		if got := Changed(t.Context(), root, []Model{model}, []string{tc.path}, packages.List, &stderr); len(got) != tc.want || stderr.Len() != 0 {
+			t.Errorf("a change to %s selected %d models, want %d; stderr=%s", tc.path, len(got), tc.want, &stderr)
 		}
 	}
 }

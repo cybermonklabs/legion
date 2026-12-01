@@ -112,10 +112,16 @@ func Changed(ctx context.Context, root string, models []Model, changed []string,
 				if slices.ContainsFunc(workspace.Inputs, func(input string) bool { return paths[input] }) {
 					return true
 				}
-				// A module under a linked directory is read where the kernel
-				// reads it, so its pins and package select the model there too.
+				// The go.mod and go.sum of every module of the workspace, the
+				// test's own, each one the root go.work uses and each local
+				// replacement, are part of the test's build list. They are read
+				// where the kernel reads them, so a module under a linked
+				// directory selects the model there too, as its package does.
 				module := workspace.Directories[0]
-				pins := []string{filepath.Join(module, "go.mod"), filepath.Join(module, "go.sum"), filepath.Join(module, test.Package)}
+				pins := []string{filepath.Join(module, test.Package)}
+				for _, directory := range workspace.Directories {
+					pins = append(pins, filepath.Join(directory, "go.mod"), filepath.Join(directory, "go.sum"))
+				}
 				if slices.ContainsFunc(changed, func(p string) bool {
 					return slices.ContainsFunc(pins, func(key string) bool { return manifest.Within(key, p) || manifest.Within(p, key) })
 				}) {
@@ -290,11 +296,6 @@ func (p *Packages) List(ctx context.Context, test manifest.GoTest) (map[string][
 	}
 	if len(packages) == 0 {
 		return nil, fmt.Errorf("go list named no package of %s for %s", test.Module, test.Package)
-	}
-	for _, local := range workspace.Directories[1:] {
-		if _, ok := packages[local]; !ok {
-			packages[local] = nil // Replacement module pins are inputs even without a root package.
-		}
 	}
 	for dir, embeds := range packages {
 		slices.Sort(embeds)
