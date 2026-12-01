@@ -886,7 +886,7 @@ test("writing: a repeat still answered with unwritten is not sent again and tell
   };
   const second: StatusChangeAnswer = {
     ...fixtureAnswer("changed"),
-    unwritten: ["comment", "recovery_mark"],
+    unwritten: ["comment"],
   };
   let writes = 0;
   const statusChanges = answerBy({
@@ -909,7 +909,7 @@ test("writing: a repeat still answered with unwritten is not sent again and tell
     expect(writeCalls[1]?.[2].key).toBe(writeCalls[0]?.[2].key);
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(
-      "The status change of ACME-4 landed, but Dispatch did not write the comment on ACME-4 or the mark that records the change as finished."
+      "ACME-4's status change was saved, but Dispatch did not post its comment on ACME-4 that lists the issues the change moved."
     );
   } finally {
     surface.unmount();

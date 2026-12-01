@@ -3,8 +3,8 @@ body: |-
   The `/api/v2` OpenAPI document lists `503 SERVICE_BUSY`, `503 BODY_STALLED` and
   `503 BODY_TOO_SLOW` among the codes the API answers (`components.x-refusal-codes`) and among
   each write's own (`x-refusal-codes`): a request the serving API's 48 write slots have no room
-  for, a write whose body stopped arriving for 20 seconds, and one whose body was still arriving a
-  minute after its first bytes were read.
+  for, a write whose body stopped arriving for 20 seconds, and one whose body was still arriving
+  45 seconds after its request arrived.
 time: 2026-11-29T19:38:59Z
 custom:
     Issue: INFRA-6200

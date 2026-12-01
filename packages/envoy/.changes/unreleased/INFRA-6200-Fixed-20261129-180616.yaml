@@ -46,7 +46,9 @@ body: |-
   answered `200` with what the steps stored and `unwritten` naming what it did not write
   (`comment`, `recovery_mark`), and a repeat under the same key writes both. The web page ends a
   write Dispatch refused `503 BODY_TOO_SLOW`, since the same send over the same link meets the
-  same bound, and sends a write refused `503 BODY_STALLED` again.
+  same bound, and sends a write refused `503 BODY_STALLED` again. It also sends a status change
+  answered with `unwritten` once more under the same key and says what a repeat still did not
+  write.
 time: 2026-11-29T18:06:16Z
 custom:
     Issue: INFRA-6200

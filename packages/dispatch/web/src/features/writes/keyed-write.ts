@@ -451,17 +451,16 @@ export async function writeUnderKey<T>(
   const stopListening = onReachable((how, route) => {
     if (ownRoute(how, route)) regained = true;
   });
-  const sendOnce = async (initialCarried: WriteMethod | null): Promise<T | null> => {
+  const untilDecided = async (): Promise<T | null> => {
     let backoff = FIRST_BACKOFF_MS;
     // Whether an attempt went out that the page has no answer to, or one that can come after
     // Dispatch acted on it (a 5xx or a 408, `mayHaveReachedServer`): a resent `DELETE` then finds
     // the thing already gone, and a refusal after it, or after an earlier try that sent under the
-    // key (`initialCarried`), says nothing of that attempt (`refusedByDispatch`).
+    // key (`carried`), says nothing of that attempt (`refusedByDispatch`).
     let unanswered = false;
     // Whether the last attempt was answered `401` although the sign-in check, read again, still
     // named the person: a second such answer is Dispatch's refusal, not a lapse.
     let unauthorizedWhileSignedIn = false;
-    regained = false;
     for (;;) {
       // Dispatch keeps a key a day from its first request: once it has forgotten a key something
       // has already gone out under, another request under it would be a second write of the
@@ -484,11 +483,11 @@ export async function writeUnderKey<T>(
           backoff = FIRST_BACKOFF_MS;
         }
         const wait = retryAfter(error, backoff);
-        if (wait === undefined) throw endingAfter(error, unanswered || initialCarried !== null);
+        if (wait === undefined) throw endingAfter(error, unanswered || carried !== null);
         if (isUnauthorized(error)) {
           const stillSignedIn = (await unauthorized?.()) === true;
           if (stillSignedIn && unauthorizedWhileSignedIn) {
-            throw endingAfter(error, unanswered || initialCarried !== null);
+            throw endingAfter(error, unanswered || carried !== null);
           }
           unauthorizedWhileSignedIn = stillSignedIn;
         } else {
@@ -502,11 +501,11 @@ export async function writeUnderKey<T>(
     }
   };
   try {
-    const answer = await sendOnce(carried);
+    const answer = await untilDecided();
     if (answer === null || repeatOnce?.(answer) !== true) return answer;
     if (signal?.aborted === true) return answer;
     try {
-      return (await sendOnce(first?.method ?? underKey)) ?? answer;
+      return (await untilDecided()) ?? answer;
     } catch (error) {
       if (error instanceof OneRequestPerWriteError) throw error;
       return answer;

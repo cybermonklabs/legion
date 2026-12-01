@@ -1,8 +1,8 @@
 import { expect, jest, test } from "bun:test";
-import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
+import { IDEMPOTENCY_KEY_COMMITTED, IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
 import { settle } from "../../__tests__/fake-clock";
 import { keyMinted } from "../../__tests__/kept-sends-harness";
-import { ApiError, NetworkError, type WriteMethod } from "../../api/client";
+import { ApiError, NetworkError, type WriteMethod, type WriteRequest } from "../../api/client";
 import {
   keyExpired,
   keySpent,
@@ -342,45 +342,45 @@ test("each kind of stopped write's sentence, and each Retry's promise, reads as 
 
 // `repeatOnce` sends the same request once more under the same key when a 2xx answer asks for it,
 // and resolves with the repeat's answer without sending a third time.
+const statusChangeSent: WriteRequest = {
+  body: { status: "done" },
+  method: "POST",
+  path: "/api/v1/issues/CORE-1/status-change",
+};
+const hasUnwritten = (answer: { unwritten?: readonly string[] }): boolean =>
+  (answer.unwritten?.length ?? 0) > 0;
+
 test("repeatOnce sends the same request once more under the same key and returns the repeat's answer", async () => {
   const key = keyMinted(Date.now());
   const keys: string[] = [];
   let attempts = 0;
-  const first = await writeUnderKey(
+  const answered = await writeUnderKey(
     (bounds) => {
       attempts += 1;
       keys.push(bounds.key);
-      bounds.sent?.({
-        body: { status: "done" },
-        method: "POST",
-        path: "/api/v1/issues/CORE-1/status-change",
-      });
+      bounds.sent?.(statusChangeSent);
       return Promise.resolve({
         attempt: attempts,
         unwritten: attempts === 1 ? ["comment"] : undefined,
       });
     },
     key,
-    { carried: null, repeatOnce: (answer) => (answer.unwritten?.length ?? 0) > 0 }
+    { carried: null, repeatOnce: hasUnwritten }
   );
   expect(attempts).toBe(2);
   expect(keys).toEqual([key, key]);
-  expect(first).toEqual({ attempt: 2, unwritten: undefined });
+  expect(answered).toEqual({ attempt: 2, unwritten: undefined });
 
   // Still asking to repeat on the second answer sends no third request.
   let cappedAttempts = 0;
   const capped = await writeUnderKey(
     (bounds) => {
       cappedAttempts += 1;
-      bounds.sent?.({
-        body: { status: "done" },
-        method: "POST",
-        path: "/api/v1/issues/CORE-1/status-change",
-      });
+      bounds.sent?.(statusChangeSent);
       return Promise.resolve({ attempt: cappedAttempts, unwritten: ["comment"] });
     },
     key,
-    { carried: null, repeatOnce: (answer) => answer.unwritten.length > 0 }
+    { carried: null, repeatOnce: hasUnwritten }
   );
   expect(cappedAttempts).toBe(2);
   expect(capped).toEqual({ attempt: 2, unwritten: ["comment"] });
@@ -388,7 +388,7 @@ test("repeatOnce sends the same request once more under the same key and returns
 
 // A repeat that ends without a 2xx (refused, stopped by signal, or answered KEY_COMMITTED) leaves
 // the first 2xx answer standing, since its steps already committed.
-test("repeatOnce for an unwritten answer resolves with the first answer when the repeat is refused or stopped", async () => {
+test("repeatOnce for an unwritten answer resolves with the first answer when the repeat is refused, stopped, or answered KEY_COMMITTED", async () => {
   const key = keyMinted(Date.now());
   const first = { status: "done", unwritten: ["comment", "recovery_mark"] };
 
@@ -397,19 +397,32 @@ test("repeatOnce for an unwritten answer resolves with the first answer when the
   const afterRefusal = await writeUnderKey(
     (bounds) => {
       refusedAttempts += 1;
-      bounds.sent?.({
-        body: { status: "done" },
-        method: "POST",
-        path: "/api/v1/issues/CORE-1/status-change",
-      });
+      bounds.sent?.(statusChangeSent);
       if (refusedAttempts === 1) return Promise.resolve(first);
       return Promise.reject(new ApiError(422, { code: "KEY_REUSED", error: "reused" }));
     },
     key,
-    { carried: null, repeatOnce: (answer) => answer.unwritten.length > 0 }
+    { carried: null, repeatOnce: hasUnwritten }
   );
   expect(refusedAttempts).toBe(2);
   expect(afterRefusal).toEqual(first);
+
+  // Repeat answered 409 KEY_COMMITTED (unanswered landing): first answer stands.
+  let committedAttempts = 0;
+  const afterCommitted = await writeUnderKey(
+    (bounds) => {
+      committedAttempts += 1;
+      bounds.sent?.(statusChangeSent);
+      if (committedAttempts === 1) return Promise.resolve(first);
+      return Promise.reject(
+        new ApiError(409, { code: IDEMPOTENCY_KEY_COMMITTED, error: "committed" })
+      );
+    },
+    key,
+    { carried: null, repeatOnce: hasUnwritten }
+  );
+  expect(committedAttempts).toBe(2);
+  expect(afterCommitted).toEqual(first);
 
   // Repeat stopped by the signal while waiting to retry a transient 503: first answer stands.
   jest.useFakeTimers();
@@ -419,16 +432,12 @@ test("repeatOnce for an unwritten answer resolves with the first answer when the
     const pending = writeUnderKey(
       (bounds) => {
         stoppedAttempts += 1;
-        bounds.sent?.({
-          body: { status: "done" },
-          method: "POST",
-          path: "/api/v1/issues/CORE-1/status-change",
-        });
+        bounds.sent?.(statusChangeSent);
         if (stoppedAttempts === 1) return Promise.resolve(first);
         return Promise.reject(new ApiError(503, { code: "SERVICE_BUSY", error: "busy" }));
       },
       key,
-      { carried: null, repeatOnce: (answer) => answer.unwritten.length > 0, signal: stop.signal }
+      { carried: null, repeatOnce: hasUnwritten, signal: stop.signal }
     );
     await settle();
     expect(stoppedAttempts).toBe(2);

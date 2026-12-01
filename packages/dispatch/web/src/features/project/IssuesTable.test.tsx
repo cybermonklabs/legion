@@ -6309,7 +6309,14 @@ function rewrite(rows: IssueSummary[], key: string, fields: Partial<IssueSummary
  * CORE-3"`, `"status-change CORE-2"`, `"create CORE-10"`) is refused. Lists each write in the order
  * the page sent it, as `answerEpicWrites` does.
  */
-function answerOnRows(rows: IssueSummary[], refusedOnce: readonly string[] = []): EpicWrite[] {
+function answerOnRows(
+  rows: IssueSummary[],
+  refusedOnce: readonly string[] = [],
+  options?: {
+    readonly onStatusChangeWriteKey?: (key: string) => void;
+    readonly statusChangeUnwritten?: readonly ("comment" | "recovery_mark")[];
+  }
+): EpicWrite[] {
   const sent: EpicWrite[] = [];
   answerMergeReasons(sent);
   const refusing = new Set(refusedOnce);
@@ -6317,16 +6324,23 @@ function answerOnRows(rows: IssueSummary[], refusedOnce: readonly string[] = [])
     if (refusing.delete(write))
       throw new ApiError(400, { code: "REFUSED_ONCE", error: `${write} refused once` });
   };
-  answerStatusChanges().mockImplementation(async (key, input) => {
+  answerStatusChanges().mockImplementation(async (key, input, bounds) => {
     sent.push(["status-change", key, input]);
     const row = rows.find((candidate) => candidate.key === key);
     const now = epicIssue(key, row?.title ?? `Work ${key}`, row?.status ?? "triage");
     const entry = { key, parent: null, previous_last_seq: now.last_seq, status: "in_progress" };
     if (input.dry_run) return { changed: [entry], issue: now };
+    options?.onStatusChangeWriteKey?.(bounds.key);
     refuse(`status-change ${key}`);
     rewrite(rows, key, { status: "in_progress" });
     const moved: Issue = { ...now, closed_at: null, status: "in_progress" };
-    return { changed: [{ ...entry, issue: moved }], issue: moved };
+    return {
+      changed: [{ ...entry, issue: moved }],
+      issue: moved,
+      ...(options?.statusChangeUnwritten === undefined
+        ? {}
+        : { unwritten: [...options.statusChangeUnwritten] }),
+    };
   });
   answerIssuePatches().mockImplementation(async (key, input) => {
     sent.push(["PATCH", key, input]);
@@ -6425,33 +6439,27 @@ test("Finish of a merge whose move of its target into work was refused asks agai
 test("move into work answered with unwritten repeats once under the same key and reports any part still unwritten", async () => {
   const user = userEvent.setup();
   const rows = mergeRows("backlog");
-  const sent = answerOnRows(rows);
   const keys: string[] = [];
-  let statusChangeWrites = 0;
-  answerStatusChanges().mockImplementation(async (key, input, bounds) => {
-    sent.push(["status-change", key, input]);
-    const row = rows.find((candidate) => candidate.key === key);
-    const now = epicIssue(key, row?.title ?? `Work ${key}`, row?.status ?? "triage");
-    const entry = { key, parent: null, previous_last_seq: now.last_seq, status: "in_progress" };
-    if (input.dry_run) return { changed: [entry], issue: now };
-    keys.push(bounds.key);
-    statusChangeWrites += 1;
-    rewrite(rows, key, { status: "in_progress" });
-    const moved: Issue = { ...now, closed_at: null, status: "in_progress" };
-    return {
-      changed: [{ ...entry, issue: moved }],
-      issue: moved,
-      unwritten: ["comment", "recovery_mark"],
-    };
+  const sent = answerOnRows(rows, [], {
+    onStatusChangeWriteKey: (key) => keys.push(key),
+    statusChangeUnwritten: ["comment", "recovery_mark"],
   });
   table(rows, "?group=epic");
   await mergeInto(user, "CORE-1", "Target");
   const asked = await screen.findByRole("dialog", { name: "Move CORE-2 into work too?" });
   await user.click(within(asked).getByRole("button", { name: "Move into work too" }));
   await noticeOnceDone(
-    "Merged “Source” into “Target”. The status change of CORE-2 landed, but Dispatch did not write the comment on CORE-2 or the mark that records the change as finished."
+    "Merged “Source” into “Target”. CORE-2's status change was saved, but Dispatch did not post its comment on CORE-2 that lists the issues the change moved or record that the change finished."
   );
-  expect(statusChangeWrites).toBe(2);
+  expect(
+    sent.filter(
+      ([route, , input]) =>
+        route === "status-change" &&
+        typeof input === "object" &&
+        input !== null &&
+        Reflect.get(input, "dry_run") !== true
+    )
+  ).toHaveLength(2);
   expect(keys[0]).toBeString();
   expect(keys[1]).toBe(keys[0]);
 });

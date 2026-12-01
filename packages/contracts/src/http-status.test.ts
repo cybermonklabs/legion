@@ -6,6 +6,8 @@ import {
   IDEMPOTENCY_KEY_REUSED,
   pageRetriesUnderKey,
   retriesUnderKey,
+  statusChangeHasUnwritten,
+  unwrittenPartsText,
 } from "./dispatch-api-limits";
 import { mayHaveReachedServer, outage, retryAfterMs } from "./http-status";
 
@@ -84,4 +86,29 @@ test("Retry-After is read as delay-seconds or as the time left until its date", 
   expect(asked("soon")).toBe(0);
   expect(asked("-5")).toBe(0);
   expect(asked()).toBe(0);
+});
+
+// `statusChangeHasUnwritten` triggers one repeat under the same key when Dispatch's 2xx answer
+// names any unwritten finish part, and `unwrittenPartsText` names each part in plain words.
+test("statusChangeHasUnwritten reads only an object whose unwritten list is non-empty", () => {
+  expect(statusChangeHasUnwritten({ unwritten: ["comment"] })).toBe(true);
+  expect(statusChangeHasUnwritten({ unwritten: ["comment", "recovery_mark"] })).toBe(true);
+  expect(statusChangeHasUnwritten({ unwritten: [] })).toBe(false);
+  expect(statusChangeHasUnwritten({ unwritten: undefined })).toBe(false);
+  expect(statusChangeHasUnwritten({})).toBe(false);
+  expect(statusChangeHasUnwritten(null)).toBe(false);
+  expect(statusChangeHasUnwritten(undefined)).toBe(false);
+  expect(statusChangeHasUnwritten("unwritten")).toBe(false);
+});
+
+test("unwrittenPartsText names each unwritten finish part in plain words", () => {
+  expect(unwrittenPartsText("CORE-2", undefined)).toBeUndefined();
+  expect(unwrittenPartsText("CORE-2", [])).toBeUndefined();
+  expect(unwrittenPartsText("CORE-2", ["comment"])).toBe(
+    "post its comment on CORE-2 that lists the issues the change moved"
+  );
+  expect(unwrittenPartsText("CORE-2", ["recovery_mark"])).toBe("record that the change finished");
+  expect(unwrittenPartsText("CORE-2", ["comment", "recovery_mark"])).toBe(
+    "post its comment on CORE-2 that lists the issues the change moved or record that the change finished"
+  );
 });

@@ -1,8 +1,9 @@
-import type {
-  ISSUE_STATUS_OPTIONS,
-  IssueDetails,
-  StatusChangeAnswer,
-  StatusChangeEntry,
+import {
+  type ISSUE_STATUS_OPTIONS,
+  type IssueDetails,
+  type StatusChangeAnswer,
+  type StatusChangeEntry,
+  unwrittenPartsText,
 } from "@legion/contracts";
 import {
   type DispatchClient,
@@ -15,23 +16,6 @@ import { type ClosingNote, closeAccount, refusalWithCode, withAccount } from "./
 import { notSubscribed } from "./results";
 
 type IssueStatusOption = (typeof ISSUE_STATUS_OPTIONS)[number];
-type StatusChangeUnwrittenPart = NonNullable<StatusChangeAnswer["unwritten"]>[number];
-
-/** One plain-words line naming each part of `key`'s status-change finish that Dispatch still did
- *  not write after the repeat. */
-function unwrittenStatusChangeLine(
-  key: string,
-  parts: readonly StatusChangeUnwrittenPart[]
-): string {
-  const descriptions: string[] = [];
-  if (parts.includes("comment")) {
-    descriptions.push(`the comment on ${key}`);
-  }
-  if (parts.includes("recovery_mark")) {
-    descriptions.push("the mark that records the change as finished");
-  }
-  return `The status changes above stand, but Dispatch did not write ${descriptions.join(" or ")}.`;
-}
 
 /** An issue as a read before a status change found it: its status, and its parent. */
 interface IssueBefore {
@@ -146,8 +130,9 @@ export async function statusChangeCommand(
   if (!changed.some((entry) => entry.key === before.key))
     lines.push(namedLine(answer.issue.status));
   const unwritten = answer.unwritten ?? [];
-  if (unwritten.length > 0) {
-    lines.push(unwrittenStatusChangeLine(before.key, unwritten));
+  const missing = unwrittenPartsText(before.key, unwritten);
+  if (missing !== undefined) {
+    lines.push(`The status changes above were saved, but Dispatch did not ${missing}.`);
   }
   return {
     text: lines.join("\n"),

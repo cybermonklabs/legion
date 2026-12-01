@@ -339,7 +339,7 @@ func (b *deadlinedBody) Read(p []byte) (int, error) {
 		switch {
 		case b.atCeiling && b.ceilingIsBound:
 			b.cut = errorf(apicode.BodyTooSlow,
-				"the request's body had not arrived whole by the caller's write-request bound, %s after the request arrived, which is the longest the server reads a write's body for; send it over a faster link, or in smaller writes, and retry", docs.WriteRequestBound)
+				"the request's body had not arrived whole %s after the request arrived, which is the longest the server reads a write's body for; send it over a faster link, or in smaller writes, and retry", docs.WriteRequestBound)
 		case b.atCeiling:
 			b.cut = errorf(apicode.BodyTooSlow,
 				"the request's body had not arrived whole %s after the server began reading it, which is the longest the server reads a body for; send it over a faster link, or in smaller writes, and retry", b.whole)

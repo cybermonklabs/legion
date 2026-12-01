@@ -1,3 +1,4 @@
+import { statusChangeHasUnwritten } from "@legion/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -28,7 +29,6 @@ import {
   dryRunStatusChange,
   isParentStatusConflict,
   optionInput,
-  statusChangeHasUnwritten,
   unwrittenStatusChangeNote,
 } from "../issue/parent-status/useParentStatusMove";
 import { retriesUnderItsKey, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -383,7 +383,6 @@ export function useIssueTableActions({
     // never a later press of the reader's.
     const endHold = holdHandOff(press);
     actionPress.current = press;
-    actionUnwritten.current = [];
     setBusy(true);
     setNotice(undefined);
     setMoved(new Set());
@@ -401,24 +400,26 @@ export function useIssueTableActions({
       )
         mayHaveChanged = true;
     });
+    const withUnwritten = (text: string): string => {
+      const note = actionUnwritten.current.join(" ");
+      return note === "" ? text : `${text} ${note}`;
+    };
     try {
       const changed = await action();
-      const unwritten = actionUnwritten.current.join(" ");
       if (changed !== undefined) {
         mayHaveChanged = true;
         answered = true;
-        setNotice({ kind: "success", text: unwritten === "" ? said : `${said} ${unwritten}` });
+        setNotice({ kind: "success", text: withUnwritten(said) });
         setMoved(new Set(changed));
-      } else if (unwritten !== "") {
-        setNotice({ kind: "error", text: unwritten });
+      } else if (actionUnwritten.current.length > 0) {
+        setNotice({ kind: "error", text: actionUnwritten.current.join(" ") });
       }
     } catch (error) {
       if (error instanceof ApiError && error.code === "POSSIBLE_DUPLICATE" && duplicate)
         duplicate(error);
       else {
         const reason = error instanceof Error ? error.message : String(error);
-        const unwritten = actionUnwritten.current.join(" ");
-        setNotice({ kind: "error", text: unwritten === "" ? reason : `${reason} ${unwritten}` });
+        setNotice({ kind: "error", text: withUnwritten(reason) });
       }
     } finally {
       actionUnwritten.current = [];

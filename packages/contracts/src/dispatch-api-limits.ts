@@ -3,9 +3,10 @@
  * clients refuse on, and `scripts/gen-go.ts` emits into Go, so each is one literal rather than a
  * server string and a client pattern that can drift apart. It imports only `http-status.ts`, which
  * imports nothing, so every other module of the contract - and `dispatch-tools.ts`, whose tool
- * schemas take the same caps - can read it.
+ * schemas take the same caps - can read it (with type-only imports erased at build).
  */
 
+import type { StatusChangeAnswer } from "./dispatch-api.generated";
 import { outage } from "./http-status";
 
 /** Maximum entries in an issue's blocked_by input, before duplicate keys are removed. */
@@ -475,6 +476,41 @@ export const DISPATCH_BODY_TOO_SLOW = "BODY_TOO_SLOW";
  */
 export function pageRetriesUnderKey(status: number, code: string | undefined): boolean {
   return retriesUnderKey(status, code) && !(status === 503 && code === DISPATCH_BODY_TOO_SLOW);
+}
+
+/** One part of a status change's finish that Dispatch left unwritten after a bound ended it. */
+export type StatusChangeUnwrittenPart = NonNullable<StatusChangeAnswer["unwritten"]>[number];
+
+/**
+ * Whether a `POST /api/v1/issues/{key}/status-change` 2xx answer names any unwritten finish part,
+ * so the client sends the same request once more under the same key (`repeatOnce` on the page,
+ * `changeIssueStatus` in the CLI). Accepts `unknown` so a resumed write in the page's store can
+ * pass its answer straight through without a cast.
+ */
+export function statusChangeHasUnwritten(answer: unknown): boolean {
+  if (typeof answer !== "object" || answer === null) return false;
+  const unwritten: unknown = Reflect.get(answer, "unwritten");
+  return Array.isArray(unwritten) && unwritten.length > 0;
+}
+
+/**
+ * Plain-words list of the parts of `key`'s status-change finish that Dispatch did not write,
+ * joined with `" or "` to follow `"Dispatch did not "`, or `undefined` when `parts` is empty or
+ * omitted. Both parts stay named so the person knows which part was not written.
+ */
+export function unwrittenPartsText(
+  key: string,
+  parts: readonly StatusChangeUnwrittenPart[] | undefined
+): string | undefined {
+  if (parts === undefined || parts.length === 0) return undefined;
+  const descriptions: string[] = [];
+  if (parts.includes("comment")) {
+    descriptions.push(`post its comment on ${key} that lists the issues the change moved`);
+  }
+  if (parts.includes("recovery_mark")) {
+    descriptions.push("record that the change finished");
+  }
+  return descriptions.join(" or ");
 }
 
 /**

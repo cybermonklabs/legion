@@ -2262,7 +2262,10 @@ and with `--include-parent` alone it reads each issue above the issue, one paren
 prints one line for each changed issue, in the order the steps ran: `KEY: status a -> b`, or
 `KEY: unlinked from P`. The issue the call names always gets a line, which carries the posted
 reason's message where there is one: in the order of the steps where the call changed it, and last
-where the call left its status as it was. A refusal names the issues the steps before it changed.
+where the call left its status as it was. When the answer names `unwritten` finish parts, the
+command sends the same request once more under the same key, and if the repeat still leaves any
+unwritten it prints a final line naming what Dispatch did not write and lists them in
+`details.unwritten`. A refusal names the issues the steps before it changed.
 A build older than the route answers no route: the
 write asks again as every write does, then the command refuses naming the route and sends no
 PATCH, since a PATCH would write the status without the option. The CLI's `--dry-run` prints the

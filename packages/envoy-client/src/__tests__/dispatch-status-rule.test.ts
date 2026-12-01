@@ -180,6 +180,7 @@ let listing: readonly Row[] = ACME;
 /** What the status change route answers next, a sequence of answers in order, or no route, as a
  *  build older than it does. */
 let statusChange: Answer | readonly Answer[] | "no route" = changed;
+/** What a PATCH answers next: the issue, or a refusal. */
 let patchAnswer: Answer | undefined;
 /** What a create answers next. */
 let createAnswer: Answer | undefined;
@@ -684,7 +685,7 @@ describe("dispatch issue-update with an option of the status change", () => {
     const base = movedTo(dryRun, "backlog");
     statusChange = [
       { status: base.status, body: { ...base.body, unwritten: ["comment", "recovery_mark"] } },
-      { status: base.status, body: { ...base.body, unwritten: ["comment", "recovery_mark"] } },
+      { status: base.status, body: { ...base.body, unwritten: ["comment"] } },
     ];
     const { code, stdout } = await run([
       "issue-update",
@@ -696,17 +697,17 @@ describe("dispatch issue-update with an option of the status change", () => {
     ]);
 
     expect(code).toBe(0);
-    expect(
-      requests.filter(
-        (each) => each.method === "POST" && each.path === "/api/v1/issues/ACME-4/status-change"
-      )
-    ).toHaveLength(2);
+    expect(made()).toEqual([
+      "GET /api/v1/issues/ACME-4",
+      "GET /api/v1/issues",
+      ...Array(2).fill("POST /api/v1/issues/ACME-4/status-change"),
+    ]);
     expect(stdout).toBe(
       [
         "ACME-6: status in_progress -> backlog",
         "ACME-5: status todo -> backlog",
         "ACME-4: status in_progress -> backlog",
-        "The status changes above stand, but Dispatch did not write the comment on ACME-4 or the mark that records the change as finished.",
+        "The status changes above were saved, but Dispatch did not post its comment on ACME-4 that lists the issues the change moved.",
         "",
       ].join("\n")
     );

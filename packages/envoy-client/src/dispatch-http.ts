@@ -118,6 +118,7 @@ import {
   retryNoRoute,
   type Sleep,
   sleep,
+  statusChangeHasUnwritten,
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
@@ -2200,7 +2201,7 @@ export class DispatchClient {
         statusChangeNoRouteRefusal(this.#baseUrl, route)
       );
     }
-    if ((answer.unwritten?.length ?? 0) === 0) return answer;
+    if (!statusChangeHasUnwritten(answer)) return answer;
     try {
       return await send();
     } catch {

@@ -1,4 +1,4 @@
-import { DISPATCH_LOGIN_CHANGED } from "@legion/contracts";
+import { DISPATCH_LOGIN_CHANGED, statusChangeHasUnwritten } from "@legion/contracts";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useRef, useSyncExternalStore } from "react";
 
@@ -1139,7 +1139,10 @@ export class Writes {
       outdated: false,
       press: undefined,
       request,
-      repeatOnce: undefined,
+      repeatOnce:
+        request !== null && request.method === "POST" && request.path.endsWith("/status-change")
+          ? statusChangeHasUnwritten
+          : undefined,
       stop: new AbortController(),
       turn: undefined,
       unkept: false,

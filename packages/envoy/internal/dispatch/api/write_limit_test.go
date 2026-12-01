@@ -189,7 +189,7 @@ func TestABodyStillArrivingAtTheWriteRequestBoundIsAnsweredBodyTooSlow(t *testin
 		t.Fatalf("an edit whose body was still arriving at its write-request bound was answered %d %s, want 503 %s: %s",
 			got.response.StatusCode, code, apicode.BodyTooSlow.V1Name(), answer)
 	}
-	if !strings.Contains(answer, "write-request bound") {
+	if !strings.Contains(answer, "after the request arrived") {
 		t.Fatalf("the refusal of a body its write-request bound cut names another deadline: %s", answer)
 	}
 	if elapsed < left {
@@ -310,7 +310,7 @@ func TestAtTheDeployedBoundsABodysIdleDeadlineFollowsItsBytesUnderTheWriteReques
 		t.Cleanup(func() { served.drainReadLimit = 0 })
 		writer, body, sent := serve(t)
 		if answer := writer.Body.String(); writer.Code != http.StatusServiceUnavailable || refusalCode(writer.Body.Bytes()) != apicode.BodyTooSlow.V1Name() ||
-			!strings.Contains(answer, "write-request bound") || !strings.Contains(answer, docs.WriteRequestBound.String()) {
+			!strings.Contains(answer, "after the request arrived") || !strings.Contains(answer, docs.WriteRequestBound.String()) {
 			t.Errorf("a message whose body stopped arriving under an idle deadline past the ceiling was answered %d %s, want 503 %s naming the caller's %s write-request bound",
 				writer.Code, answer, apicode.BodyTooSlow.V1Name(), docs.WriteRequestBound)
 		}
@@ -472,7 +472,7 @@ func TestABodyCutByADeadlineNamesWhichOfTheTwoEndedIt(t *testing.T) {
 			if refusal.code != cut.code || refusal.code.Status() != http.StatusServiceUnavailable {
 				t.Fatalf("the refusal is %s (%q), want %s at 503", refusal.code, refusal.message, cut.code)
 			}
-			if !strings.Contains(refusal.message, cut.names) || strings.Contains(refusal.message, "write-request bound") != cut.byBound {
+			if !strings.Contains(refusal.message, cut.names) || strings.Contains(refusal.message, "after the request arrived") != cut.byBound {
 				t.Fatalf("the refusal says %q, want it to name %s and the caller's write-request bound only where that bound cut the body (%t)", refusal.message, cut.names, cut.byBound)
 			}
 			if len(set.computed) != 1 {

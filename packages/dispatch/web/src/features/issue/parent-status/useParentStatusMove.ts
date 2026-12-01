@@ -1,3 +1,8 @@
+import {
+  type StatusChangeUnwrittenPart,
+  statusChangeHasUnwritten,
+  unwrittenPartsText,
+} from "@legion/contracts";
 import type { ISSUE_STATUS_OPTIONS } from "@legion/contracts/dispatch-tools";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -39,31 +44,15 @@ export function isParentStatusConflict(error: unknown): error is ApiError {
  *  parents into work. */
 export type ParentStatusOption = (typeof ISSUE_STATUS_OPTIONS)[number];
 
-/** One part of a status change's finish that Dispatch left unwritten after a bound ended it. */
-export type StatusChangeUnwrittenPart = NonNullable<StatusChangeAnswer["unwritten"]>[number];
-
-/** Whether Dispatch's `StatusChangeAnswer` still names any unwritten finish part, so the write
- *  store sends the same request once more under the same key (`WriteSpec.repeatOnce`). */
-export function statusChangeHasUnwritten(answer: StatusChangeAnswer): boolean {
-  return (answer.unwritten?.length ?? 0) > 0;
-}
-
 /** Plain-words account of the parts of a status change of `key` that Dispatch still did not write
  *  after the repeat, or `undefined` when every part was written. */
 export function unwrittenStatusChangeNote(
   key: string,
   parts: readonly StatusChangeUnwrittenPart[] | undefined
 ): string | undefined {
-  if (parts === undefined || parts.length === 0) return undefined;
-  const descriptions: string[] = [];
-  if (parts.includes("comment")) {
-    descriptions.push(`the comment on ${key}`);
-  }
-  if (parts.includes("recovery_mark")) {
-    descriptions.push("the mark that records the change as finished");
-  }
-  if (descriptions.length === 0) return undefined;
-  return `The status change of ${key} landed, but Dispatch did not write ${descriptions.join(" or ")}.`;
+  const what = unwrittenPartsText(key, parts);
+  if (what === undefined) return undefined;
+  return `${key}'s status change was saved, but Dispatch did not ${what}.`;
 }
 
 /** Whether the issue page knows `issue` has a parent or an open child: only then can the rule
