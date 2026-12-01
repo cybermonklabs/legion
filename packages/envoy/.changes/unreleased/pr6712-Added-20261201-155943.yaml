@@ -48,4 +48,4 @@ body: |-
   pass's listing.
 time: 2026-12-01T15:59:43Z
 custom:
-    Issue: ci-results-reads
+    Issue: pr6712
