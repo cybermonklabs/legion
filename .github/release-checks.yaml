@@ -39,7 +39,19 @@ checks:
     job: claude_envoy_names
     step: ./.github/actions/private-names-release-notes
     artifact: the changelog entries claude_envoy_build rendered and uploaded as claude-envoy-notes, scanned for private names
-  - workflow: .github/workflows/release-notes-names.yaml
-    job: names
+  - workflow: .github/workflows/release.yaml
+    job: legion_names
     step: ./.github/actions/private-names-release-notes
-    artifact: the changelog entries the calling build job rendered and uploaded as the artifact its `artifact` input names, scanned for private names
+    artifact: the changelog entries legion_build rendered and uploaded as legion-notes, scanned for private names
+  - workflow: .github/workflows/release.yaml
+    job: pi_envoy_names
+    step: ./.github/actions/private-names-release-notes
+    artifact: the changelog entries pi_envoy_build rendered and uploaded as pi-envoy-notes, scanned for private names
+  - workflow: .github/workflows/release.yaml
+    job: pi_legion_names
+    step: ./.github/actions/private-names-release-notes
+    artifact: the changelog entries pi_legion_build rendered and uploaded as pi-legion-notes, scanned for private names
+  - workflow: .github/workflows/release-envoy-listener.yaml
+    job: release_names
+    step: ./.github/actions/private-names-release-notes
+    artifact: the changelog entries release_build rendered and uploaded as envoy-release-notes, scanned for private names
