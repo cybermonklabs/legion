@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -30,29 +31,57 @@ import (
 //     PATCH): the issue's owner lock, then the ask's row written withdrawn, the ask.resolved, and
 //     the withdrawal's facts under it, which come before the issue.closed;
 //   - the reopen of that issue (prepareRestoration, which queues the restore of the withdrawn
-//     ask's row, and recordRestoredAsksTx, which queues its ask.opened and the restoration's
-//     facts under it): the issue's owner lock, the ask's row written open, the ask.opened, and
-//     those facts;
+//     ask's row, and queueRestoredAskEvents, through recordRestoredAsksTx, which queues its
+//     ask.opened and the restoration's facts under it): the issue's owner lock, the ask's row
+//     written open, the ask.opened, and those facts;
+//   - the delete of an issue's document that holds an open block ask (deleteArtifactAs, through
+//     DELETE /api/v1/artifacts/{id}, and withdrawDocumentAsks): the issue's owner lock, then the
+//     document's room lock (docs.LockDocumentRoom), then in the write phase the ask's row written
+//     document_deleted, the ask.resolved, the withdrawal's facts under it, and the document's
+//     deleted mark (before artifact.removed);
+//   - the restore of that document on an open issue (restoreArtifact, through
+//     POST /api/v1/artifacts/{id}/restores, restoreDocumentAsks and queueRestoredAskEvents): the
+//     issue's owner lock, then the document's room lock (taken by WriteDocumentAskStates before
+//     restoreArtifact re-enters it), then in the write phase the document's cleared deleted mark,
+//     the ask's row written open, the ask.opened, and the restoration's facts under it (before
+//     artifact.restored);
+//   - the restore of a document of a closed issue whose delete rewrote its close-withdrawn ask to
+//     document_deleted (restoreArtifact and restoreDocumentAsks's closed branch): the issue's owner
+//     lock, then the document's room lock (taken by WriteDocumentAskStates), then in the write
+//     phase the document's cleared deleted mark, the ask's row written withdrawn again, the quiet
+//     ask.resolved, and the withdrawal's facts under it (before artifact.restored);
 //
 // The ask's row is the row its node projects (asks.node_kind), and none of these paths writes
 // that node, so no node step orders the row; the answerer, whose node an answer writes, is the far
 // end of a tuple, which no row names. No path locks the ask's row before it writes it: every
 // writer of an ask takes its owner's lock first, under which the row is read plainly. Each run
-// answers or closes something of its own, made just before it through the rig's own server; the
-// answer is a person's no write has recorded, whose node is held as a row another transaction
-// inserted and has not committed. Every other write of a step is the path's first of its table,
-// held as that table.
+// answers, closes, deletes or restores something of its own, made just before it through the rig's
+// own server; the answer is a person's no write has recorded, whose node is held as a row another
+// transaction inserted and has not committed. A document's deleted mark is held as the document's
+// row (for no key update), since its update runs in the same batch as an event append. Every other
+// write of a step is the path's first of its table, held as that table.
 func TestEveryAskTransitionTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	rig := newStoreWriterRig(t)
-	for _, writer := range []storeWriter{rig.askAnswer(), rig.issueCloseWithdrawing(), rig.issueReopenRestoring()} {
+	for _, writer := range []storeWriter{
+		rig.askAnswer(),
+		rig.issueCloseWithdrawing(),
+		rig.issueReopenRestoring(),
+		rig.documentDeleteWithdrawing(),
+		rig.documentRestoreReopening(),
+		rig.closedIssueDocumentRestoreRewriting(),
+	} {
 		t.Run(writer.name, func(t *testing.T) {
 			requireTheWrittenOrderAdmits(t, writer)
 			requireEachStepIsWaitedAtInTurn(t, ctx, rig, writer)
 		})
 	}
 }
+
+// documentRoomLockStatement is the statement docs.LockDocumentRoom runs to take a document's room
+// advisory lock.
+const documentRoomLockStatement = "select pg_advisory_xact_lock(hashtext($1))"
 
 // settledRowStatement is the head of the write of an ask's row the settle queues (asks.Settled's
 // Queue).
@@ -171,17 +200,18 @@ func (r *storeWriterRig) issueCloseWithdrawing() storeWriter {
 	}
 }
 
-// issueReopenRestoring is the reopen of an issue whose close withdrew its ask (prepareRestoration
-// and recordRestoredAsksTx), through the issue's PATCH. It takes the issue's owner lock, reads
-// the withdrawn asks under it, and queues each one's restore (docs.WriteRestoredAsks, through
-// asks.PlanSettle), which writes the ask's row, then its parts, ask.opened and the restoration's
-// facts under it; once it has written the issue's row, its write phase runs them in that order,
-// before the issue.updated. The ask.opened's append writes the issue's row a second time
-// (projectKeyShare). Each run reopens an issue of its own, closed just before it.
+// issueReopenRestoring is the reopen of an issue whose close withdrew its ask (prepareRestoration,
+// recordRestoredAsksTx and queueRestoredAskEvents), through the issue's PATCH. It takes the
+// issue's owner lock, reads the withdrawn asks under it, and queues each one's restore
+// (docs.WriteRestoredAsks, through asks.PlanSettle), which writes the ask's row, then its parts,
+// ask.opened and the restoration's facts under it (queueRestoredAskEvents); once it has written the
+// issue's row, its write phase runs them in that order, before the issue.updated. The ask.opened's
+// append writes the issue's row a second time (projectKeyShare). Each run reopens an issue of its
+// own, closed just before it.
 func (r *storeWriterRig) issueReopenRestoring() storeWriter {
 	var issue string
 	return storeWriter{
-		name: "recordRestoredAsksTx reopening", projectKeyShare: true,
+		name: "queueRestoredAskEvents reopening", projectKeyShare: true,
 		steps: patchIssueSteps(&issue),
 		ready: func(t *testing.T, _ context.Context) storeWriterRun {
 			issue = r.plainIssueWithAsk(t)
@@ -192,6 +222,153 @@ func (r *storeWriterRig) issueReopenRestoring() storeWriter {
 			return storeWriterRun{write: func() error {
 				return statusOrError(dispatchRequest(t, r.call, http.MethodPatch, "/api/v1/issues/"+reopening,
 					map[string]any{"status": "todo"}, "alice"), http.StatusOK)
+			}}
+		},
+	}
+}
+
+// runDocumentRoomLockStep is the document's room lock (docs.LockDocumentRoom) for the document the
+// run draws, whose id is known once the run is readied. It locks no table and no row.
+func runDocumentRoomLockStep(document *string) storeStep {
+	return storeStep{
+		name: "the document's room lock", order: roomStep,
+		hold: func(t *testing.T, ctx context.Context, holder pgx.Tx, _ storeWriterRun) {
+			t.Helper()
+			if err := docs.LockDocumentRoom(ctx, holder, *document); err != nil {
+				t.Fatalf("hold the room lock of document %s: %v", *document, err)
+			}
+		},
+		at: documentRoomLockStatement,
+	}
+}
+
+// runArtifactRowStep is the update of the document's artifacts row (setting or clearing its deleted
+// mark), held on that row for no key update so it waits at that update without interfering with the
+// plain reads of the read phase or the event append's table lock.
+func runArtifactRowStep(name, statement string, document *string) storeStep {
+	return storeStep{
+		name: name, order: projectionStep,
+		hold: func(t *testing.T, ctx context.Context, holder pgx.Tx, _ storeWriterRun) {
+			t.Helper()
+			holdRow(t, ctx, holder, `select 1 from artifacts where id = $1::uuid for no key update`, *document)
+		},
+		at:    statement,
+		takes: []tableLock{{"artifacts", rowExclusiveMode}},
+	}
+}
+
+// issueDocumentWithAsk creates an issue of the rig's project with a secondary document holding one
+// open block ask, settles both documents so the block ask exists and no settlement is left pending,
+// and answers the issue key and the secondary document's id.
+func (r *storeWriterRig) issueDocumentWithAsk(t *testing.T) (string, string) {
+	t.Helper()
+	issue := decodeBody[model.Issue](t, created(t, "create the issue whose document holds an ask", dispatchRequest(t, r.handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": r.project, "title": r.fresh("The lock steps of a document ask, number"), "force": true}, "alice"))).Key
+	document := uploadDocument(t, r.handler, "/api/v1/issues/"+issue, "notes.md", documentOf("Notes",
+		askBlockText("doc_q", "Does the delete withdraw this?"))).Artifact.ID
+	if err := r.direct.deps.Docs.SettleIssueDocuments(context.Background(), issue); err != nil {
+		t.Fatalf("settle the documents of %s: %v", issue, err)
+	}
+	requireBlockAsk(t, r.handler, issue, document, "doc_q")
+	return issue, document
+}
+
+// documentDeleteWithdrawing is the delete of an issue's document holding an open block ask
+// (deleteArtifactAs and withdrawDocumentAsks), through DELETE /api/v1/artifacts/{id}. It takes the
+// issue's owner lock and then the document's room lock (docs.LockDocumentRoom), reads the open
+// block ask under them, and queues its resolution (docs.WriteAskResolution, through asks.PlanSettle),
+// its ask.resolved, the withdrawal's facts under it (graphstore.QueueCaused), the document's deleted
+// mark, the room-sync notification, and artifact.removed. The second event append writes the
+// issue's row a second time (projectKeyShare).
+func (r *storeWriterRig) documentDeleteWithdrawing() storeWriter {
+	var issue, document string
+	return storeWriter{
+		name: "withdrawDocumentAsks deleting", projectKeyShare: true,
+		steps: []storeStep{
+			runOwnerLockStep(&issue),
+			runDocumentRoomLockStep(&document),
+			askRowWrittenStep(),
+			eventAppendStep(),
+			plainTupleAppendStep(),
+			runArtifactRowStep("the document's deleted mark", "update artifacts set deleted_at = now(), deleted_by = $2 where id = $1", &document),
+		},
+		ready: func(t *testing.T, _ context.Context) storeWriterRun {
+			issue, document = r.issueDocumentWithAsk(t)
+			deleting := document
+			return storeWriterRun{write: func() error {
+				return statusOrError(dispatchRequest(t, r.call, http.MethodDelete, "/api/v1/artifacts/"+deleting, nil, "alice"), http.StatusNoContent)
+			}}
+		},
+	}
+}
+
+// documentRestoreSteps are the steps a document restore on an issue takes: the issue's owner lock,
+// the document's room lock (taken in the read phase by docs.Service.WriteDocumentAskStates before
+// restoreArtifact re-enters it), the document's cleared deleted mark queued first in the batch,
+// then the ask's row written, its event (ask.opened on an open issue, quiet ask.resolved on a
+// closed issue), and the facts its settle held for that event.
+func documentRestoreSteps(issue, document *string) []storeStep {
+	return []storeStep{
+		runOwnerLockStep(issue),
+		runDocumentRoomLockStep(document),
+		runArtifactRowStep("the document's cleared deleted mark", "update artifacts set deleted_at = null, deleted_by = null where id = $1", document),
+		askRowWrittenStep(),
+		eventAppendStep(),
+		plainTupleAppendStep(),
+	}
+}
+
+// documentRestoreReopening is the restore of a deleted issue document whose delete withdrew its
+// open block ask, while the issue is open (restoreArtifact, restoreDocumentAsks and
+// queueRestoredAskEvents), through POST /api/v1/artifacts/{id}/restores. It takes the issue's owner
+// lock, queues the clear of the deleted mark, restores the ask's row (docs.WriteRestoredAsks),
+// writes the document's ask states (docs.Service.WriteDocumentAskStates, taking the room lock in
+// the read phase), and queues ask.opened and the restoration's facts under it
+// (queueRestoredAskEvents), followed by the pending-settlement mark and artifact.restored. The
+// second event append writes the issue's row a second time (projectKeyShare).
+func (r *storeWriterRig) documentRestoreReopening() storeWriter {
+	var issue, document string
+	return storeWriter{
+		name: "queueRestoredAskEvents restoring a document", projectKeyShare: true,
+		steps: documentRestoreSteps(&issue, &document),
+		ready: func(t *testing.T, _ context.Context) storeWriterRun {
+			issue, document = r.issueDocumentWithAsk(t)
+			if deleted := dispatchRequest(t, r.handler, http.MethodDelete, "/api/v1/artifacts/"+document, nil, "alice"); deleted.Code != http.StatusNoContent {
+				t.Fatalf("delete %s before its restore: status=%d body=%s", document, deleted.Code, deleted.Body.String())
+			}
+			restoring := document
+			return storeWriterRun{write: func() error {
+				return statusOrError(dispatchRequest(t, r.call, http.MethodPost, "/api/v1/artifacts/"+restoring+"/restores", nil, "alice"), http.StatusOK)
+			}}
+		},
+	}
+}
+
+// closedIssueDocumentRestoreRewriting is the restore of a deleted document on a closed issue whose
+// delete rewrote its close-withdrawn block ask to document_deleted (restoreArtifact and
+// restoreDocumentAsks's closed branch), through POST /api/v1/artifacts/{id}/restores. It takes the
+// issue's owner lock, queues the clear of the deleted mark, writes the ask back to withdrawn
+// (docs.WriteAskResolution), writes the document's ask states (docs.Service.WriteDocumentAskStates,
+// taking the room lock in the read phase), and queues the quiet ask.resolved and the withdrawal's
+// facts under it (graphstore.QueueCaused), followed by the pending-settlement mark and
+// artifact.restored. The second event append writes the issue's row a second time
+// (projectKeyShare).
+func (r *storeWriterRig) closedIssueDocumentRestoreRewriting() storeWriter {
+	var issue, document string
+	return storeWriter{
+		name: "restoreDocumentAsks on a closed issue", projectKeyShare: true,
+		steps: documentRestoreSteps(&issue, &document),
+		ready: func(t *testing.T, _ context.Context) storeWriterRun {
+			issue, document = r.issueDocumentWithAsk(t)
+			if closed := dispatchRequest(t, r.handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"}, "alice"); closed.Code != http.StatusOK {
+				t.Fatalf("close %s before deleting its document: status=%d body=%s", issue, closed.Code, closed.Body.String())
+			}
+			if deleted := dispatchRequest(t, r.handler, http.MethodDelete, "/api/v1/artifacts/"+document, nil, "alice"); deleted.Code != http.StatusNoContent {
+				t.Fatalf("delete %s before its closed-issue restore: status=%d body=%s", document, deleted.Code, deleted.Body.String())
+			}
+			restoring := document
+			return storeWriterRun{write: func() error {
+				return statusOrError(dispatchRequest(t, r.call, http.MethodPost, "/api/v1/artifacts/"+restoring+"/restores", nil, "alice"), http.StatusOK)
 			}}
 		},
 	}

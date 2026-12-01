@@ -19,7 +19,7 @@ import (
 
 // A close withdraws the spec's approval request and a reopen restores it with the turn it had, so
 // a person who was asked to approve the spec is asked again after the reopen, as before the close
-// (prepareRestoration, recordRestoredAsksTx). The settlements the closed period and the reopen
+// (prepareRestoration, recordRestoredAsksTx, queueRestoredAskEvents). The settlements the closed period and the reopen
 // leave owed each write one version, whose only change is the server-owned attributes of the
 // withdrawn and restored asks' blocks (R3): neither is a change the request's agent made to the
 // text it handed the person, so R5's turn rule keeps the request with the person across both

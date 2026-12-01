@@ -125,16 +125,19 @@ var storeWriteCallSites = map[string]string{
 	// node, appended under the event it is given or held for the caller's, and then writes the
 	// row; the catch-up of a follow another build recorded states it on the node. Each site that
 	// appends what a transition held under the event it appends after it, through QueueCaused:
-	// the answer, resolve and decline routes' transition, an issue's close and reopen, the
-	// approval carry's answer, and a settlement's retractions and restorations (appendEvents,
-	// above). The settlement states beside them the readability of each ask whose block it read,
-	// as that ask node's `invalid` value, through the writer of that value (PlanInvalidReasons),
-	// and the backfill of the boot step's first phase states the asks and the followers written
-	// before this release, each batch under its owners' locks first. The decisions step's catch-up
-	// drives Settle, under the ask's owner lock and then its row.
+	// the answer, resolve and decline routes' transition, an issue's close and reopen, a
+	// document's delete and restore, the approval carry's answer, and a settlement's retractions
+	// and restorations (appendEvents, above). The settlement states beside them the readability
+	// of each ask whose block it read, as that ask node's `invalid` value, through the writer of
+	// that value (PlanInvalidReasons), and the backfill of the boot step's first phase states the
+	// asks and the followers written before this release, each batch under its owners' locks
+	// first. The decisions step's catch-up drives Settle, under the ask's owner lock and then its
+	// row.
 	"api/ask_transitions.go#closeAskTx":                  "api#TestEveryAskTransitionTakesTheStoreLockOrder",
+	"api/issue_ask_lifecycle.go#queueRestoredAskEvents":  "api#TestEveryAskTransitionTakesTheStoreLockOrder",
 	"api/issue_ask_lifecycle.go#recordWithdrawnAsksTx":   "api#TestEveryAskTransitionTakesTheStoreLockOrder",
-	"api/issue_ask_lifecycle.go#recordRestoredAsksTx":    "api#TestEveryAskTransitionTakesTheStoreLockOrder",
+	"api/issue_ask_lifecycle.go#restoreDocumentAsks":     "api#TestEveryAskTransitionTakesTheStoreLockOrder",
+	"api/issue_ask_lifecycle.go#withdrawDocumentAsks":    "api#TestEveryAskTransitionTakesTheStoreLockOrder",
 	"asks/followers.go#CatchUpFollower":                  "docs#TestTheDecisionsStepsWritersTakeTheStoreLockOrder",
 	"asks/invalid.go#PlanInvalidReasons":                 "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
 	"asks/settle.go#Queue":                               "docs#TestTheCatchUpTakesTheAsksOwnerRowBeforeItsRow",
