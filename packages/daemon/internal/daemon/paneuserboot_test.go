@@ -51,7 +51,7 @@ func TestAPaneUserBootGivesTheStateDirectoryToTheGroup(t *testing.T) {
 			continue
 		}
 		stat := info.Sys().(*syscall.Stat_t)
-		if mode := stat.Mode & 0o7777; mode != row.mode {
+		if mode := uint32(stat.Mode) & 0o7777; mode != row.mode {
 			t.Errorf("%s (%s) is %04o, want %04o", row.what, row.path, mode, row.mode)
 		}
 		if int(stat.Gid) != account.GID {

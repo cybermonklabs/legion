@@ -48,6 +48,19 @@ func TestPaneVariableRefusalNamesWhyAndNeverTheValue(t *testing.T) {
 		{"NATS_NKEY_SEED_FILE", "/etc/acme/seed", "it points at the launch secret NATS_NKEY_SEED, which the runtime hands every launch as a file of the launch's own"},
 		{"DATABASE_URL", "postgres://acme:" + password + "@db.internal.example/widgets", withSecret},
 		{"WIDGETS_NATS", "nats://h1.internal.example:4222,nats://acme:" + password + "@h2.internal.example:4222", withSecret},
+		// A query's password is a password too, and a client reads the key percent-decoded, so
+		// an escape in the key hides nothing (pgx's parseURLQueryParams).
+		{"WIDGETS_DSN", "postgres://db.internal.example/widgets?password=" + password, withSecret},
+		{"WIDGETS_DSN_SSL", "postgresql://acme@db.internal.example:5432/widgets?sslmode=require&password=" + password, withSecret},
+		{"WIDGETS_DSN_ESCAPED_KEY", "postgres://db.internal.example/widgets?%70assword=" + password, withSecret},
+		{"WIDGETS_DSN_ESCAPED_INSIDE", "postgres://db.internal.example/widgets?pass%77ord=" + password, withSecret},
+		// Each URL of a comma-separated list is read on its own, so a second URL's password is
+		// no parameter value of the first.
+		{"WIDGETS_DSN_LIST", "postgres://db1.internal.example/widgets?sslmode=require,postgres://db2.internal.example/widgets?password=" + password, withSecret},
+		// An empty password parameter carries no password, and PASSWORD is another parameter
+		// altogether: libpq and pgx compare the key exactly.
+		{"WIDGETS_DSN_EMPTY_PASSWORD", "postgres://db.internal.example/widgets?password=&sslmode=require", ""},
+		{"WIDGETS_DSN_UPPER", "postgres://db.internal.example/widgets?PASSWORD=" + password, ""},
 		{"WIDGETS_ONLY_PASSWORD", "redis://:" + password + "@cache.internal.example:6379", withSecret},
 		{"ELAN_HOME", "/opt/elan", ""},
 		{"DISPATCH_PUBLIC_URL", "https://dispatch.example:8443/acme@widgets", ""},

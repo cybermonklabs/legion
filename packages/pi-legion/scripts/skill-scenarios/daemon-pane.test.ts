@@ -34,7 +34,7 @@ const outerBin = path.join(rig, "outer-bin");
 const scriptBin = path.join(rig, "script-bin");
 beforeAll(() => {
   mkdirSync(launcherBin, { recursive: true });
-  writeFileSync(path.join(launcherBin, "gh"), "#!/bin/sh\nexec legion gh \"$@\"\n", { mode: 0o700 });
+  writeFileSync(path.join(launcherBin, "gh"), '#!/bin/sh\nexec legion gh "$@"\n', { mode: 0o700 });
   mkdirSync(outerBin);
   writeFileSync(path.join(outerBin, "gh"), "\x7fELF\x02\x01\x01\x00", { mode: 0o700 });
   mkdirSync(scriptBin);

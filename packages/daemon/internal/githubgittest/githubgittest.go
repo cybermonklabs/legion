@@ -218,6 +218,10 @@ func packRequest(t *testing.T, r *http.Request, body []byte) bool {
 	return bytes.Contains(body, []byte("command=fetch"))
 }
 
+// uploadPackResultType is what git http-backend types the answer to a protocol v2 pack request,
+// which is the one request failPack answers.
+const uploadPackResultType = "application/x-git-upload-pack-result"
+
 // failPack answers r, a pack request, as failure says.
 func failPack(t *testing.T, w http.ResponseWriter, r *http.Request, backend http.Handler, failure PackFailure) {
 	if failure > 0 {
@@ -230,6 +234,9 @@ func failPack(t *testing.T, w http.ResponseWriter, r *http.Request, backend http
 		w.Header()[name] = values
 	}
 	w.Header().Del("Content-Length")
+	// The stand-in answers git and never a browser: this is what git http-backend types a pack
+	// answer, so the half-written body below is no HTML to anything that reads it.
+	w.Header().Set("Content-Type", uploadPackResultType)
 	w.WriteHeader(answer.Code)
 	body := answer.Body.Bytes()
 	_, _ = w.Write(body[:len(body)/2])

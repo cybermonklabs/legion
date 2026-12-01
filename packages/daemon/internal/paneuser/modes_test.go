@@ -19,7 +19,7 @@ func modeOn(t *testing.T, path string) uint32 {
 	if err != nil {
 		t.Fatalf("stat %s: %v", path, err)
 	}
-	return info.Sys().(*syscall.Stat_t).Mode & 0o7777
+	return uint32(info.Sys().(*syscall.Stat_t).Mode) & 0o7777
 }
 
 // gidOn is the group that owns path.

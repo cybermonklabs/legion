@@ -1,8 +1,10 @@
 package runtime
 
 import (
+	"net/url"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
 )
@@ -100,18 +102,69 @@ const SessionExclusiveValue = "1"
 // rather than going unchecked.
 var LaunchSecrets = []string{"ENVOY_TOKEN", "LEGION_PRIVATE_NAME_RULES", "NATS_NKEY_SEED"}
 
-// urlPassword is a URL that carries a password, anywhere in a value: a database URL, a NATS URL
-// with credentials, one of a comma-separated list of either. A password stands in one of two
-// places, and both are this one rule (dispatch://INFRA-3930 R1 point 1): the userinfo,
-// `scheme://user:password@`, and the query, `scheme://host/db?password=…`, which is the
-// connection parameter libpq and pgx read the password from. The query key is `password`, exact
-// and case-sensitive, standing right after the `?` or an `&`, as pgx reads it (v5.13.0's
-// pgconn/parse_url.go, written to match libpq's conninfo_uri_parse_params: `&`-separated pairs,
-// the key looked up in the settings map it fills, where `PASSWORD` is another parameter
-// altogether). An empty `password=` carries no password and is no match, and a key is read as
-// written: pgx and libpq percent-decode a query key before they compare it, so one spelled with
-// a percent escape is not read here.
-var urlPassword = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://(?:[^\s/?#@:]*:[^\s/?#@]+@|[^\s?#]*\?(?:[^\s#]*&)?password=[^\s&#])`)
+// urlUserinfoPassword is a URL whose userinfo carries a password, `scheme://user:password@`,
+// anywhere in a value: a database URL, a NATS URL with credentials, one of a comma-separated
+// list of either.
+var urlUserinfoPassword = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s/?#@:]*:[^\s/?#@]+@`)
+
+// urlStart is where a URL begins, `scheme://`, anywhere in a value: what urlPassword cuts a
+// value into, so that each URL of a comma-separated list is read on its own.
+var urlStart = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://`)
+
+// urlEnds are the characters no URL of a value runs past: whitespace, and the `#` that opens a
+// fragment.
+const urlEnds = "\t\n\v\f\r #"
+
+// urlPassword is whether value holds a URL that carries a password, anywhere in it: a database
+// URL, a NATS URL with credentials, one of a comma-separated list of either. A password stands
+// in one of two places, and both are this one rule (dispatch://INFRA-3930 R1 point 1): the
+// userinfo, `scheme://user:password@` (urlUserinfoPassword), and the query,
+// `scheme://host/db?password=…`, which is the connection parameter libpq and pgx read the
+// password from. The query is read as pgx reads it (v5.13.0's pgconn/parse_url.go,
+// parseURLQueryParams, written to match libpq's conninfo_uri_parse_params): `&`-separated pairs,
+// each cut at its first `=`, the key and the value percent-decoded, and the key compared exactly
+// and case-sensitively, so `%70assword=` carries a password as `password=` does and `PASSWORD=`
+// is another parameter altogether. An empty value carries no password and is no match.
+//
+// Each URL runs to the next URL's start, so the query of the second URL of a comma-separated
+// list is read as its own rather than as a parameter value of the first.
+func urlPassword(value string) bool {
+	if urlUserinfoPassword.MatchString(value) {
+		return true
+	}
+	starts := urlStart.FindAllStringIndex(value, -1)
+	for i, start := range starts {
+		held := value[start[0]:]
+		if i+1 < len(starts) {
+			held = value[start[0]:starts[i+1][0]]
+		}
+		if end := strings.IndexAny(held, urlEnds); end >= 0 {
+			held = held[:end]
+		}
+		_, query, asked := strings.Cut(held, "?")
+		if !asked {
+			continue
+		}
+		for _, pair := range strings.Split(query, "&") {
+			key, keyValue, cut := strings.Cut(pair, "=")
+			if cut && unescaped(key) == "password" && unescaped(keyValue) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// unescaped is s percent-decoded as pgx decodes a query key and a query value
+// (url.QueryUnescape), and s itself where it holds an escape no decoder reads: pgx refuses such
+// a URL outright, and the text as written is what this rule can still read a key out of.
+func unescaped(s string) string {
+	decoded, err := url.QueryUnescape(s)
+	if err != nil {
+		return s
+	}
+	return decoded
+}
 
 // PaneVariableRefusal is why the operator may not add name, set to value, to every pane of the tmux
 // runtime (`runtime.tmux.pane_env`), or "" when nothing here refuses it. The loader asks it at load
@@ -146,7 +199,7 @@ func PaneVariableRefusal(name, value string) string {
 			return "it points at the launch secret " + secret + ", which the runtime hands every launch as a file of the launch's own"
 		}
 	}
-	if urlPassword.MatchString(value) {
+	if urlPassword(value) {
 		return "its value is a URL carrying a password: a secret reaches a pane as a file (provider_keys), never as a value on tmux's command line"
 	}
 	return ""
