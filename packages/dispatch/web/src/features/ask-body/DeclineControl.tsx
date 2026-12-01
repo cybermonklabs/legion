@@ -289,7 +289,7 @@ export function DeclineControl({
         );
       }
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
-      invalidateOwnerReads(queryClient, press.ask);
+      void invalidateOwnerReads(queryClient, press.ask);
       onDeclined?.(press.ask.id);
     },
   });

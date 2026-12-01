@@ -5420,10 +5420,10 @@ const rebuiltReport: ArtifactRebuildReport = {
   validation_error: "decode live document: unexpected end of input",
 };
 
-// Rebuild keeps focus and refuses a second press while its write is out on both surfaces.
-// Inside `NoTooltips` the hold continues until the document is read. When the offer leaves,
-// any focus it still holds returns to the body. Focus elsewhere stays there.
-test("inside NoTooltips Rebuild keeps its focus until the rebuilt document is read", async () => {
+// Rebuild holds and refuses a second press through the write and read on both surfaces.
+// If the reader is still on Rebuild when it leaves, focus moves to the preceding control.
+// Focus the reader moved elsewhere stays there.
+test("Rebuild keeps its focus until the rebuilt document is read and hands it on", async () => {
   const user = userEvent.setup();
   const confirm = spyOn(window, "confirm").mockReturnValue(true);
   try {
@@ -5443,10 +5443,11 @@ test("inside NoTooltips Rebuild keeps its focus until the rebuilt document is re
           () => rebuilt.promise
         );
         const view = draw(
-          <>
+          <main>
             <button type="button">Elsewhere</button>
+            <button type="button">Version history</button>
             {proofDocument()}
-          </>,
+          </main>,
           surface
         );
         try {
@@ -5466,6 +5467,7 @@ test("inside NoTooltips Rebuild keeps its focus until the rebuilt document is re
           expect(confirm).toHaveBeenCalledTimes(1);
           expect(rebuildArtifact).toHaveBeenCalledTimes(1);
           const elsewhere = scope.getByRole("button", { name: "Elsewhere" });
+          const versionHistory = scope.getByRole("button", { name: "Version history" });
           if (reader === "moves on") elsewhere.focus();
 
           // The rebuild lands, and the read of the document's text after it is held.
@@ -5473,7 +5475,7 @@ test("inside NoTooltips Rebuild keeps its focus until the rebuilt document is re
             rebuilt.resolve(rebuiltReport)
           );
           expect(rebuild.isConnected).toBe(true);
-          if (surface === "inside" && reader === "waits") {
+          if (reader === "waits") {
             // A press while the read is out asks nothing and sends no second rebuild, and
             // Rebuild is still refused.
             await user.keyboard("{Enter}");
@@ -5481,14 +5483,11 @@ test("inside NoTooltips Rebuild keeps its focus until the rebuilt document is re
             expect(confirm).toHaveBeenCalledTimes(1);
             expect(rebuildArtifact).toHaveBeenCalledTimes(1);
             expectRefusedHoldingFocus(rebuild);
-          }
-          if (surface === "inside") {
-            expect(rebuild.textContent).toBe("Rebuilding…");
           } else {
-            // The rebuild stopped pending as it landed, before its read.
-            expect(rebuild).not.toHaveAttribute("aria-disabled");
-            expect(rebuild.textContent).toBe("Rebuild from the latest version");
+            expect(document.activeElement).toBe(elsewhere);
+            expect(rebuild).toHaveAttribute("aria-disabled", "true");
           }
+          expect(rebuild.textContent).toBe("Rebuilding…");
 
           answerReread({
             markdown: "The live document",
@@ -5498,7 +5497,7 @@ test("inside NoTooltips Rebuild keeps its focus until the rebuilt document is re
           });
           await waitFor(() => expect(rebuild.isConnected).toBe(false));
           await settleReads();
-          expect(document.activeElement).toBe(reader === "waits" ? document.body : elsewhere);
+          expect(document.activeElement).toBe(reader === "waits" ? versionHistory : elsewhere);
           expect(confirm).toHaveBeenCalledTimes(1);
           expect(rebuildArtifact).toHaveBeenCalledTimes(1);
         } finally {

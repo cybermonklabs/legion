@@ -511,16 +511,16 @@ export function ApprovalChip({
     },
   });
 
-  // Inside `NoTooltips` the review sent, by a press of Approve or by the Request changes dialog's
-  // submit, is remembered until its write stops pending, which is once the new approval is read
-  // (`onSuccess` returns its reads, and closes a change request's dialog before the write stops
-  // pending). On both sides of `NoTooltips` Approve and Request changes are held while a review is
+  // Inside `NoTooltips` remember both kinds of review until their write stops pending. Outside,
+  // remember a change request only if the write, not the reader, closes its dialog. The dialog
+  // can return focus to its opener before the read removes it, and the shared hand-off needs a
+  // surrounding region to land in. The chip still takes lost focus when that walk has no landing.
+  // On both sides of `NoTooltips` Approve and Request changes are held while a review is
   // out (`aria-disabled`, never `disabled`), so while they are drawn they keep the focus, and the
   // dialog gives it back to Request changes as it closes: as the write lands, or at once when the
   // reader closes it with Escape or the backdrop, or its Close inside `NoTooltips`, while the write
-  // is out, which goes on (`onClose`). Inside `NoTooltips`, once the write stops pending with the
-  // dialog closed and the read has taken the sent review's own button off the page, Approve for an
-  // approval and Request changes for a change request, a focus that fell with it to the document
+  // is out, which goes on (`onClose`). Once the remembered write stops pending with the dialog
+  // closed and the read has taken its own button off the page, a focus that fell to the document
   // (`focusOnDocument`) goes to the chip; a focus anywhere else is left where it is. A change
   // request refused while its dialog is open keeps the dialog open with its error, and the focus
   // in it. One refused after the reader closed its dialog moves no focus: its refusal is in the
@@ -677,11 +677,12 @@ export function ApprovalChip({
             // reopen while the write is out. A refusal that comes later appears in the shell's
             // write indicator. With no review pending, closing clears the dialog's refusal.
             clearChangeRequestRefusal();
+            if (page === null) setSentReview(null);
             setRequestChangesOpen(false);
           }}
           onSubmit={(reason) =>
             submitGuard.guard(() => {
-              if (page !== null) setSentReview("changes_requested");
+              setSentReview("changes_requested");
               review.mutate({ artifact, input: { reason, state: "changes_requested" } });
             })
           }
