@@ -342,6 +342,10 @@ func movedHead(checked, now string, err error) string {
 	return fmt.Sprintf("the caller's HEAD moved from %s to %s while the checks ran, so they judged a head that is not the one to push", checked, now)
 }
 
+// oneCompile is the setting of a Go step whose compiles each hold several GiB: one compile at a
+// time, and a 3 GiB soft heap limit.
+var oneCompile = map[string]string{"GOFLAGS": "-p=1", "GOMEMLIMIT": "3GiB"}
+
 // localStepEnv sets in a step's environment, by the step (file#job/name), what keeps it within
 // the default issue pod's memory (2 CPU, 8Gi) with its verdict unchanged. GOFLAGS is added after
 // the step's own flags; any other name replaces the step's value. None changes what a check finds.
@@ -350,20 +354,14 @@ var localStepEnv = map[string]map[string]string{
 	// compiles at once and Go's default GC the vet's processes held 10.1 GiB at peak on a cold
 	// build cache, and the run was OOMKilled in an 8Gi pod; with one compile at a time and a 3 GiB
 	// soft limit they held 6.1 GiB, one compile 5.9 GiB. Vet's findings do not change.
-	".github/workflows/ci-job-envoy-infra-go.yaml#envoy-infra-build/Vet envoy-infra for darwin, its live-test tags included": {
-		"GOFLAGS": "-p=1", "GOMEMLIMIT": "3GiB",
-	},
+	".github/workflows/ci-job-envoy-infra-go.yaml#envoy-infra-build/Vet envoy-infra for darwin, its live-test tags included": oneCompile,
 	// The same vet for linux: 10.2 GiB at peak with two compiles and the default GC, 5.3 GiB with
 	// one and the 3 GiB soft limit.
-	".github/workflows/ci-job-envoy-infra-go.yaml#envoy-infra-build/Vet envoy-infra, its live-test tags included": {
-		"GOFLAGS": "-p=1", "GOMEMLIMIT": "3GiB",
-	},
+	".github/workflows/ci-job-envoy-infra-go.yaml#envoy-infra-build/Vet envoy-infra, its live-test tags included": oneCompile,
 	// The notices step cross-builds envoy-infra's commands for each release target: for darwin,
 	// 10.2 GiB at peak with two compiles and the default GC, 5.4 GiB with one and the 3 GiB soft
 	// limit. The builds and the notices do not change.
-	".github/workflows/ci-job-lint.yaml#lint/Check every Go release archive's third-party notices can be written and the cross-built commands compile": {
-		"GOFLAGS": "-p=1", "GOMEMLIMIT": "3GiB",
-	},
+	".github/workflows/ci-job-lint.yaml#lint/Check every Go release archive's third-party notices can be written and the cross-built commands compile": oneCompile,
 }
 
 // stepEnv is run.ExecOptions.StepEnv over localStepEnv.

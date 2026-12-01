@@ -81,9 +81,13 @@ func recordedGHMain(args []string, stdin io.Reader, stdout, stderr io.Writer) in
 	code, err4 := strconv.Atoi(strings.TrimSpace(string(exit)))
 	if err := errors.Join(err, err2, err3, err4); err != nil {
 		if path := os.Getenv(recordsMissesEnv); path != "" {
-			if f, ferr := os.OpenFile(path, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o644); ferr == nil {
-				fmt.Fprintln(f, strings.Join(args, " "))
-				f.Close()
+			f, ferr := os.OpenFile(path, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o644)
+			if ferr == nil {
+				_, ferr = fmt.Fprintln(f, strings.Join(args, " "))
+				ferr = errors.Join(ferr, f.Close())
+			}
+			if ferr != nil {
+				fmt.Fprintf(stderr, "record gh: the miss of gh %s could not be written to %s: %v\n", strings.Join(args, " "), path, ferr)
 			}
 		}
 		fmt.Fprintf(stderr, "UNKNOWN: no record of gh %s (%v)\n", strings.Join(args, " "), err)
@@ -162,6 +166,12 @@ func TestRecordedGHAnswersAsTheRecordedOne(t *testing.T) {
 	}
 	if raw, err := os.ReadFile(misses); err != nil || strings.Count(string(raw), "\n") != 2 {
 		t.Errorf("the misses file holds %q, %v; want two misses", raw, err)
+	}
+	// A misses file that cannot be written is said on stderr, so the miss is never lost unsaid.
+	c0 := exec.Command(gh, "api", "repos/acme/repo/unrecorded")
+	c0.Env = append(os.Environ(), recordsEnv+"="+records, recordsMissesEnv+"="+filepath.Join(t.TempDir(), "no-such-dir", "misses"))
+	if out, _ := c0.CombinedOutput(); !strings.Contains(string(out), "record gh: the miss of gh api repos/acme/repo/unrecorded could not be written") {
+		t.Errorf("an unwritable misses file gives %q", out)
 	}
 	// A real gh that cannot start fails the recording, and records nothing.
 	c := exec.Command(gh, "api", "repos/acme/repo/releases/tags/v1")

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 const shimRepo = "acme/repo"
@@ -42,7 +44,7 @@ func TestStepGHAllowsOnlyTheScriptsShapes(t *testing.T) {
 	}
 	good := write("good.json", graphqlRequest(t, map[string]any{"operationName": "PriorityPulls", "query": string(query), "variables": map[string]any{"owner": "acme", "repo": "repo", "after": nil}}))
 	// The same query, its whitespace and comments moved: it is the same document.
-	respaced := write("respaced.json", graphqlRequest(t, map[string]any{"query": "# a comment\n" + strings.Join(strings.Fields(string(query)), "\n\t,  "), "variables": map[string]any{}}))
+	respaced := write("respaced.json", graphqlRequest(t, map[string]any{"query": "# a comment\n" + strings.Join(strings.Fields(string(query)), "\n\t,  "), "variables": map[string]any{"owner": "acme", "repo": "repo"}}))
 	for _, tc := range []struct {
 		args []string
 		want []string
@@ -53,7 +55,6 @@ func TestStepGHAllowsOnlyTheScriptsShapes(t *testing.T) {
 		{[]string{"api", "repos/acme/repo/compare/abc1234...def5678?per_page=100", "--paginate"}, []string{"api", "repos/acme/repo/compare/abc1234...def5678?per_page=100", "--paginate"}, ""},
 		{[]string{"api", "repos/acme/repo/commits/abcdef1234567?per_page=100", "--paginate"}, []string{"api", "repos/acme/repo/commits/abcdef1234567?per_page=100", "--paginate"}, ""},
 		{[]string{"api", "repos/acme/repo/pulls/7/files?per_page=100", "--paginate"}, []string{"api", "repos/acme/repo/pulls/7/files?per_page=100", "--paginate"}, ""},
-		{[]string{"api", "-H", "Accept: application/vnd.github.raw", "repos/acme/repo/contents/a/b.go?ref=main"}, []string{"api", "repos/acme/repo/contents/a/b.go?ref=main", "-H", "Accept: application/vnd.github.raw"}, ""},
 		{[]string{"api", "graphql", "--input", good}, []string{"api", "graphql", "--input", "-"}, ""},
 		{[]string{"api", "graphql", "--input=" + respaced}, []string{"api", "graphql", "--input", "-"}, ""},
 	} {
@@ -67,7 +68,7 @@ func TestStepGHAllowsOnlyTheScriptsShapes(t *testing.T) {
 		}
 	}
 	// --input - reads the step's standard input, once, as the request.
-	req, err := parseGHCall([]string{"api", "graphql", "--input", "-"}, dir, graphqlRequest(t, map[string]any{"query": string(query)}), shimRepo)
+	req, err := parseGHCall([]string{"api", "graphql", "--input", "-"}, dir, graphqlRequest(t, map[string]any{"query": string(query), "variables": map[string]any{"owner": "acme", "repo": "repo"}}), shimRepo)
 	if err != nil || !bytes.Contains(req.stdin, []byte("PriorityPulls")) {
 		t.Errorf("--input - gives %+v, %v", req, err)
 	}
@@ -134,7 +135,7 @@ func TestStepGHRefusesEverythingElse(t *testing.T) {
 func TestStepJQReadsNoEnvironment(t *testing.T) {
 	t.Setenv("GH_TOKEN", "the-caller-s-token")
 	var out bytes.Buffer
-	if err := evaluateJQ([]byte(`{"a":"<b>","n":2,"x":1.5}`), &out, `env.GH_TOKEN, $ENV.GH_TOKEN, .a, .n, .x, {a}`); err != nil {
+	if err := evaluateJQ(context.Background(), []byte(`{"a":"<b>","n":2,"x":1.5}`), &out, `env.GH_TOKEN, $ENV.GH_TOKEN, .a, .n, .x, {a}`); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := out.String(), "\n\n<b>\n2\n1.50\n{\"a\":\"\\u003cb\\u003e\"}\n"; got != want {
@@ -188,7 +189,7 @@ func TestTheShippedQueriesAreTheScripts(t *testing.T) {
 		}
 		for _, m := range heredoc.FindAllSubmatch(raw, -1) {
 			found++
-			if _, err := allowedDocument(string(m[1]), ""); err != nil {
+			if _, _, err := allowedDocument(string(m[1]), ""); err != nil {
 				t.Errorf("%s: its query is no shipped query file: %v", script, err)
 			}
 		}
@@ -235,5 +236,112 @@ func TestARunWithALongTMPDIRReadsGitHub(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if _, err := Run(context.Background(), runOptions(t, co, ""), &stdout, &stderr); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The body sent to gh is rebuilt from the parts checked: a duplicated key, which JSON decoding
+// reads as its last value, never reaches gh, and the query sent is the shipped file's own text.
+// The owner and repo variables are the run's repository.
+func TestStepGHRebuildsTheGraphQLBody(t *testing.T) {
+	query, err := os.ReadFile(filepath.Join("graphql", "PriorityPulls.graphql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mutation := "mutation M { addLabelsToLabelable(input: {labelableId: \"x\", labelIds: [\"y\"]}) { clientMutationId } }"
+	q, _ := json.Marshal(string(query))
+	m, _ := json.Marshal(mutation)
+	dup := []byte(`{"query":` + string(m) + `,"query":` + string(q) + `,"variables":{"owner":"acme","repo":"repo"}}`)
+	req, err := parseGHCall([]string{"api", "graphql", "--input", "-"}, t.TempDir(), dup, shimRepo)
+	if err == nil && bytes.Contains(req.stdin, []byte("mutation")) {
+		t.Fatalf("a duplicated query key sends %s", req.stdin)
+	}
+	good := graphqlRequest(t, map[string]any{"query": "# moved\n" + strings.Join(strings.Fields(string(query)), " "), "variables": map[string]any{"owner": "acme", "repo": "repo", "after": nil}})
+	req, err = parseGHCall([]string{"api", "graphql", "--input", "-"}, t.TempDir(), good, shimRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sent map[string]any
+	if err := json.Unmarshal(req.stdin, &sent); err != nil {
+		t.Fatal(err)
+	}
+	if sent["query"] != string(query) {
+		t.Errorf("the query sent is %q, want the shipped file's text", sent["query"])
+	}
+	for _, vars := range []map[string]any{{"owner": "other", "repo": "repo"}, {"owner": "acme", "repo": "other"}, {"owner": "acme"}} {
+		body := graphqlRequest(t, map[string]any{"query": string(query), "variables": vars})
+		if _, err := parseGHCall([]string{"api", "graphql", "--input", "-"}, t.TempDir(), body, shimRepo); err == nil {
+			t.Errorf("the variables %v of another repository are accepted", vars)
+		}
+	}
+}
+
+// What a step's gh reads and prints is bounded: --input names a regular file, read up to a
+// limit; a jq expression ends with the call's context and its output is capped.
+func TestStepGHIsBounded(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := parseGHCall([]string{"api", "graphql", "--input", "/dev/zero"}, dir, nil, shimRepo); err == nil {
+		t.Error("--input /dev/zero is accepted")
+	}
+	// A link, even to a valid request, is no regular file: it could name the server's own files.
+	query, err := os.ReadFile(filepath.Join("graphql", "PriorityPulls.graphql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid := filepath.Join(dir, "valid.json")
+	if err := os.WriteFile(valid, graphqlRequest(t, map[string]any{"query": string(query), "variables": map[string]any{"owner": "acme", "repo": "repo"}}), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(valid, filepath.Join(dir, "link.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseGHCall([]string{"api", "graphql", "--input", "valid.json"}, dir, nil, shimRepo); err != nil {
+		t.Fatalf("the valid request is refused: %v", err)
+	}
+	if _, err := parseGHCall([]string{"api", "graphql", "--input", "link.json"}, dir, nil, shimRepo); err == nil {
+		t.Error("--input through a symbolic link is accepted")
+	}
+	big := filepath.Join(dir, "big.json")
+	if err := os.WriteFile(big, bytes.Repeat([]byte(" "), maxGHInput+1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseGHCall([]string{"api", "graphql", "--input", big}, dir, nil, shimRepo); err == nil || !strings.Contains(err.Error(), "more than") {
+		t.Errorf("an input over the limit gives %v", err)
+	}
+	// An expression that never ends and writes nothing ends with the call's context.
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- evaluateJQ(ctx, []byte(`{}`), io.Discard, `last(repeat(1))`) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("an endless jq expression ended with no error")
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("an endless jq expression outlived its context")
+	}
+	// An expression that writes without end is cut at the cap.
+	old := maxJQOutput
+	maxJQOutput = 1000
+	t.Cleanup(func() { maxJQOutput = old })
+	var out bytes.Buffer
+	if err := evaluateJQ(context.Background(), []byte(`{}`), &out, `repeat(1)`); err == nil || !strings.Contains(err.Error(), "more than 1000 bytes") {
+		t.Errorf("an expression that writes without end gives %v", err)
+	}
+	if out.Len() > 1000 {
+		t.Errorf("it wrote %d bytes, over the cap", out.Len())
+	}
+}
+
+// The REST reads are the scripts' own, and no path segment is a dot segment.
+func TestStepGHRefusesWiderReads(t *testing.T) {
+	for _, args := range [][]string{
+		{"api", "-H", "Accept: application/vnd.github.raw", "repos/acme/repo/contents/a/b.go?ref=main"},
+		{"api", "repos/acme/repo/releases/tags/.."},
+		{"api", "repos/acme/repo/compare/a...b/../../other?per_page=100", "--paginate"},
+	} {
+		if _, err := parseGHCall(args, t.TempDir(), nil, shimRepo); err == nil {
+			t.Errorf("gh %v is accepted", args)
+		}
 	}
 }

@@ -51,21 +51,22 @@ type ghRequest struct {
 }
 
 // The REST reads the repository's CI scripts make, each of the run's own repository (the
-// placeholder REPO), and whether it takes --paginate or a raw Accept header.
+// placeholder REPO), and whether it takes --paginate.
 var restShapes = []struct {
-	path      *regexp.Regexp
-	paginate  bool
-	rawAccept bool
+	path     *regexp.Regexp
+	paginate bool
 }{
-	{regexp.MustCompile(`^REPO/releases/tags/[^/?]+$`), false, false},
-	{regexp.MustCompile(`^REPO/compare/[^/?.]+\.\.\.[^/?.]+\?per_page=100$`), true, false},
-	{regexp.MustCompile(`^REPO/commits/[0-9a-f]{7,40}\?per_page=100$`), true, false},
-	{regexp.MustCompile(`^REPO/pulls/[0-9]+/files\?per_page=100$`), true, false},
-	{regexp.MustCompile(`^REPO/contents/[^?]+(\?ref=[^&]+)?$`), false, true},
+	{regexp.MustCompile(`^REPO/releases/tags/[^/?]+$`), false},
+	{regexp.MustCompile(`^REPO/compare/[^/?.]+\.\.\.[^/?.]+\?per_page=100$`), true},
+	{regexp.MustCompile(`^REPO/commits/[0-9a-f]{7,40}\?per_page=100$`), true},
+	{regexp.MustCompile(`^REPO/pulls/[0-9]+/files\?per_page=100$`), true},
 }
 
-// rawAccept are the Accept headers a contents read may name.
-var rawAccept = []string{"Accept: application/vnd.github.raw", "Accept: application/vnd.github.raw+json"}
+// maxGHInput is the most bytes a step's gh reads as its GraphQL request.
+const maxGHInput = 1 << 20
+
+// maxJQOutput is the most bytes a jq expression writes for a step's gh.
+var maxJQOutput = 64 << 20
 
 // parseGHCall checks a step's gh call against the calls the repository's CI scripts make, and
 // builds the call the run makes: gh api with, as its endpoint, rate_limit (with a jq expression,
@@ -78,7 +79,7 @@ func parseGHCall(args []string, dir string, stdin []byte, repo string) (ghReques
 	if len(args) == 0 || args[0] != "api" {
 		return ghRequest{}, errors.New("only `gh api` reads run here")
 	}
-	var endpoint, header, jq, input string
+	var endpoint, jq, input string
 	paginate, hasJQ, hasInput := false, false, false
 	for i := 1; i < len(args); i++ {
 		a := args[i]
@@ -104,8 +105,6 @@ func parseGHCall(args []string, dir string, stdin []byte, repo string) (ghReques
 		switch name {
 		case "--paginate":
 			paginate = true
-		case "-H", "--header":
-			header, err = take()
 		case "-q", "--jq":
 			jq, err = take()
 			hasJQ = true
@@ -124,30 +123,32 @@ func parseGHCall(args []string, dir string, stdin []byte, repo string) (ghReques
 		return ghRequest{}, errors.New("gh api names no endpoint")
 	case strings.Contains(endpoint, "://") || strings.HasPrefix(endpoint, "/"):
 		return ghRequest{}, fmt.Errorf("the endpoint %s is not a path of GitHub's API", endpoint)
+	case dotSegment(endpoint):
+		return ghRequest{}, fmt.Errorf("the endpoint %s holds a dot segment", endpoint)
 	case endpoint == "rate_limit":
-		if paginate || header != "" || hasInput || !hasJQ {
+		if paginate || hasInput || !hasJQ {
 			return ghRequest{}, errors.New("rate_limit is read with --jq alone")
 		}
 		return ghRequest{argv: []string{"api", "rate_limit"}, jq: jq}, nil
 	case endpoint == "graphql":
-		if paginate || header != "" || hasJQ || !hasInput {
+		if paginate || hasJQ || !hasInput {
 			return ghRequest{}, errors.New("graphql is read with --input alone")
 		}
 		body := stdin
 		if input != "-" {
-			path := input
-			if !filepath.IsAbs(path) {
-				path = filepath.Join(dir, path)
-			}
 			var err error
-			if body, err = os.ReadFile(path); err != nil {
-				return ghRequest{}, fmt.Errorf("the GraphQL input %s cannot be read: %w", input, err)
+			if body, err = readInput(dir, input); err != nil {
+				return ghRequest{}, err
 			}
 		}
-		if err := allowedRequest(body); err != nil {
+		if len(body) > maxGHInput {
+			return ghRequest{}, fmt.Errorf("the GraphQL input holds more than %d bytes", maxGHInput)
+		}
+		sent, err := allowedRequest(body, repo)
+		if err != nil {
 			return ghRequest{}, err
 		}
-		return ghRequest{argv: []string{"api", "graphql", "--input", "-"}, stdin: body}, nil
+		return ghRequest{argv: []string{"api", "graphql", "--input", "-"}, stdin: sent}, nil
 	}
 	if hasJQ || hasInput {
 		return ghRequest{}, fmt.Errorf("%s is read with no --jq and no --input", endpoint)
@@ -163,86 +164,140 @@ func parseGHCall(args []string, dir string, stdin []byte, repo string) (ghReques
 		if paginate && !shape.paginate {
 			return ghRequest{}, fmt.Errorf("%s is read with no --paginate", endpoint)
 		}
-		if header != "" && (!shape.rawAccept || !slices.Contains(rawAccept, header)) {
-			return ghRequest{}, fmt.Errorf("the header %q is none of the scripts' reads of %s", header, endpoint)
-		}
 		argv := []string{"api", endpoint}
 		if paginate {
 			argv = append(argv, "--paginate")
-		}
-		if header != "" {
-			argv = append(argv, "-H", header)
 		}
 		return ghRequest{argv: argv}, nil
 	}
 	return ghRequest{}, fmt.Errorf("the endpoint %s is none of the repository's CI scripts' reads", endpoint)
 }
 
-// allowedRequest checks a GraphQL request body: a JSON object of query, operationName and
-// variables alone, whose query is one of the shipped query files and whose operationName, when
-// given, is that document's operation.
-func allowedRequest(body []byte) error {
+// dotSegment reports whether the path of an endpoint holds a "." or ".." segment, plain or
+// percent-encoded.
+func dotSegment(endpoint string) bool {
+	path, _, _ := strings.Cut(endpoint, "?")
+	for _, seg := range strings.Split(strings.ReplaceAll(strings.ToLower(path), "%2e", "."), "/") {
+		if seg == "." || seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+// readInput reads a GraphQL --input file of dir: a regular file, at most maxGHInput bytes.
+func readInput(dir, input string) ([]byte, error) {
+	path := input
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(dir, path)
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, fmt.Errorf("the GraphQL input %s cannot be read: %w", input, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("the GraphQL input %s is no regular file", input)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("the GraphQL input %s cannot be read: %w", input, err)
+	}
+	defer f.Close()
+	body, err := io.ReadAll(io.LimitReader(f, maxGHInput+1))
+	if err != nil {
+		return nil, fmt.Errorf("the GraphQL input %s cannot be read: %w", input, err)
+	}
+	if len(body) > maxGHInput {
+		return nil, fmt.Errorf("the GraphQL input %s holds more than %d bytes", input, maxGHInput)
+	}
+	return body, nil
+}
+
+// allowedRequest checks a GraphQL request body, a JSON object of query, operationName and
+// variables alone, and returns the body to send, rebuilt from what it checked: the shipped query
+// file's own text (allowedDocument), the operationName when given (that document's operation),
+// and the variables, whose owner and repo are the run's repository wherever the document declares
+// them. A key given twice, which JSON decoding reads as its last value, is never sent.
+func allowedRequest(body []byte, repo string) ([]byte, error) {
 	var req map[string]json.RawMessage
 	if err := json.Unmarshal(body, &req); err != nil {
-		return fmt.Errorf("the GraphQL request is no JSON object: %w", err)
+		return nil, fmt.Errorf("the GraphQL request is no JSON object: %w", err)
 	}
 	for k := range req {
 		if k != "query" && k != "operationName" && k != "variables" {
-			return fmt.Errorf("the GraphQL request holds %q", k)
+			return nil, fmt.Errorf("the GraphQL request holds %q", k)
 		}
 	}
 	var query, operation string
 	if err := json.Unmarshal(req["query"], &query); err != nil {
-		return errors.New("the GraphQL request holds no query string")
+		return nil, errors.New("the GraphQL request holds no query string")
 	}
 	if raw, ok := req["operationName"]; ok {
 		if err := json.Unmarshal(raw, &operation); err != nil {
-			return errors.New("the GraphQL request's operationName is no string")
+			return nil, errors.New("the GraphQL request's operationName is no string")
 		}
 	}
+	vars := map[string]any{}
 	if raw, ok := req["variables"]; ok && string(raw) != "null" {
-		var vars map[string]any
 		if err := json.Unmarshal(raw, &vars); err != nil {
-			return errors.New("the GraphQL request's variables are no object")
+			return nil, errors.New("the GraphQL request's variables are no object")
 		}
 	}
-	_, err := allowedDocument(query, operation)
-	return err
+	name, text, err := allowedDocument(query, operation)
+	if err != nil {
+		return nil, err
+	}
+	owner, repoName, _ := strings.Cut(repo, "/")
+	for key, want := range map[string]string{"owner": owner, "repo": repoName} {
+		declared := regexp.MustCompile(`\$` + key + `\s*:`).MatchString(text)
+		got, given := vars[key]
+		switch {
+		case declared && got != want:
+			return nil, fmt.Errorf("the GraphQL request's %s is %v, not the run's repository's %s", key, got, want)
+		case !declared && given:
+			return nil, fmt.Errorf("the GraphQL request gives %s, which %s does not declare", key, name)
+		}
+	}
+	sent := map[string]any{"query": text, "variables": vars}
+	if operation != "" {
+		sent["operationName"] = operation
+	}
+	return json.Marshal(sent)
 }
 
 //go:embed graphql/*.graphql
 var queryFiles embed.FS
 
-// allowedDocument is the name of the shipped query file whose document is query, token by token
-// (graphqlTokens), or an error; operation, when not empty, must be that document's operation.
-func allowedDocument(query, operation string) (string, error) {
+// allowedDocument is the name and text of the shipped query file whose document is query, token by
+// token (graphqlTokens), or an error; operation, when not empty, must be that document's operation.
+func allowedDocument(query, operation string) (name, text string, err error) {
 	got, err := graphqlTokens(query)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	files, err := queryFiles.ReadDir("graphql")
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	for _, f := range files {
 		raw, err := queryFiles.ReadFile("graphql/" + f.Name())
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		want, err := graphqlTokens(string(raw))
 		if err != nil {
-			return "", fmt.Errorf("the shipped query %s: %w", f.Name(), err)
+			return "", "", fmt.Errorf("the shipped query %s: %w", f.Name(), err)
 		}
 		if !slices.Equal(got, want) {
 			continue
 		}
 		name := strings.TrimSuffix(f.Name(), ".graphql")
 		if operation != "" && operation != name {
-			return "", fmt.Errorf("the GraphQL request names the operation %q, and its document is %s", operation, name)
+			return "", "", fmt.Errorf("the GraphQL request names the operation %q, and its document is %s", operation, name)
 		}
-		return name, nil
+		return name, string(raw), nil
 	}
-	return "", errors.New("the GraphQL document is none of the query files the tool ships")
+	return "", "", errors.New("the GraphQL document is none of the query files the tool ships")
 }
 
 // graphqlTokens is a GraphQL document's tokens (GraphQL's lexical grammar: punctuators, names,
@@ -312,8 +367,9 @@ func graphqlTokens(doc string) ([]string, error) {
 }
 
 // evaluateJQ applies expr to the JSON answer as gh's --jq does (go-gh's pkg/jq: a scalar result
-// raw, any other value as compact JSON), but with no environment, so `env` and `$ENV` are empty.
-func evaluateJQ(answer []byte, w io.Writer, expr string) error {
+// raw, any other value as compact JSON), but with no environment, so `env` and `$ENV` are empty,
+// ending with ctx, and writing at most maxJQOutput bytes.
+func evaluateJQ(ctx context.Context, answer []byte, w io.Writer, expr string) error {
 	query, err := gojq.Parse(expr)
 	if err != nil {
 		return err
@@ -326,7 +382,8 @@ func evaluateJQ(answer []byte, w io.Writer, expr string) error {
 	if err := json.Unmarshal(answer, &data); err != nil {
 		return err
 	}
-	iter := code.Run(data)
+	iter := code.RunWithContext(ctx, data)
+	written := 0
 	for {
 		v, ok := iter.Next()
 		if !ok {
@@ -358,6 +415,9 @@ func evaluateJQ(answer []byte, w io.Writer, expr string) error {
 				return err
 			}
 			line = string(b)
+		}
+		if written += len(line) + 1; written > maxJQOutput {
+			return fmt.Errorf("the jq expression wrote more than %d bytes", maxJQOutput)
 		}
 		if _, err := fmt.Fprintln(w, line); err != nil {
 			return err
@@ -410,10 +470,19 @@ func serveGH(ctx context.Context, path, gh string, env []string, repo string) (f
 			go func() {
 				defer conn.Close()
 				var call ghCall
-				if err := json.NewDecoder(conn).Decode(&call); err != nil {
+				dec := json.NewDecoder(io.LimitReader(conn, 2*maxGHInput))
+				if err := dec.Decode(&call); err != nil {
 					return
 				}
-				_ = json.NewEncoder(conn).Encode(answerGH(ctx, gh, env, repo, call))
+				// The call ends when the step's gh does: the client writes nothing more, so a read
+				// that returns means it closed.
+				callCtx, cancel := context.WithCancel(ctx)
+				defer cancel()
+				go func() {
+					_, _ = io.Copy(io.Discard, conn)
+					cancel()
+				}()
+				_ = json.NewEncoder(conn).Encode(answerGH(callCtx, gh, env, repo, call))
 			}()
 		}
 	}()
@@ -435,7 +504,7 @@ func answerGH(ctx context.Context, gh string, env []string, repo string, call gh
 		return ghAnswer{Stdout: []byte(r.Stdout), Stderr: []byte(r.Stderr), Exit: r.ExitCode}
 	}
 	var out bytes.Buffer
-	if err := evaluateJQ([]byte(r.Stdout), &out, req.jq); err != nil {
+	if err := evaluateJQ(ctx, []byte(r.Stdout), &out, req.jq); err != nil {
 		return ghAnswer{Stdout: out.Bytes(), Stderr: []byte(r.Stderr + err.Error() + "\n"), Exit: 1}
 	}
 	return ghAnswer{Stdout: out.Bytes(), Stderr: []byte(r.Stderr)}
@@ -453,7 +522,7 @@ func GHMain(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	dir, _ := os.Getwd()
 	var in []byte
 	if readsStdin(args) {
-		in, _ = io.ReadAll(stdin)
+		in, _ = io.ReadAll(io.LimitReader(stdin, maxGHInput+1))
 	}
 	if err := json.NewEncoder(conn).Encode(ghCall{Args: args, Dir: dir, Stdin: in}); err != nil {
 		fmt.Fprintf(stderr, "quality prepush: forward the gh call: %v\n", err)
