@@ -269,7 +269,8 @@ The model's `FAIL` output is a frame. Its `ok` output is plain. Output events ha
 `--summary <file>` also writes that summary to a file.
 The summary lists each check's time and each model's total, counting a check shared by several properties once.
 It gives each stage's start and end, and each check's start and end, in seconds from the moment the model's checks began, with the `go test` build and run times.
-Beside each check's time it gives `cpu`: the user and system CPU time of the checker processes the check started, each with the children it waited for, so a time well above its CPU is time the check waited for a core; the model's line gives the sum as `checker CPU`.
+A check's time is the wall-clock time from the start to the exit of each checker process the check ran, summed.
+Beside it the summary gives `cpu`: the user and system CPU time of those processes, each with the children it waited for; the model's line gives the sum as `checker CPU`.
 An exhaustive check that transpiled its entry to TLA+ gives that part of its time as `transpile`; the later checks of the entry reuse it and give none.
 When the model has a limit, the summary also lists its elapsed wall time and limit.
 It lists each search row's explored count and time, `FAIL`, `NORESULT` and `NOTRUN` rows, all family rows (including `PASS`), and properties not decided by this run.
