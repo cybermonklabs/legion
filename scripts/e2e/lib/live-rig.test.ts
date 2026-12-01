@@ -26,6 +26,7 @@ import {
 
 const lib = join(import.meta.dir, "live-rig.sh");
 const processTree = join(import.meta.dir, "process-tree.sh");
+const runVerdict = join(import.meta.dir, "run-verdict.sh");
 const fn = scriptFunctions(lib);
 const assigned = scriptAssignments(lib);
 
@@ -34,16 +35,20 @@ const assigned = scriptAssignments(lib);
 const waits = rowWaits(libRowBoundMs);
 const scratch = temporaryDirectories("live-rig-test");
 // perl: the row that starts a process starts it in a group of its own (ownGroup, lib/own-group.ts).
-const host = hostGate({ programs: ["bash", "git", "perl", "sleep"] });
+// setsid: the EXIT trap's row runs its shell as the leader of a session of its own, as an agent's
+// bash tool runs an entry script in an issue pod.
+const host = hostGate({ programs: ["bash", "git", "perl", "setsid", "sleep"] });
 
 /** Runs BODY under the entry scripts' options with the functions NAMES of live-rig.sh above it
  * and, when SOURCES is given, those libraries sourced first, in an environment of PATH and ENV
- * alone, so no variable of the host's (an issue pod's ANTHROPIC_BASE_URL among them) reaches it. */
+ * alone, so no variable of the host's (an issue pod's ANTHROPIC_BASE_URL among them) reaches it.
+ * LAUNCHER, when given, is the command bash runs under (`setsid --wait`). */
 function harness(
   names: readonly string[],
   body: string,
   env: Record<string, string> = {},
-  sources: readonly string[] = []
+  sources: readonly string[] = [],
+  launcher: readonly string[] = []
 ) {
   const script = `set -euo pipefail
 ${nameMissingHelpers(lib)}
@@ -51,7 +56,7 @@ ${sources.map((source) => `. ${JSON.stringify(source)}`).join("\n")}
 ${assigned("live_rig_repository")}
 ${names.map(fn).join("\n")}
 ${body}`;
-  const result = Bun.spawnSync(["bash", "-c", script], {
+  const result = Bun.spawnSync([...launcher, "bash", "-c", script], {
     env: { PATH: process.env.PATH ?? "", ...env },
     stdout: "pipe",
     stderr: "pipe",
@@ -302,5 +307,56 @@ live_rig_leftovers "$WORK"`;
       [processTree]
     );
     expect(ended).toEqual({ code: 0, out: "", err: "" });
+  });
+});
+
+host.describe("live_rig_cleanup, the run's EXIT trap", () => {
+  // The sweep a run's EXIT trap makes (stop_marked_processes) over the processes a run leaves when
+  // it ends by a signal: one in the run's own process group, as the driver and the nats-server it
+  // starts are, which here ignores SIGHUP as the nats-server does (a reload), and one in a group
+  // of its own, as each pane is. The shell is the leader of a session of its own, as an agent's
+  // bash tool runs live-rig-smoke.sh in an issue pod. There, a SIGTERM to the script while its
+  // proof ran ended the script with SIGHUP inside this sweep (exit 129, no last line) and left the
+  // nats-server and both panes' shims and Oh My Pis running.
+  test("ends every marked process, one of the run's own process group among them, and prints the run's last line", async () => {
+    const dir = scratch();
+    const work = join(dir, "work");
+    mkdirSync(work);
+    const body = `export LEGION_E2E_RUN=$WORK
+work=$WORK evidence=$EVIDENCE proof_label='live rig cleanup' check=proof started=$SECONDS
+( trap '' HUP; exec sleep 600 ) </dev/null >/dev/null 2>&1 {harness_stderr}>&- &
+echo "group $!"
+setsid sleep 600 </dev/null >/dev/null 2>&1 {harness_stderr}>&- &
+echo "own $!"
+for pid in $(jobs -p); do
+  for _ in $(seq 200); do
+    environ=$(tr '\\0' '\\n' <"/proc/$pid/environ" 2>/dev/null) || environ=
+    [[ $'\\n'$environ$'\\n' == *$'\\n'"LEGION_E2E_RUN=$WORK"$'\\n'* ]] && break
+    sleep 0.05
+  done
+done
+live_rig_cleanup`;
+    const run = harness(
+      ["live_rig_cleanup"],
+      body,
+      { WORK: work, EVIDENCE: dir },
+      [processTree, runVerdict],
+      ["setsid", "--wait"]
+    );
+    const pids = [...run.out.matchAll(/^(?:group|own) (\d+)$/gm)].map((found) => Number(found[1]));
+    try {
+      expect(pids).toHaveLength(2);
+      expect(run.err).toContain("live rig cleanup e2e: FAIL at proof after ");
+      for (const pid of pids)
+        await untilGone(pid, "a marked process the EXIT trap swept", waits.end());
+    } finally {
+      for (const pid of pids) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          // ended already
+        }
+      }
+    }
   });
 });
