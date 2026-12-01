@@ -258,8 +258,8 @@ func makeTemplate(raw string) (string, error) {
 // backend still in build other than conn's own, by its type and login, read on conn after the
 // failure. A worker that the rename waited 5 s for and could not end is one such backend.
 // pg_stat_activity shows a backend's type only to a login that has the privileges of its role or of
-// pg_read_all_stats, and an autovacuum worker has no role, so to a login that is not a superuser
-// such a worker reads as type not visible, login <none>.
+// pg_read_all_stats, and an autovacuum worker has no role, so to a login without the privileges of
+// pg_read_all_stats such a worker's type is not visible.
 func finishFailure(ctx context.Context, conn *pgx.Conn, build string, failure error) string {
 	detail := "no detail"
 	var postgres *pgconn.PgError
