@@ -92,11 +92,17 @@ type Runtime struct {
 	natsURLs                       []string
 	tools                          Tools
 	pod                            Pod
-	roleConfigFiles                map[claim.Role][]string
+	// deploymentApps is the App each role the deployment defines acts as (Options.DeploymentApps),
+	// which a pod's Apps are read over (podAppRoles), set once in configureProber and only read
+	// after.
+	deploymentApps  appauth.DeploymentApps
+	roleConfigFiles map[claim.Role][]string
 	// experimentVariants are every arm of every experiment the project declares
 	// (Options.ExperimentVariants), and variantFiles their overlay files as one list, in that
 	// same order: the union every reader that holds a pod or the deployment and no tree takes,
-	// since any unit may be drawn into any arm (movedRoleOverlays, heldRoleOverlays).
+	// since any unit may be drawn into any arm — the pod's overlay drift (movedRoleOverlays), the
+	// arms' files a pod's settings overlays record holds (settingsOverlaysRecord), and the image
+	// probe, which reads one value per role per arm (probeManifest).
 	experimentVariants      []runtime.Variant
 	variantFiles            []string
 	providerKeys            map[string]string
@@ -117,7 +123,7 @@ type Runtime struct {
 	probeInterval           time.Duration
 	slowCommandTimeout      time.Duration
 	tokens                  ProvisionTokens
-	gitHubCredential        runtime.GitHubCredential
+	newGitHubBundles        func() *appauth.Bundles
 	controllerCredential    runtime.ControllerCredential
 	gitHubDirs              func(repo ghrepo.Repository, roles []appauth.AppRole) []string
 	store                   Store
@@ -126,6 +132,10 @@ type Runtime struct {
 	launcherAuth            launcherCredentials
 	now                     func() time.Time
 	log                     *slog.Logger
+	// testPostgresDisk is Options.TestPostgresDisk: the size of the disk of its own an issue pod
+	// that serves the test database keeps the cluster on, nil while the cluster stays in the
+	// testpg emptyDir.
+	testPostgresDisk *resource.Quantity
 	// controllerWatchedWorkflows is Options.ControllerWatchedWorkflows as the controller's address
 	// record holds it (watchedWorkflowsValue), computed once; no variable carries it.
 	controllerWatchedWorkflows string
@@ -326,8 +336,8 @@ func checkSupervision(opts Options) error {
 	switch {
 	case opts.Tokens == nil:
 		return refuse("no provisioning token source")
-	case opts.GitHubCredential == nil:
-		return refuse("no github credential function for the roles' gh files")
+	case opts.GitHubBundles == nil:
+		return refuse("no github bundle source for the roles' gh files")
 	case opts.ControllerCredential == nil:
 		return refuse("no github credential function for the controller's gh files")
 	case opts.GitHubDirs == nil:
@@ -494,7 +504,8 @@ func configureProber(opts Options) (*Runtime, error) {
 		volumeSize: opts.IssueVolume, scheduling: opts.Scheduling, sandboxConfig: opts.Sandbox, resources: opts.Resources,
 		streamURL: opts.StreamURL, daemonURL: opts.DaemonURL, envoyURL: opts.EnvoyURL, dispatchURL: opts.DispatchURL,
 		dispatch: opts.Dispatch, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
-		pod: opts.Pod, roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
+		pod: opts.Pod, deploymentApps: opts.DeploymentApps,
+		roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
 		variantFiles: runtime.VariantOverlays(opts.ExperimentVariants),
 		providerKeys: opts.ProviderKeys, providersSecrets: slices.Sorted(slices.Values(opts.ProvidersSecrets)), natsUser: opts.NATSUser,
 		sessionStore: opts.SessionStore, controllerSlackChannels: slices.Clone(opts.ControllerSlackChannels), controllerWatchedWorkflows: watchedWorkflowsValue(opts.ControllerWatchedWorkflows),
@@ -502,10 +513,10 @@ func configureProber(opts Options) (*Runtime, error) {
 		busyBackoff: opts.BusyBackoff, provisionBound: provisionBound, terminationGrace: opts.TerminationGrace, gitHubRefresh: cmp.Or(opts.GitHubRefreshInterval, gitHubRefreshInterval),
 		launchBound:   launchBound(opts.BootTimeout, longestStart, provisionBound, opts.TerminationGrace),
 		probeInterval: opts.ProbeInterval, slowCommandTimeout: opts.SlowCommandTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup),
-		testPostgres: opts.TestPostgres, leakCheck: opts.LeakCheckSetting, contracts: opts.Contracts, roundPodEnds: opts.RoundPodEnds,
+		testPostgres: opts.TestPostgres, testPostgresDisk: opts.TestPostgresDisk, leakCheck: opts.LeakCheckSetting, contracts: opts.Contracts, roundPodEnds: opts.RoundPodEnds,
 		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook,
 		memoryGuard: opts.MemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
-		tokens: opts.Tokens, gitHubCredential: opts.GitHubCredential, controllerCredential: opts.ControllerCredential,
+		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, controllerCredential: opts.ControllerCredential,
 		gitHubDirs: opts.GitHubDirs,
 		store:      opts.Store, conns: opts.Conns, now: opts.Now, log: opts.Log,
 		changed: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
@@ -1179,6 +1190,23 @@ func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id 
 	return nil
 }
 
+// StartAtBranch has the agent's shim start the working copy of the pod's own workspace, on the
+// issue's volume, at the issue's branch (workspace.StartAtBranch, which the shim runs) over the
+// claim's connection, bounded by runtime.StartAtBranchTimeout. The recorded process must still be
+// the claim's running pod, by the one rule for a request a role's shim answers in the issue's
+// workspace (runningProcessConn), and each of its refusals opens with "start <claim>'s working copy".
+func (r *Runtime) StartAtBranch(ctx context.Context, loc runtime.Locator, at runtime.StartAt) (runtime.StartedAt, error) {
+	conn, err := r.runningProcessConn(loc)
+	if err != nil {
+		return runtime.StartedAt{}, fmt.Errorf("start %s's working copy at %s: %w", loc.Claim, at.Bookmark, err)
+	}
+	started, err := conn.StartAtBranch(ctx, at, runtime.StartAtBranchTimeout)
+	if err != nil {
+		return runtime.StartedAt{}, fmt.Errorf("start %s's working copy at %s: %w", loc.Claim, at.Bookmark, err)
+	}
+	return started, nil
+}
+
 var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 
 // WorkspaceWork has role's shim read whether the issue workspace every role of the issue shares
@@ -1187,45 +1215,57 @@ var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 // running pod (runningRoleConn), since its shim reads the workspace it already works in, so a claim
 // with no locator, one whose pod is not the recorded one, and one with no connection are each a
 // refusal rather than an answer of no work.
+//
+// The reviewer is the one role whose shim does not work in the issue workspace: its
+// LEGION_WORKSPACE is its own clone of the issue (workspace.ReviewLocation), which holds none of
+// the other roles' working copy or local commits. A read through the reviewer — the idle
+// release's and a left pod's close in reviewing, whose phase worker it is, and a pod round's
+// through its process — is made by the launcher of the pod its process runs in, which reads the
+// issue workspace (launcherWorkspaceWork), and the answer names that pod.
 func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, role claim.Role) (runtime.WorkspaceWork, error) {
-	conn, token, err := r.runningRoleConn(ctx, issue, role)
+	conn, loc, err := r.runningRoleConn(ctx, issue, role)
 	if err != nil {
 		return runtime.WorkspaceWork{}, err
 	}
+	if role == claim.RoleReviewer {
+		return r.launcherWorkspaceWork(ctx, issue, loc.Sandbox.PodUID)
+	}
 	work, err := conn.WorkspaceWork(ctx, issue, r.slowCommandTimeout)
 	if err != nil {
-		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace over %s: %w", issue, token, err)
+		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace over %s: %w", issue, loc.Claim, err)
 	}
 	return work, nil
 }
 
 // runningRoleConn finds role's process for the workspace read its shim answers in the issue's
 // workspace (WorkspaceWork), and makes the one rule for such a request (runningProcessConn) of it.
-// It answers the connection to that role's shim and the role's claim, read from the store. A claim
-// with no locator is a refusal, and so is each refusal of the rule. Every refusal opens with
-// "read <issue>'s workspace: ", and a claim with no locator holds "no role process to read it".
-func (r *Runtime) runningRoleConn(ctx context.Context, issue string, role claim.Role) (runtime.Conn, claim.Token, error) {
+// It answers the connection to that role's shim and the process the role's claim records, read
+// from the store. A claim with no locator is a refusal, and so is each refusal of the rule. Every
+// refusal opens with "read <issue>'s workspace: ", and a claim with no locator holds "no role
+// process to read it".
+func (r *Runtime) runningRoleConn(ctx context.Context, issue string, role claim.Role) (runtime.Conn, runtime.Locator, error) {
 	token, err := claim.NewToken(r.project, issue, role)
 	if err != nil {
-		return nil, "", fmt.Errorf("read %s's workspace: %w", issue, err)
+		return nil, runtime.Locator{}, fmt.Errorf("read %s's workspace: %w", issue, err)
 	}
 	claims, err := r.store.Claims(ctx)
 	if err != nil {
-		return nil, "", fmt.Errorf("read %s's workspace: %w", issue, err)
+		return nil, runtime.Locator{}, fmt.Errorf("read %s's workspace: %w", issue, err)
 	}
 	index := slices.IndexFunc(claims, func(c supervise.Claim) bool { return c.Token == token })
 	if index < 0 || claims[index].Locator == nil {
-		return nil, "", fmt.Errorf("read %s's workspace: %s holds no role process to read it", issue, token)
+		return nil, runtime.Locator{}, fmt.Errorf("read %s's workspace: %s holds no role process to read it", issue, token)
 	}
-	conn, err := r.runningProcessConn(*claims[index].Locator)
+	loc := *claims[index].Locator
+	conn, err := r.runningProcessConn(loc)
 	if err != nil {
-		return nil, "", fmt.Errorf("read %s's workspace: %w", issue, err)
+		return nil, runtime.Locator{}, fmt.Errorf("read %s's workspace: %w", issue, err)
 	}
-	return conn, token, nil
+	return conn, loc, nil
 }
 
 // runningProcessConn is the one rule for a request a role's shim answers in the issue's workspace
-// (AdoptWorkingCopy, and WorkspaceWork through runningRoleConn): the process
+// (AdoptWorkingCopy, StartAtBranch, and WorkspaceWork through runningRoleConn): the process
 // loc records must run in the issue's own running pod, since the shim of loc's claim works in that
 // workspace. It answers the connection to that claim's shim. A locator this runtime did not mint,
 // a pod that is not the recorded one or not running, and a claim with no connection are each a

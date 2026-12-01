@@ -95,7 +95,7 @@ func TestAWhoamiOnAFullRequestPoolAnswersDatabaseBusy(t *testing.T) {
 	}
 	defer held.Release()
 
-	response := serveWhoami(handler)
+	response := serveWhoami(t.Context(), handler)
 	var body struct{ Code, Error string }
 	if response.Code != http.StatusServiceUnavailable || json.Unmarshal(response.Body.Bytes(), &body) != nil ||
 		body.Code != apicode.DatabaseBusy.V1Name() || body.Error == "" {

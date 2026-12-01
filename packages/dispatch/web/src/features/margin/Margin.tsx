@@ -1,22 +1,21 @@
 import { type ReactNode, useEffect, useLayoutEffect, useRef } from "react";
 import { useLocation } from "react-router-dom";
 
+import { detailsBackdrop25, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import {
   borderDefault,
   focusVisibleRing,
-  pageHairBorder,
   pageInkText,
   pageLineBorder,
   pageMutedText,
-  pagePaperBg,
   railBg,
   railBorder,
   railHoverBg,
   railText,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { DETAILS_ATTRIBUTE, type MarginDrawer, useMarginDrawer } from "../issue-page/margin-slot";
+import { routeHasMargin } from "../refs/page-routes";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
-import { routeHasMargin } from "../refs/routes";
 import { DIALOG_SCOPE, useKeymap } from "../shell/keymap";
 import {
   COMPACT_VIEWPORT_QUERY,
@@ -378,7 +377,7 @@ function DetailsDrawer({
         // The prototype's `#scrim`, at its `isNarrow` width alone.
         <div
           aria-hidden="true"
-          className="fixed inset-0 z-40 hidden bg-[rgba(28,25,23,0.25)] max-[761px]:block"
+          className={`fixed inset-0 z-40 hidden ${detailsBackdrop25} max-[761px]:block`}
           data-testid="details-shade"
           onClick={() => setOpen(false)}
         />

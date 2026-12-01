@@ -10,10 +10,8 @@ import (
 	"time"
 )
 
-// fileLockMissing is nil: this system has flock, the lock between processes the writer takes.
 func fileLockMissing() error { return nil }
 
-// lockWaitMax is the longest wait between two tries of a lock another writer holds.
 const lockWaitMax = 50 * time.Millisecond
 
 // lockFile takes an exclusive flock on path, made if absent, and answers its release: every

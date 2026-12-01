@@ -68,6 +68,8 @@ The server installs the typed blocks of its block schema from the type nodes of 
 
 Migration `20261129030553_graph_supertags_plan_task_merges` requires `20261128205540_graph_supertags_plan_task_owner` first. It adds the attribute node `plan_task/merges`, an enum of `"true"` and `"false"` read from version 11 and created from 12, with its tuples. It uses the same bounded writes to move every block type to version 11 with a `version` tuple each. It does not update the `owner` node.
 
+Migration `20261129151022_graph_supertags_decision_reading` requires `20261129030553_graph_supertags_plan_task_merges` first. It moves every block type to version 12 over what `20261129030553` left: it makes the `decision` and `reading` supertag nodes block types and adds `decision`'s attribute nodes and `ask/shaped`, each read from version 12 and created from version 13, and writes no row of the `plan_task/merges`, `plan_task/owner` or `plan_task/parent` node.
+
 It holds the keyword table of each past version of the searchable text, in two tables with no foreign key (`20261120021308_search_text_versions`).
 `search_text_versions` holds one row for each version of the text that keyword search reads of an issue, a comment, an issue message or an ask; a new version is a new row.
 `search_text_versions_fill` holds the one cursor row of the keyword fill: every event at or below its `event_id` has its rows.
