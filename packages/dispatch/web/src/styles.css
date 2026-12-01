@@ -456,10 +456,10 @@ html:has([data-issue-page]) {
      the foot keep their own rules. `revert-layer` takes the floor off and gives back the size the
      control's own classes set. The sheet and the panels are drawn in the body, outside
      `[data-issue-page]`, so each carries the page's mark of its own, `[data-issue-layer]`
-     (`AnchoredPanel.tsx`'s `ISSUE_LAYER_ATTRIBUTE`). A link's `[href]` keeps the rule above the
-     floor's `a:not(.prose a):not(.dispatch-inline-link)` and its `input:not(...):not(...)`. The
-     rule takes no `html:has()` scope, because under one each change of the page recalculated
-     the style of every control of the page (decision 176). */
+     (`components/issue-layer.ts`'s `ISSUE_LAYER_ATTRIBUTE`). A link's `[href]` keeps the rule
+     above the floor's `a:not(.prose a):not(.dispatch-inline-link)` and its
+     `input:not(...):not(...)`. The rule takes no `html:has()` scope, because under one each
+     change of the page recalculated the style of every control of the page (decision 176). */
   :is([data-issue-page], [data-issue-layer])
   :is(button, a[href], input, select, textarea).dispatch-page-control {
     min-width: revert-layer;

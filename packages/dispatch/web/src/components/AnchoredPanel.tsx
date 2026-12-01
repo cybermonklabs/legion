@@ -16,6 +16,7 @@ import { hearPresses } from "../features/issue-page/focus-keeper";
 import { PAGE_KEYS_ATTRIBUTE, PANEL_ATTRIBUTE } from "../features/shell/keymap";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { CLIPPING_OVERFLOW, firstFocusableIn, focusableIn } from "./focus-place";
+import { ISSUE_LAYER_ATTRIBUTE, ISSUE_LAYER_MARK } from "./issue-layer";
 
 /** The panel's widest, before the 8 px margin it keeps from each viewport edge. */
 const PANEL_WIDTH = 256;
@@ -55,19 +56,6 @@ const PANEL_MARK = { [PANEL_ATTRIBUTE]: "" };
 /** The keymap's mark on the element of a panel whose host keeps the page's keys on its controls
  *  (`PAGE_KEYS_ATTRIBUTE`). */
 const PAGE_KEYS_MARK = { [PAGE_KEYS_ATTRIBUTE]: "" };
-
-/**
- * The mark of what the new issue page draws in the body, outside its own element
- * (`[data-issue-page]`): its Outline sheet (`features/issue-page/contents-frame.tsx`), and each
- * panel one of its controls opens. Below 1280 px `styles.css` takes each control inside it that
- * is drawn at the page's own height (`theme/classes.ts`'s `pageControlHeight` and
- * `pageListLine`) out of its 44 px floor (dispatch://INFRA-6968's design, part 4), as it takes
- * the page's own controls out.
- */
-export const ISSUE_LAYER_ATTRIBUTE = "data-issue-layer";
-
-/** The mark on an element, so the attribute is spelled once: `{...ISSUE_LAYER_MARK}`. */
-export const ISSUE_LAYER_MARK: Readonly<Record<string, string>> = { [ISSUE_LAYER_ATTRIBUTE]: "" };
 
 /** Whether a panel opened from `anchor` is one of the issue page's layers: the anchor stands in
  *  the new page or in one of its layers, and not in its header or its box at the foot, whose

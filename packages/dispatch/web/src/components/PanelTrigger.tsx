@@ -14,6 +14,9 @@ export const PANEL_FRAME =
 
 export interface PanelTriggerProps {
   readonly align?: "left" | "right";
+  /** The trigger's accessible name where its label says no words, as an icon does, drawn as no
+   *  tooltip: unlike `title`, it names the trigger alone, and the panel keeps its own name. */
+  readonly ariaLabel?: string;
   /** Holds the trigger while a write it leads to is out - an epic's actions while a table action
    *  is out (`heldPress`): it keeps the focus and its Tab stop, says it cannot be pressed
    *  (`aria-disabled`), and a press on it opens nothing. A press still closes a panel it has
@@ -37,6 +40,9 @@ export interface PanelTriggerProps {
   readonly onOpenChange: (open: boolean) => void;
   /** The host owns it, so a page keeps one panel open at a time rather than a row of them. */
   readonly open: boolean;
+  /** The panel's accessible name where the label is no string - an icon beside words - and no
+   *  `title` names it. */
+  readonly panelLabel?: string;
   readonly size?: ControlSize;
   /** A panel of controls - a page's filter panel: its multi-selects, flags and boxes - rather
    *  than a list of rows. The controls stand one under another with a gap between, each at its
@@ -70,6 +76,7 @@ export interface PanelTriggerProps {
  */
 export function PanelTrigger({
   align = "left",
+  ariaLabel,
   ariaDisabled = false,
   children,
   control = CONTROL.panelTrigger,
@@ -78,6 +85,7 @@ export function PanelTrigger({
   label,
   onOpenChange,
   open,
+  panelLabel,
   size = "comfortable",
   stacked = false,
   title,
@@ -107,7 +115,7 @@ export function PanelTrigger({
         aria-disabled={press["aria-disabled"]}
         aria-expanded={open}
         aria-haspopup="dialog"
-        aria-label={title}
+        aria-label={title ?? ariaLabel}
         className={triggerClassName ?? ownTrigger}
         data-control={control}
         onClick={open ? () => onOpenChange(false) : press.onClick}
@@ -124,7 +132,7 @@ export function PanelTrigger({
           anchorRef={trigger}
           className={`${PANEL_FRAME} text-sm font-normal ${stacked ? "items-start gap-2 p-2" : "p-1"} ${card}`}
           focusOnOpen={focusOnOpen}
-          label={title ?? (typeof label === "string" ? label : undefined)}
+          label={title ?? panelLabel ?? (typeof label === "string" ? label : undefined)}
           onDismiss={() => onOpenChange(false)}
           role="dialog"
         >

@@ -50,6 +50,7 @@ import { blockReads, Publisher, publishedNames } from "../projection-fixture";
 import { ViewStage } from "../slots/stage";
 import { useVerificationReads } from "../slots/view-verification";
 import { targetNaming, treeContext } from "../target-naming";
+import { useOfferedFilter } from "../view-row-tools";
 import { shortCommit } from "./statement-state";
 import {
   type FailedRead,
@@ -90,6 +91,7 @@ beforeAll(async () => {
 /** What a case gives the body beside its statements and its checks: the words the reader typed
  *  (`query`), which the view is filtered by (`presetView`), the nodes an address named, how the
  *  three reads stand (`reads`), which is all of them answered where a case gives nothing else,
+ *  the state the view row's Filter menu has on (`state`), which the address holds as `?state=`,
  *  the view with no query where a case builds it itself (`whole`), which is otherwise built as
  *  the slot builds it, whether the body is drawn inside the stage the page draws a view in
  *  (`staged`), which moves the focus where a failed read's line leaves with it or the view's
@@ -102,6 +104,7 @@ interface DrawOptions {
   readonly query?: string;
   readonly reads?: VerificationReads;
   readonly staged?: boolean;
+  readonly state?: string;
   readonly whole?: TreeNode;
 }
 
@@ -154,6 +157,7 @@ function bodyOf(
     query = "",
     reads = { state: "answered" },
     staged = false,
+    state,
     whole: given,
   }: DrawOptions = {},
   client: QueryClient = testClient()
@@ -181,7 +185,9 @@ function bodyOf(
   return (
     <QueryClientProvider client={client}>
       <ReferenceNamesProvider>
-        <MemoryRouter>{staged ? <ViewStage>{slot}</ViewStage> : slot}</MemoryRouter>
+        <MemoryRouter initialEntries={[state === undefined ? "/" : `/?state=${state}`]}>
+          {staged ? <ViewStage>{slot}</ViewStage> : slot}
+        </MemoryRouter>
       </ReferenceNamesProvider>
     </QueryClientProvider>
   );
@@ -210,6 +216,21 @@ function textsOf(view: RenderResult, selector: string): string[] {
   return [...view.container.querySelectorAll(selector)].map((element) =>
     (element.textContent ?? "").replace(/\s+/gu, " ").trim()
   );
+}
+
+/** What the body drawn last hands the view row's Filter control, as its menu draws it: "All"
+ *  with its count, then each state of a statement with its count - what the chips over the table
+ *  drew before the menu held them. */
+function offeredStatementStates(): string[] {
+  const { result, unmount } = renderHook(() => useOfferedFilter());
+  const filter = result.current;
+  unmount();
+  if (filter === undefined) return [];
+  const statements = filter.groups.find((group) => group.heading === CONTROL_LABELS.index_spec);
+  return [
+    `${VERIFICATION_WORDS.all} ${filter.all}`,
+    ...(statements?.states ?? []).map((state) => `${state.word} ${state.count}`),
+  ];
 }
 
 /** What the page says in its own words: the text of each `[data-page-chrome]` element with
@@ -561,9 +582,8 @@ test("a statement no check serves carries its gap in full", () => {
 // under it, the rest serve it from an issue under this one. The statement is covered, carries no
 // gap, and draws one line after its checks with how many. A words query that leaves out the
 // statement's own check neither calls that check "elsewhere" nor changes how the statement
-// stands, what the summary counts or what the chips count and narrow by.
-test("a statement that a child's check covers draws one line of the checks drawn elsewhere", async () => {
-  const user = userEvent.setup();
+// stands, what the summary counts or what the view row's Filter menu counts and narrows by.
+test("a statement that a child's check covers draws one line of the checks drawn elsewhere", () => {
   const own = passing("c-one");
   const partly = {
     ...statementNode("r1", "One check of this issue serves it.", [checkNode(own)]),
@@ -633,12 +653,12 @@ test("a statement that a child's check covers draws one line of the checks drawn
         false,
       ]);
       expect(standing(filtered)).toEqual(standing(unfiltered));
-      // The summary and the chips are the issue's, as they are with no query.
+      // The summary and the states the body hands the Filter menu are the issue's, as they are
+      // with no query.
       for (const selector of [
         "[data-verification-covered]",
         "[data-verification-legend]",
         "[data-verification-check-legend]",
-        "[data-verification-chip]",
       ]) {
         expect(textsOf(filtered, selector)).toEqual(textsOf(unfiltered, selector));
       }
@@ -652,23 +672,25 @@ test("a statement that a child's check covers draws one line of the checks drawn
       expect(textsOf(filtered, "[data-verification-covered]")).toEqual([
         `2 ${VERIFICATION_WORDS.of} 2 ${VERIFICATION_WORDS.covered}`,
       ]);
-      expect(textsOf(filtered, "[data-verification-chip]")).toEqual([
+      expect(offeredStatementStates()).toEqual([
         `${VERIFICATION_WORDS.all} 2`,
         `${VERIFICATION_WORDS.states.met} 1`,
         `${VERIFICATION_WORDS.states.not_met} 0`,
         `${VERIFICATION_WORDS.states.unknown} 1`,
       ]);
-      // The chip Met narrows by the state the statement reads, so it draws it.
-      await user.click(
-        filtered.container.querySelector('[data-verification-chip="met"]') as Element
-      );
+    } finally {
+      filtered.unmount();
+    }
+    // Met narrows by the state the statement reads, so it draws it under the query too.
+    const met = drawBody([partly, childOnly], [own], { query: "this issue serves", state: "met" });
+    try {
       expect(
-        [...filtered.container.querySelectorAll("[data-verification-card]")].map((card) =>
+        [...met.container.querySelectorAll("[data-verification-card]")].map((card) =>
           card.getAttribute("data-node-id")
         )
       ).toEqual([partly.id]);
     } finally {
-      filtered.unmount();
+      met.unmount();
     }
   } finally {
     unfiltered.unmount();
@@ -1087,84 +1109,82 @@ test("the summary names all seven states a check can be in, with how many checks
   }
 });
 
-// The chips of the picture, in the page's words for the three states: pressing one draws the
-// statements in that state alone, pressing it again draws them all.
-test("a chip draws the statements in one state alone, and pressing it again draws them all", async () => {
-  const user = userEvent.setup();
+// The chips' filter is the view row's Filter menu's (design part 5.3): the body hands it All and
+// each state with its count, in the page's words, and draws the statements in the state the
+// address has on (`?state=`) alone, a check's state with those checks alone, saying what it shows
+// where its chips stood; with none on it draws them all.
+test("the body hands the Filter menu All and each state with its count, and draws a state on in the address alone with the words of what it shows", () => {
   const met = passing("c-one");
   const failed = failing("c-two");
-  const view = drawBody(
-    [
-      statementNode("r1", "Every check of this one passed.", [checkNode(met)]),
-      statementNode("r2", "One check of this one failed.", [checkNode(failed)]),
-    ],
-    [met, failed]
-  );
+  const statements = [
+    statementNode("r1", "Every check of this one passed.", [checkNode(met)]),
+    statementNode("r2", "One check of this one failed.", [checkNode(failed)]),
+  ];
+  const cards = (drawn: RenderResult) =>
+    [...drawn.container.querySelectorAll("[data-verification-card]")].map((card) => [
+      card.getAttribute("data-statement-state"),
+      card.querySelectorAll("[data-verification-check]").length,
+    ]);
+  const all = drawBody(statements, [met, failed]);
   try {
-    expect(textsOf(view, "[data-verification-chip]")).toEqual([
+    expect(offeredStatementStates()).toEqual([
       `${VERIFICATION_WORDS.all} 2`,
       `${VERIFICATION_WORDS.states.met} 1`,
       `${VERIFICATION_WORDS.states.not_met} 1`,
       `${VERIFICATION_WORDS.states.unknown} 0`,
     ]);
-    const metChip = view.container.querySelector('[data-verification-chip="met"]');
-    await user.click(metChip as Element);
-    expect(
-      [...view.container.querySelectorAll("[data-verification-card]")].map((card) =>
-        card.getAttribute("data-statement-state")
-      )
-    ).toEqual(["met"]);
-    expect(metChip?.getAttribute("aria-pressed")).toBe("true");
-
-    await user.click(metChip as Element);
-    expect(view.container.querySelectorAll("[data-verification-card]")).toHaveLength(2);
-    expect(metChip?.getAttribute("aria-pressed")).toBe("false");
+    expect(cards(all)).toEqual([
+      ["met", 1],
+      ["not_met", 1],
+    ]);
+    expect(all.container.querySelectorAll("[data-filter-shown]")).toHaveLength(0);
   } finally {
-    view.unmount();
+    all.unmount();
+  }
+  const metOn = drawBody(statements, [met, failed], { state: "met" });
+  try {
+    expect(cards(metOn)).toEqual([["met", 1]]);
+    expect(textsOf(metOn, "[data-filter-shown]")).toEqual([
+      `1 ${VERIFICATION_WORDS.of} 2 statements: ${VERIFICATION_WORDS.states.met}`,
+    ]);
+    // It says so where the chips stood, in the issue's row over the table.
+    expect(
+      metOn.container.querySelector("[data-verification-issue] [data-filter-shown]")
+    ).not.toBeNull();
+  } finally {
+    metOn.unmount();
+  }
+  const failedOn = drawBody(statements, [met, failed], { state: "failed" });
+  try {
+    expect(cards(failedOn)).toEqual([["not_met", 1]]);
+    expect(textsOf(failedOn, "[data-filter-shown]")).toEqual([
+      `1 ${VERIFICATION_WORDS.of} 2 ${VERIFICATION_WORDS.check_many}: ${NODE_STATE_WORDS.check.failed}`,
+    ]);
+  } finally {
+    failedOn.unmount();
   }
 });
 
-// No chip is held back from the reader. The keyboard reaches a chip whose state holds no
-// statement, as it reaches every chip, and its press draws the page's line for that state rather
-// than a table with nothing in it.
-test("a chip whose state holds no statement draws the page's line for it", async () => {
-  const user = userEvent.setup();
+// A state whose count is 0 is a choice of the menu too, and the body draws the page's line for
+// it rather than a table with nothing in it.
+test("a state on that holds no statement draws the page's line for it", () => {
   const met = passing("c-one");
-  const view = drawBody(
-    [statementNode("r1", "Every check of this one passed.", [checkNode(met)])],
-    [met]
-  );
+  const statements = [statementNode("r1", "Every check of this one passed.", [checkNode(met)])];
+  const all = drawBody(statements, [met]);
   try {
-    const unknown = view.container.querySelector<HTMLButtonElement>(
-      '[data-verification-chip="unknown"]'
-    );
-    expect(textsOf(view, '[data-verification-chip="unknown"]')).toEqual([
-      `${VERIFICATION_WORDS.states.unknown} 0`,
-    ]);
-    expect(view.container.querySelectorAll("[data-verification-chip][disabled]")).toHaveLength(0);
-    expect(view.container.querySelectorAll("[data-verification-none]")).toHaveLength(0);
-
-    // From the chip All, Tab reaches Met, then Not met, which holds no statement either, then
-    // Unknown; Enter presses it.
-    act(() => view.container.querySelector<HTMLElement>('[data-verification-chip="all"]')?.focus());
-    await user.tab();
-    await user.tab();
-    await user.tab();
-    expect(document.activeElement).toBe(unknown);
-    await user.keyboard("{Enter}");
-    expect(unknown?.getAttribute("aria-pressed")).toBe("true");
-    expect(textsOf(view, "[data-verification-none]")).toEqual([
+    expect(all.container.querySelectorAll("[data-verification-none]")).toHaveLength(0);
+    expect(all.container.querySelectorAll("[data-verification-card]")).toHaveLength(1);
+  } finally {
+    all.unmount();
+  }
+  const unknown = drawBody(statements, [met], { state: "unknown" });
+  try {
+    expect(textsOf(unknown, "[data-verification-none]")).toEqual([
       EMPTY_STATE_LINES.verification_none,
     ]);
-    expect(view.container.querySelectorAll("[data-verification-card]")).toHaveLength(0);
-
-    // A second press draws every statement again, and the line goes.
-    await user.click(unknown as Element);
-    expect(unknown?.getAttribute("aria-pressed")).toBe("false");
-    expect(view.container.querySelectorAll("[data-verification-card]")).toHaveLength(1);
-    expect(view.container.querySelectorAll("[data-verification-none]")).toHaveLength(0);
+    expect(unknown.container.querySelectorAll("[data-verification-card]")).toHaveLength(0);
   } finally {
-    view.unmount();
+    unknown.unmount();
   }
 });
 
@@ -1225,9 +1245,10 @@ test("an issue with no checks and no statements draws the page's own empty line"
 });
 
 // A query that matches nothing keeps the issue's row, which says how the whole issue stands as it
-// does with no query - the covered count, the bar, the legend of the seven states and the chips -
-// and the table says under its headings, in the page's line for no match, that the query left
-// nothing, as it says a chip's state holds no statement. An issue with nothing at all draws the
+// does with no query - the covered count, the bar, the legend of the seven states - and the
+// states the body hands the Filter menu are the whole issue's too, and the table says under its
+// headings, in the page's line for no match, that the query left nothing, as it says a state on
+// holds no statement. An issue with nothing at all draws the
 // page's line that it has no checks under a query too, alone in the tree with no row: the line for
 // no match would say the issue holds something the query left out.
 test("a query that matches nothing keeps the summary of the whole issue and says so under it", () => {
@@ -1254,13 +1275,12 @@ test("a query that matches nothing keeps the summary of the whole issue and says
     const issueRow = filtered.container.querySelector('[role="tree"] > [data-verification-issue]');
     expect(issueRow?.getAttribute("tabindex")).toBe("0");
     expect(issueRow?.querySelector("[data-verification-summary]")).not.toBeNull();
-    // Its summary, its legend of seven and its chips are the whole issue's, as with no query.
+    // Its summary and its legend of seven are the whole issue's, as with no query.
     for (const selector of [
       "[data-verification-covered]",
       "[data-verification-legend]",
       "[data-verification-check-legend]",
       "[data-verification-commit]",
-      "[data-verification-chip]",
     ]) {
       expect(textsOf(filtered, selector), selector).toEqual(textsOf(unfiltered, selector));
     }
@@ -1273,7 +1293,7 @@ test("a query that matches nothing keeps the summary of the whole issue and says
       `2 ${VERIFICATION_WORDS.of} 3 ${VERIFICATION_WORDS.covered}`,
     ]);
     expect(filtered.container.querySelectorAll("[data-check-legend-state]")).toHaveLength(7);
-    expect(textsOf(filtered, "[data-verification-chip]")).toEqual([
+    expect(offeredStatementStates()).toEqual([
       `${VERIFICATION_WORDS.all} 3`,
       `${VERIFICATION_WORDS.states.met} 1`,
       `${VERIFICATION_WORDS.states.not_met} 1`,
@@ -1497,9 +1517,10 @@ test("a deleted comment an address named draws its deleted line, and an edited o
 });
 
 // The view keeps one tree, which holds everything it draws. Its first row is the issue's own,
-// holding the summary and the chips, and it is the tree's one tab stop, so `t k` leaves the
-// view's top on screen and the next Tab on the chip All. An issue with nothing to draw draws no
-// row, and while a read is out the tree holds nothing at all and the body nothing but the tree.
+// holding the summary and, while a state of the Filter menu is on, the words of what it shows,
+// and it is the tree's one tab stop, so `t k` leaves the view's top on screen. An issue with
+// nothing to draw draws no row, and while a read is out the tree holds nothing at all and the
+// body nothing but the tree.
 test("the view's tree holds the issue's row first, and only it is a tab stop", () => {
   const met = passing("c-one");
   const loose = passing("c-loose");
@@ -1533,7 +1554,8 @@ test("the view's tree holds the issue's row first, and only it is a tab stop", (
     expect(issueRow?.getAttribute("aria-level")).toBe("1");
     expect(issueRow?.getAttribute("tabindex")).toBe("0");
     expect(issueRow?.querySelector("[data-verification-summary]")).not.toBeNull();
-    expect(issueRow?.querySelector("[data-verification-chips]")).not.toBeNull();
+    // With no state on, the row says nothing of a state: the words of what it shows are not drawn.
+    expect(issueRow?.querySelector("[data-filter-shown]")).toBeNull();
     // Every other row, in the order the page draws them: each statement and its checks, the
     // check that serves no statement, and the node the address named. None is a tab stop.
     expect(
@@ -2518,14 +2540,14 @@ function layOut(height: number): () => void {
   };
 }
 
-// The keyboard reaches each control of the view by Tab: each chip, the "more" control of a cut
+// The keyboard reaches each control of the view by Tab: the "more" control of a cut
 // statement, each check's words, each link in a check's words, each link in the words of a node
 // an address named, the line of earlier results and, in the opened facts, the copy control of a
 // command. This reads that each of them holds tab index 0, so none is out of the tab order; the
 // order Tab takes them in is read in the browser, where row 4 of `e2e/issue-page-v.e2e.ts` walks
 // it. The view passes `tabStops` to `CutWords`, `NodeFacts` and `RowText`, so none of them takes
-// its controls out of the tab order. In document order the issue's row comes before the chip
-// All, so the Tab after `t k` reaches the first chip. The page measures only the words of rows
+// its controls out of the tab order. The states the chips were are the Filter menu's, a control
+// of the view row, which `words-box.test.tsx` reads. The page measures only the words of rows
 // near the viewport, so the rows' words are brought near and measured before the cut is read.
 test("each control of the view is a tab stop", async () => {
   const user = userEvent.setup();
@@ -2556,19 +2578,8 @@ test("each control of the view is a tab stop", async () => {
     );
     try {
       await measureNearWords(near);
-      // In document order the issue's row, the tree's one tab stop, comes before the chip All.
-      expect(
-        [...view.container.querySelectorAll("[data-verification-issue], [data-verification-chip]")]
-          .slice(0, 2)
-          .map((drawn) =>
-            drawn.hasAttribute("data-verification-issue")
-              ? "issue"
-              : drawn.getAttribute("data-verification-chip")
-          )
-      ).toEqual(["issue", "all"]);
-
-      const chips = [...view.container.querySelectorAll<HTMLElement>("[data-verification-chip]")];
-      expect(chips).toHaveLength(4);
+      // The view draws no control of a state of its own: the Filter menu holds them.
+      expect(view.container.querySelectorAll('input[type="radio"]')).toHaveLength(0);
       const more = view.container.querySelector<HTMLElement>(
         "[data-verification-card] [data-node-more]"
       );
@@ -2616,10 +2627,6 @@ test("each control of the view is a tab stop", async () => {
 
       // Each control by its name, so a control out of the tab order is named where it fails.
       const controls: [string, HTMLElement | null][] = [
-        ...chips.map((chip): [string, HTMLElement] => [
-          `chip ${chip.getAttribute("data-verification-chip")}`,
-          chip,
-        ]),
         ["more", more],
         ...words.map((one, at): [string, HTMLElement] => [`words of check ${at + 1}`, one]),
         ...links.map((link): [string, HTMLElement] => [`link ${link.getAttribute("href")}`, link]),
@@ -2712,11 +2719,7 @@ test("the view's tree answers the outline's keys, and a check's facts open from 
     // A key with Ctrl, Alt or Meta held is no key of the tree's.
     await user.keyboard("{Control>}j{/Control}{Alt>}k{/Alt}{Meta>}{Home}{/Meta}");
     expect(standing()).toEqual({ focus: "r2", stop: ["r2"] });
-    // A control inside a row moves the reader as the row does: a chip is the issue's, and a
-    // check's words are the check's.
-    act(() => view.container.querySelector<HTMLElement>('[data-verification-chip="all"]')?.focus());
-    await user.keyboard("j");
-    expect(standing()).toEqual({ focus: "r1", stop: ["r1"] });
+    // A control inside a row moves the reader as the row does: a check's words are the check's.
     act(() => rows[2]?.querySelector<HTMLElement>("[data-verification-check-words]")?.focus());
     await user.keyboard("j");
     expect(standing()).toEqual({ focus: "c-two", stop: ["c-two"] });
@@ -2732,7 +2735,6 @@ test("the view's tree answers the outline's keys, and a check's facts open from 
       "ArrowLeft",
       "End",
       "k",
-      "j",
       "j",
     ]);
     held.length = 0;

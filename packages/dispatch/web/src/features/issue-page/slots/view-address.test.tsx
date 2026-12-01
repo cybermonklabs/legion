@@ -414,13 +414,13 @@ for (const [name, preset, body] of PLAN_AND_SPEC) {
 /** A check of the Verification document that serves no statement. */
 const LOOSE_CHECK = "c2";
 
-// A chip the reader pressed draws that state's statements alone, with their checks, and no check
-// that serves none (`VerificationFilterBody`), and no following clears it. The statement reads
-// Unknown, its check holding no result, so Met draws no statement and no check. Followed under the
-// same view with Met pressed, an address naming the check that serves none, or the statement's
-// check, names no row the view draws: the stage draws the outline in the view's place, which
-// lands on the check's row.
-test("with a chip pressed, a check the chip leaves out, named on a new address under the Verification view, draws the outline in its place, with the focus on the check's row", async () => {
+// The state the view row's Filter menu has on (`?state=`) draws that state's statements alone,
+// with their checks, and no check that serves none (`verification-states.ts`). The statement
+// reads Unknown, its check holding no result, so Met draws no statement and no check. Followed
+// under the same view with Met on, an address naming the check that serves none, or the
+// statement's check, names no row the view draws: the stage draws the outline in the view's
+// place, which lands on the check's row.
+test("with Met on, a check the state leaves out, named on a new address under the Verification view, draws the outline in its place, with the focus on the check's row", async () => {
   answerVerificationReads();
   spyOn(api, "getArtifactBlocks").mockImplementation(async (id: string) => [
     ...(BLOCKS[id] ?? []),
@@ -442,14 +442,11 @@ test("with a chip pressed, a check the chip leaves out, named on a new address u
         `the Verification view drew no row of ${id}; the stage drew ${drawnSlot(view)}`
       ).not.toBeNull()
     );
-    const met = view.container.querySelector<HTMLElement>('[data-verification-chip="met"]');
-    act(() => met?.click());
-    expect(met, "the Met chip was not pressed").toHaveAttribute("aria-pressed", "true");
-    await act(async () => held.navigate?.(`${verification}#b-${id}`));
-    await rowTakesFocus(view, `[data-issue-body] ${row}`, `the address of ${id} with Met pressed`);
+    await act(async () => held.navigate?.(`${verification}?state=met#b-${id}`));
+    await rowTakesFocus(view, `[data-issue-body] ${row}`, `the address of ${id} with Met on`);
     expect(
       view.container.querySelector("[data-verification-body]"),
-      `the address of ${id} with Met pressed drew the Verification view beside the outline`
+      `the address of ${id} with Met on drew the Verification view beside the outline`
     ).toBeNull();
     cleanup();
   }

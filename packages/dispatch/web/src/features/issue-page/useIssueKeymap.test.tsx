@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
-import { type RenderResult, render, screen, waitFor } from "@testing-library/react";
+import { type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
@@ -15,7 +15,8 @@ import { AppProviders, stubReads } from "./slots/stage-fixtures";
 import { ViewRowSlot } from "./slots/view-row";
 
 /**
- * The view row's chord of part N (its R4): `t f` opens the filter by words with the caret in it.
+ * The view row's chord of part N (its R4): `t f` opens the Filter menu with the caret in its
+ * words box (design part 5).
  * Each case draws the page's own view row, which binds it (`useIssueKeymap.ts`), over the page's
  * own stage, at 1440 px, where the row draws its small controls at its end.
  */
@@ -81,17 +82,17 @@ function drawRow(address: string): RenderResult {
   );
 }
 
-test("t f opens the words box with the caret in it", async () => {
+test("t f opens the Filter menu with the caret in its words box", async () => {
   const user = userEvent.setup();
   for (const address of ["/issues/CORE-1/conversation", "/issues/CORE-1/spec"]) {
     const view = drawRow(address);
     try {
       await screen.findByRole("button", { name: "Filter" });
       await user.keyboard("tf");
+      const menu = await screen.findByRole("dialog", { name: "Filter" });
       await waitFor(() =>
-        expect(screen.getByRole("searchbox", { name: "Filter" }), address).toHaveFocus()
+        expect(within(menu).getByRole("searchbox", { name: "Filter" }), address).toHaveFocus()
       );
-      expect(screen.queryByRole("button", { name: "Filter" }), address).toBeNull();
       // The words narrow the view the reader is on: the chord opens no address of its own.
       expect(screen.getByTestId("where").textContent, address).toBe(address);
       expect(screen.getByTestId("where"), address).toHaveAttribute("data-move", "POP");

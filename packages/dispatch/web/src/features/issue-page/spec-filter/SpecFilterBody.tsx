@@ -28,7 +28,6 @@ import {
   pageMutedText,
   pagePaperBg,
   pageQuietText,
-  pageStateText,
   pageWordsText,
 } from "../../../theme/classes";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
@@ -48,12 +47,13 @@ import { conversationPath } from "../decisions-filter/decisions-parts";
 import { useDocumentAdmissions } from "../document-admission";
 import { useDocumentStage } from "../document-stage";
 import { useSetFocusedNode } from "../focused-node";
+import { type HeadingGroups, type HeadingWords, useOfferHeadings } from "../heading-groups";
 import { type BriefCounts, ChecksNumber, IssueThreeThings } from "../IssueThreeThings";
 import { focusedNodeOf, type OutlineRequest, useReleaseFocus } from "../IssueTree";
 import { CLEARANCE } from "../identity-block";
 import { presetPath } from "../issue-address";
 import { artifactsBySlug, documentOfNode } from "../issue-artifacts";
-import type { TreeNode } from "../issue-tree";
+import { lineWordsRaw, type TreeNode } from "../issue-tree";
 import { NodeGlyph } from "../NodeGlyph";
 import { NodeEdges, useRowOnScreen } from "../NodeRow";
 import { shortDay } from "../node-time";
@@ -73,7 +73,6 @@ import {
   SPEC_WORDS,
   STATE_LINES,
   sentenceCase,
-  VERIFICATION_WORDS,
 } from "../page-words";
 import { usePressFocus } from "../press-focus";
 import { RowText, useOutOfTabOrder } from "../RowText";
@@ -97,23 +96,46 @@ import { type LineRead, useLineRefusals } from "../useLineRefusals";
 import { nodeEditable, type OnEditing, useNodeEditing } from "../useNodeEditing";
 import { moveToRow, useTreeKeymap } from "../useTreeKeymap";
 import { CAP } from "../verification-filter/VerificationFilterBody";
+import {
+  FilterShownLine,
+  filterShown,
+  stateIn,
+  useOfferFilter,
+  useStateOn,
+} from "../view-row-tools";
 import { treeItemOf, useAddressActed, useAddressLanding } from "./address-landing";
 import { holdWhereItStands } from "./hold-where-it-stands";
 import { focusedTreeItem, statementWordsAt } from "./pressed-words";
 import {
   type SpecDecision,
   type SpecGroup,
-  type SpecMark,
   type SpecParent,
+  type SpecReading,
   type SpecSaid,
   type SpecStatement,
   specDecidedBy,
 } from "./spec-decided-by";
+import { statementNumbers } from "./spec-index";
+import {
+  MARK_TONES,
+  markToken,
+  markWord,
+  narrowedSpec,
+  SPEC_STATES,
+  specFilter,
+  statementMarks,
+} from "./spec-states";
 import { treeRead } from "./tree-read";
 
 /** What a key that folds, zooms, cycles or opens a branch does here, where the columns hold
  *  none: every statement is drawn whole (R2: "a filter draws every branch it kept open"). */
 const NOTHING = (): void => {};
+
+/** What a mark on draws while the marks are not held yet: no statement and no other row. */
+const NO_READING: SpecReading = { groups: [], others: [] };
+
+/** Where each group the heading line names starts (`heading-line.tsx`): each statement's row. */
+const STATEMENT_HEADS = "[data-spec-body] [data-spec-statement]";
 
 /**
  * The Spec filter's body (R5, R17, R22, R35, the prototype's `.spec`).
@@ -125,6 +147,11 @@ const NOTHING = (): void => {};
  * under them naming the decision that shaped them, and at the right of its first line the count
  * of the checks that serve it and its mark. At 900 px and below it is one column and each
  * decision stands above its statements, as `page-v3-spec-390.png` draws it.
+ *
+ * A mark the reader turns on in the view row's Filter menu (`?state=`, design part 5) narrows the
+ * body to the statements that carry it (`spec-states.ts`), and the body hands that menu its four
+ * marks with their counts, and the heading line under the view row its statements
+ * (`heading-line.tsx`).
  *
  * Which decision shaped which statement is `spec-decided-by.ts`, which is pure; this module
  * draws it and holds two rules of its own:
@@ -336,7 +363,7 @@ export function SpecFilterBody({
   // (design part 5.2).
   const paneStands = usePane().stands;
   const nodeIdOf = useMemo(() => treeContext({ issue }).nodeIdOf, [issue]);
-  const { groups, others } = useMemo(
+  const reading = useMemo(
     () =>
       specDecidedBy({
         asksHeld,
@@ -350,6 +377,59 @@ export function SpecFilterBody({
       }),
     [asksHeld, decisionsRead.data, lineNames, nodeIdOf, reader, resultsRead.data, root, view]
   );
+  // The mark the reader narrowed the body to, in the view row's Filter menu (design part 5.2),
+  // which the address holds (`?state=`). Each statement's mark waits on the reads it comes from
+  // (`marked`), so until they are held a mark on draws no statement rather than the wrong ones.
+  const on = stateIn(SPEC_STATES, useStateOn());
+  const { groups, others } = useMemo(
+    () => (on === undefined ? reading : marked ? narrowedSpec(reading, on) : NO_READING),
+    [marked, on, reading]
+  );
+  // What the body hands the view row's Filter control (`spec-states.ts`): the four marks, with
+  // how many statements carry each once the marks are held, and the words of what it shows
+  // while one is on, which it says over its columns.
+  const filter = useMemo(
+    () => specFilter(marked ? statementMarks(reading) : undefined),
+    [marked, reading]
+  );
+  useOfferFilter(filter);
+  const filterWords = filterShown(filter, on);
+  // The groups the heading line names (`heading-line.tsx`): each statement drawn, by its number,
+  // its first line and its mark's word, once the marks are held.
+  const numbers = useMemo(() => statementNumbers(root), [root]);
+  const headings = useMemo<HeadingGroups>(
+    () => ({
+      heads: STATEMENT_HEADS,
+      idOf: (head) => head.dataset.nodeId,
+      words: new Map(
+        groups.flatMap((group) =>
+          group.runs.flatMap((run) =>
+            run.statements.map((statement): [string, HeadingWords] => {
+              const number = numbers.get(statement.node.id);
+              return [
+                statement.node.id,
+                {
+                  counts: marked
+                    ? [
+                        {
+                          key: "mark",
+                          tone: MARK_TONES[statement.mark],
+                          words: sentenceCase(markWord(statement.mark)),
+                        },
+                      ]
+                    : [],
+                  lead: number === undefined ? undefined : String(number),
+                  words: lineWordsRaw(statement.node),
+                },
+              ];
+            })
+          )
+        )
+      ),
+    }),
+    [groups, marked, numbers]
+  );
+  useOfferHeadings(headings);
   const specSlug = spec?.slug ?? "";
   const summary = useMemo(() => specSummary(root, specSlug), [root, specSlug]);
   const setFocusedNode = useSetFocusedNode();
@@ -741,6 +821,12 @@ export function SpecFilterBody({
         />
       ))}
       <Legend />
+      {/* What the body shows while a mark of the view row's Filter menu is on (design part 5). */}
+      {filterWords === undefined ? null : (
+        <div className="mb-1 ml-[300px] min-w-0 max-[901px]:ml-0">
+          <FilterShownLine shown={filterWords} />
+        </div>
+      )}
       <div
         className={`sticky top-[var(--issue-identity-height,0px)] z-[6] grid grid-cols-[280px_minmax(0,1fr)] gap-x-5 border-b pt-2 pb-1.5 max-[901px]:hidden ${pageLineBorder} ${pagePaperBg}`}
         data-spec-head=""
@@ -902,11 +988,12 @@ export function SpecFilterBody({
           <OtherRow {...rowProps(node)} key={node.id} node={node} />
         ))}
       </div>
-      {statementsHeld && statements.length === 0 ? (
+      {statementsHeld && (on === undefined || marked) && statements.length === 0 ? (
         // What the page says where the filter's query matched nothing under the issue, in the
-        // words the outline says it in (`IssueTree.tsx`).
+        // words the outline says it in (`IssueTree.tsx`), or where the mark on leaves no
+        // statement, in the words Verification says it in.
         <p className={`py-1 text-sm ${pageMutedText}`} data-spec-empty="" {...pageChrome}>
-          {emptyLine}
+          {on === undefined ? emptyLine : EMPTY_STATE_LINES.verification_none}
         </p>
       ) : null}
     </div>
@@ -1000,34 +1087,12 @@ function bareKey(event: KeyboardEvent): string | undefined {
   return event.key.length === 1 ? event.key.toLowerCase() : event.key;
 }
 
-/** The colour each mark is drawn in, which repeats what its shape and the legend's word say
- *  (R6): met in the passed green, not met and no check in the failed red, unknown quiet. */
-const MARK_TONES: Readonly<Record<SpecMark, string>> = {
-  met: pageStateText.passed,
-  no_check: pageStateText.failed,
-  not_met: pageStateText.failed,
-  unknown: pageStateText.quiet,
-};
-
-/** The four marks in the order the legend draws them. */
-const MARK_ORDER: readonly SpecMark[] = ["met", "not_met", "unknown", "no_check"];
-
 /** The cell's first line, which says who decided: an agent, a person, or the reader (R34). */
 const SAID_WORDS: Readonly<Record<SpecSaid, string>> = {
   agent: SPEC_WORDS.said_agent,
   person: SPEC_WORDS.said_person,
   you: SPEC_WORDS.said_you,
 };
-
-/** The shape of a mark: how a statement stands, or that no check serves it. */
-function markToken(mark: SpecMark): string {
-  return mark === "no_check" ? GLYPH_TOKENS.no_check : GLYPH_TOKENS.statements[mark];
-}
-
-/** The word of a mark, in the Verification filter's own words for how a statement stands. */
-function markWord(mark: SpecMark): string {
-  return mark === "no_check" ? SPEC_WORDS.no_check : VERIFICATION_WORDS.states[mark];
-}
 
 /** What each mark means, above the columns: a shape and the word for it, since neither colour
  *  nor shape alone tells a reader what one says (R6). */
@@ -1037,7 +1102,7 @@ function Legend(): ReactNode {
       className={`mb-1 ml-[300px] flex flex-wrap gap-[14px] text-xs leading-5 max-[901px]:ml-0 ${pageQuietText}`}
       data-spec-legend=""
     >
-      {MARK_ORDER.map((mark) => (
+      {SPEC_STATES.map((mark) => (
         <span
           className="inline-flex items-center gap-[5px]"
           data-spec-legend-mark={mark}

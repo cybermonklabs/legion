@@ -11,6 +11,10 @@ import type { CheckReading, VerificationReading } from "./statement-state";
  * the state its row draws. Pure: the slot draws it, and the unit rows read it.
  */
 
+/** The group id of the checks that serve no statement (design part 5.3): their index line's,
+ *  their heading line's and, once the view draws its groups, their group's. */
+export const NO_STATEMENT_GROUP = "no-statement";
+
 /** The seven states a check can be in, in the order the page declares them. */
 const CHECK_STATES = Object.keys(NODE_STATE_WORDS.check) as CheckState[];
 

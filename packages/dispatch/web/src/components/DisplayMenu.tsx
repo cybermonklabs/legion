@@ -12,6 +12,12 @@ import { PanelTrigger } from "./PanelTrigger";
 
 /** One of a section's mutually exclusive choices, as the menu names it. */
 export interface DisplayMenuOption {
+  /** How many rows the choice stands for, drawn after its words and read with them as its name
+   *  ("Failed 12"); none where the choice counts nothing. */
+  readonly count?: number;
+  /** A shape drawn before its words that repeats what they say (a state's), hidden from
+   *  assistive technology since the words already name the choice. */
+  readonly glyph?: ReactNode;
   readonly label: string;
   readonly value: string;
 }
@@ -21,7 +27,9 @@ export interface DisplayMenuSection {
   /** Tells this section's radios apart from the next section's, and is the React `key` of the
    *  section's `fieldset`; never read by anything else. */
   readonly id: string;
-  readonly label: string;
+  /** The section's heading; a section with none - a lone choice that stands for every other,
+   *  as "All" does - draws no `legend`. */
+  readonly label?: string;
   readonly onChange: (value: string) => void;
   readonly options: readonly DisplayMenuOption[];
   /** Which option is taken. A value naming no option leaves the section with none checked. */
@@ -29,34 +37,56 @@ export interface DisplayMenuSection {
 }
 
 export interface DisplayMenuProps {
-  /** The trigger's text and the panel's name: the Inbox's menu is **View**. */
+  /** Which side of the trigger the panel lines up with (`PanelTrigger`). */
+  readonly align?: "left" | "right";
+  /** The trigger's accessible name where what it draws says no words, as an icon does; drawn as
+   *  no tooltip. */
+  readonly ariaLabel?: string;
+  /** What the panel draws above its sections, as a page's filter draws its words box. */
+  readonly head?: ReactNode;
+  /** The panel's name, and the trigger's text where it draws nothing else (`trigger`): the
+   *  Inbox's menu is **View**. */
   readonly label: string;
   readonly onOpenChange: (open: boolean) => void;
   /** The host owns it, so a page keeps one panel open at a time. */
   readonly open: boolean;
+  /** The height of a choice's row in place of the menu's own 44 px, for a page that draws its
+   *  list lines at heights of its own (the new issue page's `pageListLine`). */
+  readonly optionClassName?: string;
   readonly sections: readonly DisplayMenuSection[];
   readonly size?: ControlSize;
+  /** What the trigger draws in place of `label`, as an icon beside its words. */
+  readonly trigger?: ReactNode;
+  /** For a trigger with a look of its own (`PanelTrigger`). */
+  readonly triggerClassName?: string;
 }
 
 /** One of a section's choices: a radio, so the browser reads the section as one pick and the
  *  arrow keys walk it. The whole row is the label, which is what gives it its 44 px target. */
 function Choice({
   chosen,
+  count,
+  glyph,
   group,
+  height,
   label,
   onChoose,
   value,
 }: {
   chosen: boolean;
+  count: number | undefined;
+  glyph: ReactNode;
   /** The radio group this choice belongs to. */
   group: string;
+  /** The row's height classes. */
+  height: string;
   label: string;
   onChoose: (value: string) => void;
   value: string;
 }): ReactNode {
   return (
     <label
-      className={`flex min-h-11 w-full cursor-pointer items-center gap-2 rounded px-2 text-left text-sm ${
+      className={`flex ${height} w-full cursor-pointer items-center gap-2 rounded px-2 text-left text-sm ${
         chosen ? `font-semibold ${selectedCardBg} ${textSecondaryOnSurface}` : textSecondaryOnCanvas
       }`}
     >
@@ -68,7 +98,20 @@ function Choice({
         type="radio"
         value={value}
       />
+      {glyph === undefined ? null : (
+        <span aria-hidden="true" className="inline-flex shrink-0">
+          {glyph}
+        </span>
+      )}
       {label}
+      {count === undefined ? null : (
+        <>
+          {" "}
+          <span className={`ml-auto shrink-0 text-xs font-medium ${textMutedOnCanvas}`}>
+            {count}
+          </span>
+        </>
+      )}
     </label>
   );
 }
@@ -88,44 +131,67 @@ function Choice({
  * once - the Inbox's sort, its banding and its thread order are three unrelated unions - and one
  * type parameter cannot stand for all of them. The caller, which knows each section's own type,
  * narrows the value it is handed back.
+ *
+ * A page's filter draws its narrowing in the same menu (the new issue page's Filter control):
+ * the words box above the sections (`head`), each choice's count and shape beside its words, a
+ * lone choice with no heading that stands for the rest ("All"), and its own trigger and row
+ * heights, each a prop of this one menu rather than a menu of its own.
  */
 export function DisplayMenu({
+  align,
+  ariaLabel,
+  head,
   label,
   onOpenChange,
   open,
+  optionClassName = "min-h-11",
   sections,
   size,
+  trigger,
+  triggerClassName,
 }: DisplayMenuProps): ReactNode {
   const id = useId();
   return (
     <PanelTrigger
+      align={align}
+      ariaLabel={ariaLabel}
       control={CONTROL.displayMenu}
-      label={label}
+      label={trigger ?? label}
       onOpenChange={onOpenChange}
       open={open}
+      panelLabel={label}
       size={size}
+      triggerClassName={triggerClassName}
     >
-      {() =>
-        sections.map((section) => (
-          <fieldset className="py-1" key={section.id}>
-            <legend
-              className={`px-2 pb-1 text-xs font-semibold tracking-wide uppercase ${textMutedOnCanvas}`}
-            >
-              {section.label}
-            </legend>
-            {section.options.map((option) => (
-              <Choice
-                chosen={option.value === section.value}
-                group={`${id}-${section.id}`}
-                key={option.value}
-                label={option.label}
-                onChoose={section.onChange}
-                value={option.value}
-              />
-            ))}
-          </fieldset>
-        ))
-      }
+      {() => (
+        <>
+          {head}
+          {sections.map((section) => (
+            <fieldset className="py-1" key={section.id}>
+              {section.label === undefined ? null : (
+                <legend
+                  className={`px-2 pb-1 text-xs font-semibold tracking-wide uppercase ${textMutedOnCanvas}`}
+                >
+                  {section.label}
+                </legend>
+              )}
+              {section.options.map((option) => (
+                <Choice
+                  chosen={option.value === section.value}
+                  count={option.count}
+                  glyph={option.glyph}
+                  group={`${id}-${section.id}`}
+                  height={optionClassName}
+                  key={option.value}
+                  label={option.label}
+                  onChoose={section.onChange}
+                  value={option.value}
+                />
+              ))}
+            </fieldset>
+          ))}
+        </>
+      )}
     </PanelTrigger>
   );
 }

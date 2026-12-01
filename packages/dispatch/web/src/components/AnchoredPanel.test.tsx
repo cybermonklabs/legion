@@ -9,13 +9,9 @@ import { pressAsInputMethod } from "../__tests__/input-method-keys";
 import { layOutPanel, stacked } from "../__tests__/scroll-box";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { useKeymap, useKeymapScope } from "../features/shell/keymap";
-import {
-  AnchoredPanel,
-  ISSUE_LAYER_ATTRIBUTE,
-  ISSUE_LAYER_MARK,
-  type PanelDismissal,
-} from "./AnchoredPanel";
+import { AnchoredPanel, type PanelDismissal } from "./AnchoredPanel";
 import { DisplayMenu } from "./DisplayMenu";
+import { ISSUE_LAYER_ATTRIBUTE, ISSUE_LAYER_MARK } from "./issue-layer";
 import { MultiSelect } from "./MultiSelect";
 
 /** A page with keys of its own - `j` and ArrowDown, as a table's next row takes them - and its

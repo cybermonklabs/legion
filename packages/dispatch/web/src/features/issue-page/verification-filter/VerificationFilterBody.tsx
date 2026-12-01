@@ -12,17 +12,12 @@ import {
 import type { Actor, CheckBlock } from "../../../api/types";
 import {
   focusVisibleRing,
-  forcedColorsPressedOutline,
   pageColumn,
-  pageControlGap,
   pageControlHeight,
   pageControlHitArea,
   pageFailedText,
   pageGuideBg,
   pageHairBg,
-  pageHairBorder,
-  pageInkBorder,
-  pageInkFill,
   pageInkText,
   pageKindBullet,
   pageKindTag,
@@ -31,7 +26,6 @@ import {
   pagePaneBg,
   pagePaperBg,
   pageQuietText,
-  pageStateText,
   pageWordsText,
 } from "../../../theme/classes";
 import { useAgentText } from "../../refs/AgentName";
@@ -47,7 +41,8 @@ import { appKeymap } from "../../shell/keymap";
 import { agentRoleWord } from "../agent-role";
 import { CutWords } from "../CutWords";
 import { chipName } from "../first-line";
-import type { NodeChip, TreeNode } from "../issue-tree";
+import { type HeadingGroups, type HeadingWords, useOfferHeadings } from "../heading-groups";
+import { lineWordsRaw, type NodeChip, type TreeNode } from "../issue-tree";
 import { NodeFacts } from "../NodeFacts";
 import { NodeGlyph } from "../NodeGlyph";
 import { NODE_EDITED_MARKS } from "../NodeRow";
@@ -72,7 +67,15 @@ import {
 import { RowText } from "../RowText";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { useAddressActed, useAddressLanding } from "../spec-filter/address-landing";
+import { statementNumbers } from "../spec-filter/spec-index";
 import { moveToRow } from "../useTreeKeymap";
+import {
+  FilterShownLine,
+  filterShown,
+  stateIn,
+  useOfferFilter,
+  useStateOn,
+} from "../view-row-tools";
 import {
   type CheckReading,
   STATEMENT_STATES,
@@ -82,6 +85,15 @@ import {
   type VerificationReading,
   verificationReading,
 } from "./statement-state";
+import { NO_STATEMENT_GROUP, verificationIndex } from "./verification-index";
+import {
+  checkTone,
+  narrowedChecks,
+  narrowedStatements,
+  STATEMENT_TONES,
+  VERIFICATION_STATES,
+  verificationFilter,
+} from "./verification-states";
 
 /** The three reads in the one order the body says the failed ones in, whatever order it is given
  *  them in: the coverage read, then the results read, then the Verification document's blocks
@@ -134,19 +146,21 @@ export function queryTyped(query: string): boolean {
  * Tailwind's `max-[760px]:` leaves 760 px itself out.
  *
  * All of it is one tree, named as the outline is. Its first row is the issue's own, which holds
- * the summary and the chips, so the page's `t k`, which focuses the tree's tab stop, leaves the
- * view's top on screen and the next Tab on the chip All; a focused tree element would leave the
- * top of a view taller than the screen above it. Then come each statement, with its checks in
- * one group under it, each check that serves no statement, and each other row. One row holds
+ * the summary and the line of what a state of the view row's Filter menu shows, so the page's
+ * `t k`, which focuses the tree's tab stop, leaves the view's top on screen; a focused tree
+ * element would leave the top of a view taller than the screen above it. Then come each
+ * statement, with its checks in one group under it, each check that serves no statement, and
+ * each other row. One row holds
  * the tree's tab stop (WAI-ARIA's roving tabindex): the issue's, until the stop moves, and again
  * when the row that held it is no longer drawn. The tree answers the outline's keys (`j`, `k`,
  * the arrows, Home, End, Enter, `o`) by a handler of its own, and the page's `?` lists none of
  * them: a binding of the page's keymap is a row of that list.
  *
  * What it says of a statement and of a check is `statement-state.ts`, which is pure. What it
- * says of the issue - the summary, the chips' counts, how each statement stands and so the
- * state a chip narrows by - is read from the view with no words query. The view the query left
- * says which statements and checks are drawn, and each check drawn is read from the view with
+ * says of the issue - the summary, the states' counts, how each statement stands and so the
+ * state a statement is narrowed by - is read from the view with no words query. The view the
+ * query left says which statements and checks are drawn, and each check drawn is read from the
+ * view with
  * no query too: its state, its latest result and its count of earlier results, with the earlier
  * results the query kept drawn under its latest. So a query narrows the rows and never changes
  * how a statement or a check reads, what the summary counts, or how much of a check it draws
@@ -199,7 +213,7 @@ export function VerificationFilterBody({
    *  body is drawn without the stage, which then lands as where the reader made no act. */
   addressActs?: RefObject<AbortController | undefined>;
   /** The node the address names (`named`, its id) and the call told whether the body draws a row
-   *  of it with the reader's chip applied (`tell`), before the browser paints and again as what
+   *  of it with the reader's state applied (`tell`), before the browser paints and again as what
    *  it draws changes, once all three reads have answered (`slots/view-verification.tsx`). */
   addressed?: { readonly named: ReadonlySet<string>; readonly tell: (drawn: boolean) => void };
   /** The issue's checks with the results recorded against them, as the results read answers
@@ -245,7 +259,7 @@ export function VerificationFilterBody({
   /** The tree as the Verification filter left it (`presetView`). */
   view: TreeNode;
   /** The Verification view with no words query, where a query is typed: what the issue holds,
-   *  whatever the query left of it. The summary, the chips' counts, each statement's state and
+   *  whatever the query left of it. The summary, the states' counts, each statement's state and
    *  its count of checks elsewhere, and every check drawn are read from it. A query is typed
    *  where it is not empty once trimmed, as `presetView` reads it, so a query of spaces alone is
    *  none. Where none is typed it is `undefined`: the body reads all of that from `view`, and no
@@ -263,26 +277,70 @@ export function VerificationFilterBody({
   );
   const statements = useMemo(() => drawnStatements(read, issue, queried), [issue, queried, read]);
   const table = useMemo(() => drawnTable(read, issue, queried), [issue, queried, read]);
-  // Which state the reader narrowed the body to, as the picture's chips do; nothing is
-  // narrowed until they press one.
-  const [only, setOnly] = useState<StatementState | undefined>(undefined);
+  // Which state the reader narrowed the body to, in the view row's Filter menu (design part 5.3):
+  // a check's or a statement's, which the address holds (`?state=`); nothing is narrowed until
+  // they choose one.
+  const on = stateIn(VERIFICATION_STATES, useStateOn());
   const counts = useMemo(() => statementCounts(issue.statements), [issue]);
-  const shown = useMemo(
-    () => (only === undefined ? statements : statements.filter(({ state }) => state === only)),
-    [only, statements]
-  );
-  const loose = only === undefined ? table.loose : NO_ROWS;
-  const others = only === undefined ? table.others : NO_ROWS;
+  const shown = useMemo(() => narrowedStatements(statements, on), [on, statements]);
+  const loose = useMemo(() => narrowedChecks(table.loose, on), [on, table.loose]);
+  const others = on === undefined ? table.others : NO_ROWS;
   // The issue's row is drawn where the issue holds a row of any kind, so an issue with no
   // statement and no check draws no row at all, only the page's line that it has no checks,
   // with a query typed or not. It is read from the issue's reading and not the query's: a query
-  // that matches nothing keeps the summary, the legend and the chips of the whole issue, and the
-  // table says under its headings that the query left nothing.
+  // that matches nothing keeps the summary and the legend of the whole issue, and the table says
+  // under its headings that the query left nothing.
   const holds = issue.statements.length > 0 || issue.loose.length > 0 || issue.others.length > 0;
   const matched = read.statements.length > 0 || read.loose.length > 0 || read.others.length > 0;
   // The rows are drawn once all three reads hold an answer, and not while one is out or failed.
   const answered = reads.state === "answered";
   const rows = answered && holds ? treeRows(view.id, shown, loose, others) : [];
+  // What the body hands the view row's Filter control (`verification-states.ts`): its states
+  // with the issue's counts once all three reads have answered, and the words of what it shows
+  // while one is on, which it says where its chips stood.
+  const filter = useMemo(() => verificationFilter(answered ? issue : undefined), [answered, issue]);
+  useOfferFilter(filter);
+  const filterWords = filterShown(filter, on);
+  // The groups the heading line names (`heading-line.tsx`): each statement drawn, by its number
+  // and its first line, with its checks' counts by state as the Checks index counts them
+  // (`verification-index.ts`), and last the checks that serve none, with theirs.
+  const numbers = useMemo(() => statementNumbers(whole ?? view), [view, whole]);
+  const headings = useMemo<HeadingGroups>(
+    () => ({
+      heads: GROUP_HEADS,
+      idOf: (head) =>
+        head.matches(STATEMENT_ROW) ? head.dataset.verificationRow : NO_STATEMENT_GROUP,
+      words: new Map(
+        verificationIndex({ ...issue, loose, statements: shown }, numbers).map(
+          (line): [string, HeadingWords] => {
+            const counts = line.states.map(({ count, state }) => ({
+              key: state,
+              words: `${count} ${NODE_STATE_WORDS.check[state]}`,
+            }));
+            return line.node === undefined
+              ? [
+                  NO_STATEMENT_GROUP,
+                  {
+                    counts: [{ key: "count", words: String(line.checks) }, ...counts],
+                    pageWords: true,
+                    words: VERIFICATION_WORDS.serve_no_statement,
+                  },
+                ]
+              : [
+                  line.node.id,
+                  {
+                    counts,
+                    lead: line.number === undefined ? undefined : String(line.number),
+                    words: lineWordsRaw(line.node),
+                  },
+                ];
+          }
+        )
+      ),
+    }),
+    [issue, loose, numbers, shown]
+  );
+  useOfferHeadings(headings);
   // The lines the body says over the tree: each read that failed before it first answered, by
   // its name with the press that asks it alone again and whether it runs again, in the body's
   // own order (`VERIFICATION_READS`) whatever order the reads are given in, then the names' line
@@ -317,7 +375,7 @@ export function VerificationFilterBody({
   // (`chipName`): by the line the names store projects beside its name from the reading the page
   // published for it, its first block that holds words (`KnownReferences.lines`), which "Also
   // under" names a check's other statements by (`AlsoUnder`). Every statement a check is drawn
-  // under is one of the issue's, whatever a query or a chip left of them; one the store holds no
+  // under is one of the issue's, whatever a query or a state left of them; one the store holds no
   // line for yet is named by nothing until it does, as a chip draws nothing until its name comes.
   const { lines } = useKnownReferences();
   const statementNames = useMemo<ReadonlyMap<string, string>>(
@@ -447,7 +505,7 @@ export function VerificationFilterBody({
     if (!TREE_KEYS.has(key)) return;
     const elements = [...event.currentTarget.querySelectorAll<HTMLElement>(TREE_ROW)];
     // The row the focus is on, or the one that holds the control it is on: the innermost, so a
-    // check's words and the links in them are the check's, and a chip is the issue's.
+    // check's words and the links in them are the check's.
     const row = target.closest<HTMLElement>(TREE_ROW);
     const at = row === null ? -1 : elements.indexOf(row);
     if (row === null || at === -1) return;
@@ -465,8 +523,8 @@ export function VerificationFilterBody({
       moveToRow(to);
       return;
     }
-    // Enter is the row's only on the row itself: on a control inside it, a chip, a link or a
-    // check's words, it is that control's own.
+    // Enter is the row's only on the row itself: on a control inside it, a link or a check's
+    // words, it is that control's own.
     const acted =
       key === "Enter" ? target === row && pressChecks(row) : key === "o" && keepChecks(row);
     if (acted) event.preventDefault();
@@ -520,12 +578,11 @@ export function VerificationFilterBody({
               tabIndex={tabIndexFor(view.id)}
             >
               <Summary counts={counts} reading={issue} />
-              <Chips
-                counts={counts}
-                onlyState={only}
-                onPress={setOnly}
-                total={issue.statements.length}
-              />
+              {/* Where the chips stood: what the body shows while a state of the view row's
+                  Filter menu is on, which narrows it now (design part 5). */}
+              <div className="my-[14px] min-w-0">
+                <FilterShownLine shown={filterWords} />
+              </div>
             </div>
             <div className={TABLE} data-verification-table="">
               <Headings />
@@ -544,10 +601,9 @@ export function VerificationFilterBody({
               {/* What the table says where it draws no row under its headings, rather than
                   headings over nothing: the page's line for no match where the query matched
                   nothing of the issue, whose row still says how the issue stands, and the page's
-                  line for a state where the one the reader narrowed to holds no statement: a chip
-                  whose count is 0 is a press too, as is a chip whose statements the query left
-                  out. */}
-              {!matched || (only !== undefined && shown.length === 0) ? (
+                  line for a state where the one the reader narrowed to leaves nothing: a state
+                  whose count is 0 is a choice too, as is one whose rows the query left out. */}
+              {!matched || (on !== undefined && shown.length === 0 && loose.length === 0) ? (
                 <p
                   className={`${CELL} text-sm leading-5 ${pageQuietText}`}
                   data-verification-none=""
@@ -682,7 +738,7 @@ function drawnTable(
 const NO_KEPT_CHECKS: ReadonlyMap<string, ReadonlySet<string>> = new Map();
 const NO_KEPT_RESULTS: ReadonlySet<string> = new Set();
 
-/** What a chip leaves of the loose checks and the other rows: one empty list for every render. */
+/** What a state leaves of the other rows: one empty list for every render. */
 const NO_ROWS: readonly never[] = [];
 
 /**
@@ -848,6 +904,11 @@ const TREE_ROW = "[data-node-row]";
 const CHECK_ROW = "[data-verification-check]";
 const STATEMENT_ROW = "[data-verification-card]";
 
+/** Where each group the heading line names starts (`heading-line.tsx`): a statement's row, which
+ *  holds its checks, and each check that serves no statement, the first of which starts their
+ *  group. */
+const GROUP_HEADS = `[data-verification-body] ${STATEMENT_ROW}, [data-verification-body] [data-verification-loose]`;
+
 /** The keys the tree's handler acts on, the outline's: `j`, `k`, the arrows, Home and End move,
  *  Enter presses and `o` keeps. Every other key is the page keymap's. */
 const TREE_KEYS: ReadonlySet<string> = new Set([
@@ -894,14 +955,6 @@ function moveTarget(
   }
 }
 
-/** The colour each state is drawn in, which repeats what its word and its shape already say:
- *  met in the passed green, not met in the failed red, unknown quiet. */
-const STATEMENT_TONES: Readonly<Record<StatementState, string>> = {
-  met: pageStateText.passed,
-  not_met: pageStateText.failed,
-  unknown: pageStateText.quiet,
-};
-
 /** The fill each state takes in the summary's bar, which is decoration: the counts beside it
  *  say the same in words. */
 const STATEMENT_FILLS: Readonly<Record<StatementState, string>> = {
@@ -909,13 +962,6 @@ const STATEMENT_FILLS: Readonly<Record<StatementState, string>> = {
   not_met: "bg-page-failed",
   unknown: pageHairBg,
 };
-
-/** How a check's state is coloured: the passed green and the failed red the page already draws
- *  a check in, and the quiet grey for the five that are neither. */
-function checkTone(state: CheckState): string {
-  if (state === "passed") return pageStateText.passed;
-  return state === "failed" ? pageStateText.failed : pageStateText.quiet;
-}
 
 /**
  * How the issue stands, in one card over the table (the prototype's `.vsum`): how many
@@ -1020,70 +1066,6 @@ function Summary({
           </code>
         </p>
       )}
-    </div>
-  );
-}
-
-/** The chips over the table (the prototype's `.vchips`): All, and one per state a statement can
- *  be in with how many of the issue's stand in it. Pressing one draws those statements alone,
- *  pressing it again or pressing All draws them all, as the filter row's own controls work.
- *  Every chip is a press the keyboard reaches, one whose state holds no statement too, which
- *  draws the page's line for it. Each is the page's control, 8 px from the next (design part
- *  4), and its word and count are one run of text in it, so the flex box it is keeps the space
- *  between them. */
-function Chips({
-  counts,
-  onlyState,
-  onPress,
-  total,
-}: {
-  counts: Readonly<Record<StatementState, number>>;
-  onlyState: StatementState | undefined;
-  onPress: (state: StatementState | undefined) => void;
-  total: number;
-}): ReactNode {
-  const chip = (on: boolean): string =>
-    `inline-flex items-center rounded-full border px-3 text-sm leading-5 font-semibold ${pageControlHeight} ${pageControlHitArea} ${focusVisibleRing} ${forcedColorsPressedOutline} ${
-      on ? `${pageInkFill} ${pageInkBorder}` : `${pageHairBorder} ${pagePaperBg} ${pageMutedText}`
-    }`;
-  return (
-    <div
-      className={`my-[14px] flex min-w-0 flex-wrap ${pageControlGap}`}
-      data-verification-chips=""
-    >
-      <button
-        aria-pressed={onlyState === undefined}
-        className={chip(onlyState === undefined)}
-        data-verification-chip="all"
-        onClick={() => onPress(undefined)}
-        type="button"
-        {...pageChrome}
-      >
-        <span>
-          {VERIFICATION_WORDS.all}{" "}
-          <span className="text-xs font-medium" {...authorText}>
-            {total}
-          </span>
-        </span>
-      </button>
-      {STATEMENT_STATES.map((state) => (
-        <button
-          aria-pressed={onlyState === state}
-          className={chip(onlyState === state)}
-          data-verification-chip={state}
-          key={state}
-          onClick={() => onPress(onlyState === state ? undefined : state)}
-          type="button"
-          {...pageChrome}
-        >
-          <span>
-            {VERIFICATION_WORDS.states[state]}{" "}
-            <span className="text-xs font-medium" {...authorText}>
-              {counts[state]}
-            </span>
-          </span>
-        </button>
-      ))}
     </div>
   );
 }

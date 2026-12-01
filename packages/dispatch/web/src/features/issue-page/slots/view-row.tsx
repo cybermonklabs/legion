@@ -5,14 +5,8 @@ import { useLocation } from "react-router-dom";
 import { primarySpec } from "../../../api/issue-cache";
 import { whoAmIQuery } from "../../../api/queries";
 import { pageLineBorder, pagePaperBg } from "../../../theme/classes";
-import { useMediaQuery } from "../../shell/useDialog";
-import {
-  CONTENTS_PANE_QUERY,
-  drawsContents,
-  OutlineSheet,
-  PAGE_INSET,
-  usePane,
-} from "../contents-frame";
+import { drawsContents, OutlineSheet, PAGE_INSET, usePane } from "../contents-frame";
+import { HeadingLine } from "../heading-line";
 import { IssuePresets } from "../IssuePresets";
 import { issueAddress } from "../issue-address";
 import { useOutlineReads } from "../outline-reads";
@@ -20,7 +14,7 @@ import { filterSignals, type PresetSignal } from "../presets";
 import type { SlotProps } from "../slot-props";
 import { useWaitingCount } from "../threads/ThreadList";
 import { useIssueKeymap } from "../useIssueKeymap";
-import { useWriteWords } from "../view-row-tools";
+import { useOfferedFilter, useStateOn, useWriteState, useWriteWords } from "../view-row-tools";
 
 /**
  * The view row (R2, R11): the view controls - Dashboard first, Conversation with no count, the
@@ -51,10 +45,13 @@ import { useWriteWords } from "../view-row-tools";
  * (`z-20`), so an open navigation dims it as it dims the page, and its height is published
  * (`VIEW_ROW_HEIGHT_PROPERTY`).
  *
- * Part N adds the row's filter by words before Keys (`IssuePresets.tsx`'s `WordsFilter`, which
- * writes `?q=` by `view-row-tools.tsx`'s `useWriteWords`), and below 1024 px the Outline sheet
- * holds it, with a view on too. Dashboard and Threads draw no outline and so no Outline control
- * (root R14), and no filter by words.
+ * The view's one Filter control stands at the row's right end at every width (design part 5):
+ * its menu holds part N's filter by words (`IssuePresets.tsx`'s `WordsFilter`, which writes
+ * `?q=` by `view-row-tools.tsx`'s `useWriteWords`) and the states the view drawn hands it
+ * (`useOfferedFilter`), one of which a press turns on as `?state=` (`useWriteState`).
+ * Dashboard and Threads draw no outline and so no Outline control (root R14), and no Filter
+ * control. Under the row hangs the heading line (`heading-line.tsx`), which names the group at
+ * the top of the column once its own first line has scrolled under the row.
  */
 export function ViewRowSlot(props: SlotProps): ReactNode {
   const { issue, route } = props;
@@ -74,14 +71,15 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
   // The Threads control's count, by Threads' own rule over the reader's unread threads (R1).
   const waiting = useWaitingCount(issue.key, issue.project);
   const threads = threadsSignal(waiting);
-  const paned = useMediaQuery(CONTENTS_PANE_QUERY);
   const pane = usePane();
   const row = useRef<HTMLDivElement | null>(null);
   useViewRowHeight(row);
   useIssueKeymap(issue.key);
   const onFilterChange = useWriteWords();
-  // Wherever the pane does not stand, the Outline control stands first in the row, and below
-  // 1024 px its sheet holds the row's filter by words (part N's R4).
+  const onStateChange = useWriteState();
+  const states = useOfferedFilter();
+  const stateOn = useStateOn();
+  // Wherever the pane does not stand, the Outline control stands first in the row.
   const on = address.preset;
   const outline = drawsContents(on) && !pane.stands;
   return (
@@ -93,12 +91,14 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
         active={on}
         filter={address.filter}
         issueKey={issue.key}
-        {...(on === "dashboard" || on === "threads" ? {} : { onFilterChange })}
-        outline={outline ? (inSheet) => <OutlineSheet slot={props} tools={inSheet} /> : undefined}
+        {...(on === "dashboard" || on === "threads" ? {} : { onFilterChange, onStateChange })}
+        outline={outline ? (compact) => <OutlineSheet compact={compact} slot={props} /> : undefined}
         signals={signals}
+        stateOn={stateOn}
+        states={states}
         threads={threads}
-        wordsInOutline={!paned}
       />
+      <HeadingLine {...props} />
     </div>
   );
 }

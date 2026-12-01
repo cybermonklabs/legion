@@ -14,7 +14,7 @@ import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../api/issue-cache";
 import { whoAmIQuery } from "../../api/queries";
-import { ISSUE_LAYER_MARK } from "../../components/AnchoredPanel";
+import { ISSUE_LAYER_MARK } from "../../components/issue-layer";
 import {
   detailsBackdrop25,
   focusVisibleRing,
@@ -262,8 +262,9 @@ export function usePane(): PaneState {
 /** The marks of the Outline control and of the pane's Hide, each of which takes the focus from
  *  the other as the pane is hidden and shown again: the control the reader pressed goes, and the
  *  one that stands in its place takes the focus, so it is handed on inside the view row's and the
- *  pane's region rather than dropped on the page (decision 645). */
-const OUTLINE_CONTROL_ATTRIBUTE = "data-outline-control";
+ *  pane's region rather than dropped on the page (decision 645). The heading line presses the
+ *  Outline control by its mark to open the sheet at a group's entry (`heading-line.tsx`). */
+export const OUTLINE_CONTROL_ATTRIBUTE = "data-outline-control";
 const HIDE_ATTRIBUTE = "data-pane-hide";
 
 /** Puts the focus on the element `mark` names once the page has drawn the next frame, where
@@ -362,14 +363,17 @@ function ListIcon(): ReactNode {
  * prototype's `#viewbar .ob` and `#sheet`). The view row draws the control first, at its left,
  * wherever the Contents pane does not stand under a view that draws the Contents list
  * (`slots/view-row.tsx`): its 16 px list icon and the word "Outline", at the page's control
- * height with its hit area by touch (part 4).
+ * height with its hit area by touch (part 4). Where even the view row's other controls in their
+ * icon form leave it no room for its word, below about 312 px, the view row draws it in its icon
+ * form (`compact`, design part 5): the icon alone in a square box, named "Outline".
  *
  * Its press shows the pane again where the reader hid it and it fits (`usePane`), which stores
  * the preference as shown; everywhere else it opens the sheet: the whole screen below 600 px, and
  * from 600 px a side sheet from the left edge, 400 px wide (the window less 56 px where that is
  * less), over a shade whose press closes it; both from the top of the screen to its foot, so no
  * part of the page stands behind its head (K5). The sheet is one scroller, as the pane is: its
- * head stays at its top, with `tools` - the controls the view row hands it below 1024 px - and
+ * head stays at its top, with `tools` - the controls a view hands it below 1024 px, part N's
+ * version control once N's merge brings it; the words box is the view row's Filter menu's - and
  * Close at the right, and under it `slots/contents.tsx`'s sections, In short not among them
  * (`ContentsSentences`): wherever the sheet stands the view draws them above its first row. It
  * opens as the list says (`IssueContents.tsx`'s `openingScroll`) with the focus on the current
@@ -379,9 +383,12 @@ function ListIcon(): ReactNode {
  * the focus back to the control (`useDialog`).
  */
 export function OutlineSheet({
+  compact = false,
   slot,
   tools,
 }: {
+  /** Whether the control is drawn in its icon form, the word kept as its accessible name. */
+  compact?: boolean;
   /** The page's slot props, which the sheet hands `slots/contents.tsx`. */
   slot: SlotProps;
   tools?: ReactNode;
@@ -416,7 +423,10 @@ export function OutlineSheet({
       <button
         aria-expanded={shows ? undefined : open}
         aria-haspopup={shows ? undefined : "dialog"}
-        className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-3 text-sm leading-5 font-semibold ${pageControlHeight} ${pageControlHitArea} ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`}
+        aria-label={compact ? CONTROL_LABELS.outline : undefined}
+        className={`inline-flex shrink-0 items-center rounded-lg border text-sm leading-5 font-semibold ${
+          compact ? "w-7 justify-center any-pointer-coarse:w-9" : "gap-1.5 px-3"
+        } ${pageControlHeight} ${pageControlHitArea} ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`}
         onClick={() => {
           if (pane.hidden) pane.setHidden(false);
           if (shows) focusNextFrame(HIDE_ATTRIBUTE);
@@ -427,7 +437,7 @@ export function OutlineSheet({
         {...pageChrome}
       >
         <ListIcon />
-        {CONTROL_LABELS.outline}
+        {compact ? null : CONTROL_LABELS.outline}
       </button>
       {/* Drawn in the body, not in the view row, which is sticky and so a stacking context of
           its own: there the sheet would stand under the shell's status corner. Out of `<main>`,
@@ -456,8 +466,8 @@ export function OutlineSheet({
                   className={`sticky top-0 z-[2] flex shrink-0 items-center gap-2 px-3.5 ${CONTENTS_HEAD_LINE} ${pagePaneBg}`}
                   {...{ [CONTENTS_HEAD_ATTRIBUTE]: "" }}
                 >
-                  {/* The controls the view row hands the sheet below 1024 px; part N's version
-                      control stands here too, once its merge brings it. */}
+                  {/* The controls a view hands the sheet below 1024 px: part N's version
+                      control, once its merge brings it. The words box is the Filter menu's. */}
                   <div className="flex min-w-0 flex-1 items-center gap-2">{tools}</div>
                   <button
                     className={HEAD_CONTROL}

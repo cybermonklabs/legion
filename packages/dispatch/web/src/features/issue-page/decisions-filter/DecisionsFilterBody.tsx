@@ -33,6 +33,7 @@ import { parseNodeReference } from "../../refs/routes";
 import { focusOnDocument } from "../../shell/roving";
 import { chipName } from "../first-line";
 import { useSetFocusedNode } from "../focused-node";
+import { type HeadingGroups, type HeadingWords, useOfferHeadings } from "../heading-groups";
 import { focusedNodeOf, type OutlineRequest, useReleaseFocus } from "../IssueTree";
 import { documentOfNode } from "../issue-artifacts";
 import type { TreeNode } from "../issue-tree";
@@ -55,8 +56,16 @@ import { focusIsLoose } from "../tree-focus";
 import type { DrawnRow } from "../tree-fold";
 import { nodesInOrder, rowKeyOf } from "../tree-keys";
 import { useTreeKeymap } from "../useTreeKeymap";
+import {
+  FilterShownLine,
+  filterShown,
+  stateIn,
+  useOfferFilter,
+  useStateOn,
+} from "../view-row-tools";
 import { DecisionsRow } from "./DecisionsRow";
 import { useDecisionsEntries } from "./decisions-entries";
+import { decisionsIndex } from "./decisions-index";
 import {
   conversationPath,
   DECISIONS_PART_ORDER,
@@ -64,7 +73,12 @@ import {
   type DecisionsPart,
   type NamedEntry,
 } from "./decisions-parts";
+import { DECISIONS_STATES, decisionsFilter, narrowedParts, partWord } from "./decisions-states";
 import { entryStanding } from "./entry-standing";
+
+/** Where each group the heading line names starts (`heading-line.tsx`): each part's element, the
+ *  foot's included. */
+const PART_HEADS = "[data-decisions-body] [data-decisions-part]";
 
 /** The three parts drawn under a heading of their own, in the view's order; the fourth, the
  *  foot, is headed by the control that unfolds it. */
@@ -87,7 +101,10 @@ const NOTHING = (): void => {};
  * stands the node an address names where it is neither a question nor a decision, a comment
  * say, as a row with no heading and no count: the address outranks the view (`presets.ts`),
  * and the four parts stay all the list says. It is drawn the same at every width: the rows are
- * the outline's own (`DecisionsRow.tsx`).
+ * the outline's own (`DecisionsRow.tsx`). A part the reader turns on in the view row's Filter
+ * menu (`?state=`, design part 5) leaves that part alone drawn (`decisions-states.ts`); the list
+ * hands that menu its parts with their counts, and the heading line under the view row its parts
+ * (`heading-line.tsx`).
  *
  * The list is one landmark named by the filter, and inside it answers the WAI-ARIA tree pattern
  * as the outline does, under the outline's own name, so a reader and the browser suite find one
@@ -202,9 +219,48 @@ export function DecisionsFilterBody({
   view: TreeNode;
 }): ReactNode {
   const navigate = useNavigate();
-  const { failures, parts, readsHeld, retry, retrying, unreadable, writeUps } = useDecisionsEntries(
-    { issue, reader, root, view }
+  const {
+    failures,
+    parts: issueParts,
+    readsHeld,
+    retry,
+    retrying,
+    unreadable,
+    writeUps,
+  } = useDecisionsEntries({ issue, reader, root, view });
+  // The part the reader narrowed the list to, in the view row's Filter menu (design part 5.6),
+  // which the address holds (`?state=`): the list draws that part alone, and every rule below -
+  // the rows, the keys, where the focus goes - reads the parts it draws.
+  const on = stateIn(DECISIONS_STATES, useStateOn());
+  const parts = useMemo(() => narrowedParts(issueParts, on), [issueParts, on]);
+  // What the list hands the view row's Filter control (`decisions-states.ts`): each part it draws,
+  // with its count, and the words of what it shows while one is on, which it says over its parts.
+  const filter = useMemo(
+    () => decisionsFilter(readsHeld ? issueParts : undefined),
+    [issueParts, readsHeld]
   );
+  useOfferFilter(filter);
+  const filterWords = filterShown(filter, on);
+  // The groups the heading line names (`heading-line.tsx`): each part the list draws, by its name
+  // and its count.
+  const headingGroups = useMemo<HeadingGroups>(
+    () => ({
+      heads: PART_HEADS,
+      idOf: (head) => head.dataset.decisionsPart,
+      words: new Map(
+        decisionsIndex(parts).map(({ count, part }): [string, HeadingWords] => [
+          part,
+          {
+            counts: [{ key: "count", words: String(count) }],
+            pageWords: true,
+            words: partWord(part),
+          },
+        ])
+      ),
+    }),
+    [parts]
+  );
+  useOfferHeadings(headingGroups);
   // The page's one rule for naming a person (`AgentText.author`), which the panel's facts of the
   // focused row name its keeper by: a name, never an id (R9, R22).
   const agentText = useAgentText();
@@ -800,6 +856,8 @@ export function DecisionsFilterBody({
           retrying={line.retrying}
         />
       ))}
+      {/* What the list shows while a part of the view row's Filter menu is on (design part 5). */}
+      <FilterShownLine shown={filterWords} />
       {/* The foot's rows stand after its control, outside this element, and are this tree's
           all the same (`aria-owns`), so the page holds one tree. The element itself takes the
           focus only to pass it on (`passFocus`), and only from a script: a press on it outside
@@ -929,10 +987,10 @@ export function DecisionsFilterBody({
           arrived, or whose read was refused and says so in its own line, so no line says the
           issue holds nothing, as the outline draws none then (`slots/body.tsx`). */}
       {readsHeld &&
-      parts.open_questions.length === 0 &&
-      parts.review.length === 0 &&
-      parts.yours.length === 0 &&
-      parts.agents.length === 0 ? (
+      issueParts.open_questions.length === 0 &&
+      issueParts.review.length === 0 &&
+      issueParts.yours.length === 0 &&
+      issueParts.agents.length === 0 ? (
         <p className={`py-1 text-sm ${textMutedOnCanvas}`} {...pageChrome}>
           {emptyLine}
         </p>
