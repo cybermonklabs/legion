@@ -3581,6 +3581,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// id is marked as such a wake's (supervise.RetroWakeTaskID), the one record of what it is: the
 		// send drops it once its tree takes the wake no more (Deps.RetroWakeHolds), and the end of
 		// the tree's last retro after a close leaves its architect to it (workflow's retroWakeOwed).
+		// The plan task whose step the start starts travels too (record.SuperviseRequest.PlanTask,
+		// supervise.Delivery.PlanTask), stored with the delivery, so the send-time read of the
+		// task's text reads its own task by its id (taskText) after a restart as well.
 		var task *supervise.RequestDeliver
 		if payload.Task != "" || payload.Awaiting != nil || payload.News {
 			kept, err := keptJSON(payload.Kept)
@@ -3599,7 +3602,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				Entry: payload.Entry, ResendEntry: payload.ResendEntry, RoundNamed: news.roundNamed,
 				CheckLook: supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt}, LookID: payload.LookID,
 				RetroRun: supervise.RetroRun(payload.RetroRun),
-				ID:       id, Row: row.ID, Kept: kept, Resume: resume, News: news.news, NewsOnly: payload.News}
+				ID:       id, Row: row.ID, Kept: kept, Resume: resume, News: news.news, NewsOnly: payload.News, PlanTask: payload.PlanTask}
 		}
 		// The claim remembers the newest start run against it, so a stop written before this one
 		// is finished rather than acted on however late it arrives (see "suspend" below). A claim

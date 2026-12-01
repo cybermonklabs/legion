@@ -1604,7 +1604,8 @@ func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
 // issue's first step will run, as taken and writes nothing, but where that version names another
 // giver, whom it adds (record.Store.AddPlanGiver); it stores the plan (workflow's planGiven) where
 // its task has not started, and applies the rules of a later version. It answers PLAN_REFUSED
-// (plan.RunningChange, or StartedBeforePlans for an issue that ran before Legion took plans),
+// (plan.RunningChange; MergeMovedFromRunningTask; or StartedBeforePlans for an issue that ran before
+// Legion took plans),
 // PLAN_VERSION_OLD, PLAN_DOCUMENT_CHANGED, TASK_DONE (FinishedTask, ChangeOfTask),
 // PLAN_STALE_GENERATION, ISSUE_OUTSIDE_TREE, PLAN_NOT_TAKEN (a plan of an issue whose experiment's
 // group runs the project's default steps, but a version that changes nothing but the text of its
@@ -2306,14 +2307,29 @@ type Refusal struct {
 // register_plan answers it for a plan that plan.FromBlocks cannot read, or that plan.Supported or
 // plan.Validate refuses, each naming the first plan.MostReasons causes of each kind and counting
 // the rest, and the workflow for a version that removes a running task or changes more of it than
-// its text (plan.RunningChange). The message holds every reason given, in its order, so a reader
-// of the sentence alone reads every reason the list holds.
+// its text (plan.RunningChange), or one that moves the merge away from a running task
+// (MergeMovedFromRunningTask). The message holds every reason given, in its order, so a reader of
+// the sentence alone reads every reason the list holds.
 func PlanRefused(reasons []plan.Refusal) *Refusal {
 	texts := make([]string, len(reasons))
 	for i, reason := range reasons {
 		texts[i] = reason.Reason
 	}
 	return &Refusal{Status: 409, Code: "PLAN_REFUSED", Message: "Legion refused this plan and recorded nothing: " + strings.Join(texts, " "), Reasons: reasons}
+}
+
+// MergeMovedFromRunningTask is the reason a later version of the plan is refused when it moves the
+// merge away from task, the task that merges (the one task no task needs), while task runs or is
+// held: needers, in id order, are the tasks the version makes need it, so it would merge no more.
+// It started as the task that merges, and its line ends at its retro and its merge; its owner stops
+// it first, so it starts again on the plan that version gives.
+func MergeMovedFromRunningTask(task string, needers []string) plan.Refusal {
+	named := "task " + needers[0]
+	if len(needers) > 1 {
+		named = "tasks " + strings.Join(needers, ", ")
+	}
+	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s is running and is the task that merges, and this version makes %s need it, "+
+		"which moves the merge away from it. Stop it with stop_task before you give it a task that needs it.", task, named)}
 }
 
 // PlanVersionOld is the 409 PLAN_VERSION_OLD refusal of version given of issue's plan document,

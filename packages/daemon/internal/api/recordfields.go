@@ -253,6 +253,8 @@ var IssueRecordFields = []RecordFieldDecision{
 		Reason: "the mark that a re-admission still owes its tree's members their return, which the root's promotion or the pass that finds its tree running clears in the same transaction that brings them back: it is the daemon's own record of a return still to make, and a reader acts on what it causes, the members' starts and their places in `admission.waiting`"},
 	{Field: "Running", Column: ColumnWithheld,
 		Reason: "the running steps of each task of the issue, read from its run's plan rows: no contract entry of the state names a key for them, so no surface carries them"},
+	{Field: "ViewTask", Column: ColumnWithheld,
+		Reason: "the task of the plan a copy of the issue is read for inside the workflow, which stands that copy in its task's phase and hold: it has no column, the store refuses to write a copy that names one, and every issue a surface reads is the issue itself, which names none"},
 	{Field: "ClaimLeft", Column: ColumnAgents, Keys: []string{"claimLeft"},
 		Reason: "why the newest claim release that judged the issue's Dispatch holder left that holder's claim, with the holder and when: a role reads there why a claim stays on its issue, which otherwise only the daemon's log says"},
 }

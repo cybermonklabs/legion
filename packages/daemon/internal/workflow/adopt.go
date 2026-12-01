@@ -322,6 +322,11 @@ func (e *Engine) moveIntoTree(ctx context.Context, tx pgx.Tx, member, root recor
 			return err
 		}
 	}
+	// Each branch below writes the member's next generation with no hold, and moves no task of the
+	// run it leaves, so a task held with the member runs again where it stands (ReleaseHeldTasks).
+	if err := e.ReleaseHeldTasks(ctx, tx, member); err != nil {
+		return err
+	}
 	if err := e.store.DeleteHandover(ctx, tx, member.Key); err != nil {
 		return err
 	}

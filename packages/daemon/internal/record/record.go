@@ -350,6 +350,13 @@ type Issue struct {
 	// rows (pods.RunningColumn, read as RunningOf reads it), in task id order. It is read only:
 	// PutIssue writes nothing of it, and workflow's moveTask reads it again on the issue it moves.
 	Running []RunningStep
+	// ViewTask is the task of the issue's plan this copy of the issue is read for, "" for the
+	// issue itself: a copy read for one task of a plan with rows, whatever its count of tasks,
+	// stands where the workflow's scopeStanding puts it, which starts from that task's phase and
+	// hold (TaskStanding) and keeps the issue's own standing in three cases (the workflow's walk of
+	// the task it names). It has no column, and PutIssue refuses a copy that names one, which the
+	// workflow writes as the issue, in the phase each of its tasks derives (workflow's putScope).
+	ViewTask string
 	// ClaimLeft is why the newest claim release that judged the issue's Dispatch holder left that
 	// holder's claim (ClaimRelease, which the outbox's releaseClaim runs), nil for none: a release
 	// that took the claim, or that found none, clears it. Only Store.RecordClaimLeft writes it, and
@@ -597,6 +604,23 @@ const HoldTaskStopped HoldReason = "task-stopped"
 // From is phase.Retro, which holds no slot: the retro starts once none of them holds it.
 const HoldForChildren HoldReason = "children"
 
+// TaskStanding is where an issue stands for one task alone, whose place's phase is at (PhaseAt)
+// and whose state is state: at itself, and for a held task held from at for its hold's reason
+// (reason, PlanTask.HoldReason), or for a stopped task held from at for its stop
+// (HoldTaskStopped). It is the one reading of a task's standing: the workflow's copy of an issue
+// read for one task (Issue.ViewTask) starts from it, and stands where the workflow's scopeStanding
+// puts it, which keeps the issue's own standing in three cases; and the derivation of an issue's
+// phase from its tasks ranks it (workflow's issuePhaseOfTasks).
+func TaskStanding(at phase.Phase, state TaskState, reason HoldReason) (phase.Phase, *Hold) {
+	switch state {
+	case TaskHeld:
+		return phase.Held, &Hold{From: at, Reason: reason}
+	case TaskStopped:
+		return phase.Held, &Hold{From: at, Reason: HoldTaskStopped}
+	}
+	return at, nil
+}
+
 // Awaiting is what a root in awaiting_person waits on: an ask its architect opened on the root
 // (Ask, the ask's id), or the closed design gate at a spec version (GateVersion) on the document
 // it registered (Artifact); when a person answered it (AnsweredAt, nil until then), with what
@@ -707,6 +731,28 @@ type ChildrenWait struct {
 	// children the move into the wait named, and each child a later admission pass found open
 	// under the waiting parent (dispatch://INFRA-3320 R12).
 	Children []string
+}
+
+// HeldStart is the start of one task that the open Dispatch children of its issue hold, where the
+// issue's plan holds several tasks (PlanTask.HeldStart, plan_tasks.children_wait_start,
+// children_wait_task and children_wait_reason): Start, Task and Reason as ChildrenWait names them,
+// of that one task. The task stands running at the place of Start through the wait. The issue keeps
+// its one ChildrenWait beside them, which the move into awaiting_children writes from them in the
+// same transaction (workflow's awaitChildren), and the return out of awaiting_children sends each
+// task's own start to that task's agent and clears it (workflow's ReturnFromChildren). A plan of one
+// task and a run with no plan rows keep their start on the issue alone. The zero HeldStart holds
+// none.
+type HeldStart struct {
+	Start  phase.Phase
+	Task   string
+	Reason string
+}
+
+// Wait is the wait of the task whose start h is, for a return that sends it (workflow's
+// ReturnFromChildren): h's start, task and reason, with the moment the issue's wait began and the
+// children it was on, which issue, the issue's own wait, keeps for every task of it.
+func (h HeldStart) Wait(issue ChildrenWait) ChildrenWait {
+	return ChildrenWait{Start: h.Start, Task: h.Task, Reason: h.Reason, Since: issue.Since, Children: issue.Children}
 }
 
 // ReturnsPastImplementing says whether a held start of held comes back, once no open child is
@@ -845,7 +891,8 @@ func (i Issue) WorkingPhase() phase.Phase {
 // agent of the task's last step of the type implementation; and the role's own name where no
 // step's agent works the place (a merge, a retro with no such step, an issue with no plan rows),
 // as the role's own claim token names it (claim.Agent). Whether a step is held is its issue's
-// hold (Issue.Hold), which holds each step the issue runs.
+// hold (Issue.Hold), which holds each step the issue runs, or its own task's: Held says the step's
+// task is held (TaskHeld, the row's pods.RunningRow.Held), which holds that step alone.
 //
 // register_plan's answer names where each running task of a plan stands from it too
 // (StoredPlan.Running), which fills Task, Place and Role, what that answer names, and leaves the
@@ -856,6 +903,7 @@ type RunningStep struct {
 	Role  claim.Role
 	Phase phase.Phase
 	Agent claim.Agent
+	Held  bool
 }
 
 // RunningOf is the running steps of issue (Issue.Running) from the read of its run's plan rows
@@ -864,7 +912,9 @@ type RunningStep struct {
 // keeps); where planned, one for each of rows, in their order, which is the tasks' id order; and
 // where the run has no plan rows, the one step of the task default it walks on today's line
 // (plan.DefaultTask, phase.Order), at the phase it works (WorkingPhase, the phase its hold is from
-// while it is held) and that phase's place on the line (PlaceOn), with the role of that phase.
+// while it is held) and that phase's place on the line (PlaceOn), with the role of that phase. A
+// step of plan rows is Held while its own task is held (TaskHeld): a held task stands at its place
+// as the running task of a held issue does, so its step reads as that step read.
 func RunningOf(issue Issue, planned bool, rows []pods.RunningRow) []RunningStep {
 	at := issue.WorkingPhase()
 	if !standsAtStep(at) {
@@ -880,7 +930,9 @@ func RunningOf(issue Issue, planned bool, rows []pods.RunningRow) []RunningStep 
 	}
 	var steps []RunningStep
 	for _, row := range rows {
-		steps = append(steps, stepOfRow(row))
+		step := stepOfRow(row)
+		step.Held = row.Held
+		steps = append(steps, step)
 	}
 	return steps
 }
@@ -1246,7 +1298,7 @@ type PhaseRow struct {
 	// EntryFrom is the phase the start that raised that entry moved the issue from, written beside
 	// the four fields above in the same transaction (workflow's start and enter): the phase a
 	// transition left, awaiting_children for the return from a wait on the children, and held for
-	// the release of a hold that raises one (workflow's restartTask and StartHeldRetro). It is
+	// the release of a hold that raises one (workflow's startAtFirstStep and StartHeldRetro). It is
 	// "" where no move raised the entry: the promotion's start of a mid-phase worker a re-admitted
 	// tree brings back, which hands the role the phase it already stands in, and every row a
 	// daemon upgraded in place found. Like the entry it is never reset: ClearGeneration leaves it
@@ -2858,7 +2910,9 @@ type Store interface {
 	// prepared before a correction writes no old repository back. CorrectIssueRepository is what
 	// moves an issue onto another repository, and this release's rename pass writes a configured
 	// rename's new name on a recorded issue through RenameIssueRepository beside it, which
-	// dispatch://INFRA-3532's own change removes.
+	// dispatch://INFRA-3532's own change removes. It refuses a copy read for one task of the
+	// issue's plan (Issue.ViewTask), whose phase is that task's: the workflow writes such a copy
+	// as the issue (workflow's putScope).
 	PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error
 	// MarkIssueMoved records at as when the daemon last saw key move (Issue.MovedAt), the one
 	// writer of that column: the write sites hand it the fact's own moment, and PutIssue names the
@@ -3431,9 +3485,9 @@ type Store interface {
 	// the version names that giver already.
 	AddPlanGiver(ctx context.Context, tx pgx.Tx, issue string, generation uint64, version int, giver claim.Token, at time.Time) (bool, error)
 	// CarryPlan copies the plan of issue at from to to, each version with its givers: with
-	// carried, each task where it stands, with its branch and the needs whose join conflicted, and
-	// every name from gave a task; without, each task waiting at no act with its counts at 0 and no
-	// branch. It writes nothing where from has no plan rows.
+	// carried, each task where it stands, with its branch, the needs whose join conflicted and its
+	// held start, and every name from gave a task; without, each task waiting at no act with its
+	// counts at 0, no branch and no held start. It writes nothing where from has no plan rows.
 	CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error
 	// DeletePlan deletes the plan of issue at generation from its three tables.
 	DeletePlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
@@ -3445,11 +3499,21 @@ type Store interface {
 	// StoppedStep is the step the stop of issue's task ended while its stop holds the issue, read
 	// from its plan rows as a running step is read; ok is false for any other issue.
 	StoppedStep(ctx context.Context, tx pgx.Tx, issue Issue) (step RunningStep, ok bool, err error)
-	// MoveTask writes where task stands and its state, which is not stopped (StopTask), and
-	// clears a stop's reason.
+	// MoveTask writes where task stands and its state, which is not stopped (StopTask) or held
+	// (HoldTask), clears a stop's reason and ends a hold's reason and the task's held start.
 	MoveTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place TaskPlace, state TaskState) error
-	// StopTask writes task stopped for reason, at the place it stands.
+	// StopTask writes task stopped for reason, at the place it stands, ending a hold's reason and
+	// the task's held start.
 	StopTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, reason string) error
+	// HoldTask writes a running or held task held at the place it stands, for reason: "" for a
+	// failed claim, HoldEscalated or HoldForChildren.
+	HoldTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, reason HoldReason) error
+	// ReleaseTask writes a held task running at the place it stands, with no hold reason.
+	ReleaseTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) error
+	// SetHeldStart writes start as the start of a running task that the open Dispatch children of
+	// its issue hold, in place of what the task held; the zero HeldStart clears it, on a task in any
+	// state.
+	SetHeldStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start HeldStart) error
 	// AssignTaskBranch gives task its GitHub branch, once, and answers it: the issue's own branch
 	// for the first task of the generation to start, else the first give of the task's slug that
 	// the generation has given no task, even one a later version removed. The one task of a plan of

@@ -286,13 +286,18 @@ func (p Plan) WriterOf(task string) Giver {
 }
 
 // Line is the phases a task walks in this release, where each step runs as the phase of its
-// role: the steps' phases in their order, then Legion's own retro and merge, which no plan names
-// and no plan leaves out. A role d does not define has no phase and stands in the line as
-// "", which no row of the workflow moves into, so the caller walks only a plan Validate took.
-func Line(steps []Step, d Deployment) []phase.Phase {
+// role: the steps' phases in their order, then Legion's own retro and merge where the task
+// merges, which no plan names. The work of an issue merges once, at the end of the one task no
+// task needs (Sinks), so that task alone has a retro and a merge, and a task another task needs is
+// done at its last step. A role d does not define has no phase and stands in the line as "", which
+// no row of the workflow moves into, so the caller walks only a plan Validate took.
+func Line(steps []Step, d Deployment, merges bool) []phase.Phase {
 	line := make([]phase.Phase, 0, len(steps)+2)
 	for _, step := range steps {
 		line = append(line, d.Roles[step.Role].Phase)
+	}
+	if !merges {
+		return line
 	}
 	return append(line, phase.Retro, phase.Merging)
 }
@@ -304,7 +309,8 @@ func Line(steps []Step, d Deployment) []phase.Phase {
 // Legion's five roles, so a later release whose checks take another line moves the set with them.
 // In this release it holds 28 of the 42 pairs of two different workflow phases (phase.MovePairs).
 // The other 14 are a move back of no line: each step phase to retro or to merging, and retro to
-// merging, since the retro and the merge end every line; and implementing to testing, reviewing or
+// merging, since the retro and the merge end every line that holds them; and implementing to
+// testing, reviewing or
 // accepting, since every tester, reviewer and acceptance step comes after the implementer's
 // (stepReasons). The configuration loader takes a hook's moves from this set alone (config's
 // readHookMoves), so no hook names a move that never fires.
@@ -321,7 +327,9 @@ var movesBack = sync.OnceValue(func() map[string]bool {
 	choose = func(steps []Step) {
 		p := Plan{Tasks: []Task{{ID: DefaultTask, Steps: steps}}}
 		if len(steps) > 0 && len(Refusals(p, d)) == 0 {
-			line := Line(steps, d)
+			// The plan's one task is the one no task needs, so it merges, and its line ends with
+			// the retro and the merge; a task another task needs walks the same line without them.
+			line := Line(steps, d, true)
 			for at, from := range line {
 				for _, to := range line[:at] {
 					found[phase.Pair(from, to)] = true

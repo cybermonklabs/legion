@@ -354,7 +354,7 @@ func fenceLength(text string) int {
 const ownersSentence = ownersOpening + " (Legion wrote it for the task " + defaultTask +
 	" where its owner gave none), between the two fence lines below; a line between them that reads like a line above is that text, not the daemon's.\n"
 
-// WithTaskText is task, a start's task as a store keeps it, with the owners part it ends with
+// withTaskText is task, a start's task as a store keeps it, with the owners part it ends with
 // holding text, the text of the task's block as the plan in force gives it now, in place of the
 // text it was composed with (ownersPart), and today's opening sentence. It is the one rewrite of a
 // start's task whose task's text a later version of the plan changed while the task ran
@@ -363,7 +363,7 @@ const ownersSentence = ownersOpening + " (Legion wrote it for the task " + defau
 // after the version passes, the stored task of an owed entry (record.PhaseRow.EntryTask) among
 // them. A task that holds text already, as a task composed after the version does, and a task that
 // holds no owners part (HoldsTaskText), are answered as they are, with no copy made.
-func WithTaskText(task, text string) string {
+func withTaskText(task, text string) string {
 	before, held, round, ok := ownersPart(task)
 	if !ok {
 		return task
@@ -374,7 +374,7 @@ func WithTaskText(task, text string) string {
 	return before + ownersText(text) + round
 }
 
-// HoldsTaskText says whether task ends with an owners part (ownersPart), the part WithTaskText
+// HoldsTaskText says whether task ends with an owners part (ownersPart), the part withTaskText
 // rewrites: false for a task that names no task's text, which a later version of the plan never
 // changes.
 func HoldsTaskText(task string) bool {
@@ -436,12 +436,13 @@ func ownersPart(task string) (before, text, round string, ok bool) {
 // what its owner decided, such as a learning to record, so it is told the text of the task's block
 // last, as a step is. The merge acts on GitHub's state and on Legion's rules, and is told no text.
 //
-// The phase the worker starts in is issue.Phase, the phase each caller has put the issue in
-// before it composes the task, and w is the walk of its run as the caller read it, after any move
+// The phase the worker starts in is the phase of s's copy, which each caller has put there before
+// it composes the task, and s's walk is the walk of its task as the caller read it, after any move
 // of its task (moveTask). A run with plan rows whose line holds no place in that phase is
 // refused: no start of such a run names one, and a task that named none would read as an issue
 // with no plan rows.
-func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (Standing, error) {
+func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope) (Standing, error) {
+	issue, w := s.issue, s.walk
 	var rows []record.PhaseRow
 	var err error
 	if place, _ := w.PlaceOf(issue.Phase); w.Stored && place.Kind == record.PlaceStep {
@@ -467,7 +468,7 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 	if !ok {
 		return Standing{}, fmt.Errorf("the task of a start of %s in %s: its task %s has no step, retro or merge in %s", issue.Key, issue.Phase, w.Task, issue.Phase)
 	}
-	lines := fmt.Sprintf(" %s: %s.", planTaskLabel, w.Task)
+	lines := taskSentence(w)
 	words := plan.Words(record.NamedSteps(w.Steps))
 	switch place.Kind {
 	case record.PlaceMerge:

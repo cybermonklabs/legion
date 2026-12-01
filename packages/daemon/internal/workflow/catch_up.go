@@ -72,7 +72,7 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 		return intake.Result{}, err
 	}
 	if fact.Role == claim.RoleArchitect {
-		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, fact, ""); err != nil {
+		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, nil, fact, ""); err != nil {
 			return intake.Result{}, err
 		}
 	} else {
@@ -87,16 +87,22 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 		if err != nil {
 			return intake.Result{}, err
 		}
-		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, fact, token); err != nil {
+		// The plan of the run is read once, for the conflict notice's, the ask's and the hold's task
+		// (agentTask) and the scope of the ready's step (scopeOfStepOn).
+		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
 			return intake.Result{}, err
 		}
-		if err := e.askAgainAtLaunch(ctx, tx, *issue, fact, token, &workers); err != nil {
+		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, stored, fact, token); err != nil {
 			return intake.Result{}, err
 		}
-		if err := e.holdSentWorker(ctx, tx, *issue, fact.Role, &workers); err != nil {
+		if err := e.askAgainAtLaunch(ctx, tx, *issue, stored, fact, token, &workers); err != nil {
 			return intake.Result{}, err
 		}
-		return intake.Result{}, e.readyWorkerTask(ctx, tx, *issue, fact, token, workers)
+		if err := e.holdSentWorker(ctx, tx, *issue, stored, fact.Role, &workers); err != nil {
+			return intake.Result{}, err
+		}
+		return intake.Result{}, e.readyWorkerTask(ctx, tx, *issue, stored, fact, token, workers)
 	}
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		if issue.Lingers() || record.OutOfWorkflow(issue.Status) {
@@ -314,8 +320,9 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 // its work, so a level claim's resume is no new work and goes at once, while an owed entry's work
 // is work the claim does not have, and its start waits until the issue holds a slot again, as the
 // slot repair's does (admit's resumeSlottedWorkers). The rule is "Admission and the `legion`
-// label" in docs/site/src/content/docs/legion/concepts.md.
-func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.ClaimReady, token claim.Token, workers stepWorkers) error {
+// label" in docs/site/src/content/docs/legion/concepts.md. stored is the plan of issue's run, which
+// claimReady read once for the ready.
+func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, fact intake.ClaimReady, token claim.Token, workers stepWorkers) error {
 	if record.OutOfWorkflow(issue.Status) {
 		return nil
 	}
@@ -325,7 +332,13 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	}
 	role := step.Role
 	stood := issue.Phase
-	issue = IssueAtStep(issue, step)
+	// The step's worker is given its task on the scope of its step's task (scopeOfStepOn), at the
+	// phase its step runs as.
+	scope, err := scopeOfStepOn(issue, stored, step)
+	if err != nil {
+		return err
+	}
+	issue = scope.issue
 	root, err := e.store.Issue(ctx, tx, issue.Tree)
 	if err != nil || root == nil || root.Lingers() {
 		return err
@@ -358,14 +371,14 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	// The owed entry's work is sent from row, the ready's read of the rows, which names the
 	// reviewer's round too where the row stores no task (sendOwedEntry).
 	if OwedEntry(run, *root, row.Entry) {
-		if err := e.sendOwedEntry(ctx, tx, issue, role, row, startMarks{}); err != nil {
+		if err := e.sendOwedEntry(ctx, tx, scope, role, row, startMarks{}); err != nil {
 			return err
 		}
 		e.logOnCommit(ctx, "workflow: a ready worker behind the entry its phases row names is sent that entry's work",
 			"issue", issue.Key, "role", role, "phase", issue.Phase, "entry", row.Entry, "launch", fact.Launch)
 		return nil
 	}
-	resume, err := e.ResumeTask(ctx, tx, issue)
+	resume, err := e.ResumeTask(ctx, tx, scope)
 	if err != nil {
 		return err
 	}
@@ -376,8 +389,11 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	if named {
 		resume = namingTheReviewRound(resume, claim.RoleReviewer, stood, workers.row(claim.RoleReviewer))
 	}
-	if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role,
-		Generation: issue.Generation, Phase: issue.Phase, Task: resume, ResumeTask: true, RoundNamed: named}); err != nil {
+	// The level claim's resume is enqueued directly (StartOrOwe says why), built by the one builder
+	// of a phase worker's start (startRequest), so it names the plan task of its step as every
+	// other start of the step does; a reviewer's carries its round named, so the queue adds none
+	// (startMarks.roundNamed).
+	if err := e.enqueue(ctx, tx, issue.Key, startRequest(scope, role, resume, 0, startMarks{resumeTask: true, roundNamed: named})); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a ready worker that holds its issue's phase with no work pending is given its phase's task",

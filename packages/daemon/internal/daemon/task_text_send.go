@@ -13,15 +13,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// taskText answers supervise's Deps.TaskText: a phase worker's held task with the text of its
+// taskText answers supervise's Deps.TaskText: a phase worker's held task with the text of its own
 // task's block as the plan in force gives it now, at the moment the task is about to be sent. A
 // later version of the plan can change only the text of a running task (plan.RunningChange), and
 // the claim of the step that runs then holds the start task it was given: waiting for its send, or
 // taken back from a turn its process could not finish and sent again to the relaunched agent, a
-// fresh session among them. That send carries the text the plan holds now, by the one rewrite of a
-// start's task for a later text (workflow.WithTaskText). It is the only place a start task takes a
-// later text: the version writes no stored start task, and the send of a stored one (an owed
-// entry's, record.PhaseRow.EntryTask) is a start the claim's machine sends through here as well.
+// fresh session among them. That send carries the text the plan holds now for the task the start
+// named (supervise.Delivery.PlanTask, which the claim store keeps with the delivery), the task of
+// the step it was made for, whatever the plan's count of tasks, by the one rewrite of a start's
+// task for a later text (workflow.SentTask): a version that changes another task's text gives it
+// none of that text, and no word of the held task, its issue's title among them, says which task
+// it is. It is the only place a start task takes a later text: the version writes no stored start
+// task, and the send of a stored one (an owed entry's, record.PhaseRow.EntryTask) is a start the
+// claim's machine sends through here as well.
 //
 // A task that carries news of the approved design is sent as its start's own text
 // (record.DeliveryNews.Task) followed by the news, rendered again at each send (designNews), so the
@@ -47,7 +51,7 @@ func (w *workflowRuntime) taskText(ctx context.Context, c supervise.Claim, d sup
 	if !workflow.HoldsTaskText(own) {
 		return d.Task, d.News, nil
 	}
-	var text string
+	var rewritten string
 	var found bool
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := w.records.Issue(ctx, tx, c.Issue)
@@ -58,11 +62,7 @@ func (w *workflowRuntime) taskText(ctx context.Context, c supervise.Claim, d sup
 		if err != nil || stored == nil {
 			return err
 		}
-		task, err := stored.Task()
-		if err != nil {
-			return err
-		}
-		text, found = task.BlockText, true
+		rewritten, found = workflow.SentTask(own, d.PlanTask, stored), true
 		return nil
 	}); err != nil {
 		return "", nil, fmt.Errorf("read the text of the task of %s's held task: %w", c.Token, err)
@@ -70,7 +70,6 @@ func (w *workflowRuntime) taskText(ctx context.Context, c supervise.Claim, d sup
 	if !found {
 		return d.Task, d.News, nil
 	}
-	rewritten := workflow.WithTaskText(own, text)
 	if len(d.News) == 0 {
 		return rewritten, d.News, nil
 	}

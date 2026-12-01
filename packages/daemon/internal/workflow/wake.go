@@ -560,15 +560,15 @@ func (e *Engine) listenerWakeInRelease(ctx context.Context, tx pgx.Tx, held supe
 // and checks tells no role of it.
 //
 // The settlement wakes the roles whose business it is (settlementWakeRoles): the worker of each
-// of the issue's steps that take work (OpenStepsOf), or, while the issue stands in accepting,
-// which no worker holds, the architect that
-// owns its acceptance, which reads the settlement as the evidence its sign_off or its move back
-// weighs. Without that wake an approved issue whose checks settle after its architect's pod was
-// released waits until something else wakes the architect, since the outbox ends a role message
-// to a released role undelivered (the daemon's outbox.roleMessage): INFRA-5570 waited so on
-// 2026-11-28 from its checks going green at 22:07Z until another agent woke its sub-architect at
-// 23:05Z. A head that settles again as each of its checks finishes wakes the pod no second time,
-// because the role's resume is still open.
+// of the issue's steps that take work (OpenStepsOf), and, where a task of the issue stands at the
+// owner's acceptance in accepting, a step no worker runs, the architect that owns that
+// acceptance, which reads the settlement as the evidence its sign_off or its move back weighs,
+// whatever the other tasks do. Without that wake an approved issue whose checks settle after its
+// architect's pod was released waits until something else wakes the architect, since the outbox
+// ends a role message to a released role undelivered (the daemon's outbox.roleMessage):
+// INFRA-5570 waited so on 2026-11-28 from its checks going green at 22:07Z until another agent
+// woke its sub-architect at 23:05Z. A head that settles again as each of its checks finishes wakes
+// the pod no second time, because the role's resume is still open.
 // It answers each claim it woke, in the steps' order, none where it woke none: each such claim's
 // task names the settlement, so the settlement's role messages leave it out (tellChecks).
 //
@@ -652,14 +652,24 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	return woke, nil
 }
 
-// settlementWakeRoles names the issue's own roles to wake on a CI settlement: the architect of an
-// issue in accepting, which never falls back to an ancestor's architect, and otherwise the worker
-// of each of its steps that take work (OpenWorkers).
+// settlementWakeRoles names the issue's own roles to wake on a CI settlement: the worker of each of
+// its steps that take work (OpenWorkers), and after them, where a task of an issue in the workflow
+// stands at its owner's acceptance (taskAtAcceptance), whatever its other tasks do, the issue's
+// own architect, which never falls back to an ancestor's. An issue of one task in accepting has no
+// step that takes work, so it wakes its architect alone.
 func settlementWakeRoles(issue record.Issue) []claim.Role {
-	if issue.Phase == phase.Accepting && record.InWorkflow(issue) {
-		return []claim.Role{claim.RoleArchitect}
+	roles := OpenWorkers(issue)
+	if taskAtAcceptance(issue) && record.InWorkflow(issue) {
+		roles = append(roles, claim.RoleArchitect)
 	}
-	return OpenWorkers(issue)
+	return roles
+}
+
+// taskAtAcceptance says whether a task of issue stands at its owner's acceptance: a running step of
+// issue in accepting (record.Issue.RunningAt), which is the architect's, while neither the issue's
+// hold nor its own task's (record.RunningStep.Held) holds it.
+func taskAtAcceptance(issue record.Issue) bool {
+	return issue.Hold == nil && slices.ContainsFunc(issue.RunningAt(phase.Accepting), func(step record.RunningStep) bool { return !step.Held })
 }
 
 // acceptanceHead distinguishes an architect's wake detail, which names the
@@ -1012,14 +1022,14 @@ func OpenWorkers(issue record.Issue) []claim.Role {
 }
 
 // OpenStepsOf is each running step of issue that takes work (record.Issue.Running), in task id
-// order: none while the issue is held, whose hold holds each step it runs, and each other whose
-// role is not the architect, whose steps (the owner's acceptance) are the architect's own turn
-// rather than a worker's. An issue that stands at no step has none (record.RunningOf: admitted,
-// awaiting_person, awaiting_children and done), a stopped task's step is no running step, and a
-// held issue's steps come back only with a release of the hold. For an issue of one task it
-// answers the one step whose role works the phase it stands in, and none where no worker does.
-// It is the one statement of "the steps that take work" each path that brings a worker back to
-// its work reads.
+// order: none while the issue is held, whose hold holds each step it runs, and each other that is
+// not held by its own task (record.RunningStep.Held) and whose role is not the architect, whose
+// steps (the owner's acceptance) are the architect's own turn rather than a worker's. An issue
+// that stands at no step has none (record.RunningOf: admitted, awaiting_person, awaiting_children
+// and done), a stopped task's step is no running step, and a held issue's or a held task's steps
+// come back only with a release of the hold. For an issue of one task it answers the one step
+// whose role works the phase it stands in, and none where no worker does. It is the one statement
+// of "the steps that take work" each path that brings a worker back to its work reads.
 func OpenStepsOf(issue record.Issue) []record.RunningStep {
 	var open []record.RunningStep
 	for _, step := range issue.Running {
@@ -1032,7 +1042,7 @@ func OpenStepsOf(issue record.Issue) []record.RunningStep {
 
 // takesWork says whether step, a running step of issue, takes work (OpenStepsOf).
 func takesWork(issue record.Issue, step record.RunningStep) bool {
-	return issue.Hold == nil && step.Role != claim.RoleArchitect
+	return issue.Hold == nil && !step.Held && step.Role != claim.RoleArchitect
 }
 
 // FirstOpenStep is the first of issue's steps that take work (OpenStepsOf), in task id order,

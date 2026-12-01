@@ -1375,6 +1375,12 @@ type SuperviseRequest struct {
 	// row that carries it (DisallowUnknownFields).
 	Claim claim.Token `json:"claim,omitempty"`
 	Task  string      `json:"task,omitempty"`
+	// PlanTask is the id of the plan task whose step a phase worker's start starts
+	// (workflow's startRequest), for a run with plan rows; Task is that start's text. Every other
+	// request names none: a start of a run with no plan rows, every other op, and a row the release
+	// before wrote. EnqueueStart takes out only a pending start of the same plan task, or one that
+	// names none, so the starts of two tasks' steps stand side by side.
+	PlanTask string `json:"planTask,omitempty"`
 	// Kept is what an architect start's Task named of the decisions its root keeps
 	// (workflow.Engine.ParkedDecisionTask). The start settles them once it has run (the outbox's
 	// settleKept): a task the root architect's claim queued forgets them

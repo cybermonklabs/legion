@@ -406,6 +406,8 @@ var putIssueSQL = `insert into issues (key, tree, project, title, parent, phase,
 
 func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
 	switch {
+	case issue.ViewTask != "":
+		return fmt.Errorf("put issue %s: a copy read for task %s is written by the workflow's putScope, which derives the issue's phase", issue.Key, issue.ViewTask)
 	case issue.Repo == "":
 		return fmt.Errorf("record issue %s: repository is required", issue.Key)
 	case issue.DefaultBranch == "":
@@ -914,13 +916,14 @@ func readStepRows(ctx context.Context, tx pgx.Tx, query, what string, issue Issu
 // StoppedStep is the step that the stop of issue's task ended while a task-stopped hold holds the
 // issue (HoldTaskStopped), read in tx from the plan rows of its generation as a running step is
 // read (pods.StoppedColumn, stepOfRow): the step of its first stopped task, in task id order, whose
-// phase is the one the hold is from. A run with no plan rows walks the one task default on today's
-// line, as its running steps are read (RunningOf), so the step its stop ended is that task's step
-// at the phase the hold is from, with the role of that phase. A stopped task's step is no running
-// step (Issue.Running), and its role still answers for the step the stop ended: the role a stop
-// stopped and that starts again only with its task, and the role a late report, a failed claim and
-// an operator's retry of that step each meet the stop with. ok is false for any other issue, and
-// for a stop at no act.
+// phase is the one the hold is from, and of a copy read for one task (Issue.ViewTask) that task's
+// own step there, so a copy of one stopped task reads no other stopped task's step. A
+// run with no plan rows walks the one task default on today's line, as its running steps are read
+// (RunningOf), so the step its stop ended is that task's step at the phase the hold is from, with
+// the role of that phase. A stopped task's step is no running step (Issue.Running), and its role
+// still answers for the step the stop ended: the role a stop stopped and that starts again only
+// with its task, and the role a late report, a failed claim and an operator's retry of that step
+// each meet the stop with. ok is false for any other issue, and for a stop at no act.
 func (s *Postgres) StoppedStep(ctx context.Context, tx pgx.Tx, issue Issue) (step RunningStep, ok bool, err error) {
 	if !HeldFor(issue, HoldTaskStopped) {
 		return RunningStep{}, false, nil
@@ -937,7 +940,7 @@ func (s *Postgres) StoppedStep(ctx context.Context, tx pgx.Tx, issue Issue) (ste
 		return standing[0], true, nil
 	}
 	for _, row := range rows {
-		if step := stepOfRow(row); step.Phase == issue.Hold.From {
+		if step := stepOfRow(row); step.Phase == issue.Hold.From && (issue.ViewTask == "" || step.Task == issue.ViewTask) {
 			return step, true, nil
 		}
 	}
@@ -4133,8 +4136,14 @@ const pendingPhaseStart = `issue = $1 and kind = 'supervise'
 // of a phase worker (pendingPhaseStart) whose slot mark is the mark row carries and that no live
 // lease holds — and writes row in its place, carrying that row's attempts, next_at, last_error
 // and created_at. Where the issue owes no such row, row is written with its own values, which is
-// the first start of a phase. So two transitions before the worker runs leave one start, the
-// later one, and its caller (workflow.StartOrOwe) has one call to make either way.
+// the first start of a phase. So two transitions of one task before its worker runs leave one
+// start, the later one, and its caller (workflow.StartOrOwe) has one call to make either way. The
+// task is the plan task whose step the start starts (SuperviseRequest.PlanTask): a start that
+// names one takes out a pending start of the same plan task, or one that names none (a start of a
+// run with no plan rows, or one the release before wrote, which names no plan task), and a start
+// that names none takes out only one that names none. So the starts of two tasks' steps stand side
+// by side, whatever agents work them, while the start of a task's later step takes the place of
+// its earlier step's, of another agent and another role as well.
 //
 // Two start rows of one issue the outbox cannot tell apart start that issue's worker twice for
 // one piece of work, and that is what this keeps to one row. The outbox's fences end a row that
@@ -4244,6 +4253,7 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 			delete from outbox where id = (select id from outbox
 				where `+pendingPhaseStart+`
 					and coalesce(payload->>'needsSlot', 'false') = coalesce(($2::jsonb)->>'needsSlot', 'false')
+					and coalesce(payload->>'planTask', '') in ('', coalesce(($2::jsonb)->>'planTask', ''))
 					and (lease_until is null or lease_until <= $3)
 				order by created_at, id limit 1)
 				and (lease_until is null or lease_until <= $3)
