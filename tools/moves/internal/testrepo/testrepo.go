@@ -6,12 +6,18 @@ package testrepo
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/tools/moves/internal/gitx"
+	"github.com/sjawhar/legion/tools/moves/internal/manifest"
+	"github.com/sjawhar/legion/tools/moves/internal/transform"
 )
 
 // Isolate sets, for the rest of the test, the environment every git and jj command runs with:
@@ -150,4 +156,41 @@ func Paths(t testing.TB, dir, rev string) []string {
 		return nil
 	}
 	return strings.Split(out, "\n")
+}
+
+// MoveCommit commits on parent the move m as a move pull request makes it, with legion-carry
+// apply: m applied to parent's tree, with m's registry directory and its manifest.json added. It
+// returns the commit, which no ref names.
+func MoveCommit(t testing.TB, r *gitx.Repo, parent string, m manifest.Manifest) string {
+	t.Helper()
+	ctx := context.Background()
+	tree := MoveTree(t, r, parent+"^{tree}", m)
+	commit, err := r.CommitTree(ctx, nil, tree, []string{parent}, "move "+m.ID+"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return commit
+}
+
+// MoveTree is tree with m applied and m's registry directory added.
+func MoveTree(t testing.TB, r *gitx.Repo, tree string, m manifest.Manifest) string {
+	t.Helper()
+	ctx := context.Background()
+	moved, err := transform.Apply(ctx, r, tree, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob, err := r.HashBlob(ctx, append(data, '\n'))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := r.EditTree(ctx, moved, []gitx.Edit{{Path: manifest.RegistryDir + "/" + m.ID + "/manifest.json", Mode: "100644", OID: blob}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
 }

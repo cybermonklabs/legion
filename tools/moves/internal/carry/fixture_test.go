@@ -3,7 +3,6 @@ package carry_test
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"strings"
 	"testing"
 
@@ -12,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
-	"github.com/sjawhar/legion/tools/moves/internal/transform"
 )
 
 const (
@@ -68,34 +66,6 @@ func baseFiles() map[string]string {
 	}
 }
 
-// moveCommit commits on parent the move m as a move pull request makes it: m applied to parent's
-// tree, with m's registry directory added. It returns the commit.
-func moveCommit(t *testing.T, r *gitx.Repo, parent string, m manifest.Manifest) string {
-	t.Helper()
-	ctx := context.Background()
-	moved, err := transform.Apply(ctx, r, parent+"^{tree}", m)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, err := json.MarshalIndent(m, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	blob, err := r.HashBlob(ctx, append(data, '\n'))
-	if err != nil {
-		t.Fatal(err)
-	}
-	tree, err := r.EditTree(ctx, moved, []gitx.Edit{{Path: manifest.RegistryDir + "/" + m.ID + "/manifest.json", Mode: "100644", OID: blob}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	commit, err := r.CommitTree(ctx, nil, tree, []string{parent}, "move "+m.ID+"\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return commit
-}
-
 // newRename builds the history in a git repository, with main at U and the branch checked out at
 // H. branch holds H's changes over B.
 func newRename(t *testing.T, branch map[string]string) rename {
@@ -107,7 +77,7 @@ func newRename(t *testing.T, branch map[string]string) rename {
 		t.Fatal(err)
 	}
 	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
-	upstream := moveCommit(t, r, base, asksMap())
+	upstream := testrepo.MoveCommit(t, r, base, asksMap())
 	testrepo.Git(t, dir, "update-ref", "refs/heads/main", upstream)
 	testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", base)
 	head := testrepo.Commit(t, dir, branch, nil, "branch work")

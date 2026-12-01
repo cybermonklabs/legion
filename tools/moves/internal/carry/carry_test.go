@@ -86,8 +86,8 @@ func TestTransformedBaseCarryTwoMoveComposition(t *testing.T) {
 	r := openRepo(t, dir)
 	first := manifest.Manifest{ID: "20261201130000-first", Kind: manifest.FileRename, Sources: []string{"one"}, Destinations: []string{"two"}, NonGoTargets: []string{"docs/**"}, Writes: []string{"one", "two", "docs"}}
 	second := manifest.Manifest{ID: "20261201120000-second", Kind: manifest.FileRename, Sources: []string{"two"}, Destinations: []string{"three"}, NonGoTargets: []string{"docs/**"}, Writes: []string{"two", "three", "docs"}}
-	m1 := moveCommit(t, r, h.base, first)
-	h.upstream = moveCommit(t, r, m1, second)
+	m1 := testrepo.MoveCommit(t, r, h.base, first)
+	h.upstream = testrepo.MoveCommit(t, r, m1, second)
 	testrepo.Git(t, dir, "update-ref", "refs/heads/main", h.upstream)
 	testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", h.base)
 	h.head = testrepo.Commit(t, dir, map[string]string{"one/f.txt": "l1\nl2 by the branch\nl3\n", "one/g.txt": "g\n"}, nil, "branch work")
