@@ -12,8 +12,8 @@ import {
 import { Navigate, useLocation, useNavigationType } from "react-router-dom";
 
 import { useAddressedItem } from "../artifacts/ArtifactDocument";
+import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
 import { EVENT_FRESH, useWholeRouteRead } from "../refs/reference-target";
-import { buildIssuePath, type IssueRoute } from "../refs/routes";
 import { useFollowRecord } from "./chip-return";
 import { ENTRY_CONTROLS } from "./details-leaves";
 import {

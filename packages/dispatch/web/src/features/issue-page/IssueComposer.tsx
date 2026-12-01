@@ -2,7 +2,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { Actor } from "../../api/types";
-import { pageComposer, pageInkText } from "../../theme/classes";
+import { pageComposer } from "../../theme/classes";
+import { pageInkText } from "../../theme/shell-classes";
 import {
   type ListedReplies,
   type ListedReply,
@@ -17,9 +18,10 @@ import {
   type OutlineNames,
 } from "../conversation/MentionComposer";
 import { type StatementAnchor, sameStatement, saveCommentEdit } from "../conversation/send-request";
-import { AgentName, type AgentStateWords } from "../refs/AgentName";
+import { AgentName } from "../refs/AgentName";
 import type { RefPickerWords } from "../refs/ref-picker";
 import { EVENT_FRESH } from "../refs/reference-target";
+import type { AgentStateWords } from "../refs/SessionName";
 import { useMediaQuery } from "../shell/useDialog";
 import {
   FOOT_BOX_ATTRIBUTE,

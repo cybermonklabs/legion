@@ -13,7 +13,7 @@ import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { QueryError } from "../../components/QueryError";
 import type { EventFreshness } from "../../hooks/useIsHuman";
 import { useIsHuman } from "../../hooks/useIsHuman";
-import { textMutedOnSurface } from "../../theme/classes";
+import { textMutedOnSurface } from "../../theme/shell-classes";
 import type { AskPalette } from "../ask-body/ask-text";
 import { RouteReachUnknownMarker, UnreachableRouteMarker } from "../issue/RouteReach";
 import { UnsubscribeDialog } from "../issue/UnsubscribeDialog";

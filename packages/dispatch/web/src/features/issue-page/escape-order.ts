@@ -3,7 +3,7 @@ import { flushSync } from "react-dom";
 import { useNavigate } from "react-router-dom";
 
 import { CONTROL, controlIn } from "../../components/control-names";
-import type { IssueRoute } from "../refs/routes";
+import type { IssueRoute } from "../refs/page-routes";
 import { useKeymap } from "../shell/keymap";
 import { useFollowRecord } from "./chip-return";
 import { DOCUMENTS_LIST_ATTRIBUTE } from "./DocumentsList";

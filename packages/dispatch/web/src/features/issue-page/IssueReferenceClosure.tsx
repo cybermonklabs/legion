@@ -4,21 +4,16 @@ import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
 import type { Artifact } from "../../api/types";
+import { pageRowAct } from "../../theme/classes";
 import {
   pageInkText,
   pageLineBorder,
   pageMutedText,
   pageQuietText,
-  pageRowAct,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { AgentName } from "../refs/AgentName";
-import {
-  buildIssuePath,
-  buildProjectPath,
-  buildReferencePath,
-  documentRoute,
-  isAgentArtifact,
-} from "../refs/routes";
+import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
+import { buildReferencePath, documentRoute, isAgentArtifact } from "../refs/routes";
 import { useListPages } from "./details-leaves";
 import { authorText, pageChrome } from "./page-structure";
 import { REFERENCE_CLOSURE_WORDS } from "./page-words";

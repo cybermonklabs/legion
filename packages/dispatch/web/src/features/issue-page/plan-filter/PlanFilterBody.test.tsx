@@ -10,17 +10,14 @@ import { nextFrame } from "../../../__tests__/frames";
 import { api } from "../../../api/client";
 import {
   artifactBlocksQuery,
+  issueAsksQuery,
   issueCoverageQuery,
   issueResultsQuery,
   whoAmIQuery,
 } from "../../../api/queries";
 import type { Artifact, ArtifactBlock, IssueDetails } from "../../../api/types";
-import {
-  pageFocusedRow,
-  pageInkText,
-  pageMutedText,
-  textMutedOnCanvas,
-} from "../../../theme/classes";
+import { pageFocusedRow, textMutedOnCanvas } from "../../../theme/classes";
+import { pageInkText, pageMutedText } from "../../../theme/shell-classes";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { MarginProvider } from "../../margin/margin-context";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
@@ -54,7 +51,6 @@ import { ViewStage } from "../slots/stage";
 import { ViewPlanSlot } from "../slots/view-plan";
 import { blockNodeId } from "../statement-rules";
 import { treeContext } from "../target-naming";
-import { issueAsksQuery } from "../useIssueTree";
 import { PlanFilterBody, type PlanRead, type PlanReads } from "./PlanFilterBody";
 
 /**

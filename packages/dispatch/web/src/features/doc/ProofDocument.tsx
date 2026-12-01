@@ -1,4 +1,5 @@
-import { decodeBlockId, isIdPrefix } from "@legion/contracts";
+import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
+import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -18,29 +19,26 @@ import {
   isDocumentSchemaError,
   isDocumentUnloadable,
 } from "../../api/client";
-import { artifactBlocksQuery } from "../../api/queries";
+import { artifactBlocksQuery, issueAsksQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type { Artifact, AuthenticatedUser, Version } from "../../api/types";
+import type { Artifact, AskWithTrees, AuthenticatedUser, Version } from "../../api/types";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
 import type { EventFreshness } from "../../hooks/useIsHuman";
 import { copyText } from "../../lib/clipboard";
+import { badgeMed, pageFailedText, pageLabelChip, pagePaperBg } from "../../theme/classes";
 import {
-  badgeMed,
   dangerText,
   linkHoverText,
   linkText,
-  pageFailedText,
   pageInkText,
-  pageLabelChip,
   pageLineBorder,
   pageMutedText,
-  pagePaperBg,
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import {
   ArtifactDropZone,
@@ -51,14 +49,10 @@ import {
 import { useMargin } from "../margin/margin-context";
 import type { MarginOwner } from "../margin/useMarginItems";
 import { blockFragment } from "../refs/block-reference";
+import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
 import { watchPicturePath } from "../refs/reference-target";
-import {
-  buildDispatchReference,
-  buildIssuePath,
-  buildProjectPath,
-  documentRoute,
-} from "../refs/routes";
+import { buildDispatchReference, documentRoute } from "../refs/routes";
 import { textSourceOf, uniquePrefixMatch } from "../refs/text-references";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
@@ -91,7 +85,7 @@ import { FRAGMENT_NAME } from "./roots";
 import { DocumentRuntime } from "./runtime";
 import { compiledBlockSchema, compiledSchemaCreatable } from "./schema";
 import { readLineText, useSpecMarks } from "./spec-marks";
-import type { AskBlockHost } from "./typed-block-drawing";
+import { type AskBlockHost, type ServedAsk, servedAskOfBlock } from "./typed-block-drawing";
 import { VersionView } from "./VersionView";
 
 /** The one block of `root` whose id starts with `prefix`, or undefined where none does or two
@@ -115,6 +109,23 @@ export const liveTextQueryOptions = (artifactId: string) =>
     queryKey: ["artifact", artifactId, "text"],
     queryFn: () => api.getArtifactText(artifactId),
   });
+
+/** The asks of the document `artifactId`'s owner, in every state: the issue's, under the key and
+ * with the read the issue page takes them from (`issueAsksQuery`), or, where `issueKey` is null,
+ * the document's own, as a project document's are. A rendered ask block reads who asked from
+ * these, and the server's read of its ask (`servedAskOfBlock`). The issue's read answers rows that
+ * carry more than an ask, so the options take either read's key and fetch and read both as asks
+ * with their display trees (`AskWithTrees`), which the open decision's question draws from. */
+export const ownerAsksQueryOptions = (artifactId: string, issueKey: string | null) => {
+  const { queryKey, queryFn } =
+    issueKey === null
+      ? {
+          queryKey: ["artifact", artifactId, "asks"],
+          queryFn: () => api.listArtifactAsks(artifactId),
+        }
+      : issueAsksQuery(issueKey);
+  return queryOptions<AskWithTrees[], Error, AskWithTrees[], string[]>({ queryKey, queryFn });
+};
 
 /** Why an admission left the live editor closed, from its own `/text` read: a tree outside the
  * Proof schema the page offers to repair from markdown, a stored history that cannot load the page
@@ -423,16 +434,18 @@ export function ProofDocument({
     ...artifactBlocksQuery(artifact.id),
     enabled: version === undefined,
   });
+  // When the aside is drawn, leave 3rem for its 2.75rem button and a gap.
+  const hasBlockReferences = blockReferencesQuery.data?.some(
+    (block) => block.references.comments + block.references.asks > 0
+  );
   const versionQuery = useQuery({
     enabled: version !== undefined,
     queryKey: ["artifact", artifact.id, "version", version],
     queryFn: () => api.getArtifactVersion(artifact.id, version ?? 0),
   });
-  const asksQuery = useQuery({
-    queryKey: owner.kind === "issue" ? ["asks", owner.key] : ["artifact", artifact.id, "asks"],
-    queryFn: () =>
-      owner.kind === "issue" ? api.listIssueAsks(owner.key) : api.listArtifactAsks(artifact.id),
-  });
+  const asksQuery = useQuery(
+    ownerAsksQueryOptions(artifact.id, owner.kind === "issue" ? owner.key : null)
+  );
   /** Every ask indexed from a typed block of this document, in every state — the rendered blocks
    * read who asked from these, and an answered block still names its asker. */
   const blockAsks = useMemo(
@@ -444,6 +457,32 @@ export function ProofDocument({
   );
   const blocksReadOnly = isClosed || schemaReadOnly;
   const [askBlockHosts, setAskBlockHosts] = useState<readonly AskBlockHost[]>([]);
+  // The server's read of the ask the block `blockId` shows (`servedAskOfBlock`).
+  const servedAsk = (blockId: string): ServedAsk | undefined =>
+    servedAskOfBlock(
+      asksQuery.data ?? [],
+      liveTextQuery.data,
+      artifact.id,
+      blockId,
+      owner.kind === "issue" ? undefined : owner.project
+    );
+  // The server's read of the ask each mounted block shows, by block id, read once per render for
+  // the cards below and for the editor's refusal of a reading in an open ask, which reads the
+  // answer states at each edit: a ref, so the editor made once reads the latest asks read.
+  const servedAsks = new Map(
+    askBlockHosts.map((host) => {
+      const blockId = String(host.node.attrs.blockId);
+      return [blockId, servedAsk(blockId)] as const;
+    })
+  );
+  const askStates = useRef<ReadonlyMap<string, string>>(new Map());
+  askStates.current = new Map(
+    [...servedAsks].flatMap(([blockId, served]) =>
+      served === undefined
+        ? []
+        : [[blockId, "ask" in served ? served.ask.state : served.rendered.state] as const]
+    )
+  );
   const [isNameDialogOpen, setIsNameDialogOpen] = useState(false);
   /**
    * Inside `NoTooltips`, the new issue page's opened document (decisions 223, 245 and 362), what a
@@ -535,8 +574,11 @@ export function ProofDocument({
     setIsNameDialogOpen(true);
   }, []);
   // The answer itself goes through the shared ask card; the document's own reads (text, blocks,
-  // versions) refresh once it lands, since the server writes the outcome into the block, and a
-  // host that selected the question hears of its answer too.
+  // versions) refresh once it lands, since the server's ask node now holds the outcome the block
+  // shows and the answer writes one version, which changes only the block's server-owned
+  // attributes when the answer is that version's whole change (the server's
+  // changesAskAttributesAlone: text a person was editing in the browser can settle into the same
+  // version), and a host that selected the question hears of its answer too.
   const blockAnswered = useCallback(
     (askId: string) => {
       void queryClient.invalidateQueries({ queryKey: ["artifact", artifact.id] });
@@ -981,6 +1023,7 @@ export function ProofDocument({
                     globalThis.document.documentElement.clientWidth < 1280)
                     ? null
                     : connection.awareness,
+                askStateOf: (blockId) => askStates.current.get(blockId),
                 heatMapMode: "hidden",
                 onAskBlockHosts: setAskBlockHosts,
                 onMarkAction: (action) => {
@@ -1295,7 +1338,7 @@ export function ProofDocument({
       editor already handles keyboard activation of its own links. */}
       <article
         aria-label="Document"
-        className="dispatch-doc relative"
+        className={`dispatch-doc relative${hasBlockReferences ? " pr-12" : ""}`}
         data-read-only={isClosed || schemaReadOnly}
         hidden={version !== undefined || admissionHidesEditor}
         onClick={followReference}
@@ -1327,12 +1370,11 @@ export function ProofDocument({
               owner={owner.kind === "document" ? owner : undefined}
               readOnly={blocksReadOnly}
               rowResolution={isClosed}
+              served={servedAsks.get(blockId)}
             />
           );
         })}
-        {blockReferencesQuery.data?.some(
-          (block) => block.references.comments + block.references.asks > 0
-        ) ? (
+        {hasBlockReferences && blockReferencesQuery.data !== undefined ? (
           <aside
             aria-label="Block references"
             className="pointer-events-none absolute top-0 right-0 z-10 w-8"
@@ -1401,6 +1443,7 @@ export function ProofDocument({
             highlight={highlight}
             issueKey={artifact.issue_key}
             owner={owner.kind === "document" ? owner : undefined}
+            servedAsk={servedAsk}
             version={version}
           />
         </div>

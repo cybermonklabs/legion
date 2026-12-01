@@ -10,11 +10,11 @@ import {
 import { useNavigate } from "react-router-dom";
 
 import type { Artifact, DisplayTree } from "../../api/types";
-import { pageMutedText } from "../../theme/classes";
+import { pageMutedText } from "../../theme/shell-classes";
 import { EditedMark } from "../refs/PostMarks";
+import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { PublishedReferenceNames, type PublishedReferences } from "../refs/reference-names";
-import { buildIssuePath } from "../refs/routes";
 import { focusOnDocument } from "../shell/roving";
 import { useMediaQuery } from "../shell/useDialog";
 import { pointMarks } from "./current-point";

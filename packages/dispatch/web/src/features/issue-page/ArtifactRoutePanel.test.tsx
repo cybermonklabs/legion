@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { render } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
-import { dangerText, pageFailedText } from "../../theme/classes";
+import { pageFailedText } from "../../theme/classes";
+import { dangerText } from "../../theme/shell-classes";
 import { ArtifactRoutePanel } from "./ArtifactRoutePanel";
 import { EMPTY_STATE_LINES } from "./page-words";
 

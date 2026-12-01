@@ -1,6 +1,7 @@
 import { lazy, type ReactNode, Suspense, useEffect } from "react";
 
-import { pageColumn, pageInkText } from "../../../theme/classes";
+import { pageColumn } from "../../../theme/classes";
+import { pageInkText } from "../../../theme/shell-classes";
 import { contentColumn } from "../content-column";
 import type { ViewSlotProps } from "./stage";
 

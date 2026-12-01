@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-import { pageQuietText } from "../../theme/classes";
+import { pageQuietText } from "../../theme/shell-classes";
 import { pageChrome } from "./page-structure";
 import { VIEW_LOADING_LINES } from "./page-words";
 

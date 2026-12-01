@@ -5,7 +5,8 @@ import userEvent from "@testing-library/user-event";
 import { type KeyboardEvent, type Ref, useRef, useState } from "react";
 
 import { NoTooltips } from "../features/issue-page/NoTooltips";
-import { inputClasses, pageField } from "../theme/classes";
+import { pageField } from "../theme/classes";
+import { inputClasses } from "../theme/shell-classes";
 import { SearchBox } from "./SearchBox";
 
 function Host({

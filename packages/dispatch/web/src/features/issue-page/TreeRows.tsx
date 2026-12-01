@@ -1,7 +1,8 @@
 import type { CSSProperties, ReactNode } from "react";
 
 import type { Artifact } from "../../api/types";
-import { pageGuideLineBg, pageQuietText } from "../../theme/classes";
+import { pageGuideLineBg } from "../../theme/classes";
+import { pageQuietText } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import type { PointMark } from "./current-point";
 import { useDocumentAdmissions } from "./document-admission";

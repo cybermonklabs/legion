@@ -4,14 +4,8 @@ import { type ReactNode, useState } from "react";
 import { api } from "../../api/client";
 import type { Artifact, Version } from "../../api/types";
 import { MultiSelect } from "../../components/MultiSelect";
-import {
-  focusVisibleRing,
-  pageFailedText,
-  pageField,
-  pageHeaderControl,
-  pageQuietText,
-  pageStateText,
-} from "../../theme/classes";
+import { pageFailedText, pageField, pageHeaderControl, pageStateText } from "../../theme/classes";
+import { focusVisibleRing, pageQuietText } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import { ConnectionDot } from "../doc/ConnectionDot";
 import { NameVersionDialog } from "../doc/NameVersionDialog";

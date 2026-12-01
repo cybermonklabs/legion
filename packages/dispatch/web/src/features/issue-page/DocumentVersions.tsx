@@ -4,17 +4,14 @@ import { Fragment, memo, type ReactNode, useState } from "react";
 import { isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
 import type { Artifact, Version } from "../../api/types";
+import { pageFailedText, pageField, pageHeaderControl, pageRowAct } from "../../theme/classes";
 import {
   focusVisibleRing,
-  pageFailedText,
-  pageField,
-  pageHeaderControl,
   pageInkText,
   pageLineBorder,
   pageMutedText,
   pageQuietText,
-  pageRowAct,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { artifactVersionUrl, formatArtifactBytes } from "../artifacts/ArtifactHeader";
 import { ChangeView } from "../doc/ChangeView";
 import { AgentName } from "../refs/AgentName";

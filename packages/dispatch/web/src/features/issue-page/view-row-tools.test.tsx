@@ -7,7 +7,7 @@ import { Link, MemoryRouter, useLocation } from "react-router-dom";
 
 import { pick } from "../../__tests__/list-picks";
 import type { Artifact, IssueDetails, Version } from "../../api/types";
-import { parseIssuePath } from "../refs/routes";
+import { parseIssuePath } from "../refs/page-routes";
 import { artifact, issueDetails } from "./decisions-filter/decisions-fixtures";
 import { presetPath } from "./issue-address";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";

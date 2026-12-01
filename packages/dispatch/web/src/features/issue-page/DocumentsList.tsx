@@ -6,17 +6,19 @@ import { SearchBox } from "../../components/SearchBox";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { compareTimestamps } from "../../lib/timestamps";
 import {
-  focusVisibleRing,
   pageColumn,
   pageHairBorder,
   pageHeaderControl,
   pageInkBorder,
-  pageInkText,
   pageLabelChip,
-  pageMutedText,
-  pageQuietText,
   pageRowBorder,
 } from "../../theme/classes";
+import {
+  focusVisibleRing,
+  pageInkText,
+  pageMutedText,
+  pageQuietText,
+} from "../../theme/shell-classes";
 import { artifactVersionUrl } from "../artifacts/ArtifactHeader";
 import {
   ArtifactUploadRow,
@@ -30,7 +32,8 @@ import {
   removalIsOffered,
 } from "../artifacts/DocumentWayBack";
 import { CopyRefButton } from "../refs/CopyRefButton";
-import { buildIssuePath, documentRoute } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
+import { documentRoute } from "../refs/routes";
 import { contentColumn } from "./content-column";
 import { useListPages } from "./details-leaves";
 import { presetPath } from "./issue-address";

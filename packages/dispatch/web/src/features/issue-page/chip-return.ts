@@ -13,8 +13,8 @@ import {
 } from "react";
 import { parsePath, useLocation } from "react-router-dom";
 
+import { parseIssuePath } from "../refs/page-routes";
 import { isPlainClick } from "../refs/picture-lightbox";
-import { parseIssuePath } from "../refs/routes";
 import { DOCUMENT_OPEN_ATTRIBUTE } from "./DocumentsList";
 
 /** A row of the outline or of a view. */

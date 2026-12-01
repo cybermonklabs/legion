@@ -1,5 +1,5 @@
-import { DELIVERY_CAPABILITIES } from "@legion/contracts";
-import { ASK_URGENCIES } from "@legion/contracts/dispatch-tools";
+import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
+import { ASK_URGENCIES } from "@legion/contracts/dispatch-tools-constants";
 import {
   hashKey,
   type MutationKey,
@@ -14,7 +14,7 @@ import { agentMessagesQuery } from "../../api/queries";
 import type { Actor } from "../../api/types";
 import { pastDeadlineKey } from "../../hooks/useSending";
 import { newSendKey } from "../../lib/send-key";
-import { partyMention } from "../refs/party-references";
+import { partyMention } from "../refs/party-mention";
 import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
 import { type Shape, shape } from "../writes/tab-storage";
 import {
@@ -394,7 +394,7 @@ function restoredRequest({ draft, edit, ...request }: KeptSentRequest): SentRequ
  *  the first, so each is still the one its offsets named.
  *
  *  What is read back is a record, not a draft this build wrote: a target is written into the
- *  body only as the link `partyMention` makes of a delivery address (`party-references.ts`),
+ *  body only as the link `partyMention` makes of a delivery address (`party-mention.ts`),
  *  so a target of no route's form keeps the words it stood as rather than becoming Markdown of
  *  its own, and offsets are rewritten only where they are a span of this text - `slice` counts
  *  a negative one from the end, and a resumed send whose `wire` is null sends the body this

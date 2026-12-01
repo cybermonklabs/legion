@@ -25,12 +25,12 @@ import type {
   IssueReferences,
   Version,
 } from "../../api/types";
-import { pageInkText } from "../../theme/classes";
+import { pageInkText } from "../../theme/shell-classes";
 import { KEY } from "../decision-card/decision-fixture";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { DESKTOP_WIDTH } from "../margin/margin-fixture";
-import { buildIssuePath, parseIssuePath } from "../refs/routes";
+import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { DOCUMENT_OPEN_ATTRIBUTE, DOCUMENTS_LIST_ATTRIBUTE } from "./DocumentsList";
 import { artifact as issueArtifact, issueDetails } from "./decisions-filter/decisions-fixtures";
 import { NoTooltips } from "./NoTooltips";

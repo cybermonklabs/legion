@@ -18,22 +18,20 @@ import {
   pageFocusedRow,
   pageFoldedHalo,
   pageGuideLineBg,
-  pageInkText,
   pageKindBullet,
   pageKindTag,
-  pageMutedText,
   pageOwnWordsRule,
   pagePathRing,
   pagePathRingFolded,
   pagePointRing,
   pagePointRingFolded,
-  pageQuietText,
   pageRowAct,
   pageRowActs,
   pageRowOption,
   pageStateText,
   pageWordsText,
 } from "../../theme/classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { EditedMark } from "../refs/PostMarks";
@@ -498,7 +496,7 @@ export const NODE_ROW_LAYOUT = {
   /** The box the row's parts stand in (the prototype's `.card`). Below 768 px the words stand
    *  6 px past the bullet's column, as the prototype's do (the architect's ruling on this part's
    *  pull request). Not named `card`: `text-on-background.test.ts` reads that name as
-   *  `classes.ts`'s `card` ground, which a row is not drawn on. */
+   *  `shell-classes.ts`'s `card` ground, which a row is not drawn on. */
   box: "relative grid min-w-0 grid-cols-[18px_minmax(0,1fr)_fit-content(40%)] gap-x-2 rounded-md py-0.5 pr-1.5 max-[768px]:gap-x-1.5 max-[761px]:grid-cols-[16px_minmax(0,1fr)] max-[761px]:pr-1",
   /** The words' column, and everything the row draws under them. */
   content: "col-start-2 row-start-1 min-w-0",
@@ -697,6 +695,11 @@ function toneOf(node: Pick<TreeNode, "statement" | "type">, author: AuthorKind):
       return author === "person" ? "person" : "agent";
     case "decision":
       return "decision";
+    // A reading is an agent's reading of a person's answer, inside the ask or the decision it
+    // reads, and always an agent's words: it takes an agent's quiet grey, never the colour of the
+    // question or the decision it reads, so it never reads as the person's decision itself (R9).
+    case "reading":
+      return "agent";
     case "plan_task":
       return "step";
     case "requirement":

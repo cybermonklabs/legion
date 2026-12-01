@@ -1,9 +1,10 @@
 import { type ReactNode, useLayoutEffect, useMemo, useRef } from "react";
 
 import type { Artifact, Version } from "../../api/types";
-import { pageColumn, pageFailedText, pageInkText, pageQuietText } from "../../theme/classes";
+import { pageColumn, pageFailedText } from "../../theme/classes";
+import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { ArtifactBlobView, ArtifactHeader, versionsNewestFirst } from "../artifacts/ArtifactHeader";
-import type { DispatchRoute } from "../refs/routes";
+import type { DispatchRoute } from "../refs/page-routes";
 import { contentColumn } from "./content-column";
 import { DocumentVersions, VersionWords } from "./DocumentVersions";
 import { DocumentReferences } from "./document-references";

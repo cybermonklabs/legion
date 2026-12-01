@@ -7,7 +7,7 @@ import { MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
 
 import type { IssueDetails } from "../../api/types";
 import { DESKTOP_WIDTH } from "../margin/margin-fixture";
-import { parseIssuePath } from "../refs/routes";
+import { parseIssuePath } from "../refs/page-routes";
 import { artifact, issueDetails } from "./decisions-filter/decisions-fixtures";
 import { ProvidersSlot } from "./slots/providers";
 import { StageSlot } from "./slots/stage";

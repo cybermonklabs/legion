@@ -1,23 +1,25 @@
 import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import {
-  focusVisibleRing,
   pageFailedText,
   pageGuideBg,
   pageHairBg,
   pageHairBorder,
   pageInkBg,
   pageInkBorder,
-  pageInkText,
   pageKindTag,
   pageMarkBg,
-  pageMutedText,
   pagePaperBg,
   pagePersonBg,
   pageQuestionBg,
-  pageQuietText,
   pageWaitingBg,
 } from "../../theme/classes";
+import {
+  focusVisibleRing,
+  pageInkText,
+  pageMutedText,
+  pageQuietText,
+} from "../../theme/shell-classes";
 import { isContentsEntry } from "./contents-entries";
 import { drawnLine, firstLineOf } from "./first-line";
 import { useFocusedNode, useLastFocusedNodeId } from "./focused-node";

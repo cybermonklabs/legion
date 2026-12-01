@@ -1,4 +1,4 @@
-import { pageMutedText, pageQuietText } from "../../theme/classes";
+import { pageMutedText, pageQuietText } from "../../theme/shell-classes";
 
 /** The page's colours of a question's Reaches control in Details' facts (R13): its words and its
  *  chevron, which `inbox/AskRecipients.tsx` draws where its palette is the page's. They live here,

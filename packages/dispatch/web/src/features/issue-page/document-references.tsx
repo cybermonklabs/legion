@@ -3,7 +3,7 @@ import { memo, type ReactNode, useMemo, useRef } from "react";
 
 import { referenceTargetsQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
-import { pageMutedText, pageQuietText } from "../../theme/classes";
+import { pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { drawsEdge } from "../refs/ReferencedBy";
 import { useKnownReferences } from "../refs/reference-names";
 import { referencesQuery, standsFailed, useNewIssuePageFreshness } from "../refs/reference-target";

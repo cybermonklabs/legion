@@ -20,12 +20,11 @@ import type {
 } from "../../../api/types";
 import {
   pageFocusedRow,
-  pageInkText,
-  pageMutedText,
   pageOwnWordsRule,
   pageStateText,
   textMutedOnCanvas,
 } from "../../../theme/classes";
+import { pageInkText, pageMutedText } from "../../../theme/shell-classes";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { actorLabelText } from "../../refs/AgentName";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";

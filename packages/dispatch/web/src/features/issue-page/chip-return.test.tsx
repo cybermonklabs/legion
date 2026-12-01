@@ -16,7 +16,7 @@ import {
 import { api } from "../../api/client";
 import type { IssueDetails, IssueReferences } from "../../api/types";
 import { DocumentRuntime } from "../doc/runtime";
-import { parseIssuePath } from "../refs/routes";
+import { parseIssuePath } from "../refs/page-routes";
 import {
   type FollowRecord,
   FollowRecordProvider,

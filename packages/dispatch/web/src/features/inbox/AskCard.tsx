@@ -1,4 +1,4 @@
-import { type ReactNode, useContext, useId, useState } from "react";
+import { Fragment, type ReactNode, useContext, useId, useState } from "react";
 
 import type { DeclineAskInput, WriteBounds } from "../../api/client";
 import type {
@@ -16,20 +16,22 @@ import type { EventFreshness } from "../../hooks/useIsHuman";
 import { compareTimestamps } from "../../lib/timestamps";
 import {
   askUrgencyAccent,
-  badgeBlocking,
   badgeHigh,
   badgeLow,
   badgeMed,
-  card,
   pageFailedText,
   pageHairBorder,
   pagePaperBg,
-  pageQuietText,
   pageStateText,
+} from "../../theme/classes";
+import {
+  badgeBlocking,
+  card,
+  pageQuietText,
   surfaceBg,
   textMutedHoverToSecondary,
   textMutedOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { AskBody, askUploadOwner } from "../ask-body/AskBody";
 import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
 import { ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-body/ask-body-words";
@@ -383,6 +385,18 @@ export function AskCard({
     );
   }
 
+  // The thread, and the body that holds the form that answers the ask with the way out of it,
+  // each as one keyed block, so the card moves them past each other when the order changes (below).
+  const threadBlock = <Fragment key="thread">{threadNode}</Fragment>;
+  const answerBlock = (
+    <Fragment key="answer">
+      {body}
+      {handlesNode}
+      <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
+      {referencedByNode}
+    </Fragment>
+  );
+
   return (
     <article
       aria-label={`${ASK_CARD_WORDS.urgency} ${ASK_SHARED_WORDS.urgency[urgency]}`}
@@ -401,12 +415,11 @@ export function AskCard({
     >
       {questionReads}
       {notch}
-      {answerFirst ? null : threadNode}
-      {body}
-      {handlesNode}
-      <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
-      {referencedByNode}
-      {answerFirst ? threadNode : null}
+      {/* The options and the answer box sit on the side of the thread the order puts its reply
+          box: before the thread in Newest first, after it in Oldest first. The two blocks
+          are one keyed list, so a change of order moves the thread to the other side of the
+          answer block rather than drawing it again: its fold stays as the reader left it. */}
+      {answerFirst ? [answerBlock, threadBlock] : [threadBlock, answerBlock]}
       <AskRecipients
         askId={displayedAsk.id}
         claimant={threadQuery.data?.claimant ?? null}

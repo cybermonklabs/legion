@@ -2,7 +2,7 @@ import { useLocation } from "react-router-dom";
 
 import { primarySpec, roleDocument } from "../../api/issue-cache";
 import type { IssueDetails } from "../../api/types";
-import type { IssueRoute } from "../refs/routes";
+import type { IssueRoute } from "../refs/page-routes";
 import { firstHighlightTerm } from "../search/search-model";
 
 /**

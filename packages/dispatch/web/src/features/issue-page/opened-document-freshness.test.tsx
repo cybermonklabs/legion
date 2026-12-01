@@ -22,7 +22,7 @@ import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { DocumentRuntime } from "../doc/runtime";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { MarginProvider } from "../margin/margin-context";
-import { buildIssuePath } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
 import { NoTooltips } from "./NoTooltips";
 import { OpenedDocument } from "./OpenedDocument";
 import { appClient } from "./window-focus-fixture";

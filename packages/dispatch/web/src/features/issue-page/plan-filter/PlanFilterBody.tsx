@@ -16,17 +16,15 @@ import { Link, useNavigate } from "react-router-dom";
 
 import { artifactBlocksQuery } from "../../../api/queries";
 
+import { pageHairBorder, pageInkBorder, pagePaperBg } from "../../../theme/classes";
 import {
   focusVisibleRing,
-  pageHairBorder,
-  pageInkBorder,
   pageInkFill,
   pageInkText,
   pageLineBorder,
   pageMutedText,
-  pagePaperBg,
   pageQuietText,
-} from "../../../theme/classes";
+} from "../../../theme/shell-classes";
 import {
   type KnownReferences,
   namesBlockByLine,

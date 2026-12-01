@@ -3,8 +3,9 @@ import { useQuery } from "@tanstack/react-query";
 
 import { ApiError, ambiguousItems } from "../../api/client";
 import type { IDCandidate } from "../../api/types";
+import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
 import { askQuery, useWholeRouteRead } from "../refs/reference-target";
-import { buildIssuePath, type DispatchReferenceRoute, type IssueRoute } from "../refs/routes";
+import type { DispatchReferenceRoute } from "../refs/routes";
 
 /** The item routes: `/issues/KEY/asks|comments|messages/<id>`. */
 export type ItemRoute = Extract<IssueRoute, { id: string }>;

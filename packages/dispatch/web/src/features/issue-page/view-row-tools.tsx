@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { parsePath, useLocation, useNavigate } from "react-router-dom";
 
 import type { Artifact } from "../../api/types";
-import { buildIssuePath, parseIssuePath } from "../refs/routes";
+import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { useFollowRecord } from "./chip-return";
 import {
   type OpenedAddress,

@@ -21,7 +21,7 @@ import {
   type Preset,
 } from "../web/src/features/issue-page/page-words";
 import { ROW_CONTROL_ATTRIBUTE } from "../web/src/features/issue-page/row-fit";
-import type { IssueRoute } from "../web/src/features/refs/routes";
+import type { IssueRoute } from "../web/src/features/refs/page-routes";
 import { PAGE_COLORS } from "../web/src/theme/classes";
 import { oklchToSrgb8 } from "../web/src/theme/contrast";
 import { createComment, getIssue, patchIssue, putStep } from "./api";

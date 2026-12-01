@@ -13,13 +13,13 @@ import {
 import { useNavigate } from "react-router-dom";
 
 import type { Artifact, IssueDetails } from "../../../api/types";
+import { pageColumn } from "../../../theme/classes";
 import {
   focusVisibleRing,
-  pageColumn,
   pageInkText,
   pageMutedText,
   pageQuietText,
-} from "../../../theme/classes";
+} from "../../../theme/shell-classes";
 import { useAgentText } from "../../refs/AgentName";
 import {
   PublishedReferenceNames,

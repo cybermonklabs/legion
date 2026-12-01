@@ -24,7 +24,7 @@ import type {
 import { KEY } from "../decision-card/decision-fixture";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
-import { parseIssuePath } from "../refs/routes";
+import { parseIssuePath } from "../refs/page-routes";
 import { DOCUMENTS_LIST_ATTRIBUTE } from "./DocumentsList";
 import { artifact, issueDetails, SPEC_SLUG, specRef } from "./decisions-filter/decisions-fixtures";
 import { CONTROL_LABELS } from "./page-words";

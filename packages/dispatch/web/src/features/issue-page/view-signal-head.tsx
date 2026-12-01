@@ -11,8 +11,9 @@ import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../api/issue-cache";
 import type { IssueDetails } from "../../api/types";
-import { pageDecisionText, pageFailedText, pageQuietText } from "../../theme/classes";
-import type { IssueRoute } from "../refs/routes";
+import { pageDecisionText, pageFailedText } from "../../theme/classes";
+import { pageQuietText } from "../../theme/shell-classes";
+import type { IssueRoute } from "../refs/page-routes";
 import { issueAddress } from "./issue-address";
 import { useOutlineReads } from "./outline-reads";
 import { authorText, pageChrome } from "./page-structure";

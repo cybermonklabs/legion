@@ -18,7 +18,7 @@ import { api } from "../../api/client";
 import type { GraphReferences, IssueDetails, IssueReferences } from "../../api/types";
 import { DocumentRuntime } from "../doc/runtime";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
-import { buildIssuePath, parseIssuePath } from "../refs/routes";
+import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { artifact, issueDetails } from "./decisions-filter/decisions-fixtures";
 import { useFollowing } from "./slots/following";
 import { ProvidersSlot } from "./slots/providers";

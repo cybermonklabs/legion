@@ -4,8 +4,8 @@ import { useLocation, useNavigate } from "react-router-dom";
 
 import { artifactBlocksQuery } from "../../api/queries";
 import type { Artifact, IssueDetails } from "../../api/types";
+import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { EVENT_FRESH } from "../refs/reference-target";
-import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/routes";
 import {
   CHIP_MARKS,
   type ChipMark,

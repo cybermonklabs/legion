@@ -6,7 +6,7 @@ import { type ComponentProps, createElement, type ReactNode } from "react";
 import { Link, MemoryRouter, useLocation } from "react-router-dom";
 
 import type { IssueDetails } from "../../../api/types";
-import { parseIssuePath } from "../../refs/routes";
+import { parseIssuePath } from "../../refs/page-routes";
 import { issueDetails } from "../decisions-filter/decisions-fixtures";
 import { useFollowing } from "./following";
 import { ProvidersSlot } from "./providers";

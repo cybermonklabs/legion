@@ -6,7 +6,12 @@ import { MemoryRouter } from "react-router-dom";
 
 import { api } from "../../api/client";
 import type { Artifact, IssueReferences } from "../../api/types";
-import { pageInkText, pageLineBorder, pageMutedText, pageQuietText } from "../../theme/classes";
+import {
+  pageInkText,
+  pageLineBorder,
+  pageMutedText,
+  pageQuietText,
+} from "../../theme/shell-classes";
 import { IssueReferenceClosure } from "./IssueReferenceClosure";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
 import { DECLARED_WORDS, REFERENCE_CLOSURE_WORDS, wordsIn } from "./page-words";

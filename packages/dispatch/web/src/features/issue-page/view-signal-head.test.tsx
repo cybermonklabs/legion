@@ -5,7 +5,8 @@ import { MemoryRouter } from "react-router-dom";
 
 import { api } from "../../api/client";
 import type { ArtifactBlock, MyRepliesResponse } from "../../api/types";
-import { pageDecisionText, pageFailedText, pageQuietText } from "../../theme/classes";
+import { pageDecisionText, pageFailedText } from "../../theme/classes";
+import { pageQuietText } from "../../theme/shell-classes";
 import { decision, KEY } from "../decision-card/decision-fixture";
 import { DESKTOP_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
