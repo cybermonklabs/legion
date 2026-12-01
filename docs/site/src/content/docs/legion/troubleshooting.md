@@ -2821,16 +2821,17 @@ notice comes once per handoff commit, from whichever read finds it first.
     every fresh name of its consumers; the NATS auth service grants such a connection that one
     consumer. Nothing was deleted, and the next boot settles the step it left.
   - `recover` with `physical` the fixed name, `legion-go-<project>-<kind>`, and an error naming
-    `no consumer delete`: the operator's `convert` replaced the fixed name, and its delete of the
-    fixed name did not land, so the replace is still open and the stream still holds the fixed
-    consumer. The daemon reads the fixed name on its own connection and closes the replace once the
-    stream no longer holds it, but its grant has no consumer delete. The operator deletes it with
-    the operator's credential (`nats consumer rm ENVOY_NOTIFICATIONS legion-go-<project>-<kind>`),
-    and the next boot closes the replace.
+    `no delete of its own consumers`: the operator's `convert` replaced the fixed name, and its
+    delete of the fixed name did not land, so the replace is still open and the stream still holds
+    the fixed consumer. The daemon reads the fixed name on its own connection and closes the replace
+    once the stream no longer holds it, but its grant holds no delete of its own consumers. The
+    operator deletes it with the operator's credential
+    (`nats consumer rm ENVOY_NOTIFICATIONS legion-go-<project>-<kind>`), and the next boot closes
+    the replace.
 
   A name the daemon retired after a create nobody answered stays on the server, since the daemon's
-  grant has no consumer delete: `envoy-infra consumer-names status` lists it and `cleanup` deletes
-  it. On fresh names a Dispatch consumer's probe, `<name>-probe~<id>`, is created on a connection of
+  grant holds no delete of its own consumers: `envoy-infra consumer-names status` lists it and
+  `cleanup` deletes it. On fresh names a Dispatch consumer's probe, `<name>-probe~<id>`, is created on a connection of
   its own, `<name>-probe/<id>`, that the daemon closes after the create; a probe whose dial or
   create does not answer within its bound is an unconfirmed reading, as a slow create is on the
   fixed names, and the server deletes the probe itself.

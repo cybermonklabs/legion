@@ -955,12 +955,14 @@ What each part is for:
   `legion-go-<project>-dispatch`, `-github`, `-wake`, `-private-dispatch` and `-private-wake`:
   `fixed` (the default) keeps those names, and `fresh` makes a new name at each creation,
   `<logical>~<id>`, which the daemon's `intake_consumers` table selects, and gives each probe a
-  new name at each creation too, `<name>-probe~<id>`. Any other value is refused. Set `fresh` once
+  new name at each creation too, `<name>-probe~<id>`. Any other value, an empty one included, is
+  refused; only an absent key is the default. Set `fresh` once
   the operator's consumer-names cutover is done: a daemon on `fixed` stops at its start, and at its
   next NATS reconnect, once the cutover has marked its project's store done, and one on `fresh`
   refuses to open its consumers until then. On `fresh`, each consumer's calls go on a NATS
   connection of its own, `<logical>/<id>`, and each probe's create on one named `<name>-probe/<id>`,
-  each presenting the daemon's own credential. The boot logs the mode before any NATS connect, and
+  each name followed by the daemon's build token, ` legion@<commit>`, as its own connection's is,
+  and each presenting the daemon's own credential. The boot logs the mode before any NATS connect, and
   `legion state` reports it as `settings.consumer_names`.
 
 - **`nats_daemon_service_token_file`** (optional) names the daemon's projected ServiceAccount token.

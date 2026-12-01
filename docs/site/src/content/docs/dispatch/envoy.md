@@ -676,12 +676,12 @@ The daemon sends role and controller notices over the listener's HTTP API, not o
 A daemon whose `legion.yaml` sets `consumer_names: fresh` keeps the table's names as logical names only.
 Each creation of a durable is a consumer named `<logical name>~<id>`, never made twice, carrying the metadata `envoy.logical=<logical name>`, and the logical name's row in the daemon's own `intake_consumers` table selects the one it reads.
 Each creation of a probe is named `<probe>~<id>` too.
-Every call on such a name goes on a connection of its own, named `<name>/<id>` (`natsgrant.DaemonGenerationConnection`).
+Every call on such a name goes on a connection of its own, named `<name>/<id>` (`natsgrant.DaemonGenerationConnection`), followed by the daemon's build token, ` legion@<commit>`, as its own connection's name is.
 The daemon deletes none of its durables: a name it retired is the operator's `envoy-infra consumer-names cleanup` to delete.
-Unset, or `fixed`, is the table's names, and any other value stops the daemon at its start.
+Absent, or `fixed`, is the table's names, and any other value, an empty one included, stops the daemon at its start.
 
 For a `daemon/-/-` service entry, the auth service grants the following permissions for each project in the account's broker exchange entry.
-A connection named for one generation of a consumer of the table, `<name>/<id>`, also gets that fresh name's create on its consumer's filter, its info, its pull and its acknowledgements, and one named for one generation of a probe gets that probe's create alone ([the generation grant](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/README.md#the-generation-grant)).
+A connection named for one generation of a consumer of the table, `<name>/<id>`, with at most the build token after it, also gets that fresh name's create on its consumer's filter, its info, its pull and its acknowledgements, and one named for one generation of a probe gets that probe's create alone ([the generation grant](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/README.md#the-generation-grant)).
 
 | Direction | Subject |
 | --- | --- |

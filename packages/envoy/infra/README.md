@@ -4610,6 +4610,7 @@ An earlier daemon uses the default inboxes and cannot receive replies through th
 
 A Legion daemon on fresh consumer names makes every call on one generation of a consumer, `legion-go-<P>-<kind>~<generation>`, on a connection named `legion-go-<P>-<kind>/<generation>` (`natsgrant.DaemonGenerationConnection`).
 It names a generation of a Dispatch consumer's probe the same way: `<probe>~<generation>`, on a connection named `<probe>/<generation>`.
+Each such connection name ends in the daemon's build token, ` legion@<commit>` with a whole commit id, as its own connection's name does; the grant reads the name before that one token, and any other text after the generation adds nothing.
 The auth service hands the CONNECT's connection name into the held grant (`natsgrant.WithinProjects`), for a generation of 22 letters and digits of a consumer of a listed project's table.
 A consumer's generation gets its filtered create, its info, its pull and its acknowledgements, and no probe.
 A probe's generation gets its create on its consumer's filter alone.

@@ -8,13 +8,15 @@ body: |-
     creation too, `<name>-probe~<id>`. The table is `intake_consumers`, and migration
     `20261121001600_intake_consumers` creates it. Each call on such a name goes on a NATS connection
     of its own named `<logical>/<id>`, and each probe's create on one named `<name>-probe/<id>`,
-    which the daemon closes after the create. Every connection goes through the daemon's one dial,
+    which the daemon closes after the create; each such name ends in the daemon's build token,
+    ` legion@<commit>`, as the daemon's own connection name does. Every connection goes through the daemon's one dial,
     so one that connects with the service token (`nats_daemon_service_token_file`) presents it on
     each of these connections too. The daemon refuses fresh mode until the operator's convert has
     marked the project's store `done`, and it deletes none of its durables. In fixed mode the daemon
     stops at its boot, and at any later NATS reconnect, once the operator's convert has marked the
     project's store `done`. The boot logs the mode before any NATS connect, and `legion state`
-    reports it as `settings.consumer_names`. `legion config check` refuses any other value.
+    reports it as `settings.consumer_names`. `legion config check` refuses any other value, an
+    empty one included.
     A failed step on a fresh name writes one ERROR line,
     `intake: a durable consumer's physical name could not be settled`. The daemon's NATS
     connections keep no reconnect buffer, the service token's included: a publish made while a
