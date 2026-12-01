@@ -3353,9 +3353,43 @@ def refgen_api_reads(why):
     return [Read(path, why) for directory in REFGEN_API for path in files_but_tests(directory)]
 
 
+def model_validation_reads(why):
+    """Read the generated model inputs, including parents of deleted or renamed paths."""
+    try:
+        globs = Path("tests/models/reads.txt").read_text(encoding="utf-8").splitlines()
+        if not globs or globs != sorted(set(globs)):
+            raise ValueError("expected a sorted, nonempty list of distinct model reads")
+        found = []
+        for glob in globs:
+            if glob == "**":
+                return [Read("**", why)]
+            spelling = glob.removesuffix("/**")
+            parts = spelling.split("/")
+            if any(part in ("", ".", "..") for part in parts):
+                raise ValueError("expected a repository-relative path or directory glob")
+            path = Path(spelling)
+            for i, part in enumerate(parts):
+                if not re.fullmatch(r"[\w. -]+", part):
+                    # A glob cannot spell this component. Keep its whole safe parent directory.
+                    path = Path(*parts[:i])
+                    if not path.is_dir():
+                        path = next(parent for parent in path.parents if parent.is_dir())
+                    break
+            if not path.exists():
+                path = next(parent for parent in path.parents if parent.is_dir())
+            if path == Path("."):
+                return [Read("**", why)]
+            found.append(Read(f"{path}/**" if path.is_dir() else path.as_posix(), why))
+    except (OSError, ValueError, StopIteration):
+        # A malformed list must not hide any input. The Go test reports the stale list.
+        return [Read("**", why)]
+    return found
+
+
 # The sets a //ci:reads-set line of a test file names: each computed from the tree, or shared
 # with gates that declare the same read, so it is written once.
 READ_SETS = {
+    "model_validation": model_validation_reads,
     "envoy_client_dep": envoy_client_dep,
     "refgen_api": refgen_api_reads,
 }
