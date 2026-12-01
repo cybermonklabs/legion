@@ -89,10 +89,13 @@ func TestTheInterestReaperKeepsTheInterestOfASessionACopyBehindAnswersAbsent(t *
 			})
 			behindForSession(t, observer, sessionID)
 
-			reaped, err := observer.registry.Reap(func(id string) (bool, error) { return sessionMayBeLive(clock.Real(), observer.sessions, id) }, 10*time.Minute)
-			want := map[bool]int{true: 0, false: 1}[tc.registered]
-			if err != nil || reaped != want {
-				t.Errorf("reap interests = %d, %v; want %d", reaped, err, want)
+			sweep, err := observer.registry.Reap(func(id string) (bool, error) { return sessionMayBeLive(clock.Real(), observer.sessions, id) }, 10*time.Minute)
+			var want store.InterestSweep
+			if !tc.registered {
+				want.Reaped = 1
+			}
+			if err != nil || sweep != want {
+				t.Errorf("Reap = %+v, %v; want %+v", sweep, err, want)
 			}
 			_, err = interests.Get(sessionID)
 			switch {

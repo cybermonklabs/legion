@@ -2,6 +2,7 @@ package store
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -11,7 +12,39 @@ import (
 // Interest is one session's persisted interest record, the value the interest bucket stores and
 // the listener's interest routes answer, which the listener's wire package declares
 // (listenerwire.Interest).
+//
+// A row is the session's subscriptions for the session's life, not for one of its processes. A
+// session whose process ends keeps them: the interest reaper stops the row of a session gone past
+// its grace (Registry.Reap) if it has subscriptions to keep (keptTopics). The session's next
+// registration merges into the stopped row as into any other (mergeForUpsert), so a process
+// that resumes the session follows them again without naming them. The row goes when the session
+// unsubscribes the last of them or is deregistered (Registry.Remove), or when the row's last
+// write is more than StoppedInterestRetention plus InterestRefreshAge in the past. A partial
+// unsubscribe from a stopped row does not restart that clock.
 type Interest = listenerwire.Interest
+
+// keepsTopic reports whether the stream stores topic and it reaches no private stream subject
+// when judged with no role. The session's agent subjects are excluded even if they are its own.
+func keepsTopic(sessionID, topic string) bool {
+	return !strings.HasPrefix(topic, contracts.AgentTopicPrefix) && bus.StreamCaptures(topic) &&
+		!bus.ReachesPrivateStreamSubject(sessionID, topic, nil)
+}
+
+// keptTopics is what a stopped row of sessionID keeps of topics (keepsTopic), in their original
+// order. These are subscriptions its own consumer delivers to it and no registration of its own
+// has to name again: its inbox is in every registration's filter, a role lane is the role claim's
+// half and goes with the claim, and a controller notice lane is its holder's only while it holds
+// the role, which a process of the session claims again for itself. A row holding none of these
+// subscriptions keeps nothing.
+func keptTopics(sessionID string, topics []string) []string {
+	var kept []string
+	for _, topic := range topics {
+		if keepsTopic(sessionID, topic) {
+			kept = append(kept, topic)
+		}
+	}
+	return kept
+}
 
 func Merge(item Interest, topics []string) Interest {
 	seen := map[string]bool{}

@@ -960,8 +960,9 @@ const deliverySessionReadTimeout = 2 * time.Second
 // agent the Legion agent registry names, whose project answers, has the message handed to its
 // daemon with no wake, and any other session gets one wake report. That holds also when the
 // session's row names this listener, as a released Legion role's row does until the reaper
-// deletes it. A read of the record that did not answer sends the message back for the wait, and
-// the stream's last delivery decides it as one with no record (unreadAgentDelivery).
+// stops or deletes it. A stopped row names no listener and leaves the decision to the record.
+// A read of the record that did not answer sends the message back for the wait, and the stream's
+// last delivery decides it as one with no record (unreadAgentDelivery).
 func agentSubjectDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope) {
 	sessionID := agentSubjectSession(item.Topic)
 	if cfg.dedupeCache.Seen(item.DedupeKey, sessionID) {

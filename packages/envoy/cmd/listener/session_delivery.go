@@ -1525,17 +1525,18 @@ func leftOutAttrs(sessionID string, left filterLeftOut, from string) []slog.Attr
 // holds such a topic only as an earlier build stored it, and the session's next registration, at
 // its next heartbeat (90 s by default), takes the topic out, so each such row is named once.
 //
-// A stopped session's row stays until the interest reaper deletes it (store.Registry.Reap, a pass
-// every 5 minutes), which it does once the row is older than store.InterestReapAllowance, 15
-// minutes after its last write, and the session reads not live (sessionMayBeLive). That gives two
-// cases. Where the session bucket keeps its default maximum age (session.BucketMaxAge, 5 minutes),
-// the session's record lapses 5 minutes after its last registration, it then reads not live, and
-// the row goes 15 to 20 minutes after its last write: one listener names it at most twice. Where
-// the deployment sets a maximum age past the gone horizon (WithSessionMaxAge), the record stands
-// and notGone holds the session live until session.GoneHorizon, an hour after its last
-// registration: the row goes 60 to 65 minutes after it, and one listener names it at most seven
-// times. In either case a busy topic costs at most six lines an hour for one session and topic,
-// where a line per message would flood the log, and every such row is named at least once.
+// A departed session's row still matches on its machine until the interest reaper stops or
+// deletes it (store.Registry.Reap, a pass every 5 minutes), which it does once the row is older
+// than store.InterestReapAllowance, 15 minutes after its last write, and the session reads not
+// live (sessionMayBeLive). That gives two cases. Where the session bucket has a 5-minute maximum
+// age (WithSessionMaxAge), the session's record lapses 5 minutes after its last registration, it
+// then reads not live, and the row stops matching 15 to 20 minutes after its last write: one
+// listener names it at most twice. Where the deployment sets a maximum age past the gone horizon
+// (WithSessionMaxAge), the record stands and notGone holds the session live until
+// session.GoneHorizon, an hour after its last registration: the row stops matching 60 to 65
+// minutes after it, and one listener names it at most seven times. In either case a busy topic
+// costs at most six lines an hour for one session and topic, where a line per message would
+// flood the log, and every such row is named at least once.
 const fanoutLeftOutLogWindow = 10 * time.Minute
 
 // registrationLeftOutLogWindow is how often a registration logs filterLeftOutLine for one session

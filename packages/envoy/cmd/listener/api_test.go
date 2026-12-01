@@ -1049,8 +1049,8 @@ func TestTheRoleReaperWhoseSessionCacheTrailsTheBucketKeepsAFreshClaim(t *testin
 // The interest reaper runs on every listener too, and a session missing from this listener's
 // session cache -- one another listener registered that the cache has yet to see, or one a copy
 // reading its bucket again has not delivered yet -- is not gone: the reaper asks the session bucket
-// before it removes anything, keeps the interest of a session the bucket holds, and removes the
-// interest of one the bucket has lost.
+// before it changes anything, keeps the interest of a session the bucket holds, and removes the
+// interest of one the bucket has lost when that interest holds only the session's inbox.
 func TestTheInterestReaperWhoseSessionCacheTrailsTheBucketKeepsALiveSessionsInterest(t *testing.T) {
 	t.Parallel()
 	claimant, observer := trailingListeners(t)
@@ -1090,11 +1090,11 @@ func TestTheInterestReaperWhoseSessionCacheTrailsTheBucketKeepsALiveSessionsInte
 		t.Fatal("the observer's session cache already holds ses_fresh, so the reaper's bucket read is not under test")
 	}
 
-	reaped, err := observer.registry.Reap(func(sessionID string) (bool, error) {
+	sweep, err := observer.registry.Reap(func(sessionID string) (bool, error) {
 		return sessionMayBeLive(clock.Real(), observer.sessions, sessionID)
 	}, 10*time.Minute)
-	if err != nil || reaped != 1 {
-		t.Fatalf("reap interests = %d, %v; want the one interest whose session left the bucket", reaped, err)
+	if err != nil || sweep != (store.InterestSweep{Reaped: 1}) {
+		t.Fatalf("Reap = %+v, %v; want only the interest whose session left the bucket deleted", sweep, err)
 	}
 	if _, err := interests.Get("ses_fresh"); err != nil {
 		t.Fatalf("ses_fresh's interest after the reaper: %v, want it kept", err)
