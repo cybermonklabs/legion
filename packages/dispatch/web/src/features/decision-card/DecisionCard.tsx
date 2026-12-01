@@ -6,7 +6,6 @@ import type { Actor, DisplayTree } from "../../api/types";
 import { PAGE_LOOKS } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
 import type { PageWords } from "../../components/tooltips";
-import { compareTimestamps } from "../../lib/timestamps";
 import {
   dangerText,
   decisionUnsureText,
@@ -93,8 +92,9 @@ export type CardPalette = keyof typeof TONES;
 export interface CardLink {
   /** The statement's block, which the caller's `paths.statement` opens. */
   readonly block_id: string;
-  /** When the statement last changed, where the read says. */
-  readonly changed_at?: string | null;
+  /** Whether the statement's text changed after the tie, as the decisions read answers it
+   *  (`changed_since_tie`), ordering the two writes by their events before their times. */
+  readonly changed_since_tie: boolean;
   /** When the decision was tied to the statement. */
   readonly created_at: string;
   /** Whether the decision changed after the tie. */
@@ -284,7 +284,7 @@ function StatementLink({
       >
         {line === "" ? DECISION_LINK_WORDS.statement : line}
       </Link>
-      {link.changed_at != null && compareTimestamps(link.changed_at, link.created_at) > 0 ? (
+      {link.changed_since_tie ? (
         <span className={`ml-2 text-xs ${tones.meta}`} {...marks?.pageChrome}>
           {DECISION_LINK_WORDS.changed_since}
         </span>

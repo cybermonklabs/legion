@@ -2,11 +2,9 @@ import type {
   Actor,
   CheckBlock,
   DecisionEntry,
-  DecisionLink,
   DisplayTree,
   IssueDecisions,
 } from "../../../api/types";
-import { compareTimestamps, isTimestamp } from "../../../lib/timestamps";
 import { decisionContent } from "../../decision-card/change-anchor";
 import { storedReading } from "../../decision-card/stored-reading";
 import { isDecisionEntry, personDecisionAsk } from "../../issue/decision-entries";
@@ -66,10 +64,9 @@ import { statementStandings } from "../verification-filter/statement-state";
  * and its title, and a reference the page has no name for as its author wrote it.
  *
  * Whether a statement's words changed after the tie that names the decision heading its run is
- * read from today's decisions read, as R5 says until the model holds a tie's own word for it:
- * the time the tie's far end's text last changed (`text_changed_at`) is later than the tie's
- * `created_at`, each read as a time (`changedSinceTie`), and a time that cannot be read is no
- * change. A decision that names the
+ * the tie's own word for it in the decisions read (R5, `changed_since_tie`), which the server
+ * reads off the tie's far end, ordering the two writes by their events before their times
+ * (`decisionread`'s textChangedAfterTie). A decision that names the
  * statement in more than one of its blocks holds as many ties to it, and the statement changed
  * since that decision only where it changed after each of them. Only the decision the run is
  * headed by decides it, since it is the one the line under the statement names. The answered
@@ -149,7 +146,7 @@ export interface SpecStatement {
   /** Every other decision that shaped it, beyond the one its run is headed by (R5). */
   readonly alsoShapedBy: readonly SpecDecision[];
   /** Whether its words changed after the tie that names the decision its run is headed by,
-   *  which its line under the words says (R5, `changedSinceTie`): false where that decision is
+   *  which its line under the words says (R5, `changed_since_tie`): false where that decision is
    *  the answered question it hangs under, which has no tie, and where no decision is drawn. */
   readonly changedSince: boolean;
   readonly mark: SpecMark;
@@ -171,7 +168,7 @@ export interface SpecRun {
 
 /** One of a statement's ties as the runs are built: the decision as the column draws it, the
  *  key the runs are split by, and whether the statement changed after the decision named it
- *  (`changedSinceTie`). A person's decision whose answer the asks read has not brought yet keeps
+ *  (`changed_since_tie`). A person's decision whose answer the asks read has not brought yet keeps
  *  its place by its reference, with no decision drawn for it until the read is in. The answered
  *  question a statement hangs under is a tie here with no `changed`, since it has no tie in the
  *  decisions read to read it from. */
@@ -365,7 +362,7 @@ function asksById(nodes: ReadonlyMap<string, TreeNode>): ReadonlyMap<string, Tre
 /** The decisions that shaped each statement, by the statement's node id, in the order the
  *  decisions read answers them: each drawn, but a person's while the asks read holds no answer
  *  (`specDecidedBy`'s `asksHeld`), which keeps its place as a tie with no decision drawn. Each
- *  carries whether the statement changed after the decision named it (`changedSinceTie`). */
+ *  carries whether the statement changed after the decision named it (`changed_since_tie`). */
 function shapedBy({
   answered,
   asks,
@@ -400,7 +397,7 @@ function shapedBy({
       const id = link.to.ref === undefined ? undefined : nodeIdOf(link.to.ref);
       if (id === undefined) continue;
       const held = shaped.get(id) ?? [];
-      const changed = changedSinceTie(link);
+      const changed = link.changed_since_tie;
       const at = held.findIndex((one) => one.key === made.key);
       const same = held[at];
       // A decision that names one statement in two of its blocks is one decision of it, which
@@ -411,21 +408,6 @@ function shapedBy({
     }
   }
   return shaped;
-}
-
-/** Whether the statement `link` names changed after the link was made (R5): the time its far
- *  end's text last changed (`text_changed_at`) is later than the link's own `created_at`, both
- *  from today's decisions read and
- *  compared as the instants they name (`compareTimestamps`), never as text. A time that cannot
- *  be read, or none, is no change, since an order built on it would be a guess. */
-function changedSinceTie(link: DecisionLink): boolean {
-  const changed = link.text_changed_at;
-  return (
-    changed !== undefined &&
-    isTimestamp(changed) &&
-    isTimestamp(link.created_at) &&
-    compareTimestamps(changed, link.created_at) > 0
-  );
 }
 
 /** `decision` as a tie, keyed by the node that holds the whole of it. */

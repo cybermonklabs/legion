@@ -38,8 +38,7 @@ function deciderOf(decider: NonNullable<DecisionEntry["decided_by"]>): Actor {
  * its reason are its node's (`decided_by`, `uncertainty`, `uncertainty_reason`), and the reason is
  * left to the text where the text still holds its `Unsure:` paragraph, so a doubt is never drawn
  * twice. A Keep names its person by login. Only a tie to a block is a statement it shaped, and
- * its statement last changed when its text did (`text_changed_at`, whose being later than the tie
- * is the read's `changed_since_tie`): a block node's own `changed_at` is no time its text changed.
+ * whether its statement changed since the tie is the read's own word (`changed_since_tie`).
  */
 export function fromEntry(entry: DecisionEntry): CardDecision {
   const ask = entry.node.kind === "ask";
@@ -60,7 +59,7 @@ export function fromEntry(entry: DecisionEntry): CardDecision {
         : [
             {
               block_id: link.to.block_id,
-              changed_at: link.text_changed_at ?? null,
+              changed_since_tie: link.changed_since_tie,
               created_at: link.created_at,
               ref: link.to.ref,
               stale: link.stale,

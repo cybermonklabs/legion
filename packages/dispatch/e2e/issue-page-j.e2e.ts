@@ -1327,18 +1327,9 @@ test("a spec node shows the decisions that shaped it at every version", async ({
       ops: [{ find: requirementText(7), op: "replace", with: REWRITTEN_SEVENTH }],
     });
     await expect
-      .poll(
-        async () => {
-          const link = await seventhTie();
-          const changed = link?.text_changed_at ?? null;
-          return (
-            link !== undefined &&
-            changed !== null &&
-            Date.parse(changed) > Date.parse(link.created_at)
-          );
-        },
-        { message: "the decisions read does not hold statement 7 as changed after its tie" }
-      )
+      .poll(async () => (await seventhTie())?.changed_since_tie === true, {
+        message: "the decisions read does not hold statement 7 as changed after its tie",
+      })
       .toBe(true);
     await openPreset(page, seeded.key, "spec");
     await expect(

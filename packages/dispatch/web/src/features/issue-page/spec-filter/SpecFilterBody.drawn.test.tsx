@@ -856,18 +856,15 @@ test("a cell whose group is headed by its question draws the question's first se
   }
 });
 
-/** `ref`'s tie as `shaped` makes it, made at `created`, whose far end - the statement - last
- *  changed its text at `changed` (`text_changed_at`). */
-function tieChangedAt(ref: string, created: string, changed: string): DecisionLink {
-  return { ...shaped(ref), created_at: created, text_changed_at: changed };
+/** `ref`'s tie as `shaped` makes it, with the decisions read's word for whether the statement's
+ *  text changed since the tie (`changed_since_tie`). */
+function tieChanged(ref: string, changed: boolean): DecisionLink {
+  return { ...shaped(ref), changed_since_tie: changed };
 }
 
 // R5: where a statement's words changed after the tie that names its decision, its because line
-// says "Changed since": the time the tie's far end's text last changed (`text_changed_at`) is
-// later than the tie's `created_at`, both of today's decisions read, read as the times they name.
-// A statement the decision named after its last change says nothing of it, and so does r3, whose
-// two times would order the other way read as text: its text changed 0.12 s past the second,
-// before the tie made 0.123456 s past it, though "…00.12Z" sorts after "…00.123456Z".
+// says "Changed since": the tie's own word for it in the decisions read (`changed_since_tie`). A
+// statement whose tie says no change says nothing of it.
 test("a statement changed after its tie says Changed since", () => {
   const { read, view } = drawBody(
     issueTree([statement("r1"), statement("r2"), statement("r3"), decisionNode("d1")]),
@@ -876,13 +873,9 @@ test("a statement changed after its tie says Changed since", () => {
         block_id: "d1",
         kind: "agent",
         links: [
-          tieChangedAt(statementRef("r1"), "2026-11-14T10:00:00Z", "2026-11-15T08:00:00Z"),
-          tieChangedAt(statementRef("r2"), "2026-11-14T10:00:00Z", "2026-11-14T09:00:00Z"),
-          tieChangedAt(
-            statementRef("r3"),
-            "2026-11-14T10:00:00.123456Z",
-            "2026-11-14T10:00:00.12Z"
-          ),
+          tieChanged(statementRef("r1"), true),
+          tieChanged(statementRef("r2"), false),
+          tieChanged(statementRef("r3"), false),
         ],
       }),
     ]

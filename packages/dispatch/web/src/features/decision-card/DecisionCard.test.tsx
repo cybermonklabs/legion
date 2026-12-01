@@ -78,14 +78,14 @@ const WHOLE: CardDecision = {
   links: [
     {
       block_id: "p1",
-      changed_at: "2026-11-03T00:00:00Z",
+      changed_since_tie: true,
       created_at: "2026-11-02T00:00:00Z",
       stale: true,
       text: "Notices are stored.\nEach in a row.",
     },
     {
       block_id: "p2",
-      changed_at: null,
+      changed_since_tie: false,
       created_at: "2026-11-02T00:00:00Z",
       stale: false,
       text: "Old rows expire.",
@@ -178,12 +178,18 @@ test("a statement with no words is a link by the card's word for it, with Change
       ...WHOLE.links,
       {
         block_id: "p3",
-        changed_at: "2026-11-03T00:00:00Z",
+        changed_since_tie: true,
         created_at: "2026-11-02T00:00:00Z",
         stale: true,
         text: undefined,
       },
-      { block_id: "p4", created_at: "2026-11-02T00:00:00Z", stale: false, text: "" },
+      {
+        block_id: "p4",
+        changed_since_tie: false,
+        created_at: "2026-11-02T00:00:00Z",
+        stale: false,
+        text: "",
+      },
     ],
   };
   const { card, view } = drawCard(nameless);
@@ -220,6 +226,7 @@ test("a statement's link reads its first line as plain words", async () => {
     links: [
       {
         block_id: "p1",
+        changed_since_tie: false,
         created_at: "2026-11-02T00:00:00Z",
         stale: false,
         text: "**Warm** the [index](https://example.test/index) first.\nThen cut.",

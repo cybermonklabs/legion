@@ -851,29 +851,24 @@ test("a question is given by its first sentence whole, past 100 characters", () 
 });
 
 // R5: where a statement's words changed after the tie that names the decision its run is headed
-// by, it carries Changed since: the time the tie's far end's text last changed
-// (`text_changed_at`) is later than the tie's `created_at`, read as the instants they name, and a time that cannot be read is no change. A
-// decision that names a statement in two of its blocks holds two ties to it, and the statement
-// changed since that decision only where it changed after both. Only the head's tie decides it,
-// never that of a decision that only informed the statement, and the answered question a
-// statement hangs under has no tie, so a run it heads never says it.
+// by, it carries Changed since: the tie's own word for it in the decisions read
+// (`changed_since_tie`), which the server orders by events before times, so a tie whose times
+// read the other way still says it. A decision that names a statement in two of its blocks holds
+// two ties to it, and the statement changed since that decision only where both say so. Only
+// the head's tie decides it, never that of a decision that only informed the statement, and the
+// answered question a statement hangs under has no tie, so a run it heads never says it.
 test("a statement changed after the tie of the decision heading its run, and only that tie, carries Changed since", () => {
-  const tie = (block: string, created: string, changed: string | null) => {
-    const made = shaped(statementRef(block));
-    return {
-      ...made,
-      created_at: created,
-      ...(changed === null ? {} : { text_changed_at: changed }),
-    };
-  };
-  const before = "2026-11-14T09:00:00Z";
-  const tied = "2026-11-14T10:00:00Z";
-  const after = "2026-11-14T11:00:00Z";
-  const later = "2026-11-14T12:00:00Z";
+  const tie = (block: string, changed: boolean) => ({
+    ...shaped(statementRef(block)),
+    changed_since_tie: changed,
+    created_at: "2026-11-14T10:00:00Z",
+    // The far end's text time is before the tie, which a clock read would take for no change.
+    text_changed_at: "2026-11-14T09:00:00Z",
+  });
   const groups = bodyOf(
     issueTree([
       answeredAsk("ask-1", { text: "Keep it whole." }, [statement("r6")]),
-      ...["r1", "r2", "r3", "r4", "r5", "r7"].map((block) => statement(block)),
+      ...["r1", "r2", "r5", "r7"].map((block) => statement(block)),
       ...["d1", "d2", "d3", "d4"].map((block) => decisionNode(block)),
     ]),
     [
@@ -881,27 +876,25 @@ test("a statement changed after the tie of the decision heading its run, and onl
         block_id: "d1",
         kind: "agent",
         links: [
-          tie("r1", tied, after),
-          tie("r2", tied, before),
-          tie("r3", "yesterday", after),
-          tie("r4", tied, "not a time"),
-          // Named in two of its blocks: changed after the first tie and before the second.
-          tie("r5", tied, after),
-          { ...tie("r5", later, after), from_block: "d1-again" },
-          tie("r7", tied, null),
+          tie("r1", true),
+          tie("r2", false),
+          // Named in two of its blocks: changed since the first tie and not since the second.
+          tie("r5", true),
+          { ...tie("r5", false), from_block: "d1-again" },
+          tie("r7", false),
         ],
       }),
-      // A decision that only informs r2, which changed after this decision's tie to it.
-      decision({ block_id: "d2", kind: "agent", links: [tie("r2", tied, after)] }),
-      // An agent's decision that only informs r6, which changed after its tie, under the
+      // A decision that only informs r2, which changed since this decision's tie to it.
+      decision({ block_id: "d2", kind: "agent", links: [tie("r2", true)] }),
+      // An agent's decision that only informs r6, which changed since its tie, under the
       // answered question that heads r6's run.
-      decision({ block_id: "d3", kind: "agent", links: [tie("r6", tied, after)] }),
-      // The person's own decision for the question r6 hangs under, changed after its tie.
+      decision({ block_id: "d3", kind: "agent", links: [tie("r6", true)] }),
+      // The person's own decision for the question r6 hangs under, changed since its tie.
       decision({
         asks: ["ask-1"],
         block_id: "d4",
         kind: "person",
-        links: [tie("r6", tied, after)],
+        links: [tie("r6", true)],
       }),
     ]
   );
@@ -915,8 +908,6 @@ test("a statement changed after the tie of the decision heading its run, and onl
   expect(changed).toEqual({
     r1: true,
     r2: false,
-    r3: false,
-    r4: false,
     r5: false,
     r6: false,
     r7: false,

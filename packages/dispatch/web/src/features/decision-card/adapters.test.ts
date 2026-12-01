@@ -87,19 +87,19 @@ test("a Keep names its person by login, and an answered ask is a person's decisi
   expect(shown.text).toBe("Use a table.");
 });
 
-test("only a tie to a block is a statement the decision shaped, with the tie's own times", () => {
+test("only a tie to a block is a statement the decision shaped, with the tie's own word for its change", () => {
   const shown = fromEntry(
     model({
       shaped: [
         {
-          // The statement's text changed after the tie; the block node's own changed_at is no
-          // time its text changed, so the link reads the tie's text_changed_at.
+          // The server ordered the two writes by their events and says the text changed after
+          // the tie, though the times it read them at say otherwise: the link carries its word.
           changed_since_tie: true,
           created_at: "2026-11-01T00:00:00Z",
           created_version: 1,
           from_block: "store-why",
           stale: true,
-          text_changed_at: "2026-11-03T00:00:00Z",
+          text_changed_at: "2026-10-31T00:00:00Z",
           to: graphNode({
             block_id: "p1",
             changed_at: "2026-11-05T00:00:00Z",
@@ -123,7 +123,7 @@ test("only a tie to a block is a statement the decision shaped, with the tie's o
   expect(shown.links).toEqual([
     {
       block_id: "p1",
-      changed_at: "2026-11-03T00:00:00Z",
+      changed_since_tie: true,
       created_at: "2026-11-01T00:00:00Z",
       ref: "dispatch://CORE-1/spec#b-p1",
       stale: true,
