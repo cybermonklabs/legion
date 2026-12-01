@@ -129,12 +129,6 @@ type Admission struct {
 	// unclassifiedLogged is written.
 	last *passJudgement
 
-	// viewed is a read and judgement taken before the pass, which the next read of a pass takes
-	// for its own where it is taken in the same transaction and no row a judgement reads was
-	// written since (readPass); each read of a pass takes it once, whatever it answers. Nothing
-	// sets it, so it is always nil and every pass reads the project itself.
-	viewed *passJudgement
-
 	// workerSilence is how long a phase worker's last recorded step may be in the past before
 	// the tick notice names its issue silent (config.Config.WorkerSilence,
 	// `worker_silence_minutes`), the one bound the sweep, the silence handler, this list and
@@ -165,10 +159,6 @@ type Admission struct {
 	// pass's own transaction: nil in the daemon until a person turns admission by signals on, when
 	// every pass admits under the cap.
 	signalRead func(ctx context.Context, tx pgx.Tx, at time.Time) (signals.Snapshot, bool, error)
-
-	// passFacts names more facts the pass rule (Apply) runs the pass on whatever their transaction
-	// wrote, beside passFact's (UsePassFacts): nil in the daemon, which names none.
-	passFacts func(intake.Fact) bool
 
 	// lingerWake is the wake UseLingerWake registers, which queueAdmissionBlock tells, numbering
 	// its reports from passes; nil, which a test that registers none leaves, tells nothing.
@@ -258,15 +248,6 @@ func (a *Admission) UseClock(clock func() time.Time) {
 // configure no bound.
 func (a *Admission) UseP0Bound(configured *int) {
 	a.p0Configured = configured
-}
-
-// UsePassFacts registers runs, which names more facts the pass rule (Apply) runs the pass on
-// whatever their transaction wrote, beside passFact's: facts that stand for a change made outside
-// any fact (a claim the supervisor settled) or for a pass of their own, as passFact's facts do,
-// and that write no record which would run the pass by itself. The daemon registers none. It is a
-// setter rather than a parameter of New for the reason UseExperiments is.
-func (a *Admission) UsePassFacts(runs func(intake.Fact) bool) {
-	a.passFacts = runs
 }
 
 // p0BoundAt is the P0 bound this pass admits under, read through tx: the value the controller or
@@ -566,7 +547,7 @@ func (a *Admission) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 			return returned, nil, err
 		}
 		promote := a.promoteWritten
-		if passFact(fact) || a.passFacts != nil && a.passFacts(fact) {
+		if passFact(fact) {
 			promote = a.promote
 		}
 		_, returned, err := promote(ctx, tx)
@@ -1337,7 +1318,7 @@ func (a *Admission) Reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 	if err != nil {
 		return nil, fmt.Errorf("list admission issues: %w", err)
 	}
-	facts, err := a.lineFacts(ctx, tx, a.store, issues)
+	facts, err := a.lineFacts(ctx, tx, issues)
 	if err != nil {
 		return nil, err
 	}
@@ -2348,9 +2329,7 @@ func (a *Admission) keepStaleApproval(ctx context.Context, tx pgx.Tx, key string
 // its facts: record.LineFacts.NeedsSlot) and reports those issues in slot order. Each release is
 // logged once the fact commits. A tree leaving the workflow, a root finishing, an issue moving
 // into accepting, retro or merging, an issue reaching its done, and a linger all read the same
-// predicate, so one rule says when an issue stops needing a slot where it stands; under a rule
-// that keeps a slot in merging and gives it back at the merger's ready mark
-// (record.SlotRule.ReleaseAtReady), that mark is one more such moment (record.LineFacts.Ready).
+// predicate, so one rule says when an issue stops needing a slot where it stands.
 // The daemon makes two other releases. releaseSlotsForWaits, judged by blockers.waitsOf rather
 // than by record.NeedsSlot, frees the row of an issue that goes on working and waits on
 // another issue; the two are apart because they free rows for opposite reasons — this one
@@ -2431,21 +2410,8 @@ func (a *Admission) releaseSlots(ctx context.Context, tx pgx.Tx, issues []record
 // the two are written apart and why this one marks the issue.
 // The cap counts the issues Legion is working on, and an issue waiting for another issue to
 // finish is not one of them, so its row goes to the line and it stands there for a row of its
-// own again. Under the daemon's own rule nothing else of it moves —
+// own again. Nothing else of it moves —
 // no claim is suspended, no phase changes, no Dispatch status is written.
-//
-// Under a rule whose wait gives the slot back only after a grace (record.SlotRule.WaitGrace) the
-// judgement names no holder whose wait is younger than the grace (record.LineFacts.InWaitGrace),
-// so this frees none of them: such a holder keeps its row through the wait, the pass marks the
-// wait's start beside it (markSlotWaits), and the first pass at or after that start plus the
-// grace finds it waiting and frees its row here. Nothing asks for a pass at that moment: the
-// next fact of the project or the next controller tick makes it, so the delay is the rule's own.
-//
-// A wait that stops the phase under way (record.SlotRule.WaitStopsPhase, the daemon's own since
-// cybermonklabs/legion#4592) is no release here: a started parent an open Dispatch child holds
-// moves into awaiting_children before the releases (childrenWaits), where its phase keeps no
-// slot, so the ordinary release frees its row (releaseSlots) and it stands in no line, and a
-// blocked_by link stops nothing under any rule the repository keeps.
 //
 // The release is one statement an issue (record.Store.ReleaseSlotForWait): the delete of the row
 // and the mark that says why are written together, so no pass can read one without the other.
@@ -2471,61 +2437,6 @@ func (a *Admission) releaseSlotsForWaits(ctx context.Context, tx pgx.Tx, issues 
 		released = append(released, slot.Issue)
 		a.logSlot(ctx, "released", slot.Issue, inUse)
 		moves.take(slot.Issue, waitReason(slot.Issue, waits, facts), inUse)
-	}
-	return released, nil
-}
-
-// releaseIdleSlots takes back, under a rule with an idle return (record.SlotRule.IdleReturn), the
-// row of every issue of this project that holds one, waits on its children or on a person, and
-// none of whose roles has had a turn for that long (record.LineFacts.IdleReturns), and reports
-// the issues it took one from. It reads the claims of the project's slot holders once
-// (record.Store.HolderClaims, the narrow read the slots reading takes their turns from), and
-// under every other rule, the daemon's own among them, it reads nothing and frees nothing.
-//
-// It is a release for a wait, written as releaseSlotsForWaits writes one
-// (record.Store.ReleaseSlotForWait): the row goes and the mark that says why is written with it,
-// so the issue keeps its place in the line by the moment of the release, ahead of every slot given
-// back after it, and stands there passed over while it waits on its children, or out of the line
-// until a person answers it (record.Waiting). An issue that pass already freed for a wait on
-// another issue (record.LineFacts.Waits) is not judged again, and nothing else of the issue
-// moves: no claim is stopped, no phase changes and no Dispatch status is written. Each release is
-// recorded on moves as an idle return (record.TakenIdleReturn), for the pass's record line.
-func (a *Admission) releaseIdleSlots(ctx context.Context, tx pgx.Tx, issues []record.Issue,
-	slots []record.Slot, facts record.LineFacts, moves *passMoves,
-) ([]string, error) {
-	if facts.Rule.OrMain().IdleReturn <= 0 {
-		return nil, nil
-	}
-	project, err := claim.ProjectToken(a.project)
-	if err != nil {
-		return nil, err
-	}
-	claims, err := a.store.HolderClaims(ctx, tx, project)
-	if err != nil {
-		return nil, fmt.Errorf("read the claims of %s's slot holders: %w", a.project, err)
-	}
-	byKey := make(map[string]record.Issue, len(issues))
-	for _, issue := range issues {
-		byKey[issue.Key] = issue
-	}
-	own := record.OwnSlots(issues, slots)
-	inUse := len(own)
-	var released []string
-	for _, slot := range own {
-		if _, waits := facts.Waits[slot.Issue]; waits {
-			inUse--
-			continue
-		}
-		if !facts.IdleReturns(byKey[slot.Issue], slot, issues, claims) {
-			continue
-		}
-		if err := a.store.ReleaseSlotForWait(ctx, tx, slot.Issue, a.now()); err != nil {
-			return released, fmt.Errorf("release the idle slot of %s: %w", slot.Issue, err)
-		}
-		inUse--
-		released = append(released, slot.Issue)
-		a.logSlot(ctx, "released", slot.Issue, inUse)
-		moves.take(slot.Issue, record.TakenIdleReturn, inUse)
 	}
 	return released, nil
 }
@@ -2891,7 +2802,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	// (judged), over the read it was made from and that read's count of the rows written: where a
 	// release above wrote after the read, the count the pass's end takes differs, and the end
 	// judges again (finalJudgement).
-	rows, facts, line, dropped, err := a.judgeLine(ctx, tx, read, slots, a.now())
+	rows, facts, line, dropped, err := blockers.JudgeLine(ctx, tx, a.store, a.project, issues, record.OwnSlots(issues, slots), facts, nil, a.now())
 	if err != nil {
 		return 0, released, err
 	}
@@ -2906,15 +2817,6 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		return 0, append(released, waiting...), err
 	}
 	released = append(released, waiting...)
-	// Under a rule with an idle return, each holder that waits on its children or on a person and
-	// none of whose roles had a turn for that long gives its row back here too, beside the release
-	// for a wait and on the same judgement (releaseIdleSlots); under every other rule nothing is
-	// read for it.
-	idle, err := a.releaseIdleSlots(ctx, tx, issues, slots, facts, &moves)
-	if err != nil {
-		return 0, append(released, idle...), err
-	}
-	released, waiting = append(released, idle...), append(waiting, idle...)
 	unslotted, err := a.releaseUnslotted(ctx, tx, issues, record.LiveRoots(issues, facts), facts.ChildWaits, respectHolds)
 	if err != nil {
 		return 0, released, err
@@ -3343,19 +3245,17 @@ func (a *Admission) reread(ctx context.Context, tx pgx.Tx) ([]record.Issue, []re
 	if err != nil {
 		return nil, nil, record.LineFacts{}, fmt.Errorf("list admission slots: %w", err)
 	}
-	facts, err := a.lineFacts(ctx, tx, a.store, issues)
+	facts, err := a.lineFacts(ctx, tx, issues)
 	return issues, slots, facts, err
 }
 
-// lineFacts is the facts of this admission's pass for issues (record.ReadLineFacts), read through
-// records, the admission's own store but where a read of the pass has already asked for the
-// starts the project owes (viewRead), under the pass's own slot rule, its engine's
-// (record.ReadLineFactsUnder, workflow.Engine.SlotRule): every read of the facts the pass judges
-// comes through here, so the release, the line, the waits, the held words, the grant and the
-// repair all answer under the one rule the engine runs, and none of them reads the daemon's own in
-// its place.
-func (a *Admission) lineFacts(ctx context.Context, tx pgx.Tx, records record.Store, issues []record.Issue) (record.LineFacts, error) {
-	return record.ReadLineFactsUnder(ctx, tx, records, a.project, issues, a.engine.GatedSteps(), a.engine.SlotRule())
+// lineFacts is the facts of this admission's pass for issues (record.ReadLineFacts), under the
+// pass's own slot rule, its engine's (record.ReadLineFactsUnder, workflow.Engine.SlotRule): every
+// read of the facts the pass judges comes through here, so the release, the line, the waits, the
+// held words, the grant and the repair all answer under the one rule the engine runs, and none of
+// them reads the daemon's own in its place.
+func (a *Admission) lineFacts(ctx context.Context, tx pgx.Tx, issues []record.Issue) (record.LineFacts, error) {
+	return record.ReadLineFactsUnder(ctx, tx, a.store, a.project, issues, a.engine.GatedSteps(), a.engine.SlotRule())
 }
 
 // slotFor says whether promoting this candidate must take one of the cap's slots for it: it
@@ -3775,7 +3675,7 @@ func (a *Admission) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 		if err != nil {
 			return nil, fmt.Errorf("list admission issues: %w", err)
 		}
-		facts, err := a.lineFacts(ctx, tx, a.store, issues)
+		facts, err := a.lineFacts(ctx, tx, issues)
 		if err != nil {
 			return nil, err
 		}

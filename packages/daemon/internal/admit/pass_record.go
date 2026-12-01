@@ -73,8 +73,8 @@ const PassMovedSlotsLine = "admission: a pass moved slots"
 // releaseReason is the path of releaseSlots that took issue's slot back, by the term of
 // record.LineFacts.NeedsSlot it failed: its tree's root lingers after its close; its tree no
 // longer runs, or the issue has left the workflow; or the issue stands where the pass's rule
-// keeps no slot, past its review (or at the merger's ready mark under a rule that gives the slot
-// back there). root is the record of its tree's root, and running whether that tree is live.
+// keeps no slot, past its review. root is the record of its tree's root, and running whether that
+// tree is live.
 func releaseReason(issue, root record.Issue, running bool) record.SlotTakenReason {
 	switch {
 	case root.Lingers():
@@ -88,14 +88,10 @@ func releaseReason(issue, root record.Issue, running bool) record.SlotTakenReaso
 // waitReason is the path of releaseSlotsForWaits that took issue's slot back for waits, what it
 // waits on (record.LineFacts.Waits): a wait on open children alone, which the issue's own first
 // phase waits for (record.LineFacts.ChildWaits), or a wait on an unfinished Dispatch blocked_by
-// link among them. A rule whose wait of one kind keeps the slot gives it back for the other kind
+// link among them. A rule whose link wait keeps the slot gives it back for the children wait
 // alone (blockers.waitsOf), so its waits are of that kind whatever keys they share.
 func waitReason(issue string, waits []string, facts record.LineFacts) record.SlotTakenReason {
-	rule := facts.Rule.OrMain()
-	switch {
-	case !rule.ChildrenWaitGivesBack:
-		return record.TakenLinkWait
-	case !rule.LinkWaitGivesBack:
+	if !facts.Rule.OrMain().LinkWaitGivesBack {
 		return record.TakenChildrenWait
 	}
 	for _, key := range waits {

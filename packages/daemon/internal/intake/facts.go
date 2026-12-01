@@ -2936,19 +2936,7 @@ func LookIDLine(id string) string {
 // keeps it. They read before the fact takes its pool's turn, so a read that waits holds no turn,
 // no connection and no fact lock. The context they answer carries what they read into the turn
 // and the transaction. A fact that joins a transaction already open on ctx is read by none.
-//
-// It applies on the daemon's own record store (record.NewStore), whose processed_events rows
-// take Postgres's clock; ApplyFactWith is the same path on a store the caller hands in.
 func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers ...Handler) (Result, error) {
-	return ApplyFactWith(ctx, pool, record.NewStore(), source, eventID, fact, handlers...)
-}
-
-// ApplyFactWith is ApplyFact on records: the record store that marks the fact applied
-// (MarkProcessed), forgets a refused report or an unspent fact (ForgetProcessed) and settles an
-// observed issue (settleObserved). A caller on a store built on a clock of its own
-// (record.NewStoreWithClock) hands that store in, the one its handlers write through, so a fact's
-// processed_at is the clock's time; ApplyFact hands in the daemon's own store.
-func ApplyFactWith(ctx context.Context, pool store.TxPool, records *record.Postgres, source, eventID string, fact Fact, handlers ...Handler) (Result, error) {
 	source, eventID, fact = storetext.Text(source), storetext.Text(eventID), storetext.Strings(fact)
 	joins := store.CommitScoped(ctx)
 	if !joins {
@@ -2971,7 +2959,7 @@ func ApplyFactWith(ctx context.Context, pool store.TxPool, records *record.Postg
 		if err := SerializeFacts(ctx, tx); err != nil {
 			return fmt.Errorf("serialize fact %s/%s: %w", source, eventID, err)
 		}
-		firstSeen, err := records.MarkProcessed(ctx, tx, source, eventID)
+		firstSeen, err := record.NewStore().MarkProcessed(ctx, tx, source, eventID)
 		if err != nil {
 			return err
 		}
@@ -2985,7 +2973,7 @@ func ApplyFactWith(ctx context.Context, pool store.TxPool, records *record.Postg
 			return closeReplayed(ctx, tx, record.IntakeAlreadyApplied)
 		}
 
-		fact, apply, err := settleObserved(ctx, tx, records, fact)
+		fact, apply, err := settleObserved(ctx, tx, fact)
 		if err != nil {
 			return err
 		}
@@ -3011,7 +2999,7 @@ func ApplyFactWith(ctx context.Context, pool store.TxPool, records *record.Postg
 		// give taken stays, for a release before, which reads the give as one applied.
 		_, report := fact.(CheckReport)
 		if firstSeen && ((report && result.Refusal != nil) || result.Unspent) {
-			if err := records.ForgetProcessed(ctx, tx, source, eventID); err != nil {
+			if err := record.NewStore().ForgetProcessed(ctx, tx, source, eventID); err != nil {
 				return err
 			}
 		}
@@ -3125,19 +3113,19 @@ func Applied(ctx context.Context, pool store.TxPool, source string, eventIDs []s
 // applied, recorded no issue. A reading that decides nothing does not count: the periodic turn's
 // re-read and a listing take Dispatch's last sequence of the issue, which a comment, a document
 // edit, an ask or a claim raises too, and none of those reaches the handlers as an issue fact.
-// It reads the record and the mirror through records, ApplyFactWith's.
-func settleObserved(ctx context.Context, tx pgx.Tx, records *record.Postgres, fact Fact) (Fact, bool, error) {
+func settleObserved(ctx context.Context, tx pgx.Tx, fact Fact) (Fact, bool, error) {
 	issue, ok := fact.(DispatchIssue)
 	if !ok || !issue.Observed {
 		return fact, true, nil
 	}
-	recorded, err := records.Issue(ctx, tx, issue.Key)
+	store := record.NewStore()
+	recorded, err := store.Issue(ctx, tx, issue.Key)
 	if err != nil {
 		return nil, false, fmt.Errorf("read the record of %s before applying Dispatch's view of it: %w", issue.Key, err)
 	}
 	switch {
 	case recorded == nil:
-		applied, err := records.DispatchIssueApplied(ctx, tx, issue.Key)
+		applied, err := store.DispatchIssueApplied(ctx, tx, issue.Key)
 		if err != nil {
 			return nil, false, err
 		}

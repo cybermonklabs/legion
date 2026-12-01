@@ -22,13 +22,8 @@ import (
 // rule a link wait and a children wait both give the slot back, so a holder keeps its slot through
 // a wait only where waitsOf answers nothing for it: a root waiting on a person, a tree's own root
 // whose design gate has never opened, and a root that arrived carrying the row of the tree it
-// left. A rule whose wait keeps the slot (record.SlotRule.LinkWaitGivesBack false, or
-// ChildrenWaitGivesBack false) makes every holder that waits so a holder of this kind, and so does
-// a rule whose wait gives the slot back only after a grace (record.SlotRule.WaitGrace) while the
-// holder's wait is younger than the grace. Under a rule whose start may take a cover
-// (record.TakeCover) the waits are the ones a cover reads (CoverWaits), so a counted waiter's
-// mark is the wait that holds its next start, and a link of an issue past its review, which holds
-// none, marks nothing.
+// left. A rule whose link wait keeps the slot (record.SlotRule.LinkWaitGivesBack false) makes
+// every holder that waits on a link a holder of this kind.
 func KeptWaits(rows map[string]Row, issue record.Issue, facts record.LineFacts) []string {
 	given := waitsOf(rows, issue, facts)
 	var kept []string
@@ -36,12 +31,6 @@ func KeptWaits(rows map[string]Row, issue record.Issue, facts record.LineFacts) 
 		if !slices.Contains(given, key) && !slices.Contains(kept, key) {
 			kept = append(kept, key)
 		}
-	}
-	if facts.Rule.OrMain().Take == record.TakeCover {
-		for _, key := range CoverWaits(rows, issue, facts) {
-			keep(key)
-		}
-		return kept
 	}
 	for _, key := range Unfinished(rows, issue.Key) {
 		keep(key)
@@ -86,11 +75,11 @@ type SlotsInputs struct {
 // state serves as `admission.slots` and the tick notice carries as `slots`, and the state and time
 // each holder's `slot` carries. Each holder is read by SlotHolderState, so the two callers read
 // one holder alike, and is placed against the first issue that waits for a slot in the line's own
-// order by the priority that would place it in the line under the rule of in.Facts
-// (record.PlacingPriority, as Waiting places an entry) and by its tree root's rank, both read off
-// the one record of its tree root: the records' own, else the one Facts.Roots carries. Each record
-// of in.Issues in awaiting_children that holds no slot is a started parent that waits on its open
-// children (cybermonklabs/legion#4592), which the reading counts in reading (b).
+// order by the priority that would place it in the line (record.PriorityOf, as Waiting places an
+// entry) and by its tree root's rank, both read off the one record of its tree root: the records'
+// own, else the one Facts.Roots carries. Each record of in.Issues in awaiting_children that holds
+// no slot is a started parent that waits on its open children (cybermonklabs/legion#4592), which
+// the reading counts in reading (b).
 func SlotsReading(in SlotsInputs) (record.SlotsReading, map[string]record.SlotHolder) {
 	byKey := make(map[string]record.Issue, len(in.Issues))
 	for _, issue := range in.Issues {
@@ -115,7 +104,6 @@ func SlotsReading(in SlotsInputs) (record.SlotsReading, map[string]record.SlotHo
 
 	holders := make([]record.SlotHolder, 0, len(in.Slots))
 	byHolder := make(map[string]record.SlotHolder, len(in.Slots))
-	banded := in.Facts.Rule.OrMain().PriorityFirst
 	for _, slot := range in.Slots {
 		issue, own := byKey[slot.Issue]
 		if !own {
@@ -123,7 +111,7 @@ func SlotsReading(in SlotsInputs) (record.SlotsReading, map[string]record.SlotHo
 		}
 		state, since := SlotHolderState(issue, slot, claimsOf[issue.Key], stranded, in.Rows, in.Facts)
 		root := rootOf(issue)
-		holder := record.SlotHolder{Issue: issue, Priority: record.PlacingPriority(issue, root, banded),
+		holder := record.SlotHolder{Issue: issue, Priority: record.PriorityOf(issue, root),
 			RootRank: root.Rank, State: state, Since: since}
 		holders = append(holders, holder)
 		byHolder[issue.Key] = holder

@@ -564,9 +564,7 @@ type LineEntry struct {
 	// NoPriority, whose band stands after P3. The issue's own priority is Issue.Priority, which
 	// this does not change. A P0 that Dispatch passes down starts outside the cap
 	// (Issue.StartsNow, under a rule that starts one there); only the tree root's priority, the
-	// fallback of an older Dispatch, orders the line and nothing else. Under a rule that does not
-	// band the line (SlotRule.PriorityFirst) no priority places an entry, and it is NoPriority on
-	// every entry.
+	// fallback of an older Dispatch, orders the line and nothing else.
 	Priority Priority
 	// Part is the part of the line the entry stands in within its priority's band, and PartPlace
 	// its place within that band and part alone, counted from 1. Waiting sets both in its last
@@ -649,17 +647,15 @@ type LineFacts struct {
 	// — classification alone does (HeldFacts.treeRoot) — and the gates it reads are the gates
 	// of roots among the pass's own issues, so the line cannot change for either read.
 	Roots map[string]Issue
-	// Now is the moment the pass reads the record, which classification reads: the tree_closed
-	// word asks whether a root's linger is still running at it (Lingering, HeldReasonOf), so that a
-	// parked root's members read tree_parked once its linger has run out rather than tree_closed for
-	// ever. Under a rule whose wait gives the slot back only after a grace (SlotRule.WaitGrace) the
-	// wait judgement reads it too: a holder's wait keeps its slot while its grace has not run out at
-	// it (InWaitGrace). The one caller that fills it is the judgement every reader of the line comes
-	// through (blockers.JudgeLine), which takes the clock of the pass that called it. The zero moment
-	// reads every armed linger as still running, which is what a caller that builds the line itself
-	// — a test, a reader with no clock — gets, and it leaves each such member reading tree_closed.
-	// Waiting's placement reads it nowhere, so the line changes for it only through the waits it is
-	// handed (Waits).
+	// Now is the moment the pass reads the record, which classification alone reads: the
+	// tree_closed word asks whether a root's linger is still running at it (Lingering,
+	// HeldReasonOf), so that a parked root's members read tree_parked once its linger has run
+	// out rather than tree_closed for ever. The one caller that fills it is the judgement every
+	// reader of the line comes through (blockers.JudgeLine), which takes the clock of the pass
+	// that called it. The zero moment reads every armed linger as still running, which is what a
+	// caller that builds the line itself — a test, a reader with no clock — gets, and it leaves
+	// each such member reading tree_closed. Waiting's placement reads it nowhere, so the line
+	// cannot change for it.
 	Now time.Time
 	// Held is the unfinished blockers of each issue a Dispatch blocker holds where it stands, by
 	// key: the issues whose first phase the line must not offer a slot to, however long they
@@ -686,71 +682,24 @@ type LineFacts struct {
 	// LineWaitingOnIssue until the wait ends. Only the caller can fill it, for the reason Held
 	// gives, and it is read again on every pass as ChildWaits is (blockers.startedWaits).
 	Waits map[string][]string
-	// SlotWaits is, under a rule whose wait on another issue gives the slot back only after a grace
-	// (SlotRule.WaitGrace), each slot holder of the judgement by key, with the moment it began to
-	// wait on another issue while it kept its slot (Slot.WaitsSince), nil where no pass has marked
-	// one yet: what the grace is read against (InWaitGrace). The one caller that fills it is the
-	// judgement every reader of the line comes through (blockers.JudgeLine), from the slots it is
-	// handed. Nil under every other rule, the daemon's own among them, which reads none.
-	SlotWaits map[string]*time.Time
 	// Rule is the slot rule the line and every judgement over these facts read (SlotRule): the
 	// admission pass's own rule for the facts it judges, and the daemon's for the facts the state
 	// projection reads, each set where the facts are read (ReadLineFactsUnder). The zero value is
 	// the daemon's own rule (SlotRule.OrMain). The facts answer the rule's three questions of an
 	// issue themselves (KeepsSlot, NeedsSlot, InSlotlessPhase), so a reader asks them of the facts
-	// in hand and reads the merger's ready mark beside the rule without knowing of it.
+	// in hand.
 	Rule SlotRule
-	// Ready is the issues standing in merging whose merger has completed merging, the head it
-	// stands on recorded on its phases row (PhaseRow.HandoffCommit) while the issue waits in
-	// merging for the merge itself: the merger's ready mark, at which a rule that keeps a slot in
-	// merging and gives it back there (SlotRule.ReleaseAtReady) takes the slot back. It is read
-	// only for such a rule (ReadLineFactsUnder) and is empty under every other, the daemon's own
-	// among them, so a pass under those reads nothing for it.
-	Ready map[string]struct{}
-	// Covers is the covers that stand under a rule whose start may take a cover (SlotRule.Take,
-	// TakeCover), by the key of each covered waiter: the issue that holds that waiter's slot for it
-	// while the waiter waits on it, the holder. A cover is kept rather than judged again on each
-	// pass, since it stays until its holder is done or leaves the work, or until the waiter no
-	// longer waits on it, whatever else begins to wait meanwhile: judged again, a new link or an
-	// older waiter could take it from its waiter and the count would rise with no start. No read of
-	// the daemon fills it: the daemon runs its own rule and keeps none. Nil under every other rule.
-	Covers map[string]string
-	// BeneathWaits is, under a rule whose start may take a cover (SlotRule.Take, TakeCover), the
-	// issues beneath each issue past its review whose close waits for them (OpenBeneath): a parent
-	// whose sign-off the workflow holds while an issue beneath it is in the workflow, and an issue
-	// whose pull request merged while one is (workflow's closeMerged). Each such wait is a wait a
-	// cover reads (blockers.CoverWaits), as the rule's spec adds them. No read of the daemon fills
-	// it: the daemon runs its own rule and reads none. Nil under every other rule.
-	BeneathWaits map[string][]string
-	// FirstSlots is, under a rule that orders the line by first slots (SlotRule.Order,
-	// LineReturnedByFirstSlot and LineReworkFirst) or by arrival (LineArrival), the moment of each
-	// issue's first slot in its current generation, by key, which Waiting places a returned issue
-	// by, and, under LineReworkFirst, a tree already open by its root's. No read of the daemon
-	// fills it: the daemon keeps no such moment once a slot goes back and runs no such rule, and an
-	// issue the facts hold none of is placed by the moment its work came back. Under a rule that
-	// places by arrival it is also the moment an issue with no arrival (Arrivals) is placed by. Nil
-	// under every other rule.
-	FirstSlots map[string]time.Time
-	// Arrivals is, under a rule that places issues by their arrival in the line (SlotRule.Order,
-	// LineReworkFirst and LineArrival), the moment each issue arrived in the line in its current
-	// generation, by key: the moment the record first held it in that generation. No read of the
-	// daemon fills it: the daemon keeps no such moment (an issue's MovedAt moves with each move) and
-	// runs no such rule, and an issue the facts hold none of is placed by its first slot
-	// (FirstSlots) and then by the moment its record last moved (Issue.MovedAt). Nil under every
-	// other rule.
-	Arrivals map[string]time.Time
 	// StartedParentWaits is the open Dispatch children of each issue whose phases have started,
-	// by parent key (readChildWaits over SlotRule.StartedParents, under the facts' rule: none under
-	// a rule whose wait stops no phase): an issue in planning through accepting, held from one of
-	// them, owing a start, or waiting in awaiting_children, with no entry for one no open child
-	// holds. It is what the admission pass moves a started parent into awaiting_children by and
-	// returns one by, to the step ReturnStep gives its held start (admit's childrenWaits), and the
-	// children the held word awaiting_children names (HeldReasonOf). It is apart from ChildWaits,
-	// the wait of an issue whose first phase has not started: a started parent's children hold no
-	// first phase, so no children-first notice, no children_first word and no wait of a started
-	// issue on another issue (Waits) reads them. ReadLineFacts fills it, since the judgement reads
-	// the mirror against the daemon's records in the transaction the line is never given; it is
-	// never stored, and each read of the facts judges it again.
+	// by parent key (readChildWaits over StartedParents): an issue in planning through
+	// accepting, held from one of them, owing a start, or waiting in awaiting_children, with no
+	// entry for one no open child holds. It is what the admission pass moves a started parent into
+	// awaiting_children by and returns one by, to the step ReturnStep gives its held start (admit's
+	// childrenWaits), and the children the held word awaiting_children names (HeldReasonOf). It is
+	// apart from ChildWaits, the wait of an issue whose first phase has not started: a started
+	// parent's children hold no first phase, so no children-first notice, no children_first word
+	// and no wait of a started issue on another issue (Waits) reads them. ReadLineFacts fills it,
+	// since the judgement reads the mirror against the daemon's records in the transaction the line
+	// is never given; it is never stored, and each read of the facts judges it again.
 	StartedParentWaits map[string]ChildWait
 	// RetroHolds is the three holds on the acceptance of each parent held before its retro
 	// (HoldForChildren, RetroHeldParents), by parent key (retroHoldsOf): the issues beneath it
@@ -771,97 +720,11 @@ type LineFacts struct {
 	pass *passChain
 }
 
-// KeepsSlot is the phase half of the facts' rule (SlotRule.KeepsSlot), with the merger's ready
-// mark read beside it: an issue the rule gives its slot back at that mark (Ready) keeps none.
-// It is what the grant (admit's slotFor), the wait judgement (blockers.waitsOf) and the held
-// ladder (HeldReasonOf) ask, so the three read one rule.
+// KeepsSlot is the phase half of the facts' rule (SlotRule.KeepsSlot). It is what the grant
+// (admit's slotFor), the wait judgement (blockers.waitsOf) and the held ladder (HeldReasonOf) ask,
+// so the three read one rule.
 func (f LineFacts) KeepsSlot(issue Issue) bool {
-	if _, ready := f.Ready[issue.Key]; ready {
-		return false
-	}
 	return f.Rule.KeepsSlot(issue)
-}
-
-// InWaitGrace says whether a wait of the slot holder key on another issue keeps its slot for now
-// under the facts' rule's grace (SlotRule.WaitGrace): the rule names a grace, key holds a slot
-// (SlotWaits), and either no pass has marked the start of its wait yet, so the wait begins at this
-// pass, or the grace from that start has not run out at Now (SlotRule.GraceOver). A rule with no
-// grace keeps no slot through such a wait here, and an issue that holds no slot has none to keep.
-func (f LineFacts) InWaitGrace(key string) bool {
-	rule := f.Rule.OrMain()
-	if rule.WaitGrace <= 0 {
-		return false
-	}
-	since, holds := f.SlotWaits[key]
-	return holds && (since == nil || !rule.GraceOver(*since, f.Now))
-}
-
-// IdleReturns says whether the slot holder holder, holding slot, gives that slot back for
-// idleness under the facts' rule (SlotRule.IdleReturn) at Now. The rule names an idle return;
-// holder keeps a slot where it stands (KeepsSlot) and is no root whose architect writes its
-// design at admitted (AtWork) nor one that arrived carrying the row of another tree (QueuedRoot),
-// as the wait judgement leaves those out (blockers.waitsOf); it waits on its children or on a
-// person (IdleWaits, over members, the pass's own records); it owes no worker a start (Owed);
-// and no claim of it has work under way — a turn, a start or a task no turn has taken, as the
-// holder state reads them (HolderClaimFacts) — and none began or ended a turn, nor did holder take
-// its slot, within the idle return before Now. claims are the claims the caller read, of any
-// issue (Store.HolderClaims); holder's own are those on its issue.
-func (f LineFacts) IdleReturns(holder Issue, slot Slot, members []Issue, claims []HolderClaim) bool {
-	rule := f.Rule.OrMain()
-	if rule.IdleReturn <= 0 || !f.KeepsSlot(holder) || (holder.Phase == phase.Admitted && AtWork(holder, f.Gates[holder.Tree])) ||
-		QueuedRoot(holder, f.Lifecycles[holder.Tree], f.Gates[holder.Tree]) {
-		return false
-	}
-	if open, person := IdleWaits(holder, members); !person && len(open) == 0 {
-		return false
-	}
-	if _, owes := f.Owed[holder.Key]; owes {
-		return false
-	}
-	at := HolderFacts{Issue: holder, AdmittedAt: slot.AdmittedAt}
-	HolderClaimFacts(&at, claims, nil)
-	if len(at.InTurn) > 0 || len(at.Starting) > 0 || len(at.PendingTasks) > 0 {
-		return false
-	}
-	last := slot.AdmittedAt
-	for _, c := range claims {
-		if c.Issue == holder.Key {
-			last = later(last, later(c.LastTurnStart, c.LastTurnEnd))
-		}
-	}
-	return !f.Now.Before(last.Add(rule.IdleReturn))
-}
-
-// IdleWaits is what issue waits on as an idle return reads a wait (SlotRule.IdleReturn): the
-// issues beneath it in its tree that are still in the workflow, its children's work, sorted
-// (OpenBeneath over the members of its tree among members), and whether it is a root waiting on
-// a person whom nobody has answered yet (Issue.AwaitingPerson), a wait that names no issue.
-func IdleWaits(issue Issue, members []Issue) ([]string, bool) {
-	return OpenBeneath(issue, treeOf(issue, members)), issue.AwaitingPerson() && !issue.Answered()
-}
-
-// treeOf is the members of issue's tree among members, which the readers of a tree's own order
-// over its members (Beneath, OpenBeneath) are handed.
-func treeOf(issue Issue, members []Issue) []Issue {
-	tree := make([]Issue, 0, len(members))
-	for _, member := range members {
-		if member.Tree == issue.Tree {
-			tree = append(tree, member)
-		}
-	}
-	return tree
-}
-
-// idleKept is the moment that keeps issue's place in the line under a rule with an idle return
-// (SlotRule.IdleReturn): the mark of a release for a wait (Issue.ReleasedForWaitAt) of an issue
-// that holds no row, which the idle release writes as the release for a wait writes it (admit's
-// releaseIdleSlots). It answers false under every other rule, the daemon's own among them, and for
-// an issue that holds a row or carries no mark.
-func idleKept(issue Issue, holds bool, facts LineFacts) (time.Time, bool) {
-	if facts.Rule.OrMain().IdleReturn <= 0 || holds || issue.ReleasedForWaitAt == nil {
-		return time.Time{}, false
-	}
-	return *issue.ReleasedForWaitAt, true
 }
 
 // NeedsSlot is NeedsSlot under the facts' rule: issue's tree is live, its root does not linger,
@@ -873,13 +736,9 @@ func (f LineFacts) NeedsSlot(issue, root Issue, live bool) bool {
 
 // InSlotlessPhase is the complement of KeepsSlot over the working phases
 // (SlotRule.InSlotlessPhase): issue stands in a phase of phase.Order the facts' rule keeps no slot
-// in, or the rule took its slot back at the merger's ready mark (Ready). The repair of a worker
-// with no task (admit's readSlotHolders) and the state's answer of `why` (projection's
-// atWorkInSlotlessPhase) ask it.
+// in. The repair of a worker with no task (admit's readSlotHolders) and the state's answer of
+// `why` (projection's atWorkInSlotlessPhase) ask it.
 func (f LineFacts) InSlotlessPhase(issue Issue) bool {
-	if _, ready := f.Ready[issue.Key]; ready {
-		return true
-	}
 	return f.Rule.InSlotlessPhase(issue)
 }
 
@@ -1079,19 +938,7 @@ func gatesOf(ctx context.Context, tx pgx.Tx, store Store, roots []string, steps 
 // false, and the member of that tree read design_gate where the state read the ladder's own
 // word. Read over both, one issue reads one word wherever it is read (C1 of
 // dispatch://INFRA-3107). It costs no further read: the keys join one Gates call.
-//
-// The judgements of the children are made under the daemon's own rule (LineFacts.Rule left
-// unset); ReadLineFactsUnder makes them under the rule its reader was given.
 func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, steps []DesignStep) (LineFacts, error) {
-	return readLineFacts(ctx, tx, store, project, issues, steps, SlotRule{})
-}
-
-// readLineFacts is ReadLineFacts with rule set on the facts before the children are judged
-// (LineFacts.Rule), so the children-first candidates and the started parents the read takes are
-// rule's (SlotRule.ChildrenFirstCandidates, SlotRule.StartedParents).
-func readLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, steps []DesignStep,
-	rule SlotRule,
-) (LineFacts, error) {
 	lifecycles, err := ReadLifecycles(ctx, tx, store, project, issues)
 	if err != nil {
 		return LineFacts{}, err
@@ -1120,7 +967,7 @@ func readLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 			owed[row.Issue] = row
 		}
 	}
-	facts := LineFacts{Lifecycles: lifecycles, Gates: gates, Parents: parents, Roots: roots, Owed: owed, OwedRows: rows, Rule: rule}
+	facts := LineFacts{Lifecycles: lifecycles, Gates: gates, Parents: parents, Roots: roots, Owed: owed, OwedRows: rows}
 	// The children are read after the rest, since the gates say which issues are children-first
 	// candidates, an issue owing a start is a started parent (StartedParents), and the cycle walk
 	// crosses the records above the pass's own. The parents held before their retro
@@ -1144,44 +991,20 @@ func readLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 }
 
 // ReadLineFactsUnder is ReadLineFacts for a reader that judges under rule: the facts with the
-// rule set on them (LineFacts.Rule, rule.OrMain()) before the children are judged, so every
-// judgement made over them — the children's waits, the release, the line, the waits, the held
-// words — reads the one rule its reader was given rather than one of its own choosing. It is how
-// each reader of the slot rule that reads its own facts sets the rule: the admission pass with its
-// engine's (workflow.Engine.SlotRule), and the state projection with the one it was handed
-// (projection.Inputs.SlotRule), which for the daemon is its own.
-//
-// Under a rule that keeps a slot in merging and gives it back at the merger's ready mark
-// (SlotRule.ReleaseAtReady) it also reads that mark (LineFacts.Ready): the merger's phases rows
-// of the issues standing in merging, in one read (Store.MergersReady). Every other rule, the
-// daemon's own among them, reads nothing beyond ReadLineFacts.
+// rule set on them (LineFacts.Rule, rule.OrMain()), so every judgement made over them — the
+// release, the line, the waits, the held words — reads the one rule its reader was given rather
+// than one of its own choosing. It is how each reader of the slot rule that reads its own facts
+// sets the rule: the admission pass with its engine's (workflow.Engine.SlotRule), and the state
+// projection with the one it was handed (projection.Inputs.SlotRule), which for the daemon is its
+// own.
 func ReadLineFactsUnder(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, steps []DesignStep,
 	rule SlotRule,
 ) (LineFacts, error) {
-	facts, err := readLineFacts(ctx, tx, store, project, issues, steps, rule.OrMain())
+	facts, err := ReadLineFacts(ctx, tx, store, project, issues, steps)
 	if err != nil {
 		return LineFacts{}, err
 	}
-	if !facts.Rule.ReadsReadyMark() {
-		return facts, nil
-	}
-	facts.Ready = make(map[string]struct{})
-	var merging []string
-	for _, issue := range issues {
-		if StandsAt(issue) == phase.Merging {
-			merging = append(merging, issue.Key)
-		}
-	}
-	if len(merging) == 0 {
-		return facts, nil
-	}
-	ready, err := store.MergersReady(ctx, tx, merging)
-	if err != nil {
-		return LineFacts{}, err
-	}
-	for _, key := range ready {
-		facts.Ready[key] = struct{}{}
-	}
+	facts.Rule = rule.OrMain()
 	return facts, nil
 }
 
@@ -1511,9 +1334,8 @@ func KeepsSlot(issue Issue) bool {
 // they move together. Those two readers ask it of the rule they were given
 // (SlotRule.InSlotlessPhase, through LineFacts.InSlotlessPhase), which under MainRule names the
 // same phases and under another rule names the working phases that rule keeps no slot in. This
-// one, the daemon's own rule's answer, is asked by the readers that mean the phases after the
-// review of the default steps whatever rule they judge under: the cover's wait
-// (blockers.CoverWaits).
+// one is the daemon's own rule's answer, for a reader that means the phases after the review of
+// the default steps whatever rule it judges under.
 //
 // It is not Accepted, and the two must not be merged: Accepted names the two phases whose head,
 // the one the last step of the task passed, the daemon has accepted, which is the rule the
@@ -1646,9 +1468,7 @@ const WaitingLineBand = "within its priority, among the issues whose work came b
 // entry is placed by its priority and passed over while its wait lasts, as before, and an entry
 // that already holds a slot is placed by its priority and promoted at its place, taking no slot.
 // The members of a re-admitted tree stand in no line until their root's promotion, so they wait
-// behind their root's band. The band is a choice of the rule the facts carry
-// (SlotRule.PriorityFirst): the daemon's own rule bands the line, and a rule that does not, as the
-// rules of the releases before the band did not, lays the line out in its order alone.
+// behind their root's band.
 //
 // First, by when their work came back, oldest first: the issues the daemon has already started
 // whose work has come back to them. Four kinds of record say that work came back, and each
@@ -1688,21 +1508,11 @@ const WaitingLineBand = "within its priority, among the issues whose work came b
 // kept out by a tree that keeps filing children.
 //
 // Those two orders are the daemon's own rule's (LineReturnedOldestFirst). The facts carry the
-// rule the line is built under (LineFacts.Rule), and five other orders are a rule's to choose: a
-// rule may place the returned part by the board's rank as the starting part is placed
-// (LineReturnedByRank), or by the moment of each issue's first slot in its current generation
-// (LineReturnedByFirstSlot, LineFacts.FirstSlots), or put first in the starting part each issue
-// that an issue the daemon has started waits on (LineBlockersFirst); it may burn down work in
-// progress first in, first out — the returned part by first slots, then the issues of trees
-// already open by each tree's first slot and each issue's arrival, and only then the trees not yet
-// opened by the board (LineReworkFirst, LineFacts.Arrivals); or it may order the whole line by each
-// issue's arrival, with no part ahead of another and no rank (LineArrival). Under a rule that bands
-// the line by priority, each of them is the order within one band. Which issues are in the line is
-// the same under each of them, save where the
-// rule's phases decide whether an issue needs a slot (LineFacts.NeedsSlot). A rule with an idle
-// return (SlotRule.IdleReturn) places too an issue that gave its slot back for idleness by the
-// mark of that release, as a release for a wait places it, and passes it over while it waits on
-// its children (IdleWaits); one a person has not answered stands in no line until its answer.
+// rule the line is built under (LineFacts.Rule), and one other order is a rule's to choose: a rule
+// may place the returned part by the board's rank as the starting part is placed
+// (LineReturnedByRank), within each priority's band as the daemon's own order is. Which issues
+// are in the line is the same under each of them, save where the rule's phases decide whether an
+// issue needs a slot (LineFacts.NeedsSlot).
 //
 // An unanswered awaiting root waits on the person rather than a slot, whatever Dispatch status it
 // currently shows, so it is not in the line until it is Answered. A root without the label waits
@@ -1792,14 +1602,10 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		heldRows = append(heldRows, HeldIssue{Issue: issue.Key, Reason: reason, HeldBy: heldBy})
 	}
 
-	// timed is one entry of the returned part with the moment its work came back (at), the owed
-	// row's id that breaks a tie of moments, and, under a rule that places the part by first slots
-	// (LineReturnedByFirstSlot, LineReworkFirst), the moment it is placed by (first).
 	type timed struct {
 		entry LineEntry
 		at    time.Time
 		id    int64
-		first time.Time
 	}
 	var returned []timed
 	// The issues this first loop puts in the line as LineWaitingOnIssue, which the branches
@@ -1811,15 +1617,10 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 			// An answered root belongs to this part whether or not its tree lifecycle still
 			// stands open, and whether or not it holds a slot row: its wait kept that row
 			// (KeepsSlot), and its place is the moment its work came back, which is its answer
-			// or, when a person's approval opened its gate later than that, the approval. Under a
-			// rule with an idle return (SlotRule.IdleReturn) a root that gave its row back while
-			// it waited keeps the place of that release where it stands earlier (idleKept).
+			// or, when a person's approval opened its gate later than that, the approval.
 			_, holds := slotted[issue.Key]
-			at := later(*issue.Awaiting.AnsweredAt, facts.Gates[issue.Tree].OpenedAt())
-			if kept, ok := idleKept(issue, holds, facts); ok && kept.Before(at) {
-				at = kept
-			}
-			returned = append(returned, timed{entry: LineEntry{Issue: issue, Kind: LineAnswered, Holds: holds}, at: at})
+			returned = append(returned, timed{entry: LineEntry{Issue: issue, Kind: LineAnswered, Holds: holds},
+				at: later(*issue.Awaiting.AnsweredAt, facts.Gates[issue.Tree].OpenedAt())})
 			continue
 		}
 		// A root whose tree is not open yet is in the second part whatever rows it owes: its
@@ -1871,27 +1672,9 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 			if marked {
 				at, id = *issue.ReleasedForWaitAt, 0
 			}
-			on := facts.Waits[issue.Key]
-			// Under a rule with an idle return (SlotRule.IdleReturn) a marked issue that owes no
-			// start waits on its children and on a person too (IdleWaits): a root a person has
-			// not answered stands in no line until its answer, as every such root does, and an
-			// issue whose children are still at work stands at its mark, passed over until they
-			// are done or a worker of it is owed a start.
-			if _, ok := idleKept(issue, false, facts); ok && !owes {
-				open, person := IdleWaits(issue, issues)
-				if person {
-					hold(issue)
-					continue
-				}
-				on = slices.Clip(on)
-				for _, key := range open {
-					if !slices.Contains(on, key) {
-						on = append(on, key)
-					}
-				}
-			}
 			releasedForWait[issue.Key] = struct{}{}
-			returned = append(returned, timed{entry: LineEntry{Issue: issue, Kind: LineWaitingOnIssue, Waits: on}, at: at, id: id})
+			returned = append(returned, timed{entry: LineEntry{Issue: issue, Kind: LineWaitingOnIssue,
+				Waits: facts.Waits[issue.Key]}, at: at, id: id})
 			continue
 		}
 		if !owes {
@@ -1981,56 +1764,24 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		}
 		starting = append(starting, entry)
 	}
-	// Each part is ordered as the facts' rule orders the line (SlotRule.Order). byRank is the
-	// board's order, which the starting part is read in under every rule: a root of its own tree
+	// byRank is the board's order, which the starting part is read in: a root of its own tree
 	// compares by its own rank, which is its tree root's, and a child takes its tree root's place
-	// in the board's order and then its own. It is a strict order of distinct issues (RankLess
-	// breaks a tie of ranks by key), so a part sorted by it alone needs no tie of its own.
-	order := facts.Rule.OrMain().Order
+	// in the board's order and then its own.
 	byRank := func(left, right Issue) bool {
 		if left.Tree != right.Tree {
 			return RankLess(byKey[left.Tree], byKey[right.Tree])
 		}
 		return RankLess(left, right)
 	}
-	// arrivalOf is the moment issue arrived in the line in its current generation, which a rule
-	// that places by arrival reads (LineReworkFirst, LineArrival): the moment the facts hold
-	// (LineFacts.Arrivals), its first slot where they hold none (LineFacts.FirstSlots), and the
-	// moment its record last moved where they hold neither (Issue.MovedAt).
-	arrivalOf := func(issue Issue) time.Time {
-		if at, kept := facts.Arrivals[issue.Key]; kept {
-			return at
-		}
-		if at, kept := facts.FirstSlots[issue.Key]; kept {
-			return at
-		}
-		return issue.MovedAt
-	}
-	// A rule that places work that came back by its first slot (LineReturnedByFirstSlot, and
-	// LineReworkFirst, which burns that work down first in, first out) places each entry by the
-	// moment of its issue's first slot in its current generation where the facts hold one
-	// (LineFacts.FirstSlots), and by the moment its work came back where they hold none; a tie of
-	// those moments falls to the daemon's own order below.
-	if order == LineReturnedByFirstSlot || order == LineReworkFirst {
-		for i := range returned {
-			first, kept := facts.FirstSlots[returned[i].entry.Issue.Key]
-			if !kept {
-				first = returned[i].at
-			}
-			returned[i].first = first
-		}
-	}
+	// A rule that places work that came back by the board's rank (SlotRule.Order,
+	// LineReturnedByRank) orders the returned part as the starting part is ordered, and the moment
+	// the work came back still stands on the entry (LineEntry.Since) as what put it in this part.
+	// The daemon's own rule places it oldest first.
+	returnedByRank := facts.Rule.OrMain().Order == LineReturnedByRank
 	sort.Slice(returned, func(i, j int) bool {
 		left, right := returned[i], returned[j]
-		// A rule that places work that came back by the board's rank (LineReturnedByRank)
-		// orders the returned part as the starting part is ordered, and the moment the work came
-		// back still stands on the entry (LineEntry.Since) as what put it in this part, as it does
-		// under a rule that places it by first slots.
-		if order == LineReturnedByRank {
+		if returnedByRank {
 			return byRank(left.entry.Issue, right.entry.Issue)
-		}
-		if !left.first.Equal(right.first) {
-			return left.first.Before(right.first)
 		}
 		if !left.at.Equal(right.at) {
 			return left.at.Before(right.at)
@@ -2040,59 +1791,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		}
 		return left.entry.Issue.Key < right.entry.Issue.Key
 	})
-	// A rule that puts first what started work waits on (LineBlockersFirst) places each issue of
-	// the starting part that an issue the daemon has started waits on (LineFacts.Waits) ahead of
-	// the rest of that part, each half in the board's order: the slot such a waiter gave back
-	// goes to the work that ends its wait. Under every other rule the set is empty and the part
-	// is the board's order alone.
-	var waitedOn map[string]struct{}
-	if order == LineBlockersFirst {
-		waitedOn = make(map[string]struct{})
-		for _, keys := range facts.Waits {
-			for _, key := range keys {
-				waitedOn[key] = struct{}{}
-			}
-		}
-	}
-	// A rule that burns down work in progress first (LineReworkFirst) places the issues of trees
-	// already open that have not started themselves (LineFirstPhase) ahead of the trees not yet
-	// opened (LineQueuedRoot): each tree by the moment its root first took a slot in its current
-	// generation (LineFacts.FirstSlots, the root's arrival where the facts hold none), a tie falling
-	// to the tree's key, and each issue within a tree by its own arrival (arrivalOf), a tie falling
-	// to its key. The trees not yet opened stand by the board after them.
-	treeStarted := func(issue Issue) time.Time {
-		if at, kept := facts.FirstSlots[issue.Tree]; kept {
-			return at
-		}
-		return arrivalOf(byKey[issue.Tree])
-	}
-	sort.Slice(starting, func(i, j int) bool {
-		left, right := starting[i].Issue, starting[j].Issue
-		_, leftFirst := waitedOn[left.Key]
-		_, rightFirst := waitedOn[right.Key]
-		if leftFirst != rightFirst {
-			return leftFirst
-		}
-		if order == LineReworkFirst {
-			leftOpen, rightOpen := starting[i].Kind == LineFirstPhase, starting[j].Kind == LineFirstPhase
-			if leftOpen != rightOpen {
-				return leftOpen
-			}
-			if leftOpen {
-				if a, b := treeStarted(left), treeStarted(right); !a.Equal(b) {
-					return a.Before(b)
-				}
-				if left.Tree != right.Tree {
-					return left.Tree < right.Tree
-				}
-				if a, b := arrivalOf(left), arrivalOf(right); !a.Equal(b) {
-					return a.Before(b)
-				}
-				return left.Key < right.Key
-			}
-		}
-		return byRank(left, right)
-	})
+	sort.Slice(starting, func(i, j int) bool { return byRank(starting[i].Issue, starting[j].Issue) })
 
 	// Each entry's part is the slice it ended in, set here rather than where the entry was
 	// built, so that a loop added above cannot leave an entry with no part at all: an entry at
@@ -2102,54 +1801,30 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 	// (LineEntry.Since); and the rank that placed a starting entry is its tree root's, which the
 	// sort above read the same record for.
 	//
-	// Priority is the first key of the whole line under a rule that bands it (SlotRule.PriorityFirst,
-	// the daemon's own): each entry stands in the band of the priority that places it (PriorityOf:
-	// the one Dispatch resolves it to, else, with an older Dispatch that resolves none, its own, else
-	// its tree root's, else after P3), and within one band the line keeps the rule's order, which
-	// under the daemon's own is the returned part first, oldest first, and then the starting part by
-	// its tree root's rank and then its own, the order each part was just sorted into. So the two
-	// parts are laid out one after the other, ordered whole where the rule orders the line whole
-	// (LineArrival), and sorted again by band alone, stably, which keeps that order within each
-	// band; an entry's place within its part counts within its band and part, read off that final
-	// order. Under a rule that does not band the line no priority places an entry, so each entry
-	// carries NoPriority (PlacingPriority) and its place counts within its part alone, and a reader
-	// of the entry's band (projection's parts) reads the one band the line has.
-	banded := facts.Rule.OrMain().PriorityFirst
-	placedBy := func(issue Issue) Priority {
-		return PlacingPriority(issue, byKey[issue.Tree], banded)
-	}
+	// Priority is the first key of the whole line: each entry stands in the band of the priority
+	// that places it (PriorityOf: the one Dispatch resolves it to, else, with an older Dispatch
+	// that resolves none, its own, else its tree root's, else after P3), and within one band the
+	// returned part comes first, in the rule's order, and then the starting part by its tree
+	// root's rank and then its own, the order each part was just sorted into. So the two parts are
+	// laid out one after the other and sorted again by band alone, stably, which keeps that order
+	// within each band; an entry's place within its part counts within its band and part, read off
+	// that final order.
 	line := make([]LineEntry, 0, len(returned)+len(starting))
 	for _, waiting := range returned {
 		entry := waiting.entry
-		entry.Part, entry.Since, entry.Priority = PartReturned, waiting.at, placedBy(entry.Issue)
+		entry.Part, entry.Since, entry.Priority = PartReturned, waiting.at, PriorityOf(entry.Issue, byKey[entry.Issue.Tree])
 		line = append(line, entry)
 	}
 	for _, entry := range starting {
-		entry.Part, entry.RootRank, entry.Priority = PartStarting, byKey[entry.Issue.Tree].Rank, placedBy(entry.Issue)
+		entry.Part, entry.RootRank, entry.Priority = PartStarting, byKey[entry.Issue.Tree].Rank, PriorityOf(entry.Issue, byKey[entry.Issue.Tree])
 		line = append(line, entry)
 	}
-	// A rule with one queue in arrival order (LineArrival) keeps each entry's part, which says what
-	// kind of work it is, and orders the whole line by each issue's arrival (arrivalOf), with no
-	// part ahead of another and no rank; a tie falls to the key, and the line carries each issue
-	// once, so the order is strict.
-	if order == LineArrival {
-		sort.Slice(line, func(i, j int) bool {
-			if a, b := arrivalOf(line[i].Issue), arrivalOf(line[j].Issue); !a.Equal(b) {
-				return a.Before(b)
-			}
-			return line[i].Issue.Key < line[j].Issue.Key
-		})
-	}
-	if banded {
-		sort.SliceStable(line, func(i, j int) bool { return line[i].Priority.band() < line[j].Priority.band() })
-	}
-	// places counts the entries met so far of each band and part, by band (1 to 5, Priority.band)
-	// and part (1 or 2, LinePart).
-	var places [6][3]int
+	sort.SliceStable(line, func(i, j int) bool { return line[i].Priority.band() < line[j].Priority.band() })
 	for i := range line {
-		band := line[i].Priority.band()
-		places[band][line[i].Part]++
-		line[i].PartPlace = places[band][line[i].Part]
+		line[i].PartPlace = 1
+		if i > 0 && line[i-1].Priority == line[i].Priority && line[i-1].Part == line[i].Part {
+			line[i].PartPlace = line[i-1].PartPlace + 1
+		}
 	}
 	return line, heldRows
 }

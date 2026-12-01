@@ -17,7 +17,7 @@ The line of each task ends with Legion's own retro and merging phases, which no 
 A run that takes no plan from an architect walks the project's default steps (`defaultRows`), for example where its owner gave none or where its experiment group takes none from its owner.
 The exception is a run with no plan rows at all, which walks today's line (`todaysWalk`).
 
-The admission line reads its choices from one slot rule value, `record.MainRule` (`record/slot_rule.go`): the phases that keep a slot (`KeepsSlotIn`), the waits that give a slot back, the order of the line, the start of a P0 issue outside the cap, the path of a conflicting head and the mode of admission by signals.
+The admission line reads its choices from one slot rule value, `record.MainRule` (`record/slot_rule.go`): the phases that keep a slot (`KeepsSlotIn`), whether a wait on a blocked_by link gives a slot back, the order of the line, the start of a P0 issue outside the cap and the mode of admission by signals.
 Every reader takes the rule from the pass, the engine or the projection that it was given (`workflow.Config.SlotRule`, `record.LineFacts.Rule`), and the zero value reads as `record.MainRule` (`SlotRule.OrMain`).
 The slots reading says what the slots in use are spent on (`record.SlotsReading`, assembled by `blockers.SlotsReading`).
 It counts each holder in the first of five states that holds for it, `working`, `stopped`, `person`, `issue` or `idle` (`record.HolderStateOf`), with the oldest time in each state.

@@ -74,11 +74,10 @@ func (b AdmissionBlock) MarshalJSON() ([]byte, error) {
 // refused here. The event's row is built and checked (NewOutboxRow) before the upsert runs, so a
 // block whose event would be refused is not written either, and once the upsert returns a row it
 // goes in through the insert every outbox row takes (Enqueue), due at the time the upsert returned,
-// the store's clock (stamp), the transaction's own now() for the daemon's own store. A pass that
-// leaves the block as it was runs the one statement. The row's issue column is project, the bare
-// Dispatch project key, so it runs on the project's one state lane (LaneState) as a StateChange
-// does (queueStateChange), and the commit trigger of migration 20261126163320_state_events gives
-// it its sequence and its time when tx commits.
+// the transaction's own now(). A pass that leaves the block as it was runs the one statement. The
+// row's issue column is project, the bare Dispatch project key, so it runs on the project's one
+// state lane (LaneState) as a StateChange does (queueStateChange), and the commit trigger of
+// migration 20261126163320_state_events gives it its sequence and its time when tx commits.
 func (s *Postgres) QueueAdmissionBlock(ctx context.Context, tx pgx.Tx, project string, block AdmissionBlock) (bool, error) {
 	state := s.state.Load()
 	if state == nil {
@@ -95,7 +94,7 @@ func (s *Postgres) QueueAdmissionBlock(ctx context.Context, tx pgx.Tx, project s
 	err = tx.QueryRow(ctx, `insert into state_admission_blocks as stored (project, block) values ($1, $2::jsonb)
 		on conflict (project) do update set block = excluded.block
 			where stored.block is distinct from excluded.block
-		returning coalesce($3::timestamptz, now())`, project, string(encoded), s.stamp()).Scan(&row.NextAt)
+		returning now()`, project, string(encoded)).Scan(&row.NextAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}

@@ -476,7 +476,6 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	for _, entry := range line {
 		parts[bandPart{entry.Priority, entry.Part}]++
 	}
-	banded := in.SlotRule.OrMain().PriorityFirst
 	for i, entry := range line {
 		key := entry.Issue.Key
 		holds := entry.Holds
@@ -507,18 +506,15 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			since := entry.Since
 			view.WaitingLine.Since = &since
 		}
-		// The sentence a person reads (waitingLineReasonUnder), rendered from the entry itself, the
+		// The sentence a person reads (waitingLineReason), rendered from the entry itself, the
 		// length of the part of its band it stands in and the length of that band's other part,
 		// which is what a member of the starting part waits behind. The render reads those and
-		// nothing else but whether the rule the state is read under bands the line by priority,
-		// so the words have one source and a test of them needs no database. Under a rule that
-		// does not, every entry carries NoPriority (record.LineEntry.Priority), so the counts above
-		// are of the whole part and the sentence names no priority.
+		// nothing else, so the words have one source and a test of them needs no database.
 		other := bandPart{entry.Priority, record.PartReturned}
 		if entry.Part == record.PartReturned {
 			other.part = record.PartStarting
 		}
-		view.WaitingLine.Reason = waitingLineReasonUnder(banded, entry, parts[standsIn], parts[other])
+		view.WaitingLine.Reason = waitingLineReason(entry, parts[standsIn], parts[other])
 		projected.Issues[key] = view
 	}
 	// What the slots in use are spent on: each holder counted by what it is doing, the two

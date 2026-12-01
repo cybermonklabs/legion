@@ -1610,11 +1610,9 @@ type ConflictRead struct {
 }
 
 // MergeForward is the daemon's ask that a role merge Base forward onto Head
-// (PullRequest.MergeForward). Role is the role asked: under the daemon's own rule the implementer
-// before merging, and the merger in merging (MergeForwardAsker, cybermonklabs/legion#4979), and
-// under another rule the role its conflict path asks (SlotRule.MergeForwardAsker); Asked reads it.
-// Phase is the phase the issue stood in when the daemon asked, and stays in. Why is the first of
-// R0's reasons that
+// (PullRequest.MergeForward). Role is the role asked: the implementer before merging, and the
+// merger in merging (MergeForwardAsker, cybermonklabs/legion#4979); Asked reads it. Phase is the phase
+// the issue stood in when the daemon asked, and stays in. Why is the first of R0's reasons that
 // held (dispatch://INFRA-4374 R0, ConflictWhy). AskedAt is when the ask was written. Landed is the
 // first new head that arrived after the ask, "" until one does; a stored key `reviewAsked` is read
 // as nothing. Earlier is every merge forward that landed
@@ -1699,12 +1697,10 @@ type ConflictNoticeState struct {
 type ConflictWhy string
 
 const (
-	// ConflictMergeNext: under the daemon's own rule, the issue stands in merging, or is held from
-	// it; a conflict where the merge comes next before merging - retro, or accepting where no step
-	// of the task follows the acceptance (classify.MergeComesNext) - waits for merging, where the
-	// merger merges the base forward (cybermonklabs/legion#4979). Under a rule whose conflict path
-	// acts at once past the review (SlotRule.ConflictWaitsForMerging false), the issue stands in
-	// accepting, retro or merging, or is held from one of them.
+	// ConflictMergeNext: the issue stands in merging, or is held from it. A conflict where the
+	// merge comes next before merging - retro, or accepting where no step of the task follows the
+	// acceptance (classify.MergeComesNext) - waits for merging, where the merger merges the base
+	// forward (cybermonklabs/legion#4979).
 	ConflictMergeNext ConflictWhy = "merge-next"
 	// ConflictRulesUnread: the daemon could not read the base branch's rules.
 	ConflictRulesUnread ConflictWhy = "base-rules-unread"
@@ -1716,12 +1712,10 @@ const (
 )
 
 // MergeForwardAsker is the role the daemon asks to merge the base forward while the issue stands
-// in at under its own rule (cybermonklabs/legion#4979): the merger in merging, where the merge is
-// its own work, and the implementer in every earlier phase where a merge forward stands
-// (classify.MergeForwardStands: implementing, or a phase after it on the task's line). The ask's
-// row goes to it (MergeForwardMessage), and the record's ask keeps it (MergeForward.Role). The
-// engine asks the role of the rule it runs (SlotRule.MergeForwardAsker), which is this one but
-// under a conflict path that asks the implementer past the review too.
+// in at (cybermonklabs/legion#4979): the merger in merging, where the merge is its own work, and
+// the implementer in every earlier phase where a merge forward stands (classify.MergeForwardStands:
+// implementing, or a phase after it on the task's line). The ask's row goes to it
+// (MergeForwardMessage), and the record's ask keeps it (MergeForward.Role).
 func MergeForwardAsker(at phase.Phase) claim.Role {
 	if at == phase.Merging {
 		return claim.RoleMerger
@@ -2861,11 +2855,6 @@ type Store interface {
 	// row the record does not hold is absent from the answer, which reads as the zero entry: a
 	// role no transition has ever handed work on.
 	PhaseEntries(ctx context.Context, tx pgx.Tx, issues []string) (map[PhaseRole]PhaseEntry, error)
-	// MergersReady is, of issues, the ones whose merger's phases row records the head it stands
-	// on (PhaseRow.HandoffCommit): the merger's ready mark (LineFacts.Ready), read in one
-	// statement for every issue a pass under a rule that gives the slot back there finds standing
-	// in merging (ReadLineFactsUnder), in no order. An issue with no merger's row is absent.
-	MergersReady(ctx context.Context, tx pgx.Tx, issues []string) ([]string, error)
 	PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) error
 	// PullRequest, PullRequestByBranch and PullRequestByNumber read one pull request whole, what it
 	// remembers of its settled heads with it, for a fact's handling that may write the record back
@@ -3768,8 +3757,7 @@ type RoleRun struct {
 // deleted.
 //
 // Age is now(), the start of the reading transaction, less created_at, both in the store's own
-// clock, which a store built with a clock (NewStoreWithClock) reads in place of now() for both.
-// A row a transaction that began later wrote reads a negative age, which is inside any
+// clock. A row a transaction that began later wrote reads a negative age, which is inside any
 // bound. It is read from created_at because a row the outbox runs again in place keeps it, where
 // next_at moves with every backoff. It is read in the store's clock because created_at is the
 // database's now() at the start of the transaction that wrote the row, and subtracting it from

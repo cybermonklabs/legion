@@ -23,39 +23,6 @@ func beforeP0() SlotRule {
 	return ruleWith("before-p0", func(rule *SlotRule) { rule.StartsNow = false })
 }
 
-// recordedRules is the slot rules three releases of the daemon ran, as values of the test's own:
-// legion-v20.42.5 moves a conflicting head back to implementing (ConflictMovesBack);
-// legion-v19.57.3 keeps a started issue's slot in every phase of the workflow until the merger's
-// ready mark, gives no slot back for a wait on another issue and moves a conflicting head back by
-// red checks (ConflictChecksRed); and legion-v22.14.1 asks the implementer to merge the base
-// forward in every phase (ConflictImplementerMergesForward). Each release came before the line's
-// band by priority, the wait that stops a started parent's phase and the acceptance an open child
-// holds, R10's start of a P0 outside the cap, the retro after a close and the conflict deferred for
-// the round, so each rule makes none of those choices.
-func recordedRules() []SlotRule {
-	before := func(rule *SlotRule) {
-		rule.PriorityFirst, rule.WaitStopsPhase, rule.OpenChildHoldsAcceptance = false, false, false
-		rule.StartsNow, rule.RetroAfterClose, rule.ConflictDefersForRound = false, false, false
-	}
-	return []SlotRule{
-		ruleWith("legion-v20.42.5", func(rule *SlotRule) {
-			rule.Commit, rule.Conflict = "958173da0ea4cd03290a1964edf9eb92e6685200", ConflictMovesBack
-			before(rule)
-		}),
-		ruleWith("legion-v19.57.3", func(rule *SlotRule) {
-			rule.Commit, rule.Conflict, rule.ReleaseAtReady = "9542c6fbbecd184ccee73523ab3defa39d6cf23a", ConflictChecksRed, true
-			rule.KeepsSlotIn = []phase.Phase{phase.Admitted, phase.AwaitingPerson, phase.Planning, phase.Implementing, phase.Testing,
-				phase.Reviewing, phase.Accepting, phase.Retro, phase.Merging, phase.Held}
-			rule.LinkWaitGivesBack, rule.ChildrenWaitGivesBack = false, false
-			before(rule)
-		}),
-		ruleWith("legion-v22.14.1", func(rule *SlotRule) {
-			rule.Commit, rule.Conflict = "bafd3618eb58722419c77f34174c1b77525c891b", ConflictImplementerMergesForward
-			before(rule)
-		}),
-	}
-}
-
 // An issue starts outside the cap only under a rule whose field says so (StartsNow), and only by
 // its own Dispatch priority: a P0 root's child with no priority of its own takes P0 for its place
 // in the line (PriorityOf) and still starts under the cap, and so does an issue at P1 or with no
@@ -109,7 +76,6 @@ func TestTheCapCountsTheHoldersBelowP0AndTheP0BoundTheRest(t *testing.T) {
 	}{
 		{MainRule, SlotHolders{Capped: 2, P0: 2}},
 		{beforeP0(), SlotHolders{Capped: 4}},
-		{recordedRules()[0], SlotHolders{Capped: 4}},
 	} {
 		if got := countedUnder(tc.rule, HoldersOf(issues, own)); got != tc.want {
 			t.Errorf("under the rule %q the holders count %+v, want %+v", tc.rule.Name, got, tc.want)
