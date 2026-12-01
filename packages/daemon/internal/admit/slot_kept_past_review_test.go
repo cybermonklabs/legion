@@ -288,3 +288,62 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 		heldWithNoSlot(t, pool, control)
 	})
 }
+
+// TestASendBackFromRetroOrMergingKeepsItsSlot applies a real approval and then sends the same
+// task back to implementing while another issue waits for the only slot. The implementer acts
+// from retro and the merger acts from merging: a BackwardMove belongs to the current phase's
+// role, and both moves are allowed while the pull request remains open. The engine handles the
+// move alone so the start must be claimable before any pass can grant another slot.
+func TestASendBackFromRetroOrMergingKeepsItsSlot(t *testing.T) {
+	for _, from := range []phase.Phase{phase.Retro, phase.Merging} {
+		t.Run(string(from), func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := pwAdmission(t, 1)
+			const approved, competitor = "LEGION-240", "LEGION-300"
+			kept := []record.Slot{reviewedRoot(t, pool, approved, 0)}
+			competing(t, pool, competitor)
+
+			approve(t, pool, admission, approved)
+			signOffForKeptSlot(t, pool, admission, approved)
+			if from == phase.Merging {
+				runStart(t, pool, approved)
+				completeKeptRetro(t, pool, admission, approved)
+			}
+			standsIn(t, pool, approved, from, "the approved task reached the phase it will be sent back from")
+			tick(t, pool, admission, "pass-before-send-back")
+			assertSlots(t, pool, kept)
+			onItsSlot(t, pool, approved, phase.RoleFor(from), "the start before the send-back uses the kept slot")
+			heldWithNoSlot(t, pool, competitor)
+			runStart(t, pool, approved)
+
+			sendBackKeptWork(t, pool, admission, approved, from)
+			assertSlots(t, pool, kept)
+			onItsSlot(t, pool, approved, claim.RoleImplementer, "the send-back starts before any new grant")
+			heldWithNoSlot(t, pool, competitor)
+
+			tick(t, pool, admission, "pass-after-send-back")
+			assertSlots(t, pool, kept)
+			onItsSlot(t, pool, approved, claim.RoleImplementer, "the pass leaves the implementation start claimable")
+			heldWithNoSlot(t, pool, competitor)
+			id, _ := keptWorkerStart(t, pool, approved, claim.RoleImplementer)
+			keptClaimsStartOf(t, pool, id, claim.RoleImplementer, phase.Implementing)
+		})
+	}
+}
+
+// completeKeptRetro moves a default task from retro to merging using the implementer's handoff.
+func completeKeptRetro(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string) {
+	t.Helper()
+	accepted(t, pool, "retro-complete-"+key, intake.HandoffComplete{Issue: key, Role: claim.RoleImplementer,
+		Generation: 1, Claim: claim.Token("claim-" + key), Commit: "head-42"}, admission.engine, admission)
+}
+
+// sendBackKeptWork applies the current worker's move to implementing with no admission pass.
+func sendBackKeptWork(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string, from phase.Phase) {
+	t.Helper()
+	role := phase.RoleFor(from)
+	entry := spPhaseRow(t, pool, key, role).Entry
+	accepted(t, pool, "sent-back-"+key, intake.BackwardMove{Issue: key, Requester: role,
+		To: phase.Implementing, Reason: "the change needs another implementation pass", PhaseEntry: entry}, admission.engine)
+	standsIn(t, pool, key, phase.Implementing, "the worker sent the task back to implementing")
+}
