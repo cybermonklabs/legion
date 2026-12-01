@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { graphNode } from "../../__tests__/graph-fixture";
+import { graphNode, referencedByPageAt } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
 import { primarySpec } from "../../api/issue-cache";
 import { issueQuery, userStateQuery } from "../../api/queries";
@@ -24,7 +24,6 @@ import type { BlockItemKind } from "../refs/block-reference";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import type { ReferencedByPage } from "../refs/referenced-by-pages";
-import { edgesBySource } from "../refs/referenced-by-sources";
 import { buildDispatchReference } from "../refs/routes";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { referencedByControlName } from "./details-names";
@@ -139,31 +138,11 @@ const READ: GraphReferences = {
   node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: REFERENCE }),
 };
 
-/** The page of `edges` from `offset` that `GET /api/v1/reference-rows` answers for CORE-1's list:
- *  its 20 rows, whether rows follow, and each source it holds rows of with the citing nodes of all
- *  of that source's rows. */
-function pageAt(edges: readonly GraphEdge[], offset: number): ReferencedByPage {
-  const items = edges.slice(offset, offset + 20);
-  const nodes = edgesBySource(edges);
-  return {
-    items,
-    limit: 20,
-    more: offset + 20 < edges.length,
-    node: READ.node,
-    offset,
-    sources: [...edgesBySource(items).keys()].map((key) => ({
-      key,
-      nodes: nodes.get(key)?.nodes.size ?? 0,
-    })),
-    total: null,
-  };
-}
-
-/** CORE-1's list of `edges` read a page at a time, each page answered from them (`pageAt`), and
- *  its count, `count`. */
+/** CORE-1's list of `edges` read a page at a time, each page answered from them, and its count,
+ *  `count`. */
 function answerPages(edges: readonly GraphEdge[], count: number) {
   const page = spyOn(api, "getReferencedByPage").mockImplementation(async ({ offset = 0 }) =>
-    pageAt(edges, offset)
+    referencedByPageAt(READ.node, edges, offset)
   );
   const counted = spyOn(api, "getReferencedByCount").mockResolvedValue({ count });
   return {
@@ -288,7 +267,7 @@ test("Details' Referenced by Retry pressed by keyboard after the list's first re
       "Details' Referenced by Retry left the focus on the page while it read"
     ).toHaveFocus();
     await act(async () => {
-      again.resolve(pageAt(READ.edges ?? [], 0));
+      again.resolve(referencedByPageAt(READ.node, READ.edges ?? []));
     });
     await waitFor(() =>
       expect(list.textContent).toContain(

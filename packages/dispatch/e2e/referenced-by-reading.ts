@@ -51,12 +51,13 @@ import { parseArgs } from "node:util";
 import type { ReferencedBySourceRead } from "@legion/contracts";
 
 import type { GraphEdge } from "../web/src/api/types";
-import { drawnKinds } from "../web/src/features/refs/referenced-by-kinds";
+import { drawnKinds, drawsEdge } from "../web/src/features/refs/referenced-by-kinds";
 import {
   citesFromIssueConversation,
   edgesBySource,
   sourceKey,
 } from "../web/src/features/refs/referenced-by-sources";
+import { median } from "./shard-split";
 
 /** The access log's message of a served request. Matched whole: the previous-shared-token
  *  warning's message starts with the same words. */
@@ -258,14 +259,9 @@ export interface Figures {
 export function figures(values: readonly number[]): Figures | undefined {
   if (values.length === 0) return undefined;
   const sorted = [...values].sort((a, b) => a - b);
-  const middle = Math.floor(sorted.length / 2);
-  const median =
-    sorted.length % 2 === 1
-      ? (sorted[middle] as number)
-      : ((sorted[middle - 1] as number) + (sorted[middle] as number)) / 2;
   return {
     max: sorted.at(-1) as number,
-    median,
+    median: median(sorted),
     p90: sorted[Math.ceil((9 * sorted.length) / 10) - 1] as number,
   };
 }
@@ -319,22 +315,17 @@ export function parseReferencesAnswer(body: unknown): GraphEdge[] {
 }
 
 const DRAWN = drawnKinds();
-const DRAWN_EDGE_KINDS = new Set(DRAWN.kinds);
-const DRAWN_NODE_KINDS = new Set(DRAWN.nodeKinds);
 
 /** The rows `surface` draws of the issue `issueKey`'s list from `edges`, today's whole answer, as
- *  `ReferencedBy.tsx` draws them: the edges whose kind and node kind it draws (`drawnKinds()`,
- *  which is `drawsEdge`'s sets), on `details` without those of the issue's own asks, comments and
- *  messages (`listedEdges` with `page`), source by source (`groupBySource`), each source in the
- *  place of its first edge. */
+ *  `ReferencedBy.tsx` draws them: the edges whose kind and node kind it draws (`drawsEdge`), on
+ *  `details` without those of the issue's own asks, comments and messages (`listedEdges` with
+ *  `page`), source by source (`groupBySource`), each source in the place of its first edge. */
 export function surfaceRows<E extends GraphEdge>(
   edges: readonly E[],
   issueKey: string,
   surface: Surface
 ): E[] {
-  const drawn = edges.filter(
-    (edge) => DRAWN_EDGE_KINDS.has(edge.kind) && DRAWN_NODE_KINDS.has(edge.node.kind)
-  );
+  const drawn = edges.filter(drawsEdge);
   const listed =
     surface === "details"
       ? drawn.filter((edge) => !citesFromIssueConversation(edge, issueKey))
@@ -410,6 +401,41 @@ interface Options {
   readonly logCommand: readonly string[];
 }
 
+/** Whether `key` is a Dispatch issue key as the scripts read one. */
+export function isIssueKey(key: string): boolean {
+  return /^[A-Z][A-Z0-9]*-[1-9][0-9]*$/.test(key);
+}
+
+/** Compact UTC timestamp for one run of a script, safe in document names and user agents. */
+export function runStamp(now = new Date()): string {
+  return now
+    .toISOString()
+    .replace(/[-:]/g, "")
+    .replace(/\.[0-9]+Z$/, "Z");
+}
+
+/** The refusal's error code from a response body, never the rest of the body, which can quote
+ *  what was read or written. */
+export function refusalCode(body: string): string | undefined {
+  return /"code"\s*:\s*"([A-Z_]+)"/.exec(body)?.[1];
+}
+
+/** Signs `login` in through a preview's development sign-in and answers the `dsession=` cookie. */
+export async function devSignInCookie(base: URL, login: string): Promise<string> {
+  const url = new URL("/auth/_dev/signin", base);
+  url.searchParams.set("login", login);
+  url.searchParams.set("next", "/");
+  const response = await fetch(url, { redirect: "manual" });
+  const cookie = response.headers
+    .getSetCookie()
+    .map((line) => line.split(";")[0] ?? "")
+    .find((pair) => pair.startsWith("dsession="));
+  if (response.status !== 302 || cookie === undefined) {
+    throw new Error(`the development sign-in of ${login} answered ${response.status}`);
+  }
+  return cookie;
+}
+
 function count(flag: string, raw: string | undefined, fallback: number, least: number): number {
   if (raw === undefined) return fallback;
   const value = Number(raw);
@@ -455,7 +481,7 @@ function parseOptions(argv: readonly string[]): Options | "help" {
     throw new UsageError(`${address} is no address`);
   }
   for (const key of keys) {
-    if (!/^[A-Z][A-Z0-9]*-[1-9][0-9]*$/.test(key)) throw new UsageError(`${key} is no issue key`);
+    if (!isIssueKey(key)) throw new UsageError(`${key} is no issue key`);
   }
   if (new Set(keys).size !== keys.length) throw new UsageError("name each issue once");
   if ((values.login === undefined) === (values["production-token"] !== true)) {
@@ -478,18 +504,7 @@ function parseOptions(argv: readonly string[]): Options | "help" {
  *  development sign-in, or this pod's token, which goes to `DISPATCH_URL`'s origin alone. */
 async function credentialHeaders(options: Options): Promise<Record<string, string>> {
   if (options.login !== undefined) {
-    const url = new URL("/auth/_dev/signin", options.base);
-    url.searchParams.set("login", options.login);
-    url.searchParams.set("next", "/");
-    const response = await fetch(url, { redirect: "manual" });
-    const cookie = response.headers
-      .getSetCookie()
-      .map((line) => line.split(";")[0] ?? "")
-      .find((pair) => pair.startsWith("dsession="));
-    if (response.status !== 302 || cookie === undefined) {
-      throw new Error(`the development sign-in of ${options.login} answered ${response.status}`);
-    }
-    return { Cookie: cookie };
+    return { Cookie: await devSignInCookie(options.base, options.login) };
   }
   const production = process.env.DISPATCH_URL ?? "";
   const tokenFile = process.env.DISPATCH_TOKEN_FILE ?? "";
@@ -635,7 +650,7 @@ async function send(
     const text = await response.text();
     if (response.status !== 200) {
       // The refusal's code, never the rest of its body, which can quote what was read.
-      const code = /"code"\s*:\s*"([A-Z_]+)"/.exec(text)?.[1];
+      const code = refusalCode(text);
       read.error =
         code === undefined ? `answered ${response.status}` : `answered ${response.status} ${code}`;
       return;
@@ -798,10 +813,7 @@ async function main(argv: readonly string[]): Promise<number> {
     );
     return 1;
   }
-  const run = new Date()
-    .toISOString()
-    .replace(/[-:]/g, "")
-    .replace(/\.[0-9]+Z$/, "Z");
+  const run = runStamp();
   // The longest user agent a read carries: the longest route and surface, and the widest number.
   const agentBytes = options.keys.flatMap((key) =>
     (["probe", 1 - options.warmups, options.reads] as const).map(

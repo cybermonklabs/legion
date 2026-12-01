@@ -4,8 +4,7 @@ import type { GraphEdgeKind } from "@legion/contracts";
 import { graphNode } from "../../__tests__/graph-fixture";
 import type { GraphEdge } from "../../api/types";
 import { compiledBlockSchema } from "../doc/schema";
-import { drawsEdge } from "./ReferencedBy";
-import { drawnKinds } from "./referenced-by-kinds";
+import { drawnKinds, drawsEdge } from "./referenced-by-kinds";
 
 /**
  * `drawnKinds()` is what a read of one page of an issue's Referenced by list names as its `kind`

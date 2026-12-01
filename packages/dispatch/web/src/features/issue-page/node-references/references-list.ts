@@ -1,7 +1,6 @@
 import type {
   CommentWithTrees,
   DisplayTree,
-  GraphEdge,
   GraphReferences,
   IssueAskRow,
   MessageWithTrees,
@@ -12,6 +11,7 @@ import { isBlockItemKind } from "../../refs/block-reference";
 import { listItemNumber } from "../../refs/markdown-engine";
 import { isPartyRoute } from "../../refs/party-references";
 import type { KnownReferences } from "../../refs/reference-names";
+import { blockItem } from "../../refs/referenced-by-sources";
 import type { DispatchReferenceRoute, PartyRoute } from "../../refs/routes";
 import { firstWordedBlock, wordsOf } from "../../refs/tree-fragment";
 import { drawnLine, firstLineOf } from "../first-line";
@@ -144,23 +144,6 @@ export function issueItemWords(reads: IssueItemReads): ReadonlyMap<string, strin
   return words;
 }
 
-/**
- * The ask, comment or message a graph node is a block of: its parent, for a block node naming
- * no document (`ask/<uuid>#b2`, `comment/<uuid>#b2`, `message/<uuid>#b1`); undefined for any
- * other node. The graph resolves a mention inside an item's words to that item's block
- * (`refs/item_block_nodes.go`), and hides the item's own mention whenever one of its blocks
- * holds the link, so this is how a comment that mentions the row reads as a comment and not as
- * a document (`features/refs/referenced-by-sources.ts`'s `blockItem`).
- */
-function blockItem(node: GraphEdge["node"]): NonNullable<GraphEdge["node"]["parent"]> | undefined {
-  return node.kind === "block" &&
-    node.document === undefined &&
-    node.parent !== null &&
-    isBlockItemKind(node.parent.kind)
-    ? node.parent
-    : undefined;
-}
-
 /** The own address of a citing block, by which the page's batched names read answers its words
  *  (`ReferenceTarget.text_tree`): a block of a document, or of a comment, a message or a question.
  *  Undefined for every other node, which that read gives no reading of: an issue, a document, a
@@ -185,7 +168,7 @@ export function citingBlockRefs(
   return edges.flatMap((edge) => {
     const ref = citingBlockRef(edge);
     const item = blockItem(edge.node);
-    return ref === undefined || (item !== undefined && itemWords.has(item.id)) ? [] : [ref];
+    return ref === undefined || (item != null && itemWords.has(item.id)) ? [] : [ref];
   });
 }
 

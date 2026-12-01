@@ -29,7 +29,11 @@ interface FixtureEdge {
 
 const fixture = JSON.parse(readFileSync(FIXTURE, "utf8")) as {
   readonly same_source: { readonly attached_to: FixtureEdge; readonly block: FixtureEdge };
-  readonly shapes: readonly { readonly edge: FixtureEdge; readonly shape: string }[];
+  readonly shapes: readonly {
+    readonly edge: FixtureEdge;
+    readonly key: string;
+    readonly shape: string;
+  }[];
 };
 
 /** `edge` as a read of what references the issue answers it, with the fields the fixture drops. */
@@ -37,30 +41,14 @@ function readEdge(edge: FixtureEdge): GraphEdge {
   return { direction: "in", source_seq: null, ...edge } as GraphEdge;
 }
 
-/** The key the server gives each shape's source: the citing node's document, else the ask,
- *  comment or message a block of one belongs to, else the node's own reference. */
-const SERVER_KEYS: Readonly<Record<string, string>> = {
-  "attached_to|artifact|issue|-|issue": "dispatch://ACME-481/artifact/doc-1",
-  "blocked_by|issue|issue|-|issue": "dispatch://ACME-673",
-  "child_of|issue|issue|-|issue": "dispatch://ACME-6779",
-  "mentions|block|artifact|doc|issue": "dispatch://ACME-6776/artifact/verification-md",
-  "mentions|block|artifact|doc|project": "dispatch://ACME/artifact/doc-2",
-  "mentions|block|ask|-|issue": "dispatch://ACME-1196/ask/39adf780-d65a-42ed-a550-5800ff1ea8db",
-  "mentions|block|comment|-|issue":
-    "dispatch://ACME-481/comment/a3f7e8c2-e13a-4bfe-b93c-0031b61ab205",
-  "mentions|block|comment|-|project":
-    "dispatch://ACME/artifact/doc-3/comment/b55d46a9-e485-456f-8213-e525043d8341",
-  "mentions|block|message|-|issue":
-    "dispatch://ACME-3369/message/e9e1f350-77aa-480d-a309-c119bfc7649e",
-};
-
 /** The document attached to the issue, which a block of it also cites: one source. */
 const ATTACHED = "dispatch://ACME-481/artifact/plan-md";
 
 test("each shape of link the issue's read holds keys its source as the server keys it", () => {
+  expect(fixture.shapes.length).toBeGreaterThan(0);
   expect(
     Object.fromEntries(fixture.shapes.map(({ edge, shape }) => [shape, sourceKey(readEdge(edge))]))
-  ).toEqual(SERVER_KEYS);
+  ).toEqual(Object.fromEntries(fixture.shapes.map(({ key, shape }) => [shape, key])));
 });
 
 test("the document attached to the issue and a block of it that cites the issue are one source, linked to the document", () => {

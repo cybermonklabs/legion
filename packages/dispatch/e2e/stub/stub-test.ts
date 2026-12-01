@@ -60,7 +60,7 @@ const replayedRoutes = /\/(api\/v1\/|api\/github\/|auth\/whoami)/;
  *  recorded from, so every stubbed row would be told to reload the moment the SPA is rebuilt -
  *  which is every pull request that touches `web/src`. The entry this answers with is the one
  *  the page itself loaded, so the comparison finds no change and no notice is offered. */
-async function answerTheBuildPoll(page: Page): Promise<void> {
+export async function answerTheBuildPoll(page: Page): Promise<void> {
   await page.route("**/api/v1/dashboard/builds", async (route) => {
     const entry = await page.evaluate(() => {
       const script = document.querySelector<HTMLScriptElement>('script[src^="/assets/"]');

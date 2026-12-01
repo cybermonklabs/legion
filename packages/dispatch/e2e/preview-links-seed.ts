@@ -39,15 +39,23 @@
 import { parseArgs } from "node:util";
 
 import type { GraphEdge } from "../web/src/api/types";
+import { type BlockItemKind, isBlockItemKind } from "../web/src/features/refs/block-reference";
 import { edgesBySource } from "../web/src/features/refs/referenced-by-sources";
+import { issueProject } from "../web/src/lib/issue-key";
 import { compareTimestamps } from "../web/src/lib/timestamps";
-import { parseReferencesAnswer } from "./referenced-by-reading";
+import {
+  devSignInCookie,
+  isIssueKey,
+  parseReferencesAnswer,
+  refusalCode,
+  runStamp,
+} from "./referenced-by-reading";
 
 /** Links by source kind, then by source project. */
 export type LinkCounts = Record<string, Record<string, number>>;
 
 /** The kind of the block a link from a block of an ask, a comment or a message is. */
-const ITEM_BLOCK_KINDS: Record<string, string> = {
+const ITEM_BLOCK_KINDS: Record<BlockItemKind, string> = {
   ask: "ask part",
   comment: "comment block",
   message: "message block",
@@ -61,15 +69,17 @@ function linkSourceKind(edge: GraphEdge): string {
   if (kind === "blocked_by" && node.kind === "issue") return "blocker";
   if (kind === "mentions" && node.kind === "block") {
     if (node.document !== undefined) return "document block";
-    const item = ITEM_BLOCK_KINDS[node.parent?.kind ?? ""];
-    if (item !== undefined) return item;
+    if (isBlockItemKind(node.parent?.kind)) return ITEM_BLOCK_KINDS[node.parent.kind];
   }
   return `${kind} from ${node.kind}`;
 }
 
 /** The project of the node `edge` is a link from. */
 function linkProject(edge: GraphEdge): string {
-  return edge.node.project ?? edge.node.issue_key?.split("-")[0] ?? "-";
+  return (
+    edge.node.project ??
+    (edge.node.issue_key === undefined ? "-" : issueProject(edge.node.issue_key))
+  );
 }
 
 /** How many of `edges` are of each source kind and project. */
@@ -179,8 +189,9 @@ const WRITTEN_KINDS = new Set([
 /** An ask's options at most (`maxAskOptions`), so an ask holds its question and as many parts. */
 const ASK_OPTIONS = 8;
 
-/** The paragraphs of one comment or message at most: each is about 40 characters, far under the
- *  server's 32,000 of a body. */
+/** The paragraphs of one comment or message at most: each is about 40 UTF-16 code units, far
+ *  under the server's 32,000 units per block and 32,768 blocks of a body (32,000 is an event's
+ *  text limit, not a comment or message body's). */
 const BODY_PARAGRAPHS = 400;
 
 /** Every count of `production` the preview's count (`after`) is below. */
@@ -245,7 +256,7 @@ function parseOptions(argv: readonly string[]): Options | "help" {
     throw new UsageError(`${address} is no address`);
   }
   for (const key of keys) {
-    if (!/^[A-Z][A-Z0-9]*-[1-9][0-9]*$/.test(key)) throw new UsageError(`${key} is no issue key`);
+    if (!isIssueKey(key)) throw new UsageError(`${key} is no issue key`);
   }
   if (new Set(keys).size !== keys.length) throw new UsageError("name each issue once");
   if (values.login === undefined || values.login === "")
@@ -297,18 +308,7 @@ class Preview {
   ) {}
 
   static async signIn(base: URL, login: string): Promise<Preview> {
-    const url = new URL("/auth/_dev/signin", base);
-    url.searchParams.set("login", login);
-    url.searchParams.set("next", "/");
-    const response = await fetch(url, { redirect: "manual" });
-    const cookie = response.headers
-      .getSetCookie()
-      .map((line) => line.split(";")[0] ?? "")
-      .find((pair) => pair.startsWith("dsession="));
-    if (response.status !== 302 || cookie === undefined) {
-      throw new Error(`the preview's development sign-in of ${login} answered ${response.status}`);
-    }
-    return new Preview(base, cookie);
+    return new Preview(base, await devSignInCookie(base, login));
   }
 
   async send(method: string, path: string, body?: object): Promise<unknown> {
@@ -324,7 +324,7 @@ class Preview {
     });
     const text = await response.text();
     if (!response.ok) {
-      const code = /"code"\s*:\s*"([A-Z_]+)"/.exec(text)?.[1] ?? "";
+      const code = refusalCode(text) ?? "";
       throw new Refused(
         `${method} /api/v1/${path.split("?")[0]}: ${response.status} ${code}`.trimEnd()
       );
@@ -417,7 +417,8 @@ async function writePlan(
   const projectOf = async (project: string) => {
     if (projects.has(project)) return;
     const answer = await preview.send("GET", "projects");
-    const list = Array.isArray(answer) ? answer : madeList(answer);
+    if (!Array.isArray(answer)) throw new Error("the preview's project list holds no projects");
+    const list = answer;
     if (
       !list.some(
         (row) => typeof row === "object" && row !== null && "key" in row && row.key === project
@@ -480,7 +481,10 @@ async function writePlan(
         }
       } else if (blocks > 0) {
         const where = await on();
-        note(where, await document(where, blocks), { "document block": blocks });
+        note(where, await document(where, blocks), {
+          ...(where === key ? { "attached document": 1 } : {}),
+          "document block": blocks,
+        });
       }
       for (const [kind, path] of [
         ["comment block", "comments"],
@@ -541,16 +545,6 @@ async function writePlan(
   return seeding;
 }
 
-/** The list a `GET /api/v1/projects` answer that is no bare list holds in `projects`. */
-function madeList(answer: unknown): unknown[] {
-  const list =
-    typeof answer === "object" && answer !== null && "projects" in answer
-      ? answer.projects
-      : undefined;
-  if (!Array.isArray(list)) throw new Error("the preview's project list holds no projects");
-  return list;
-}
-
 async function main(argv: readonly string[]): Promise<number> {
   let options: Options;
   let production: Production;
@@ -573,10 +567,7 @@ async function main(argv: readonly string[]): Promise<number> {
     return 1;
   }
   const started = Date.now();
-  const run = new Date()
-    .toISOString()
-    .replace(/[-:]/g, "")
-    .replace(/\.[0-9]+Z$/, "Z");
+  const run = runStamp();
   const issues: Record<string, { production: LinkCounts; before: LinkCounts; seeding: Seeding }> =
     {};
   for (const key of options.keys) {

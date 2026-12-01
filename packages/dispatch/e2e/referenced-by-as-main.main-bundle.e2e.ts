@@ -28,28 +28,27 @@ import {
   createProject,
   sessionCookie,
 } from "./api";
-import { openIssueDetails } from "./issue-details";
-import { gotoIssue, openDetails, viewportAt } from "./issue-page";
+import { conversationThreadScope } from "./editor";
+import { viewportAt } from "./issue-page";
 import { blockNode } from "./issue-page-g";
-import { marginSection } from "./issue-page-h";
 import { primarySpec, rowFacts } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { Supervisor } from "./local-instance-support";
 import { conversationTurn } from "./reference-surfaces";
 import {
   COUNT_ROUTE,
-  LIST_PANELS,
   LIST_SHOW_MORE,
-  type ListSurface,
+  openList,
   PAGE_ROUTE,
   PAGE_ROWS,
   READERS,
-  type ReferencedBySeed,
   seedReferencedBy,
   surfaceRows,
   wholeList,
+  widthOf,
 } from "./referenced-by-seed";
 import { settledValue } from "./settled";
+import { answerTheBuildPoll } from "./stub/stub-test";
 import {
   type Browser,
   type BrowserContext,
@@ -136,23 +135,6 @@ interface BothBundles {
   readonly close: () => Promise<void>;
 }
 
-/** Answers `GET /api/v1/dashboard/builds` on `main`'s page from the build it loaded, as the
- *  stubbed layer answers it (e2e/stub/stub-test.ts's `answerTheBuildPoll`): the server names this
- *  tree's build as the one live, so `main`'s page would otherwise offer the reader a reload, a
- *  notice over the foot of the page that a phone's rows press through. */
-async function answerTheBuildPoll(page: Page): Promise<void> {
-  await page.route("**/api/v1/dashboard/builds", async (route) => {
-    const entry = await page.evaluate(() => {
-      const script = document.querySelector<HTMLScriptElement>('script[src^="/assets/"]');
-      return script === null ? "" : new URL(script.src).pathname;
-    });
-    await route.fulfill({
-      body: JSON.stringify({ live: [entry], serving: entry }),
-      contentType: "application/json",
-    });
-  });
-}
-
 /** Opens both dashboards as `login` at the project's width, on the new issue page where
  *  `newPage` is true and on today's otherwise. */
 async function bothBundles(
@@ -173,7 +155,7 @@ async function bothBundles(
       await withIssuePage(head, login);
       await withIssuePage(atMain, login);
     }
-    const viewport = viewportAt(testInfo.project.name === "iphone" ? 390 : 1440);
+    const viewport = viewportAt(widthOf(testInfo));
     const headPage = await head.newPage();
     const mainPage = await atMain.newPage();
     await headPage.setViewportSize(viewport);
@@ -303,28 +285,6 @@ function watchReferenceReads(page: Page): { readonly whole: string[]; readonly p
     if (url.pathname === PAGE_ROUTE || url.pathname === COUNT_ROUTE) reads.paged.push(url.href);
   });
   return reads;
-}
-
-/** Opens `surface`'s list of `seeded` on `page`: today's header's Details, or the new page's, and
- *  answers its panel. */
-async function openList(
-  page: Page,
-  seeded: ReferencedBySeed,
-  surface: ListSurface
-): Promise<Locator> {
-  const name = new RegExp(`^${PROPERTY_LABELS.referenced_by}`, "u");
-  if (surface === "header") {
-    await page.goto(`/issues/${seeded.issue}`);
-    await openIssueDetails(page);
-    await page.getByTestId("issue-header").getByRole("button", { name }).click();
-  } else {
-    await gotoIssue(page, `/issues/${seeded.issue}`);
-    await openDetails(page);
-    await marginSection(page, "references").getByRole("button", { name }).click();
-  }
-  const panel = page.locator(LIST_PANELS[surface]);
-  await expect(panel, `${surface} opened no Referenced by`).toBeVisible();
-  return panel;
 }
 
 // SLOW(>=2s): fifty links written through the API, then for each of two readers today's issue
@@ -486,7 +446,7 @@ interface OtherSurface {
   readonly open: (page: Page) => Promise<() => Promise<unknown>>;
 }
 
-function otherSurfaces(seeded: OtherLists): readonly OtherSurface[] {
+function otherSurfaces(seeded: OtherLists, project: string): readonly OtherSurface[] {
   const short = seeded.ask.slice(0, SHORT_ID);
   const panelOf = (scope: Locator | Page) => scope.getByRole("region", { name: "Referenced by" });
   return [
@@ -556,12 +516,12 @@ function otherSurfaces(seeded: OtherLists): readonly OtherSurface[] {
         await page.goto(`/issues/${seeded.citing}/comments/${seeded.comment}`);
         // The phone layout opens a comment's address in the full-screen Thread dialog, which
         // draws the turn again over the page's own copy, so the reader's link is the dialog's
-        // there and the turn's above the phone breakpoint (as conversationThreadScope in
-        // e2e/editor.ts says of a thread). This row runs at 390 px and at 1440 px.
-        const holder =
-          page.viewportSize()?.width === 390
-            ? page.getByRole("dialog", { name: "Thread" })
-            : conversationTurn(page, "comment", seeded.comment);
+        // there and the turn's above the phone breakpoint.
+        const holder = conversationThreadScope(
+          page,
+          project,
+          conversationTurn(page, "comment", seeded.comment)
+        );
         const link = holder.locator('a[data-dispatch-ref$="#b-r-cited"]').first();
         await expect(link).toBeVisible();
         await expect(link).not.toContainText("dispatch://");
@@ -601,7 +561,7 @@ test("the focused node's, an ask's, a document's and a block's lists, a block's 
   test.setTimeout(300_000);
   const seeded = await seedOtherLists();
   for (const login of READERS) {
-    for (const surface of otherSurfaces(seeded)) {
+    for (const surface of otherSurfaces(seeded, testInfo.project.name)) {
       const what = `${surface.name} as ${login}`;
       const both = await bothBundles(browser, mainBundle, login, testInfo, surface.newPage);
       try {

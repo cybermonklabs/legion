@@ -4,7 +4,7 @@ import { render, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { graphNode } from "../../__tests__/graph-fixture";
+import { graphNode, referencedByPageAt } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
 import type { Artifact } from "../../api/types";
 import { specArtifact } from "../margin/margin-fixture";
@@ -173,15 +173,12 @@ test.each(BESIDE)(
 test("with no drawer, a focus past 30 s reads Referenced by's list again", async () => {
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   // An issue's list is read a page at a time: its first page, which holds every row of it.
-  const getReferencedByPage = spyOn(api, "getReferencedByPage").mockResolvedValue({
-    items: [],
-    limit: 20,
-    more: false,
-    node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
-    offset: 0,
-    sources: [],
-    total: null,
-  });
+  const getReferencedByPage = spyOn(api, "getReferencedByPage").mockResolvedValue(
+    referencedByPageAt(
+      graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
+      []
+    )
+  );
   restore = () => getReferencedByPage.mockRestore();
   const client = appClient();
   const view = render(

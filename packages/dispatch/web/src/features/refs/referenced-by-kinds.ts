@@ -1,10 +1,10 @@
 import type { GraphEdge } from "../../api/types";
 import { compiledBlockSchema } from "../doc/schema";
 
-/** What a list of what references a node draws (`drawsEdge`, `ReferencedBy.tsx`): the citing
- *  node kinds it knows, each with its label, and the edge kinds it knows. A module of its own,
- *  importing only the manifest the page was built with, so a script run by Bun reads the same
- *  sets with no React (`e2e/referenced-by-reading.ts`). */
+/** What a list of what references a node draws (`drawsEdge`): the citing node kinds it knows,
+ *  each with its label, and the edge kinds it knows. A module of its own, importing only the
+ *  manifest the page was built with, so a script run by Bun reads the same sets and runs the same
+ *  predicate with no React (`e2e/referenced-by-reading.ts`). */
 
 /** The label of each citing node kind a list draws; a node of any other kind is no row. */
 export const NODE_LABELS: Record<GraphEdge["node"]["kind"], string> = {
@@ -54,6 +54,17 @@ export const MANIFEST_EDGE_KINDS = new Set(
       .map(([name]) => name)
   )
 );
+
+/** Whether a list of what references a node draws `edge`. During a release a newer Dispatch can
+ *  answer with an edge kind, or a node kind at the other end, that this page does not know; every
+ *  such list - `ReferencedBy.tsx`, and a focused row's in Details (`NodeReferences.tsx`) - leaves
+ *  that edge out rather than draw it under another edge's label. */
+export function drawsEdge(edge: GraphEdge): boolean {
+  return (
+    (Object.hasOwn(RENDERED_EDGE_KINDS, edge.kind) || MANIFEST_EDGE_KINDS.has(edge.kind)) &&
+    Object.hasOwn(NODE_LABELS, edge.node.kind)
+  );
+}
 
 /** The edge kinds and the citing node kinds of every edge `drawsEdge` draws, each sorted and
  *  named once. A read of one page of an issue's Referenced by list names them as its `kind` and

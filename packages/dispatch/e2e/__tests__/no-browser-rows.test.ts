@@ -55,9 +55,12 @@ const clockListing = retained(
   listing(import.meta.url, "e2e/playwright.config.ts", {}, projectArguments(clockProjectNames))
 );
 const mainBundleListing = retained(
-  listing(import.meta.url, "e2e/playwright.config.ts", {
-    DISPATCH_E2E_MAIN_WEB_DIST: "/no/main/web/dist/is/read/by/a/listing",
-  })
+  listing(
+    import.meta.url,
+    "e2e/playwright.config.ts",
+    { DISPATCH_E2E_MAIN_WEB_DIST: "/no/main/web/dist/is/read/by/a/listing" },
+    [String.raw`\.main-bundle\.e2e\.ts$`]
+  )
 );
 
 const scannedFiles = specFiles(e2eDirectory);
@@ -145,13 +148,21 @@ test(
     const clockFiles = filesOf(clock);
     const mainBundleFiles = filesOf(mainBundle);
 
+    const otherFiles = new Set([
+      ...plainFiles,
+      ...multiprocessFiles,
+      ...signInFiles,
+      ...clockFiles,
+    ]);
+    const mainBundleOnlyFiles = mainBundleFiles.filter((file) => !otherFiles.has(file));
+
     // A listing that collected nothing would leave the union to the other four and hide that
     // this run reads a different suite from the one Playwright runs.
     expect(plainFiles.length).toBeGreaterThan(0);
     expect(multiprocessFiles.length).toBeGreaterThan(0);
     expect(signInFiles.length).toBeGreaterThan(0);
     expect(clockFiles.length).toBeGreaterThan(0);
-    expect(mainBundleFiles.length).toBeGreaterThan(0);
+    expect(mainBundleOnlyFiles.length).toBeGreaterThan(0);
 
     const listed = [
       ...new Set([

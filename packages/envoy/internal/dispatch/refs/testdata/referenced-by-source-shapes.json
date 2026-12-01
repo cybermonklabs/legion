@@ -3,6 +3,7 @@
     {
       "shape": "attached_to|artifact|issue|-|issue",
       "to": "dispatch://ACME-481",
+      "key": "dispatch://ACME-481/artifact/doc-1",
       "edge": {
         "kind": "attached_to",
         "created_at": "2026-11-30T09:55:54.31058Z",
@@ -23,6 +24,7 @@
     {
       "shape": "blocked_by|issue|issue|-|issue",
       "to": "dispatch://ACME-481",
+      "key": "dispatch://ACME-673",
       "edge": {
         "kind": "blocked_by",
         "created_at": "2026-10-27T21:34:23.840722Z",
@@ -43,6 +45,7 @@
     {
       "shape": "child_of|issue|issue|-|issue",
       "to": "dispatch://ACME-481",
+      "key": "dispatch://ACME-6779",
       "edge": {
         "kind": "child_of",
         "created_at": "2026-11-30T08:40:09.600933Z",
@@ -63,6 +66,7 @@
     {
       "shape": "mentions|block|artifact|doc|issue",
       "to": "dispatch://ACME-481",
+      "key": "dispatch://ACME-6776/artifact/verification-md",
       "edge": {
         "kind": "mentions",
         "created_at": "2026-11-30T13:49:15.978853Z",
@@ -85,6 +89,7 @@
     {
       "shape": "mentions|block|artifact|doc|project",
       "to": "dispatch://ACME-481",
+      "key": "dispatch://ACME/artifact/doc-2",
       "edge": {
         "kind": "mentions",
         "created_at": "2026-11-30T00:43:13.509206Z",
@@ -106,6 +111,7 @@
     {
       "shape": "mentions|block|ask|-|issue",
       "to": "dispatch://ACME-481",
+      "key": "dispatch://ACME-1196/ask/39adf780-d65a-42ed-a550-5800ff1ea8db",
       "edge": {
         "kind": "mentions",
         "created_at": "2026-11-30T13:01:36.675426Z",
@@ -127,6 +133,7 @@
     {
       "shape": "mentions|block|comment|-|issue",
       "to": "dispatch://ACME-481",
+      "key": "dispatch://ACME-481/comment/a3f7e8c2-e13a-4bfe-b93c-0031b61ab205",
       "edge": {
         "kind": "mentions",
         "created_at": "2026-11-30T14:00:37.955646Z",
@@ -148,6 +155,7 @@
     {
       "shape": "mentions|block|comment|-|project",
       "to": "dispatch://ACME-481",
+      "key": "dispatch://ACME/artifact/doc-3/comment/b55d46a9-e485-456f-8213-e525043d8341",
       "edge": {
         "kind": "mentions",
         "created_at": "2026-11-25T14:15:52.769804Z",
@@ -168,6 +176,7 @@
     {
       "shape": "mentions|block|message|-|issue",
       "to": "dispatch://ACME-481",
+      "key": "dispatch://ACME-3369/message/e9e1f350-77aa-480d-a309-c119bfc7649e",
       "edge": {
         "kind": "mentions",
         "created_at": "2026-11-30T09:10:40.137677Z",

@@ -24,7 +24,7 @@ import { holdNotifications } from "../../__tests__/commits";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
-import { graphNode } from "../../__tests__/graph-fixture";
+import { graphNode, referencedByPageAt } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerIssuePatches } from "../../__tests__/send-answers";
@@ -66,8 +66,6 @@ import {
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import { ReferenceNamesProvider } from "../refs/reference-names";
-import type { ReferencedByPage } from "../refs/referenced-by-pages";
-import { edgesBySource } from "../refs/referenced-by-sources";
 import { buildDispatchReference, buildIssuePath } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
@@ -164,27 +162,12 @@ const OTHER_WAITER_REFERENCES: GraphReferences = {
   edges: [waitingEdge("CORE-6", "Write the notes")],
 };
 
-/** `read` as the one page of CORE-1's Referenced by list that `GET /api/v1/reference-rows`
- *  answers: its edges, each source with the citing nodes of its rows, and no page after it. */
-function referencedByPageOf(read: GraphReferences): ReferencedByPage {
-  const edges = read.edges ?? [];
-  return {
-    items: edges,
-    limit: 20,
-    more: false,
-    node: read.node,
-    offset: 0,
-    sources: [...edgesBySource(edges)].map(([key, { nodes }]) => ({ key, nodes: nodes.size })),
-    total: null,
-  };
-}
-
 /** Referenced by's two reads of CORE-1's list on the new page, each answered by what `read`
  *  answers as it is sent: its first page holds `read`'s edges, and its count is how many they
  *  are. */
 function answerReferencedBy(read: () => Promise<GraphReferences>) {
   const page = spyOn(api, "getReferencedByPage").mockImplementation(() =>
-    read().then(referencedByPageOf)
+    read().then((answer) => referencedByPageAt(answer.node, answer.edges ?? []))
   );
   const count = spyOn(api, "getReferencedByCount").mockImplementation(() =>
     read().then((answer) => ({ count: answer.edges?.length ?? 0 }))
@@ -2964,15 +2947,10 @@ test("Referenced by's control is in the page's ink, opens the list and reads the
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({ ...issue, referenced_by_count: 3 });
-  const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
-  const nothing = {
-    edges: [],
-    node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
-  };
   // Blocks reads one kind of what references the issue; the list reads its first page and its
   // count.
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue(nothing);
-  const lists = answerReferencedBy(async () => nothing);
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
+  const lists = answerReferencedBy(async () => NOTHING_REFERENCES);
   const { unmount } = renderDetails(undefined, OPEN_DRAWER);
 
   try {
@@ -3462,12 +3440,8 @@ test("closing References or Details takes an open Referenced by list, and its re
   const { getIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({ ...issue, referenced_by_count: 3 });
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
-  const nothing = {
-    edges: [],
-    node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
-  };
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue(nothing);
-  const lists = answerReferencedBy(async () => nothing);
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
+  const lists = answerReferencedBy(async () => NOTHING_REFERENCES);
   const { queryClient, redraw, unmount } = renderDetails(undefined, OPEN_DRAWER);
   // What reads the list's pages (`ReferencedBy`'s `referencedByPagesQuery`).
   const listReaders = () =>
@@ -3538,10 +3512,7 @@ test("in Details, a window focus past 30 s reads no blocker's title, Blocks, Blo
     edges: options?.kind === "blocked_by" ? [waitingEdge("CORE-12", "Wire the release")] : [],
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
   }));
-  const lists = answerReferencedBy(async () => ({
-    edges: [],
-    node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
-  }));
+  const lists = answerReferencedBy(async () => NOTHING_REFERENCES);
   // The Referenced by list's reads: its pages and its count.
   const listReads = () => lists.page.mock.calls.length + lists.count.mock.calls.length;
   const client = appClient();

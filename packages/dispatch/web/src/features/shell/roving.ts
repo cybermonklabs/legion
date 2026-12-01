@@ -60,3 +60,24 @@ export function roveFocus(
       : Math.max(0, Math.min(reachable.length - 1, at + delta));
   reachable[next]?.focus();
 }
+
+/** The controls of an entry a press of Show more can move the focus to, and of the history a
+ *  focus can be handed to (`IssueHistory.tsx`). */
+export const ENTRY_CONTROLS = "a[href], button:not(:disabled)";
+
+/** Moves the focus to `entry`, the first entry a press of Show more drew: to its first link or
+ *  button, and where it holds none, a label or a step's run, to the entry itself, which then
+ *  takes a focus moved to it and stays out of the tab order (`tabindex` -1), as a heading of
+ *  Details the focus is handed to does. */
+export function focusEntry(entry: Element | null | undefined): void {
+  if (!(entry instanceof HTMLElement)) return;
+  const control = entry.matches(ENTRY_CONTROLS)
+    ? entry
+    : entry.querySelector<HTMLElement>(ENTRY_CONTROLS);
+  if (control !== null) {
+    control.focus();
+    return;
+  }
+  if (!entry.hasAttribute("tabindex")) entry.setAttribute("tabindex", "-1");
+  entry.focus();
+}

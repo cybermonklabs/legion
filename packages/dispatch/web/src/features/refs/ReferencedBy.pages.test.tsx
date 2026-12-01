@@ -5,7 +5,8 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { graphNode } from "../../__tests__/graph-fixture";
+import { precedes } from "../../__tests__/document-order";
+import { graphNode, referencedByPageAt } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { refreshQueries, trackQueryFetches } from "../../api/query-refresh";
@@ -18,7 +19,6 @@ import { warmMarkdownRenderer } from "./markdown-engine";
 import { ReferencedBy } from "./ReferencedBy";
 import { drawnKinds } from "./referenced-by-kinds";
 import type { ReferencedByCount as Count, ReferencedByPage as Page } from "./referenced-by-pages";
-import { edgesBySource } from "./referenced-by-sources";
 
 // The state table of an issue's Referenced by list read a page at a time, in its two forms: the
 // new page's Details (`page`, with Details' Show more, `useListPages`), and today's header (its own
@@ -89,25 +89,6 @@ const comments = (from: number, to: number) =>
 /** The issue's list of 45 rows: three pages, the last of 5. */
 const LIST = comments(1, 45);
 
-/** The page of `rows` from `offset` that the server answers: its 20 rows, whether rows follow,
- *  and each source it holds rows of, with the citing nodes of all of that source's rows. */
-function pageAt(rows: readonly GraphEdge[], offset: number): Page {
-  const items = rows.slice(offset, offset + 20);
-  const nodes = edgesBySource(rows);
-  return {
-    items,
-    limit: 20,
-    more: offset + 20 < rows.length,
-    node: ISSUE,
-    offset,
-    sources: [...edgesBySource(items).keys()].map((key) => ({
-      key,
-      nodes: nodes.get(key)?.nodes.size ?? 0,
-    })),
-    total: null,
-  };
-}
-
 /** A read the case holds: its answer, and how the case answers or fails it. */
 interface Held<T> {
   readonly promise: Promise<T>;
@@ -154,7 +135,7 @@ function stubReads(rows: readonly GraphEdge[] = LIST): Reads {
       const offset = query.offset ?? 0;
       const held = heldPages.get(offset);
       heldPages.delete(offset);
-      return held?.promise ?? Promise.resolve(pageAt(reads.rows, offset));
+      return held?.promise ?? Promise.resolve(referencedByPageAt(ISSUE, reads.rows, offset));
     }),
     restore: () => {
       reads.page.mockRestore();
@@ -298,7 +279,7 @@ for (const form of FORMS) {
         : []
     );
 
-    await act(async () => first.resolve(pageAt(LIST, 0)));
+    await act(async () => first.resolve(referencedByPageAt(ISSUE, LIST, 0)));
     await waitFor(() => expect(rows()).toHaveLength(20));
     expect(within(panel()).queryByText("Loading references…")).toBeNull();
     expect(rowWords().slice(0, 2)).toEqual(["Comment 1", "Comment 2"]);
@@ -341,8 +322,8 @@ test("the new page's Details: a count that answers before the first page names t
   await waitFor(() => expect(client.getQueryData<Count>(COUNT_KEY)).toEqual({ count: 45 }));
   expect(rows()).toHaveLength(0);
   expect(control(DETAILS)).toBeNull();
-  await act(async () => first.resolve(pageAt(LIST, 0)));
-  expect(rows()).toHaveLength(20);
+  await act(async () => first.resolve(referencedByPageAt(ISSUE, LIST, 0)));
+  await waitFor(() => expect(rows()).toHaveLength(20));
   expect(controlOf(DETAILS).textContent).toBe(showMoreName(25));
 });
 
@@ -370,7 +351,7 @@ for (const form of FORMS) {
     const client = newClient();
     client.setQueryData(pagesKey(form), {
       pageParams: [0, 20],
-      pages: [pageAt(LIST, 0), pageAt(LIST, 20)],
+      pages: [referencedByPageAt(ISSUE, LIST, 0), referencedByPageAt(ISSUE, LIST, 20)],
     });
     openList(form, reads, client);
 
@@ -397,7 +378,7 @@ for (const form of FORMS) {
     await waitFor(() => expect(reads.offsets()).toEqual([0, 20]));
     expect(rows()).toHaveLength(20);
 
-    await act(async () => second.resolve(pageAt(LIST, 20)));
+    await act(async () => second.resolve(referencedByPageAt(ISSUE, LIST, 20)));
     await waitFor(() => expect(rows()).toHaveLength(40));
     expect(rowWords()[20]).toBe("Comment 21");
     expect(document.activeElement).toBe(linkOfRow(20) ?? null);
@@ -416,7 +397,7 @@ for (const form of FORMS) {
     await user.click(controlOf(form));
     await user.click(controlOf(form));
     await waitFor(() => expect(reads.offsets()).toEqual([0, 20]));
-    await act(async () => second.resolve(pageAt(LIST, 20)));
+    await act(async () => second.resolve(referencedByPageAt(ISSUE, LIST, 20)));
     await waitFor(() => expect(rows()).toHaveLength(40));
     expect(reads.offsets()).toEqual([0, 20]);
   });
@@ -441,8 +422,7 @@ for (const form of FORMS) {
       expect(within(panel()).getAllByText("Referenced by unavailable.")).toHaveLength(1);
       const list = panel().querySelector(":scope > ul");
       expect(
-        list !== null &&
-          (list.compareDocumentPosition(retry) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+        list !== null && precedes(list, retry),
         "the next page's failure is not drawn under the rows held"
       ).toBe(true);
       await waitFor(() => expect(retry).toHaveFocus());
@@ -468,7 +448,7 @@ for (const form of FORMS) {
     expect(retry).toHaveAttribute("aria-busy", "true");
     expect(retry).toHaveFocus();
     await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 20]));
-    await act(async () => again.resolve(pageAt(LIST, 20)));
+    await act(async () => again.resolve(referencedByPageAt(ISSUE, LIST, 20)));
     await waitFor(() => expect(rows()).toHaveLength(40));
     expect(within(panel()).queryByRole("button", { name: "Retry" })).toBeNull();
     expect(document.activeElement).toBe(linkOfRow(20) ?? null);
@@ -490,7 +470,7 @@ for (const form of FORMS) {
     await waitFor(() => expect(reads.offsets()).toEqual([0, 20]));
     act(() => refreshQueries(client, eventRefreshTargets(CITATION, "alice")));
     expect(reads.offsets()).toEqual([0, 20]);
-    await act(async () => second.resolve(pageAt(LIST, 20)));
+    await act(async () => second.resolve(referencedByPageAt(ISSUE, LIST, 20)));
     await waitFor(() => expect(rows()).toHaveLength(40));
     await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 0, 20]));
     await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -552,7 +532,7 @@ for (const form of FORMS) {
         ? expect(retry).toHaveAttribute("aria-disabled", "true")
         : expect(within(panel()).getByText("Loading references…")).toBeInTheDocument()
     );
-    await act(async () => again.resolve(pageAt(LIST, 0)));
+    await act(async () => again.resolve(referencedByPageAt(ISSUE, LIST, 0)));
     await waitFor(() => expect(rows()).toHaveLength(20));
     expect(within(panel()).queryByRole("button", { name: "Retry" })).toBeNull();
   });
@@ -629,9 +609,7 @@ test("today's header: its own control under the rows says Show more with no numb
   for (const name of linkText.split(" ")) expect(more).toHaveClass(name);
   for (const name of pageMutedText.split(" ")) expect(more).not.toHaveClass(name);
   const list = panel().querySelector(":scope > ul");
-  expect(
-    list !== null && (list.compareDocumentPosition(more) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
-  ).toBe(true);
+  expect(list !== null && precedes(list, more)).toBe(true);
   expect(reads.count).not.toHaveBeenCalled();
 });
 

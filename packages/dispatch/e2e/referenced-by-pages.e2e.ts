@@ -11,22 +11,21 @@ import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import { armActClocks, installActClocks, readActClocks, readCountTime } from "./act-clocks";
-import { openIssueDetails } from "./issue-details";
-import { gotoIssue, openDetails, viewportAt } from "./issue-page";
-import { marginSection } from "./issue-page-h";
+import { viewportAt } from "./issue-page";
 import {
   COUNT_ROUTE,
   LIST_PANELS,
   LIST_SHOW_MORE,
   type ListSurface,
+  listControl,
   PAGE_ROUTE,
   PAGE_ROWS,
-  type ReferencedBySeed,
   rowKey,
   seedReferencedBy,
   surfaceRows,
   type WholeEdge,
   wholeList,
+  widthOf,
 } from "./referenced-by-seed";
 import {
   type Browser,
@@ -56,11 +55,6 @@ const COUNTED_SHOW_MORE = new RegExp(
 /** One page of the list, as the page read answers it: today's edges in `items`. */
 interface ListPage {
   readonly items?: readonly WholeEdge[];
-}
-
-/** The width the project reads at: a phone's for `iphone`, and 1440 px for `chromium`. */
-function widthOf(testInfo: TestInfo): number {
-  return testInfo.project.name === "iphone" ? 390 : 1440;
 }
 
 /** Slows the page's processor four times, as Lighthouse's mobile run does and as
@@ -127,41 +121,28 @@ async function alicesPage(
   close: () => Promise<void>;
 }> {
   const context = await asUser(browser, "alice");
-  const page = await context.newPage();
-  await page.setViewportSize(viewportAt(widthOf(testInfo)));
-  const restore = await slowTheProcessor(page);
-  return {
-    close: async () => {
-      await restore();
-      await context.close();
-    },
-    page,
-  };
-}
-
-/** Opens the list of `seeded` on `surface`: today's header's Details, or the new page's Details
- *  at `?issue_page=new`, then the control of the list, whose click is the act the rows read.
- *  Answers that control, once it is on screen and before it is pressed. */
-async function listControl(
-  page: Page,
-  seeded: ReferencedBySeed,
-  surface: ListSurface
-): Promise<Locator> {
-  const name = new RegExp(`^${PROPERTY_LABELS.referenced_by}`, "u");
-  let control: Locator;
-  if (surface === "header") {
-    await page.goto(`/issues/${seeded.issue}`);
-    await openIssueDetails(page);
-    control = page.getByTestId("issue-header").getByRole("button", { name });
-  } else {
-    await gotoIssue(page, `/issues/${seeded.issue}?issue_page=new`);
-    await openDetails(page);
-    control = marginSection(page, "references").getByRole("button", { name });
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize(viewportAt(widthOf(testInfo)));
+    const restore = await slowTheProcessor(page);
+    return {
+      close: async () => {
+        try {
+          await restore();
+        } catch {
+          // Closing the context ends the throttled target too; keep a teardown
+          // failure on the CDP session from hiding the row's own error.
+        } finally {
+          await context.close();
+        }
+      },
+      page,
+    };
+  } catch (error) {
+    await context.close();
+    throw error;
   }
-  await expect(control, `${surface} draws no control of Referenced by`).toBeVisible();
-  return control;
 }
-
 /**
  * Opens `surface`'s list as alice and holds what c-first-page reads of it: the first read the
  * click sends is one page of that surface's rows, which is the row's first assertion; it answers
@@ -182,7 +163,7 @@ async function firstPageAndNext(
   try {
     const traffic = watchApiRequests(page);
     if (surface === "details") await installActClocks(page, PAGE_ROUTE);
-    const control = await listControl(page, seeded, surface);
+    const control = await listControl(page, seeded, surface, "?issue_page=new");
     const pageReads: Request[] = [];
     page.on("request", (request) => {
       if (new URL(request.url()).pathname === PAGE_ROUTE) pageReads.push(request);
@@ -277,7 +258,7 @@ async function threeClocks(
   const { close, page } = await alicesPage(browser, testInfo);
   try {
     await installActClocks(page, PAGE_ROUTE);
-    const control = await listControl(page, seeded, surface);
+    const control = await listControl(page, seeded, surface, "?issue_page=new");
     await armActClocks(
       page,
       LIST_PANELS[surface],

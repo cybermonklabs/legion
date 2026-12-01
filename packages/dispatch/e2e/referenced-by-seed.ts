@@ -36,6 +36,7 @@
  *  merge base of the paging holds, since one of the rows is run there too and must fail on what it
  *  asserts rather than on an import. */
 import type { GraphReferences } from "../web/src/api/types";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import { isBlockItemKind } from "../web/src/features/refs/block-reference";
 import {
   baseUrl,
@@ -48,8 +49,12 @@ import {
   createProjectDocument,
   userHeaders,
 } from "./api";
+import { openIssueDetails } from "./issue-details";
+import { gotoIssue, openDetails } from "./issue-page";
+import { marginSection } from "./issue-page-h";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
+import { expect, type Locator, type Page, type TestInfo } from "./test";
 
 /** One edge of the whole read, with its excerpt's tree. */
 export type WholeEdge = NonNullable<GraphReferences["edges"]>[number];
@@ -85,6 +90,48 @@ export const LIST_SHOW_MORE = {
   details: ":scope > div > button",
   header: ":scope > button",
 } as const satisfies Record<ListSurface, string>;
+
+/** The width the project reads at: a phone's for `iphone`, and 1440 px for `chromium`. */
+export function widthOf(testInfo: TestInfo): number {
+  return testInfo.project.name === "iphone" ? 390 : 1440;
+}
+
+/** Opens `surface`'s Details of `seeded` and answers the control of Referenced by, once it is on
+ *  screen and before it is pressed. `query`, where given, is appended to the new page's path. */
+export async function listControl(
+  page: Page,
+  seeded: ReferencedBySeed,
+  surface: ListSurface,
+  query = ""
+): Promise<Locator> {
+  const name = new RegExp(`^${PROPERTY_LABELS.referenced_by}`, "u");
+  let control: Locator;
+  if (surface === "header") {
+    await page.goto(`/issues/${seeded.issue}`);
+    await openIssueDetails(page);
+    control = page.getByTestId("issue-header").getByRole("button", { name });
+  } else {
+    await gotoIssue(page, `/issues/${seeded.issue}${query}`);
+    await openDetails(page);
+    control = marginSection(page, "references").getByRole("button", { name });
+  }
+  await expect(control, `${surface} draws no control of Referenced by`).toBeVisible();
+  return control;
+}
+
+/** Opens `surface`'s list of `seeded` on `page` and answers its panel once visible. */
+export async function openList(
+  page: Page,
+  seeded: ReferencedBySeed,
+  surface: ListSurface,
+  query = ""
+): Promise<Locator> {
+  const control = await listControl(page, seeded, surface, query);
+  await control.click();
+  const panel = page.locator(LIST_PANELS[surface]);
+  await expect(panel, `${surface} opened no Referenced by`).toBeVisible();
+  return panel;
+}
 
 /** The blocks of the wide document, each of which cites the issue: more than the surface's rows
  *  before it on any list leave between its first row and the first page's end. */
@@ -128,7 +175,7 @@ function blockItem(node: WholeEdge["node"]): WholeEdge["node"]["parent"] {
 }
 
 /** The source the list draws `edge` under (`groupBySource`, `ReferencedBy.tsx`). */
-export function sourceOf(edge: WholeEdge): string {
+function sourceOf(edge: WholeEdge): string {
   return (
     edge.node.document ??
     blockItem(edge.node)?.ref ??

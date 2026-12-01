@@ -1,4 +1,9 @@
-import type { GraphReferences } from "../api/types";
+import type { GraphEdge, GraphReferences } from "../api/types";
+import {
+  REFERENCED_BY_PAGE_ROWS,
+  type ReferencedByPage,
+} from "../features/refs/referenced-by-pages";
+import { edgesBySource } from "../features/refs/referenced-by-sources";
 
 /** One node of the reference graph, as `GET /api/v1/references` answers with it. */
 export type GraphNode = GraphReferences["node"];
@@ -28,5 +33,29 @@ export function graphNodeFields(): Pick<
     made_by: null,
     parent: null,
     parent_version: null,
+  };
+}
+
+/** One page of `edges` referencing `node`, from `offset`, as `GET /api/v1/reference-rows` answers
+ *  it: its 20 rows, whether rows follow, and each source it holds rows of with the citing nodes of
+ *  all of that source's rows. */
+export function referencedByPageAt(
+  node: GraphNode,
+  edges: readonly GraphEdge[],
+  offset = 0
+): ReferencedByPage {
+  const items = edges.slice(offset, offset + REFERENCED_BY_PAGE_ROWS);
+  const nodes = edgesBySource(edges);
+  return {
+    items,
+    limit: REFERENCED_BY_PAGE_ROWS,
+    more: offset + REFERENCED_BY_PAGE_ROWS < edges.length,
+    node,
+    offset,
+    sources: [...edgesBySource(items).keys()].map((key) => ({
+      key,
+      nodes: nodes.get(key)?.nodes.size ?? 0,
+    })),
+    total: null,
   };
 }

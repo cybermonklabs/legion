@@ -4,14 +4,13 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
-import { graphNodeFields } from "../../__tests__/graph-fixture";
+import { graphNodeFields, referencedByPageAt } from "../../__tests__/graph-fixture";
 import { answerQuestionOf, NAMED_ASK, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { api } from "../../api/client";
 import type { GraphEdge, GraphReferences } from "../../api/types";
 import type { BlockItemKind } from "./block-reference";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { ReferencedBy } from "./ReferencedBy";
-import { edgesBySource } from "./referenced-by-sources";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -53,16 +52,9 @@ function blockEdge(
  *  each source with the citing nodes of its rows; any other node's list reads `read` whole. */
 function renderPanel(read: GraphReferences, reference = "dispatch://CORE-1") {
   const getReferences = spyOn(api, "getReferences").mockResolvedValue(read);
-  const edges = read.edges ?? [];
-  const getReferencedByPage = spyOn(api, "getReferencedByPage").mockResolvedValue({
-    items: edges,
-    limit: 20,
-    more: false,
-    node: read.node,
-    offset: 0,
-    sources: [...edgesBySource(edges)].map(([key, { nodes }]) => ({ key, nodes: nodes.size })),
-    total: null,
-  });
+  const getReferencedByPage = spyOn(api, "getReferencedByPage").mockResolvedValue(
+    referencedByPageAt(read.node, read.edges ?? [])
+  );
   restorePages = () => getReferencedByPage.mockRestore();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["issue-summary", "CORE-1"], {

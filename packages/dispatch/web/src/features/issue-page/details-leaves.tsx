@@ -2,6 +2,7 @@ import { type ReactNode, type Ref, type RefObject, useEffect, useRef, useState }
 import { flushSync } from "react-dom";
 
 import { pageInkText, pageMutedText, pageQuietText, pageRowBorder } from "../../theme/classes";
+import { focusEntry } from "../shell/roving";
 import { IssueLine } from "./BlockedByControl";
 import { DETAILS_ROW_ATTRIBUTE, DETAILS_ROW_REQUEST_EVENT, type DetailsRow } from "./details-rows";
 import { statusGlyph } from "./issue-status";
@@ -12,10 +13,6 @@ import type { MarginSections } from "./useMarginSections";
 /** How many entries a list of unbounded length in Details draws at first, and how many more each
  *  press of the Show more under it draws (`useListPages`). */
 const LIST_PAGE = 20;
-
-/** The controls of an entry a press of Show more can move the focus to, and of the history a
- *  focus can be handed to (`IssueHistory.tsx`). */
-export const ENTRY_CONTROLS = "a[href], button:not(:disabled)";
 
 /** The look of Show more, under a list's entries and under the history's (`IssueHistory.tsx`). */
 export const SHOW_MORE_CONTROL = `dispatch-inline-link text-xs font-medium underline ${pageMutedText}`;
@@ -61,17 +58,19 @@ export interface ListPages<E extends Element> {
    *  as the page draws it, which the press moves the focus to: by default the child of `list`
    *  at that place. `className` places the control in the list that draws it.
    *
-   *  A list whose entries come from pages it reads one at a time names two more. `next` is the
-   *  read of its next page, given while a page is left to read and the next entries are not all
-   *  held: the control is drawn while it is given, whatever `count` says, and a press awaits it
-   *  before it draws. `counted` is false while the list's count is not known yet, `count` being
-   *  then the entries it holds, and the control says "Show more" with no number. */
+   *  A list whose entries come from pages it reads one at a time passes `paging`. `paging.next` is
+   *  the read of its next page, given while a page is left to read and the next entries are not
+   *  all held: the control is drawn while it is given, whatever `count` says, and a press awaits
+   *  it before it draws. `paging.counted` is false while the list's count is not known yet,
+   *  `count` being then the entries it holds, and the control says "Show more" with no number. */
   readonly more: (
     count: number,
     entry?: (index: number) => Element | null | undefined,
     className?: string,
-    next?: () => Promise<unknown>,
-    counted?: boolean
+    paging?: {
+      readonly next?: () => Promise<unknown>;
+      readonly counted?: boolean;
+    }
   ) => ReactNode;
 }
 
@@ -106,13 +105,9 @@ export function useListPages<E extends Element = HTMLElement>(): ListPages<E> {
   return {
     drawn,
     list,
-    more: (
-      count,
-      entry = (index) => list.current?.children[index],
-      className = "",
-      next,
-      counted = true
-    ) => {
+    more: (count, entry = (index) => list.current?.children[index], className = "", paging) => {
+      const next = paging?.next;
+      const counted = paging?.counted ?? true;
       if (count <= drawn && next === undefined) return null;
       const drawNext = () => {
         flushSync(() => {
@@ -162,23 +157,6 @@ export function groupsDrawn<G, T>(
     left -= entries.length;
     return entries.length === 0 ? [] : [{ entries, group }];
   });
-}
-
-/** Moves the focus to `entry`, the first entry a press of Show more drew: to its first link or
- *  button, and where it holds none, a label or a step's run, to the entry itself, which then
- *  takes a focus moved to it and stays out of the tab order (`tabindex` -1), as a heading of
- *  Details the focus is handed to does. */
-function focusEntry(entry: Element | null | undefined): void {
-  if (!(entry instanceof HTMLElement)) return;
-  const control = entry.matches(ENTRY_CONTROLS)
-    ? entry
-    : entry.querySelector<HTMLElement>(ENTRY_CONTROLS);
-  if (control !== null) {
-    control.focus();
-    return;
-  }
-  if (!entry.hasAttribute("tabindex")) entry.setAttribute("tabindex", "-1");
-  entry.focus();
 }
 
 /** Show more, on a line of its own under a list's entries: how many entries are left, "Show more

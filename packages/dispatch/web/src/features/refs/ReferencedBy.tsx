@@ -23,6 +23,7 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/classes";
+import { focusEntry } from "../shell/roving";
 import { blockFragment } from "./block-reference";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
@@ -30,7 +31,7 @@ import { DeletedBody, EditedMark } from "./PostMarks";
 import { postDeletion } from "./post-marks";
 import { referenceTriggerProps } from "./RefPreview";
 import { referencesQuery, standsFailed, useNewIssuePageFreshness } from "./reference-target";
-import { MANIFEST_EDGE_KINDS, NODE_LABELS, RENDERED_EDGE_KINDS } from "./referenced-by-kinds";
+import { drawsEdge, NODE_LABELS } from "./referenced-by-kinds";
 import {
   heldReferencedByRows,
   heldReferencedBySources,
@@ -63,24 +64,12 @@ const STRUCTURAL_LABELS: Partial<Record<GraphEdge["kind"], string>> = {
   serves: "served by",
 };
 
-/** Whether a list of what references a node draws `edge`. During a release a newer Dispatch can
- *  answer with an edge kind, or a node kind at the other end, that this page does not know; every
- *  such list - this panel, and a focused row's in Details (`NodeReferences.tsx`) - leaves that
- *  edge out rather than draw it under another edge's label. */
-export function drawsEdge(edge: GraphEdge): boolean {
-  return (
-    (Object.hasOwn(RENDERED_EDGE_KINDS, edge.kind) || MANIFEST_EDGE_KINDS.has(edge.kind)) &&
-    Object.hasOwn(NODE_LABELS, edge.node.kind)
-  );
-}
-
 /** The edges a list of what references `reference` shows of a read's `edges`: those it draws
  *  (`drawsEdge`), and with `page` none whose citing item - the node, or the ask, comment or
  *  message a block of one belongs to (`blockItem`) - is an ask, comment or message of the issue
- *  `reference` names, since the new page's outline is that issue's conversation. One function, so
- *  a control that counts the list counts the rows the list shows. Undefined while there is no
- *  read. */
-export function listedEdges<E extends GraphEdge>(
+ *  `reference` names, since the new page's outline is that issue's conversation. Undefined while
+ *  there is no read. */
+function listedEdges<E extends GraphEdge>(
   edges: readonly E[] | null | undefined,
   reference: string,
   page: boolean
@@ -364,8 +353,10 @@ interface ReferencedByProps {
       count: number,
       entry: (index: number) => Element | null | undefined,
       className?: string,
-      next?: () => Promise<unknown>,
-      counted?: boolean
+      paging?: {
+        readonly next?: () => Promise<unknown>;
+        readonly counted?: boolean;
+      }
     ) => ReactNode;
   };
   reference: string;
@@ -432,21 +423,6 @@ function CountedPages(props: ReferencedByProps): ReactNode {
   const freshness = useNewIssuePageFreshness();
   const count = useQuery({ ...referencedByCountQuery(props.reference, "details"), ...freshness });
   return <PagedList {...props} count={count} />;
-}
-
-/** Moves the focus to `row`, the first row a press drew, as Details' Show more moves it
- *  (`details-leaves.tsx`, a module today's pages do not load): to its first link or button, and
- *  where it holds none to the row itself, which then takes a focus moved to it and stays out of
- *  the tab order (`tabindex` -1). */
-function focusRow(row: Element | null | undefined): void {
-  if (!(row instanceof HTMLElement)) return;
-  const control = row.querySelector<HTMLElement>("a[href], button:not(:disabled)");
-  if (control !== null) {
-    control.focus();
-    return;
-  }
-  if (!row.hasAttribute("tabindex")) row.setAttribute("tabindex", "-1");
-  row.focus();
 }
 
 /**
@@ -535,7 +511,7 @@ function PagedList({
       setBusy(false);
       setOwnDrawn(first + REFERENCED_BY_PAGE_ROWS);
     });
-    focusRow(rowAt(first));
+    focusEntry(rowAt(first));
   };
   // The press whose read failed drew past the rows held, so the rows the page brings are drawn as
   // it lands, and the focus goes to the first of them.
@@ -546,7 +522,7 @@ function PagedList({
     const read = await readNext(drawn);
     pressing.current = false;
     flushSync(() => setBusy(false));
-    if (read) focusRow(rowAt(held));
+    if (read) focusEntry(rowAt(held));
   };
   // How many rows the list holds once it is known: where no page is left to read the rows held,
   // and else the count's answer, where it names rows past those held.
@@ -596,7 +572,10 @@ function PagedList({
             more && held < paged.drawn + REFERENCED_BY_PAGE_ROWS
               ? () => readNext(paged.drawn + REFERENCED_BY_PAGE_ROWS)
               : undefined;
-          return paged.more(known ?? held, rowAt, undefined, next, known !== undefined);
+          return paged.more(known ?? held, rowAt, undefined, {
+            counted: known !== undefined,
+            next,
+          });
         }
         return held > drawn || more ? (
           <button

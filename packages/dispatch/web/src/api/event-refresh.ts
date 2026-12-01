@@ -459,9 +459,15 @@ function architectureListing(project: string, key: string): RefreshTarget {
 function heldPagesRead(data: unknown): GraphReferences | undefined {
   const pages = rowsOf(field(data, "pages"));
   const node = field(pages[0], "node");
-  return typeof node === "object" && node !== null
-    ? ({ edges: pages.flatMap((page) => rowsOf(field(page, "items"))), node } as GraphReferences)
-    : undefined;
+  if (typeof node !== "object" || node === null) return undefined;
+  let edges: unknown[] | undefined;
+  return {
+    get edges() {
+      edges ??= pages.flatMap((page) => rowsOf(field(page, "items")));
+      return edges;
+    },
+    node,
+  } as GraphReferences;
 }
 
 /**

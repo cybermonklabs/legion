@@ -46,6 +46,7 @@ interface ActClockState {
   readonly calls: WatchedCall[];
   readonly presses: number[];
   armed?: ArmedAct;
+  disconnect?: () => void;
 }
 
 declare global {
@@ -115,6 +116,8 @@ export async function armActClocks(
       if (state === undefined) {
         throw new Error("the page holds no act clocks: installActClocks runs before it loads");
       }
+      state.disconnect?.();
+      state.disconnect = undefined;
       const counting = words === null ? undefined : new RegExp(words, "u");
       const armed: ArmedAct = { calls: state.calls.length, presses: state.presses.length };
       state.armed = armed;
@@ -124,6 +127,7 @@ export async function armActClocks(
         framing = true;
         requestAnimationFrame(() => {
           framing = false;
+          if (state.armed !== armed) return;
           const now = performance.now();
           if (state.presses[armed.presses] === undefined) return;
           const drawn = document.querySelector(selector);
@@ -142,9 +146,13 @@ export async function armActClocks(
             armed.region !== undefined &&
             armed.rows !== undefined &&
             (counting === undefined || armed.counted !== undefined);
-          if (done) observer.disconnect();
+          if (done) {
+            observer.disconnect();
+            state.disconnect = undefined;
+          }
         });
       });
+      state.disconnect = () => observer.disconnect();
       observer.observe(document, {
         attributes: true,
         characterData: true,
