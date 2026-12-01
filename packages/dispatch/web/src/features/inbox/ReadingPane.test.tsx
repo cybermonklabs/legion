@@ -1077,7 +1077,7 @@ test.each([
       seed: (client) => {
         seedDocument(
           client,
-          document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
+          document({ approval: { carries_version: null, latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
           { 4: latest }
         );
         client.setQueryData(["asks", "CORE-1"], [answered]);
@@ -1150,7 +1150,7 @@ test("an approval of a plan document's version starts neither the owner's asks r
     seed: (client) => {
       seedDocument(
         client,
-        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
+        document({ approval: { carries_version: null, latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
         { 4: latest }
       );
       // Neither read is answered from the cache, so one that starts reaches the network, where
