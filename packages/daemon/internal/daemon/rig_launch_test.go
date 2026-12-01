@@ -70,7 +70,8 @@ func TestRigLaunch(t *testing.T) {
 
 	// An owner's launch, with a planted line in the deployment's instructions and one notice:
 	// the prompt file holds the planted line once, and the listener is asked once to keep the
-	// notice for the architect's role topic.
+	// notice for the architect's role topic, opting out of the hand-off as the daemon's own
+	// publishes do.
 	t.Run("an owner's launch", func(t *testing.T) {
 		t.Parallel()
 		listener := newLaunchListener(t)
@@ -89,8 +90,8 @@ func TestRigLaunch(t *testing.T) {
 			t.Fatal(err)
 		}
 		topic := notify.RoleTopicPrefix + string(token)
-		if publishes := listener.publishes(); len(publishes) != 1 || publishes[0].Topic != topic || !publishes[0].Keep || publishes[0].Bearer != "Bearer rig-envoy-token" {
-			t.Errorf("the listener received %+v, want one publish on %s, kept, with the run's Envoy bearer", publishes, topic)
+		if publishes := listener.publishes(); len(publishes) != 1 || publishes[0].Topic != topic || !publishes[0].Keep || !publishes[0].OptedOut || publishes[0].Bearer != "Bearer rig-envoy-token" {
+			t.Errorf("the listener received %+v, want one publish on %s, kept, opted out of the hand-off, with the run's Envoy bearer", publishes, topic)
 		}
 		if len(got.Published) != 1 || got.Published[0].Topic != topic || got.Published[0].Key != record.OutboxKey(req.Notices[0].Row) {
 			t.Errorf("the answer's publishes = %+v, want one on %s under row %d's key", got.Published, topic, req.Notices[0].Row)
@@ -348,9 +349,10 @@ func rigLaunch(t *testing.T, req rigLaunchRequest) rigLaunchAnswer {
 // when the owner's session starts cannot do: the owner is launched after this publish.
 const rigLaunchSession = "rig-launch"
 
-// rigPublishKept publishes one notice to a role's topic with keep, as notify.HTTPPublisher does,
-// and with the rig's own source session (rigLaunchSession). 200 and 202 are both taken: the first
-// is a live holder's, the second the listener's keep for the holder to come.
+// rigPublishKept publishes one notice to a role's topic with keep and handoff: false, as
+// notify.HTTPPublisher does, and with the rig's own source session (rigLaunchSession). 200 and 202
+// are both taken: the first is a live holder's, the second the listener's keep for the holder to
+// come.
 func rigPublishKept(ctx context.Context, envoyURL, envoyToken, topic, message string, payload any, key string) error {
 	encoded, err := json.Marshal(payload)
 	if err != nil {
@@ -359,7 +361,7 @@ func rigPublishKept(ctx context.Context, envoyURL, envoyToken, topic, message st
 	text := string(encoded)
 	keep := true
 	body, err := json.Marshal(listenerwire.PublishRequest{
-		MessageBody: listenerwire.MessageBody{Message: message, Payload: &text, DedupeKey: key, SourceSession: rigLaunchSession},
+		MessageBody: listenerwire.MessageBody{Message: message, Payload: &text, DedupeKey: key, SourceSession: rigLaunchSession, Handoff: new(false)},
 		Topic:       topic,
 		Keep:        &keep,
 	})
@@ -394,10 +396,13 @@ type launchListener struct {
 	seen []launchListenerPublish
 }
 
+// launchListenerPublish is one publish a launchListener was given: its topic, whether it asked to
+// be kept, whether its body carried "handoff": false (OptedOut), and its Authorization header.
 type launchListenerPublish struct {
-	Topic  string
-	Keep   bool
-	Bearer string
+	Topic    string
+	Keep     bool
+	OptedOut bool
+	Bearer   string
 }
 
 func newLaunchListener(t *testing.T) *launchListener {
@@ -405,15 +410,17 @@ func newLaunchListener(t *testing.T) *launchListener {
 	l := &launchListener{}
 	l.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			Topic string `json:"topic"`
-			Keep  *bool  `json:"keep"`
+			Topic   string `json:"topic"`
+			Keep    *bool  `json:"keep"`
+			Handoff *bool  `json:"handoff"`
 		}
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/publish" || json.NewDecoder(r.Body).Decode(&body) != nil {
 			http.Error(w, "not a publish", http.StatusBadRequest)
 			return
 		}
 		l.mu.Lock()
-		l.seen = append(l.seen, launchListenerPublish{Topic: body.Topic, Keep: body.Keep != nil && *body.Keep, Bearer: r.Header.Get("Authorization")})
+		l.seen = append(l.seen, launchListenerPublish{Topic: body.Topic, Keep: body.Keep != nil && *body.Keep,
+			OptedOut: body.Handoff != nil && !*body.Handoff, Bearer: r.Header.Get("Authorization")})
 		l.mu.Unlock()
 		w.WriteHeader(http.StatusAccepted)
 	}))

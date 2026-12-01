@@ -451,7 +451,7 @@ func TestLegionGhRefusesARealGhThatRunsLegionGhAgain(t *testing.T) {
 		})
 	}
 
-	pushDir, pushURL, pushLine := aPushFixture(t, "a commit of nothing in particular")
+	pushDir, pushURL, pushLine := aGuardedPushFixture(t, "a commit of nothing in particular")
 	const slug = "acme/widgets"
 	for _, tc := range []struct {
 		name  string
@@ -492,10 +492,12 @@ func TestLegionGhRefusesARealGhThatRunsLegionGhAgain(t *testing.T) {
 	}
 
 	// The shared check's own read of slug, made by a stand-in check of the hook of a push the real
-	// gh makes. The push names a local path, so the hook's guard reads no visibility of its own and
-	// the check's read is where every start comes from. The `legion gh` that answers the read finds
-	// no visibility, since the real gh its read reaches leads back, and answers exit 1, which the
-	// check records with what that `legion gh` said.
+	// gh makes. The push is to a local bare destination from a repository with a remote at a host,
+	// which the hook does not clear (aGuardedPushFixture), so the stand-in runs, and the destination
+	// names no GitHub repository, so the hook's guard reads no visibility of its own and the check's
+	// read is where every start comes from. The `legion gh` that answers the read finds no
+	// visibility, since the real gh its read reaches leads back, and answers exit 1, which the check
+	// records with what that `legion gh` said.
 	for _, token := range []bool{false, true} {
 		name := "a shim that runs the wrapper: the shared check's own read in the hook of a push the real gh makes"
 		if token {

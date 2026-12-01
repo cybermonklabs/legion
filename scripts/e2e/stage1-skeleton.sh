@@ -3,9 +3,11 @@
 # /readyz and GET /legion/v1/state, registers itself, survives a restart against the same store
 # with its first boot time intact, refuses a wrong Postgres password at once by the host and never
 # by the password, and opens its store behind a proxy that resets its first two connections, by
-# trying again 1 s and then 2 s later. Every step is fatal — no `|| true` outside the cleanup a
-# trap must never fail on — and the run leaves no container, no daemon, no proxy, and nothing in
-# the real state home.
+# trying again 1 s and then 2 s later. A second `legion start` of its project on the same
+# database, while it serves, waits on the project's hold and does not serve, and boots once the
+# first daemon has stopped, which frees the hold. Every step is fatal — no `|| true` outside the
+# cleanup a trap must never fail on — and the run leaves no container, no daemon, no proxy, and
+# nothing in the real state home.
 #
 # Everything it takes is this run's own: its work directory, its container name, its project keys
 # and its ports. Two runs on one box (a CI job and a devbox session, or two sessions) do not
@@ -19,17 +21,22 @@
 set -euo pipefail
 
 pid=
-# lib/rig.sh's start_kept and keep_port set these: each daemon's pid, copied to pid on each start,
-# and its port keeper's.
+# lib/rig.sh's start_kept and keep_port set these: each daemon's pid, copied to pid on each start
+# (step 4's second daemon's once the first has stopped, which leaves second_daemon_pid empty), and
+# its port keeper's.
 daemon_pid=
 daemon_keeper_pid=
 retry_daemon_pid=
 retry_keeper_pid=
+second_daemon_pid=
+second_keeper_pid=
 # Step 2's: the port its keeper holds (keep_port), and the proxy it puts in front of Postgres, with
 # the port that proxy serves on (read_port_file).
 retry_port=
 proxy_pid=
 proxy_port=
+# Step 4's: the port the second daemon's keeper holds (keep_port).
+second_port=
 ok=
 container=legion-e2e-pg-$$
 work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e.XXXXXXXX")
@@ -47,6 +54,8 @@ cleanup() {
   if [ -n "${proxy_pid:-}" ]; then kill -TERM "$proxy_pid" 2>/dev/null || true; fi
   if [ -n "${daemon_keeper_pid:-}" ]; then kill -TERM "$daemon_keeper_pid" 2>/dev/null || true; fi
   if [ -n "${retry_keeper_pid:-}" ]; then kill -TERM "$retry_keeper_pid" 2>/dev/null || true; fi
+  if [ -n "${second_daemon_pid:-}" ]; then kill -TERM "$second_daemon_pid" 2>/dev/null || true; fi
+  if [ -n "${second_keeper_pid:-}" ]; then kill -TERM "$second_keeper_pid" 2>/dev/null || true; fi
   docker rm -f -v "$container" >/dev/null 2>&1 || true
   if [ -n "${ok:-}" ]; then
     rm -rf "$work"
@@ -543,8 +552,86 @@ jq -e '.daemon.boots == 2' "$work/state2.json" || {
   echo "firstBootAt changed across the restart: the store is not the same one"
   exit 1
 }
-"$work/legion" stop --config "$work/legion.yaml"
+
+# 4. a second `legion start` of the project, while the restarted daemon (A) serves, waits on the
+#    project's hold and does not serve, and boots once A has stopped, which frees the hold. The
+#    second daemon (B) names A's project and A's postgres_dsn, with a state directory, a port and
+#    a keeper of its own, and an XDG_STATE_HOME of its own: under A's, the per-host legions
+#    registry would refuse B as already running before its store opened (cmd/legion's
+#    registry.Claim), and B would never reach the hold. B's boot tries the hold, then again 1, 2
+#    and 4 s later and every 5 s from then on, and logs each refusal, which names the holder's pid,
+#    as a wait of the boot probe `project lock`; A lets the hold go before it exits, so B takes it
+#    at its next try.
+keep_port second_keeper second_port
+mkdir -p "$work/second-state" "$work/second-xdg"
+# sed takes its script on stdin, as step 2's does.
+sed -f /dev/stdin "$work/legion.yaml" >"$work/second.yaml" <<EOF
+s#^port: .*#port: $second_port#
+s#^state_dir: .*#state_dir: $work/second-state#
+EOF
+start_kept second_daemon second_keeper LEGION_LISTEN_FD -- "${pane_home[@]}" XDG_STATE_HOME="$work/second-xdg" \
+  "$work/legion" start --config "$work/second.yaml"
+# second_waited HOLDER succeeds once B's log holds a wait of the boot probe `project lock` whose
+# detail, the refusal's text (internal/store's ProjectHeldError), says another live daemon holds
+# project $project and names HOLDER as that daemon's pid. B logs JSON lines, as step 2 reads them.
+second_waited() {
+  jq -Rne --arg p "$project" --arg holder "$1" '[inputs | fromjson? | objects
+    | select(.msg == "boot probe failed transiently; waiting to run it again" and .probe == "project lock"
+      and ((.detail // "") | startswith("project \($p) is held by another live daemon on this database: ")
+        and contains(", pid \($holder), host ")))] | length > 0' "$work/logs/second_daemon.log"
+}
+# second_took PID succeeds once B's log holds the line a daemon logs when it has taken its
+# project's hold (takeProjectHold), for project $project and the process PID.
+second_took() {
+  jq -Rne --arg p "$project" --argjson pid "$1" --arg msg "legion daemon took its project's hold" \
+    '[inputs | fromjson? | objects | select(.msg == $msg and .project == $p and .pid == $pid)] | length > 0' \
+    "$work/logs/second_daemon.log"
+}
+# await_second PID SECONDS WHAT COMMAND... polls COMMAND every half second for SECONDS of wall time
+# while the second daemon, PID, runs, and fails naming WHAT, which the daemon's log was to hold,
+# when the time is up, or naming the log the moment the daemon exits. It is not lib/rig.sh's
+# await_start: a failure exits inside the helper, so the EXIT trap runs where the helper's locals
+# hide this script's variables of the same names, and await_start's local `pid` would have the
+# cleanup stop the second daemon in place of the first, which it would leave running.
+await_second() {
+  local waited_pid=$1 limit=$2 what=$3 began=$SECONDS
+  shift 3
+  until "$@" >/dev/null 2>&1; do
+    kill -0 "$waited_pid" 2>/dev/null ||
+      fail "the second daemon exited before its log held $what; see $work/logs/second_daemon.log"
+    ((SECONDS - began < limit)) ||
+      fail "timed out after ${limit}s waiting for the second daemon's log to hold $what"
+    sleep 0.5
+  done
+}
+await_second "$second_daemon_pid" 30 \
+  "a wait for project $project's hold naming the first daemon's pid $daemon_pid" second_waited "$daemon_pid"
+# B waits and does not serve: it still runs, and a request to its kept port queues unanswered (the
+# keeper's socket listens and no process accepts), so curl's time limit is the answer.
+kill -0 "$second_daemon_pid" 2>/dev/null ||
+  fail "the second daemon exited while the first (pid $daemon_pid) held project $project; see $work/logs/second_daemon.log"
+if curl -fs --max-time 2 "http://127.0.0.1:$second_port/healthz" >/dev/null; then
+  fail "the second daemon answered /healthz on port $second_port while the first (pid $daemon_pid) held project $project"
+fi
+kill -TERM "$pid"
+stop_daemon SIGTERM
+# B is the daemon from here: the helpers read $pid and $port, and the cleanup stops it by $pid.
+pid=$second_daemon_pid
+second_daemon_pid=
+port=$second_port
+await_second "$pid" 30 "its take of project $project's hold once the first daemon stopped" second_took "$pid"
+wait_healthz " on the second daemon's port once the first stopped"
+readyz_200 " on the second daemon's port once the first stopped"
+"$work/legion" state --json --port "$port" >"$work/state3.json"
+jq -e --arg p "$project" '.daemon.project == $p and .daemon.boots == 3' "$work/state3.json" ||
+  fail "the second daemon's state is not project $project's third boot, one more than the restart's"
+# legion stop finds the daemon in the legions registry of the XDG_STATE_HOME it runs under: B's.
+XDG_STATE_HOME="$work/second-xdg" "$work/legion" stop --config "$work/second.yaml"
 stop_daemon "legion stop"
+# B's keeper is the step's own, as step 2's is, and exits 0 on SIGTERM.
+kill -TERM "$second_keeper_pid"
+wait "$second_keeper_pid"
+second_keeper_pid=
 
 ok=1
 echo "stage 1 e2e: PASS"

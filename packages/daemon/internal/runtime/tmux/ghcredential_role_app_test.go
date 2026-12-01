@@ -27,7 +27,7 @@ func (appLeaseTokens) Token(_ context.Context, app appauth.AppRole, owner string
 // A pane whose role names no App — the checker, which the deployment no longer defines — is passed
 // over by the refresher without a word, and its gh files keep what they hold until it expires:
 // the pane launched as the checker keeps the lease its launch wrote, and a pane the runtime
-// adopted, whose role is its claim token's (claim.Token.Role), gets no gh directory. In the same
+// adopted, whose role is its claim token's slot (claim.Token.Slot), gets no gh directory. In the same
 // tick the pane of the critic, a role the deployment defines as the review App's, is refreshed
 // with the review App's lease, its root made again. The runtime's one bundle source is built as the
 // daemon builds it (appauth.GitHubBundles), over a deployment that defines the critic alone. The
