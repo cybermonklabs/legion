@@ -6,13 +6,23 @@
 import { setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject, snoozeAsk } from "./api";
 import { afterPress, captureControl, expectRetainedFocus, holdRequests } from "./held-press";
-import { askControls, inboxRow, paneScroller } from "./inbox-pane";
+import {
+  askCard,
+  askControls,
+  headControls,
+  inboxList,
+  inboxPane,
+  inboxRow,
+  paneScroller,
+  readingView,
+  selectedRow,
+} from "./inbox-pane";
 import { asSession, THREAD_SESSION } from "./inbox-threads";
 import { sql } from "./psql";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { sqlLiteral } from "./seed";
 import { settledState } from "./settled";
-import { expect, type Locator, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 
 test.use({ viewport: { height: 900, width: READING_PANE_WIDTH } });
 
@@ -21,9 +31,9 @@ async function seedProject() {
   await createProject({ key: "CORE", name: "Core" });
 }
 
-async function seedAsk(title: string, question: string) {
+async function seedAsk(title: string, question: string, options?: { label: string }[]) {
   const issue = await createIssue({ project: "CORE", title });
-  const ask = await createAsk(issue.key, { question }, asSession());
+  const ask = await createAsk(issue.key, { options, question }, asSession());
   return { ask, issue };
 }
 
@@ -31,7 +41,7 @@ async function pressAndRelease(
   control: Locator,
   method: string,
   path: RegExp,
-  beforeRelease?: () => Promise<unknown>
+  { beforeRelease, key = "Enter" }: { beforeRelease?: () => Promise<unknown>; key?: string } = {}
 ) {
   const page = control.page();
   const pressed = await captureControl(control, "before the write");
@@ -39,8 +49,8 @@ async function pressAndRelease(
   try {
     await pressed.focus();
     await expect(control).toBeFocused();
-    await page.keyboard.press("Enter");
-    await expect.poll(held.count, { message: "Enter sends one write" }).toBe(1);
+    await page.keyboard.press(key);
+    await expect.poll(held.count, { message: `${key} sends one write` }).toBe(1);
     await afterPress(page);
     await expectRetainedFocus(pressed, "while the write is held");
     await beforeRelease?.();
@@ -112,10 +122,11 @@ test("Assign to me in the Unassigned view hands the focus on once its write land
     assign,
     "PATCH",
     new RegExp(`/api/v1/issues/${issue.key}$`),
-    () =>
+    {
       // Remove the fixture's hand-on before the real PATCH. The ask still waits on nobody until
       // the server sets the issue assignee, so the assignment is what removes it from the view.
-      sql(`UPDATE asks SET asked_of = NULL WHERE id = ${sqlLiteral(ask.id)}`)
+      beforeRelease: () => sql(`UPDATE asks SET asked_of = NULL WHERE id = ${sqlLiteral(ask.id)}`),
+    }
   );
 
   await expect(inboxRow(page, ask.id)).toHaveCount(0);
@@ -123,3 +134,109 @@ test("Assign to me in the Unassigned view hands the focus on once its write land
   await expect(otherRow).toHaveAttribute("data-inbox-selected", "true");
   await expectHandoff(paneScroller(page), "the next item's reading pane scroller");
 });
+
+const inboxWrites = [
+  ["button", "Answer pressed from the keyboard"],
+  ["box", "Answer by Ctrl+Enter (Cmd+Enter on macOS) in the answer box"],
+  ["option", "Answer by Enter in an option"],
+  ["decline", "Decline to answer through its confirmation"],
+  ["snooze", "Snooze selected from the keyboard with Later folded"],
+] as const;
+
+async function openWrite(page: Page, askId: string, write: (typeof inboxWrites)[number][0]) {
+  const card = await askCard(page, askId);
+  if (write === "snooze") {
+    const head = await headControls(page);
+    return {
+      control: head.getByRole("combobox", { name: /^Snooze / }),
+      key: "ArrowDown",
+      method: "PUT",
+      path: new RegExp(`/api/v1/me/asks/${askId}/snooze$`),
+    };
+  }
+  if (write === "decline") {
+    await card.getByRole("button", { name: "Decline to answer" }).press("Enter");
+    const dialog = page.getByRole("dialog", { name: "Decline to answer" });
+    return {
+      control: dialog.getByRole("button", { name: "Decline to answer" }),
+      method: "POST",
+      path: new RegExp(`/api/v1/asks/${askId}/decline$`),
+    };
+  }
+
+  const ship = card.getByRole("radio", { exact: true, name: "Ship" });
+  const field = card.getByLabel("Your answer");
+  await ship.check();
+  if (write === "box") await field.fill("Ship it on Friday.");
+  const controls = {
+    box: field,
+    button: card.getByRole("button", { exact: true, name: "Answer" }),
+    option: ship,
+  };
+  return {
+    control: controls[write],
+    key: write === "box" ? "ControlOrMeta+Enter" : "Enter",
+    method: "POST",
+    path: new RegExp(`/api/v1/asks/${askId}/answer$`),
+  };
+}
+
+for (const [write, title] of inboxWrites) {
+  for (const width of [READING_PANE_WIDTH, 1024]) {
+    for (const another of [true, false]) {
+      const items = another ? "with another ask left" : "as the last item";
+      // SLOW(>=2s): seed the Inbox, open the ask in its pane and wait for the real write and redraw.
+      test(`${title} at ${width} px ${items} hands the focus on once its write lands`, async ({
+        page,
+      }) => {
+        await page.setViewportSize({ height: 900, width });
+        await seedProject();
+        const next = another ? await seedAsk("Replay mirror", "Which mirror?") : undefined;
+        const { ask } = await seedAsk("Lease handover", "Ship the lease handover?", [
+          { label: "Ship" },
+          { label: "Hold" },
+        ]);
+        await page.goto("/");
+        const { control, key, method, path } = await openWrite(page, ask.id, write);
+        await pressAndRelease(control, method, path, { key });
+
+        await expect(inboxRow(page, ask.id)).toHaveCount(0);
+        await expect(inboxPane(page).getByTestId(`ask-${ask.id}`)).toHaveCount(0);
+        if (write === "snooze") {
+          await expect(
+            inboxList(page).getByRole("button", { includeHidden: true, name: /^Later \(1\)/ })
+          ).toHaveAttribute("aria-expanded", "false");
+        }
+        const inColumns = width === READING_PANE_WIDTH;
+        let target: Locator;
+        let name: string;
+        if (next !== undefined) {
+          if (inColumns) {
+            await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", next.ask.id);
+          } else {
+            await expect(readingView(page)).toHaveAttribute("data-inbox-reading-row", next.ask.id);
+          }
+          name = "the next item's reading pane scroller";
+          target = paneScroller(page);
+        } else {
+          await expect(paneScroller(page)).toHaveCount(0);
+          name = inColumns ? "Inbox items" : "Inbox";
+          target = page.getByRole("region", { exact: true, name });
+        }
+        try {
+          await settledState("focus after the write, not BODY", [
+            [name, target.and(page.locator(":focus"))],
+          ]);
+        } catch (error) {
+          const active = await page.evaluate(() => {
+            const node = document.activeElement;
+            return node === null
+              ? "no element"
+              : `${node.tagName} ${node.getAttribute("aria-label") ?? node.getAttribute("data-testid") ?? ""}`.trim();
+          });
+          throw new Error(`Expected focus on ${name}; received ${active}`, { cause: error });
+        }
+      });
+    }
+  }
+}

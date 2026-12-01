@@ -32,6 +32,7 @@ import { eventRefreshTargets } from "../../api/event-refresh";
 import { refreshQueries } from "../../api/query-refresh";
 import type {
   Artifact,
+  Ask,
   AskRead,
   Comment,
   CredentialPendingRow,
@@ -5685,6 +5686,7 @@ test("Snooze select hands the focus on at its press", async () => {
   const rows = [
     issueAsk({ id: "ask-a" }),
     issueAsk({ id: "ask-b", question: "Already snoozed", snoozed_until: soon() }),
+    issueAsk({ id: "ask-c", question: "Which mirror?" }),
   ];
   let served = rows;
   const landing = Promise.withResolvers<void>();
@@ -5699,23 +5701,25 @@ test("Snooze select hands the focus on at its press", async () => {
   const { unmount } = renderInboxFocusRegion();
   try {
     await screen.findByTestId("ask-ask-a");
-    // Keep Later open across the write so the replacement button stays on the page.
     const later = screen.getByRole("button", { name: /^Later \(1\)/ });
-    act(() => later.focus());
-    await user.keyboard("{Enter}");
+    expect(later).toHaveAttribute("aria-expanded", "false");
     const picker = within(rowOf("ask-a")).getByRole("combobox", { name: /^Snooze / });
     act(() => picker.focus());
-    await user.selectOptions(picker, "tomorrow");
+    await user.keyboard("{ArrowDown}");
+    // happy-dom has no native select menu; deliver the change its keyboard pick would send.
+    fireEvent.change(picker, { target: { value: "tomorrow" } });
     await waitFor(() => expect(snooze).toHaveBeenCalledTimes(1));
     await afterFrameAndTasks();
     expect(picker).not.toBeInTheDocument();
     const replacement = screen.getByRole("button", { name: /^Snoozing… .*Which approach/ });
-    expect(document.activeElement).toBe(replacement);
+    expect(replacement).toHaveFocus();
     await act(async () => landing.resolve());
-    expect(await screen.findByRole("button", { name: /^Un-snooze .*Which approach/ })).toBe(
-      replacement
+    expect(await screen.findByRole("button", { name: /^Later \(2\)/ })).toHaveAttribute(
+      "aria-expanded",
+      "false"
     );
-    expect(document.activeElement).toBe(replacement);
+    await waitFor(() => expect(replacement).not.toBeInTheDocument());
+    expect(document.activeElement).toBe(rowOf("ask-c"));
   } finally {
     await act(async () => landing.resolve());
     unmount();
@@ -5726,11 +5730,68 @@ test("Snooze select hands the focus on at its press", async () => {
   }
 });
 
-// R2 of the spec, the landing half of the row above: with Later folded, as the Inbox draws it
-// unless the reader opened it, the snooze's landing takes the row and the held Snoozing… button
-// that took the focus at the pick off the page. Measured in Chromium against the real server
-// from the reading pane's head (ArrowDown on the closed select), at 1280 px and at 1024 px,
-// with another ask left and alone: the focus is on BODY once the snooze lands.
+test("Decline to answer hands the focus on once its write lands", async () => {
+  const user = userEvent.setup();
+  const rows = [
+    inboxIssue("ask-a", "CORE-1", "Which release path?"),
+    inboxIssue("ask-b", "CORE-2", "Which mirror?"),
+  ];
+  const [open, next] = rows;
+  const declined: Ask = {
+    ...open,
+    resolution: {
+      actor: { id: "alice", kind: "user" },
+      at: "2026-09-11T03:00:00Z",
+      kind: "declined",
+      reason: "",
+    },
+    state: "resolved",
+  };
+  const landing = Promise.withResolvers<void>();
+  let served = rows;
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const getAsk = mockAskReads(rows);
+  const getIssue = mockIssueReads();
+  const decline = spyOn(api, "declineAsk").mockImplementation(async () => {
+    await landing.promise;
+    served = [next];
+    return declined;
+  });
+  const stopFixup = emulateChromiumFocusFixup();
+  const narrow = widenToReadingPane();
+  const { unmount } = renderInbox();
+  try {
+    const card = await screen.findByTestId("ask-ask-a");
+    const opener = within(card).getByRole("button", { name: "Decline to answer" });
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    const dialog = within(screen.getByRole("dialog", { name: "Decline to answer" }));
+    const confirm = dialog.getByRole("button", { name: "Decline to answer" });
+    act(() => confirm.focus());
+    await user.keyboard("{Enter}");
+    expect(await dialog.findByRole("button", { name: "Declining…" })).toBe(confirm);
+    expect(confirm).toHaveFocus();
+
+    await act(async () => landing.resolve());
+    await screen.findByTestId("ask-ask-b");
+    await afterFrameAndTasks();
+    expect(confirm).not.toBeInTheDocument();
+    expect(opener).not.toBeInTheDocument();
+    expect(selectedIds()).toEqual(["ask-b"]);
+    expect(document.activeElement).toBe(screen.getByTestId("inbox-pane-scroller"));
+  } finally {
+    await act(async () => landing.resolve());
+    unmount();
+    narrow();
+    stopFixup();
+    decline.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+// In the Peek drawer, one open question remains when the snoozed question folds into Later.
 test("Snooze select hands the focus on once its write lands with Later folded", async () => {
   const user = userEvent.setup();
   const rows = [issueAsk({ id: "ask-a" }), issueAsk({ id: "ask-c", question: "Which mirror?" })];
