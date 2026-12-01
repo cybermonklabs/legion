@@ -843,6 +843,54 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 				server.as(t, rlsMember, http.MethodPost, "/api/v1/projects/"+rlsMissingProject+route, nil), rlsHush, rlsMissingProject)
 		}
 	})
+	t.Run("spec_sources_of_a_hidden_project_answer_as_missing_for_reads_and_writes", func(t *testing.T) {
+		// HUSH and OPEN each have a repository the GitHub App reads: alice, who sees HUSH, lists,
+		// writes and removes HUSH's spec source; bob, who does not see HUSH, reads none of HUSH's
+		// spec sources and cannot write or remove one, each answering as for a project nobody
+		// holds, while he still reads and writes OPEN's.
+		fake := specSourceFake("legion/arch", "acme/infra")
+		options := architectureAppOptions(t, fake)
+		server := newRLSServer(t, w.database, rlsServerConfig{app: options.app, githubAPIBase: options.githubAPIBase})
+		hushRepo, openRepo := "legion/arch", "acme/infra"
+		server.asOK(t, rlsOwner, http.MethodPut, specSourcePath(rlsHush, hushRepo), map[string]any{"branch": "main"}, http.StatusOK)
+		server.asOK(t, rlsOwner, http.MethodPut, specSourcePath(rlsOpen, openRepo), map[string]any{"branch": "main"}, http.StatusOK)
+
+		if got := specSourceStrings(decodeBody[[]specSourceRead](t, server.asOK(t, rlsOwner, http.MethodGet, "/api/v1/projects/"+rlsHush+"/spec-sources", nil, http.StatusOK))); !slices.Equal(got, []string{hushRepo + "@main"}) {
+			t.Errorf("alice's spec sources of HUSH = %v, want [%s@main]", got, hushRepo)
+		}
+		if got := specSourceStrings(decodeBody[[]specSourceRead](t, server.asOK(t, rlsMember, http.MethodGet, "/api/v1/projects/"+rlsOpen+"/spec-sources", nil, http.StatusOK))); !slices.Equal(got, []string{openRepo + "@main"}) {
+			t.Errorf("bob's spec sources of OPEN = %v, want [%s@main]", got, openRepo)
+		}
+		answeredAsMissing(t, "bob's list of a hidden project's spec sources",
+			server.as(t, rlsMember, http.MethodGet, "/api/v1/projects/"+rlsHush+"/spec-sources", nil),
+			server.as(t, rlsMember, http.MethodGet, "/api/v1/projects/"+rlsMissingProject+"/spec-sources", nil), rlsHush, rlsMissingProject)
+		answeredAsMissing(t, "bob's write of a hidden project's spec source",
+			server.as(t, rlsMember, http.MethodPut, specSourcePath(rlsHush, openRepo), map[string]any{"branch": "main"}),
+			server.as(t, rlsMember, http.MethodPut, specSourcePath(rlsMissingProject, openRepo), map[string]any{"branch": "main"}), rlsHush, rlsMissingProject)
+		answeredAsMissing(t, "bob's removal of a hidden project's spec source",
+			server.as(t, rlsMember, http.MethodDelete, specSourcePath(rlsHush, hushRepo), nil),
+			server.as(t, rlsMember, http.MethodDelete, specSourcePath(rlsMissingProject, hushRepo), nil), rlsHush, rlsMissingProject)
+		// Direct SQL as dispatch_app under bob's viewer: spec_sources' own policy hides HUSH's row
+		// and refuses a direct insert into HUSH even without the handler's project lookup.
+		bobViewer := personViewer(t, w.database, rlsMember)
+		bobCtx := store.WithViewer(context.Background(), bobViewer)
+		var bobCount int
+		if err := server.deps.Store.Pool.QueryRow(bobCtx, `select count(*) from spec_sources where project_key = $1`, rlsHush).Scan(&bobCount); err != nil {
+			t.Fatalf("bob's direct count of HUSH's spec_sources: %v", err)
+		}
+		if bobCount != 0 {
+			t.Errorf("bob reads %d rows of HUSH in spec_sources under dispatch_app, want 0", bobCount)
+		}
+		if _, err := server.deps.Store.Pool.Exec(bobCtx, `
+			insert into spec_sources (project_key, repo, branch, enabled, created_by)
+			values ($1, 'acme/intruder', 'main', true, '{"kind":"user","id":"bob"}')`, rlsHush); err == nil {
+			t.Errorf("bob inserted a spec_sources row for HUSH under dispatch_app, want RLS refusal")
+		}
+		// A viewer who sees HUSH (alice) still updates and removes HUSH's spec source.
+		server.asOK(t, rlsOwner, http.MethodPut, specSourcePath(rlsHush, hushRepo), map[string]any{"branch": "release"}, http.StatusOK)
+		server.asOK(t, rlsOwner, http.MethodDelete, specSourcePath(rlsHush, hushRepo), nil, http.StatusNoContent)
+		server.asOK(t, rlsMember, http.MethodPut, specSourcePath(rlsOpen, openRepo), map[string]any{"branch": "release"}, http.StatusOK)
+	})
 	t.Run("a_document_cited_only_from_a_hidden_project_is_still_refused_removal", func(t *testing.T) {
 		cited := emptyDocument(t, w.handler, open.issue, "Cited from a hidden project")
 		uncited := emptyDocument(t, w.handler, open.issue, "Cited from nowhere")

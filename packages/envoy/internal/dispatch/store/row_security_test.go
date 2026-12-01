@@ -467,6 +467,13 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	// TestDispatchRLSReadsWritesAndSearch/a_head_write_the_viewer_reads_by_its_issue_owes_its_read_under_the_request_role).
 	"pull_request_heads_older_read":   invoker,
 	"pull_request_heads_unread_write": invoker,
+
+	// The live-socket retirement trigger on server_processes deletes (main's #6421,
+	// 20261130115613): only processes.Registration.Deregister (on its own one-connection pool
+	// opened from the system pool's configuration, processes.Register refuses a request pool) and
+	// processes.RunPrune (on the system pool) delete server_processes rows, so dispatch_app never
+	// fires it. Both server_processes and dashboard_builds are RowSecurityNone machinery.
+	"dashboard_builds_last_live": invoker,
 }
 
 // heldFunction is one function of schema public as the catalog holds it.
