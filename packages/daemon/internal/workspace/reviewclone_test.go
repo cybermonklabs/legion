@@ -275,6 +275,47 @@ func TestARefreshsJJReadsNoConfigurationOfTheReviewers(t *testing.T) {
 	}
 }
 
+// A git killed while it wrote the review clone's packed-refs leaves packed-refs.new beside it, and
+// every later write of packed-refs fails on it, the refresh's fetch among them: that fetch prunes
+// each branch the shared clone no longer has, and a branch packed-refs holds is deleted by writing
+// packed-refs again. The refresh removes the file before its fetch, with the line a stale lock's
+// removal writes, and brings the clone to the new head with the branch gone.
+func TestRefreshReviewCloneRemovesALeftPackedRefsNewBeforeItsFetch(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	const pruned = "refs/remotes/origin/pruned"
+	f.setup.Run(f.origin, f.git, "branch", "pruned")
+	f.setup.Run(f.request.Clone, f.git, "fetch", "--quiet", "origin")
+	f.provision(t, f.request)
+	gitDir := filepath.Join(f.request.Dir, ".git")
+	f.setup.Run(f.request.Dir, f.git, "pack-refs", "--all")
+	if packed, err := os.ReadFile(filepath.Join(gitDir, "packed-refs")); err != nil || !strings.Contains(string(packed), " "+pruned+"\n") {
+		t.Fatalf("the review clone's packed-refs holds %q (%v), want %s in it, so that its prune is a write of packed-refs", packed, err, pruned)
+	}
+	f.setup.Run(f.origin, f.git, "branch", "--delete", "--force", "pruned")
+	f.request.Head = f.commit(t, "base\nfirst\nsecond\n")
+	f.setup.Run(f.request.Clone, f.git, "fetch", "--quiet", "--prune", "origin")
+	left := filepath.Join(gitDir, "packed-refs.new")
+	if err := os.WriteFile(left, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var logged []string
+	f.request.Log = func(line string) { logged = append(logged, line) }
+	f.provision(t, f.request)
+	if !slices.ContainsFunc(logged, func(line string) bool { return strings.HasPrefix(line, "removed the stale git lock "+left+",") }) {
+		t.Errorf("the refresh logged %q, want the removal line of %s", logged, left)
+	}
+	if _, err := os.Lstat(left); !os.IsNotExist(err) {
+		t.Errorf("the refresh left %s (%v)", left, err)
+	}
+	if at := f.setup.Run(f.request.Dir, f.git, "rev-parse", "HEAD"); at != f.request.Head {
+		t.Errorf("the refreshed clone stands on %s, want the new head %s", at, f.request.Head)
+	}
+	if refs := f.setup.Run(f.request.Dir, f.git, "for-each-ref", pruned); refs != "" {
+		t.Errorf("the refreshed clone still holds %s, which the shared clone no longer has: %s", pruned, refs)
+	}
+}
+
 // RemoveReviewClone refuses a review clone reached through a link in the layout below the state
 // directory, as Remove and ProvisionReviewClone refuse one: a removal that followed it would
 // delete the directory the link names. The link here stands for the issue's repository directory

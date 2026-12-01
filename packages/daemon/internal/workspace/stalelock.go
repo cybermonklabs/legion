@@ -249,13 +249,16 @@ func PackLeftoversOf(workspace Workspace) ([]string, error) {
 
 // RemoveStaleCacheLocks removes every git lock file in the repository cache's bare repository
 // gitDir: the `<file>.lock` a fetch killed mid-update leaves beside a ref, packed-refs, HEAD or the
-// shallow file, which blocks every later update of that file. It also removes the `tmp_pack_*` and
-// `tmp_idx_*` files a transfer killed mid-pack leaves under objects/pack: git writes a received pack
-// under such a name and renames it once whole, so one left there is a pack that never arrived, which
-// nothing reads. No other object is touched. Each removal is logged with the file's path and age,
-// and one it cannot remove is an error naming it. The cache's only writer is Fetch, called by its
-// process under the `maint` mutex, which also keeps its repack from running beside a fetch
-// (repocache's refresh), so no lock, transfer or repack there is live when Fetch starts.
+// shallow file, which blocks every later update of that file, and the packed-refs.new at gitDir's
+// top that a git killed while it wrote packed-refs leaves, which blocks every later write of
+// packed-refs, the fetch's prune of a packed ref among them (removeLocksUnder). It also removes the
+// `tmp_pack_*` and `tmp_idx_*` files a transfer killed mid-pack leaves under objects/pack: git
+// writes a received pack under such a name and renames it once whole, so one left there is a pack
+// that never arrived, which nothing reads. No other object is touched. Each removal is logged with
+// the file's path and age, and one it cannot remove is an error naming it. The cache's only writer
+// is Fetch, called by its process under the `maint` mutex, which also keeps its repack from running
+// beside a fetch (repocache's refresh), so no lock, transfer or repack there is live when Fetch
+// starts.
 func RemoveStaleCacheLocks(gitDir string, now time.Time, log func(string)) error {
 	why := "the repository cache's only writer is the fetch now starting"
 	if err := removeLocksUnder(gitDir, now, log, why); err != nil {
@@ -313,22 +316,38 @@ func walkLocks(dir, skip string, visit func(path string, entry fs.DirEntry) erro
 	})
 }
 
-// removeLocksUnder removes every `*.lock` file under dir, logging each with its age and why no
-// process can hold it. It removes inside the walk, so a walk that ends on a later error leaves
-// removed what it had already removed.
+// removeLocksUnder removes every `*.lock` file under dir, and then dir's own packed-refs.new, which
+// a git killed while it wrote packed-refs leaves and which blocks every later write of packed-refs,
+// a fetch's prune of a packed ref among them, as a lock does. It logs each removal with its age and
+// why no process can hold the file. Only dir's top-level packed-refs.new counts, when it is there
+// and no directory: a ref named refs/heads/packed-refs.new is a ref, and stays. It removes inside
+// the walk, so a walk that ends on a later error leaves removed what it had already removed.
 func removeLocksUnder(dir string, now time.Time, log func(string), why string) error {
-	return walkLocks(dir, "", func(path string, _ fs.DirEntry) error {
+	err := walkLocks(dir, "", func(path string, _ fs.DirEntry) error {
 		return removeStaleLock(path, now, log, why)
 	})
+	if err != nil {
+		return err
+	}
+	left := filepath.Join(dir, "packed-refs.new")
+	switch info, err := os.Lstat(left); {
+	case err == nil && !info.IsDir():
+		return removeStaleLock(left, now, log, why)
+	case err != nil && !errors.Is(err, fs.ErrNotExist):
+		return fmt.Errorf("look for a left packed-refs.new in %s: %w", dir, err)
+	}
+	return nil
 }
 
 // removeStaleLock removes one stale lock file and writes its line: the path, how long before now
 // it was last written, rounded to the second as the rest of this tree prints a duration, and why
 // no process can be holding it, which is the caller's to say. A read or a removal that fails is
-// an error naming the file, and it fails the init container that asked for the removal.
+// an error naming the file, and it fails the work that asked for the removal: the issue pod's
+// provisioning, the cache's fetch or the review clone's provisioning.
 //
-// Both of its callers remove stale locks under repositories of their own: the repository cache
-// (removeLocksUnder, RemoveStaleCacheLocks' walk) and the issue clone (RemoveStaleGitLocks' list).
+// Both of its callers remove stale locks under repositories of their own: removeLocksUnder under
+// the repository cache's (RemoveStaleCacheLocks) and a review clone's (refreshReviewClone), and
+// RemoveStaleGitLocks under the issue clone's (the list GitLocksOf answers).
 // It is written once: a second copy would take a change to one of the three texts here — the line
 // an operator greps for and the two failures — and leave the other copy as it was.
 func removeStaleLock(path string, now time.Time, log func(string), why string) error {

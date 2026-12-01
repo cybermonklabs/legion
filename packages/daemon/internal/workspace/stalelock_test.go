@@ -265,6 +265,69 @@ func TestRemoveStaleGitLocksRemovesALeftPackedRefsNew(t *testing.T) {
 	})
 }
 
+// A git killed while it wrote packed-refs leaves packed-refs.new beside it, and every later write
+// of packed-refs then fails on it, the prune of a fetch into the repository cache among them. The
+// cache's sweep before that fetch removes one at the top of the bare repository as it removes a
+// lock, at any age and with the same line, and git then writes packed-refs again; a ref named
+// refs/heads/packed-refs.new is a ref, and it stays. One the sweep cannot remove fails the fetch
+// with an error naming it, as a lock does.
+func TestRemoveStaleCacheLocksRemovesALeftPackedRefsNew(t *testing.T) {
+	t.Parallel()
+	cache := func(t *testing.T) (setup fixturegit.Runner, gitDir, left, commit string) {
+		t.Helper()
+		root := t.TempDir()
+		setup = fixturegit.Isolated(t, filepath.Join(root, "home"))
+		gitDir = filepath.Join(root, "widgets.git")
+		setup.Run(root, fixturegit.InitBare(gitDir, "main")...)
+		// The runner gives git no standard input, so mktree writes the empty tree.
+		tree := setup.Run(gitDir, "git", "mktree")
+		commit = setup.Run(gitDir, "git", "commit-tree", "-m", "base", tree)
+		for _, ref := range []string{"refs/heads/main", "refs/heads/packed-refs.new"} {
+			setup.Run(gitDir, "git", "update-ref", ref, commit)
+		}
+		left = filepath.Join(gitDir, "packed-refs.new")
+		if err := os.WriteFile(left, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return setup, gitDir, left, commit
+	}
+
+	setup, gitDir, left, commit := cache(t)
+	if said, err := setup.Try(gitDir, "git", "pack-refs", "--all"); err == nil || !strings.Contains(said, "packed-refs.new: File exists") {
+		t.Fatalf("git pack-refs beside the left %s answered %v:\n%s\nwant it refused on that file", left, err, said)
+	}
+	var lines []string
+	if err := RemoveStaleCacheLocks(gitDir, time.Now(), func(line string) { lines = append(lines, line) }); err != nil {
+		t.Fatalf("the cache's sweep failed: %v", err)
+	}
+	if _, err := os.Lstat(left); !os.IsNotExist(err) {
+		t.Fatalf("the cache's sweep left %s (%v); its lines:\n%s", left, err, strings.Join(lines, "\n"))
+	}
+	if len(lines) != 1 || !strings.HasPrefix(lines[0], "removed the stale git lock "+left+",") {
+		t.Fatalf("the cache's sweep wrote:\n%s\nwant the removal line of %s alone", strings.Join(lines, "\n"), left)
+	}
+	if at := setup.Run(gitDir, "git", "rev-parse", "--verify", "refs/heads/packed-refs.new"); at != commit {
+		t.Fatalf("after the cache's sweep the ref refs/heads/packed-refs.new stands at %q, want %s", at, commit)
+	}
+	setup.Run(gitDir, "git", "pack-refs", "--all")
+
+	t.Run("one it cannot remove fails the fetch naming it", func(t *testing.T) {
+		t.Parallel()
+		if os.Geteuid() == 0 {
+			t.Skip("root removes a file from a directory it may not write, so no removal fails here")
+		}
+		_, gitDir, left, _ := cache(t)
+		if err := os.Chmod(gitDir, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(gitDir, 0o755) })
+		err := RemoveStaleCacheLocks(gitDir, time.Now(), func(string) {})
+		if err == nil || !strings.Contains(err.Error(), "remove the stale git lock "+left) {
+			t.Fatalf("a packed-refs.new the cache's sweep could not remove answered %v, want an error naming it", err)
+		}
+	})
+}
+
 // packLayout is a workspace and its clone where Location puts them, each a directory, with the
 // clone's .git one: the layout the guard holds the launcher's pack to.
 func packLayout(t *testing.T) Workspace {
