@@ -22,6 +22,7 @@ const REASONS = {
   10: "10. The Inbox's compose dialog draws this composer for one recipient alone (`one`), keyed by that session, under a send name of its own (`composeSendKey`), with no reply. The dialog keeps the message itself (`hostDraft`): a recipient picked, a second one added and taken off again, and the dialog opened or closed each mount or unmount the composer, and each mount starts from the message the dialog holds, so nothing the composer held goes with it. That holds where a send out or refused under the send name has a draft of its own too: the field takes the dialog's message, and the send stays under the send name with its refusal or its held Send, which the composer drawn for that session next shows beside it. While a send is out the dialog holds its recipients, so no change of them unmounts the composer whose Send is out.",
   11: "11. The Agents row and the Inbox's thread box pass no `hostDraft`, so their composers keep their drafts under their send names as before; only the Inbox's compose dialog passes it (10).",
   12: "12. The compose dialog stands over the Inbox, outside its list and its loading line and error (`Inbox`), and is drawn only while it is open (`composing`): opening it and closing it are (10)'s mount and unmount.",
+  13: "13. Only the Inbox dialog supplies `hostIssue`. It holds the address across recipient changes; ComposeDialog.test.tsx reads the carried address and draft from one recipient to two and back, then clears the issue.",
 } as const;
 
 export const coverage: readonly CoverageEntry[] = [
@@ -165,6 +166,10 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers(
     "ComposeDialog | AgentMessageComposer | address prop | hostDraft={{ onChange: setBody, starting: body }}",
     { reason: REASONS[10] }
+  ),
+  ...answers(
+    "ComposeDialog | AgentMessageComposer | address prop | hostIssue={{ key: issueKey, onPick: pickIssue }}",
+    { reason: REASONS[13] }
   ),
   ...answers("ComposeDialog | AgentMessageComposer | address prop | replyTo={null}", {
     reason: REASONS[10],

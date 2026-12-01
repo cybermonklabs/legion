@@ -22,7 +22,11 @@ import { capabilityLabel, deliveryMode } from "../conversation/delivery";
 import { MentionField } from "../conversation/MentionField";
 import { AgentName, type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
 import { NARROW_OR_SHORT_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
-import { broadcastSendState, type ComposedBroadcast } from "./broadcast-plan";
+import {
+  type BroadcastSendState,
+  broadcastSendState,
+  type ComposedBroadcast,
+} from "./broadcast-plan";
 import type { BroadcastSend } from "./broadcast-queue";
 
 /** The composer's one notice slot: the recipient limit, the exclusions, or the mode the selection
@@ -76,11 +80,13 @@ const COMPACT_RECIPIENTS_SHOWN = 1;
 export function BroadcastComposer({
   agents,
   body,
+  issueComment,
   composed,
   chosenOpen: pageChosenOpen,
   defaulted,
   delivery,
   held = false,
+  issuePicker,
   onBody,
   onDelivery,
   onChosenOpen,
@@ -91,6 +97,8 @@ export function BroadcastComposer({
 }: {
   agents: readonly Agent[];
   body: string;
+  /** When an issue is picked, Send posts a comment instead of using the broadcast plan. */
+  issueComment?: { onSend: () => void; limitRefusal: string | null };
   composed: ComposedBroadcast;
   /** Whether the reader opened the recipients past their "+N"; the page holds it. */
   chosenOpen?: boolean;
@@ -101,6 +109,8 @@ export function BroadcastComposer({
    *  button the reader pressed keeps the focus (`RefusableButton`'s `busy`); the message box, the
    *  mode and the recipients' chips are held with it, so what is shown is what went out. */
   held?: boolean;
+  /** The Inbox's optional issue picker; the Agents page does not show it. */
+  issuePicker?: ReactNode;
   onBody: (body: string) => void;
   onDelivery: (delivery: MessageDeliveryMode) => void;
   onDeselect: (sessionID: string) => void;
@@ -113,14 +123,15 @@ export function BroadcastComposer({
   selected: ReadonlySet<string>;
 }): ReactNode {
   const { plan } = composed;
-  const { excluded, recipients, unchecked } = plan;
+  const { excluded, unchecked } =
+    issueComment === undefined ? plan : { excluded: [], unchecked: [] };
   const [modeListOpen, setModeListOpen] = useState(false);
   const [ownChosenOpen, setOwnChosenOpen] = useState(false);
   const chosenOpen = pageChosenOpen ?? ownChosenOpen;
   // The selection's own mode, named when it is not the broadcast's usual BTW, so the reader knows
   // what their words become: an Aside, because a selected session takes Aside and not BTW.
   const asideOnly =
-    defaulted && delivery === "aside"
+    issueComment === undefined && defaulted && delivery === "aside"
       ? agents.filter((agent) => {
           const capabilities = agent.capabilities ?? [];
           return (
@@ -143,7 +154,17 @@ export function BroadcastComposer({
   // and refuses a send over it; saying so before Send saves the round trip. The notice line is
   // Send's reason when it refuses for the limit or for nobody to reach; otherwise it still bears
   // on the send, so Send is described by it.
-  const sendState = broadcastSendState(plan, delivery, body);
+  const limitRefusal = issueComment?.limitRefusal ?? null;
+  const limitNotice = limitRefusal === null ? null : [limitRefusal];
+  const sendState: BroadcastSendState =
+    issueComment === undefined
+      ? broadcastSendState(plan, delivery, body)
+      : {
+          label: `Send to ${selected.size}`,
+          notice: limitNotice,
+          refusal: limitNotice ?? (body.trim() === "" ? ["Type a message first."] : null),
+          refusalOnNotice: limitNotice !== null,
+        };
   // The button carries its refusal as text (its `title`, and its own hidden reason line where no
   // line on screen shows it), so a refusal naming agents names them as `AgentName` does.
   const refusal = sendState.refusal === null ? null : sendState.refusal.map(text.part).join("");
@@ -162,11 +183,14 @@ export function BroadcastComposer({
   const chipOnOneLine = compact && !chosenOpen;
   // On a narrow or short screen the heading shares its line and ends in an ellipsis, so its
   // whole words are its title too.
-  const heading = `Broadcast to ${recipients.length} of ${selected.size} selected`;
+  const heading =
+    issueComment === undefined
+      ? `Broadcast to ${plan.recipients.length} of ${selected.size} selected`
+      : `Comment mentioning ${selected.size} selected`;
 
   return (
     <section
-      aria-label="Broadcast"
+      aria-label={issueComment === undefined ? "Broadcast" : "Issue comment"}
       className={`max-h-[50vh] overflow-y-auto rounded-xl border p-3 narrow-or-short:sticky narrow-or-short:bottom-0 narrow-or-short:z-10 narrow-or-short:mt-3 narrow-or-short:grid narrow-or-short:grid-cols-[auto_minmax(0,1fr)_auto] narrow-or-short:items-center narrow-or-short:gap-2 short:grid-cols-[auto_minmax(0,1fr)_auto_auto] ${card} ${borderDefault}`}
       ref={sectionRef}
     >
@@ -198,7 +222,7 @@ export function BroadcastComposer({
                 <button
                   className={`inline-flex min-h-8 min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-1 text-left text-xs narrow-or-short:min-h-11 narrow-or-short:max-w-40 ${secondaryButtonBorder} ${left === undefined ? secondaryButtonText : dangerText} ${secondaryButtonHoverBorder}`}
                   {...heldPress(held, () => onDeselect(sessionID))}
-                  title={`Remove ${text.sessionText(sessionID, agent?.title)} from this broadcast`}
+                  title={`Remove ${text.sessionText(sessionID, agent?.title)} from this ${issueComment === undefined ? "broadcast" : "comment"}`}
                   type="button"
                 >
                   <span
@@ -253,6 +277,9 @@ export function BroadcastComposer({
           value={delivery}
         />
       </div>
+      {issuePicker === undefined ? null : (
+        <div className="mt-2 narrow-or-short:col-span-full narrow-or-short:mt-0">{issuePicker}</div>
+      )}
       {/* The box is one grid cell of the short-screen layout, so the label the field wraps it
           in carries that placement and the box itself only its own size. */}
       <MentionField
@@ -263,9 +290,16 @@ export function BroadcastComposer({
         labelClassName="mt-2 block w-full narrow-or-short:order-1 narrow-or-short:col-span-full narrow-or-short:mt-0 short:col-span-2"
         labelHidden
         onChange={(change) => onBody(change.body)}
-        placeholder="One message, sent to each selected agent"
+        placeholder={
+          issueComment === undefined
+            ? "One message, sent to each selected agent"
+            : "One comment, mentioning each selected agent"
+        }
         rows={3}
-        writing={dispatchWritingBox("broadcast", "broadcast")}
+        writing={dispatchWritingBox(
+          "broadcast",
+          issueComment === undefined ? "broadcast" : "comment"
+        )}
       />
       {sendState.notice !== null ? (
         <p
@@ -291,14 +325,17 @@ export function BroadcastComposer({
         busy={held ? "Sending…" : undefined}
         className="mt-2 narrow-or-short:order-2 narrow-or-short:col-start-3 narrow-or-short:mt-0 narrow-or-short:justify-self-end short:col-start-4"
         describedBy={sendState.notice === null || sendState.refusalOnNotice ? undefined : noticeId}
-        onPress={() =>
-          onSend({
-            input: composed.input,
-            key: composed.key,
-            picked: !defaulted,
-            selected: [...selected],
-          })
-        }
+        onPress={() => {
+          if (issueComment !== undefined) issueComment.onSend();
+          else {
+            onSend({
+              input: composed.input,
+              key: composed.key,
+              picked: !defaulted,
+              selected: [...selected],
+            });
+          }
+        }}
         refusal={refusal}
         refusalShownBy={sendState.refusalOnNotice ? noticeId : undefined}
       >

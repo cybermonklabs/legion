@@ -331,19 +331,21 @@ them as you type. Under the list, each recipient shows its state before you send
   read of the list failed.
 - **Not listed**: the live list does not hold the session. It may be stopped, and then the Envoy
   listener knows it and the message is stored for it. Or the listener may not know it at all,
-  and then a message to two or more leaves it out. Only the server can tell the two apart, so
-  the dialog says which happened once you send. A message to one session leaves nobody out, so
-  before you send the dialog only says the message is stored for it.
+  and then a broadcast leaves it out. Only the server can tell the two apart, so the dialog
+  says what happened once you send.
 
-To one recipient, the dialog shows the Agents page's own composer: its **Issue** picker above
-the message box. With no issue picked, the message goes to the session directly. With an issue
-picked, it is a comment on that issue that mentions the session. To two or more, the dialog shows
-the Agents page's broadcast composer: its **Delivery mode** and its message, with no **Issue**
-picker. That is one broadcast, and each session gets its own copy, so each one replies in its own
-thread, and each such thread is an **Agent message** row of its own. One send reaches at most 100
-sessions; the dialog refuses more before it sends anything. What you write stays when you add or
-remove a recipient. If you close the dialog with **Cancel**, `Escape` or a click outside it while
-it holds a message, it asks **Discard draft?** first, and **Keep** leaves the message as it was.
+The **Issue** picker is above the message box whether you pick one recipient or several. With
+an issue picked, **Send** posts one comment that mentions each recipient. You can read it in
+the issue's **Conversation**. For two or more recipients, each mention uses the **Delivery mode**
+you pick. An issue comment can reach at most 10 recipients. The dialog refuses more without
+sending anything.
+
+With no issue picked, a message to one recipient goes to the session directly. A message to two
+or more is a broadcast to at most 100 sessions. Each session gets a copy and replies in its own
+thread, which appears as an **Agent message** row. Your message stays as you add or remove
+recipients, or pick or clear the issue. If you close the dialog with **Cancel**, `Escape` or a click
+outside it while it holds a message, it asks **Discard draft?** first, and **Keep** leaves the
+message as it was.
 While a message is on its way, the recipients cannot change.
 
 **Send** stays where you pressed it while the message is on its way, and takes no second press.

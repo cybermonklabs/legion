@@ -1,3 +1,4 @@
+import { MAX_COMMENT_MENTIONS } from "@legion/contracts";
 import { type MutationKey, useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 
@@ -29,7 +30,7 @@ import {
   textPrimaryOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/classes";
-import { AgentMessageComposer } from "../agents/AgentMessageComposer";
+import { AgentIssuePicker, AgentMessageComposer } from "../agents/AgentMessageComposer";
 import { BroadcastComposer } from "../agents/BroadcastComposer";
 import { compositionDelivery, useBroadcastComposition } from "../agents/broadcast-composition";
 import { type BroadcastRequest, composedBroadcast } from "../agents/broadcast-plan";
@@ -39,9 +40,12 @@ import {
   defineBroadcastKind,
   keptBroadcastInput,
 } from "../agents/broadcast-queue";
+import { seededDraft } from "../conversation/composer-draft";
 import { COMPOSER_WORDS } from "../conversation/composer-words";
 import { deliveryOutcomeState, queuedWait } from "../conversation/delivery";
+import { composerSend } from "../conversation/held-sends";
 import { DiscardDraftPrompt } from "../conversation/MentionComposer";
+import { requestFor, type SentRequest, sendAttempt } from "../conversation/send-request";
 import { useAgents } from "../conversation/useAgents";
 import {
   AgentName,
@@ -49,11 +53,12 @@ import {
   UNRESPONSIVE_KEEPS_MESSAGES,
   useAgentText,
 } from "../refs/AgentName";
+import { draftParties } from "../refs/party-references";
 import { commentQuery } from "../refs/reference-target";
 import { useDialog } from "../shell/useDialog";
 import { StopTrying } from "../writes/StopTrying";
 import { type Shape, shape } from "../writes/tab-storage";
-import { ofKind, useWriteSelection, useWrites } from "../writes/write-store";
+import { useWriteSelection, useWrites } from "../writes/write-store";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
 
 /** The name of the dialog's send to one session: `agentSendKey`'s shape with the dialog named in
@@ -126,10 +131,11 @@ function attemptOutcome(
   }
 }
 
-/** A send the server took: to one session, as a message or as the comment on the issue picked
- *  that mentions it, or to several, as one broadcast. `null` is a landing with no answer. */
+/** A send the server took: one direct message, a comment on the issue picked that mentions the
+ *  recipients, or one broadcast. `null` is a landing with no answer. */
 type Sent =
-  | { readonly kind: "one"; readonly sessionId: string; readonly answer: Message | Comment | null }
+  | { readonly kind: "one"; readonly sessionId: string; readonly answer: Message | null }
+  | { readonly kind: "comment"; readonly order: readonly string[]; readonly answer: Comment | null }
   | {
       readonly kind: "broadcast";
       readonly answer: BroadcastCreated | null;
@@ -157,8 +163,8 @@ interface OutcomeRow {
  * dialog's hand-off focuses). It is read from the answer and then from the send's own read, which
  * delivery events refresh: `GET /api/v1/broadcasts/{id}` for a broadcast,
  * `GET /api/v1/messages/{id}` for a message to one session, and `GET /api/v1/comments/{id}` for
- * the comment that mentions it where an issue was picked, that session's delivery of it. A send
- * to one session is no broadcast, so it never reads left out. A read that fails keeps the
+ * the comment that mentions each recipient where an issue was picked, by session. A send
+ * to one session or a comment is no broadcast, so it never reads left out. A read that fails keeps the
  * answer's outcomes and says so beside them.
  */
 function SentOutcomes({
@@ -171,9 +177,8 @@ function SentOutcomes({
   sent: Sent;
 }): ReactNode {
   const one = sent.kind === "one" ? sent : undefined;
-  const oneAnswer = one?.answer ?? null;
-  const messageId = oneAnswer !== null && !isComment(oneAnswer) ? oneAnswer.id : undefined;
-  const commentId = oneAnswer !== null && isComment(oneAnswer) ? oneAnswer.id : undefined;
+  const messageId = one?.answer?.id;
+  const commentId = sent.kind === "comment" ? sent.answer?.id : undefined;
   const broadcastId = sent.kind === "broadcast" ? sent.answer?.id : undefined;
   // Keyed under the session's conversation, which every event of an issue-less message to that
   // session refreshes, so a delivery receipt redraws the outcome with no poll.
@@ -201,15 +206,16 @@ function SentOutcomes({
       const recipient = recipients.find((each) => each.session_id === sessionId);
       return { outcome: attemptOutcome(recipient?.message.deliveries?.at(-1)), sessionId };
     });
-  } else if (oneAnswer === null) {
-    rows = [{ outcome: { kind: "on its way" }, sessionId: sent.sessionId }];
-  } else if (isComment(oneAnswer)) {
-    const deliveries = (comment.data?.comment.deliveries ?? oneAnswer.deliveries ?? []).filter(
-      (delivery) => delivery.session_id === sent.sessionId
-    );
-    rows = [{ outcome: attemptOutcome(deliveries.at(-1)), sessionId: sent.sessionId }];
+  } else if (sent.kind === "comment") {
+    const deliveries = comment.data?.comment.deliveries ?? sent.answer?.deliveries ?? [];
+    const latest = new Map<string, CommentDelivery>();
+    for (const delivery of deliveries) latest.set(delivery.target, delivery);
+    rows = sent.order.map((sessionId) => ({
+      outcome: attemptOutcome(latest.get(`session:${sessionId}`)),
+      sessionId,
+    }));
   } else {
-    const deliveries = message.data?.message.deliveries ?? oneAnswer.deliveries ?? [];
+    const deliveries = message.data?.message.deliveries ?? sent.answer?.deliveries ?? [];
     rows = [{ outcome: attemptOutcome(deliveries.at(-1)), sessionId: sent.sessionId }];
   }
   const read = [message, comment, broadcast].find((each) => each.isError);
@@ -251,9 +257,14 @@ function SentOutcomes({
   );
 }
 
-/** A recipient's state before Send, as the registry's newest answer reads it. A session it does
- *  not list is `unlisted`, in a send to two or more, or `unlisted alone`, in a send to one. */
-type RecipientState = "running" | "unresponsive" | "unlisted" | "unlisted alone" | "unknown";
+/** A recipient's state before Send, as the registry's newest answer reads it. */
+type RecipientState =
+  | "running"
+  | "unresponsive"
+  | "unlisted"
+  | "unlisted alone"
+  | "unlisted on issue"
+  | "unknown";
 
 /** The words of a recipient's state before Send. The registry's own mark says an unresponsive
  *  session's state only in a tooltip, so what the server does with the message is said here, in
@@ -269,6 +280,7 @@ const STATE_WORDS: Record<RecipientState, string> = {
   unlisted:
     "Not listed: the message is stored for it if the Envoy listener knows it; otherwise the send leaves it out",
   "unlisted alone": "Not listed: the message is stored for it",
+  "unlisted on issue": "Not listed: check the comment's delivery outcome after you send",
   unresponsive: `It has not ended: ${UNRESPONSIVE_KEEPS_MESSAGES}`,
 };
 
@@ -278,10 +290,11 @@ const STATE_WORDS: Record<RecipientState, string> = {
  * recipients come from the live registry (`agentsQuery()`) in the shared list with a text box. One
  * recipient is `AgentMessageComposer`, its Issue picker above its message box: no issue picked is
  * one `POST /api/v1/agents/{session_id}/messages`, an issue picked is the comment that mentions the
- * session. Two or more are `BroadcastComposer`, one `POST /api/v1/broadcasts`, refused past
- * `MAX_BROADCAST_RECIPIENTS` before any request. The dialog keeps the message, so it stays when a
- * recipient is added or taken off, across one and two and back, and Escape, Cancel or the backdrop
- * ask before they discard it.
+ * session. Two or more are `BroadcastComposer`: when an issue is picked, one comment mentioning
+ * every recipient, refused past `MAX_COMMENT_MENTIONS`; otherwise one `POST /api/v1/broadcasts`,
+ * refused past `MAX_BROADCAST_RECIPIENTS`. The dialog keeps the issue and the message, so they
+ * stay when a recipient is added or taken off, across one and two and back. Escape, Cancel or the
+ * backdrop ask before they discard the message.
  *
  * Send is held by `aria-disabled` until the server answers; on an error it comes back with the
  * error. The answer draws each recipient's outcome in the place of the form, with Done first, and
@@ -310,7 +323,10 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
   const recipients = [...composition.selected];
   const body = composition.draft;
   const [listOpen, setListOpen] = useState(false);
-  // The key of the broadcast out, and what refused the last one.
+  const [issueKey, setIssueKey] = useState("");
+  const broadcastBox = useRef<HTMLDivElement>(null);
+  const refusedComment = useRef<{ request: SentRequest; error: Error } | undefined>(undefined);
+  // The key of the multi-recipient write out, and what refused the last one.
   const [out, setOut] = useState<string | null>(null);
   const [refusal, setRefusal] = useState<Error | null>(null);
   const [sent, setSent] = useState<Sent | null>(null);
@@ -338,11 +354,9 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
         : null;
     setConfirmingDiscard(true);
   };
-  // The broadcast's write as the store holds it, for its state past the write deadline.
+  // The dialog's multi-recipient write as the store holds it, for its state past the deadline.
   const outWrite = useWriteSelection(`inbox-compose:${out ?? ""}`, (rows) =>
-    out === null
-      ? undefined
-      : rows.find((row) => ofKind(row, composeBroadcast) !== undefined && row.key === out)
+    out === null ? undefined : rows.find((row) => row.key === out)
   );
   // The press's hold on what answers it (`useHeldThroughAnswer`) ends at the write deadline from
   // the press at the latest, as a held Send's does (`MentionComposer`'s `heldSend`): a send still
@@ -372,6 +386,16 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
   // The mode the dialog shows and sends, by the Agents page's rule (`compositionDelivery`).
   const delivery = compositionDelivery(composition, agents);
   const composed = composedBroadcast({ ...composition, delivery }, { agents, current, refilling });
+  const commentOwner = issueKey === "" ? undefined : { issueKey, kind: "issue" as const };
+  const commentTargets = commentOwner === undefined ? [] : recipients.map((id) => `session:${id}`);
+  const commentCount =
+    commentOwner === undefined
+      ? 0
+      : new Set([...commentTargets, ...draftParties(body).targets]).size;
+  const commentLimit =
+    commentCount > MAX_COMMENT_MENTIONS
+      ? `At most ${MAX_COMMENT_MENTIONS} recipients per issue comment; this one would reach ${commentCount}.`
+      : null;
 
   // The Agents page's rule (`liveExclusion`): a session the registry does not list is never left
   // out before Send, since only the server can tell a stopped session from one the Envoy listener
@@ -379,7 +403,10 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
   const stateOf = (sessionId: string): RecipientState => {
     if (!current) return "unknown";
     const agent = listed.get(sessionId);
-    if (agent === undefined) return recipients.length > 1 ? "unlisted" : "unlisted alone";
+    if (agent === undefined) {
+      if (commentOwner !== undefined) return "unlisted on issue";
+      return recipients.length > 1 ? "unlisted" : "unlisted alone";
+    }
     return agent.state === "unresponsive" ? "unresponsive" : "running";
   };
 
@@ -414,6 +441,68 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
       );
   };
 
+  const sendIssueComment = () => {
+    if (out !== null || commentOwner === undefined || commentLimit !== null || body.trim() === "") {
+      return;
+    }
+    const commentBody = seededDraft(
+      recipients.map((sessionId) => ({
+        target: `session:${sessionId}`,
+        title: seen.current.get(sessionId)?.title || sessionId,
+      })),
+      body.trim(),
+      commentOwner
+    );
+    const prior = refusedComment.current;
+    const unchangedMode = prior?.request.plainDelivery === delivery ? prior : undefined;
+    const request = requestFor(unchangedMode?.request, unchangedMode?.error, {
+      anchor: undefined,
+      ask: { multiple: false, options: [], urgency: "med" },
+      draft: { body: commentBody, replacement: "" },
+      edit: undefined,
+      kind: "comment",
+      owner: commentOwner,
+      pickedDelivery: delivery,
+      plainDelivery: delivery,
+      replyTo: null,
+    });
+    setRefusal(null);
+    setOut(request.sendKey);
+    writes
+      .run({
+        detail: {
+          draft: { ask: request.ask, draft: request.draft },
+          mutationKey: ["inbox-compose-comment"],
+          request,
+        },
+        inline: true,
+        issue: issueKey,
+        key: request.sendKey,
+        kind: composerSend,
+        label: "Message",
+        method: "POST",
+        presentation: "composer",
+        write: sendAttempt(request),
+      })
+      .then(
+        (answer) => {
+          setOut(null);
+          setSent({ answer: answer as Comment | null, kind: "comment", order: recipients });
+        },
+        (error: unknown) => {
+          const refused = error instanceof Error ? error : new Error(String(error));
+          refusedComment.current = { error: refused, request };
+          setOut(null);
+          setRefusal(refused);
+        }
+      );
+  };
+
+  const pickIssue = (key: string) => {
+    if (key !== issueKey) setRefusal(null);
+    setIssueKey(key);
+  };
+
   const options = [
     ...agents.map((agent) => agent.session_id),
     ...recipients.filter((sessionId) => !listed.has(sessionId)),
@@ -433,20 +522,26 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
         heldSend
         hold={oneHold}
         hostDraft={{ onChange: setBody, starting: body }}
+        hostIssue={{ key: issueKey, onPick: pickIssue }}
         // A recipient changed is a composer of its own, which starts from the message kept here.
         key={one}
         onCancelReply={() => {}}
         onClose={onClose}
-        onSent={(answer) =>
-          setSent({ answer: answer as Message | Comment | null, kind: "one", sessionId: one })
-        }
+        onSent={(result) => {
+          const answer = result as Message | Comment | null;
+          setSent(
+            answer !== null && isComment(answer)
+              ? { answer, kind: "comment", order: [one] }
+              : { answer, kind: "one", sessionId: one }
+          );
+        }}
         replyTo={null}
         sendKey={oneSendKey}
       />
     );
   } else {
     composer = (
-      <>
+      <div className="space-y-3" ref={broadcastBox}>
         <BroadcastComposer
           agents={agents}
           body={body}
@@ -454,6 +549,20 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
           defaulted={composition.delivery === null}
           delivery={delivery}
           held={out !== null}
+          issueComment={
+            commentOwner === undefined
+              ? undefined
+              : { limitRefusal: commentLimit, onSend: sendIssueComment }
+          }
+          issuePicker={
+            <AgentIssuePicker
+              box={broadcastBox}
+              issueKey={issueKey}
+              onPick={pickIssue}
+              sending={out !== null}
+              sendingNow={() => out !== null}
+            />
+          }
           onBody={setBody}
           onDelivery={composition.setDelivery}
           onDeselect={(sessionId) =>
@@ -480,7 +589,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
             {refusal.message}
           </p>
         )}
-      </>
+      </div>
     );
   }
 

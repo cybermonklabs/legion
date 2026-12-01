@@ -1,5 +1,13 @@
 import { hashKey, type MutationKey, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { api } from "../../api/client";
 import { agentMessagesQuery } from "../../api/queries";
@@ -56,6 +64,7 @@ export function AgentMessageComposer({
   heldSend,
   hold,
   hostDraft,
+  hostIssue,
   listed,
   onCancelReply,
   onClose,
@@ -78,6 +87,8 @@ export function AgentMessageComposer({
    *  without the mention of this session an issue's channel writes in front of it. The Inbox's
    *  compose dialog passes it, so the message stays when the person adds or removes a recipient. */
   hostDraft?: HostDraft;
+  /** The Inbox dialog keeps the picked issue when its recipients change. */
+  hostIssue?: { key: string; onPick: (key: string) => void };
   /** The messages of the session's conversation the row lists (`MentionComposer`'s `listed`),
    *  or none where its host has not read them, or where the box answers only its own thread's
    *  newest message (`standing`), which leaves the page with the box. */
@@ -124,11 +135,11 @@ export function AgentMessageComposer({
   // The issue a held send is addressed to - out, or refused - is the one the picker names when
   // the row mounts again, so what the toggle says and where Retry sends stay one issue. A pick
   // made over a refusal carries it to the issue picked (`ownMoves` below), so that is the one.
-  const [issueKey, setIssueKey] = useState(() => {
+  const [ownIssueKey, setOwnIssueKey] = useState(() => {
     const held = store.get(sendKey)?.request;
     return held?.replyTo === null && held.owner.kind === "issue" ? held.owner.issueKey : "";
   });
-  const [issuePickerOpen, setIssuePickerOpen] = useState(false);
+  const issueKey = hostIssue?.key ?? ownIssueKey;
   // `MentionComposer` calls `onSent` and then `onClose` on a successful send, and a reader who has
   // just sent a message is still writing to this agent: moving focus to the row would turn their
   // next letters into `x` / `i` / `Shift+P` shortcuts. The flag is set on the way past `onSent`
@@ -165,28 +176,121 @@ export function AgentMessageComposer({
     watcher.observe(field.closest("fieldset") ?? field, { attributeFilter: ["disabled"] });
     refocusWatcher.current = watcher;
   };
-  /** Where the focus goes once the Issue list has closed, set by the close that moves it on: a
-   *  pick - the issue changed or not - hands the reader to the message it addresses, and Escape
-   *  is one level out, to the row. The list has put the focus on its trigger by then, and leaves
-   *  a focus moved on from there where it is. */
-  const [handOff, setHandOff] = useState<{ readonly to: "field" | "row" } | null>(null);
   /** Bumped by every pick, the issue changed or not. The composer counts it among the reader's
    *  own moves of its address (`ownMoves`): a pick is the reader's, so the draft goes with it, and
    *  a refusal and the files pasted into the draft with it. */
   const [commits, setCommits] = useState(0);
   const commitIssue = (value: string) => {
-    if (sendingNow()) return;
-    setIssueKey(value);
+    if (hostIssue === undefined) setOwnIssueKey(value);
+    else hostIssue.onPick(value);
     setCommits((count) => count + 1);
-    setHandOff({ to: "field" });
   };
+
+  // Replies retain their parent owner: issue-attached legacy messages stay on that issue's
+  // message route, while issue-less roots keep the S3-deferred direct session channel.
+  const replyIssueKey = replyTo?.issueKey;
+  const useDirectChannel =
+    replyIssueKey === null || (replyIssueKey === undefined && issueKey === "");
+  const composerOwner = useDirectChannel
+    ? { kind: "session" as const, sessionId: agent.session_id }
+    : { issueKey: replyIssueKey ?? issueKey, kind: "issue" as const };
+
+  // The host keeps the message the person wrote; the mention of this session is the issue
+  // channel's, which the box writes in front of it again at its next mount.
+  const keptDraft =
+    hostDraft === undefined
+      ? undefined
+      : {
+          onChange: (body: string) =>
+            hostDraft.onChange(
+              seededDraft([], body, { kind: "session", sessionId: agent.session_id })
+            ),
+          starting: hostDraft.starting,
+        };
+
+  return (
+    <div className={`mt-3 border-t pt-3 ${borderDefault}`} ref={box}>
+      {replyTo === null ? (
+        <AgentIssuePicker
+          box={box}
+          issueKey={issueKey}
+          onPick={commitIssue}
+          sending={sending}
+          sendingNow={sendingNow}
+        />
+      ) : null}
+      {others.map((held) => (
+        <PendingSendTurn held={held} key={held.id} sends={sends} />
+      ))}
+      <MentionComposer
+        box="agents-row-composer"
+        // The channel decides which mention the message needs - an issue comment reaches this
+        // agent by mentioning it, a direct message does not. The composer takes a changed seed
+        // into its live draft in place, so one instance holds the draft across every pick.
+        seedMentions={
+          useDirectChannel
+            ? undefined
+            : [{ target: `session:${agent.session_id}`, title: agent.title || agent.session_id }]
+        }
+        heldSend={heldSend}
+        hostDraft={keptDraft}
+        listed={listed}
+        mutationKey={sendKey}
+        onCancelReply={onCancelReply}
+        onClose={() => {
+          if (sentJustNow.current) {
+            sentJustNow.current = false;
+            return;
+          }
+          onClose();
+        }}
+        onSent={(answer) => {
+          sentJustNow.current = true;
+          onCancelReply();
+          void queryClient.invalidateQueries({
+            queryKey: agentMessagesQuery(agent.session_id).queryKey,
+          });
+          // A focus left on the document goes back to the field (`refocusComposer`).
+          refocusComposer();
+          onSent?.(answer);
+        }}
+        owner={composerOwner}
+        ownMoves={commits}
+        replyParent={replyParent}
+        replyTo={replyTo?.target ?? null}
+        standing={standing}
+      />
+    </div>
+  );
+}
+
+/** The optional issue above the message field, on an Agents row or in the Inbox dialog. */
+export function AgentIssuePicker({
+  box,
+  issueKey,
+  onPick,
+  sending,
+  sendingNow,
+}: {
+  box: RefObject<HTMLElement | null>;
+  issueKey: string;
+  onPick: (key: string) => void;
+  sending: boolean;
+  sendingNow: () => boolean;
+}): ReactNode {
+  const [issuePickerOpen, setIssuePickerOpen] = useState(false);
+  /** Where the focus goes once the Issue list has closed, set by the close that moves it on: a
+   *  pick - the issue changed or not - hands the reader to the message it addresses, and Escape
+   *  is one level out, to the row. The list has put the focus on its trigger by then, and leaves
+   *  a focus moved on from there where it is. */
+  const [handOff, setHandOff] = useState<{ readonly to: "field" | "row" } | null>(null);
   // A layout effect, so the frame the close paints already has the focus where it goes rather
   // than on the trigger: the reader's next keystroke is the message, or the row's.
   useLayoutEffect(() => {
     if (handOff === null) return;
     if (handOff.to === "field") box.current?.querySelector("textarea")?.focus();
     else box.current?.closest<HTMLElement>(AGENT_ROW_SELECTOR)?.focus();
-  }, [handOff]);
+  }, [box, handOff]);
   const issues = useQuery({
     enabled: issuePickerOpen,
     queryFn: () => api.listIssues({ open: true }),
@@ -236,109 +340,47 @@ export function AgentMessageComposer({
     if (!openedOn) return;
     pickerTookFocus.current = true;
     search.focus();
-  }, [issuePickerOpen, issues.data]);
-  // Replies retain their parent owner: issue-attached legacy messages stay on that issue's
-  // message route, while issue-less roots keep the S3-deferred direct session channel.
-  const replyIssueKey = replyTo?.issueKey;
-  const useDirectChannel =
-    replyIssueKey === null || (replyIssueKey === undefined && issueKey === "");
-  const composerOwner = useDirectChannel
-    ? { kind: "session" as const, sessionId: agent.session_id }
-    : { issueKey: replyIssueKey ?? issueKey, kind: "issue" as const };
-
-  // The host keeps the message the person wrote; the mention of this session is the issue
-  // channel's, which the box writes in front of it again at its next mount.
-  const keptDraft =
-    hostDraft === undefined
-      ? undefined
-      : {
-          onChange: (body: string) =>
-            hostDraft.onChange(
-              seededDraft([], body, { kind: "session", sessionId: agent.session_id })
-            ),
-          starting: hostDraft.starting,
-        };
+  }, [box, issuePickerOpen, issues.data]);
 
   return (
-    <div className={`mt-3 border-t pt-3 ${borderDefault}`} ref={box}>
-      {replyTo === null ? (
-        <MultiSelect
-          disabled={sending}
-          emptyMessage={issues.isPending ? "Loading issues…" : "No issue matches that."}
-          error={issues.isError ? "Could not load issues." : null}
-          focusOnOpen={false}
-          label="Issue"
-          marks={ISSUE_LIST_MARKS}
-          mode="single"
-          onOpenChange={(open, closedBy) => {
-            if (open) {
-              if (!sendingNow()) setIssuePickerOpen(true);
-              return;
-            }
-            setIssuePickerOpen(false);
-            if (closedBy === "escape") setHandOff({ to: "row" });
-          }}
-          onPick={commitIssue}
-          open={issuePickerOpen}
-          // An issue's key and title, as the characters they are: the reading list's
-          // `agent-message-issue-option`.
-          optionLabel={(key) =>
-            key === ""
-              ? "No issue"
-              : key === issueKey && committedClosed
-                ? committedLabel
-                : `${key} · ${titles.get(key)}`
-          }
-          options={issueOptions}
-          searchLabel="Issue"
-          triggerAriaLabel="Choose issue"
-          triggerClassName={`min-h-11 rounded-lg border px-3 text-sm font-medium disabled:cursor-not-allowed ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
-          value={issueKey}
-        >
-          Issue: {issueKey === "" ? "No issue" : committedLabel}
-        </MultiSelect>
-      ) : null}
-      {others.map((held) => (
-        <PendingSendTurn held={held} key={held.id} sends={sends} />
-      ))}
-      <MentionComposer
-        box="agents-row-composer"
-        // The channel decides which mention the message needs - an issue comment reaches this
-        // agent by mentioning it, a direct message does not. The composer takes a changed seed
-        // into its live draft in place, so one instance holds the draft across every pick.
-        seedMentions={
-          useDirectChannel
-            ? undefined
-            : [{ target: `session:${agent.session_id}`, title: agent.title || agent.session_id }]
+    <MultiSelect
+      disabled={sending}
+      emptyMessage={issues.isPending ? "Loading issues…" : "No issue matches that."}
+      error={issues.isError ? "Could not load issues." : null}
+      focusOnOpen={false}
+      label="Issue"
+      marks={ISSUE_LIST_MARKS}
+      mode="single"
+      onOpenChange={(open, closedBy) => {
+        if (open) {
+          if (!sendingNow()) setIssuePickerOpen(true);
+          return;
         }
-        heldSend={heldSend}
-        hostDraft={keptDraft}
-        listed={listed}
-        mutationKey={sendKey}
-        onCancelReply={onCancelReply}
-        onClose={() => {
-          if (sentJustNow.current) {
-            sentJustNow.current = false;
-            return;
-          }
-          onClose();
-        }}
-        onSent={(answer) => {
-          sentJustNow.current = true;
-          onCancelReply();
-          void queryClient.invalidateQueries({
-            queryKey: agentMessagesQuery(agent.session_id).queryKey,
-          });
-          // A focus left on the document goes back to the field (`refocusComposer`).
-          refocusComposer();
-          onSent?.(answer);
-        }}
-        owner={composerOwner}
-        ownMoves={commits}
-        replyParent={replyParent}
-        replyTo={replyTo?.target ?? null}
-        standing={standing}
-      />
-    </div>
+        setIssuePickerOpen(false);
+        if (closedBy === "escape") setHandOff({ to: "row" });
+      }}
+      onPick={(value) => {
+        if (sendingNow()) return;
+        onPick(value);
+        setHandOff({ to: "field" });
+      }}
+      open={issuePickerOpen}
+      // An issue's key and title, as the characters they are: the reading list's
+      // `agent-message-issue-option`.
+      optionLabel={(key) =>
+        key === ""
+          ? "No issue"
+          : key === issueKey && committedClosed
+            ? committedLabel
+            : `${key} · ${titles.get(key)}`
+      }
+      options={issueOptions}
+      searchLabel="Issue"
+      triggerAriaLabel="Choose issue"
+      triggerClassName={`min-h-11 rounded-lg border px-3 text-sm font-medium disabled:cursor-not-allowed ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
+      value={issueKey}
+    >
+      Issue: {issueKey === "" ? "No issue" : committedLabel}
+    </MultiSelect>
   );
 }

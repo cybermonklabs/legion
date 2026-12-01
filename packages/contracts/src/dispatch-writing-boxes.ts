@@ -544,6 +544,17 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     reach: "Broadcast message",
     write: "broadcast",
   },
+  // With an issue picked in the Inbox, the same field posts one comment, with the selected
+  // recipients written as mentions in its body.
+  {
+    box: "broadcast",
+    covered: true,
+    delivers: true,
+    files: ["packages/dispatch/web/src/features/agents/BroadcastComposer.tsx"],
+    issueRows: true,
+    reach: "Broadcast message",
+    write: "comment",
+  },
   {
     box: "architecture-reason",
     covered: true,

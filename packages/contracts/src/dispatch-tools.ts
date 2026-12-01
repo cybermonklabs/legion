@@ -568,7 +568,7 @@ const COMMENT_TURN_RULE =
 
 /** The most mentions one comment carries, and the refusal of one more, both as Dispatch states
  *  them (`validateCommentMentions` in packages/envoy/internal/dispatch/api/comment_create.go). */
-const MAX_COMMENT_MENTIONS = 10;
+export const MAX_COMMENT_MENTIONS = 10;
 const COMMENT_MENTION_LIMIT_RULE = `mentions allow at most ${MAX_COMMENT_MENTIONS} targets`;
 
 /** The two forms of a mention's target and the refusal of any other, as Dispatch reads them

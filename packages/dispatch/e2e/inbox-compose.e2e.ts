@@ -15,6 +15,8 @@ import {
   createIssue,
   createProject,
   getBroadcast,
+  getComment,
+  listComments,
   queuedEnvelopesOf,
   replyToMessageDelivery,
 } from "./api";
@@ -148,19 +150,31 @@ function isCommentInput(body: unknown): body is { body: string } {
 }
 
 /** Every write the page sends to an agent from here on: each message to one session and each
- *  broadcast, by its method and path. */
-function watchAgentWrites(page: Page): Request[] {
+ *  broadcast, and optionally comments on issues, by method and path. */
+function watchAgentWrites(page: Page, includeComments = false): Request[] {
   const writes: Request[] = [];
   page.on("request", (request) => {
     const path = new URL(request.url()).pathname;
     if (
       request.method() === "POST" &&
-      (path === "/api/v1/broadcasts" || /^\/api\/v1\/agents\/[^/]+\/messages$/.test(path))
+      (path === "/api/v1/broadcasts" ||
+        /^\/api\/v1\/agents\/[^/]+\/messages$/.test(path) ||
+        (includeComments && /^\/api\/v1\/issues\/[^/]+\/comments$/.test(path)))
     ) {
       writes.push(request);
     }
   });
   return writes;
+}
+
+async function pickIssue(page: Page, issue: { key: string; title: string }): Promise<void> {
+  await composeDialog(page)
+    .getByRole("button", { name: /^Choose issue/ })
+    .click();
+  await page
+    .getByRole("listbox", { name: "Issue options" })
+    .getByRole("option", { exact: true, name: `${issue.key} · ${issue.title}` })
+    .click();
 }
 
 /** What `writes` sent, for a failure: each request's path and body. */
@@ -211,7 +225,10 @@ function outcomeWordsIn(read: BroadcastCreated, sessionId: string): string {
   const left = (read.excluded ?? []).find((item) => item.session_id === sessionId);
   if (left !== undefined) return `Left out: ${left.reason}`;
   const copy = (read.recipients ?? []).find((recipient) => recipient.session_id === sessionId);
-  const attempt = copy?.message.deliveries?.at(-1);
+  return attemptWords(copy?.message.deliveries?.at(-1));
+}
+
+function attemptWords(attempt: { state: string; error: string | null } | undefined): string {
   switch (attempt?.state) {
     case undefined:
     case "pending":
@@ -296,7 +313,7 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
     await search.press("Enter");
     await closeRecipients(page);
     await dialog.getByRole("textbox", { name: "Comment" }).fill(single);
-    const writes = watchAgentWrites(page);
+    const writes = watchAgentWrites(page, true);
     const singleAnswer = sendAnswer(page, `/api/v1/agents/${builder.session_id}/messages`);
     await dialog.getByRole("button", { name: "Send" }).click();
     await singleAnswer;
@@ -380,6 +397,115 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
       "the Inbox document survives all three replies"
     ).toBe(documentMarker);
     expect(documentLoads, "documents loaded during the three replies").toEqual([]);
+
+    // One comment for all three on a picked issue. Aside is an explicit pick, not the default.
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Prepare the release" });
+    await newMessage(page).click();
+    const sessions = [builder, checker, scribe];
+    await pickRecipients(
+      page,
+      sessions.map((agent) => agent.title)
+    );
+    await pickIssue(page, issue);
+    const mode = listTrigger(dialog, "Delivery mode");
+    await expect(mode).toHaveAccessibleName("Delivery mode BTW");
+    await mode.click();
+    await page
+      .getByRole("listbox", { name: "Delivery mode options" })
+      .getByRole("option", { exact: true, name: "Aside" })
+      .click();
+    await expect(mode).toHaveAccessibleName("Delivery mode Aside");
+    const commentBody = "Write the release notes here.";
+    await dialog.getByRole("textbox", { name: "Broadcast message" }).fill(commentBody);
+    const commentPath = `/api/v1/issues/${issue.key}/comments`;
+    writes.length = 0;
+    const postedComment = sendAnswer(page, commentPath);
+    await dialog.getByRole("button", { name: "Send to 3" }).click();
+    await expect(outcomes.or(dialog.getByRole("alert"))).toBeVisible();
+    expect(
+      writes.map((request) => new URL(request.url()).pathname),
+      `the writes with an issue picked:\n${described(writes)}`
+    ).toEqual([commentPath]);
+    const commentResponse = await postedComment;
+    expect(commentResponse.ok(), `comment POST returned ${commentResponse.status()}`).toBe(true);
+    const comment = (await commentResponse.json()) as Comment;
+    const recorded = await listComments(issue.key);
+    expect(recorded.map((each) => each.id)).toEqual([comment.id]);
+    for (const agent of sessions) {
+      expect(comment.body).toContain(`[@${agent.title}](dispatch://agent/${agent.session_id})`);
+    }
+    expect(comment.body).toContain(commentBody);
+    const modes = (comment.mentions ?? []).map(({ target, delivery }) => [target, delivery]);
+    console.log("Issue comment mention modes:", JSON.stringify(modes));
+    expect(modes).toEqual(sessions.map((agent) => [`session:${agent.session_id}`, "aside"]));
+
+    // Read the deliveries after Dispatch settles all three and compare each row with its session's
+    // delivery, rather than accepting the mere presence of three outcome rows.
+    let deliveries: NonNullable<Comment["deliveries"]> = [];
+    await expect
+      .poll(
+        async () => {
+          deliveries = (await getComment(comment.id)).comment.deliveries ?? [];
+          return sessions.map(
+            (agent) =>
+              deliveries.filter((each) => each.session_id === agent.session_id).at(-1)?.state
+          );
+        },
+        { timeout: 15_000 }
+      )
+      .toEqual(["sent", "sent", "sent"]);
+    for (const agent of sessions) {
+      await expect(outcomeOf(page, agent.session_id)).toContainText(
+        attemptWords(deliveries.filter((each) => each.session_id === agent.session_id).at(-1))
+      );
+    }
+    await dialog.getByRole("button", { name: "Done" }).click();
+    const issuePage = await alice.newPage();
+    try {
+      await issuePage.goto(`/issues/${issue.key}/conversation`);
+      await expect(issuePage.getByRole("list", { name: "Conversation turns" })).toContainText(
+        commentBody
+      );
+    } finally {
+      await issuePage.close();
+    }
+
+    // Eleven selected sessions still fit a broadcast, but do not fit one issue comment.
+    const extra = Array.from(
+      { length: 8 },
+      (_, index): FakeSession => ({
+        ...builder,
+        session_id: `compose-extra-${index}-session`,
+        title: `Extra recipient ${index + 1}`,
+      })
+    );
+    await setLiveSessions([...sessions, ...extra]);
+    await newMessage(page).click();
+    await untilRegistryReads(page, async () => {
+      await openRecipients(page);
+      const count = await recipientsList(page).getByRole("option").count();
+      await closeRecipients(page);
+      expect(count).toBe(11);
+    });
+    await pickRecipients(
+      page,
+      [...sessions, ...extra].map((agent) => agent.title)
+    );
+    await pickIssue(page, issue);
+    await dialog.getByRole("textbox", { name: "Broadcast message" }).fill(commentBody);
+    const refused = dialog.getByRole("button", { name: "Send to 11" });
+    await expect(
+      dialog.getByText("At most 10 recipients per issue comment; this one would reach 11.")
+    ).toBeVisible();
+    await expect(refused).toHaveAttribute("aria-disabled", "true");
+    writes.length = 0;
+    await refused.click({ force: true });
+    await frameAndTask(page);
+    expect(writes, `the writes a refused issue comment made:\n${described(writes)}`).toEqual([]);
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await dialog.getByRole("button", { name: "Discard", exact: true }).click();
+    await expect(dialog).toHaveCount(0);
 
     // `n` in a text field is the letter.
     const box = page.getByRole("searchbox", { name: "Search asks" });
@@ -478,11 +604,16 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     const stalledLine = (await stateOf(page, stalled.session_id).textContent()) ?? "";
     expect(stalledLine, "the unresponsive recipient's line").not.toContain("stopped");
     expect(stalledLine, "the unresponsive recipient's line").not.toContain("Not running");
-    // Three recipients: the broadcast composer's fields, and no Issue picker.
+    // Three recipients: the broadcast composer's fields and the same optional Issue picker.
     await expect(listTrigger(dialog, "Delivery mode")).toBeVisible();
     const broadcastBox = dialog.getByRole("textbox", { name: "Broadcast message" });
     await expect(broadcastBox).toBeVisible();
-    await expect(dialog.getByRole("button", { name: /^Choose issue/ })).toHaveCount(0);
+    const picker = dialog.getByRole("button", { name: /^Choose issue/ });
+    await expect(picker).toBeVisible();
+    await expect(picker).toHaveText("Issue: No issue");
+    expect((await picker.boundingBox())?.y ?? 0).toBeLessThan(
+      (await broadcastBox.boundingBox())?.y ?? 0
+    );
 
     // The message stays from three to one and back.
     const body = "Freeze at five, please.";
@@ -491,7 +622,6 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     await dialog.getByTitle(`Remove ${stalled.title} from this broadcast`).click();
     const single = dialog.getByRole("textbox", { name: "Comment" });
     await expect(single, "the message after two recipients were taken off").toHaveValue(body);
-    const picker = dialog.getByRole("button", { name: /^Choose issue/ });
     await expect(picker).toBeVisible();
     expect((await picker.boundingBox())?.y ?? 0).toBeLessThan((await single.boundingBox())?.y ?? 0);
     await pickRecipients(page, [running.title, stalled.title]);

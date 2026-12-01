@@ -111,9 +111,8 @@ export interface SentRequest {
   /** The mode a message with no delivery command goes in when it answers no thread
    *  (`plainDelivery`, from the addressed sessions' capabilities as Send found them). */
   readonly plainDelivery: DeliveryCapability;
-  /** A mode the reader picked outright - the live view's `Send as` - in which a message to one
-   *  session goes as written: no `/btw` or `/aside` at its start is read as a command, since the
-   *  live view sends a session its commands verbatim. */
+  /** A mode the reader picked outright. A direct message or a comment goes as written in that
+   *  mode, with no `/btw` or `/aside` at its start read as a command. */
   readonly pickedDelivery?: DeliveryCapability;
   readonly replyTo: ReplyTarget | null;
   /** The mentions the issue page's box wrote in front of the draft for the reply it answers and
@@ -364,7 +363,8 @@ function attempt(
   sent: SentRequest & { readonly owner: Exclude<ComposerOwner, { kind: "session" }> },
   bounds: WriteBounds
 ): Promise<unknown> {
-  const { anchor, ask, draft, kind, owner, plainDelivery, replyTo, statement } = sent;
+  const { anchor, ask, draft, kind, owner, pickedDelivery, plainDelivery, replyTo, statement } =
+    sent;
   const { body, replacement } = draft;
   // A provisional mark is named by its id; a quote anchor (a closed issue's document) by its text
   // and occurrence, where the server writes the mark; a statement by its words alone, which the
@@ -408,7 +408,10 @@ function attempt(
   // draft that names nobody leaves a typed `/btw` the reader's own first word.
   const parties = draftParties(body);
   const baseBody = kind === "suggestion" && body.trim() === "" ? "Suggested replacement." : body;
-  const plan = deliveryPlan(baseBody, parties.named ? plainDelivery : undefined);
+  const plan =
+    !parties.named || pickedDelivery === undefined
+      ? deliveryPlan(baseBody, parties.named ? plainDelivery : undefined)
+      : { body: baseBody, delivery: pickedDelivery };
   // A reply under an ask names the ask (`ask_id`), and a reply to a comment names the comment
   // (`reply_to`): the server reads `reply_to` as a comment's id alone.
   const comment: CreateCommentInput = {

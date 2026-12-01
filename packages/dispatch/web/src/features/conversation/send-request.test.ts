@@ -111,6 +111,24 @@ test("a comment on a statement is sent with its quote and no occurrence", async 
   }
 });
 
+test("an explicit comment mode leaves a delivery command in the body", async () => {
+  const createComment = spyOn(api, "createComment").mockResolvedValue(undefined as never);
+  try {
+    const body = "/btw [@Planner](dispatch://agent/planner-session) Check the cache.";
+    await sendAttempt({
+      ...refused,
+      draft: { body, replacement: "" },
+      owner: { issueKey: "CORE-1", kind: "issue" },
+      pickedDelivery: "aside",
+    })({ key: "send-1" });
+    expect(createComment.mock.calls).toStrictEqual([
+      ["CORE-1", { anchor: undefined, body, delivery: "aside" }, { key: "send-1" }],
+    ]);
+  } finally {
+    createComment.mockRestore();
+  }
+});
+
 // A reply under an ask is a comment that names the ask by `ask_id`, the field Dispatch reads for
 // it, and carries no `reply_to`, which Dispatch reads as a comment's id alone. A reply to a
 // comment still names that comment by `reply_to`.
