@@ -1,5 +1,7 @@
 package pmdoc
 
+//ci:reads packages/dispatch/web/src/features/refs/__fixtures__/display-trees.json TestWebDisplayFixture and TestTheWebFixtureFindsItsFilesFromAnyDirectory read it at webFixturePath, four directories above this file's own (runtime.Caller)
+
 import (
 	"encoding/json"
 	"flag"

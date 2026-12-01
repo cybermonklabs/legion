@@ -572,27 +572,34 @@
 #      too, passed every other rule. A step that readies a gated step (a cache restore, a sysctl, a
 #      fetch) shares its gate, so a gate of the filter on the step's job is enough.
 #  29. a Go test file, or a Go file that holds a //ci: line, that reads a path outside its package
-#      through `..` while no //ci:reads, //ci:reads-set or //ci:builds line of that file names the
-#      path, naming the file, the path and the source text. The paths are read from the source,
-#      comments aside, with the other Go files of the file's directory under its package clause
+#      while no //ci:reads, //ci:reads-set or //ci:builds line of that file names the path, naming
+#      the file, the path and the source text. The paths are read from the source, comments aside,
+#      with the other Go files of the file's directory under its package clause
 #      (ci_filter_coverage.GoPackage): each filepath.Join and path.Join, each `+` of a name or a
 #      call and a string that opens with `/` (`root + "/a/b"`), and each `"../..."` string, read
 #      through a const or a var of the package, the last assignment of a name in the function it
 #      is used in, filepath.Abs, Dir, Clean, FromSlash and ToSlash, each element of a
-#      `[]string{...}` a range takes the name from, and a call of a function of the package, which
-#      stands for what it returns, so `root := filepath.Join("..", "..")`, `root, err :=
-#      filepath.Abs(filepath.Join("..", ".."))` and `func repoRoot(t *testing.T) string` each give
-#      the root that `filepath.Join(root, "a", "b")` extends. Each is read as far as the source
-#      names its parts. Where a path goes on with a value the source does not name (a parameter, a
-#      field of a list, a call of another package), each string of the file that reads as a path
-#      below a directory is read under the directory the path reaches, where the file or a
-#      function of its package that it calls builds it: a string of two elements or more where
-#      that directory is the module's or one around it, since there one name alone (`envoy`,
-#      `docs`) names a tree as often as a file the test reads; no string of the path itself; and
-#      no string the code compares a value with (`name == "testdata"`), which is a name it
-#      matches. Only a file of a directory some Go file of which holds a string opening with `..`
-#      is read, and only one of those files, or one that names a function, a const or a var of
-#      theirs whose own text holds such a string, is parsed. A path outside the file's Go module
+#      `[]string{...}` a range takes the name from, runtime.Caller(0), the file's own path, a loop
+#      that climbs to the first directory holding a marker (`.git` at the repository's root,
+#      `go.mod` at the module's), and a call of a function of the package or of another package
+#      of the repository, which stands for what it returns, so `root := filepath.Join("..", "..")`,
+#      `root, err := filepath.Abs(filepath.Join("..", ".."))` and `func repoRoot(t *testing.T)
+#      string` each give the root that `filepath.Join(root, "a", "b")` extends. Such a call, where
+#      its function's own text builds a path out of the directory or an argument is one, also
+#      reads what the function builds, its parameters standing for the arguments
+#      (`docnumbers.Check(t, root, ...)`), but for a function of another test file of the package:
+#      what that builds is its own file's read. Each is read as far as the source names its parts.
+#      Where a path goes on with a value the source does not name (a parameter, a field of a list,
+#      a call of another package), each string of the file that reads as a path below a directory
+#      is read under the directory the path reaches, where the file or a function that it calls
+#      builds it: a string of two elements or more where that directory is the module's or one
+#      around it, since there one name alone (`envoy`, `docs`) names a tree as often as a file the
+#      test reads; no string of the path itself; and no string the code compares a value with
+#      (`name == "testdata"`), which is a name it matches. Only a file of a directory some Go file
+#      of which holds a string opening with `..`, runtime.Caller(0), os.Getwd() or
+#      filepath.Abs("."), or calls a function of another package whose own text holds one, is
+#      read, and only one of those files, or one that names a function, a const or a var of theirs
+#      whose own text holds one, is parsed. A path outside the file's Go module
 #      always needs the line; one inside it needs it where a gate one of whose test runs compiles
 #      the file builds no package that holds the path: no package directory of a `go list -deps`
 #      of that gate's go commands, no file they embed and no testdata of a package its test runs

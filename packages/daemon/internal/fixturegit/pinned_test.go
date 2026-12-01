@@ -1,5 +1,7 @@
 package fixturegit
 
+//ci:reads .github/ci-tools.yaml TestPinnedJJAnswersARelativeEntryAsAnAbsolutePath links the first one above the package's directory into the tree readJJPin reads
+
 import (
 	"os"
 	"os/exec"
