@@ -224,11 +224,12 @@ func (d *outboxDispatch) PutDesignGates(context.Context, string, []dispatch.Desi
 // under, which for a message's document is its name (record.MessageArtifact) and for
 // close-wait.md its slug, a read of a plan document at a version finds none, since no executor of
 // the outbox reads one, and a read of an ask by its id Dispatch's 404, since it keeps no ask
-// either. The results read answers an issue with no Verification document, so no check. It also
-// takes every role-holder publication and keeps none, and lists no parked labelled issue, so a
-// person's approval prepared over it queues nothing. Every fake of the client that no test drives
-// through a message's document, close-wait.md, the results read, an ask's read, a role-holder
-// publication or a person's handover by approval embeds it.
+// either. The results read answers an issue with no Verification document, so no check, and the
+// read of an issue's children no child. It also takes every role-holder publication and keeps
+// none, and lists no parked labelled issue, so a person's approval prepared over it queues
+// nothing. Every fake of the client that no test drives through a message's document,
+// close-wait.md, the results read, the children's read, an ask's read, a role-holder publication
+// or a person's handover by approval embeds it.
 type noArtifacts struct{}
 
 func (noArtifacts) IssueResults(_ context.Context, key string) (dispatch.IssueResults, error) {
@@ -236,6 +237,9 @@ func (noArtifacts) IssueResults(_ context.Context, key string) (dispatch.IssueRe
 }
 func (noArtifacts) IssueResultsAt(_ context.Context, key, _ string) (dispatch.IssueResults, error) {
 	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
+}
+func (noArtifacts) IssueChildren(context.Context, string) ([]dispatch.IssueChild, error) {
+	return nil, nil
 }
 
 func (noArtifacts) Artifacts(context.Context, string) ([]dispatch.Artifact, error) {

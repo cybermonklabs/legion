@@ -31,6 +31,7 @@ type closeReadBoard struct {
 	results    dispatch.IssueResults
 	atHead     dispatch.IssueResults
 	askedAt    []string
+	children   []dispatch.IssueChild
 	approved   int
 	blocks     map[int][]dispatch.DocumentBlock
 	resultsErr error
@@ -45,6 +46,10 @@ func (d *closeReadBoard) IssueResultsAt(_ context.Context, _, commit string) (di
 	defer d.mu.Unlock()
 	d.askedAt = append(d.askedAt, commit)
 	return d.atHead, nil
+}
+
+func (d *closeReadBoard) IssueChildren(context.Context, string) ([]dispatch.IssueChild, error) {
+	return d.children, nil
 }
 
 func (d *closeReadBoard) ApprovedVersionBefore(context.Context, string, int) (int, error) {
@@ -90,13 +95,14 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 	check := []dispatch.DocumentBlock{{ID: "k1", Type: "check", Attributes: map[string]string{"when": "before_merge"}, Text: "The change answers."}}
 	board := &closeReadBoard{
 		outboxDispatch: &outboxDispatch{
-			issue:    dispatch.Issue{Key: "LEGION-208", Status: "testing", Children: []dispatch.IssueChild{{Key: "LEGION-209", Status: "backlog"}}},
+			issue:    dispatch.Issue{Key: "LEGION-208", Status: "testing"},
 			approval: dispatch.Approval{IssueKey: "LEGION-208", State: "approved", LatestVersion: 3},
 		},
 		results: dispatch.IssueResults{Issue: "LEGION-208", VerificationArtifactID: "verification-208", Checks: []dispatch.CheckBlock{beforeMerge(openHead)}},
 		atHead: dispatch.IssueResults{Issue: "LEGION-208", VerificationArtifactID: "verification-208", Checks: []dispatch.CheckBlock{{BlockID: "k1",
 			When: dispatch.CheckBeforeMerge, ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.BasisNamed, Commit: mergeHead}},
 			PassStands: dispatch.PassStands{Answer: dispatch.PassStandsYes}}}},
+		children: []dispatch.IssueChild{{Key: "LEGION-209", Status: "backlog"}},
 		approved: 2,
 		blocks:   map[int][]dispatch.DocumentBlock{2: check, 3: check},
 	}
@@ -115,7 +121,7 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 		t.Fatalf("the read: %v", err)
 	}
 	want := intake.CloseChecksRead{Issue: "LEGION-208", Generation: 3, ReadAt: readAt, Answer: &record.CheckReadAnswer{
-		Results: board.results, AtMergeHead: &board.atHead, Children: board.issue.Children,
+		Results: board.results, AtMergeHead: &board.atHead, Children: board.children,
 		Approval: &record.CheckApproval{Version: 2, Approved: check, Current: check}}}
 	if facts := handler.facts(); len(facts) != 1 || !reflect.DeepEqual(facts[0], want) {
 		t.Fatalf("the read carried %#v, want one fact %#v", facts, want)

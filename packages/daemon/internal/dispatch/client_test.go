@@ -252,7 +252,7 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 		Labels: []string{"backend"}, PrimaryArtifactID: "f0160abb-0a50-477b-9061-c1854b55f653",
 		VerificationArtifactID: "b137fdfe-0d4b-49d8-aaf3-7a16bce8ae89", DecisionsArtifactID: "97de7b7a-29c0-4c49-a633-e56e55eee9d4",
 		LastSeq: 7, Resolved: &ResolvedPriority{Priority: &level, From: "ACME-2"}, ResolvedRepo: "acme/widgets",
-		BlockedBy: []string{"ACME-3"}, Claim: &Claim{Kind: "user", ID: "alice"},
+		BlockedBy: []string{"ACME-3"}, Claim: &Claim{Kind: "user", ID: "alice"}, Links: []IssueLink{},
 	}
 	rowBody := issueRowFixture(t, http.StatusOK, "row.json")
 	detailV2Body := issueRowFixture(t, http.StatusOK, "detail-v2.json")
@@ -1793,7 +1793,7 @@ func TestEveryWriteNamesTheSessionItsClientWritesAs(t *testing.T) {
 // *HTTPClient is a row of that table or one of the reads below, which send no actor, and each name
 // the two lists hold is a method the client has.
 func TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable(t *testing.T) {
-	reads := []string{"ListIssues", "ParkedLabelled", "IssueRow", "IssueResults", "IssueResultsAt", "WebhookAppInstalled", "Artifacts",
+	reads := []string{"ListIssues", "ParkedLabelled", "IssueRow", "IssueChildren", "IssueResults", "IssueResultsAt", "WebhookAppInstalled", "Artifacts",
 		"ArtifactToken", "Ask", "Reviews", "DocumentVersion", "EventsAfter", "MessageBodiesSince", "Approval", "ApprovedVersionBefore",
 		"ArtifactChanges", "PlanDocument", "Handoff", "Whoami"}
 	listed := map[string]string{}

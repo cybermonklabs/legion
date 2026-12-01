@@ -27,9 +27,10 @@ const liveRepo = "acme/widgets"
 // labels, and the priorities of an issue a test gives them (prioritize), as Dispatch's own board does,
 // answers the read of one issue's row the daemon makes (dispatch.Client.IssueRow: the outbox's
 // before a status write, a release's walk up an issue's parent chain, an event's walk up its
-// Dispatch chain to the top, the read of the children for a close) with no child, and Dispatch's
-// /api/v1 detail of an issue, and 404s an issue it does not hold, records every status and message
-// the daemon posted, so a step can read back what the daemon told Dispatch and tell a write that
+// Dispatch chain to the top) and the read of its children for a close (dispatch.Client's
+// IssueChildren) with no child, and Dispatch's /api/v1 detail of an issue, and 404s an issue it
+// does not hold, records every status and message the daemon posted, so a step can read back what
+// the daemon told Dispatch and tell a write that
 // never came from one it cannot see, serves the handoff records a step seeds (handoff), which a
 // phase completion names and the daemon reads back, and takes the record of each step the daemon
 // writes (putStep), the rating a retro gave the plan (putRating), the experiment and the variant of
@@ -245,6 +246,10 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// other read of /api/v2/issues/{key}, the issue's detail among them, is reported.
 	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key && req.URL.RawQuery == "exclude=artifacts":
 		b.showIssue(key, dispatch.IssueNotFound, req, w)
+	// The read of the issue's row with its children (dispatch.Client's IssueChildren), its path and
+	// its query exactly, for the same reason.
+	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key && req.URL.RawQuery == "exclude=artifacts&include=children":
+		b.showIssue(key, dispatch.IssueNotFound, req, w)
 	// The read of the token of an issue's close-wait.md before the close_wait_publish row writes it
 	// (dispatch.Client's ArtifactToken). This board keeps no document, so it answers as Dispatch
 	// answers for a document never written, and the row's write names no token.
@@ -326,8 +331,9 @@ func (b *liveDispatch) showIssue(key, notFound string, req *http.Request, w http
 		return
 	}
 	body := b.issueBody(key)
-	// The issue read lists the issue's direct children (Dispatch's issue detail), which a listing
-	// does not carry. This board places no child under an issue for the close's read.
+	// The issue's detail lists the issue's direct children, as its read of the children does
+	// (include=children), which a listing does not carry. This board places no child under an
+	// issue for the close's read.
 	body["children"] = []any{}
 	if err := json.NewEncoder(w).Encode(body); err != nil && !clientGone(req, err) {
 		b.t.Errorf("write the Dispatch issue %s: %v", key, err)

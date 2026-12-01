@@ -36,7 +36,8 @@ type HTTPClient struct {
 	// session is the session every write names as its actor (WritesAs). It is empty for a client
 	// made with no option, whose writes name the session of the key's project (DaemonSession).
 	session string
-	// log takes IssueRow's line for each read of an issue's detail (Logs).
+	// log takes the Warn line IssueRow and IssueChildren log before each read of an issue's
+	// detail (Logs).
 	log *slog.Logger
 }
 
@@ -61,9 +62,9 @@ func Release(release string) Option {
 	}
 }
 
-// Logs makes the client log through log: IssueRow's Warn line before each read of an issue's
-// detail. A nil log names none, and the client keeps slog.Default(), as a client made without this
-// option does.
+// Logs makes the client log through log: the Warn line IssueRow and IssueChildren log before each
+// read of an issue's detail. A nil log names none, and the client keeps slog.Default(), as a
+// client made without this option does.
 func Logs(log *slog.Logger) Option {
 	return func(c *HTTPClient) {
 		if log != nil {
@@ -176,23 +177,58 @@ func (c *HTTPClient) ParkedLabelled(ctx context.Context, project string) ([]Issu
 // IssueRow is Client.IssueRow over HTTP. Each read is a request of its own, bounded by
 // requestTimeout, and the caller's context bounds them all.
 func (c *HTTPClient) IssueRow(ctx context.Context, key string) (Issue, error) {
-	escaped := url.PathEscape(key)
-	path := issueReads[0].path(escaped)
-	for _, next := range issueReads[1:] {
-		issue, err := c.readIssue(ctx, path)
-		refusal, notServed := issueReadNotServed(err)
-		if !notServed {
-			return issue, err
-		}
-		path = next.path(escaped)
-		c.log.Warn("Dispatch does not serve the issue row read; reading the issue's whole detail",
-			"issue", key, "refused", refusalName(refusal), "read", http.MethodGet+" "+path)
+	var response issueResponse
+	if _, err := c.readIssue(ctx, key, issueReads[:], issueRowFallback, &response); err != nil {
+		return Issue{}, err
 	}
-	return c.readIssue(ctx, path)
+	return response.issue(), nil
 }
 
-// issueRead is one read IssueRow makes of an issue: the route its key follows, and the query
-// after the key.
+// IssueChildren is Client.IssueChildren over HTTP, its reads made as IssueRow makes its own.
+func (c *HTTPClient) IssueChildren(ctx context.Context, key string) ([]IssueChild, error) {
+	var response struct {
+		// Children is nil where the answer has no `children` member, and a slice, empty for an
+		// issue with no child, where it has one.
+		Children *[]IssueChild `json:"children"`
+	}
+	path, err := c.readIssue(ctx, key, childrenReads[:], issueChildrenFallback, &response)
+	if err != nil {
+		return nil, err
+	}
+	if response.Children == nil {
+		return nil, fmt.Errorf("Dispatch's answer of GET %s has no children member", path)
+	}
+	return *response.Children, nil
+}
+
+// issueRowFallback and issueChildrenFallback are the Warn lines IssueRow and IssueChildren log
+// before each read they make past their first (readIssue).
+const (
+	issueRowFallback      = "Dispatch does not serve the issue row read; reading the issue's whole detail"
+	issueChildrenFallback = "Dispatch does not serve the issue children read; reading the issue's whole detail"
+)
+
+// readIssue makes reads of the issue key in their order and decodes into into the answer of the
+// last read it makes, whose path it returns with that read's error. It moves to the next read
+// only on a refusal issueReadNotServed names, and logs fallback before it, with the issue, the
+// refusal and the read it makes next; it returns every other answer of a read as it is.
+func (c *HTTPClient) readIssue(ctx context.Context, key string, reads []issueRead, fallback string, into any) (string, error) {
+	escaped := url.PathEscape(key)
+	path := reads[0].path(escaped)
+	for _, next := range reads[1:] {
+		err := c.request(ctx, http.MethodGet, path, nil, into)
+		refusal, notServed := issueReadNotServed(err)
+		if !notServed {
+			return path, err
+		}
+		path = next.path(escaped)
+		c.log.Warn(fallback, "issue", key, "refused", refusalName(refusal), "read", http.MethodGet+" "+path)
+	}
+	return path, c.request(ctx, http.MethodGet, path, nil, into)
+}
+
+// issueRead is one read IssueRow or IssueChildren makes of an issue: the route its key follows,
+// and the query after the key.
 type issueRead struct{ route, query string }
 
 func (r issueRead) path(escaped string) string { return r.route + escaped + r.query }
@@ -207,12 +243,13 @@ var issueReads = [...]issueRead{
 	{route: "/api/v1/issues/"},
 }
 
-func (c *HTTPClient) readIssue(ctx context.Context, path string) (Issue, error) {
-	var response issueResponse
-	if err := c.request(ctx, http.MethodGet, path, nil, &response); err != nil {
-		return Issue{}, err
-	}
-	return response.issue(), nil
+// childrenReads are the reads IssueChildren makes of one issue, in IssueRow's order, each one
+// asking for the children: the /api/v2 reads answer them only where include=children asks for
+// them, and the /api/v1 detail lists them unasked.
+var childrenReads = [...]issueRead{
+	{route: "/api/v2/issues/", query: "?exclude=artifacts&include=children"},
+	{route: "/api/v2/issues/", query: "?include=children"},
+	{route: "/api/v1/issues/"},
 }
 
 // IssueResults reads GET /api/v1/issues/{key}/results, with no query: Dispatch's computed state of
@@ -267,8 +304,8 @@ func issueReadNotServed(err error) (*Error, bool) {
 	return refusal, true
 }
 
-// refusalName is a refusal as IssueRow's line names it: its status and its code, or its status
-// alone where Dispatch's answer carried no code.
+// refusalName is a refusal as the Warn line of IssueRow and IssueChildren names it: its status and
+// its code, or its status alone where Dispatch's answer carried no code.
 func refusalName(refusal *Error) string {
 	if refusal.Code == "" {
 		return strconv.Itoa(refusal.Status)

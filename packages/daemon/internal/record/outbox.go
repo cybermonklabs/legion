@@ -2314,7 +2314,7 @@ func IssueBranchOf(issue Issue) IssueBranch {
 func (IssueBranch) OutboxKind() OutboxKind { return OutboxKindIssueBranch }
 
 // CloseRead reads Dispatch's states of the row's issue's checks (GET /api/v1/issues/{key}/results),
-// its children (GET /api/v1/issues/{key}) and the approval of its Verification document, and
+// its children (dispatch.Client.IssueChildren) and the approval of its Verification document, and
 // carries them back as a fact the judge of the close reads. Generation is the generation the read
 // was queued for. One row stands for an issue at a time.
 type CloseRead struct {

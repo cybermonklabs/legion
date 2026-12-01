@@ -28,8 +28,8 @@ type CloseFacts struct {
 	Entered time.Time
 	// Beneath is each recorded issue beneath this one that is still in the workflow (OpenBeneath).
 	Beneath []string
-	// OpenChildren is each child the read's Dispatch issue lists (GET /api/v1/issues/{key}) that
-	// ChildOpen reads as open and the record does not hold in the workflow.
+	// OpenChildren is each child the read lists (CheckReadAnswer.Children) that ChildOpen reads
+	// as open and the record does not hold in the workflow.
 	OpenChildren []string
 	// Read is the issue's newest read of Dispatch's states, nil before its first read.
 	Read *CheckRead
@@ -129,10 +129,10 @@ type CheckWait struct {
 // AtMergeHead is the same route asked at the newest merge's final head (?at=<merge_head>), made
 // only where another pull request of the issue is open and no subject of Results names that
 // head: the close takes only its before_merge checks' answers. Children is each child of the
-// issue as GET /api/v1/issues/{key} lists it. Approval is the Verification document's newest
-// approval and what it approved, nil where the issue has no Verification document. Every field
-// is in Dispatch's own names (the dispatch package's types), so a stored read decodes as the
-// read did.
+// issue as Dispatch's read of its children lists it (dispatch.Client.IssueChildren). Approval is
+// the Verification document's newest approval and what it approved, nil where the issue has no
+// Verification document. Every field is in Dispatch's own names (the dispatch package's types),
+// so a stored read decodes as the read did.
 type CheckReadAnswer struct {
 	Results     dispatch.IssueResults  `json:"results"`
 	AtMergeHead *dispatch.IssueResults `json:"at_merge_head,omitempty"`

@@ -35,6 +35,19 @@ type Client interface {
 	// are returned at once. It keeps no memory of a refusal, so the first read after Dispatch serves
 	// the row read is the row read.
 	IssueRow(ctx context.Context, key string) (Issue, error)
+	// IssueChildren reads one issue's direct children as Dispatch lists them, every status, icebox
+	// included, in Dispatch's order: GET /api/v2/issues/{key}?exclude=artifacts&include=children,
+	// the issue's row with its children and none of its documents. It is the close's read of the
+	// children beside its record (record.CheckReadAnswer.Children). Where Dispatch refuses that
+	// read as one it does not serve (IssueRow's rule), it reads GET
+	// /api/v2/issues/{key}?include=children, and on the same refusal of that read GET
+	// /api/v1/issues/{key}, which lists the children unasked, and returns the answer of the last
+	// read it makes as IssueRow does. Before each of those reads it logs one Warn line, "Dispatch
+	// does not serve the issue children read; reading the issue's whole detail", with the issue,
+	// the refusal (`refused`) and the read it makes next (`read`). An answer with no `children`
+	// member is an error naming the issue and the read, so a read that lists none is never taken
+	// for an issue with no child; `"children": []` is an issue with none, an empty slice.
+	IssueChildren(ctx context.Context, key string) ([]IssueChild, error)
 	// IssueResults is Dispatch's computed state of each check of the issue's Verification
 	// document (GET /api/v1/issues/{key}/results, with no query), and IssueResultsAt the same
 	// states with each check compared with commit alone (?at=<commit>).
@@ -339,19 +352,14 @@ type Issue struct {
 	// Claim is the issue's claim Dispatch shows, nil for none; ClaimUnread is IssueSummary's.
 	Claim       *Claim
 	ClaimUnread bool
-	// Children is the issue's direct children as the issue read lists them (GET
-	// /api/v1/issues/{key}, its children), every status, icebox included, in Dispatch's order.
-	// It is empty for an issue with no child, and for an Issue made from a listing
-	// (IssueSummary.Issue), which carries none.
-	Children []IssueChild
-	// Links is the issue's external links as the issue read lists them (GET /api/v1/issues/{key},
-	// its external_links), in Dispatch's order. The merge read takes a link to a pull request as a
+	// Links is the issue's external links as the issue's row read lists them (IssueRow, its
+	// external_links), in Dispatch's order. The merge read takes a link to a pull request as a
 	// candidate of the issue's merge. It is empty for an issue with none, and for an Issue made from
 	// a listing (IssueSummary.Issue), which carries none.
 	Links []IssueLink
 }
 
-// IssueChild is one direct child of an issue as Dispatch's issue read lists it (its
+// IssueChild is one direct child of an issue as Dispatch's read of its children lists it (its
 // model.IssueChild): its key and its status, which is all the read of the children for the close
 // keeps, since record.ChildOpen reads the status alone. The JSON names are Dispatch's, so the
 // close's stored read (record.CheckRead.Answer) keeps a child as Dispatch answered it.
