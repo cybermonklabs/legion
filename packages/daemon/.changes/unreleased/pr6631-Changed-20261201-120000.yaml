@@ -2,9 +2,9 @@ kind: Changed
 body: |-
   A claim's token now ends in the name of its agent (`claim.Agent`, `claim.AgentToken`). An agent
   is named for the role of its first step, so while no plan names a key every token is the token
-  of its role, as before. `claim.Token.Cut` answers that name, and `Token.Slot`,
-  `Token.IsController` and `Token.Project` replace `Token.Role`. Every reader of a token reads the
-  same value as before.
+  of its role, as before. `claim.Token.Cut` answers that name, `Token.Slot` and
+  `Token.IsController` replace `Token.Role`, and `Token.Project` reads the project of a token.
+  Every reader of a token reads the same value as before.
 
   Each step of a plan records the name of its agent (`plan_steps.agent`, store migration
   `20261128145833_plan_step_agent`, `record.PlanStep.Agent`). The project's default steps and an

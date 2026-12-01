@@ -68,6 +68,32 @@ func TestStepsWithNoKeyAreNamedForTheirRoles(t *testing.T) {
 	}
 }
 
+// A step whose place's latest row holds no name is named for its role at its next write. A daemon
+// of the release before writes plan_steps with no name, so each row it writes takes the column's
+// default, the empty string: here generation 2 of the default steps, written so after the named
+// rows of generation 1. Generation 3 names each step for its role, and generation 4 keeps those
+// names. The fault: pass 3 takes the empty name of the place's row, so pass 4 skips the step, and
+// the step stays unnamed in every later generation.
+func TestAStepWhosePlaceHeldNoNameIsNamedForItsRole(t *testing.T) {
+	t.Parallel()
+	defaults := []PlanStep{
+		{Task: "default", Position: 1, Role: "implementer"},
+		{Task: "default", Position: 2, Role: "tester"},
+	}
+	earlier := append(ofGeneration(1, NameAgents(nil, defaults, nil)), ofGeneration(2, defaults)...)
+	if got := agentNames(earlier[2:]); !slices.Equal(got, []claim.Agent{"", ""}) {
+		t.Fatalf("generation 2's rows hold the names %q, want none: the fixture is not a write of the release before", got)
+	}
+	want := []claim.Agent{"implementer", "tester"}
+	third := ofGeneration(3, NameAgents(earlier, defaults, nil))
+	if got := agentNames(third); !slices.Equal(got, want) {
+		t.Fatalf("generation 3 over generation 2's unnamed rows = %q, want %q, each step named for its role", got, want)
+	}
+	if got := agentNames(NameAgents(append(earlier, third...), defaults, nil)); !slices.Equal(got, want) {
+		t.Fatalf("generation 4 = %q, want %q, the names generation 3 gave", got, want)
+	}
+}
+
 // A key keeps its name when a later version gives the role it was named for to a fresh step that
 // comes before it: every key an earlier row names is named before any new name is given, so the
 // fresh step cannot take it, and a step with no key keeps the name its place had.
@@ -156,9 +182,9 @@ func TestAKeyOfALaterGenerationTakesNoNameAnEarlierKeyHeld(t *testing.T) {
 	}
 }
 
-// A name the lasting record holds for a key is that key's, though no row names it any more: a
-// step with no key at that role takes no name, and the key, when a version names it again, takes
-// that name back.
+// A name held gives a key (KeyName, a record no store holds in this release) is that key's, though
+// no row names it any more: a step with no key at that role takes no name, and the key, when a
+// version names it again, takes that name back.
 func TestANameOnlyTheRecordHoldsIsTheKeys(t *testing.T) {
 	t.Parallel()
 	held := []KeyName{{Name: "implementer", AgentKey: "a", Generation: 1}}

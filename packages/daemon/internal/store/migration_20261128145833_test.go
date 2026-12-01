@@ -51,15 +51,16 @@ func seedPlanSteps(t *testing.T, store *Store, issue string, generation int, ste
 }
 
 // 20261128145833 adds the name of each step's agent (record.PlanStep.Agent) and names every row
-// it finds with the name record.NameAgents gives it. A step with no key is named for its role, which
-// named its agent in the release before. A step of the key owner has no name, since its agent is
-// the issue's own architect. A step of any other key, a row a later release wrote before a
-// rollback, takes the role of the key's first row of its issue, by generation, task and place: key
-// k's first step is the implementer's in generation 1 and the tester's in generation 2, and every
-// step of k is named implementer, as NameAgents names the two versions in turn. A key is an issue's
-// own: the same key on another issue names another agent. A name written after the migration reads
-// back as it was written, through a store reopened as a daemon restart reopens it, and the column
-// refuses null, which the plan read cannot scan.
+// it finds: for the rows here, the names record.NameAgents gives the two versions in turn, a case
+// where the two agree (the migration's header says where they differ). A step with no key is
+// named for its role, which named its agent in the release before. A step of the key owner has no
+// name, since its agent is the issue's own architect. A step of any other key, a row a later
+// release wrote before a rollback, takes the role of the key's first row of its issue, by
+// generation, task and place: key k's first step is the implementer's in generation 1 and the
+// tester's in generation 2, and every step of k is named implementer, as NameAgents names the two
+// versions in turn. A key is an issue's own: the same key on another issue names another agent. A
+// name written after the migration reads back as it was written, through a store reopened as a
+// daemon restart reopens it, and the column refuses null, which the plan read cannot scan.
 func TestThePlanStepAgentMigrationNamesEveryStepItFinds(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

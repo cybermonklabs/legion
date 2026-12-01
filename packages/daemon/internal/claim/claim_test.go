@@ -248,7 +248,7 @@ func TestKeyOfProjectAnswersNoForAKeyOfAnotherProject(t *testing.T) {
 }
 
 // A claim token is the Envoy role the agent claims and the name every file of its pane is filed
-// under, so it is the shipped roleToken byte for byte (legion-roles.ts:48-55) — a token Envoy
+// under, so it is the shipped roleToken (packages/contracts/src/legion-roles.ts) byte for byte — a token Envoy
 // would refuse, or one the TypeScript plugin would spell differently, is a role nobody reaches.
 func TestNewTokenIsTheShippedRoleToken(t *testing.T) {
 	got, err := NewToken("legion", "LEGION-208", RoleTester)

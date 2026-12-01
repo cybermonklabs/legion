@@ -21,11 +21,13 @@ const roleGrammar = `[a-z][a-z0-9-]{0,31}`
 const ProjectKeyPattern = `^[A-Z][A-Z0-9]{1,9}$`
 
 var (
-	// issueKey is a Dispatch issue key, the one shape an issue has (legion-roles.ts:30).
+	// issueKey is a Dispatch issue key, the one shape an issue has (DISPATCH_KEY_PATTERN in
+	// packages/contracts/src/legion-roles.ts).
 	issueKey = regexp.MustCompile(`^([A-Z][A-Z0-9]*)-([0-9]+)$`)
 	// projectKey is ProjectKeyPattern compiled.
 	projectKey = regexp.MustCompile(ProjectKeyPattern)
-	// projectToken is a project as a token spells it (legion-roles.ts:28).
+	// projectToken is a project as a token spells it (PROJECT_TOKEN in
+	// packages/contracts/src/legion-roles.ts).
 	projectToken = regexp.MustCompile(`^[a-z0-9]+$`)
 	// roleName is the role grammar (IsRoleName), and an agent's name (AgentToken).
 	roleName = regexp.MustCompile(`^` + roleGrammar + `$`)
@@ -119,7 +121,7 @@ func IsDeploymentRole(role Role) bool { return IsRole(role) && !IsBuiltin(role) 
 
 // NewToken is the token of the agent named for role on issue, AgentToken(project, issue,
 // Agent(role)): `legion-<project>-<issue project, lowercased>-<number>-<role>`, byte for byte the
-// shipped roleToken (packages/contracts/src/legion-roles.ts:48-55). It refuses a name that is no
+// shipped roleToken in packages/contracts/src/legion-roles.ts. It refuses a name that is no
 // role (IsRole), which its callers read as "no claim of this role". project is already a
 // ProjectToken.
 func NewToken(project, issue string, role Role) (Token, error) {
@@ -195,7 +197,7 @@ func (t Token) Slot() (Agent, bool) {
 }
 
 // ControllerToken is the project controller's role token, `legion-<project>-controller`
-// (legion-roles.ts:66-69). project is already a ProjectToken.
+// (controllerToken in packages/contracts/src/legion-roles.ts). project is already a ProjectToken.
 func ControllerToken(project string) Token { return Token("legion-" + project + "-controller") }
 
 // IsController says whether t is the project controller's token, ControllerToken(p) for a project

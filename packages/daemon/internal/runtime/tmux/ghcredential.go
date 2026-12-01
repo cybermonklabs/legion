@@ -37,8 +37,8 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 // refreshGitHubCredentials brings the gh bundle of every tracked pane to the current render of its
 // role's GitHub credential, so the pane's gh (the `legion gh` wrapper's real gh) and the clone's
 // `legion git-credential` helper read the tokens the daemon holds now. It walks a snapshot of the
-// watch (trackedProcesses), takes each pane's role from its claim token (claim.Token.Role),
-// skipping a token that names no role, and renders a tree pane's credential for the pane's own
+// watch (trackedProcesses), takes each pane's role from its claim token's slot (claim.Token.Slot),
+// skipping a token that has no slot, and renders a tree pane's credential for the pane's own
 // repository: the one its launch minted the write token for, recorded on the tracked entry. For a
 // tree pane adopted after a restart, whose launch the runtime never saw, the repository is the one
 // the claim's issue works, read from the daemon's own state (Options.ClaimRepository).

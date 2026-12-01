@@ -5,18 +5,24 @@
 -- claim token (claim.AgentToken), so the steps of one key share one name and one claim in every
 -- task, version and generation of the issue. record.NameAgents gives it before a version's steps
 -- are written (workflow's defaultRows and writeVersion), from the issue's earlier rows
--- (record.PlanStepsOf), and nothing else writes it. record's PutPlan writes it, Plan and
--- PlanStepsOf read it, and CarryPlan copies it. A step of the key owner holds none: its agent is the
--- issue's own architect (record.OwnerClaim).
+-- (record.PlanStepsOf), and the update below gives it to each row the table holds when this file
+-- runs. record's PutPlan writes it, Plan and PlanStepsOf read it, and CarryPlan copies it. A step
+-- of the key owner holds none: its agent is the issue's own architect (record.OwnerClaim).
 --
--- Every row the table already holds is named by the update below with the name record.NameAgents
--- gives it. A step with no key is named for its role: the release before this one ran each role at
--- most once in a task and refused every key but the owner's, so the role of each of its steps named
--- that step's agent, and every agent keeps the claim it had. A step of the key owner keeps the
--- empty string. A step of any other key is a row a later release wrote before a rollback, whose
--- name the way back below dropped, and it takes the role of the key's first row of its issue by
--- generation, task and place, which is the name NameAgents gives a key with no earlier name: the
--- role of its first step.
+-- The update below names every row the table already holds. A step with no key is named for its
+-- role: the release before this one ran each role at most once in a task and refused every key but
+-- the owner's, so the role of each of its steps named that step's agent, and every agent keeps the
+-- claim it had. A step of the key owner keeps the empty string. A step of any other key is a row a
+-- later release wrote before a rollback, whose name the way back below dropped, and it takes the
+-- role of the key's first row of its issue by generation, task and place, which is the name
+-- record.NameAgents gives a key with no earlier name: the role of its first step.
+--
+-- The update reads no name a key held, so over keyed rows a later release wrote it differs from
+-- record.NameAgents, which gives no other agent a name a key held: the update names a step with no
+-- key for its role also where a key held that name, and a key's step for the role of the key's
+-- first row also where another key held that name. Generation 1 `implementer:k tester:k` and
+-- generation 2 `implementer tester` name generation 2's implementer `implementer`, which is k's
+-- name, where NameAgents gives it none.
 --
 -- The release before this one boots over the column: its plan_steps reads and writes name each
 -- column they touch (record's PutPlan, Plan and CarryPlan), so the column would stand there unread,

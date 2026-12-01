@@ -3987,8 +3987,10 @@ func PhaseRowOf(rows []PhaseRow, role claim.Role) PhaseRow {
 // earlier step of another role, so a role's own token does not name it. Every other row gives that
 // token, claim.NewToken(project, issue, role): an issue with no plan rows, a row a new generation
 // cleared (ClearGeneration clears StepTask and keeps Claim), a row that names no claim, and a role
-// with no row. project is the project's token, as claim.NewToken takes it, and a role that is no
-// role of Legion yields its refusal.
+// with no row. project is the project's token, as claim.NewToken takes it. claim.NewToken takes a
+// role the deployment defines as it takes one of Legion's six: of roles, it refuses only a name
+// claim.IsRole refuses (the controller's, the sub-owner's or a name outside the role grammar), and
+// WorkerClaim yields that refusal.
 func WorkerClaim(project, issue string, role claim.Role, rows []PhaseRow) (claim.Token, error) {
 	if row := PhaseRowOf(rows, role); row.StepTask != "" && row.Claim != "" {
 		return row.Claim, nil
