@@ -292,12 +292,15 @@ func askNodeStateOf(ask string) string {
 // askOpenOf is how a statement that reads open asks across owners - the Inbox (listInbox), the
 // asks the Replies list leaves out for it (myRepliesOwner), a session's or a project's open asks
 // (listOpenAsks) and the open approval requests of a list of documents
-// (openApprovalAsksStatement) - picks the open ask aliased ask: its row's state open, which the
-// partial index asks_open (0001) holds, so the index picks the candidates out of every ask
-// stored, and its node's state open (askNodeStateOf), which decides (R3). An ask its node holds
-// anything but open is never picked. The two agree outside a roll; inside its window the row is
-// the newer of the two, written by a process of the release before and not yet stated on the node
-// by the decisions step's catch-up, so an ask that process answered is left out until then.
+// (openApprovalAsksStatement) - picks the open ask aliased ask: its row's state open and its
+// node's state open (askNodeStateOf), which decides (R3). For the first three the row's state is
+// what the partial index asks_open (0001) holds, so the index picks the candidates out of every
+// ask stored; openApprovalAsksStatement's ids come from dispatch_open_approval_asks, which keeps
+// the read on the index of open approval requests, so there the row's state repeats that
+// function's own test. An ask its node holds anything but open is never picked. The two agree
+// outside a roll; inside its window the row is the newer of the two, written by a process of the
+// release before and not yet stated on the node by the decisions step's catch-up, so an ask that
+// process answered is left out until then.
 func askOpenOf(ask string) string {
 	return ask + `.state = '` + asks.StateOpen + `' and ` + askNodeStateOf(ask) + ` = '` + asks.StateOpen + `'`
 }

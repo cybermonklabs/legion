@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -871,7 +872,9 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			server.as(t, rlsMember, http.MethodDelete, specSourcePath(rlsHush, hushRepo), nil),
 			server.as(t, rlsMember, http.MethodDelete, specSourcePath(rlsMissingProject, hushRepo), nil), rlsHush, rlsMissingProject)
 		// Direct SQL as dispatch_app under bob's viewer: spec_sources' own policy hides HUSH's row
-		// and refuses a direct insert into HUSH even without the handler's project lookup.
+		// and refuses a direct insert into HUSH even without the handler's project lookup. The
+		// refusal must be that policy's (42501 naming spec_sources' row-level security policy), not
+		// a missing grant, a changed column or a constraint.
 		bobViewer := personViewer(t, w.database, rlsMember)
 		bobCtx := store.WithViewer(context.Background(), bobViewer)
 		var bobCount int
@@ -881,10 +884,13 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		if bobCount != 0 {
 			t.Errorf("bob reads %d rows of HUSH in spec_sources under dispatch_app, want 0", bobCount)
 		}
-		if _, err := server.deps.Store.Pool.Exec(bobCtx, `
+		_, err := server.deps.Store.Pool.Exec(bobCtx, `
 			insert into spec_sources (project_key, repo, branch, enabled, created_by)
-			values ($1, 'acme/intruder', 'main', true, '{"kind":"user","id":"bob"}')`, rlsHush); err == nil {
-			t.Errorf("bob inserted a spec_sources row for HUSH under dispatch_app, want RLS refusal")
+			values ($1, 'acme/intruder', 'main', true, '{"kind":"user","id":"bob"}')`, rlsHush)
+		const specSourcesRefusal = `new row violates row-level security policy for table "spec_sources"`
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "42501" || pgErr.Message != specSourcesRefusal {
+			t.Errorf("bob's direct insert of a spec_sources row for HUSH under dispatch_app answered %v, want 42501 %q", err, specSourcesRefusal)
 		}
 		// A viewer who sees HUSH (alice) still updates and removes HUSH's spec source.
 		server.asOK(t, rlsOwner, http.MethodPut, specSourcePath(rlsHush, hushRepo), map[string]any{"branch": "release"}, http.StatusOK)

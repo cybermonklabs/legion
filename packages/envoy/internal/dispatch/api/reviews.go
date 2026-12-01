@@ -135,9 +135,11 @@ const openApprovalAsksHead = `
 // (plan D6's form F3): under row security no index serves `?|`, which is not leakproof, so the
 // function reads asks_open_approval_documents as its owner (the path docs.ApprovalDocumentsJSONPath
 // names, which the index is built on), applies asks' policy itself and answers the requests' ids,
-// by which the statement reads each ask under row security. A request is open as the Inbox picks
-// an ask (askOpenOf): the row's state keeps the read on the indexes of open asks, and the node's
-// decides. It is a var, not a const, because askOpenOf builds its read of the ask's node from
+// by which the statement reads each ask under row security. dispatch_open_approval_asks keeps the
+// read on the index of open approval requests: it reads asks_open_approval_documents as the owner,
+// testing kind = 'approval' and state = 'open'. A request is open as the Inbox picks an ask
+// (askOpenOf), whose a.state = 'open' repeats that function's own test; the node's state decides.
+// It is a var, not a const, because askOpenOf builds its read of the ask's node from
 // graphstore.CurrentTupleRead.
 var openApprovalAsksStatement = openApprovalAsksHead + `a.approval -> 'documents') document
 		where a.id in (select found.id from dispatch_open_approval_asks($1::text[]) found)
