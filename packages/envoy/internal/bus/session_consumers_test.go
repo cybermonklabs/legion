@@ -303,10 +303,13 @@ func next(t *testing.T, pull *SessionPull) SessionMessage {
 // answered again once its ack wait has passed since it delivered it, as delivery 2, the same
 // count a nak gives, and on this consumer that cannot happen while the test runs. So a delivery
 // again read within the shared wait (next) came by the row's own cause, and a cause that returned
-// nothing fails the row at the shared wait's give-up. A row that needs each pull's one request to
-// wait at the server while it runs sets it as the consumers' pullExpires
-// (TestInProgressExtendsTheAckWait). The time left is read only to set a configuration; no
-// verdict reads a clock.
+// nothing fails the row at the shared wait's give-up. A row that holds a delivery unacked across a
+// marker sets it the same way, so the delivery is not handed over again ahead of the marker
+// however long the machine takes: the server's 60 s ack wait is a timer the row needs never to
+// fire, and a value that only far exceeds the row's work does not put it out of reach. A row that
+// needs each pull's one request to wait at the server while it runs sets it as the consumers'
+// pullExpires (TestInProgressExtendsTheAckWait). The time left is read only to set a
+// configuration; no verdict reads a clock.
 func pastTheDeadline(t *testing.T) time.Duration {
 	t.Helper()
 	deadline, bounded := t.Deadline()
@@ -317,8 +320,8 @@ func pastTheDeadline(t *testing.T) time.Duration {
 }
 
 // consumerInfo reads the info of sessionID's consumer. Its read waits until the test's deadline
-// (forgedWait): a read with no deadline of its own takes the product's storedMessageWait, 10 s
-// (requestConfirmed), which a slow answer on a loaded machine outlasts with nothing wrong.
+// (forgedWait), whatever request wait the client was built with: a read with no deadline of its
+// own waits the client's confirmedWait, which is the bus's 10 s on a client built without one.
 func consumerInfo(t *testing.T, consumers *SessionConsumers, sessionID string) *jetstream.ConsumerInfo {
 	t.Helper()
 	info, err := consumers.Info(forgedWait(t), sessionID)
@@ -501,10 +504,13 @@ func TestEnsureCreatesTheConsumerWithTheSessionSettings(t *testing.T) {
 // That the restart with the first delivery unacked hands over nothing after it is shown by a
 // marker stored on the session's agent subject and handed over next (requireMarkerNext). The
 // marker is a delivery of its own, so "everything acked" includes it, and the last restart starts
-// right after it.
+// right after it. The consumer carries an ack wait past the test binary's deadline
+// (pastTheDeadline, checked by requireAckWait), so the delivery the row holds unacked is not
+// handed over again ahead of the marker however long the machine takes.
 func TestRestartAtFloorNeverDeliversWhatTheStreamHeldBeforeTheConsumer(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
+	consumers.ackWait = pastTheDeadline(t)
 	ctx := context.Background()
 	const session = "ses_fresh"
 	agent := contracts.LegacyAgentSubject(session)
@@ -554,6 +560,7 @@ func TestRestartAtFloorNeverDeliversWhatTheStreamHeldBeforeTheConsumer(t *testin
 	if start.StartSeq != held {
 		t.Fatalf("RestartAtFloor with the first delivery unacked = %+v, want a start at %d", start, held)
 	}
+	requireAckWait(t, consumers, session, consumers.ackWait)
 	again := pullSession(t, consumers, session)
 	redelivered := next(t, again)
 	if redelivered.StreamSeq != held {
@@ -578,10 +585,14 @@ func TestRestartAtFloorNeverDeliversWhatTheStreamHeldBeforeTheConsumer(t *testin
 // again, in stream order, everything from the first unacked message on, the acked ones after it
 // included, and each message's metadata names its stored subject, sequence, delivery and time: the
 // time the stream itself records for that sequence (GetMsg). Nothing else follows them, which a
-// marker stored after them and handed over next shows (requireMarkerNext).
+// marker stored after them and handed over next shows (requireMarkerNext). The consumer carries an
+// ack wait past the test binary's deadline (pastTheDeadline, checked by requireAckWait), so the
+// deliveries the row holds unacked are not handed over again ahead of the marker however long the
+// machine takes.
 func TestRestartAtFloorRedeliversTheUnackedInStreamOrder(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
+	consumers.ackWait = pastTheDeadline(t)
 	ctx := context.Background()
 	const session = "ses_restart"
 	agent := contracts.LegacyAgentSubject(session)
@@ -635,6 +646,7 @@ func TestRestartAtFloorRedeliversTheUnackedInStreamOrder(t *testing.T) {
 	if start.StartSeq != seqs[0]+1 || start.Gap {
 		t.Fatalf("RestartAtFloor = %+v, want a start at %d and no gap", start, seqs[0]+1)
 	}
+	requireAckWait(t, consumers, session, consumers.ackWait)
 	again := pullSession(t, consumers, session)
 	for _, want := range delivered[1:] {
 		if msg := next(t, again); msg.StreamSeq != want {
@@ -647,10 +659,13 @@ func TestRestartAtFloorRedeliversTheUnackedInStreamOrder(t *testing.T) {
 // A restart of a consumer with nothing awaiting an ack keeps it: no delete and no create are sent
 // (the consumer's creation time stays, and a create would fail), its filters change in place, the
 // start is the sequence it examines next, and it delivers the next message once: a marker stored
-// after it is handed over next (requireMarkerNext).
+// after it is handed over next (requireMarkerNext). The consumer carries an ack wait past the test
+// binary's deadline (pastTheDeadline, checked by requireAckWait), so the delivery the row holds
+// unacked is not handed over again ahead of the marker however long the machine takes.
 func TestRestartAtFloorWithNothingAwaitingAnAckKeepsTheConsumer(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
+	consumers.ackWait = pastTheDeadline(t)
 	ctx := context.Background()
 	const session = "ses_kept"
 	agent := contracts.LegacyAgentSubject(session)
@@ -700,6 +715,7 @@ func TestRestartAtFloorWithNothingAwaitingAnAckKeepsTheConsumer(t *testing.T) {
 	if got := slices.Sorted(slices.Values(after.Config.FilterSubjects)); !slices.Equal(got, want) {
 		t.Fatalf("the kept consumer filters on %v, want %v", got, want)
 	}
+	requireAckWait(t, consumers, session, consumers.ackWait)
 
 	nextOne := publishStored(t, owner, "notifications.github.o.r.push", "next")
 	again := pullSession(t, consumers, session)
@@ -713,10 +729,14 @@ func TestRestartAtFloorWithNothingAwaitingAnAckKeepsTheConsumer(t *testing.T) {
 // the consumer is a new one, and it delivers the unacked message again, then the next, in stream
 // order, and nothing more ahead of a marker stored after them (requireMarkerNext). The restart
 // waits until the delivery is in the consumer's state file (waitForStoredState), and until then
-// the delete could race the server's own write of it.
+// the delete could race the server's own write of it. Both consumers carry an ack wait past the
+// test binary's deadline (pastTheDeadline, checked by requireAckWait), so the deliveries the row
+// holds unacked come again only by the restart, and not ahead of the marker however long the
+// machine takes.
 func TestRestartAtFloorWithAMessageAwaitingAnAckCreatesTheConsumerAgain(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
+	consumers.ackWait = pastTheDeadline(t)
 	ctx := context.Background()
 	const session = "ses_recreated"
 	agent := contracts.LegacyAgentSubject(session)
@@ -752,6 +772,7 @@ func TestRestartAtFloorWithAMessageAwaitingAnAckCreatesTheConsumerAgain(t *testi
 	if after.Created.Equal(before.Created) {
 		t.Fatalf("the consumer created at %s was kept, want it created again", before.Created)
 	}
+	requireAckWait(t, consumers, session, consumers.ackWait)
 	later := publishStored(t, owner, agent, "later")
 	again := pullSession(t, consumers, session)
 	for _, want := range []uint64{held, later} {
@@ -1179,10 +1200,14 @@ func TestAPullRequestsAgainAfterABatchAndAnExpiry(t *testing.T) {
 // being a subset of another (v2.15.1 server/consumer.go:909, subjectIsSubsetMatch), was never
 // ours to rely on. The once is shown by order and by count: a marker both filters match, stored
 // after the message, is handed over next (requireMarkerNext), and the consumer then reports two
-// deliveries, the marker's included, and no message delivered again (requireDeliveredOnce).
+// deliveries, the marker's included, and no message delivered again (requireDeliveredOnce). The
+// consumers carry an ack wait past the test binary's deadline (pastTheDeadline, checked by
+// requireAckWait), so the message the row holds unacked is not handed over again ahead of the
+// marker however long the machine takes.
 func TestOverlappingFiltersAreReducedAndAMatchIsDeliveredOnce(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
+	consumers.ackWait = pastTheDeadline(t)
 	ctx := context.Background()
 	disjoint := []string{contracts.LegacyAgentSubject("ses_filters"), "notifications.github.o.r.>"}
 	if _, err := consumers.create(ctx, "ses_disjoint", "s-ses_disjoint", disjoint, 0, true); err != nil {
@@ -1205,6 +1230,7 @@ func TestOverlappingFiltersAreReducedAndAMatchIsDeliveredOnce(t *testing.T) {
 	if _, err := consumers.create(ctx, "ses_collide", "s-ses_collide", overlapping, 0, true); err != nil {
 		t.Fatalf("create with the overlapping filters: %v", err)
 	}
+	requireAckWait(t, consumers, "ses_collide", consumers.ackWait)
 	pull := pullSession(t, consumers, "ses_collide")
 	seq := publishStored(t, owner, "notifications.github.o.r.pull", "a message both filters match")
 	if msg := next(t, pull); msg.StreamSeq != seq {

@@ -15,16 +15,21 @@ import (
 // producer to the new form without one session missing a message, whichever form it registered.
 // The once is shown by order and by count: a marker on the session's agent subject, stored after
 // the five, is handed over next (requireMarkerNext), and the consumer then reports six deliveries,
-// the marker's included, and no message delivered again (requireDeliveredOnce).
+// the marker's included, and no message delivered again (requireDeliveredOnce). The consumer
+// carries an ack wait past the test binary's deadline (pastTheDeadline, checked by
+// requireAckWait), so the five it holds unacked are not handed over again ahead of the marker
+// however long the machine takes.
 func TestASessionConsumerFiltersOnBothFormsOfEachTopic(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
+	consumers.ackWait = pastTheDeadline(t)
 	ctx := context.Background()
 	const session = "ses_forms"
 	legacyIssue := contracts.DispatchIssueTopicPrefix + "INFRA-12.>"
 	if _, err := consumers.Ensure(ctx, session, []string{contracts.LegacyAgentSubject(session), legacyIssue}, 0); err != nil {
 		t.Fatalf("ensure: %v", err)
 	}
+	requireAckWait(t, consumers, session, consumers.ackWait)
 	info, err := consumers.Info(ctx, session)
 	if err != nil {
 		t.Fatalf("info: %v", err)
