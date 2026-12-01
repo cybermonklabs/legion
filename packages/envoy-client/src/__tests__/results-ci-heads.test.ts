@@ -188,235 +188,55 @@ test("a pass and a fail at one head make one reason, named by that reason", () =
   );
 });
 
-// A read at a named commit (`?at=`) reads the check's run at that one commit, in the issue's
-// repository, and `ci` is that read. Its headline is the result that read names, or where it names
-// none the result `pass_stands` names, and that read's detail where neither names one, never
-// `results[0]`, the newest derived result of any head, which a later fail at another head can be.
-const failAtNewer: CheckResult = {
+// A read at a commit (`--at`): Dispatch's `ci` is the read at that commit, and the results hold
+// the result derived at each head. The check's line is the result the read at that commit
+// derived, or that read's reason for none, and never a result another head derived.
+
+/** The check's own line of a read at `at`. */
+function checkLineAt(at: string, changes: Partial<CheckBlock>): string | undefined {
+  return formatCheckResults(
+    {
+      issue: "DSP-1",
+      verification_artifact_id: "verification",
+      checks: [{ ...check, compared_with: [{ kind: "named", commit: at }], ...changes }],
+    },
+    { at }
+  ).split("\n")[2];
+}
+
+const derivedPassAtNewer: CheckResult = {
   ...derivedPass,
-  id: "ci-run:12",
-  verdict: "fail",
+  id: "ci-run:10",
   commit_sha: newer,
-  commit_stands: { answer: "at_basis", basis: newerHead },
-  observed: `conclusion: failure\nhttps://github.com/${repo}/actions/runs/2/job/12`,
+  commit_stands: { answer: "other_commit" },
+  created_at: "2026-11-28T20:00:00Z",
 };
 
-test("a read at a named commit headlines that commit's own result, not a later head's fail", () => {
-  const output = formatCheckResults(
-    {
-      issue: "DSP-1",
-      verification_artifact_id: "verification",
-      checks: [
-        {
-          ...check,
-          ci: passAtOlder,
-          results: [failAtNewer, derivedPass],
-          pass_stands: {
-            answer: "yes",
-            subjects: [
-              {
-                basis: olderHead,
-                answer: "yes",
-                roles: ["ci"],
-                results: ["ci-run:9"],
-                ci: passAtOlder,
-              },
-            ],
-          },
-        },
-      ],
-    },
-    { at: older }
-  );
-  expect(output).toContain(
-    `- gone (before_merge): pass at ${older} by ci (CI run ${run}, success), that commit is the head of pull request #7. The unit tests pass.`
-  );
-  expect(output).not.toContain(`fail at ${newer}`);
+test("a read at one head prints the result derived at that head, not the newer one of another head", () => {
+  expect(
+    checkLineAt(older, {
+      ci: passAtOlder,
+      pass_stands: { answer: "yes", roles: ["ci"], results: ["ci-run:9"] },
+      results: [derivedPassAtNewer, derivedPass],
+    })
+  ).toStartWith(`- gone (before_merge): pass at ${older} by ci (CI run ${run}, success), `);
 });
 
-test("a read at a named commit with no run of its own headlines that read's detail, not a head's result", () => {
-  const output = formatCheckResults(
-    {
-      issue: "DSP-1",
-      verification_artifact_id: "verification",
-      checks: [
-        {
-          ...check,
-          ci: absentAtNewer,
-          results: [derivedPass],
-          pass_stands: {
-            answer: "no",
-            subjects: [{ basis: newerHead, answer: "no", reason: "no_result", ci: absentAtNewer }],
-          },
-        },
-      ],
-    },
-    { at: newer }
-  );
-  expect(output).toContain(
-    `- gone (before_merge): no result: ${absentAtNewer.detail} The unit tests pass.`
-  );
-  expect(output).not.toContain(`pass at ${older}`);
-});
-
-// A read at a named commit the issue's repository holds no run at, while a linked repository's
-// pull request has its head there and its run derived a result that counts at the commit
-// (results_pass_stands.go derivedAtAnotherHead). `ci` names no result, so `pass_stands.results`
-// names the deciding result: the headline is that result, with its reading, not the `no result`
-// line of the read that found nothing.
-const linkedRepo = "acme/gadgets";
-const named = "cccccccccccccccccccccccccccccccccccccccc";
-const namedBasis: CheckResult["commit_stands"] = {
-  answer: "at_basis",
-  basis: { kind: "named", commit: named },
-};
-const noneAtNamed: CheckCI = {
-  run,
-  state: "no_result",
-  case: "absent",
-  detail: `No CI run named ${run} is on ${named} in ${repo}, the commit the read names.`,
-  line: `- Check gone (before_merge): CI run ${run} has no result (absent)`,
-  commit: named,
-  repo,
-};
-const linkedFail: CheckResult = {
-  ...derivedPass,
-  id: "ci-run:15",
-  verdict: "fail",
-  commit_sha: named,
-  commit_stands: namedBasis,
-  observed: `conclusion: failure\nhttps://github.com/${linkedRepo}/actions/runs/3/job/15`,
-};
-
-test("a named read headlines the deciding result a linked repository derived, not the issue repository's empty read", () => {
-  const output = formatCheckResults(
-    {
-      issue: "DSP-1",
-      verification_artifact_id: "verification",
-      checks: [
-        {
-          ...check,
-          ci: noneAtNamed,
-          results: [linkedFail],
-          pass_stands: { answer: "no", reason: "fail", results: ["ci-run:15"], commit: named },
-        },
-      ],
-    },
-    { at: named }
-  );
-  expect(output).toBe(
-    [
-      "Checks of DSP-1:",
-      "",
-      `- gone (before_merge): fail at ${named} by ci (CI run ${run}), that commit is the commit you named. The unit tests pass.`,
-      "  A pass stands: no.",
-      `  Pull request line: - Check gone (before_merge): CI run ${run} has no result (absent)`,
-      "  Reading: conclusion: failure",
-      `https://github.com/${linkedRepo}/actions/runs/3/job/15`,
-    ].join("\n")
-  );
-});
-
-// A read at a named commit where the issue resolves to no repository, so Dispatch has no repository
-// to read the named commit's runs in and sends `ci` as its real no_head shape: state no_result,
-// case no_head, no commit, no repo, no result (results_ci.go ciNamedHead, ciUnconcluded with no
-// head). A linked repository's pull request still has its head at the named commit and derives a
-// result that `pass_stands` names, so that result is the headline. That read reached no verdict of
-// its own, so no case prints beside the result: the `no_head` case is the empty read's, not this
-// result's.
-const noHeadNamed: CheckCI = {
-  run,
-  state: "no_result",
-  case: "no_head",
-  detail: `DSP-1 resolves to no repository, so Dispatch read no check run at ${named}, the commit the read names.`,
-  line: `- Check gone (before_merge): CI run ${run} has no result (no_head)`,
-};
-
-test("a named read whose issue resolves to no repository headlines a linked result with no case beside it", () => {
-  const output = formatCheckResults(
-    {
-      issue: "DSP-1",
-      verification_artifact_id: "verification",
-      checks: [
-        {
-          ...check,
-          ci: noHeadNamed,
-          results: [linkedFail],
-          pass_stands: { answer: "no", reason: "fail", results: ["ci-run:15"], commit: named },
-        },
-      ],
-    },
-    { at: named }
-  );
-  expect(output).toBe(
-    [
-      "Checks of DSP-1:",
-      "",
-      `- gone (before_merge): fail at ${named} by ci (CI run ${run}), that commit is the commit you named. The unit tests pass.`,
-      "  A pass stands: no.",
-      `  Pull request line: - Check gone (before_merge): CI run ${run} has no result (no_head)`,
-      "  Reading: conclusion: failure",
-      `https://github.com/${linkedRepo}/actions/runs/3/job/15`,
-    ].join("\n")
-  );
-});
-
-// The issue's repository and a linked repository each hold a run at the named commit, one a pass
-// and one a fail, so a pass and a fail count there (R4): `pass_stands.results` names both. The
-// issue's own pass is the headline, and each other result it names prints on a line of its own
-// with its reading, in the style of a recorded result's line.
-const passAtNamed: CheckCI = {
-  run,
-  state: "pass",
-  case: "success",
-  detail: `CI run ${run} concluded success at ${named} in ${repo}.`,
-  line: `- Check gone (before_merge): pass at ${named}, from CI run ${run}.`,
-  commit: named,
-  repo,
-  result: "ci-run:14",
-};
-const passNamed: CheckResult = {
-  ...derivedPass,
-  id: "ci-run:14",
-  verdict: "pass",
-  commit_sha: named,
-  commit_stands: namedBasis,
-  observed: `conclusion: success\nhttps://github.com/${repo}/actions/runs/4/job/14`,
-};
-
-test("a named read a pass and a fail count at prints both: the issue's pass as the headline and the linked fail on its own line", () => {
-  const output = formatCheckResults(
-    {
-      issue: "DSP-1",
-      verification_artifact_id: "verification",
-      checks: [
-        {
-          ...check,
-          ci: passAtNamed,
-          results: [passNamed, linkedFail],
-          pass_stands: {
-            answer: "unknown",
-            reason: "pass_and_fail",
-            results: ["ci-run:14", "ci-run:15"],
-            commit: named,
-          },
-        },
-      ],
-    },
-    { at: named }
-  );
-  expect(output).toBe(
-    [
-      "Checks of DSP-1:",
-      "",
-      `- gone (before_merge): pass at ${named} by ci (CI run ${run}, success), that commit is the commit you named. The unit tests pass.`,
-      "  A pass stands: not known.",
-      `  Pull request line: - Check gone (before_merge): pass at ${named}, from CI run ${run}.`,
-      "  Reading: conclusion: success",
-      `https://github.com/${repo}/actions/runs/4/job/14`,
-      `  - fail by ci at ${named}. That commit is the commit you named. The check's words did not move after this result (result version 1, check version 1). Recorded 2026-11-28T19:00:00Z. Result ci-run:15.`,
-      "    Reading: conclusion: failure",
-      `https://github.com/${linkedRepo}/actions/runs/3/job/15`,
-    ].join("\n")
-  );
+test("a read at a commit no head is at prints why it has no result there, not another head's result", () => {
+  const elsewhere = "dddddddddddddddddddddddddddddddddddddddd";
+  const notDerivedAt: CheckCI = {
+    run,
+    state: "no_result",
+    case: "not_derived_at",
+    detail: `Dispatch holds no result of this check at ${elsewhere}, since it derives the check only at ${newer}, the head of ${repo}#8 and at ${older}, the head of ${repo}#7.`,
+    line: `- Check gone (before_merge): CI run ${run} has no result (not_derived_at)`,
+    commit: elsewhere,
+  };
+  expect(
+    checkLineAt(elsewhere, {
+      ci: notDerivedAt,
+      pass_stands: { answer: "no" },
+      results: [{ ...derivedPass, commit_stands: { answer: "other_commit" } }],
+    })
+  ).toBe(`- gone (before_merge): no result: ${notDerivedAt.detail} The unit tests pass.`);
 });

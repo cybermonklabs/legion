@@ -235,9 +235,9 @@ func TestTheResultsReadOfEachCodeState(t *testing.T) {
 }
 
 // TestTheResultsReadOfEachLiveState holds the fixtures of each state of a live check as
-// TestTheResultsReadOfEachCodeState holds those of a check of code. It is serial: each case raises
-// the block schema's manifest (useTheNextReleasesManifest), which parallel tests read.
+// TestTheResultsReadOfEachCodeState holds those of a check of code.
 func TestTheResultsReadOfEachLiveState(t *testing.T) {
+	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 	liveCheck := func(program string) string {
 		named := ""
 		if program != "" {

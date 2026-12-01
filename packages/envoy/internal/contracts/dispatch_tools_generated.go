@@ -425,7 +425,7 @@ var DispatchTools = []DispatchTool{
 			{Name: "project", Kind: ToolFieldString, Description: "A project key such as ACME. With commit, the read prints the results that CI jobs stored for checks of the project's spec files."},
 			{Name: "commit", Kind: ToolFieldString, Description: "With project: the 40-character lowercase hex commit whose results the read prints."},
 			{Name: "check", Kind: ToolFieldString, Description: "With project: the id of one check of the spec files, whose results alone the read prints."},
-			{Name: "at", Kind: ToolFieldString, Description: "One commit of 40 lowercase hex characters. It becomes the only thing every check is compared with. Dispatch reads GitHub for none of it, except the check runs of a check CI proves, which it reads at each open pull request head, or with none open the final head of the newest merged one, as on every read, and at this commit too, in the repository the issue resolves to. A check CI proves answers from its run at this commit, as a required head there would: the runs of heads at other commits do not decide it, though a run at the same commit in another repository counts there as at any head."},
+			{Name: "at", Kind: ToolFieldString, Description: "One commit of 40 lowercase hex characters. It becomes the only thing every check is compared with. Dispatch reads GitHub for none of it, except for a check CI proves: where the issue has no open pull request, the read of a merged one Dispatch holds no time of merge for, which orders the merged heads, and its check runs, which it reads at each open pull request head, or with none open the final head of the newest merged one, as on every read, and at this commit too, in each repository where it heads an open or a merged pull request of the issue, so that check's result stands at this commit only where it is the head it was read at. At a commit that heads none, that check reads not_derived_at, and Dispatch reads no check run there. Where the issue holds no open or merged pull request head at all, that check reads no_head instead, and Dispatch reads no check run either."},
 			{Name: "brief", Kind: ToolFieldBoolean, Description: "Cut each reading whose result stands at none of the compared commits to its first 200 characters. Every other reading prints whole."},
 			{Name: "as_of", Kind: ToolFieldString, Description: "A past time in RFC 3339, such as 2026-11-10T12:00:00Z. The command reads Dispatch as it stood at that time. It reads the checks and results that Dispatch recorded by that time. It reads nothing from GitHub, so it leaves out what each check is compared with and where each commit stands. Name no --at with it. It goes with issue alone: Dispatch keeps no history of the results CI jobs stored for the spec files. The first line, \"Left out at <time>:\", names each part that the command did not read and each field that Dispatch cannot give at that time. A token that carries a cut reads at its cut, and its cut replaces this time."},
 			{Name: "json", Kind: ToolFieldBoolean, Description: "Print the complete results wire answer as JSON; with project, the stored results, one in-toto statement each."},
@@ -549,6 +549,17 @@ var DispatchTools = []DispatchTool{
 			{Name: "repo", Kind: ToolFieldString, Description: "One source repository of the project to sync alone, owner/name; omit it to sync every source."},
 		},
 		Example: json.RawMessage("{\"project\":\"CORE\",\"repo\":\"acme/infra\"}"),
+	},
+	{
+		Name:        "dispatch_spec_source",
+		Description: "Name, list or remove the spec sources of a project: the repositories whose approved spec it holds. action add names repo a spec source read from branch, or moves it to that branch; list prints each source; remove takes repo off the list. add is 409 SOURCE_ACCESS when the GitHub App cannot read repo or branch is not the name of one of its branches (a SHA, HEAD or a refs/ path included). remove, and an add that moves a source to another branch, need the person scope: a credential without it, such as the shared token, is refused with 403 OAUTH_SCOPE_REQUIRED. 404 SOURCE_NOT_FOUND when remove names no source of the project.",
+		Arguments: []ToolField{
+			{Name: "action", Kind: ToolFieldEnum, Required: true, Description: "add, list or remove.", Values: []string{"add", "list", "remove"}},
+			{Name: "project", Kind: ToolFieldString, Required: true, Description: "Project key whose spec sources to change or list, such as CORE."},
+			{Name: "repo", Kind: ToolFieldString, Description: "The repository, owner/name, that add names or remove takes off; list takes none."},
+			{Name: "branch", Kind: ToolFieldString, Description: "The branch whose files The Spec of the repository is read from; add needs it."},
+		},
+		Example: json.RawMessage("{\"action\":\"add\",\"project\":\"CORE\",\"repo\":\"acme/app\",\"branch\":\"main\"}"),
 	},
 	{
 		Name:        "dispatch_open_asks",

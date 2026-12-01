@@ -48,7 +48,6 @@ log=$3
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# fail <message> [file...]: the message as an error, each file read, the end of the server's log.
 fail() {
   echo "::error::$1"
   shift
@@ -193,7 +192,6 @@ list() {
   shell 60 "$work/collections.txt" collection.list
 }
 
-# alone <pattern>: collections.txt lists one collection, and its line matches pattern.
 alone() {
   [ "$(grep -c 'collection:"' "$work/collections.txt")" = 1 ] && grep -q "$1" "$work/collections.txt"
 }
