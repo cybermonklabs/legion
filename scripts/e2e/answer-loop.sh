@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # The answer loop's live proof (INFRA-204; scripts/e2e/README.md, "answer-loop.sh"): the branch's
-# daemon, Envoy listener and Dispatch, run on this host with real Anthropic models (and OpenAI's
-# GPT-6.1 for A10's GPT-6.1 clause, where the model route serves it), under both of a tmux daemon's
+# daemon, Envoy listener and Dispatch, run on this host with real Anthropic models and A10's
+# GPT-6.1 Sol, Kimi K3.1 Pro and Gemini 4 Neon legs, under both of a tmux daemon's
 # conversation stores (runtime.tmux.session_store files, then postgres), with stopped agents whose
 # real conversations hold the decisions scripts/e2e/answer-loop/questions.json names.
 # Every acceptance criterion of the plan's table (A1-A10, A12-A19), and the rows after it (A20: a
 # person's reply in a thread under a stopped agent's answer; A21: a role mention of a failed agent
-# on an issue still in the workflow; A22: the loop's dispatch tool; A23: its web_search tool), is
+# on an issue still in the workflow; A22: the loop's dispatch tool; A23: its web_search tool;
+# A26: the answer engine's tool set and refusal of an extra tool), is
 # one check that prints its evidence; the summary lists each as PASS, FAIL or WAITING with what it
 # waits on. Each answering row that ran has a control row of its own, `A<n> control`, run in A13's
 # phase with `answers` removed (run_controls): the row's own read over a message of the control's
@@ -187,7 +188,7 @@ gpt_overlay=$work/gpt-merger-overlay.yml
 thinking_overlay=$work/reviewer-thinking.yml
 kimi_overlay=$work/kimi-planner.yml
 gemini_overlay=$work/gemini-tester.yml
-declare -A chat_model=() chat_refusal=()
+declare -A chat_model=() chat_role=() chat_refusal=()
 # What the daemon gpt_bound_leg booted for the current GPT-6.1 leg reads back of its answer bound,
 # in the words that leg's PASS names it with.
 gpt_bound_said=
@@ -429,7 +430,8 @@ cleanup() {
   local status=$?
   set +e
   trap 'printf "cleanup warning: line %s exited %s\n" "$LINENO" "$?" >&2' ERR
-  rm -f "$work/anthropic-key" "$work/anthropic-key-header" "$work/gpt-preflight-header" "$work/provision-token"
+  rm -f "$work/anthropic-key" "$work/anthropic-key-header" "$work/gpt-preflight-header" \
+    "$work/chat-preflight-header" "$work/provision-token" "$work/gh-read-token"
   stop_pid "$daemon_pid"
   [ -z "${tmux_bin:-}" ] || kill_tmux_servers
   stop_pid "$dispatch_pid"
@@ -715,18 +717,21 @@ build_base() {
     note "A13's base is $base_commit, the merge base of the base revision $base_rev ($rev_commit) and this checkout's head $head_commit: the revision is ahead of the branch, and what it carries beyond the merge base is none of the branch's change"
   fi
   # The base commit's tree, its three binaries and its installed workspace are kept in the cache by
-  # commit: a commit's build is the same every run.
-  base_src=$cache/base-$base_commit/src
-  if [ ! -x "$cache/base-$base_commit/bin/envoy-dispatch" ]; then
-    rm -rf "$cache/base-$base_commit"
-    mkdir -p "$base_src" "$cache/base-$base_commit/bin"
-    git -C "$root" archive "$base_commit" | tar -x -C "$base_src"
-    (cd "$base_src/packages/daemon" && GOFLAGS=-buildvcs=false go build -o "$cache/base-$base_commit/bin/legion" ./cmd/legion)
-    (cd "$base_src/packages/envoy" && GOFLAGS=-buildvcs=false go build -o "$cache/base-$base_commit/bin/envoy-listener" ./cmd/listener &&
-      GOFLAGS=-buildvcs=false go build -o "$cache/base-$base_commit/bin/envoy-dispatch" ./cmd/dispatch)
-    (cd "$base_src" && bun install --frozen-lockfile >/dev/null)
+  # commit. The completion marker is written after the install, so an old partial cache is rebuilt.
+  local base_dir=$cache/base-$base_commit part=$cache/base-$base_commit.part
+  base_src=$base_dir/src
+  if [ ! -f "$base_dir/.complete" ] || [ ! -x "$base_dir/bin/envoy-dispatch" ]; then
+    rm -rf "$base_dir" "$part"
+    mkdir -p "$part/src" "$part/bin"
+    git -C "$root" archive "$base_commit" | tar -x -C "$part/src"
+    (cd "$part/src/packages/daemon" && GOFLAGS=-buildvcs=false go build -o "$part/bin/legion" ./cmd/legion)
+    (cd "$part/src/packages/envoy" && GOFLAGS=-buildvcs=false go build -o "$part/bin/envoy-listener" ./cmd/listener &&
+      GOFLAGS=-buildvcs=false go build -o "$part/bin/envoy-dispatch" ./cmd/dispatch)
+    (cd "$part/src" && bun install --frozen-lockfile >/dev/null)
+    touch "$part/.complete"
+    mv -T "$part" "$base_dir"
   fi
-  ln -sfn "$cache/base-$base_commit/bin" "$work/base"
+  ln -sfn "$base_dir/bin" "$work/base"
   local b
   for b in legion envoy-listener envoy-dispatch; do
     note "base $b: sha256 $(sha256sum "$work/base/$b" | cut -d' ' -f1), built from git archive $base_commit ($base_rev)"
@@ -1152,8 +1157,8 @@ write_legion_config() {
     if [ "$answers" != base ]; then
       [ ! -f "$gpt_overlay" ] || printf '  merger:\n    - %s\n' "$gpt_overlay"
       if [ "$arm" = chat ]; then
-        [ ! -f "$kimi_overlay" ] || printf '  planner:\n    - %s\n' "$kimi_overlay"
-        [ ! -f "$gemini_overlay" ] || printf '  tester:\n    - %s\n' "$gemini_overlay"
+        [ ! -f "$kimi_overlay" ] || printf '  %s:\n    - %s\n' "${chat_role[kimi]}" "$kimi_overlay"
+        [ ! -f "$gemini_overlay" ] || printf '  %s:\n    - %s\n' "${chat_role[gemini]}" "$gemini_overlay"
       fi
     fi
     if [ "$store" = postgres ] && [ "$answers" != base ]; then
@@ -1771,6 +1776,7 @@ model_prices=$(jq -ce '.prices | objects' "$questions_file")
 printf 'defaultThinkingLevel: %s\n' "$(jq -er .agents.pre_change.thinking "$questions_file")" >"$thinking_overlay"
 for name in kimi gemini; do
   chat_model[$name]=$(jq -er --arg name "$name" '.agents[$name].model | select(startswith("model-gateway/"))' "$questions_file")
+  chat_role[$name]=$(jq -er --arg name "$name" '.agents[$name].role' "$questions_file")
 done
 gpt_model=$(jq -r .agents.gpt.model "$questions_file")
 gpt_model_id=${gpt_model#openai/}
@@ -2085,15 +2091,22 @@ check_postgres_store() {
   fi
 }
 
-# soft_wait SECONDS DESCRIPTION COMMAND... is lib/rig.sh's until_true for a criterion's step: a
-# timeout returns 1, and the check records its FAIL, instead of ending the run.
+# soft_wait SECONDS DESCRIPTION [--interval SECONDS] COMMAND... polls every 0.5 s by default.
+# A timeout returns 1, so the row can record its FAIL instead of ending the run.
 soft_wait() {
-  local limit=$1 what=$2 started=$SECONDS
+  local limit=$1 what=$2 started=$SECONDS interval='' remaining
   shift 2
+  if [ "$1" = --interval ]; then interval=$2; shift 2; fi
   note "waiting up to ${limit}s for $what"
   while ((SECONDS - started < limit)); do
     if "$@" >/dev/null 2>&1; then return 0; fi
-    sleep 0.5
+    if [ -n "$interval" ]; then
+      remaining=$((limit - (SECONDS - started)))
+      ((remaining > 0)) || break
+      sleep "$((interval < remaining ? interval : remaining))"
+    else
+      sleep 0.5
+    fi
   done
   note "gave up after ${limit}s waiting for $what"
   return 1
@@ -2292,7 +2305,7 @@ check_a3() {
   note "comment $id's deliveries as Dispatch holds them now: $(comment_delivery_records "$id")"
   control_id=$(dispatch_human POST "issues/$issue/comments" "$(jq -cn --arg t "session:$nobody" \
     '{body: "control: a session nobody registered", mentions: [{target: $t}]}')" | jq -r '.id // empty') || control_id=
-  soft_wait 60 "the control's mention of session $nobody to be refused" a3_control_refused "$control_id" "$nobody" || true
+  [ -z "$control_id" ] || soft_wait 60 "the control's mention of session $nobody to be refused" a3_control_refused "$control_id" "$nobody" || true
   control=$(comment_deliveries "$control_id")
   note "control: a mention of session $nobody, which nobody registered, on closed $issue (comment $control_id): $control"
   one_delivery_in "$control" failed "no live session $nobody" && refused=1
@@ -2964,7 +2977,7 @@ check_a7() {
     return 0
   fi
   note "the proxy holds the loop's model call for the question at $label ordinal $(held_since "$label" "$k")"
-  claims_cmd resume --claim "$token" >/dev/null
+  claims_cmd resume --claim "$token" >/dev/null || true
   soft_wait 300 "the architect to start" claim_is "$token" '.state | IN("launching", "shim_connected", "registered", "ready", "working", "idle")' || true
   release "$label"
   dropped() { answer_dropped "${agent[$store:architect.session]}"; }
@@ -3325,7 +3338,7 @@ check_a9() {
   note "answers: 1: $(head -c 200 <<<"$(inbox_message "$e1")" | tr '\n' ' ') | 2: $(head -c 200 <<<"$(inbox_message "$e2")" | tr '\n' ' ')"
   m=$(proxy_count agents)
   resume_agent architect || true
-  deliver_task "$token" "$(question_text after-resume)"
+  deliver_task "$token" "$(question_text after-resume)" || true
   soft_wait 300 "the resumed architect's first model call" more_than "$m" proxy_count agents || true
   soft_wait 600 "the resumed architect's turn" claim_is "$token" '.state == "idle" and .pending == null' || true
   a9_read "$e1" "$e2" A9 "$m" "$(question_text after-resume)" && ok=1
@@ -3595,7 +3608,7 @@ a10_chat_spawn() {
 a10_chat_leg() {
   local name=$1 role issue status=0 id=$1-decision marker=A10-$1 sent event m output token json
   if [ -n "${chat_refusal[$name]}" ]; then read_said=${chat_refusal[$name]}; return 1; fi
-  role=$(jq -er --arg name "$name" '.agents[$name].role' "$questions_file")
+  role=${chat_role[$name]}
   issue=$(new_rig_issue "Answer loop proof child: ${chat_model[$name]}" "${agent[$store:root]}")
   if ! output=$(a10_chat_spawn "$name" "$role" "$issue" 2>&1); then
     read_said="the $name pane did not finish setup: $(said_text "$output")"
@@ -3883,7 +3896,7 @@ check_a16() {
     packages/daemon/internal/prompts skills docs)
   hits=$(cd "$root" && {
     grep -rniE --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=.astro "$pattern" "${paths[@]}" | grep -vE '^docs/(plans|solutions)/' || true
-    find . -name AGENTS.md -not -path '*/node_modules/*' -print0 | xargs -0 grep -niE "$pattern" /dev/null || true
+    find . -name node_modules -prune -o -name AGENTS.md -print0 | xargs -0 grep -niE "$pattern" /dev/null || true
   })
   printf '   $ grep -rniE "%s" %s (docs/plans and docs/solutions left out) and every AGENTS.md\n' "$pattern" "${paths[*]}"
   while IFS= read -r line; do [ -z "$line" ] || note "$line"; done <<<"$hits"
@@ -4265,7 +4278,7 @@ check_a18() {
   sent=$(envoy_ask_text session "${agent[$store:implementer.session]}" "$(comment_request "$marker-resume")" "a18-resume-$run_tag-$store")
   event=${sent#* }
   if hold_after_tool "$label" "$k"; then
-    claims_cmd resume --claim "$token" >/dev/null
+    claims_cmd resume --claim "$token" >/dev/null || true
     soft_wait 300 "the implementer to start" claim_is "$token" '.state | IN("launching", "shim_connected", "registered", "ready", "working", "idle")' || true
     release "$label"
     forwarded_count() { question_forwarded implementer; }
@@ -4433,7 +4446,7 @@ check_a19() {
     note "its gh line: $(boot_log | jq -c --arg i "$issue" 'select(.msg == "answers: gh" and .issue == $i)' | tail -1)"
   fi
   approved() { approval_by "$(reviewer_approvals "$number" "$session")" "$review_app_login" "$head"; }
-  soft_wait 60 "the reviewer's approval of $head on GitHub" approved || true
+  soft_wait 60 "the reviewer's approval of $head on GitHub" --interval 5 approved || true
   review=$(reviewer_approvals "$number" "$session")
   note "the reviewer's approvals on GitHub: $review"
   accepted() { phase_changed "$issue" reviewing accepting; }
@@ -5886,7 +5899,7 @@ control_read_a19() {
   approved() { approval_by "$(reviewer_approvals "$number" "$session" "$since")" "$review_app_login" "$head"; }
   # shellcheck disable=SC2317 # soft_wait below runs it by name
   accepted() { phase_changed "$issue" reviewing accepting; }
-  soft_wait 60 "the reviewer's approval of $head on GitHub since $since" approved || true
+  soft_wait 60 "the reviewer's approval of $head on GitHub since $since" --interval 5 approved || true
   review=$(reviewer_approvals "$number" "$session" "$since")
   if approval_by "$review" "$review_app_login" "$head"; then
     delivery=$(deliver_review "$number" "$(approval_id "$review")" control-approval) || true

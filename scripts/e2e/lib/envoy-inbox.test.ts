@@ -1,8 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { makeRecorder, PROBE_HEADER, renderDelivery, takeMessage } from "./envoy-inbox";
+import { makeRecorder, renderDelivery, takeMessage } from "./envoy-inbox";
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -137,7 +137,7 @@ test("answers the listener's connection probe done and records nothing of it", (
   const probe = {
     data: new Uint8Array(),
     reply: "_INBOX.probe.1",
-    headers: { get: (name: string) => (name === PROBE_HEADER ? "1" : "") },
+    headers: { get: (name: string) => (name === "Envoy-Probe" ? "1" : "") },
   };
   takeMessage("rig-asker", probe, makeRecorder(record), (reply, word) =>
     answers.push([reply, word])
@@ -170,4 +170,26 @@ test("leaves a frame whose record failed unanswered, so its consumer offers it a
     takeMessage("rig-asker", frame({ topic: "t" }), failing, (reply) => answers.push(reply))
   ).toThrow("disk full");
   expect(answers).toEqual([]);
+});
+
+test("records a redelivery after the first append failed", () => {
+  const dir = join(workDir(), "record-dir");
+  const record = join(dir, "inbox.jsonl");
+  const write = makeRecorder(record);
+  const answers: string[] = [];
+  const answer = (reply: string) => answers.push(reply);
+  const envelope = { topic: "t", dedupe_key: "k", payload: "the answer" };
+
+  expect(() => takeMessage("rig-asker", frame(envelope), write, answer)).toThrow(/ENOENT/);
+  expect(answers).toEqual([]);
+
+  mkdirSync(dir);
+  takeMessage("rig-asker", frame(envelope, "_INBOX.redelivery"), write, answer);
+  expect(answers).toEqual(["_INBOX.redelivery"]);
+  const lines = readFileSync(record, "utf8").trim().split("\n");
+  expect(lines).toHaveLength(1);
+  expect(JSON.parse(lines[0] ?? "")).toMatchObject({
+    session: "rig-asker",
+    text: "Message:\nthe answer\n\nTopic: t",
+  });
 });

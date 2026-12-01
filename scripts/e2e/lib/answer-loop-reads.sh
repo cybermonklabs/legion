@@ -24,6 +24,7 @@
 #   repo           the smoke repository, owner/name, whose comments and reviews the reads below read
 #   agent          the run's agents, keyed `<store>:<name>.<field>` (file, session, issue, token)
 #   questions_file scripts/e2e/answer-loop/questions.json, the questions and their answer keys
+#   model_prices   the configured model prices as a JSON object
 #   controller_session  the stand-in session the daemons' controller notices are heard on
 #   mode           `workflow` when the daemon runs its workflow, else `claims-only`
 #   app_keys_missing  the App key command inputs the run was not given, an array of their names,
@@ -203,9 +204,8 @@ answering_blockers() {
 # still writes the project's answering heartbeat, saying it does not answer — a daemon whose
 # operator removed `answers` stops the listener's hand-offs at its next boot rather than when the
 # last answering key ages out (internal/daemon, newConversationHistory) — and on a listener
-# without the hand-off that heartbeat's route answers 404, one line a minute. So the heartbeat
-# route's own 404 is what this boot must show, and a registry write, a 404 on any other route and
-# any `answers:` line are what it must not.
+# without the hand-off that heartbeat's route answers 404, one line a minute. The row counts
+# heartbeat lines for the report but requires only zero registry, loop or other-route 404 lines.
 heartbeat_route='PUT /v1/legion/projects/{project}'
 check_boot_without_answers() {
   local lines beats
@@ -226,14 +226,14 @@ cost_price='def cost_price: $prices[.model // ""] | if . == null then null
 # Reply.CostUSD). `[]` says every one of them recomputes. A line of another model is not judged
 # here; unpriced_cost_lines names it.
 bad_cost_lines() {
-  jq -s -c --argjson prices "${model_prices:-'{}'}" "$cost_price"'[.[] | cost_price as $p | select($p != null)
+  jq -s -c --argjson prices "$model_prices" "$cost_price"'[.[] | cost_price as $p | select($p != null)
     | select(((((.inputTokens // 0) * $p[0]) + ((.outputTokens // 0) * $p[1]) + ((.cacheWriteTokens // 0) * $p[2]) + ((.cacheReadTokens // 0) * $p[3])) / 1000000 + (.webSearchUSD // 0) - (.costUSD // 0) | fabs) > 0.000001)]' <<<"${1:-}"
 }
 # unpriced_cost_lines LINES: those of the `answers: answered` LINES whose model cost_price does not
 # price, each as {question, model}, so no cost of theirs is recomputed. `[]` says every line is of
 # a model A14 recomputes.
 unpriced_cost_lines() {
-  jq -s -c --argjson prices "${model_prices:-'{}'}" "$cost_price"'[.[] | select(cost_price == null) | {question, model}]' <<<"${1:-}"
+  jq -s -c --argjson prices "$model_prices" "$cost_price"'[.[] | select(cost_price == null) | {question, model}]' <<<"${1:-}"
 }
 # cache_read_tokens LINE: the tokens an `answers: answered` LINE read from the provider's cache, 0
 # for a line that reports none and for no line at all.
@@ -944,7 +944,7 @@ model_call='def model_call: (.request_body | type) == "object"
   and (((.request_body.messages | type) == "array") or ((.request_body.input | type) == "array")); '
 proxy_count() {
   local count
-  count=$(jq -s --arg l "$1" "$model_call"'[.[] | select(.label == $l and model_call)] | length' \
+  count=$(jq -n --arg l "$1" "$model_call"'reduce (inputs | select(.label == $l and model_call)) as $_ (0; . + 1)' \
     "$evidence/model-calls.jsonl" 2>/dev/null) || count=
   printf '%s\n' "${count:-0}"
 }
@@ -954,7 +954,7 @@ proxy_count() {
 # know the ordinal of a held call reads it off the proxy's own held list (held_since).
 proxy_ordinal() {
   local count
-  count=$(jq -s --arg l "$1" '[.[] | select(.label == $l)] | length' "$evidence/model-calls.jsonl" 2>/dev/null) || count=
+  count=$(jq -n --arg l "$1" 'reduce (inputs | select(.label == $l)) as $_ (0; . + 1)' "$evidence/model-calls.jsonl" 2>/dev/null) || count=
   printf '%s\n' "${count:-0}"
 }
 # first_request_after LABEL N prints the request body of LABEL's first model call after its first
@@ -1261,7 +1261,7 @@ citation_faults() {
 # such line.
 search_line_recomputes() {
   jq -e -n --argjson line "${1:-null}" --argjson call "${2:-null}" --argjson fee "${3:-0}" \
-    --argjson prices "${model_prices:-'{}'}" "$cost_price"'
+    --argjson prices "$model_prices" "$cost_price"'
     ($call | if type == "object" then
       .model |= (if contains("/") then . else "anthropic/" + . end) | cost_price
       else null end) as $p
@@ -1350,20 +1350,6 @@ recorded_hit() {
   jq -e --arg f "$1" --arg t "$2" \
     'any(.a16.unrelated_hits[]; .file == $f and (.text == $t or (.starts_with as $s | $s != null and ($t | startswith($s)))))' \
     "$questions_file" >/dev/null
-}
-# a16_pattern prints A16's own search pattern: the questions file's a16.phrases joined with `|`,
-# an extended regular expression. Each phrase says the meaning, not a bare word: the absence of
-# tools said of the loop or an agent within one clause (`no tools`, `without tools` or `tool-less`
-# and `loop` or `agent`, either order, with no `.` and at most 60 characters between), or `never
-# give(s)`/`hand(s)` with `tool(s)` in one clause. A bare `never give` hit rules about labels and
-# peers' fields, and `no tools` an eval's arms; a word boundary keeps `never given up`, the outbox
-# retry's sentence, out. a16_hit TEXT: TEXT holds one of the phrases, case-insensitively, as a
-# line of the search does; no text at all is no hit, and no run of its own ends here.
-a16_pattern() { jq -r '.a16.phrases | join("|")' "$questions_file"; }
-a16_hit() {
-  local pattern
-  pattern=$(a16_pattern) || return 1
-  grep -qiE -- "$pattern" <<<"${1:-}"
 }
 
 # ---- Dispatch -------------------------------------------------------------------------------------

@@ -30,27 +30,16 @@ import {
   type AppRole,
   appCredentialSources,
   appJwt,
+  commandLimitMs,
   firstInstallationToken,
+  member,
+  natsSeedVariables,
+  outputLimit,
   redactTokens,
 } from "./app-logins";
 
 const usage =
   "usage: bun scripts/e2e/lib/app-installation.ts --roles <role>[,<role>] <legion.yaml> <owner/repo> [<GitHub API URL>]";
-
-/** The most a token command may print on either stream, and how long it may run: the bounds
- * lib/app-logins.ts holds its own run of the same command to. */
-const outputLimit = 1 << 20;
-const commandLimitMs = 35 * 60 * 1000;
-/** The variables holding a NATS nkey seed's value, which no command the daemon starts sees
- * (internal/runtime, natsSeedVariables). */
-const natsSeedVariables = ["NATS_NKEY_SEED", "NATS_DAEMON_NKEY_SEED"];
-
-/** `value[key]` when `value` is an object that has `key`, else undefined: the one read of the
- * release's and GitHub's parsed shapes, which are outside data. */
-function member(value: unknown, key: string): unknown {
-  if (value === null || typeof value !== "object" || !(key in value)) return undefined;
-  return Object.getOwnPropertyDescriptor(value, key)?.value;
-}
 
 /** Runs one App's credential command for `owner` and returns its stdout, the secrets broker's
  * release or, for a `private_key_command`, the App's PEM. A failure names the field and the
@@ -169,8 +158,8 @@ async function githubRead(
 
 /** The installation `owner` holds of the key-configured App `source` names, and a token of it,
  * minted as the daemon mints one from the key its private_key_command prints: the command's
- * trimmed stdout signs an App JWT, `GET /app/installations` under that JWT names the owner's
- * installation, matched as GitHub matches a login, and
+ * trimmed stdout signs an App JWT. The JWT reads pages of `GET /app/installations` until it finds
+ * the owner's installation, matched as GitHub matches a login, or reaches the last page.
  * `POST /app/installations/<id>/access_tokens` mints its token — read-only ones asking for the
  * read permissions that installation holds. An App the owner has not installed is undefined.
  * The key, the JWT and the token stay in this process. */
@@ -190,19 +179,25 @@ async function keyInstallationFor(
   if (key === "") throw new Error(`${field} produced empty output`);
   const jwt = appJwt(key, source.appId, new Date(), app, field);
   const read = `GET /app/installations as ${app}`;
-  const listed = await githubRead(
-    read,
-    `${base}/app/installations?per_page=100`,
-    jwt,
-    {},
-    "Bearer"
-  );
-  if (!Array.isArray(listed)) throw new Error(`${read} answered no list of installations`);
-  const entry = listed.find(
-    (installation) =>
-      String(member(member(installation, "account"), "login")).toLowerCase() === owner.toLowerCase()
-  );
-  if (entry === undefined) return undefined;
+  const pageSize = 100;
+  const login = owner.toLowerCase();
+  let entry: unknown;
+  for (let page = 1; ; page++) {
+    const listed = await githubRead(
+      read,
+      `${base}/app/installations?per_page=${pageSize}&page=${page}`,
+      jwt,
+      {},
+      "Bearer"
+    );
+    if (!Array.isArray(listed)) throw new Error(`${read} answered no list of installations`);
+    entry = listed.find(
+      (installation) =>
+        String(member(member(installation, "account"), "login")).toLowerCase() === login
+    );
+    if (entry !== undefined) break;
+    if (listed.length < pageSize) return undefined;
+  }
   const id = member(entry, "id");
   if (typeof id !== "number" && typeof id !== "string") {
     throw new Error(`${read} answered an installation with no id`);

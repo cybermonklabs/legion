@@ -29,6 +29,7 @@
 // It prints `envoy-inbox listening` once every subscription is on the wire.
 import { appendFileSync } from "node:fs";
 import { connect } from "nats";
+import { RelayHeader, type RelayReply } from "../../../packages/envoy-client/src/consumer-delivery";
 
 /** The fields of an Envoy envelope this inbox reads (internal/contracts.Envelope). */
 export interface InboxEnvelope {
@@ -64,23 +65,18 @@ export function makeRecorder(record: string): (session: string, frame: string) =
       return false;
     }
     const key = envelope.dedupe_key ?? "";
-    if (key !== "") {
-      const pair = JSON.stringify([envelope.topic ?? "", key]);
-      if (written.has(pair)) return false;
-      written.add(pair);
-    }
+    const pair = key === "" ? undefined : JSON.stringify([envelope.topic ?? "", key]);
+    if (pair !== undefined && written.has(pair)) return false;
     const line = { at: new Date().toISOString(), session, text: renderDelivery(envelope) };
     appendFileSync(record, `${JSON.stringify(line)}\n`);
+    if (pair !== undefined) written.add(pair);
     return true;
   };
 }
 
-/** The header of the listener's connection probe, which is no frame (bus.ConnectionProbeHeader). */
-export const PROBE_HEADER = "Envoy-Probe";
-
 /** The one word the inbox answers a relay frame and a probe with: the frame is the session's, and
  * the listener acknowledges it to the session's consumer. */
-export const RELAY_DONE = "done";
+const RELAY_DONE: RelayReply = "done";
 
 /** The parts of a NATS message the inbox reads. */
 export interface InboxMessage {
@@ -102,7 +98,7 @@ export function takeMessage(
   answer: (reply: string, word: string) => void
 ): void {
   const reply = message.reply ?? "";
-  if (message.headers?.get(PROBE_HEADER) === "1") {
+  if (message.headers?.get(RelayHeader.probe) === "1") {
     if (reply !== "") answer(reply, RELAY_DONE);
     return;
   }

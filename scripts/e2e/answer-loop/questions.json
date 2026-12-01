@@ -2,10 +2,15 @@
   "about": "The answer loop's live proof (scripts/e2e/answer-loop.sh) reads this file before any model call. Each agent is given its decision as its first task, so the decision is in its own conversation; each question names the facts its answer must hold (must_contain, every string, case-insensitive) or the reply kind the daemon must log (expect_kind). A22's answer is in a comment the proof person writes on the agent's issue once it stopped (comment), never in its conversation. A23's questions name no key: the row judges that a search ran, that every address the answer cites is among its searches' results and that none was reached with gh or dispatch, not the fact. Each A23 question is about one public news article that is not on GitHub, written down before the run beside its text: the fact its page holds (expected), the page's address (url) and the time the page says it was published (published, its article:published_time). Both articles were published on 24 November 2026, after the training cutoffs of Claude Sonnet 5.5 and GPT-6.1, and the two legs never share a search. Changing a decision or a key is a change to the proof: review it as one.",
   "model": "claude-sonnet-5-5",
   "prices": {
-    "anthropic/claude-sonnet-5-5": {"input": 3, "output": 15, "cache_write": 3.75, "cache_read": 0.3},
-    "openai/gpt-6.1-sol": {"input": 2, "output": 10, "cache_write": 2.5, "cache_read": 0.1},
-    "model-gateway/kimi-k3.1-pro": {"input": 2, "output": 6, "cache_write": 0, "cache_read": 0.4},
-    "model-gateway/gemini-4-neon": {"input": 2, "output": 12, "cache_write": 0, "cache_read": 0.2}
+    "anthropic/claude-sonnet-5-5": {
+      "input": 3,
+      "output": 15,
+      "cache_write": 3.75,
+      "cache_read": 0.3
+    },
+    "openai/gpt-6.1-sol": { "input": 2, "output": 10, "cache_write": 2.5, "cache_read": 0.1 },
+    "model-gateway/kimi-k3.1-pro": { "input": 2, "output": 6, "cache_write": 0, "cache_read": 0.4 },
+    "model-gateway/gemini-4-neon": { "input": 2, "output": 12, "cache_write": 0, "cache_read": 0.2 }
   },
   "agents": {
     "architect": {
@@ -283,16 +288,23 @@
     "reasoning": ["gpt-reason-reversed", "gpt-reason-square", "gpt-reason-parity"]
   },
   "a16": {
-    "phrases": [
-      "\\b(no tools|without tools|tool-?less)\\b[^.]{0,60}\\b(loop|agent)s?\\b",
-      "\\b(loop|agent)s?\\b[^.]{0,60}\\b(no tools|without tools|tool-?less)\\b",
-      "\\bnever (give|hand)s?\\b[^.]{0,60}\\btools?\\b"
-    ],
     "unrelated_hits": [
-      {"file": "skills/envoy/SKILL.md", "text": "  Never give a peer the `subagent` field of `envoy_whoami`: it is not an address."},
-      {"file": "skills/legion-worker/references/tools.md", "text": "- Never give a test, a migration or anything that creates or drops a database the URL in `OMP_SESSION_SQL_DSN_FILE`: it is the live sessions database every pod shares."},
-      {"file": "docs/testing.md", "text": "Never give `Drop` `context.Background()`. A correct backend can take longer than an arbitrary"},
-      {"file": "./packages/pi-envoy/AGENTS.md", "text": "- Never give a `task` subagent the reply address of an unrelated live session: one whose parent no published session matches has none."}
+      {
+        "file": "skills/envoy/SKILL.md",
+        "text": "  Never give a peer the `subagent` field of `envoy_whoami`: it is not an address."
+      },
+      {
+        "file": "skills/legion-worker/references/tools.md",
+        "text": "- Never give a test, a migration or anything that creates or drops a database the URL in `OMP_SESSION_SQL_DSN_FILE`: it is the live sessions database every pod shares."
+      },
+      {
+        "file": "docs/testing.md",
+        "text": "Never give `Drop` `context.Background()`. A correct backend can take longer than an arbitrary"
+      },
+      {
+        "file": "./packages/pi-envoy/AGENTS.md",
+        "text": "- Never give a `task` subagent the reply address of an unrelated live session: one whose parent no published session matches has none."
+      }
     ]
   }
 }

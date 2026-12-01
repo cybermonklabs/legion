@@ -146,11 +146,16 @@ describe("recording proxy", () => {
     const seen: Seen[] = [];
     const { dir, base } = rig(seen);
     const partial = '{"kind":"answered","te';
-    writeFileSync(join(dir, "loop.json"), JSON.stringify({
-      type: "message",
-      content: [{ type: "tool_use", name: "reply", id: "toolu_a12_length", partial_input: partial }],
-      stop_reason: "max_tokens",
-    }));
+    writeFileSync(
+      join(dir, "loop.json"),
+      JSON.stringify({
+        type: "message",
+        content: [
+          { type: "tool_use", name: "reply", id: "toolu_a12_length", partial_input: partial },
+        ],
+        stop_reason: "max_tokens",
+      })
+    );
     const endpoint = `${base}/tag/loop/v1/messages`;
     const reply = await post(endpoint, { stream: true });
     const stream = await reply.text();

@@ -299,9 +299,9 @@ held_only_by() {
 # waits (a curl --max-time against a kept port, which accepts before any server answers) does not
 # stretch it.
 await_start() {
-  local name=$1 pid=$2 limit=$3 what=$4 started=$SECONDS
+  local name=$1 pid=$2 limit=$3 what=$4 began=$SECONDS
   shift 4
-  while ((SECONDS - started < limit)); do
+  while ((SECONDS - began < limit)); do
     if "$@" >/dev/null 2>&1; then return 0; fi
     kill -0 "$pid" 2>/dev/null || fail "$what: the process exited; see $evidence/logs/$name.log"
     sleep 0.5

@@ -1717,8 +1717,11 @@ The gateway URL must be the LiteLLM root, not its Anthropic pass-through.
 
 The workflow runs `bash scripts/e2e/answer-loop.sh` and keeps the `answer-loop-evidence` artifact.
 Read `summary.txt` for each store's verdicts, and `model-calls.jsonl` for provider requests and responses.
-The proxy redacts credential headers. Treat the conversation and request evidence as run data.
-Every workflow row must pass. A10 reports each of its five legs in one row. A route refusal fails that leg.
+The proxy redacts credential headers.
+Treat the conversation and request evidence as run data.
+Every workflow row must pass.
+A10 reports each of its five legs in one row.
+A route refusal fails that leg.
 A26 checks each request's tool names and checks that an extra tool prevents a model request and answer.
 The control rows repeat the answering rows' reads after the rig removes the `answers` block.
 
@@ -7515,7 +7518,8 @@ Measured on the devbox with OMP 18.2.2: build, pack, install and verify took 2 s
 
 ## lib/model-gateway-url.sh
 
-Prints `LEGION_E2E_MODEL_GATEWAY_URL`, the model gateway's Anthropic endpoint, once it is one a stage proof can use.
+Prints `LEGION_E2E_MODEL_GATEWAY_URL`, the base URL that serves Anthropic's `/v1/messages` with the gateway's own credential.
+Use the LiteLLM root, not the `/anthropic` pass-through.
 [`lib/install-model-gateway.sh`](#libinstall-model-gatewaysh) (Stage 2 and Stage 3) and Stage 4a read the variable through it.
 The repository carries no default: the operator sets it to the `baseUrl` of the `anthropic` provider in their own gateway route (`~/.omp/agent/models.yml`).
 
@@ -7570,18 +7574,18 @@ The harness reads the namespace's ConfigMaps for the pods it enrolls by the same
 
 ## lib/install-model-gateway.sh
 
-Routes a named OMP profile's model turns to the Hawk model gateway (middleman) on the operator's own hawk login, the route a devbox's agent sessions use when it is configured for the gateway (`~/.omp/agent/models.yml`:
-`X-Api-Key: !hawk-token`), so the tmux stage proofs' panes reach Anthropic with no provider key.
+Routes a named Oh My Pi profile's Anthropic requests through the model gateway without a provider key.
+Use the Hawk login route for a devbox or a token command for a gateway that mints its bearer externally.
 Stage 2 and Stage 3 run it under the operator's own `HOME`, before they move any XDG directory of their own.
 
 ```sh
-export LEGION_E2E_MODEL_GATEWAY_URL=<gateway>/anthropic
+export LEGION_E2E_MODEL_GATEWAY_URL=https://gateway.example.com
 key_command=$(bash scripts/e2e/lib/install-model-gateway.sh --profile legion-e2e-$$ --home "$work/omp-home" --dest "$work/model-gateway" --cache-dir "$work/model-gateway-cache")
 # → $work/model-gateway/hawk-token
 ```
 
-`LEGION_E2E_MODEL_GATEWAY_URL` is required:
-the gateway's Anthropic endpoint, the one `hawk-token`'s default `HAWK_API_URL` mints keys for, read through [`lib/model-gateway-url.sh`](#libmodel-gateway-urlsh).
+Set `LEGION_E2E_MODEL_GATEWAY_URL` to the gateway root that serves `/v1/messages`.
+[`lib/model-gateway-url.sh`](#libmodel-gateway-urlsh) checks the value.
 
 Each item below names a flag, then what it means.
 
@@ -7607,10 +7611,26 @@ Each item below names a flag, then what it means.
   Refused when it exists and is not an empty directory, so a key left there is never served.
   A private directory of the run, never its evidence: the key is a live gateway credential.
 
-It writes `<dir>/hawk-token`, the key command:
-`hawk-token` (resolved on `PATH`) run under the caller's `HOME`, `DBUS_SESSION_BUS_ADDRESS` and XDG base directories (a variable the caller has unset is unset for it), for that one command.
-It appends one line per invocation, one per mint, one per call that got no key and why, and `hawk-token`'s own stderr to `<dir>/hawk-token.log`, and one line per call and its outcome to `<dir>/hawk-token.calls` ([`lib/model-gateway-unserved.sh`](#libmodel-gateway-unservedsh) reads it); stdout carries the key alone.
-The profile's `agent/models.yml` points the `anthropic` provider at `LEGION_E2E_MODEL_GATEWAY_URL` with `apiKey` and `X-Api-Key` both `!exec <dir>/hawk-token` (Oh My Pi runs a `!command` through `/bin/sh -c`, and `exec` makes the key command the process it started, so the call's clock starts when Oh My Pi started it), and its `agent/config.yml` pins every model role, the roles Legion's task agents name included, to `anthropic/claude-opus-4-8`, sets `enabledModels: [anthropic/*]`, disables `amazon-bedrock`, `bedrock-mantle`, `google`, `ollama`, `llama.cpp` and `lm-studio`, and sets `startup.setupWizard: false`, so Oh My Pi opens no setup wizard in the fresh profile, whatever setup version its build counts to.
+- `--token-command <path>`
+
+  An executable that prints a fresh gateway token.
+  Use it instead of `--cache-dir` for a gateway that mints its bearer externally.
+  The helper does not cache the token.
+  `answer-loop.sh` takes the command from `LEGION_E2E_MODEL_GATEWAY_TOKEN_COMMAND`.
+  The provider sends the token in `x-api-key`.
+  For a gateway that reads `Authorization: Bearer`, `answer-loop.sh` uses the recording proxy's `--api-key-as-bearer` to translate the header.
+
+On the Hawk route, the helper writes `<dir>/hawk-token`, which uses the caller's `HOME`, `DBUS_SESSION_BUS_ADDRESS` and XDG base directories.
+The Hawk command unsets any of those variables that the caller left unset.
+It records calls in `hawk-token.log` and `hawk-token.calls` ([`lib/model-gateway-unserved.sh`](#libmodel-gateway-unservedsh) reads the latter).
+`hawk-token.log` records each invocation, each mint, and failures with their reasons, and includes Hawk's standard error.
+The command prints only the key on standard output.
+With `--token-command`, the helper writes `<dir>/gateway-token` and records calls under that name instead.
+The profile's `agent/models.yml` uses the generated command for both `apiKey` and `X-Api-Key`.
+Its `agent/config.yml` pins every model role to `anthropic/claude-opus-4-8` and sets `enabledModels: [anthropic/*]`.
+This includes the model roles that Legion's task agents name.
+It disables `amazon-bedrock`, `bedrock-mantle`, `google`, `ollama`, `llama.cpp` and `lm-studio`.
+It sets `startup.setupWizard: false` so a fresh profile does not open the setup wizard.
 Stdout is the key command's path.
 
 A pane cannot run `hawk-token` itself, which is why the command, and only it, gets the operator's environment.
@@ -8636,8 +8656,9 @@ changed` line for a move (`sign_off`, `pull_request_merged`).
 ## lib/github-apps.sh
 
 Legion's two role Apps as a live proof takes them, sourced by `lib/workflow.sh` (so by every stage proof that sources it) and by Stage 4a directly.
-Each App is an id and one credential, which operator inputs give:
-the implement App's credential is the name of a secrets broker profile of that App's github-app secret, and the review App's is a command that prints that App's private key.
+Each App needs an ID and a credential.
+The review App takes a private key command.
+The implement App takes a private key command or the name of a secrets broker profile.
 
 Each item below names an input, then what it names.
 
@@ -8647,8 +8668,16 @@ Each item below names an input, then what it names.
 
 - `LEGION_E2E_IMPLEMENT_APP_SECRET`
 
-  the profile of the implement App's github-app secret that `agent-secrets` releases that App's installation tokens from, as `{"installations":{"<login>":{"installation_id":…,"token":"ghs_…","expires_at":…}}}`;
-  the broker's profiles file declares it and its read profile, the same name with `_READ` after it, each with `"value": "installations"` (`docs/deployment.md` gives the two)
+  The secrets broker profile releases installation tokens for the implement App.
+  It returns `{"installations":{"<login>":{"installation_id":…,"token":"ghs_…","expires_at":…}}}`.
+  Declare this profile and its `_READ` counterpart with `"value": "installations"` (`docs/deployment.md`).
+  Do not set this input with `LEGION_E2E_IMPLEMENT_APP_KEY_COMMAND`.
+
+- `LEGION_E2E_IMPLEMENT_APP_KEY_COMMAND`
+
+  Shell text that prints the implement App's PEM private key on stdout.
+  The driver runs it once and writes the key to an owner-only file.
+  The daemon and the driver mint installation tokens from that key without the broker.
 
 - `LEGION_E2E_REVIEW_APP_KEY_COMMAND`
 
@@ -8945,7 +8974,7 @@ The watchdog runs under the caller's `errexit`, so every command on that path th
 ## lib/kind-sandbox.sh
 
 A throwaway kind cluster running Agent Sandbox's controller under gVisor, for a live proof of the Sandbox runtime on an amd64 Linux host.
-`burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh` and `issue-pod-start-kind.sh` source it.
+`answer-runner-kind.sh`, `burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh` and `issue-pod-start-kind.sh` source it.
 
 ```sh
 . "$root/scripts/e2e/lib/kind-sandbox.sh"     # sourced, never run
@@ -8959,7 +8988,8 @@ Each item below names a function, then what it does.
 - `kind_sandbox_install_kind WORK`
 
   downloads kind v0.33.0 into `WORK`, checks it against its sha256 and makes it the kind the lib runs (`kind_bin`), with that release's default node image, `kindest/node:v1.37.0`, as `.github/ci-images.yaml` copies it by digest (`kind_node_image`), which `kind_sandbox_create` then names;
-  `shared-clone-kind.sh` and `issue-pod-start-kind.sh`, which e2e.yaml runs on a GitHub-hosted runner, call it, and the other kind proofs use the kind on `PATH` and its default node image
+  `answer-runner-kind.sh`, `shared-clone-kind.sh` and `issue-pod-start-kind.sh` can install kind for a GitHub-hosted run.
+  The other kind proofs use the kind on `PATH` and its default node image.
 
 - `kind_sandbox_create NAME WORK [VOLUMES]`
 

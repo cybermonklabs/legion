@@ -72,7 +72,7 @@ export interface AppCredentialSource {
 
 /** `value[key]` when `value` is an object that has `key`, else undefined: the one read of the
  * config's, the release's and GitHub's parsed shapes, which are outside data. */
-function member(value: unknown, key: string): unknown {
+export function member(value: unknown, key: string): unknown {
   if (value === null || typeof value !== "object" || !(key in value)) return undefined;
   return Object.getOwnPropertyDescriptor(value, key)?.value;
 }
@@ -118,7 +118,7 @@ export function appCredentialSources(
 
 /** The variables holding a NATS nkey seed's value, which no command the daemon starts sees
  * (internal/runtime, natsSeedVariables). */
-const natsSeedVariables = ["NATS_NKEY_SEED", "NATS_DAEMON_NKEY_SEED"];
+export const natsSeedVariables = ["NATS_NKEY_SEED", "NATS_DAEMON_NKEY_SEED"] as const;
 
 /** Runs one App's credential command — the token_command the daemon runs for every installation,
  * or the private_key_command it runs once to read a key — and returns its stdout. The command's
@@ -129,12 +129,12 @@ const natsSeedVariables = ["NATS_NKEY_SEED", "NATS_DAEMON_NKEY_SEED"];
 /** The most a credential command may print on either stream: a release of a few installations,
  * like a PEM, is a few kilobytes, as the daemon bounds a release (internal/appauth,
  * releaseLimit). */
-const outputLimit = 1 << 20;
+export const outputLimit = 1 << 20;
 /** How long one credential command may run here: a deployment may hold a role's github-app
  * secret at human tier, whose release waits on a person and which `agent-secrets` waits 30
  * minutes for by default, and an operator's key command may read a store that waits on a person
  * too. */
-const commandLimitMs = 35 * 60 * 1000;
+export const commandLimitMs = 35 * 60 * 1000;
 /** How long the command's output may go on after the command itself has exited, before the run
  * gives up on a descendant that is holding the pipes open. What it bounds is the time since the
  * exit that this process does not spend blocked writing that output on: the relay writes

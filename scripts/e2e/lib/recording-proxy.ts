@@ -43,7 +43,7 @@
 //                file's Messages response instead of being forwarded, as a server-sent stream when
 //                the request asks for one: the one model step a proof cannot get from a real model
 //                (a reply not in the loop's form).
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 export interface ProxyOptions {
@@ -144,14 +144,21 @@ export function messageAsEvents(message: StandInMessage): string {
     } else if (block.type === "tool_use") {
       events.push([
         "content_block_start",
-        { type: "content_block_start", index, content_block: { type: "tool_use", id: block.id, name: block.name, input: {} } },
+        {
+          type: "content_block_start",
+          index,
+          content_block: { type: "tool_use", id: block.id, name: block.name, input: {} },
+        },
       ]);
       events.push([
         "content_block_delta",
         {
           type: "content_block_delta",
           index,
-          delta: { type: "input_json_delta", partial_json: block.partial_input ?? JSON.stringify(block.input ?? {}) },
+          delta: {
+            type: "input_json_delta",
+            partial_json: block.partial_input ?? JSON.stringify(block.input ?? {}),
+          },
         },
       ]);
     } else {
@@ -199,6 +206,16 @@ async function waitWhileHeld(
   return true;
 }
 
+/** Reads a stand-in response. A missing or removed file leaves the request to the provider. */
+function readStandIn(file: string): string | undefined {
+  try {
+    return readFileSync(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return undefined;
+  }
+}
+
 export function startProxy(options: ProxyOptions) {
   let seq = 0;
   const ordinals: Record<string, number> = {};
@@ -233,16 +250,24 @@ export function startProxy(options: ProxyOptions) {
       };
       const held = await waitWhileHeld(options, label, ordinal);
       const standIn = options.standInDir ? join(options.standInDir, `${label}.json`) : undefined;
-      if (standIn && path === "/v1/messages" && request.method === "POST" && existsSync(standIn)) {
-        const asked = recordedBody(requestText);
+      if (standIn && path === "/v1/messages" && request.method === "POST") {
+        const asked = base.request_body;
         // A daemon web search must reach the real provider, not the host-tool fixture.
-        const search = asked !== null && typeof asked === "object" && "tools" in asked &&
-          Array.isArray(asked.tools) && asked.tools.some((tool) => tool?.type === "web_search_20250305");
-        if (!search) {
-          const { delay_ms, ...message }: StandInMessage = JSON.parse(readFileSync(standIn, "utf8"));
+        const search =
+          asked !== null &&
+          typeof asked === "object" &&
+          "tools" in asked &&
+          Array.isArray(asked.tools) &&
+          asked.tools.some((tool) => tool?.type === "web_search_20250305");
+        const standInText = search ? undefined : readStandIn(standIn);
+        if (standInText !== undefined) {
+          const { delay_ms, ...message }: StandInMessage = JSON.parse(standInText);
           if (delay_ms) await Bun.sleep(delay_ms);
           const streamed =
-            asked !== null && typeof asked === "object" && "stream" in asked && asked.stream === true;
+            asked !== null &&
+            typeof asked === "object" &&
+            "stream" in asked &&
+            asked.stream === true;
           const text = streamed ? messageAsEvents(message) : JSON.stringify(message);
           const contentType = streamed ? "text/event-stream" : "application/json";
           write({

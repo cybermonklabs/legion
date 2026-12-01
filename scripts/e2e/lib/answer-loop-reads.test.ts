@@ -1521,7 +1521,11 @@ describe("the stopped agents' conversations", () => {
     );
     expect(row).toEqual({ code: 0, text: "8" });
     const reviewerRows = JSON.stringify([{ text: readFileSync(conversations.reviewer, "utf8") }]);
-    expect(read(`store=postgres; pg_rows=${shq(reviewerRows)}; conversation_text pre_change | jq -s length`).text).toBe("6");
+    expect(
+      read(
+        `store=postgres; pg_rows=${shq(reviewerRows)}; conversation_text pre_change | jq -s length`
+      ).text
+    ).toBe("6");
   });
 
   test("a session the table holds no row for reads as nothing, not as jq's null", () => {
@@ -1661,9 +1665,15 @@ describe("the stopped agents' conversations", () => {
     const request = (role: string, type: string, value: string) =>
       shq(JSON.stringify({ messages: [{ role, content: [{ type, signature: value }] }] }));
     const session = '"$(conversation_text pre_change)"';
-    expect(read(`omp_signed_replay ${session} ${request("assistant", "thinking", signature)}`).text).toBe("1/1");
-    expect(read(`omp_signed_replay ${session} ${request("assistant", "thinking", signature + "x")}`).text).toBe("0/1");
-    expect(read(`omp_signed_replay ${session} ${request("user", "text", signature)}`).text).toBe("0/1");
+    expect(
+      read(`omp_signed_replay ${session} ${request("assistant", "thinking", signature)}`).text
+    ).toBe("1/1");
+    expect(
+      read(`omp_signed_replay ${session} ${request("assistant", "thinking", `${signature}x`)}`).text
+    ).toBe("0/1");
+    expect(read(`omp_signed_replay ${session} ${request("user", "text", signature)}`).text).toBe(
+      "0/1"
+    );
     expect(read("omp_signed_replay '' null").text).toBe("0/0");
   });
 
@@ -1687,18 +1697,26 @@ describe("the stopped agents' conversations", () => {
     const messages = [{ role: "user", content: [{ type: "text", text: prompt }] }];
     const calls = [
       { request_body: { tools: names.map((name) => ({ name })), messages } },
-      { request_body: { tools: names.map((name) => ({ type: "function", name })), input: messages } },
+      {
+        request_body: { tools: names.map((name) => ({ type: "function", name })), input: messages },
+      },
       { request_body: { tools: names.map((name) => ({ function: { name } })), messages } },
       { request_body: { tools: [{ name: "web_search", type: "web_search_20250305" }] } },
     ];
     const args = shq(JSON.stringify(calls));
-    expect(run(`calls_offer_only ${args} ${boot}; calls_prompt_names_tools ${args} ${boot}`).code).toBe(0);
-    const extra = { request_body: { tools: [...names, "bash"].map((name) => ({ name })), messages } };
+    expect(
+      run(`calls_offer_only ${args} ${boot}; calls_prompt_names_tools ${args} ${boot}`).code
+    ).toBe(0);
+    const extra = {
+      request_body: { tools: [...names, "bash"].map((name) => ({ name })), messages },
+    };
     expect(run(`calls_offer_only ${shq(JSON.stringify([...calls, extra]))} ${boot}`).code).toBe(1);
     expect(run(`calls_offer_only '[]' ${boot}`).code).toBe(1);
     expect(run(`calls_offer_only ${args} null`).code).not.toBe(0);
     const wrongPrompt = { request_body: { tools: names.map((name) => ({ name })), messages: [] } };
-    expect(run(`calls_prompt_names_tools ${shq(JSON.stringify([...calls, wrongPrompt]))} ${boot}`).code).toBe(1);
+    expect(
+      run(`calls_prompt_names_tools ${shq(JSON.stringify([...calls, wrongPrompt]))} ${boot}`).code
+    ).toBe(1);
   });
 
   test("omp_reasoning_items and omp_openai_summary read the reasoning a GPT-6.1 conversation stores", () => {
@@ -2086,7 +2104,7 @@ describe("the recording proxy's records", () => {
     // Three records for agents-signed, the first a model listing: two generation calls.
     expect(read("proxy_count agents-signed").text).toBe("2");
     expect(read("proxy_ordinal agents-signed").text).toBe("3");
-    // Two for agents, the first a GET /v1/models listing.
+    // Three for agents as well, the first a GET /v1/models listing.
     expect(read("proxy_count agents").text).toBe("2");
     expect(read("proxy_ordinal agents").text).toBe("3");
     expect(read("proxy_count no-such-label").text).toBe("0");
@@ -2097,6 +2115,34 @@ describe("the recording proxy's records", () => {
     expect(read("evidence=$bare_evidence; proxy_ordinal agents-signed")).toEqual({
       code: 0,
       text: "0",
+    });
+  });
+
+  test("streaming proxy counts agree with the slurp counts on a fixture", () => {
+    const result = run(`
+for label in agents agents-signed no-such-label; do
+  count=$(jq -s --arg l "$label" "$model_call"'[.[] | select(.label == $l and model_call)] | length' "$evidence/model-calls.jsonl")
+  ordinal=$(jq -s --arg l "$label" '[.[] | select(.label == $l)] | length' "$evidence/model-calls.jsonl")
+  printf '%s %s %s %s %s\\n' "$label" "$(proxy_count "$label")" "$count" "$(proxy_ordinal "$label")" "$ordinal"
+done`);
+    expect(result).toEqual({
+      code: 0,
+      out: "agents 2 2 3 3\nagents-signed 2 2 3 3\nno-such-label 0 0 0 0\n",
+      err: "",
+    });
+  });
+
+  test("both proxy counts return one zero for a log that ends with malformed JSON", () => {
+    const malformedEvidence = join(dir, "malformed-proxy-evidence");
+    mkdirSync(malformedEvidence);
+    const valid = readFileSync(join(evidence, "model-calls.jsonl"), "utf8");
+    writeFileSync(join(malformedEvidence, "model-calls.jsonl"), `${valid.trimEnd()}\n{\n`);
+    expect(
+      run(`evidence=${shq(malformedEvidence)}; proxy_count agents; proxy_ordinal agents`)
+    ).toEqual({
+      code: 0,
+      out: "0\n0\n",
+      err: "",
     });
   });
 
@@ -2473,7 +2519,9 @@ describe("the recording proxy's records", () => {
   });
 
   test("openai_effort maps the session's recorded thinking level to wire effort", () => {
-    expect(read('openai_effort "$(omp_thinking_level "$(conversation_text gpt)")"').text).toBe("high");
+    expect(read('openai_effort "$(omp_thinking_level "$(conversation_text gpt)")"').text).toBe(
+      "high"
+    );
     expect(read("openai_effort xhigh").text).toBe("xhigh");
     expect(read("openai_effort off").text).toBe("none");
     expect(read("openai_effort ''")).toEqual({ code: 0, text: "none" });
@@ -2886,49 +2934,6 @@ describe("the questions file", () => {
     ).toBe(0);
     expect(run(`recorded_hit skills/envoy/SKILL.md 'a line nobody recorded'`).code).toBe(1);
     expect(run(`recorded_hit '' ''`).code).toBe(1);
-  });
-
-  // A16's search is for the meaning, not a word: a line saying the loop or an agent has no
-  // tools, which would contradict the loop's `gh` tool. Each line is read with both questions
-  // files' phrases, the fixture's and the one the live proof reads.
-  const questionFiles = [join(data, "questions.json"), join(e2e, "answer-loop", "questions.json")];
-  const aboutTheLoop = [
-    "the loop will never give the agent a tool",
-    "The answer loop has no tools.",
-    "a tool-less model loop",
-    "an agent without tools",
-  ];
-  // Lines the old phrase list (`no tools|tool-less|toolless|without tools|never give\b`) hit
-  // that say nothing of the loop's tools: an architect's rule about a child's label
-  // (skills/legion-architect/SKILL.md), the outbox retry, an eval's arms
-  // (skills/approval-review/SKILL.md) and Envoy addressing (skills/envoy/SKILL.md).
-  const notAboutTheLoop = [
-    "Never give such a child the `legion` label, and never clear its parent while the tree is live",
-    "a row whose decision or publish fails counts the attempt and backs off by `retry.Delay`, as an event does, and is never given up, its `retry.DeadLetterAttempts`th failure logged at Error.",
-    "one model call with no tools, so what the number supports is the",
-    "- Never give a peer the `subagent` field from `envoy_whoami`: it names your host session and is not an address.",
-  ];
-  /** The texts a16_hit, with FILE's phrases, does not answer CODE for (0 a hit, 1 none). */
-  function misread(file: string, texts: string[], code: number): string[] {
-    return texts.filter(
-      (text) => run(`questions_file=${shq(file)}; a16_hit ${shq(text)}`).code !== code
-    );
-  }
-
-  test("a16_pattern joins the phrases with `|`", () => {
-    for (const file of questionFiles) {
-      const phrases: string[] = JSON.parse(readFileSync(file, "utf8")).a16.phrases;
-      expect(read(`questions_file=${shq(file)}; a16_pattern`).text).toBe(phrases.join("|"));
-    }
-  });
-
-  test("a16_hit finds a line saying the loop or an agent has no tools", () => {
-    for (const file of questionFiles) expect(misread(file, aboutTheLoop, 0)).toEqual([]);
-  });
-
-  test("a16_hit finds no line that only shares a word with one", () => {
-    for (const file of questionFiles) expect(misread(file, notAboutTheLoop, 1)).toEqual([]);
-    expect(run(`a16_hit ''`).code).toBe(1);
   });
 });
 
@@ -3983,21 +3988,30 @@ a7_alone_read '200 event-never' never-said-by-the-architect 0`).code
     const text = "The SBOM is missing, SBOM-ZINC-512.";
     const model = "claude-sonnet-5-5";
     mkdirSync(evidenceDir, { recursive: true });
-    writeFileSync(join(evidenceDir, "inbox.jsonl"), JSON.stringify({
-      session: "asker-session",
-      text: `In Reply To: ${event}\nMessage:\n${text}\n\n<!-- legion-answer:${q} -->\n\nTopic: notifications.agent.asker-session`,
-    }) + "\n");
+    writeFileSync(
+      join(evidenceDir, "inbox.jsonl"),
+      `${JSON.stringify({
+        session: "asker-session",
+        text: `In Reply To: ${event}\nMessage:\n${text}\n\n<!-- legion-answer:${q} -->\n\nTopic: notifications.agent.asker-session`,
+      })}\n`
+    );
     const readLeg = (signature: string, reply: string) => {
       const user = { role: "user", content: marker };
       const call = (label: string, content: object) => ({
-        label, ordinal: 1, path: "/v1/messages", method: "POST",
+        label,
+        ordinal: 1,
+        path: "/v1/messages",
+        method: "POST",
         request_body: { model, messages: [user, { role: "assistant", content: [content] }] },
       });
       const proxy = [
         call("daemon-files", { type: "thinking", signature }),
         call("agents", { type: "tool_use", name: "reply", input: { text: reply } }),
       ];
-      writeFileSync(join(evidenceDir, "model-calls.jsonl"), proxy.map((row) => JSON.stringify(row)).join("\n") + "\n");
+      writeFileSync(
+        join(evidenceDir, "model-calls.jsonl"),
+        `${proxy.map((row) => JSON.stringify(row)).join("\n")}\n`
+      );
       return run(`${rig("a10_model_read")}
 ${rig("a10_signed_read")}
 questions_file=${shq(liveQuestions)}
@@ -4007,7 +4021,7 @@ a10_signed_read e1 A10-signed 0 ${shq(conversations.reviewer)}`).code;
     };
     const sig = "c2lnbmF0dXJlLW9uZS1mb3ItdGhlLXJlcGxheQ==";
     expect(readLeg(sig, text)).toBe(0);
-    expect(readLeg(sig + "x", text)).toBe(1);
+    expect(readLeg(`${sig}x`, text)).toBe(1);
     expect(readLeg(sig, "different answer")).toBe(1);
   });
 
