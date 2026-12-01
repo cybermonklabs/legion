@@ -56,22 +56,6 @@ export const IssueClaimSchema = z
   .readonly();
 
 /**
- * How long an issue claim is held for a holder the Envoy registry calls `unresponsive`: a
- * session past the listener's live window but inside its gone horizon has missed heartbeats, not
- * ended, and under box load that is ordinary. Dispatch refuses another agent's claim or release
- * while the holder was last seen no longer ago than this, so a stalled session keeps the issue
- * it is working and two sessions never write the same branch; a person still forces the claim
- * (`force`), which is the escape this grace leaves open.
- *
- * Twenty minutes is four times the listener's live window (`ENVOY_SESSION_LIVE_WINDOW`, 5m) and
- * well inside its gone horizon (`ENVOY_SESSION_GONE_HORIZON`, 1h), so a session that is merely
- * slow keeps its work while a box that really lost one frees it long before the horizon.
- * `scripts/gen-go.ts` emits it as `contracts.IssueClaimUnresponsiveGrace`, so the refusal the
- * server writes and the wait a client predicts are one number.
- */
-export const ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS = 20 * 60 * 1000;
-
-/**
  * The state of the session holding an issue's claim, as an issue read reports it beside the
  * claim: `live`, `unresponsive` (past the live window, inside the gone horizon - stalled, not
  * gone, and still the holder), `gone` (past the horizon, or no registration at all), or
@@ -109,7 +93,6 @@ export const issueFields = {
   number: z.number().int(),
   title: z.string(),
   status: z.string(),
-  /** The issue's own priority, null where it sets none. */
   priority: IssuePrioritySchema.nullable(),
   /** The priority the issue works at: its own `priority`, else that of the nearest issue above it
    *  on its parent chain that has one, in any project and within 32 links, else null. Dispatch
@@ -139,7 +122,6 @@ export const issueFields = {
   advances_revision: z.number().int().optional(),
   /** Lowercase email of the person who answers this issue's asks; null when unassigned. */
   assignee: z.string().nullable(),
-  /** The session or human working this issue, or null when nobody has claimed it. */
   claim: IssueClaimSchema.nullable(),
   components: IssueComponentsSchema,
   external_links: z.array(ExternalLinkSchema),
@@ -286,7 +268,6 @@ export const IssueEventPayloadSchema = z.object({
 export const issueClaimEventPayloadFields = {
   key: z.string(),
   status: z.string(),
-  /** The issue's `repo` and `resolved_repo`, as on every issue event. */
   repo: z.string().nullable(),
   resolved_repo: z.string().nullable(),
   claim: IssueClaimSchema.nullable(),

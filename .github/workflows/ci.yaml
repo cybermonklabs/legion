@@ -93,7 +93,8 @@ env:
       "tool-fallback-arm": "tool_fallback",
       "proof-sdk-offline": "proof_sdk_offline",
       "worker-image": "worker_image",
-      "browser-image": "browser_image"
+      "browser-image": "browser_image",
+      "merge-window-image": "merge_window_image"
     }
   CI_OK_PULL_REQUEST_ONLY: '["dispatch-browser-pr", "worker-image"]'
   # why: .github/ci-notes/ci.md#the-jobs-that-run-on-every-change
@@ -110,7 +111,8 @@ env:
       "changelog-fragments",
       "ci-ok",
       "dispatch-references",
-      "pr-title"
+      "pr-title",
+      "private-names"
     ]
 
 jobs:
@@ -153,6 +155,8 @@ jobs:
       worker_image: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.worker_image }}
       # why: .github/ci-notes/ci.md#why-the-browser-images-build-carries-no-full-ci-term
       browser_image: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.browser_image }}
+      # why: .github/ci-notes/ci.md#the-merge-window-workers-image-is-built-on-every-change-to-what-it-builds-from
+      merge_window_image: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.merge_window_image }}
       contracts: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.contracts }}
       test_fixtures: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.test_fixtures }}
       conflicts_script: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.conflicts_script }}
@@ -169,7 +173,7 @@ jobs:
       # why: .github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane
       dispatch_browser: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:dispatch_browser')) && steps.filter.outputs.dispatch_browser || 'false' }}
       # why: .github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane
-      dispatch_browser_pr: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.dispatch_browser_pr }}
+      dispatch_browser_pr: ${{ steps.scope.outputs.every_job && 'true' || !(github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:dispatch_browser')) && steps.filter.outputs.dispatch_browser == 'true') && steps.filter.outputs.dispatch_browser_pr || 'false' }}
       # why: .github/ci-notes/ci.md#the-reference-rows-preview-job
       dispatch_references: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.dispatch_references }}
       claude_envoy: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.claude_envoy }}
@@ -330,8 +334,6 @@ jobs:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
       changes-result: ${{ needs.changes.result }}
       go_notices: ${{ needs.changes.outputs.go_notices }}
-    secrets:
-      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
 
   # Runs on every non-draft run, also when `changes` failed, as lint does.
   # why: .github/ci-notes/ci.md#why-a-change-that-conflicts-with-a-priority-pull-request-fails
@@ -516,8 +518,6 @@ jobs:
     uses: ./.github/workflows/docs-site.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
-    secrets:
-      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
 
   contracts:
     needs: changes
@@ -706,8 +706,6 @@ jobs:
     uses: ./.github/workflows/ci-job-claude-envoy.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
-    secrets:
-      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
 
   # why: .github/ci-notes/ci.md#envoy-go-build-envoys-go-build-vet-format-generated-code-and-migration-checks
   envoy-go-build:
@@ -1018,6 +1016,18 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
+  # why: .github/ci-notes/ci.md#the-merge-window-workers-image-is-built-on-every-change-to-what-it-builds-from
+  merge-window-image:
+    needs: changes
+    if: needs.changes.outputs.merge_window_image == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+    uses: ./.github/workflows/ci-job-merge-window-image.yaml
+    with:
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+
   # why: .github/ci-notes/ci.md#the-pr-title-job-what-it-checks-and-why-it-posts-nothing
   pr-title:
     # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
@@ -1055,10 +1065,29 @@ jobs:
         if: github.event_name != 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
-          PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+          PRIVATE_NAME_PUBLIC_ONLY: 'yes'
         run: |
           payload=$("$GITHUB_WORKSPACE/.github/scripts/find-pr-payload.sh")
           GITHUB_EVENT_PATH="$payload" "$GITHUB_WORKSPACE/.github/scripts/check-pr-text.sh"
+
+  # why: .github/ci-notes/ci.md#the-private-names-job-on-a-merge-group
+  private-names:
+    name: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || 'private-names (not run)' }}
+    if: github.event_name == 'merge_group' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check no file names the private deployment repository, company, internal host or tailnet host
+        env:
+          PRIVATE_NAME_PUBLIC_ONLY: 'yes'
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh"
 
   # why: .github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting
   changelog-fragments:
@@ -1100,7 +1129,7 @@ jobs:
           RUN_ID: ${{ github.run_id }}
         run: .github/scripts/cancel-started-act.sh
 
-  # why: .github/ci-notes/ci.md#the-verdict-and-one-of-the-two-checks-mains-ruleset-requires-of
+  # why: .github/ci-notes/ci.md#the-verdict-one-of-the-checks-mains-ruleset-requires-of-this-router
   ci-ok:
     # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
     name: ${{ github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true' && 'ci-ok (dispatch)' || 'ci-ok' }}
@@ -1157,6 +1186,7 @@ jobs:
       - proof-sdk-offline
       - worker-image
       - browser-image
+      - merge-window-image
     if: ${{ always() }}
     # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
     runs-on: ubuntu-24.04-arm

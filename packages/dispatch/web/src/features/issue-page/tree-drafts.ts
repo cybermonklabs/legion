@@ -1,4 +1,5 @@
-import { parseBlockPointerValue, referenceSpans } from "@legion/contracts";
+import { parseBlockPointerValue } from "@legion/contracts/dispatch-block-ref";
+import { referenceSpans } from "@legion/contracts/reference-spans";
 
 import { primarySpec, roleDocument } from "../../api/issue-cache";
 import type { Actor, Ask, Decision, DisplayTree, IssueChild } from "../../api/types";
@@ -217,8 +218,9 @@ function addDocumentChips(
   if (bySlug.size === 0) return;
   for (const draft of drafts.values()) {
     // The words a node is drawn by can leave a citation out - the coverage read drops every
-    // `://` word of a requirement (`api/results.go`'s `blockWords`) - so the node's own source,
-    // the excerpt the reference read names it by, is read as well.
+    // link's target of a requirement, a `dispatch://` reference written as one among them
+    // (`api/results.go`'s `blockWords`) - so the node's own source, the excerpt the reference
+    // read names it by, is read as well.
     const source = draft.reference === undefined ? "" : context.excerptOf(draft.reference);
     for (const span of [
       ...referenceSpans(draft.text, "dispatch://"),
@@ -768,7 +770,7 @@ function addRequirements(
     draft.reference = requirement.ref;
     draft.statement = true;
     draft.text = requirement.text;
-    // The server's reading of the statement's own words, with the references the coverage
+    // The server's reading of the statement's own words, with the link targets the coverage
     // read's plain words leave out: the read's own, else the one its block carried.
     const tree = requirement.text_tree ?? held?.tree;
     if (tree !== undefined) {

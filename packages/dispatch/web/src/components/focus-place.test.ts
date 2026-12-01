@@ -16,6 +16,7 @@ import { createPortal } from "react-dom";
 import { disarm } from "../__tests__/armed-press";
 import { realClock, tick } from "../__tests__/fake-clock";
 import { frameAndTasks, nextFrame } from "../__tests__/frames";
+import { COMPOSING, KEY_CODE_229 } from "../__tests__/input-method-keys";
 import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS } from "../api/client";
 import { useReadBound } from "../api/read-bound";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
@@ -1884,20 +1885,22 @@ test("an armed press whose commit takes away its container in a dialog, with the
   });
 });
 
-/** The two Enters a text field can be sent: the reader's own, and the one that ends an input
- *  method's composition, which Safari sends after the composition's end, unmarked - `isComposing`
- *  false - with keyCode 229 (`inputMethodKey`). */
+/** The three Enters a text field can be sent: the reader's own, and the input method's, which
+ *  Chromium and Firefox mark `isComposing` and Safari sends after the composition's end, unmarked
+ *  - `isComposing` false - with keyCode 229 (`inputMethodKey`). */
 const ENTERS = {
   "a plain Enter": { key: "Enter" },
-  "an input method's Enter": { isComposing: false, key: "Enter", keyCode: 229 },
+  "an input method's Enter at keyCode 229": { ...KEY_CODE_229, key: "Enter" },
+  "an input method's Enter marked composing": { ...COMPOSING, key: "Enter" },
 } as const;
 
-// (dv) Armed, and an input method's Enter comes in a text field while the press is live. It
-// commits what the reader was composing and acts on nothing of the page's, so it is no act of the
-// reader's (`isPress`): the press stays live, and its commit that takes the control away hands the
-// focus to the control now at its place. A plain Enter in the same field is the reader's next act:
-// it ends the press, and the loss leaves the focus on the page.
-test("an input method's Enter in a text field, at keyCode 229, leaves an armed press live, where a plain Enter ends it", async () => {
+// (dv) Armed, and an input method's Enter - marked composing, or at keyCode 229 - comes in a text
+// field while the press is live. It commits what the reader was composing and acts on nothing of
+// the page's, so it is no act of the reader's (`isPress`): the press stays live, and its commit
+// that takes the control away hands the focus to the control now at its place. A plain Enter in
+// the same field is the reader's next act: it ends the press, and the loss leaves the focus on the
+// page.
+test("an input method's Enter in a text field, marked composing or at keyCode 229, leaves an armed press live, where a plain Enter ends it", async () => {
   const landed: Record<string, string | null> = {};
   for (const [named, enter] of Object.entries(ENTERS)) {
     landed[named] = await inMain([], async (main) => {
@@ -1916,13 +1919,18 @@ test("an input method's Enter in a text field, at keyCode 229, leaves an armed p
       }
     });
   }
-  expect(landed).toEqual({ "a plain Enter": "the page", "an input method's Enter": "Three" });
+  expect(landed).toEqual({
+    "a plain Enter": "the page",
+    "an input method's Enter at keyCode 229": "Three",
+    "an input method's Enter marked composing": "Three",
+  });
 });
 
-// (dw) An input method's Enter in a text box at a component's root arms nothing (`armOnPress`):
-// it commits what the reader was composing into the box and presses nothing. A plain Enter there
-// arms the hand-off, as a list's text box picks its active row at it (`MultiSelect`).
-test("an input method's Enter at keyCode 229 arms a component's hand-off at its root nowhere, where a plain Enter arms it", async () => {
+// (dw) An input method's Enter in a text box at a component's root - marked composing, or at
+// keyCode 229 - arms nothing (`armOnPress`): it commits what the reader was composing into the box
+// and presses nothing. A plain Enter there arms the hand-off, as a list's text box picks its active
+// row at it (`MultiSelect`).
+test("an input method's Enter, marked composing or at keyCode 229, arms a component's hand-off at its root nowhere, where a plain Enter arms it", async () => {
   const armed: Record<string, boolean> = {};
   await inMain([], async (main) => {
     const host = document.createElement("div");
@@ -1949,7 +1957,11 @@ test("an input method's Enter at keyCode 229 arms a component's hand-off at its 
       host.remove();
     }
   });
-  expect(armed).toEqual({ "a plain Enter": true, "an input method's Enter": false });
+  expect(armed).toEqual({
+    "a plain Enter": true,
+    "an input method's Enter at keyCode 229": false,
+    "an input method's Enter marked composing": false,
+  });
 });
 
 /** Where a list's box stands down the window, in px, as the project List draws one: it clips what

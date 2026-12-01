@@ -99,8 +99,8 @@ func declared(name string) routeDecl {
 }
 
 // rowAnswersAsOf reports whether the row named name answers as_of. It reads the declarations
-// (declaredClass) and not the mounted row (apiRoute.Read), as readOnlyAnswer does, so a table
-// routes() built wrong fails the walk rather than agreeing with the gate. A row that is not a GET
+// (declaredClass) and not the mounted route, as readOnlyAnswer does, so a table routes() or
+// mountRow built wrong fails the walk rather than agreeing with the gate. A row that is not a GET
 // row answers no as_of.
 func rowAnswersAsOf(route apiRoute) bool {
 	return route.Method == http.MethodGet && declaredClass(route).AsOf == asOfAnswers
@@ -146,8 +146,8 @@ func (c *cutRecorder) handler(w http.ResponseWriter, r *http.Request) {
 
 // TestEveryGETRowNamesItsAsOfKind walks every GET row of the table with its test hooks in
 // (readOnlyTable), read off the table and not listed, so a GET row added later fails here until
-// its declaration's read class names its as_of kind: a route file's, or a routeRow's entry of
-// v2ReadClasses (declaredClass). It fails once, naming each GET row whose class leaves AsOf unset
+// its declaration's read class names its as_of kind: a route file's, or a routeRow's own Read
+// (declaredClass). It fails once, naming each GET row whose class leaves AsOf unset
 // or holds no kind. Then it takes the as_of kind away from one route's declaration and holds
 // register to refuse the table, naming that route, as it refuses a GET route stating no class.
 // Register also refuses asOfCaller on a route but GET /api/v1/whoami and GET /api/v2/me, which

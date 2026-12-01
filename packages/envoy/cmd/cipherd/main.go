@@ -556,7 +556,8 @@ func main() {
 	// on port 0 reads each one's own metrics address from its own log.
 	slog.Info("broker metrics listening", "addr", started.MetricsListener.Addr().String())
 
-	lease, sweep := time.Duration(cfg.LeaseSeconds)*time.Second, time.Duration(cfg.SweepSeconds)*time.Second
+	// A local stack's BROKER_LEASE_TEST_SECONDS stands in for BROKER_LEASE_SECONDS where it is set.
+	lease, sweep := time.Duration(cmp.Or(cfg.LeaseTestSeconds, cfg.LeaseSeconds))*time.Second, time.Duration(cfg.SweepSeconds)*time.Second
 	enr := &enroll.Service{
 		Store: st, Lease: lease, Carry: time.Duration(cfg.SessionCarrySeconds) * time.Second, Pod: pod,
 		ServiceLogins: cfg.ServiceLogins, ServicesByAccount: cfg.ServicesByAccount,
@@ -1222,15 +1223,16 @@ func publicURLPortZero(publicURL string) bool {
 }
 
 // refuseAirlockTestSettingsInProduction refuses every setting of the airlock's local stand-ins:
-// the ten BROKER_AIRLOCK_TEST_* ones, the result grant's one, the proxy chain's three and the
-// judge's one, unless the store is a development store and so this is a local run, as the port-0
-// refusal above does and for the same reason: each points the broker at a stand-in, lets it dial
-// an address no production proxy may dial, shortens a grant below what production gives it, moves
-// its clock, or turns off a check the proxy or the judge is made of. One reaching a real
-// deployment must fail loudly at boot rather than quietly serve a broker that is not the one the
-// operator configured. The refusal names the variable it found, since an operator reads which of
-// its settings it has to take out. Extracted from main so a test can drive it directly instead of
-// through fatal, which calls os.Exit.
+// the ten BROKER_AIRLOCK_TEST_* ones, the result grant's one, the lease's one, the proxy chain's
+// three and the judge's one, unless the store is a development store and so this is a local run,
+// as the port-0 refusal above does and for the same reason: each points the broker at a stand-in,
+// lets it dial an address no production proxy may dial, shortens a grant below what production
+// gives it or a lease below the floor production holds it to, moves its clock, or turns off a
+// check the proxy or the judge is made of. One reaching a real deployment must fail loudly at boot
+// rather than quietly serve a broker that is not the one the operator configured. The refusal
+// names the variable it found, since an operator reads which of its settings it has to take out.
+// Extracted from main so a test can drive it directly instead of through fatal, which calls
+// os.Exit.
 func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.Backend) error {
 	if store.Development() {
 		return nil
@@ -1250,6 +1252,7 @@ func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.
 		{"BROKER_AIRLOCK_TEST_NO_KIND", cfg.AirlockTestNoKind},
 		{"BROKER_AIRLOCK_TEST_AZURE_AUTHORITY", cfg.AirlockTestAzureAuthority != ""},
 		{"BROKER_RESULT_GRANT_TEST_SECONDS", cfg.ResultGrantTestSeconds != 0},
+		{"BROKER_LEASE_TEST_SECONDS", cfg.LeaseTestSeconds != 0},
 		{"BROKER_PROXY_TEST_CA_URL", cfg.ProxyTestCAURL != ""},
 		{"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE", cfg.ProxyTestClockOffsetFile != ""},
 		{"BROKER_PROXY_TEST_RENEWAL_MARGIN", cfg.ProxyTestRenewalMargin != nil},
