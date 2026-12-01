@@ -467,15 +467,14 @@ export function VerificationFilterBody({
   /** A press of a group's control: the group draws its next 50 checks before the press returns,
    *  and the focus goes to the first of them, the row the reader came for, whether the control
    *  stays or goes, rather than fall to the page as the last press takes the control away. */
-  const showMore = (group: DrawnGroup<DrawnStatement>) => {
-    const at = group.entries.length;
-    flushSync(() => setPages((held) => new Map(held).set(group.id, at + GROUP_PAGE)));
+  const showMore = (id: string, at: number) => {
+    flushSync(() => setPages((held) => new Map(held).set(id, at + GROUP_PAGE)));
     const first = tree.current
-      ?.querySelector(`[data-group="${CSS.escape(group.id)}"]`)
+      ?.querySelector(`[data-group="${CSS.escape(id)}"]`)
       ?.querySelectorAll<HTMLElement>(ENTRY_ROW)[at];
-    const id = first?.dataset.verificationRow;
-    if (first === undefined || id === undefined) return;
-    setRovingId(id);
+    const row = first?.dataset.verificationRow;
+    if (first === undefined || row === undefined) return;
+    setRovingId(row);
     moveToRow(first);
   };
   /** Each check row a press on `row` reaches, by its id in `rows`, and whether its facts are
@@ -591,18 +590,20 @@ export function VerificationFilterBody({
     );
   };
   /** A group's control for the checks its pages do not draw yet, on a line of its own under
-   *  them: how many are left, which draws the next 50 of them; none where every check is drawn. */
-  const more = (group: DrawnGroup<DrawnStatement>) =>
-    group.left === 0 ? null : (
+   *  them: how many are left, which draws the next 50 of them; none where every check is drawn.
+   *  It takes the group's id and its two counts, and not the group, whose statement and checks
+   *  are stored texts the control draws none of. */
+  const more = (id: string, drawn: number, left: number) =>
+    left === 0 ? null : (
       <div className={ROW}>
         <ShowMore
           className={MORE_CONTROL}
           fetching={false}
           hasMore={true}
-          onFetch={() => showMore(group)}
+          onFetch={() => showMore(id, drawn)}
         >
           <span {...pageChrome}>
-            <span {...authorText}>{group.left.toLocaleString()}</span> {VERIFICATION_WORDS.more}
+            <span {...authorText}>{left.toLocaleString()}</span> {VERIFICATION_WORDS.more}
           </span>
         </ShowMore>
       </div>
@@ -695,14 +696,14 @@ export function VerificationFilterBody({
                 >
                   {heading(group.id, undefined)}
                   {group.entries.map((one) => entry(group, one))}
-                  {more(group)}
+                  {more(group.id, group.entries.length, group.left)}
                 </div>
               ) : (
                 <Statement
                   context={context.has(group.id)}
                   heading={heading(group.id, specPath(group.statement.node))}
                   key={group.id}
-                  more={more(group)}
+                  more={more(group.id, group.entries.length, group.left)}
                   rows={group.entries.map((one) => entry(group, one))}
                   statement={group.statement}
                   tabIndex={tabIndexFor(group.id)}
