@@ -27,6 +27,7 @@
   - TestClientCheckLogsAFailedWriteOnceUntilItWritesAgain  # 0.4 s
   - TestClientCheckWritesWhatTheProviderAnsweredAboutTheClient  # 0.3 s
   - TestDeviceSignInWithNoVMServicesIsRefusedAtBoot  # 0.0 s
+  - TestEveryTestCallsParallelOrSaysWhyNot  # 0.0 s
   - TestMainLogsRealBoundAddress  # 5.3 s
   - TestMainOutsideAClusterStartsWithoutTheRanges  # 5.3 s
   - TestMainRefusesAKindWithoutTheAirlocksSettings  # 0.1 s
@@ -72,6 +73,7 @@
   - TestTheEdgeIsAbsentFromABrokerWithoutItsSettings  # 5.3 s
   - TestTheEdgesGateRefusalsAreCountedAndWriteNoLine  # 5.3 s
   - TestTheProjectAccessClientReusesItsConnectionsRoundAfterRound  # 0.0 s
+  - TestTheRenewalMomentCheckFailsOnABrokerThatRenewsEarly  # 6.1 s
   - TestTypeMintersShareOneRetryBudget  # 0.1 s
   - TestWithNoGoogleAudienceTheBootLogHoldsNoGoogleLine  # 5.4 s
 2:
@@ -81,6 +83,7 @@
   - TestAGoogleAudienceDiscoversGooglesIssuer  # 0.0 s
   - TestAListedAccountReachesOnlyItsOwnRoutes  # 10.1 s
   - TestAListenerOnAVMIntrospectsWithItsGoogleIdentity  # 5.6 s
+  - TestALocalRunsPortZeroProxyURLIsTheProxysBoundAddress  # 5.3 s
   - TestAPairIsRefusedANameAnExchangeEntryFixesThatItsPairHolds  # 5.6 s
   - TestAPairedAccountsPodEnrolsUnderItsPairsNameAndReadsItsGrant  # 11.0 s
   - TestAPairedAccountsPodExchangesUnderTheNameItsPairHolds  # 10.9 s
@@ -112,6 +115,7 @@
   - TestBootRefusesWhenTheMetricsPortCannotBeBound  # 0.0 s
   - TestBootRefusesWithNoMetricsPort  # 0.0 s
   - TestClientCheckLogsNoCredentialOfTheIssuer  # 0.4 s
+  - TestDevelopmentSettings  # 0.0 s
   - TestEachAirlockTestSettingIsRefusedInProduction  # 0.0 s
   - TestEachTypeReachesItsOwnMinter  # 0.1 s
   - TestEndSessionsDoesNotMigrateTheDatabase  # 0.1 s
@@ -120,7 +124,6 @@
   - TestEveryDecisionSiteAdmitsAMember  # 0.2 s
   - TestEveryPodTokenReaderTakesEachListedAudience  # 16.3 s
   - TestEveryProxyBlocksHostIsBound  # 0.0 s
-  - TestFakeSecretsFileServesUnderTheGCPStore  # 5.3 s
   - TestMainInAClusterStartsWithItsRangesAndItsProxyRefusesThem  # 5.5 s
   - TestMainMintsTokensBeforeOpeningTheDatabase  # 0.0 s
   - TestMainRefusesAProfilesFileItCannotServe  # 0.4 s
@@ -177,6 +180,7 @@
   - TestTheBinaryRevokeDispatchSignInsEndsEverySignInAndItsTokens
   - TestTheBinaryRevokesOneOfItsOwnAccessTokens  # 5.5 s
   - TestTheBinaryTakesAPersonsSignInOnAMachine  # 5.7 s
+  - TestTheBinaryTakesTheResultWorkflowAtTheDefaultBranchAlone  # 5.3 s
   - TestTheBinaryWithAMachineLoginURLServesTheDeviceGrant  # 5.3 s
   - TestTheBootHoldsEveryDPoPBlockToItsOwnDestinationsHost  # 0.2 s
   - TestTheBootRefusesTheRemovedRulesSetting  # 0.0 s

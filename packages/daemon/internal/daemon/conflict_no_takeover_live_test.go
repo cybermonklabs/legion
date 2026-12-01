@@ -161,11 +161,12 @@ func newConflictNoTakeoverLive(t *testing.T) *conflictNoTakeoverLive {
 // seed records the issue as seedImplementing does, on an open pull request at the head the tester
 // tests, onto a base that requires ci and a current head, with no CI run recorded for that head.
 // The implementer's phases row is left unwritten, as a daemon that minted no assignment for that
-// phase would leave it, which is why its completion is not held to one (api/handoff.go: either side
-// empty is nothing to compare); the tester's assignment is minted live, by the start that
-// completion makes. A session holds the issue's architect role on the Envoy stand-in, with no
-// architect claim this daemon supervises, so the stand-in, which refuses a publish to a role no
-// session holds (conflictLive's bootLogged), takes the architect's notices.
+// phase would leave it, which is why its completion is not held to one (intake.EntryFence,
+// record.EntriesDiffer: either side empty is nothing to compare); the tester's assignment is
+// minted live, by the start that completion makes. A session holds the issue's architect role on
+// the Envoy stand-in, with no architect claim this daemon supervises, so the stand-in, which
+// refuses a publish to a role no session holds (conflictLive's bootLogged), takes the architect's
+// notices.
 func (r *conflictNoTakeoverLive) seed() {
 	r.t.Helper()
 	r.seedImplementing(conflictTestedHead)

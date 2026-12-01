@@ -211,21 +211,26 @@ check "exits 2" "$(is "$status" 2)"
 check "names the verdict and the file" "$(contains "$err" "--verdict no_such_filter=false names no filter of $filters\$")"
 
 # copy_with <dir> <file> <text> <replacement> [<text> <replacement>]...: a copy of this repository's
-# ci.yaml and ci-job-test.yaml under <dir>, the one named <file> with each <text> replaced by its
-# <replacement>, in order; echoes the copy's ci.yaml. It is the one way a case here changes a
-# workflow. A <text> that the file does not hold exactly once, after the pairs before it, a
-# replacement that is its own text, and a <file> that is neither workflow stop the harness, naming
-# the file and the text, since a case run over an unchanged copy would test ci.yaml as it is.
+# ci.yaml and ci-job-test.yaml under <dir>, with the changes job's scope script beside them (the
+# model runs a step in the tree that holds the workflow), the one named <file> with each <text>
+# replaced by its <replacement>, in order; echoes the copy's ci.yaml. It is the one way a case here
+# changes a workflow. A <text> that the file does not hold exactly once, after the pairs before it,
+# a replacement that is its own text, and a <file> that is none of the three stop the harness,
+# naming the file and the text, since a case run over an unchanged copy would test ci.yaml as it is.
 copy_with() {
-  local dir=$1 file=$2
+  local dir=$1 file=$2 path
   shift 2
-  mkdir -p "$dir/.github/workflows"
+  mkdir -p "$dir/.github/workflows" "$dir/.github/scripts"
   cp "$repo/.github/workflows/ci.yaml" "$repo/.github/workflows/ci-job-test.yaml" "$dir/.github/workflows/"
-  if [ ! -f "$dir/.github/workflows/$file" ]; then
-    echo "copy_with: $file is neither ci.yaml nor ci-job-test.yaml, so there is nothing to change" >&2
-    return 1
-  fi
-  python3 - "$dir/.github/workflows/$file" "$@" <<'PY'
+  cp "$repo/.github/scripts/ci-scope.sh" "$dir/.github/scripts/"
+  case $file in
+    ci.yaml | ci-job-test.yaml) path=$dir/.github/workflows/$file ;;
+    ci-scope.sh) path=$dir/.github/scripts/$file ;;
+    *)
+      echo "copy_with: $file is neither ci.yaml, ci-job-test.yaml nor ci-scope.sh, so there is nothing to change" >&2
+      return 1 ;;
+  esac
+  python3 - "$path" "$@" <<'PY'
 import sys
 path, pairs = sys.argv[1], sys.argv[2:]
 if not pairs or len(pairs) % 2:
@@ -751,6 +756,8 @@ echo "case: a run over the computed header leaves no bytecode beside the script"
 bytecode_tree="$work/statement-no-bytecode"
 mkdir -p "$bytecode_tree/.github/workflows"
 cp "$ci_yaml" "$bytecode_tree/.github/workflows/"
+mkdir -p "$bytecode_tree/.github/scripts"
+cp "$repo/.github/scripts/ci-scope.sh" "$bytecode_tree/.github/scripts/"
 left=$(unset PYTHONDONTWRITEBYTECODE
   statement_of "$bytecode_tree/.github/workflows/ci.yaml" pull_request
   echo "exit $said_status, $([ -e "$bytecode_tree/.github/scripts/__pycache__" ] && echo a || echo no) __pycache__")
@@ -899,7 +906,7 @@ broken=$(copy_with "$work/two-builds-no-go-term" ci.yaml \
   "steps.filter.outputs.dispatch_two_builds_go")
 got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/tags/legion-envoy-v1.2.3 --input two-builds-previous="$old" --verdicts false)
 check "no term on the Go output: the Go step's output is off" "$(is "$(on_of "$got")" "dispatch_two_builds ")"
-broken=$(copy_with "$work/two-builds-every-job" ci.yaml '[ -z "$t" ] && [ "$GITHUB_EVENT_NAME"' '[ "$GITHUB_EVENT_NAME"')
+broken=$(copy_with "$work/two-builds-every-job" ci-scope.sh '[ -z "$t" ] && [ "$GITHUB_EVENT_NAME"' '[ "$GITHUB_EVENT_NAME"')
 got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/tags/legion-envoy-v1.2.3 --input two-builds-previous="$old" --verdicts false)
 check "a scope step that selects every job beside it: a release's tag then selects every job" "$(is "$(off_of "$got")" "")"
 broken=$(copy_with "$work/two-builds-filter-runs" ci.yaml \
@@ -984,18 +991,18 @@ check "a group that reads no previous build fails it: a tag's two-build run and 
   "$(is "$(concurrency_of "$broken" --event workflow_dispatch --ref refs/tags/legion-envoy-v1.2.3 --input two-builds-previous="$new")" "group=ci-refs/tags/legion-envoy-v1.2.3 cancel-in-progress=true ")"
 
 echo "case: a scope step that reads no main fails the dispatch-of-main case"
-broken=$(copy_with "$work/scope-no-main" ci.yaml '[ "$IS_MAIN" = true ] || ' '')
+broken=$(copy_with "$work/scope-no-main" ci-scope.sh '[ "$IS_MAIN" = true ] || ' '')
 got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/heads/main --verdicts false)
 check "a dispatch of main then selects nothing" "$(is "$(on_of "$got")" "")"
 
 echo "case: a scope step that reads no branch test fails the tag case"
-broken=$(copy_with "$work/scope-no-branch" ci.yaml ' || [[ $GITHUB_REF != refs/heads/* ]]' '')
+broken=$(copy_with "$work/scope-no-branch" ci-scope.sh ' || [[ $GITHUB_REF != refs/heads/* ]]' '')
 got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/tags/main --verdicts false)
 check "a dispatch of a tag named main then selects nothing" "$(is "$(on_of "$got")" "")"
 
 echo "case: a scope step that writes every_job=false fails the branch case"
 # 'false' is a non-empty string, which an expression reads as true, so every output would turn on.
-broken=$(copy_with "$work/scope-writes-false" ci.yaml '&& v=true || v=' '&& v=true || v=false')
+broken=$(copy_with "$work/scope-writes-false" ci-scope.sh '&& v=true || v=' '&& v=true || v=false')
 got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/heads/feature --verdicts false)
 check "a dispatch of a branch then selects every job" "$(is "$(off_of "$got")" "")"
 got=$(outputs_of "$broken" --event pull_request --verdicts false)
@@ -1401,6 +1408,8 @@ except Exception as error:
 engine="$work/engine-does-not-import"
 mkdir -p "$engine/.github/workflows" "$engine/.github/scripts"
 cp "$repo/.github/workflows/ci.yaml" "$engine/.github/workflows/"
+# The changes job's scope step runs the ci-scope.sh of the tree that holds the workflow.
+cp "$repo/.github/scripts/ci-scope.sh" "$engine/.github/scripts/"
 cp "${verdicts_modules[@]/#/$script_dir/}" "$engine/.github/scripts/"
 # The copy imports before the break is planted, so a module verdicts_modules leaves out fails
 # here, by name, rather than as the break.

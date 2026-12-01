@@ -135,6 +135,7 @@ packages/daemon:
       - internal/supervise/supervisetest
       - internal/testbinary
       - internal/testbuild
+      - internal/testdoc
       - internal/testlog
       - internal/testnkeys
       - internal/testtypes
@@ -145,6 +146,7 @@ packages/daemon:
       - internal/repocache/fakegcs/cmd/fakegcs
       - internal/subreaper
       - internal/startwalk
+      - internal/notify/publishfixture
       - internal/fakegithub
       - internal/kindtest
     3:
@@ -404,6 +406,7 @@ packages/envoy:
       - internal/dispatch/api/apicode
       - internal/dispatch/docs/crafted
       - internal/dispatch/docs/docstest
+      - internal/dispatch/docs/docstest/newerversion
       - internal/dispatch/embed/embedtest
       - internal/dispatch/files/filestest
       - internal/dispatch/graphcensus/censustest
@@ -506,6 +509,8 @@ packages/envoy:
       - lockwaittest
       - programfile
       - testexec
+      # The leg whose envoy-go step installs the pinned Quint (.github/ci-notes/ci.md#why-envoy-go-leg-6-installs-quint).
+      - internal/modelreplay
   # envoy-go-race (.github/workflows/ci-job-envoy-go-race.yaml, job envoy-go-race-legs): under the
   # race detector, the packages of ci_job_reads.py's ENVOY_RACE_LANE entry for envoy-go-race.
   envoy-go-race:
@@ -593,6 +598,7 @@ packages/envoy:
     internal/dispatch/specgraph: envoy-go-build
     cmd/architecture-check: envoy-go-build
     cmd/spec-check: envoy-go-build
+    cmd/ci-report: envoy-go-build
     listenerwire: envoy-go-build
     internal/wirecheck: envoy-go-build
     cmd/dispatch-route-adopt: envoy-go-skips

@@ -118,7 +118,7 @@ jobs:
           KEY: ${{ steps.go-daemon.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "go-daemon-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
-  # go-notices: lint's notices step, on lint's runner, its key naming the architecture first.
+  # go-notices: lint's go-notices job, on that job's runner, its key naming the architecture first.
   # why: .github/ci-notes/ci-caches.md#what-the-go-notices-fill-builds
   notices:
     if: inputs.only != 'dispatch-builds'
@@ -159,8 +159,8 @@ jobs:
       - name: Mark the restored build cache's entries unused until the builds use them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-notices-working-set"
 
-      # lint's notices step's own script, not a copy of its loops, so a target lint gains is
-      # warmed here too.
+      # The own script of the notices step of lint's go-notices job, not a copy of its loops, so a
+      # target that step gains is warmed here too.
       - name: Write every Go release archive's third-party notices and cross-build the commands
         run: .github/scripts/go-release-notices.sh "$RUNNER_TEMP/notices"
 
@@ -581,7 +581,7 @@ jobs:
       - name: Build the binaries the browser suite runs, as the binaries job does
         run: |
           mkdir -p "$RUNNER_TEMP/dispatch-e2e-bin"
-          CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed
+          CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
           CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/broker" ./cmd/cipherd
         working-directory: packages/envoy
 

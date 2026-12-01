@@ -74,7 +74,7 @@ nothing.
 
 Nine Go families, each one a restore step of ci.yaml's run names, keyed on the runner's
 architecture and on the Go version the family's own module installs (go-envoy-infra on the hash
-of its module files too, for the reason its job gives): go-notices (lint's notices step),
+of its module files too, for the reason its job gives): go-notices (lint's go-notices job),
 go-daemon (typecheck, daemon-go, plugin-pack, step-models-chain, daemon-live, agent-harness and
 pi-legion), go-envoy
 (envoy-go-build, envoy-go-checks, listener-server-change, envoy-e2e-local, envoy-session-stall
@@ -104,23 +104,23 @@ build job of release-envoy-infra.yaml).
 The key carries `runner.arch` because Go's build cache holds the objects of the architecture that
 compiled them: an entry an x86_64 runner filled gives an arm64 job its modules and none of its
 objects. So each family is filled on every architecture one of its readers runs on, one matrix
-leg per runner: go-notices and go-envoy-race on ubuntu-24.04-arm alone, where lint and the race
-lane run; go-daemon, go-envoy, go-envoy-test and go-envoy-infra on ubuntu-24.04-arm and on
-ubuntu-24.04 both, since each has a reader on each (typecheck and the envoy lanes but one on the
-first; daemon-go, plugin-pack, step-models-chain, pi-legion, daemon-live, agent-harness,
-envoy-go-build, envoy-go-checks, envoy-go-claim-model, the browser lane, the two-build jobs and the
-release builds on the second);
+leg per runner: go-notices and go-envoy-race on ubuntu-24.04-arm alone, where lint's go-notices
+job and the race lane run; go-daemon, go-envoy, go-envoy-test and go-envoy-infra on
+ubuntu-24.04-arm and on ubuntu-24.04 both, since each has a reader on each (typecheck and the
+envoy lanes but one on the first; daemon-go, plugin-pack, step-models-chain, pi-legion,
+daemon-live, agent-harness, envoy-go-build, envoy-go-checks, envoy-go-claim-model, the browser
+lane, the two-build jobs and the release builds on the second);
 and go-envoy-smoke, go-envoy-darwin-vet and go-browser-binaries on ubuntu-24.04 alone, where
 envoy-smoke, envoy-go-build and the binaries job run. A leg builds what that
 runner's readers build and no more: go-daemon's arm64 reader is typecheck alone, so its arm64 leg
 runs typecheck's vet and leaves the test and race builds to the x86_64 leg.
 
 go-notices carries the architecture before the OS (go-notices-<arch>-<os>-go<version>) and the
-other eight after it: the go-notices entry holds go-licenses, a program lint's notices step runs,
+other eight after it: the go-notices entry holds go-licenses, a program lint's go-notices job runs,
 and a run of a workflow file older than the architecture in the key restores by go-notices-<os>-,
 which an <os>-<arch> key starts with (ci-job-lint.yaml's restore step says what that did). One Go
 setup per leg, since the key carries the version that module's go.mod names: the daemon's go.mod
-for go-daemon and for go-notices, which lint installs the daemon's Go for; the envoy module's for
+for go-daemon and for go-notices, which lint's go-notices job installs the daemon's Go for; the envoy module's for
 go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race, go-envoy-darwin-vet and
 go-browser-binaries (go-envoy-smoke builds in the infra module's workspace too, on that same Go,
 as envoy-smoke does); the infra module's for go-envoy-infra.
@@ -195,22 +195,24 @@ so the fill's untagged build compiles those packages from the same files.
 
 ## What the go-notices fill builds
 
-go-notices is filled in a job of its own on ubuntu-24.04-arm, the runner of lint, whose notices step
-the family belongs to. It keys on packages/daemon/go.mod's Go, which lint installs, though that step
-also builds the envoy and infra modules' commands, and on the runner's architecture before the OS,
-as lint's restore does: the entry holds the go-licenses that step runs, and an `<os>-<arch>` key
+go-notices is filled in a job of its own on ubuntu-24.04-arm, the runner of lint's go-notices job,
+whose notices step the family belongs to. It keys on packages/daemon/go.mod's Go, which that job
+installs, though that step also builds the envoy and infra modules' commands, and on the runner's
+architecture before the OS, as that job's restore does: the entry holds the go-licenses that step
+runs, and an `<os>-<arch>` key
 would start with the `go-notices-<os>-` prefix of a run of a workflow file older than the
 architecture in the key, which then restores this arm64 program on x86_64.
 
-The job runs the very script lint's notices step runs, .github/scripts/go-release-notices.sh: the
+The job runs the very script the notices step of lint's go-notices job runs,
+.github/scripts/go-release-notices.sh: the
 same loops over .github/go-release-targets.json, .github/agent-secrets-client-targets.json and
 .github/envoy-infra-targets.json, with the same GOOS, GOARCH and CGO_ENABLED per target, so the
 modules it downloads, the go-licenses it builds under ~/.cache/legion and the objects it leaves are
-the ones lint restores. go-licenses sits there in a directory that names this runner's OS and CPU
-(scripts/go-third-party-notices.sh), so a lint on another CPU that restores this entry finds no
-go-licenses at its own path and builds one rather than run this one. One script and not a copy of
-those loops, because a copy stops warming a target the day lint gains one, and nothing fails: lint
-just builds those objects cold on every run.
+the ones that job restores. go-licenses sits there in a directory that names this runner's OS and
+CPU (scripts/go-third-party-notices.sh), so a go-notices job on another CPU that restores this
+entry finds no go-licenses at its own path and builds one rather than run this one. One script and
+not a copy of those loops, because a copy stops warming a target the day the notices step gains
+one, and nothing fails: that job just builds those objects cold on every run.
 
 ## What the go-envoy fill builds, and why it runs no vet
 
@@ -552,8 +554,9 @@ them.
 ## The go-browser-binaries family
 
 What dispatch-browser.yaml's binaries job compiles, and nothing else: the two `CGO_ENABLED=0`
-builds (four binaries) of its "Build the binaries the browser suite runs" step and the `go run` of
-its connections step. The job runs for every caller of that file - ci.yaml's dispatch-browser,
+builds (five binaries, natsd, the bus of the alone job's `chromium-bus` leg, among them) of its
+"Build the binaries the browser suite runs" step and the `go run` of its connections step. The
+job runs for every caller of that file - ci.yaml's dispatch-browser,
 dispatch-browser-pr and dispatch-references jobs and dispatch-browser-nightly.yaml - and on
 every lane. Each of the fill's two steps runs the text of the job's step whose name it starts
 with, in its directory, so the entry holds each object under the key that job asks for:
@@ -751,8 +754,6 @@ changes-git is saved under the key form of the refilled families, the readers' k
 though its fill restores nothing to build on. A restore that misses, or an entry the checkout
 cannot use, leaves the checkout to fetch everything, as it did before.
 
-Main's objects, one commit deep, as a push to main left them: the checkout then fetches only what this run's commit adds to them.
-
 ci-filters-<os>-<arch>-<commit> is the filters the pushed commit's own `check-ci-filters.sh
 generate` writes, with a file naming the commit. When a change touches a file the filters are
 computed with, .github/scripts/ci-filters-generate.sh generates the base tree's filters with the
@@ -768,7 +769,9 @@ the changes job's restore key word for word, its `steps.base.outputs.sha` this c
 fill's step of that id names, so rule 11 holds the two to one text. An entry is about 20 KB, and
 GitHub drops each after seven days unread, so they are not deleted.
 
-The base's filters as the push of that commit to main computed them, which the generation reads rather than generating the base tree again.
+The changes job's first restore: Main's objects, one commit deep, as a push to main left them: the checkout then fetches only what this run's commit adds to them.
+
+The changes job's second restore: The base's filters as the push of that commit to main computed them, which the generation reads rather than generating the base tree again.
 
 ## Which changes-git entry stays
 

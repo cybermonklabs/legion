@@ -1,10 +1,11 @@
 name: Run one leg of the agent harness
 description: >-
-  The steps of a leg of ci.yaml's agent-harness job after .github/actions/agent-harness/install,
-  a step of its own before this action since each host install there writes the job's environment
-  (LEGION_TEST_OMP, LEGION_TEST_CLAUDE, LEGION_TEST_CODEX), which these steps read, and before the
-  job's ci-ok report. Each leg drives real agents, each answered by a model stand-in of the test's
-  own, on the job's pgvector PostgreSQL (LEGION_TEST_PG_DSN, .github/actions/ci-postgres); no test
+  The steps of a leg of ci.yaml's agent-harness job between its checkout and its ci-ok report. The
+  first starts the leg's pgvector PostgreSQL (.github/actions/ci-postgres, LEGION_TEST_PG_DSN), and
+  the second runs .github/actions/agent-harness/install, a step of its own since each host install
+  there writes the job's environment (LEGION_TEST_OMP, LEGION_TEST_CLAUDE, LEGION_TEST_CODEX),
+  which the steps after it read. Each leg drives real agents, each answered by a model stand-in of
+  the test's own, on that PostgreSQL; no test
   or script reads a model key or reaches GitHub, and only the pane drivers start a container, the
   NATS test image their broker starts.
 
@@ -20,8 +21,9 @@ description: >-
   sessions that start on the base's plugins and resume on this checkout's. nats-callout-sessions
   runs nats-callout-sessions.sh, the pinned Oh My Pi, Claude Code and Codex CLI each joining its
   own channel with its own broker token. Each script is itself the test and prints
-  `CHECK <name>: PASS` or `CHECK <name>: FAIL: <why>` per check; the steps after a leg's first run
-  whether or not an earlier one failed, so one failed proof hides no other's result.
+  `CHECK <name>: PASS` or `CHECK <name>: FAIL: <why>` per check; once the leg's install succeeded,
+  the steps after a leg's first run whether or not an earlier one failed, so one failed proof hides
+  no other's result.
 inputs:
   leg:
     description: The leg of ci.yaml's agent-harness job, the part of its check-run name after `agent-harness / `.
@@ -29,10 +31,20 @@ inputs:
   check-run-id:
     description: "`job.check_run_id` of the calling job, which names the artifact of its go test events."
     required: true
-# why: .github/ci-notes/ci.md#the-agent-harness-job-and-its-legs
+# why: .github/ci-notes/ci.md#the-agent-harness-job
 runs:
   using: composite
   steps:
+    # The leg's Postgres, started from a step rather than a service, and its settings read back.
+    - uses: ./.github/actions/ci-postgres
+
+    # The leg's hosts. Each install writes the job's environment, which the steps below read, and
+    # a leg whose install failed runs none of them.
+    - id: install
+      uses: ./.github/actions/agent-harness/install
+      with:
+        leg: ${{ inputs.leg }}
+
     # The pane drivers compile internal/daemon's test binary and build ./cmd/legion; the scripts
     # build `legion` and the Envoy listener, Dispatch and natsd. The two modules' go.mod files name
     # one Go version.
@@ -112,7 +124,7 @@ runs:
     # merge group, a pull request and a dispatched run each give.
     - name: Fetch the base the rollout forms compare with
       id: base
-      if: ${{ !cancelled() && inputs.leg == 'session-scripts' }}
+      if: ${{ !cancelled() && inputs.leg == 'session-scripts' && steps.install.outcome == 'success' }}
       shell: bash
       env:
         BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}

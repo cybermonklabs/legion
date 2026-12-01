@@ -160,9 +160,11 @@ func validateSpawnSpec(spec runtime.SpawnSpec, providerKeys []string, operatorEn
 }
 
 // workspaceDir is where spec's agent works, under the daemon's state directory: the issue's jj
-// workspace the daemon provisioned (WorkspaceDir), which must exist; for a configuration with no
-// repository, `<state_dir>/workspaces/<issue>`, made here; and for the controller, which works no
-// checkout, `<state_dir>/controller`, made here.
+// workspace the daemon provisioned (WorkspaceDir), or, for the reviewer, the reviewer's own clone
+// of the issue the daemon made at `<state_dir>/reviews/<owner>/<repo>/<issue>`
+// (workspace.ReviewLocation), which no other role's pane works in (workspace/reviewgit.go), each
+// of which must exist; for a configuration with no repository, `<state_dir>/workspaces/<issue>`,
+// made here; and for the controller, which works no checkout, `<state_dir>/controller`, made here.
 func (r *Runtime) workspaceDir(spec runtime.SpawnSpec) (string, error) {
 	if spec.Role == claim.RoleController {
 		dir := filepath.Join(r.stateDir, controllerWindow)
@@ -181,10 +183,17 @@ func (r *Runtime) workspaceDir(spec runtime.SpawnSpec) (string, error) {
 		}
 		return dir, nil
 	}
+	missing := "the issue's workspace was never provisioned"
+	if spec.Role == claim.RoleReviewer {
+		if dir, err = workspace.ReviewLocation(r.stateDir, spec.Repository, spec.Issue); err != nil {
+			return "", err
+		}
+		missing = "the reviewer's own clone of the issue was never provisioned"
+	}
 	info, err := os.Stat(dir)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return "", fmt.Errorf("workspace %s does not exist: the issue's workspace was never provisioned", dir)
+		return "", fmt.Errorf("workspace %s does not exist: %s", dir, missing)
 	case err != nil:
 		return "", fmt.Errorf("the workspace: %w", err)
 	case !info.IsDir():
@@ -246,7 +255,7 @@ type PaneInputs struct {
 	// GH_CONFIG_DIR, and GH the real gh the pane's `legion gh` runs, its LEGION_GH_PATH; an empty
 	// GHDefault is the controller of a project with no GitHub owner, whose GH_CONFIG_DIR is the
 	// empty root itself, so its gh acts as nobody; an empty GHOwnersDir is none, and the pane is
-	// then told no gh variable at all: every pane of a runtime whose GitHubCredential function is
+	// then told no gh variable at all: every pane of a runtime whose GitHubBundles source is
 	// nil.
 	GHOwnersDir, GHDefault, GH string
 	// OperatorEnv is the operator's pane variables (runtime.tmux.pane_env), PiConfigFiles the
@@ -712,7 +721,7 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 // the refusal has passed (writeGitHubCredential).
 type launchGitHubCredential struct {
 	// root is the claim's gh directory, "" when the runtime mints no credential
-	// (Options.GitHubCredential nil: a daemon with no GitHub Apps).
+	// (Options.GitHubBundles nil: a daemon with no GitHub Apps).
 	root   string
 	bundle ghconfig.Bundle
 	// noOwner is set for a controller whose project has no GitHub owner to mint for
@@ -721,18 +730,19 @@ type launchGitHubCredential struct {
 }
 
 // mintGitHubCredential mints spec's role its GitHub credential for the repository spec names,
-// the one its write token reaches. The controller's is asked for by owner instead
+// through a memo of its own from the daemon's source (Options.GitHubBundles), the one the
+// refresher's walks take theirs from. The controller's is asked for by owner instead
 // (Options.ControllerCredential), the one function a controller's bundle is made from here, by
 // this launch and by the refresh of the pane it opens (refreshGitHubCredentials): it works no
 // repository, and the launch asks for no owner, which takes the first owner the project serves,
 // sorted, and is the default the tracked pane then records. A tree pane whose claim the daemon
-// records no repository for names none either, and gets a bundle that is read-only throughout,
-// its default the first owner (runtime.GitHubCredential).
+// records no repository for names none either, and gets the bundle appauth.GitHubCredential
+// builds for a call that names no repository.
 //
 // It writes nothing: a mint is a network call, made before the launch lock, and the claim's
 // directories are written only after the refusal (writeGitHubCredential).
 func (r *Runtime) mintGitHubCredential(ctx context.Context, spec runtime.SpawnSpec) (launchGitHubCredential, error) {
-	if r.gitHubCredential == nil {
+	if r.newGitHubBundles == nil {
 		return launchGitHubCredential{}, nil
 	}
 	var bundle ghconfig.Bundle
@@ -740,7 +750,7 @@ func (r *Runtime) mintGitHubCredential(ctx context.Context, spec runtime.SpawnSp
 	if spec.Role == claim.RoleController {
 		bundle, err = r.controllerCredential(ctx, "")
 	} else {
-		bundle, err = r.gitHubCredential(ctx, spec.Role, spec.Repository)
+		bundle, err = r.newGitHubBundles().Bundle(ctx, spec.Role, spec.Repository)
 	}
 	noOwner := spec.Role == claim.RoleController && errors.Is(err, runtime.ErrNoGitHubOwner)
 	if err != nil && !noOwner {
@@ -782,11 +792,11 @@ func (r *Runtime) writeGitHubCredential(spec runtime.SpawnSpec, credential launc
 // openPane puts the pane on the server, its caller holding the launch lock: into the window of a
 // pane of the same issue — or, for the controller, of the controller's own window — that still
 // verifies as its recorded process, else into a new window named for it (windowKey). The pane is
-// recorded — its incarnation read, the process watched with the repository its launch minted the
-// gh bundle's write token for (the zero Repository for none) and ghDefault, the bundle's default
-// owner, whose directory is the pane's GH_CONFIG_DIR ("" for a pane holding no gh files) — before
-// the lock is released, so the next spawn on the issue can share its window and no orphan sweep
-// mistakes it for one.
+// recorded — its incarnation read, the process watched with the repository its launch built the
+// gh bundle for, whose directory (ghconfig.RouteDir) is the bundle's default (the zero Repository
+// for none), and ghDefault, the bundle's default owner, whose directory is the pane's
+// GH_CONFIG_DIR ("" for a pane holding no gh files) — before the lock is released, so the next
+// spawn on the issue can share its window and no orphan sweep mistakes it for one.
 func (r *Runtime) openPane(ctx context.Context, spec runtime.SpawnSpec, ghDefault string, pane []string) (runtime.Locator, error) {
 	key := windowKey(spec)
 	window, err := r.issueWindow(ctx, key)

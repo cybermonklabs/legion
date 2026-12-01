@@ -452,6 +452,14 @@ def install_gotestsum(job, workflow=""):
     )
 
 
+def install_model_tools(job, workflow=""):
+    return reads(
+        (".github/actions/install-model-tools/**", at(job, "Install pinned Quint for model replay", workflow)),
+        (".github/ci-tools.yaml", "`.github/actions/install-model-tools/install.sh#ci_tools_field` reads the Quint and evaluator pins"),
+        (".github/scripts/ci-tools.sh", "`.github/actions/install-model-tools/install.sh#source` loads ci_tools_fetch to fetch and verify the assets"),
+    )
+
+
 def go_test_events(job, workflow=""):
     return reads((".github/actions/go-test-events-upload/**", at(job, "Upload the go test events", workflow)))
 
@@ -691,14 +699,21 @@ REFGEN_API = envoy_import_closure(f"{ENVOY}/internal/cipher/api", f"{ENVOY}/inte
 
 
 # ---------------------------------------------------------------- GATES
+# ci.yaml's job lint calls LINT_FILE, which holds the notices step, the release-path check and the
+# go-notices restore before them in NOTICES_JOB, a job beside the file's job lint
+# (.github/ci-notes/ci.md#the-go-notices-job-beside-lint). Their gates stay on ci.yaml's lint, and
+# each citation of those steps names NOTICES_JOB and that file.
+LINT_FILE = job_file("lint")
+NOTICES_JOB = "go-notices"
 NOTICES_STEP = "Check every Go release archive's third-party notices can be written and the cross-built commands compile"
 
 
 def go_notices_runs():
     """Every go command .github/scripts/go-release-notices.sh starts, one per release target of
-    each list it reads. The lines are the script's, not the step's: lint's notices step runs the
-    script, and ci-caches.yaml's notices job runs the same one to fill the cache lint restores."""
-    started_by = at("lint", NOTICES_STEP)
+    each list it reads. The lines are the script's, not the step's: the notices step of lint's
+    go-notices job runs the script, and ci-caches.yaml's notices job runs the same one to fill the
+    cache that job restores."""
+    started_by = at(NOTICES_JOB, NOTICES_STEP, LINT_FILE)
     out = []
     for target in targets(GO_TARGETS, "legion"):
         goos, goarch = target.split("/")
@@ -737,10 +752,10 @@ RELEASE_BUILD_LEGION = ".github/scripts/release-build-legion.sh"
 
 
 def legion_release_paths_runs():
-    """The go list lint's release-path check runs for each legion target: the line is
-    release-build-legion.sh's list mode, which the check runs with -deps over ./cmd/legion, with
-    the environment that script's build gives the target."""
-    started_by = at("lint", RELEASE_PATHS_STEP)
+    """The go list the release-path check of lint's go-notices job runs for each legion target:
+    the line is release-build-legion.sh's list mode, which the check runs with -deps over
+    ./cmd/legion, with the environment that script's build gives the target."""
+    started_by = at(NOTICES_JOB, RELEASE_PATHS_STEP, LINT_FILE)
     out = []
     for target in targets(GO_TARGETS, "legion"):
         goos, goarch = target.split("/")
@@ -1524,7 +1539,7 @@ DAEMON_LIVE_STEP = "Run the whole-daemon live tests"
 DAEMON_LIVE_PATTERN = names_pattern(DAEMON_LIVE_TESTS)
 # The 25-minute -timeout is under the job's timeout-minutes of 40 with the job's longest green run
 # (10.0 minutes) beside it, so a hung test prints the goroutine dump that names it before the
-# runner cancels the job (.github/ci-notes/ci.md#the-daemon-live-job).
+# runner cancels the job (.github/ci-notes/ci.md#daemon-live).
 DAEMON_LIVE_SCRIPT = under_runner(DAEMON, f"go test -count=1 -timeout 25m -run {DAEMON_LIVE_PATTERN} ./{DAEMON_LIVE_PACKAGE}/")
 # The skip belongs to the step that would otherwise run these tests, as the plugin-pack tests' does.
 if DAEMON_LIVE_PACKAGE not in DAEMON_RACE_PACKAGES:
@@ -1619,7 +1634,7 @@ hold_live_tests(LIVE_TEST_FILES, "AGENT_HARNESS_PANE_TESTS", AGENT_HARNESS_PANE_
 # AGENT_HARNESS_PANE_TESTS, the list the daemon-go race step's -skip is built from too
 # (DAEMON_RACE_SKIP), so the run and the skip cannot come to name different tests. The 20-minute
 # -timeout is under the leg's timeout-minutes of 40 with the leg's installs beside it
-# (.github/ci-notes/ci.md#the-agent-harness-job-and-its-legs).
+# (.github/ci-notes/ci.md#the-agent-harness-job).
 AGENT_HARNESS_JOB = "agent-harness"
 AGENT_HARNESS_ACTION = ".github/actions/agent-harness/action.yml"
 AGENT_HARNESS_INSTALL = ".github/actions/agent-harness/install/action.yml"
@@ -1968,7 +1983,7 @@ RACE_FILLS = [
 # built from this list, so go-test-step-expansion.py finds no pair the two steps both run and
 # neither step can come to name a package the other does not leave out.
 NOTE_AND_SPEC_PACKAGES = ["internal/dispatch/architecture/notes", "internal/runnerlog", "internal/dispatch/specgraph",
-                          "cmd/architecture-check", "cmd/spec-check"]
+                          "cmd/architecture-check", "cmd/spec-check", "cmd/ci-report"]
 NOTE_AND_SPEC_STEP = "Test the architecture-note and spec-file rules and their commands"
 NOTE_AND_SPEC_PKGS = [f"./{p}/" for p in NOTE_AND_SPEC_PACKAGES]
 NOTE_AND_SPEC_TEXT = "go test -count=1 " + " ".join(NOTE_AND_SPEC_PKGS)
@@ -2610,9 +2625,10 @@ def by_name_job(path: Path) -> str:
 # The priorities read's tests over its corpus of production's counts (internal/dispatch/api,
 # INFRA-5791), keyed by path as TEXT_CHECK_TESTS is. Each carries `//go:build !race`, so the walk
 # below puts them in the plain run the race build cannot make. They assert no time: the bound's test
-# holds the answers of the reads it times and their shape under each plan (the statements, the round
-# trips and the event probes) and prints their times, which c-both-forms' step, outside CI, holds to
-# the bound, and the other three hold answers, walks and buffer ratios. So they stay in that run's
+# holds the answers of the reads it times, their shape under each plan (the statements, the round
+# trips and the event probes) and each form's buffers on the generic plan against the plan for its
+# values, and prints their times, which c-both-forms' step, outside CI, holds to the bound, and the
+# other three hold answers, walks and buffer ratios. So they stay in that run's
 # rows that measure no time, in envoy-go-race-impossible (RACE_IMPOSSIBLE_STEP). The bound's test
 # reads each statement's database time from pg_stat_statements and stops where the server does not
 # preload it, and the four are checks whose server is a Postgres of the image CI pins started with
@@ -2919,11 +2935,14 @@ DISPATCH_SERVER_BUILD = "flock ./.dispatch-e2e.lock go build -o ./dispatch-e2e .
 # binaries job of dispatch-browser.yaml builds all four, since the shard and alone jobs run
 # them in a container and so run no go command of their own (that file says why).
 BROKER_PKGS = ["./cmd/cipherd", "./cmd/dev-oidc-issuer", "./internal/cipher/ciphertest/requestseed"]
+# The bus the alone job's chromium-bus leg starts for its stack (packages/dispatch/e2e/harness-bus.ts),
+# built in the same job for the same reason.
+BUS_PKGS = ["./internal/testnats/cmd/natsd"]
 # The steps of .github/workflows/dispatch-browser.yaml this table cites by name.
 BROWSER_BINARIES_STEP = "Build the binaries the browser suite runs"
 BROWSER_BINARIES_SCRIPT = """\
 mkdir -p "$RUNNER_TEMP/dispatch-e2e-bin"
-CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed
+CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
 CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/broker" ./cmd/cipherd"""
 # The steps that read the stacks' connection limit before a browser step starts its stacks
 # (e2e/harness-postgres.ts takes it as DISPATCH_E2E_PG_CONNECTIONS): the binaries job's, for the
@@ -3122,8 +3141,8 @@ def browser_gate(filter, job):
     of it, the jobs a lane skips by its `lane` input among them: which jobs run is a literal each
     caller passes, not a gate."""
     # The browser suite, every row of it: the binaries job, the shard legs, the three `-alone`
-    # projects, the two-process job, the visual job and the merge job, all in
-    # dispatch-browser.yaml, which ci.yaml's dispatch-browser, dispatch-browser-pr and
+    # projects and the bus project's leg, the two-process job, the visual job and the merge job,
+    # all in dispatch-browser.yaml, which ci.yaml's dispatch-browser, dispatch-browser-pr and
     # dispatch-references jobs and the nightly call (at_browser cites their steps).
     #
     # ci_filter_coverage.py's check_table reads a gate whose ci.yaml job calls a local workflow
@@ -3151,15 +3170,16 @@ def browser_gate(filter, job):
     # a go command in CI: each job that starts stacks there hands it the connection limit that
     # a pinned step below reads.
     gate_ = gate(filter, job, exact=[
-        # The four commands the shard and alone jobs' scripts built before those jobs moved
-        # into a container, built once in the binaries job and downloaded by both: this is the
-        # closure that build compiles and no other. The step names an output (-o) and pins
+        # The five commands the shard and alone jobs' scripts run, built once in the binaries
+        # job and downloaded by both: the four the shard and alone jobs built before those jobs
+        # moved into a container, and natsd, the bus of the alone job's chromium-bus leg. This is
+        # the closure that build compiles and no other. The step names an output (-o) and pins
         # CGO_ENABLED on the line, neither of which the simple form reduces, so the step is
         # pinned whole; the Run carries that CGO_ENABLED, since the closure go lists without
         # cgo is the one this build compiles.
         pinned_step(BROWSER_BINARIES, BROWSER_BINARIES_STEP, ENVOY, BROWSER_BINARIES_SCRIPT, [
-            (ENVOY, ["./cmd/dispatch"] + BROKER_PKGS,
-             "CGO_ENABLED=0 go build of the Dispatch server, the real broker, its dev OIDC issuer and the seeding step",
+            (ENVOY, ["./cmd/dispatch"] + BROKER_PKGS + BUS_PKGS,
+             "CGO_ENABLED=0 go build of the Dispatch server, the real broker, its dev OIDC issuer, the seeding step and natsd",
              {"mode": "build", "env": {"CGO_ENABLED": "0"}}),
         ], workflow=BROWSER_SITE),
         # The stacks' connection limit, read on the host for the shard and alone jobs, whose

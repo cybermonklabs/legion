@@ -1,10 +1,11 @@
 # The daemon-live job: the ten whole-daemon live tests of internal/daemon in DAEMON_LIVE_TESTS,
 # which the daemon-go race step skips by name. The job's steps are ci.yaml's own - its checkout,
-# the composite action .github/actions/ci-postgres, which starts its Postgres and reads its settings
-# back (ci_job_reads.py's ci_postgres), the composite action .github/actions/daemon-live, which
-# holds the rest, and its ci-ok report - so the gate names ci.yaml and cites each step of an action
-# through the action's file (ci_job_reads.py's action_step). The go test runs the ten by name and
-# compiles the package they are in to do it, so this filter is that package's whole test closure,
+# the composite action .github/actions/daemon-live, which holds the rest, its first step the
+# composite action .github/actions/ci-postgres, which starts its Postgres and reads its settings
+# back (ci_job_reads.py's ci_postgres), and its ci-ok report - so the gate names ci.yaml and cites
+# each step of an action through the action's file (ci_job_reads.py's action_step). The go test
+# runs the ten by name and compiles the package they are in to do it, so this filter is that
+# package's whole test closure,
 # with what the //ci: lines of its test files declare (the Dispatch server and the listener
 # internal/testbuild builds among them), as well as
 # what the ten read beyond it: the frozen Bun install, the dispatch CLI they run under bun and the
@@ -42,4 +43,4 @@ GATE = gate("daemon_live", DAEMON_LIVE_JOB, workflow=CI, runs=[
   + bun_job(DAEMON_LIVE_JOB, DAEMON_LIVE_ACTION) + install_jj(DAEMON_LIVE_JOB, DAEMON_LIVE_ACTION)
   + setup_go(DAEMON_LIVE_JOB, f"{DAEMON}/go.mod", DAEMON_LIVE_ACTION)
   + go_test_runner(DAEMON_LIVE_JOB, DAEMON_LIVE_ACTION)
-  + ci_postgres(DAEMON_LIVE_JOB, CI))
+  + ci_postgres(DAEMON_LIVE_JOB, DAEMON_LIVE_ACTION))

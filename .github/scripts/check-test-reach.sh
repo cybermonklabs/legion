@@ -14,9 +14,11 @@
 #      that reads an environment variable (by a literal name, through a constant of its own
 #      package or of another package of the module it imports, in that package's non-test source,
 #      through a local or a package-level variable that holds the read, or through a function of
-#      its package - its non-test source among them - that returns it) and on that value skips the
-#      test, guards an assertion (`t.Error*`, `t.Fatal*`, `t.Fail*`, `expect(`), or ends its block
-#      before one (a bare `return`, a `continue`, and in TestMain an `os.Exit` before `m.Run()`),
+#      its package - its non-test source among them - that returns it) and on that value, or on the
+#      error a value package's parse of it returns (`_, err := time.ParseDuration(os.Getenv(X))`
+#      and `if err != nil`), skips the test, guards an assertion (`t.Error*`, `t.Fatal*`,
+#      `t.Fail*`, `expect(`), or ends its block before one (a bare `return`, a `continue`, and in
+#      TestMain an `os.Exit` before `m.Run()`),
 #      or hands that value to a function, in any file of the module that imports `testing`, that
 #      skips on it (`benchtime.Timing(t, os.Getenv(benchtime.TimingEnv))`) - whose variable no row
 #      of .github/test-variables.yaml names, or whose
@@ -1649,6 +1651,46 @@ class GoGates:
                         tainted.setdefault(root, set()).update(held)
         return tainted
 
+    def parsed_before(self, function: GoFunc, tokens: list[Tok], index: int, header: list[Tok],
+                      tainted: dict) -> set:
+        """The variables whose parse the `if` at tokens[index] tests the error of: where the
+        statement on the line right before it assigns `err` the result of one call of a value
+        package on a read (`wait, err := time.ParseDuration(os.Getenv(X))`) and the header reads
+        that `err` without assigning one of its own, the error says whether X holds a value of
+        that form. The name `err` is held to that one statement and its `if`, never to the
+        function: every other `err` of the function is another call's."""
+        if not any(t.text == "err" for t in header) or any(t.text == ":=" for t in header):
+            return set()
+        start = index
+        while start > 0 and tokens[start - 1].kind != "nl":
+            start -= 1
+        end = start - 1
+        if end < 0:
+            return set()
+        begin = end
+        while begin > 0 and tokens[begin - 1].kind != "nl":
+            begin -= 1
+        statement = tokens[begin:end]
+        assign = next((i for i, t in enumerate(statement) if t.text in (":=", "=")), None)
+        if assign is None or not any(t.text == "err" for t in statement[:assign]):
+            return set()
+        return self.value_call_reads(function, statement[assign + 1:], tainted)
+
+    def value_call_reads(self, function: GoFunc, tokens: list[Tok], tainted: dict) -> set:
+        """The variables a right-hand side that is one call of a value package (VALUE_PACKAGES,
+        VALUE_CALLS: time.ParseDuration, strconv.Atoi, …) parses: the reads its arguments hold.
+        Empty for any other right-hand side, a call whose arguments hold no read among them."""
+        tokens = [t for t in tokens if t.kind != "nl"]
+        if not (len(tokens) >= 5 and tokens[0].kind == "ident" and tokens[1].text == "."
+                and tokens[2].kind == "ident" and tokens[3].text == "("
+                and match_close(tokens, 3) == len(tokens) - 1):
+            return set()
+        imports = self.imports(function.file.path)
+        qualified = (imports.get(tokens[0].text, tokens[0].text), tokens[2].text)
+        if qualified not in VALUE_CALLS and qualified[0] not in VALUE_PACKAGES:
+            return set()
+        return self.reads_in(function, tokens[4:-1], tainted)
+
     def declarations(self, directory: str) -> list[tuple[GoFunc, list[str], list[Tok]]]:
         """The package-level `var` declarations of a package, `var dsn = os.Getenv(X)`, `var dsn
         string` and each entry of a `var ( … )` block alike: each with a function that stands for
@@ -1945,7 +1987,8 @@ class GoGates:
                 if after + 1 < len(tokens) and tokens[after].text == "else" and tokens[after + 1].text == "{":
                     branches.append(tokens[after + 2:match_close(tokens, after + 1)])
                 header = tokens[index + 1:header_end]
-                variables = self.reads_in(function, header, tainted)
+                variables = (self.reads_in(function, header, tainted)
+                             | self.parsed_before(function, tokens, index, header, tainted))
                 if variables:
                     each = [self.branch_calls(function, branch, packages, tainted) for branch in branches]
                     calls = set().union(*each)

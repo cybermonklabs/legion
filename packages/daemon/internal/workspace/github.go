@@ -18,10 +18,11 @@ const DefaultGitHubURL = "https://github.com"
 // deployment sets one other than DefaultGitHubURL: a Kubernetes role's environment
 // (internal/runtime/sandbox's mainEnvironment) and a tmux pane's (internal/runtime/tmux). The
 // `legion` processes a role runs that hand git its GitHub credential read it there
-// (GitHubURLOrDefault): `legion git-credential`, which answers the base's protocol and host, and
-// `legion gh`, which hands the git gh runs the credential settings of the base. A role told nothing
-// reaches DefaultGitHubURL, as every role did before the setting existed. The leak guard reads no
-// base at all: its read with no credential always reaches DefaultGitHubURL.
+// (GitHubURLOrDefault): `legion git-credential`, which answers the base's protocol and host,
+// `legion gh`, which hands the git gh runs the credential settings of the base, and the leak
+// guard's read of a push's destination, which carries those settings on its command line. A role
+// told nothing reaches DefaultGitHubURL. The leak guard's read with no credential always reaches
+// DefaultGitHubURL.
 const GitHubURLVar = "LEGION_GITHUB_URL"
 
 // ParseGitHubURL reads value as a GitHub base URL, what naming where it came from (a key, a flag or

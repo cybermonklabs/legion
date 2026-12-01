@@ -37,9 +37,13 @@
 #     life of the one before, and the proxy trades at most 1 + T / (L - 300) times, the count its
 #     exit line names; without DISPATCH_TOKEN_BROKER it exits 2 and runs nothing. It takes about
 #     nine minutes past the rig's start.
-# Each check writes its tables to TMPDIR and logs the file's path. `go test -v -bench` prints each
-# check's own `--- PASS` or `--- FAIL` line, and a benchmark's `--- FAIL` where its check failed or
-# skipped; go test exits non-zero on either, so the script's exit is the result.
+# Each check writes its tables to TMPDIR and logs the file's path. go test's output reaches the
+# terminal and a file under TMPDIR whose path the script prints first. go test -v -bench prints
+# each check's own `--- PASS` or `--- FAIL` line (runRigCheck runs it as a test), and a
+# benchmark's `--- FAIL` where its check failed or skipped, so a go test that fails ends the
+# script with go test's status; one that exits 0 passes only when each check the mode selects
+# printed its own `--- PASS` line, which lib/go-tests-passed.sh reads, since a -bench that
+# matches no benchmark exits 0 too.
 #
 # Run it from a checkout on a Linux host with go, bun, psql and python3, as
 #   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
@@ -55,14 +59,19 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
-refuse() { echo "FAIL prerequisites: $*" >&2; exit 2; }
-fail() { echo "FAIL prerequisites: $*" >&2; exit 1; }
+check=prerequisites
+refuse() { echo "FAIL $check: $*" >&2; exit 2; }
+fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
 [ -n "${LEGION_TEST_PG_DSN:-}" ] ||
   refuse "LEGION_TEST_PG_DSN is required: it names the PostgreSQL the broker and Dispatch run on (postgres://<user>@<host>:<port>/<database>?sslmode=disable). This script starts no database."
 for tool in bun go psql python3; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
+# lib/go-tests-passed.sh holds go_tests_passed, which reads each test's own `--- PASS` line out of
+# go test's output. It needs nothing of this script's.
+# shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
+. "$root/scripts/e2e/lib/go-tests-passed.sh"
 # lib/loopback-dsn.sh's require_loopback_dsn says why its callers clear these three, and why the
 # call comes after the tool check above.
 # shellcheck source-path=SCRIPTDIR source=lib/loopback-dsn.sh
@@ -80,11 +89,19 @@ fi
 
 export BROKER_TEST_DATABASE_URL=$LEGION_TEST_PG_DSN
 # -run '^$' runs none of the package's tests, and -benchtime 1x runs each check's benchmark once:
-# each run of its body is the whole check.
+# each run of its body is the whole check. checks names the check each benchmark runs, under the
+# name runRigCheck gives it.
 bench='^(BenchmarkTheDaemonWritesAsItselfOnlyInItsProject|BenchmarkARoleWritesEveryKindWithItsOwnToken)$'
+checks=(TheDaemonWritesAsItselfOnlyInItsProject ARoleWritesEveryKindWithItsOwnToken)
 if [ "${LEGION_E2E_PROXY:-}" = 1 ]; then
   bench='^BenchmarkTheProxyServesAToolRunWithOneTradeForEachRenewal$'
+  checks=(TheProxyServesAToolRunWithOneTradeForEachRenewal)
 fi
+log=$(mktemp "${TMPDIR:-/tmp}/dispatch-broker-go-test.XXXXXXXX")
+echo "go test's output goes to $log as well"
+check=tests
 cd "$root/packages/daemon"
 GOCACHE=${GOCACHE:-${TMPDIR:-/tmp}/go-build} GOGC=20 GOMAXPROCS=2 \
-  go test -p=1 -tags e2e -count=1 -timeout 30m -v -run '^$' -bench "$bench" -benchtime 1x ./internal/daemon/
+  go test -p=1 -tags e2e -count=1 -timeout 30m -v -run '^$' -bench "$bench" -benchtime 1x ./internal/daemon/ 2>&1 | tee "$log"
+missing=$(go_tests_passed "$log" "${checks[@]}") ||
+  fail "go test exited 0, and printed no --- PASS line for $missing: a -bench that matches no benchmark exits 0; see $log"
