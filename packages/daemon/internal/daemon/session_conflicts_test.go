@@ -96,8 +96,8 @@ func projectTokens(t *testing.T, project string) func(issue string, role claim.R
 // same boot holding its own session is left as it was, and no launch is made for any claim of the
 // names. A claim in a turn holds the suspension for that turn's end (it stops the process at the
 // operator's stop timeout), which is no failure of the boot. A queued claim recording one is in no
-// state a suspension reaches: it is left queued, and its launch is refused before anything starts,
-// so it ends failed within its launch budget. A name is an agent's own text, so the statement
+// state a suspension reaches, and its launch is refused before anything starts, so it ends failed
+// within its launch budget. A name is an agent's own text, so the statement
 // carries it as an escape string literal, its backslashes and quotes doubled.
 //
 // The control: drop the boot step (start's call of suspendSessionConflicts); the claims are
@@ -144,8 +144,18 @@ func TestAClaimWhoseIdIsHeldTwiceIsSuspendedAtBoot(t *testing.T) {
 		t.Errorf("%s, in a turn with its session held for no claim, is %s holding a suspension %t after the boot; want the boot to have served with its suspension held for the turn",
 			busy, got.State, got.SuspensionHeld)
 	}
-	if got := d.claim(queued); got.State != string(supervise.StateQueued) {
-		t.Errorf("%s, queued with its session held for no claim, is %s after the boot; want it left queued, in no state a suspension reaches", queued, got.State)
+	// The queued claim's state is still moving while the daemon serves, so this holds what the
+	// suspension is about rather than one step of that movement: no suspension reached it. The boot
+	// answers /healthz before it relaunches a launch the previous daemon did not finish (LEGION-653,
+	// which TestABootAnswersHealthzBeforeItRelaunchesAnUnfinishedLaunchAndTheRelaunchRegisters holds
+	// it to), and this claim is such a launch — queued, with a generation and no locator, which
+	// supervise.Claim.ReleasedLaunch reads — so the boot's restore leaves it launch_uncertain, the
+	// release puts it back to queued, and the refused relaunch ends it failed, in that order and at
+	// no fixed moment. Reading `queued` here read whichever of the three the boot had reached, and
+	// failed on the other two. That no launch is made for it is held by the calls below.
+	if got := d.claim(queued); got.SuspendedBy != "" || got.State == string(supervise.StateSuspended) || got.SuspensionHeld {
+		t.Errorf("%s, queued with its session held for no claim, is %s, suspended by %q, holding a suspension %t; want no suspension to have reached it",
+			queued, got.State, got.SuspendedBy, got.SuspensionHeld)
 	}
 	if got := d.claim(own); got.State != string(supervise.StateIdle) {
 		t.Errorf("%s, which holds its own session, is %s after the boot, want it idle as it was", own, got.State)
