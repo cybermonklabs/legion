@@ -6307,7 +6307,7 @@ A commit counts as one the destination holds only where a tip it advertises that
 For a GitHub destination, the guard also counts as held each commit that a branch or tag tip of the destination's fork parent reaches, where that parent is public (`Guard.readParent`, `packages/daemon/internal/leakguard/parent.go`).
 It reads the destination afresh at each push, with one REST read and the guard's own token, and the parent counts only where GitHub reports a fork whose parent is public and an anonymous `git ls-remote --heads --tags` of `https://github.com/<parent>.git` succeeds.
 The parent's listing and fetch send no credential and read no configuration of the clone, and the lookup, the listing and the fetch each run for at most two minutes.
-For parent tips the clone lacks, the guard fetches the missing commits, with a filter that omits trees and blobs, into a scratch repository named `legion-leak-parent-…` under `$TMPDIR`, and the fetch writes nothing into the clone.
+For parent tips the clone lacks, the guard fetches every commit those tips reach, without the trees or blobs of those commits, into a scratch repository named `legion-leak-parent-…` under `$TMPDIR`, and the fetch writes nothing into the clone.
 The guard removes that repository after the read, and one is left behind only where its removal fails or a SIGKILL, an out-of-memory kill among them, stops the guard first.
 
 A failed read of the parent refuses nothing: the guard writes one `legion leak-check:` line on standard error, which names what failed, and reads the push without it.

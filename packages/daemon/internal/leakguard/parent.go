@@ -27,8 +27,9 @@ type parentHistory struct {
 	consequence string
 }
 
-// readParent reads the direct public parent's advertised tips for this push. The walk can use
-// tips already in the clone even if reading the rest fails. The caller owns scratch removal.
+// readParent reads the direct public parent's advertised tips for this push. It fetches the
+// commit history of missing tips without haves, trees or blobs. The walk can use tips already
+// in the clone even if the fetch fails. The caller owns scratch removal.
 func (g *Guard) readParent(ctx context.Context, req PushRequest, slug string) (p parentHistory) {
 	p.consequence = "only the destination's tips count as held"
 	format, err := g.git(ctx, req.Dir, "rev-parse", "--show-object-format")
@@ -64,12 +65,12 @@ func (g *Guard) readParent(ctx context.Context, req PushRequest, slug string) (p
 	}
 
 	p.consequence = "only the parent tips the clone has count as held"
-	p.scratch, err = g.parentScratch(ctx, req.Dir, url)
+	p.scratch, err = g.parentScratch(ctx, url)
 	if err != nil {
 		p.readErr = err
 		return p
 	}
-	if err := g.fetchParent(ctx, url, p.scratch, req.Updates, missing); err != nil {
+	if err := g.fetchParent(ctx, url, p.scratch, missing); err != nil {
 		p.readErr = err
 		return p
 	}
@@ -127,23 +128,14 @@ func (g *Guard) parentAdvertisement(ctx context.Context, url string) (string, er
 	return g.runParentGit(ctx, url, "git ls-remote "+url, nil, "ls-remote", "--heads", "--tags", "--", url)
 }
 
-// parentScratch makes a bare partial clone outside the push's clone. The alternate allows the
-// fetch to reuse the clone's objects, but core.alternateRefsCommand prevents Git from running
-// for-each-ref under the clone's configuration. A path is returned even if its setup failed.
-func (g *Guard) parentScratch(ctx context.Context, dir, url string) (string, error) {
-	objects, err := g.git(ctx, dir, "rev-parse", "--path-format=absolute", "--git-path", "objects")
-	if err != nil {
-		return "", fmt.Errorf("git rev-parse of the clone's object directory: %w", err)
-	}
-	objects = strings.TrimSuffix(objects, "\n")
-	if !filepath.IsAbs(objects) || strings.ContainsAny(objects, "\n\r") {
-		return "", fmt.Errorf("git rev-parse did not name one absolute object directory: %q", objects)
-	}
+// parentScratch makes a bare partial clone with no alternate, so Git cannot copy the push's
+// clone objects into it during fetch. A path is returned even if its setup failed.
+func (g *Guard) parentScratch(ctx context.Context, url string) (string, error) {
 	base := value(g.base(), "TMPDIR")
 	if base == "" {
 		base = os.TempDir()
 	}
-	base, err = filepath.Abs(base)
+	base, err := filepath.Abs(base)
 	if err != nil {
 		return "", fmt.Errorf("resolve the scratch repository's temporary directory: %w", err)
 	}
@@ -164,7 +156,6 @@ func (g *Guard) parentScratch(ctx context.Context, dir, url string) (string, err
 	_, writeErr := config.WriteString(`
 [core]
 	repositoryformatversion = 1
-	alternateRefsCommand = true
 [extensions]
 	partialClone = parent
 [gc]
@@ -175,30 +166,22 @@ func (g *Guard) parentScratch(ctx context.Context, dir, url string) (string, err
 	if err := errors.Join(writeErr, config.Close()); err != nil {
 		return scratch, fmt.Errorf("write the scratch repository's configuration: %w", err)
 	}
-	if err := os.WriteFile(filepath.Join(scratch, "objects", "info", "alternates"), []byte(objects+"\n"), 0o600); err != nil {
-		return scratch, fmt.Errorf("write the scratch repository's alternate: %w", err)
-	}
 	return scratch, nil
 }
 
-// fetchParent fetches the missing tip ids in one bounded, anonymous read. The push's local ids
-// supply negotiation tips, and the filter omits trees and blobs the walk does not read.
-func (g *Guard) fetchParent(ctx context.Context, url, scratch string, updates []Update, missing []string) error {
+// fetchParent fetches the missing tip ids in one bounded, anonymous read. With no haves, it
+// fetches every commit the tips reach, filtering out the trees and blobs of that history.
+func (g *Guard) fetchParent(ctx context.Context, url, scratch string, missing []string) error {
 	ctx, cancel := context.WithTimeout(ctx, programbound.Of(&heldReadBound))
 	defer cancel()
 	args := []string{"--git-dir=" + scratch, "-c", "remote.parent.url=" + url,
 		"-c", "remote.parent.promisor=true", "-c", "remote.parent.partialclonefilter=tree:0",
-		"fetch", "--stdin", "--no-tags", "--filter=tree:0", "--no-write-fetch-head", "--quiet"}
-	for _, update := range updates {
-		if !update.deletion() {
-			args = append(args, "--negotiation-tip="+update.LocalSHA)
-		}
-	}
+		"fetch", "--stdin", "--no-tags", "--filter=tree:0", "--no-write-fetch-head", "--quiet", "parent"}
 	var specs strings.Builder
 	for i, id := range missing {
 		fmt.Fprintf(&specs, "%s:refs/parent/%d\n", id, i+1)
 	}
-	_, err := g.runParentGit(ctx, url, "git fetch of the fork parent", strings.NewReader(specs.String()), append(args, "parent")...)
+	_, err := g.runParentGit(ctx, url, "git fetch of the fork parent", strings.NewReader(specs.String()), args...)
 	return err
 }
 

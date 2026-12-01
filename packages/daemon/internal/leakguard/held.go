@@ -19,8 +19,9 @@ import (
 // cybermonklabs/legion's 5,749 branches and tags from an issue pod took 0.58–0.67 s (median 0.63 s).
 // It also bounds each network read of a fork's parent (the lookup, the parent's ls-remote and
 // the fetch), so a push's held reads can take at most 8 min. The parent's ls-remote took
-// 0.33–0.42 s for can1357/oh-my-pi and BerriAI/litellm; the oh-my-pi fetch took 1.53 s, and
-// fetching every tip of BerriAI/litellm with no haves took 6.39 s.
+// 0.33–0.42 s for can1357/oh-my-pi and BerriAI/litellm. With no haves, fetching the history of
+// can1357/oh-my-pi up to eb5f79eb9c11 took 4 s (45,122 objects, 19.48 MiB), and fetching every tip
+// of BerriAI/litellm took 6.39 s.
 var heldReadBound = 2 * time.Minute
 
 func init() {
@@ -34,9 +35,7 @@ var fetchesNothing = []string{"GIT_NO_LAZY_FETCH=1"}
 var readsNoConfigFile = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
 
 // advertised returns the destination's advertised branch and tag tips that the clone has as
-// rev-list exclusions, including the commit an annotated tag peels to. destinationTips reads
-// the refs, advertisedIDs keeps their distinct object ids, and commitTips checks what the clone
-// has. A fork parent's tips are read separately.
+// rev-list exclusions, including the commit an annotated tag peels to.
 func (g *Guard) advertised(ctx context.Context, dir, url string) (string, error) {
 	ids, err := g.destinationTips(ctx, dir, url)
 	if err != nil {
@@ -98,8 +97,7 @@ func advertisedIDs(out string) []string {
 // and is returned as missing. A full-length id of the other hash can resolve to another id:
 // git reads 64 digits in a SHA-1 repository as a ref name, and 40 digits in a SHA-256 repository
 // as a ref name or an abbreviated id. Neither holds. Other objects are ignored; an annotated
-// tag's peeled line already names its commit. The parent's ids pass through here before the
-// fetch and, for any ids fetched, again with the scratch repository as an alternate.
+// tag's peeled line already names its commit.
 func (g *Guard) commitTips(ctx context.Context, dir string, ids, env []string) (not string, missing []string, err error) {
 	if len(ids) == 0 {
 		return "", nil, nil

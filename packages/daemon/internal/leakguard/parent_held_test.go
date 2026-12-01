@@ -306,7 +306,8 @@ func forkNULFields(s string) []string {
 	return strings.Split(strings.TrimSuffix(s, "\x00"), "\x00")
 }
 
-// objectTypes reads only the objects from the scratch's packs and loose files, not the alternate.
+// objectTypes reads the inventory of objects the fetch wrote to the scratch's packs and loose files.
+// The inventory verifies what the scratch stores, even if it is ever configured with an alternate.
 func (call forkCall) objectTypes(t *testing.T) []string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(call.record, "object-types"))
@@ -387,8 +388,8 @@ func TestAPushToAForkCountsWhatItsPublicParentsTipsReachAsHeld(t *testing.T) {
 	})
 }
 
-// TestTheParentsMissingTipsAreFetchedAsCommitsOnly checks the fetch's filter and the objects it
-// writes. The scratch's alternate holds the clone's trees and blobs, so it is not inventoried.
+// TestTheParentsMissingTipsAreFetchedAsCommitsOnly checks the filter and verifies that the fetch
+// does not copy trees or blobs from the parent or from the clone.
 func TestTheParentsMissingTipsAreFetchedAsCommitsOnly(t *testing.T) {
 	h := newForkHarness(t)
 	h.commit(t, h.clone, "parent-base.md", "the parent's push base names "+leakguardtest.RulesHost+"\n")

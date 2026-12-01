@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -246,12 +247,6 @@ func TestAReadOfTheParentThatFailsRefusesNothing(t *testing.T) {
 				}
 				p.opts.Env = append(p.opts.Env, "TMPDIR="+path)
 				result.extraWords = []string{path}
-			},
-		},
-		{
-			name: "the clone's object directory cannot be read", consequence: parentReadCloneTips, words: []string{"rev-parse"},
-			setup: func(t *testing.T, p *parentReadProbe, _ *setupResult) {
-				p.stubGit(t, whenForkGit(`[[ $verb == rev-parse ]] && has_arg --git-path "$@" && has_arg objects "$@"`, "exit 1"), "")
 			},
 		},
 		{
@@ -653,7 +648,7 @@ func TestTheParentReadLeavesTheCloneAsItWas(t *testing.T) {
 		{
 			name: "the caller's cancel during the fetch",
 			setup: func(t *testing.T, p *parentReadProbe, _ context.Context) (context.Context, func(error)) {
-				caller, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+				caller, cancel := context.WithCancel(context.Background())
 				t.Cleanup(cancel)
 				started := filepath.Join(p.root, "fetch-started")
 				p.stubGit(t, whenForkGit(parentFetch, ": > "+shQuote(started)+"\n"+forkReadSleeper), "")
@@ -673,7 +668,10 @@ func TestTheParentReadLeavesTheCloneAsItWas(t *testing.T) {
 			p := newParentReadProbe(t, "sha1")
 			ctx, check := row.setup(t, p, bound(t))
 			before := p.cloneState(t)
-			err := New(p.opts).Push(ctx, p.req)
+			var err error
+			answered(t, "the parent read to return before checking the clone", func() {
+				err = New(p.opts).Push(ctx, p.req)
+			})
 			fetch := p.oneParentGitCall(t, "fetch")
 			dir := forkGitDir(fetch)
 			if filepath.Dir(dir) != p.tmp || !strings.HasPrefix(filepath.Base(dir), parentScratchPrefix) {
@@ -750,12 +748,11 @@ func TestEachPushReadsGitHubsAnswerAgain(t *testing.T) {
 	p.wantParentReadOutcome(t, err, parentReadAsAtMain)
 }
 
-// pushWithStalledParentRead hangs only the named parent read. The caller's later deadline
-// limits a regression that omits the read's own bound, without satisfying the elapsed check.
+// pushWithStalledParentRead hangs only the named parent read. The caller has no deadline, so
+// the guard's own diagnostic must say that the read stopped at its shortened bound.
 func (p *parentReadProbe) pushWithStalledParentRead(t *testing.T, stage string) error {
 	t.Helper()
-	const limit = 3 * time.Second  // CurlGet needs its 1.5 s of minimum time and margin.
-	const margin = 3 * time.Second // The other local Git reads and process shutdown also take time.
+	const limit = 3 * time.Second // CurlGet needs its 1.5 s of minimum time and margin.
 	shorten(t, &heldReadBound, limit)
 	switch stage {
 	case "curl":
@@ -767,12 +764,20 @@ func (p *parentReadProbe) pushWithStalledParentRead(t *testing.T, stage string) 
 	default:
 		t.Fatalf("unknown stalled stage %q", stage)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), limit+margin+2*time.Second)
-	defer cancel()
-	start := time.Now()
-	err := New(p.opts).Push(ctx, p.req)
-	if elapsed := time.Since(start); elapsed > limit+margin {
-		t.Errorf("Push took %s after a stalled %s, want at most %s", elapsed, stage, limit+margin)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	var err error
+	answered(t, "the push whose parent "+stage+" never answers", func() {
+		err = New(p.opts).Push(ctx, p.req)
+	})
+	const stop = "was stopped by its bound of "
+	line := p.stderr.String()
+	_, duration, found := strings.Cut(line, stop)
+	var seconds int64
+	if _, err := fmt.Sscanf(duration, "%d s", &seconds); !found || err != nil || seconds < 0 {
+		t.Errorf("stderr = %q, want %q followed by a bound in seconds", line, stop)
+	} else if seconds > wholeSeconds(limit) {
+		t.Errorf("parent %s was stopped by a bound of %d s, want at most %s", stage, seconds, limit)
 	}
 	calls := 0
 	if stage == "curl" {
