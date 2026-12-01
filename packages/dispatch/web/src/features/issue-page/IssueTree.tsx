@@ -133,6 +133,7 @@ export function IssueTree({
   root,
   rootRow,
   statementNumbers,
+  trailUnderWords = false,
 }: {
   /** The reader's acts since they followed the address (`addressKey`): a controller the page
    *  starts as each following is drawn and the reader's first act since aborts
@@ -222,6 +223,11 @@ export function IssueTree({
    *  numbers none of them again: a row's line of other parents names a statement by it
    *  (`NodeRow`'s `statementNumbers`). Without it they are named as chips. */
   statementNumbers?: ReadonlyMap<string, number>;
+  /** Whether each row draws its trail - its size, the parent the view draws as no row, its other
+   *  parents, what it points at, its gaps - as one line of its own under its words, set 16 px
+   *  from the row above by a line (`NodeRow`'s `trailUnderWords`): Plan's Steps
+   *  (dispatch://INFRA-6968's design part 5.5). False unless the view passes it. */
+  trailUnderWords?: boolean;
 }): ReactNode {
   const [opened, setOpened] = useState<OpenedBranches>(NOTHING_OPENED);
   // The row whose body the focus opened: the row that holds the focus, or the one a press on
@@ -1307,6 +1313,7 @@ export function IssueTree({
             {...(statementNumbers === undefined ? {} : { statementNumbers })}
             tabStop={tabStop}
             threads={threads}
+            trailUnderWords={trailUnderWords}
             // The row the reader is editing in places nothing of its own: the editor keeps its
             // caret on screen as they write, and grows the row, and the row put back at its top
             // at each change of its size took the caret off the screen - a new line written deep

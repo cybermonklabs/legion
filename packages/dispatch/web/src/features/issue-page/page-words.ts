@@ -504,21 +504,34 @@ export type StatementState = keyof typeof VERIFICATION_WORDS.states;
 
 /**
  * The words the Plan filter's body draws of its own (dispatch://INFRA-1196 R26, ruling 5 of
- * build-rulings-md, `plan-filter/`): the two ways it draws the plan, which its one control
- * switches between, the chart's two headings, the line for tasks that need each other, and the
- * mark of a bar whose task holds no size.
+ * build-rulings-md, `plan-filter/`; dispatch://INFRA-6968's design part 5.5): the two ways it
+ * draws the plan, which its one control switches between, the header's count of the longest
+ * chain, the line for tasks that need each other, and the words a step's row says why the chart
+ * draws it no bar in. The header counts the steps in `FILTER_SIGNAL_WORDS.steps`, the noun the
+ * view row counts them in, and `step` where there is one.
  */
 export const PLAN_WORDS = joinWords("PLAN_WORDS", {
+  /** Before the places of the steps a step waits on, in the cell where its bar would stand:
+   *  "after 12", "after 2, 5", "after 3 steps". */
+  after: "after",
   /** The chart of time: one bar per task, after every task it needs (R26). */
   chart: "Chart",
   /** The line that lists tasks which need each other, so no order can put one after the rest. */
   cycle: "Steps that need each other",
+  /** In the header, before how many steps the longest run of steps that each need the one
+   *  before holds. */
+  longest_chain: "longest chain",
   /** Before the tasks a step needs. */
   needs: "needs",
+  /** A step whose task holds no size, which the model gives none (R26): the cell where its bar
+   *  would stand, and its size in the row opened in place and under Steps. */
+  no_estimate: "No estimate",
   /** A bar whose task holds no size, drawn one unit long (R26). */
   no_size: "No size",
   /** The heading over the statements each step serves. */
   serves: "Serves",
+  /** After the count of steps in the header where the plan holds one. */
+  step: "step",
   /** The heading over each step's words, and the control that draws the plan as ordered
    *  steps. */
   steps: "Steps",

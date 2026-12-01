@@ -57,9 +57,11 @@ import {
   BLOCK_TYPE_NAMES,
   CONTROL_LABELS,
   DECLARED_WORDS,
+  GAP_WORDS,
   type GapKind,
   NODE_TYPE_NAMES,
   type NodeType,
+  PLAN_WORDS,
   PRESET_NAMES,
   wordsIn,
 } from "./page-words";
@@ -165,6 +167,7 @@ function renderRow(
     folded,
     parties,
     published,
+    trailUnderWords,
   }: {
     answerer?: string;
     author?: Author;
@@ -175,6 +178,7 @@ function renderRow(
     folded?: number;
     parties?: Parties;
     published?: PublishedReferences;
+    trailUnderWords?: boolean;
   } = {}
 ) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -204,6 +208,7 @@ function renderRow(
                 pinned={false}
                 rowKey="row"
                 tabStop={false}
+                {...(trailUnderWords === undefined ? {} : { trailUnderWords })}
               />
             </NoTooltips>
           </Named>
@@ -1469,6 +1474,67 @@ test("a plan task nobody asked for says so, in words", () => {
     chip: "No reason given",
     line: "This task names no statement it serves and nothing a person asked for.",
   });
+});
+
+// Plan's Steps (dispatch://INFRA-6968's design part 5.5): a step's row draws its trail as one
+// line of its own under its words - its size, which the model holds none of, the statement it
+// serves, and its gaps - rather than at the end of its words with its statement on a line apart.
+// A row the tree draws without it keeps its trail at the end of its words.
+test("a row that draws its trail under its words opens that line with a step's size and holds its statement", () => {
+  const step = node({
+    gaps: ["nobody_asked"],
+    id: "plan-md#b-t9",
+    parentLine: { id: "spec#b-r1", text: "The page draws the plan.", type: "requirement" },
+    text: "Draw the chart.",
+    type: "plan_task",
+  });
+  const under = renderRow(step, { body: false, trailUnderWords: true });
+  try {
+    const words = under.container.querySelector("[data-node-words]");
+    const line = under.container.querySelector("[data-node-trail-line]");
+    expect(words?.querySelector("[data-node-trail]")).toBeNull();
+    expect(line).not.toBeNull();
+    expect(
+      words !== null &&
+        line !== null &&
+        (words.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+    ).toBe(true);
+    expect([...(line?.children ?? [])].map((part) => part.textContent)).toEqual([
+      PLAN_WORDS.no_estimate,
+      expect.stringContaining(NODE_TYPE_NAMES.requirement),
+      GAP_WORDS.nobody_asked,
+    ]);
+    expect(line?.querySelector("[data-node-parent-line]")?.getAttribute("data-parent-id")).toBe(
+      "spec#b-r1"
+    );
+    expect(under.container.querySelectorAll("[data-node-parent-line]")).toHaveLength(1);
+  } finally {
+    under.unmount();
+  }
+  // A node that is no plan task names no size on its line.
+  const check = renderRow(
+    node({ gaps: ["serves_not_requirement"], id: "verification-md#b-c1", type: "check" }),
+    { body: false, trailUnderWords: true }
+  );
+  try {
+    expect(
+      [...(check.container.querySelector("[data-node-trail-line]")?.children ?? [])].map(
+        (part) => part.textContent
+      )
+    ).toEqual([GAP_WORDS.serves_not_requirement]);
+  } finally {
+    check.unmount();
+  }
+  const inWords = renderRow(step, { body: false });
+  try {
+    expect(inWords.container.querySelector("[data-node-trail-line]")).toBeNull();
+    expect(
+      inWords.container.querySelector("[data-node-words] > [data-node-trail]")?.textContent
+    ).toBe(GAP_WORDS.nobody_asked);
+    expect(inWords.container.textContent).not.toContain(PLAN_WORDS.no_estimate);
+  } finally {
+    inWords.unmount();
+  }
 });
 
 /** One row the way the tree draws it: unfocused until a focus lands inside it, and then the

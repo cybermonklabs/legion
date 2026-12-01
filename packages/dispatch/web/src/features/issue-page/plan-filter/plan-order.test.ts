@@ -2,9 +2,23 @@ import { expect, test } from "bun:test";
 
 import type { Artifact } from "../../../api/types";
 import type { NodeChip, TreeNode } from "../issue-tree";
-import { BLOCK_ATTRIBUTE_LABELS, type NodeType } from "../page-words";
+import {
+  BLOCK_ATTRIBUTE_LABELS,
+  FILTER_SIGNAL_WORDS,
+  type NodeType,
+  PLAN_WORDS,
+} from "../page-words";
 import { blockNodeId } from "../statement-rules";
-import { type PlanEntry, planChart, planOrder, writtenOrder } from "./plan-order";
+import {
+  chainStarts,
+  chartPlaces,
+  type PlanEntry,
+  planChart,
+  planOrder,
+  TRACK_LIMIT,
+  trackWords,
+  writtenOrder,
+} from "./plan-order";
 
 /**
  * The plan's order, read off the edges today's model holds.
@@ -278,4 +292,59 @@ test("a cycle is one row of the chart at its place, and what waits on it starts 
 
 test("a plan with no tasks is a chart with no rows", () => {
   expect(planChart([])).toEqual({ end: 1, rows: [] });
+});
+
+// A cycle's row names what its tasks need from outside it, which is what its cell says it waits
+// on; each task of a cycle stands at the cycle's one place.
+test("a cycle's row names what it needs from outside it, and its tasks share its place", () => {
+  const chart = planChart(
+    planOrder([task("t4", ["t3"]), task("t2", ["t3", "t1"]), task("t3", ["t2"]), task("t1")])
+  );
+  const cycle = chart.rows[1];
+  expect(cycle?.kind).toBe("cycle");
+  expect(cycle?.needs.map((one) => blockOf(one.id))).toEqual(["t1"]);
+  expect([...chartPlaces(chart.rows)].map(([id, place]) => [blockOf(id), place])).toEqual([
+    ["t1", 1],
+    ["t2", 2],
+    ["t3", 2],
+    ["t4", 3],
+  ]);
+});
+
+// A line stands between two chains of steps that need nothing of each other (design part 5.5):
+// above each row from which no row needs a row above it. A chain whose order a step of another
+// chain interrupts is one run, since a line inside it would stand between steps that one needs.
+test("a chain begins where no row from there on needs a row above it", () => {
+  const starts = (tasks: readonly TreeNode[]) => [...chainStarts(planChart(planOrder(tasks)).rows)];
+  // Two chains, then a step alone.
+  expect(
+    starts([task("t1"), task("t2", ["t1"]), task("t3"), task("t4", ["t3"]), task("t5")])
+  ).toEqual([4, 2]);
+  // The first chain's second step needs its first across the second chain's step, so no line
+  // stands inside that run.
+  expect(
+    starts([task("a1"), task("b1"), task("a2", ["a1"]), task("b2", ["b1"]), task("a3", ["a1"])])
+  ).toEqual([]);
+  expect(starts([task("t1")])).toEqual([]);
+});
+
+// The cell where a step's bar would stand says why the chart draws none, in at most 16
+// characters (design part 5.5): "No estimate" for a step that waits on none, the places of the
+// steps it waits on, in order and each once, and how many they are where the places pass the cell.
+test("a step's cell says why it has no bar in at most 16 characters", () => {
+  const after = PLAN_WORDS.after;
+  const cases: readonly (readonly [readonly number[], string])[] = [
+    [[], PLAN_WORDS.no_estimate],
+    [[12], `${after} 12`],
+    [[5, 2], `${after} 2, 5`],
+    [[5, 2, 5], `${after} 2, 5`],
+    [[1234, 5678], `${after} 1234, 5678`],
+    [[12345, 67890], `${after} 2 ${FILTER_SIGNAL_WORDS.steps}`],
+    [[10, 11, 12, 13], `${after} 4 ${FILTER_SIGNAL_WORDS.steps}`],
+  ];
+  for (const [waitsOn, words] of cases) {
+    expect(trackWords(waitsOn), `the cell of a step after ${waitsOn.join(", ")}`).toBe(words);
+    expect(trackWords(waitsOn).length).toBeLessThanOrEqual(TRACK_LIMIT);
+  }
+  expect(TRACK_LIMIT).toBe(16);
 });

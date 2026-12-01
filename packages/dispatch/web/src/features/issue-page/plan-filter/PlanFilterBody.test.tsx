@@ -26,6 +26,7 @@ import { useKeymapScope } from "../../shell/keymap";
 import { artifact, issueDetails } from "../decisions-filter/decisions-fixtures";
 import { firstLineOf } from "../first-line";
 import { FocusedNodeProvider, useFocusedNode } from "../focused-node";
+import { type HeadingWords, useOfferedHeadings } from "../heading-groups";
 import type { IssueTreeReads, NodeChip, ParentLine, TreeNode } from "../issue-tree";
 import { FirstLine } from "../node-line";
 import { NO_FAILED_READS } from "../outline-reads";
@@ -33,10 +34,13 @@ import {
   BLOCK_ATTRIBUTE_LABELS,
   CONTROL_LABELS,
   EMPTY_STATE_LINES,
+  FILTER_SIGNAL_WORDS,
   NODE_TYPE_NAMES,
   type NodeType,
   PLAN_WORDS,
+  PRESET_NAMES,
   STATE_LINES,
+  sentenceCase,
 } from "../page-words";
 import {
   blockReads,
@@ -53,10 +57,11 @@ import { treeContext } from "../target-naming";
 import { PlanFilterBody, type PlanRead, type PlanReads } from "./PlanFilterBody";
 
 /**
- * What the Plan filter's body draws: it opens on the chart of time - one bar per step, after
- * every step it needs, each row saying what it needs, that it holds no size and what it serves
- * - and one control switches to the ordered steps, which are the outline's own rows; a cycle is
- * one line that lists its tasks.
+ * What the Plan filter's body draws: a header that counts the steps and the longest chain, and
+ * the chart of time it opens on - one line for each step in the plan's order, its place and its
+ * first line, and a cell that says why it has no bar; a press opens a step in place, with its
+ * words whole, what it needs and what it serves - and one control switches to the ordered steps,
+ * which are the outline's own rows; a cycle is one line that lists its tasks.
  *
  * The nodes are built as `presets.ts`'s `filterView` leaves them for the Plan filter: each task
  * a row of its own, the statement it serves its parent line, and any further statement a chip
@@ -249,6 +254,32 @@ function Place(): ReactNode {
   return <output data-focused={focused?.id ?? ""} data-path={`${pathname}${hash}`} data-place="" />;
 }
 
+/** What the view hands the heading line under the view row (`useOfferHeadings`), written where a
+ *  case reads it: the selector of its groups' first lines, and each group's words by its id;
+ *  nothing while the view offers none. */
+function HeadingsProbe(): ReactNode {
+  const offered = useOfferedHeadings();
+  return (
+    <output
+      data-headings={
+        offered === undefined
+          ? ""
+          : JSON.stringify({ heads: offered.heads, words: [...offered.words] })
+      }
+    />
+  );
+}
+
+/** What `HeadingsProbe` wrote: undefined where the view offers the heading line nothing. */
+function headingsOf(
+  view: RenderResult
+): { heads: string; words: [string, HeadingWords][] } | undefined {
+  const written = view.container.querySelector("[data-headings]")?.getAttribute("data-headings");
+  return written === undefined || written === null || written === ""
+    ? undefined
+    : JSON.parse(written);
+}
+
 /** What the page publishes for `tasks`, by its own rule (`issue-tree.ts`'s `chipNaming`, as
  *  `targetNaming` names the read's targets): each task, and each statement a task serves as its
  *  parent, by the chip the tree names it by from the reads the page names them from
@@ -344,6 +375,7 @@ function renderBody(
               <FocusedNodeProvider>
                 <IssueScope />
                 <Place />
+                <HeadingsProbe />
                 <Publisher published={names} />
                 <ViewStage>
                   <PlanFilterBody
@@ -407,10 +439,36 @@ async function showSteps(view: RenderResult): Promise<void> {
   await userEvent.click(view.getByRole("button", { name: PLAN_WORDS.steps }));
 }
 
-// The Plan filter opens on the chart, and its one control switches to the ordered steps: one bar
-// per task, starting after every task it needs has ended, each bar labelled with the task's
-// first line, and a task with no size a short bar marked No size.
-test("the plan opens on the chart: one bar per step, each after every step it needs", () => {
+/** What the cell at a chart row's right says of why the step has no bar. */
+function trackOf(view: RenderResult, blockId: string): string | null | undefined {
+  return rowOf(view, blockId).querySelector("[data-plan-track]")?.textContent;
+}
+
+/** A step's first line as its chart row's label draws it, after its place. */
+function labelWords(view: RenderResult, blockId: string): string | null | undefined {
+  return rowOf(view, blockId).querySelector("[data-plan-label] [data-plan-words]")?.textContent;
+}
+
+/** A press on a chart row's line, which opens it in place, or closes it where it is open. */
+async function press(view: RenderResult, blockId: string): Promise<void> {
+  const label = rowOf(view, blockId).querySelector("[data-plan-label]");
+  if (label === null) throw new Error(`the chart row of ${blockId} draws no label`);
+  await userEvent.click(label);
+}
+
+/** The lines the chart draws of what steps need, each by the two steps it joins. */
+function needLines(view: RenderResult): (string | null)[] {
+  return [...view.container.querySelectorAll("[data-plan-link]")].map((line) =>
+    line.getAttribute("data-plan-link")
+  );
+}
+
+// The Plan filter opens on the chart, and its one control switches to the ordered steps: one line
+// per task in the plan's order, labelled with its place and the task's first line, and a cell
+// that says why it has no bar, since today's model holds no size: "No estimate", or the places of
+// the steps it waits on. What it needs and what it serves stand in the row opened in place, and
+// the lines of what it needs are the focused row's alone.
+test("the plan opens on the chart: one line a step in the plan's order, each saying why it has no bar", async () => {
   setViewport(1440);
   // The plan writes the third task first: the third needs the first, and the second the third.
   const whole = issue([
@@ -419,7 +477,6 @@ test("the plan opens on the chart: one bar per step, each after every step it ne
     task("t2", { needs: ["t3"], parentLine: serves("r1", "The page draws the conversation") }),
   ]);
   const view = renderBody(whole);
-  let start: string | null = null;
   try {
     expect(view.container.querySelectorAll("[data-plan-chart]")).toHaveLength(1);
     expect(view.getByRole("button", { name: PLAN_WORDS.chart }).getAttribute("aria-pressed")).toBe(
@@ -429,25 +486,26 @@ test("the plan opens on the chart: one bar per step, each after every step it ne
       "false"
     );
     expect(rowIds(view.container)).toEqual([D("t1"), D("t3"), D("t2")]);
-    // One bar per step, and each starts one unit after the step it needs: today's model holds
-    // no size, so a bar is one unit long and its row says so.
+    // Each row is its place, its task's first line, and a cell that says why it has no bar: the
+    // first step waits on nothing and holds no size, and each other waits on the step above it.
+    // No bar is drawn.
     expect(
       ["t1", "t3", "t2"].map((id) => [
-        rowOf(view, id).getAttribute("data-plan-start"),
-        rowOf(view, id).querySelectorAll("[data-plan-bar]").length,
-        rowOf(view, id).querySelector("[data-plan-no-size]")?.textContent,
-        rowOf(view, id).querySelector("[data-plan-bar]")?.getAttribute("style"),
+        rowOf(view, id).querySelector("[data-plan-label]")?.firstElementChild?.textContent,
+        labelWords(view, id),
+        trackOf(view, id),
       ])
     ).toEqual([
-      ["0", 1, PLAN_WORDS.no_size, expect.stringContaining("left: 0%")],
-      ["1", 1, PLAN_WORDS.no_size, expect.stringContaining("left: 33.3")],
-      ["2", 1, PLAN_WORDS.no_size, expect.stringContaining("left: 66.6")],
+      ["1", "Task t1", PLAN_WORDS.no_estimate],
+      ["2", "Task t3", `${PLAN_WORDS.after} 1`],
+      ["3", "Task t2", `${PLAN_WORDS.after} 2`],
     ]);
-    // The row is named by what it draws, which begins with the task's first line, and says
-    // what the step needs and the statement it serves, as a chip holding a link to that
-    // statement.
+    expect(view.container.querySelectorAll("[data-plan-bar]")).toHaveLength(0);
+    // The row draws no need and no statement until it is opened: opened, it names what the step
+    // needs and the statement it serves, as a link to that statement.
+    expect(view.container.querySelectorAll("[data-plan-need], [data-plan-serve]")).toHaveLength(0);
+    await press(view, "t3");
     const step = rowOf(view, "t3");
-    expect(step.querySelector("[data-node-words]")?.textContent).toBe("Task t3");
     expect(
       [...step.querySelectorAll("[data-plan-need]")].map((one) => [
         one.getAttribute("data-plan-need"),
@@ -460,45 +518,54 @@ test("the plan opens on the chart: one bar per step, each after every step it ne
         one.querySelector("a")?.getAttribute("href"),
       ])
     ).toEqual([["The outline draws one body", `/issues/${KEY}/spec#b-r2`]]);
+    await press(view, "t1");
     expect(rowOf(view, "t1").querySelectorAll("[data-plan-need]")).toHaveLength(0);
-    // The chart is the one tree of the page, and one row of it is in the tab order.
+    // The chart is the one tree of the page, and one row of it is in the tab order: the row the
+    // reader last stood on.
     expect(view.container.querySelectorAll('[role="tree"]')).toHaveLength(1);
     expect(
       [...view.container.querySelectorAll('[role="treeitem"][tabindex="0"]')].map((row) =>
         row.getAttribute("data-node-id")
       )
     ).toEqual([D("t1")]);
-    // A curve for each need between two bars.
-    expect(view.container.querySelectorAll("[data-plan-link]")).toHaveLength(2);
-    start = rowOf(view, "t2").getAttribute("data-plan-start");
+    // The lines of what a step needs are the focused row's alone: none for the first step, which
+    // needs nothing, and each other step's one line to the step it needs.
+    act(() => rowOf(view, "t1").focus());
+    expect(needLines(view)).toEqual([]);
+    act(() => rowOf(view, "t3").focus());
+    expect(needLines(view)).toEqual([`${D("t1")} ${D("t3")}`]);
+    act(() => rowOf(view, "t2").focus());
+    expect(needLines(view)).toEqual([`${D("t3")} ${D("t2")}`]);
   } finally {
     view.unmount();
   }
-  // The words filter leaves the view the last step alone: the chart draws that step alone, where
-  // it stands on the whole plan, and names after "needs" the step it needs, which it does not
-  // draw; no curve joins it to a bar that is not drawn.
+  // The words filter leaves the view the last step alone: the chart draws that step alone, at the
+  // place it holds on the whole plan, and says it waits on the step it needs, which it does not
+  // draw, as its opened row names it; no line joins it to a row that is not drawn.
   const filtered = renderBody(
     { ...whole, children: whole.children.filter((one) => one.id === D("t2")), held: 1 },
     { plan: whole.children }
   );
   try {
     expect(rowIds(filtered.container)).toEqual([D("t2")]);
-    const last = rowOf(filtered, "t2");
-    expect(last.getAttribute("data-plan-start")).toBe(start);
-    expect(last.querySelector("[data-plan-bar]")?.getAttribute("style")).toContain("left: 66.6");
     expect(
-      [...last.querySelectorAll("[data-plan-need]")].map((one) => [
+      rowOf(filtered, "t2").querySelector("[data-plan-label]")?.firstElementChild?.textContent
+    ).toBe("3");
+    expect(trackOf(filtered, "t2")).toBe(`${PLAN_WORDS.after} 2`);
+    await press(filtered, "t2");
+    expect(
+      [...rowOf(filtered, "t2").querySelectorAll("[data-plan-need]")].map((one) => [
         one.getAttribute("data-plan-need"),
         one.textContent,
       ])
     ).toEqual([[D("t3"), "Task t3"]]);
-    expect(filtered.container.querySelectorAll("[data-plan-link]")).toHaveLength(0);
+    expect(needLines(filtered)).toEqual([]);
   } finally {
     filtered.unmount();
   }
   // A need whose chip the tree's names read has not answered yet (`answered: false`, no
-  // reading): the row names no need and draws no "needs" with nothing after it, and the curves
-  // still join the bars, whatever the names.
+  // reading): the opened row names no need and draws no "needs" with nothing after it, and the
+  // cell and the lines still name the steps it waits on, whatever the names.
   const unanswered = renderBody({
     ...whole,
     children: whole.children.map((one) => ({
@@ -508,16 +575,21 @@ test("the plan opens on the chart: one bar per step, each after every step it ne
   });
   try {
     for (const blockId of ["t3", "t2"]) {
+      await press(unanswered, blockId);
       const row = rowOf(unanswered, blockId);
       expect(row.querySelectorAll("[data-plan-need]")).toHaveLength(0);
       expect(row.querySelector("[data-plan-facts]")?.textContent).not.toContain(PLAN_WORDS.needs);
     }
-    expect(unanswered.container.querySelectorAll("[data-plan-link]")).toHaveLength(2);
+    expect([trackOf(unanswered, "t3"), trackOf(unanswered, "t2")]).toEqual([
+      `${PLAN_WORDS.after} 1`,
+      `${PLAN_WORDS.after} 2`,
+    ]);
+    expect(needLines(unanswered)).toEqual([`${D("t3")} ${D("t2")}`]);
   } finally {
     unanswered.unmount();
   }
-  // A first line `firstLineOf` cuts inside its sentence is drawn with an ellipsis, on the bar's
-  // row and in a cycle's line, as the outline's row draws the same task under "Steps"
+  // A first line `firstLineOf` cuts inside its sentence is drawn with an ellipsis, in a step's
+  // label and in a cycle's line, as the outline's row draws the same task under "Steps"
   // (`drawnLine`).
   const long = (blockId: string): string =>
     `Task ${blockId} ${"carries its one sentence on ".repeat(5)}to its end`;
@@ -534,12 +606,169 @@ test("the plan opens on the chart: one bar per step, each after every step it ne
     ])
   );
   try {
-    expect(rowOf(cutView, "t1").querySelector("[data-node-words]")?.textContent).toBe(cut("t1"));
+    expect(labelWords(cutView, "t1")).toBe(cut("t1"));
     expect(
       [...cutView.container.querySelectorAll("[data-plan-cycle] a")].map((one) => one.textContent)
     ).toEqual([cut("t2"), "Task t3"]);
   } finally {
     cutView.unmount();
+  }
+});
+
+// The header counts the steps the view draws and the longest chain of steps that each need the
+// one before, a cycle counted as one, in words with their units (design part 5.5), and holds the
+// switch, one control of two parts.
+test("the header counts the steps and the longest chain, and holds the switch", () => {
+  setViewport(1440);
+  const view = renderBody(
+    issue([
+      task("t1"),
+      task("t2", { needs: ["t1"] }),
+      task("t3", { needs: ["t2"] }),
+      task("t4"),
+      task("t5", { needs: ["t6"] }),
+      task("t6", { needs: ["t5"] }),
+    ])
+  );
+  try {
+    const header = view.container.querySelector("[data-view-header]");
+    expect(header?.querySelector("[data-plan-count]")?.textContent).toBe(
+      `6 ${FILTER_SIGNAL_WORDS.steps} · ${PLAN_WORDS.longest_chain} 3`
+    );
+    expect(header?.querySelector('[role="group"]')?.getAttribute("aria-label")).toBe(
+      PRESET_NAMES.plan
+    );
+    expect(
+      [...(header?.querySelectorAll('[role="group"] button') ?? [])].map((one) => one.textContent)
+    ).toEqual([PLAN_WORDS.chart, PLAN_WORDS.steps]);
+  } finally {
+    view.unmount();
+  }
+  const one = renderBody(issue([task("t1")]));
+  try {
+    expect(one.container.querySelector("[data-plan-count]")?.textContent).toBe(
+      `1 ${PLAN_WORDS.step} · ${PLAN_WORDS.longest_chain} 1`
+    );
+  } finally {
+    one.unmount();
+  }
+});
+
+// Between two chains of steps that need nothing of each other the chart draws a line, read off
+// the plan's order: the row that begins a chain is marked, and a row inside a chain is not.
+test("a line stands between two chains of steps that need nothing of each other", () => {
+  setViewport(1440);
+  const view = renderBody(
+    issue([
+      task("t1"),
+      task("t2", { needs: ["t1"] }),
+      task("t3"),
+      task("t4", { needs: ["t3"] }),
+      task("t5", { needs: ["t4"] }),
+      task("t6"),
+    ]),
+    { written: ["t1", "t2", "t3", "t4", "t5", "t6"] }
+  );
+  try {
+    expect(
+      ["t1", "t2", "t3", "t4", "t5", "t6"].map((id) => [
+        id,
+        rowOf(view, id).hasAttribute("data-plan-chain-start"),
+      ])
+    ).toEqual([
+      ["t1", false],
+      ["t2", false],
+      ["t3", true],
+      ["t4", false],
+      ["t5", false],
+      ["t6", true],
+    ]);
+  } finally {
+    view.unmount();
+  }
+});
+
+// A press on a row opens it in place: its words whole, which its one line cuts to their first
+// line, and its size; a second press, Escape or Left closes it, and Right opens it from the
+// keyboard. The focus stays on the row throughout, and one row is open at a time.
+test("a press opens a row in place with its words whole, and a second press or Escape closes it", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const view = renderBody(
+    issue([
+      { ...task("t1"), text: "Stand the harness up.\n\nThen read every row of it." },
+      task("t2", { needs: ["t1"] }),
+    ])
+  );
+  const opened = (blockId: string) => rowOf(view, blockId).getAttribute("aria-expanded");
+  const whole = () => rowOf(view, "t1").querySelector("[data-plan-text]")?.textContent ?? "";
+  try {
+    expect([opened("t1"), opened("t2")]).toEqual(["false", "false"]);
+    await waitFor(() => expect(labelWords(view, "t1")).toBe("Stand the harness up."));
+    await press(view, "t1");
+    expect(focusedRow()).toBe(D("t1"));
+    expect(opened("t1")).toBe("true");
+    await waitFor(() => expect(whole()).toContain("Then read every row of it."));
+    expect(rowOf(view, "t1").querySelector("[data-plan-facts] [data-plan-size]")?.textContent).toBe(
+      PLAN_WORDS.no_estimate
+    );
+    await press(view, "t1");
+    expect(opened("t1")).toBe("false");
+    expect(rowOf(view, "t1").querySelector("[data-plan-text]")).toBeNull();
+    // Escape closes the open row and keeps the focus on it; the next Escape leaves the chart.
+    await press(view, "t1");
+    await user.keyboard("{Escape}");
+    expect([opened("t1"), focusedRow()]).toEqual(["false", D("t1")]);
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(document.body);
+    // Right opens the row the reader is on and Left closes it; a press on another row opens that
+    // one in its place.
+    act(() => rowOf(view, "t2").focus());
+    await user.keyboard("{ArrowRight}");
+    expect(opened("t2")).toBe("true");
+    await user.keyboard("{ArrowLeft}");
+    expect(opened("t2")).toBe("false");
+    await press(view, "t2");
+    await press(view, "t1");
+    expect([opened("t1"), opened("t2")]).toEqual(["true", "false"]);
+  } finally {
+    view.unmount();
+  }
+});
+
+// Under Steps the heading line under the view row names the step at the top of the column, by
+// its place and its first line (design part 5.5): the body hands it each step's row as a group,
+// and the chart, one line a step already, hands it none.
+test("under Steps the heading line names each step by its place and its first line", async () => {
+  setViewport(1440);
+  const view = renderBody(
+    issue([task("t2", { needs: ["t1"] }), task("t1"), { ...task("t3"), text: "" }])
+  );
+  try {
+    expect(headingsOf(view)).toBeUndefined();
+    await showSteps(view);
+    const offered = headingsOf(view);
+    expect(offered?.heads).toBe('[data-plan-steps] [data-node-row][aria-level="1"]');
+    expect(offered?.words).toEqual([
+      [D("t1"), { counts: [], lead: "1", words: "Task t1" }],
+      [D("t2"), { counts: [], lead: "2", words: "Task t2" }],
+      [
+        D("t3"),
+        {
+          counts: [],
+          lead: "3",
+          pageWords: true,
+          words: sentenceCase(NODE_TYPE_NAMES.plan_task),
+        },
+      ],
+    ]);
+    expect(
+      view.container.querySelectorAll('[data-plan-steps] [data-node-row][aria-level="1"]')
+    ).toHaveLength(3);
+    await userEvent.click(view.getByRole("button", { name: PLAN_WORDS.chart }));
+    expect(headingsOf(view)).toBeUndefined();
+  } finally {
+    view.unmount();
   }
 });
 
@@ -591,9 +820,7 @@ test("a step's line reads a reference by its target's name, as the task's folded
   const line = "Wait for CORE-2 Ship the release to land.";
   const view = renderBody(root, { published });
   try {
-    await waitFor(() =>
-      expect(rowOf(view, "t1").querySelector("[data-node-words]")?.textContent).toBe(line)
-    );
+    await waitFor(() => expect(labelWords(view, "t1")).toBe(line));
   } finally {
     view.unmount();
   }
@@ -608,12 +835,12 @@ test("a step's line reads a reference by its target's name, as the task's folded
 });
 
 // A task's serves chips can repeat: two chips of one task can carry the same words, or the same
-// reference, since the server refuses a pointer named twice only by its raw value. The row draws
-// each of them, and React is never handed two chips under one key, which would drop or reorder
-// one of them as the row is drawn again. A chip's words are the line the names store projects
-// for its statement (`KnownReferences.lines`), so two chips carry the same words where two
-// statements read the same.
-test("a bar draws every serves chip, two with the same words or the same reference included", () => {
+// reference, since the server refuses a pointer named twice only by its raw value. The opened row
+// draws each of them, and React is never handed two chips under one key, which would drop or
+// reorder one of them as the row is drawn again. A chip's words are the line the names store
+// projects for its statement (`KnownReferences.lines`), so two chips carry the same words where
+// two statements read the same.
+test("an opened step draws every statement it serves, two with the same words or the same reference included", async () => {
   setViewport(1440);
   // A chip of a statement the task is also under, carrying the reading the tree names the
   // statement by (`alsoUnder`), which the page publishes for it (`publishedPlan`).
@@ -633,6 +860,7 @@ test("a bar draws every serves chip, two with the same words or the same referen
     ])
   );
   try {
+    await press(view, "t1");
     expect(
       [...rowOf(view, "t1").querySelectorAll("[data-plan-serve]")].map((one) => [
         one.textContent,
@@ -656,8 +884,8 @@ test("a bar draws every serves chip, two with the same words or the same referen
   }
 });
 
-// The chart's bars are reached in order with the keyboard, by the outline's keys.
-test("the keys reach the bars in order, and the focused step's facts go to Details", async () => {
+// The chart's steps are reached in order with the keyboard, by the outline's keys.
+test("the keys reach the steps in order, and the focused step's facts go to Details", async () => {
   setViewport(1440);
   const user = userEvent.setup();
   const view = renderBody(
@@ -690,13 +918,19 @@ test("the keys reach the bars in order, and the focused step's facts go to Detai
         row.getAttribute("data-node-id")
       )
     ).toEqual([D("t3")]);
-    // `f` reaches the statement a step serves, which is in no tab order of its own.
-    await user.keyboard("{Home}f");
+    // `f` reaches the statement an opened step serves, which is in no tab order of its own:
+    // Right opens the step in place.
+    await user.keyboard("{Home}{ArrowRight}f");
     expect(document.activeElement?.getAttribute("href")).toBe(`/issues/${KEY}/spec#b-r1`);
-    // Escape gives the row back from its link, and leaves the chart from the row, as the
-    // outline's Escape does.
+    // Escape gives the row back from its link, closes the opened row, and leaves the chart from
+    // the row, as the outline's Escape does.
     await user.keyboard("{Escape}");
     expect(focusedRow()).toBe(D("t1"));
+    await user.keyboard("{Escape}");
+    expect([focusedRow(), rowOf(view, "t1").getAttribute("aria-expanded")]).toEqual([
+      D("t1"),
+      "false",
+    ]);
     await user.keyboard("{Escape}");
     expect(document.activeElement).toBe(document.body);
     // Tab from the page itself enters the chart at its one tab stop, the row the reader last
@@ -710,6 +944,8 @@ test("the keys reach the bars in order, and the focused step's facts go to Detai
     expect(focusedRow()).toBe(D("t3"));
     // A focus inside a row takes that row, as a pointer going down on a statement's link does
     // while another row holds the focus: Details and the one tab stop go with it.
+    act(() => rowOf(view, "t1").focus());
+    await user.keyboard("{ArrowRight}");
     act(() => rowOf(view, "t2").focus());
     expect(place?.getAttribute("data-focused")).toBe(D("t2"));
     const link = rowOf(view, "t1").querySelector<HTMLElement>("a[href]");
@@ -733,7 +969,7 @@ test("the keys reach the bars in order, and the focused step's facts go to Detai
 
 // An address that names a step lands on it, in the view the filter opens on. The landing focuses
 // the row in the frame after the commit that draws it (`IssueTree.tsx`'s `landOnRow`).
-test("an address naming a step puts the focus on its bar's row", async () => {
+test("an address naming a step puts the focus on its row", async () => {
   setViewport(1440);
   const named = task("t2", { needs: ["t1"] });
   const root = issue([task("t1"), named]);
@@ -807,11 +1043,16 @@ test("the control switches to the ordered steps, which are the outline's own row
       "true"
     );
     expect(rowIds(view.container)).toEqual([D("t1"), D("t3"), D("t2")]);
+    // Each step's words stand whole, and under them one line of its own holds its size, the
+    // statement it serves and what it needs, rather than the end of its words.
     const step = rowOf(view, "t3");
-    expect(step.textContent).toContain("Task t1");
-    const line = step.querySelector("[data-node-parent-line]");
+    expect(step.querySelector("[data-node-words]")?.textContent).toBe("Task t3");
+    const trail = step.querySelector("[data-node-trail-line]");
+    expect(trail?.firstElementChild?.textContent).toBe(PLAN_WORDS.no_estimate);
+    const line = trail?.querySelector("[data-node-parent-line]");
     expect(line?.getAttribute("data-parent-id")).toBe(blockNodeId(SPEC, "r2"));
     expect(line?.textContent).toContain("The outline draws one body");
+    expect(trail?.querySelector("[data-node-trail]")?.textContent).toContain("Task t1");
     expect(view.container.querySelectorAll('[role="tree"]')).toHaveLength(1);
     // And back to the chart.
     await userEvent.click(view.getByRole("button", { name: PLAN_WORDS.chart }));
@@ -845,6 +1086,7 @@ test("a step's serves chips name each statement by the line the store projects f
       one.querySelector("a")?.getAttribute("href"),
     ]);
   try {
+    await press(view, "t1");
     expect(chips(), "a serves chip was drawn before the store held its statement's line").toEqual(
       []
     );
@@ -876,6 +1118,7 @@ test("a task that serves a statement with no worded block draws a serves chip na
     ])
   );
   try {
+    await press(view, "t1");
     await waitFor(() =>
       expect(
         [...rowOf(view, "t1").querySelectorAll("[data-plan-serve]")].map((one) => [
@@ -912,6 +1155,7 @@ test("a step's needs and serves chips name each block by its first worded block,
   ]);
   const view = renderBody(root);
   try {
+    await press(view, "t3");
     await waitFor(() => {
       expect(
         [...rowOf(view, "t3").querySelectorAll("[data-plan-need]")].map((one) => [
@@ -1685,10 +1929,10 @@ test("a Retry drawn while the element around the view holds the focus takes it",
 });
 
 // The focus leaving the chart lets go of its row by the outline's own rule (`IssueTree.tsx`'s
-// `useReleaseFocus`): with no press under way, the row's mark and its heavier curves go at once,
-// and Details goes back to the issue's facts with them; a press that takes the focus elsewhere
-// keeps the row while it is under way, and lets go of it once it has ended, in the task after
-// its release, where its click has landed.
+// `useReleaseFocus`): with no press under way, the row's mark and the lines of what it needs go
+// at once, and Details goes back to the issue's facts with them; a press that takes the focus
+// elsewhere keeps the row while it is under way, and lets go of it once it has ended, in the
+// task after its release, where its click has landed.
 test("a row lets go of its mark when the focus leaves the chart for another control, at once or once the press has ended", async () => {
   setViewport(1440);
   const view = renderBody(
@@ -1698,27 +1942,36 @@ test("a row lets go of its mark when the focus leaves the chart for another cont
     const chart = view.getByRole("button", { name: PLAN_WORDS.chart });
     const place = view.container.querySelector("[data-place]");
     const marked = () => rowOf(view, "t2").classList.contains("bg-page-step-tint");
-    const curve = () =>
-      view.container
-        .querySelector(`[data-plan-link="${D("t3")} ${D("t2")}"]`)
-        ?.getAttribute("stroke-width");
+    const lines = [`${D("t3")} ${D("t2")}`];
     act(() => rowOf(view, "t2").focus());
-    expect([marked(), curve(), place?.getAttribute("data-focused")]).toEqual([true, "2", D("t2")]);
+    expect([marked(), needLines(view), place?.getAttribute("data-focused")]).toEqual([
+      true,
+      lines,
+      D("t2"),
+    ]);
     act(() => chart.focus());
-    expect([marked(), curve(), place?.getAttribute("data-focused")]).toEqual([false, "1.4", ""]);
+    expect([marked(), needLines(view), place?.getAttribute("data-focused")]).toEqual([
+      false,
+      [],
+      "",
+    ]);
 
     const user = userEvent.setup();
     act(() => rowOf(view, "t2").focus());
     await user.pointer({ keys: "[MouseLeft>]", target: chart });
     expect(document.activeElement).toBe(chart);
-    expect([marked(), curve()]).toEqual([true, "2"]);
+    expect([marked(), needLines(view)]).toEqual([true, lines]);
     await user.pointer({ keys: "[/MouseLeft]", target: chart });
     await act(async () => {
       const { promise, resolve } = Promise.withResolvers<void>();
       setTimeout(resolve, 0);
       await promise;
     });
-    expect([marked(), curve(), place?.getAttribute("data-focused")]).toEqual([false, "1.4", ""]);
+    expect([marked(), needLines(view), place?.getAttribute("data-focused")]).toEqual([
+      false,
+      [],
+      "",
+    ]);
   } finally {
     view.unmount();
   }
@@ -1740,15 +1993,19 @@ test("tasks that need each other are one line at their place, and rows at that p
   // The address names the cycle's second task.
   const view = renderBody(root, { reveal: [root, second] });
   try {
-    // The chart: the step the cycle needs, the cycle's line, and two units in the step after it.
+    // The chart: the step the cycle needs, the cycle's line at the next place, and the step after
+    // it, which waits on the cycle's place as the cycle waits on the first step's.
     const drawn = [
       ...view.container.querySelectorAll(
         "[data-plan-chart] :is([data-plan-bar-row], [data-plan-cycle])"
       ),
     ].map((row) => row.getAttribute("data-node-id") ?? "cycle");
     expect(drawn).toEqual([D("t1"), "cycle", D("t6")]);
-    expect(rowOf(view, "t6").getAttribute("data-plan-start")).toBe("2");
-    expect(rowOf(view, "t6").querySelector("[data-plan-need]")?.textContent).toBe("Task t5");
+    expect([
+      trackOf(view, "t1"),
+      view.container.querySelector("[data-plan-cycle-row] [data-plan-track]")?.textContent,
+      trackOf(view, "t6"),
+    ]).toEqual([PLAN_WORDS.no_estimate, `${PLAN_WORDS.after} 1`, `${PLAN_WORDS.after} 2`]);
     const lines = [...view.container.querySelectorAll("[data-plan-cycle]")];
     expect(lines).toHaveLength(1);
     expect(lines[0]?.textContent).toContain(PLAN_WORDS.cycle);
@@ -1792,6 +2049,9 @@ test("tasks that need each other are one line at their place, and rows at that p
       )
     ).toEqual([`${D("t4")} ${D("t5")}`]);
     expect(place?.getAttribute("data-focused")).toBe(D("t5"));
+    // The step after the cycle, opened, names the task of the cycle it needs.
+    await press(view, "t6");
+    expect(rowOf(view, "t6").querySelector("[data-plan-need]")?.textContent).toBe("Task t5");
 
     // The steps: the same line, and the cycle's tasks as rows where the order puts the cycle.
     await showSteps(view);
@@ -1847,7 +2107,7 @@ test("a plan with no tasks says so in the one line the page has for it, and draw
   }
 });
 
-test("a task whose needs names a task the plan does not hold keeps the plan's own order", () => {
+test("a task whose needs names a task the plan does not hold keeps the plan's own order", async () => {
   setViewport(1440);
   const view = renderBody(
     issue([
@@ -1857,10 +2117,11 @@ test("a task whose needs names a task the plan does not hold keeps the plan's ow
   );
   try {
     expect(rowIds(view.container)).toEqual([D("t2"), D("t1")]);
-    expect(["t2", "t1"].map((id) => rowOf(view, id).getAttribute("data-plan-start"))).toEqual([
-      "0",
-      "0",
+    expect(["t2", "t1"].map((id) => trackOf(view, id))).toEqual([
+      PLAN_WORDS.no_estimate,
+      PLAN_WORDS.no_estimate,
     ]);
+    await press(view, "t2");
     expect(view.container.querySelectorAll("[data-plan-need]")).toHaveLength(0);
     expect(view.container.querySelectorAll("[data-plan-cycle]")).toHaveLength(0);
   } finally {
@@ -1884,9 +2145,11 @@ test("a task stands just above the first task that needs it, not at the top", ()
   );
   try {
     expect(rowIds(view.container)).toEqual([D("t2"), D("t1"), D("t3")]);
-    expect(["t2", "t1", "t3"].map((id) => rowOf(view, id).getAttribute("data-plan-start"))).toEqual(
-      ["0", "0", "1"]
-    );
+    expect(["t2", "t1", "t3"].map((id) => trackOf(view, id))).toEqual([
+      PLAN_WORDS.no_estimate,
+      PLAN_WORDS.no_estimate,
+      `${PLAN_WORDS.after} 2`,
+    ]);
   } finally {
     view.unmount();
   }
@@ -1942,7 +2205,8 @@ test("a task with no words is named by its kind, never by its id", async () => {
   );
   try {
     const kind = NODE_TYPE_NAMES.plan_task;
-    expect(rowOf(view, "t1").querySelector("[data-node-words]")?.textContent).toBe(kind);
+    expect(labelWords(view, "t1")).toBe(kind);
+    await press(view, "t2");
     expect(rowOf(view, "t2").querySelector("[data-plan-need]")?.textContent).toBe(kind);
     const cycles = [...view.container.querySelectorAll("[data-plan-cycle]")];
     expect(cycles).toHaveLength(1);
@@ -1971,7 +2235,7 @@ test("a task with no words is named by its kind, never by its id", async () => {
 // a chip has no reading the row draws no need for it, whatever the names store holds for the
 // task it points at, and "· needs" only when it draws a need: an empty need after "· needs"
 // names no task at all.
-test("a need the tree has not named draws no empty need and no '· needs' with nothing after it", () => {
+test("a need the tree has not named draws no empty need and no '· needs' with nothing after it", async () => {
   setViewport(1440);
   // The third task needs the first two, the fourth the first alone; the tree names the second
   // and not the first.
@@ -1992,16 +2256,19 @@ test("a need the tree has not named draws no empty need and no '· needs' with n
   };
   const view = renderBody(unnamed);
   try {
-    const [both, alone] = ["t3", "t4"].map((blockId) => rowOf(view, blockId));
+    await press(view, "t3");
+    const both = rowOf(view, "t3");
     expect(
-      [...(both?.querySelectorAll("[data-plan-need]") ?? [])].map((one) => [
+      [...both.querySelectorAll("[data-plan-need]")].map((one) => [
         one.getAttribute("data-plan-need"),
         one.textContent,
       ])
     ).toEqual([[D("t2"), "Task t2"]]);
-    expect(both?.querySelector("[data-plan-facts]")?.textContent).toContain(PLAN_WORDS.needs);
-    expect(alone?.querySelectorAll("[data-plan-need]")).toHaveLength(0);
-    expect(alone?.querySelector("[data-plan-facts]")?.textContent).not.toContain(PLAN_WORDS.needs);
+    expect(both.querySelector("[data-plan-facts]")?.textContent).toContain(PLAN_WORDS.needs);
+    await press(view, "t4");
+    const alone = rowOf(view, "t4");
+    expect(alone.querySelectorAll("[data-plan-need]")).toHaveLength(0);
+    expect(alone.querySelector("[data-plan-facts]")?.textContent).not.toContain(PLAN_WORDS.needs);
   } finally {
     view.unmount();
   }

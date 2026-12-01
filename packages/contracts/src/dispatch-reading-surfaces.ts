@@ -686,13 +686,13 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   },
   {
     cannotCarry: NODE_LINE_NO_QUESTION_ID,
-    files: ["packages/dispatch/web/src/features/issue-page/plan-filter/PlanFilterBody.tsx"],
+    files: ["packages/dispatch/web/src/features/issue-page/plan-filter/PlanChart.tsx"],
     proof: {
       file: "packages/dispatch/web/src/features/issue-page/plan-filter/PlanFilterBody.test.tsx",
       test: "a step's line reads a reference by its target's name, as the task's folded line does",
     },
     reach: "/issues/<ISSUE>/plan with the new issue page on, a step's line in the chart",
-    reason: `The Plan view names a task on one line - the line a step's row of the chart labels its bar with, and a task's link in the line of tasks that need each other - its first line cut by R1's first-line rule with its ellipsis, and its kind's word where its words hold none, read as the task's folded line in the outline is (\`node-row-first-line\`). ${PLAIN_WORDS_REASON}`,
+    reason: `The Plan view names a task on one line - the label of a step's row of the chart, and a task's link in the line of tasks that need each other - its first line cut by R1's first-line rule with its ellipsis, and its kind's word where its words hold none, read as the task's folded line in the outline is (\`node-row-first-line\`). ${PLAIN_WORDS_REASON}`,
     record: true,
     rendered: false,
     surface: "plan-task-line",

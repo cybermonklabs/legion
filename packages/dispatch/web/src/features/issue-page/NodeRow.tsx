@@ -31,7 +31,12 @@ import {
   pageStateText,
   pageWordsText,
 } from "../../theme/classes";
-import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
+import {
+  pageInkText,
+  pageLineBorder,
+  pageMutedText,
+  pageQuietText,
+} from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { EditedMark } from "../refs/PostMarks";
@@ -73,6 +78,7 @@ import {
   NODE_TYPE_NAMES,
   type NodeType,
   nodeStateWord,
+  PLAN_WORDS,
 } from "./page-words";
 import { RowText, useOutOfTabOrder } from "./RowText";
 import { abortOnReaderAct } from "./reader-acts";
@@ -146,6 +152,7 @@ export function NodeRow({
   tabStop,
   tabStops = false,
   threadRead,
+  trailUnderWords = false,
 }: {
   /** The name of the person whose answer this ask carries (`AgentText.author`), where it
    *  carries one. */
@@ -228,6 +235,13 @@ export function NodeRow({
   /** The thread whose newest write this row draws, which a dwell on the row marks read in the
    *  reader's Inbox (`outline-thread-read.tsx`). */
   threadRead?: ThreadMark;
+  /** Whether the row draws its trail as one line of its own under its words, rather than at
+   *  their end: its size, the parent the view draws as no row, its other parents, what it points
+   *  at and its gaps, one line of links that wraps, and a row of the first level stands 16 px
+   *  from the row above it with a line between them (Plan's Steps, dispatch://INFRA-6968's
+   *  design part 5.5). A plan task's size is "No estimate", since the model holds none. False
+   *  unless the tree passes it. */
+  trailUnderWords?: boolean;
 }): ReactNode {
   const row = useRef<HTMLDivElement | null>(null);
   const stage = useDocumentStage(editing);
@@ -276,7 +290,7 @@ export function NodeRow({
   const trail =
     !edges && count === null ? null : (
       <span
-        className={`ml-1.5 inline-flex max-w-full flex-wrap items-baseline gap-x-2 align-baseline text-xs leading-6 ${pageQuietText}`}
+        className={`${trailUnderWords ? "" : "ml-1.5 "}inline-flex max-w-full flex-wrap items-baseline gap-x-2 align-baseline text-xs leading-6 ${pageQuietText}`}
         data-node-trail=""
       >
         {count}
@@ -285,7 +299,9 @@ export function NodeRow({
         ) : null}
       </span>
     );
-  const trailInWords = editing === undefined;
+  const trailInWords = editing === undefined && !trailUnderWords;
+  // Under Plan's Steps a task's size opens its line, which the model holds none of.
+  const sized = trailUnderWords && node.type === "plan_task";
   return (
     <div
       // The conversation's current point (R12), named by the screen reader's own words for the
@@ -300,8 +316,9 @@ export function NodeRow({
       // its last line stands 8 px above the next row's first; and by touch 8 px under its box,
       // whose first line its card centres in 36 px (below), so two rows' 36 px fold controls
       // stand 8 px apart and their 44 px hit areas meet and do not overlap (design part 4). A
-      // row of the first level stands 8 px further down, but the tree's first.
-      className={`relative min-w-0 pb-1 pl-[calc(var(--row-depth)*var(--row-step)+var(--own-above)*10px)] outline-none [--row-step:16px] any-pointer-coarse:pb-2 @min-[480px]:[--row-step:24px] ${level === 1 ? "mt-2 first:mt-0" : ""}`}
+      // row of the first level stands 8 px further down, but the tree's first, and under Plan's
+      // Steps 16 px from the row above with a line between (`STEP_APART`).
+      className={`relative min-w-0 pb-1 pl-[calc(var(--row-depth)*var(--row-step)+var(--own-above)*10px)] outline-none [--row-step:16px] any-pointer-coarse:pb-2 @min-[480px]:[--row-step:24px] ${level === 1 ? (trailUnderWords ? STEP_APART : "mt-2 first:mt-0") : ""}`}
       data-current-point={current}
       data-editable={editable ? "" : undefined}
       data-folded-count={folded}
@@ -402,7 +419,24 @@ export function NodeRow({
               {trailInWords ? trail : null}
             </div>
           )}
-          {oneLine || trailInWords || trail === null ? null : (
+          {trailUnderWords ? (
+            sized || node.parentLine !== undefined || (!oneLine && trail !== null) ? (
+              <div
+                className={`mt-1 flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs leading-6 ${pageQuietText}`}
+                data-node-trail-line=""
+              >
+                {sized ? (
+                  <span data-node-size="" {...pageChrome}>
+                    {PLAN_WORDS.no_estimate}
+                  </span>
+                ) : null}
+                {node.parentLine === undefined ? null : (
+                  <NodeParentLine line={node.parentLine} tabStops={tabStops} />
+                )}
+                {oneLine ? null : trail}
+              </div>
+            ) : null
+          ) : oneLine || trailInWords || trail === null ? null : (
             <p className="flex min-w-0 flex-wrap items-baseline">{trail}</p>
           )}
           {node.options === undefined || oneLine ? null : (
@@ -418,8 +452,9 @@ export function NodeRow({
             />
           )}
           {/* Under a filter, the node's parent where the filter draws it as no row: one line,
-              its kind's word and its first line (R2, R1's first-line rule). */}
-          {node.parentLine === undefined ? null : (
+              its kind's word and its first line (R2, R1's first-line rule), in the trail's own
+              line where the row draws one. */}
+          {node.parentLine === undefined || trailUnderWords ? null : (
             <NodeParentLine line={node.parentLine} tabStops={tabStops} />
           )}
           {body ? (
@@ -453,6 +488,12 @@ export function NodeRow({
     </div>
   );
 }
+
+/** A step's row under Plan's Steps (`trailUnderWords`, dispatch://INFRA-6968's design part 5.5):
+ *  16 px from the row above with a line in the middle of them, 8 px on each side. Above the line
+ *  the row above gives its own space under it, 4 px with a mouse and 8 px by touch, so the row
+ *  adds 4 px with a mouse and none by touch; the tree's first row draws no line. */
+const STEP_APART = `mt-1 border-t pt-2 any-pointer-coarse:mt-0 first:mt-0 first:border-t-0 first:pt-0 ${pageLineBorder}`;
 
 /** The bullet's box, as every row draws it, its dot centred in it, and itself centred in the
  *  bullet's column, so a box wider than the column stands over it evenly on each side. */

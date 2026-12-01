@@ -40,6 +40,7 @@ export function TreeRows({
   statementNumbers,
   tabStop,
   threads,
+  trailUnderWords = false,
   unplaced,
   zoomRoot,
 }: {
@@ -75,6 +76,9 @@ export function TreeRows({
   tabStop: string | undefined;
   /** Each thread's newest write by the node that draws it (`threadMarks`). */
   threads: ReadonlyMap<string, ThreadMark>;
+  /** Whether each row draws its trail as one line of its own under its words (`NodeRow`'s
+   *  `trailUnderWords`): Plan's Steps. */
+  trailUnderWords?: boolean;
   /** The key of the row that, focused, does not place itself on screen (`NodeRow`'s
    *  `placesItself`): the outline's first row the page opens on and the row a zoom leaves the
    *  reader on, each until the reader acts, and the row the reader is editing in, which the
@@ -149,6 +153,7 @@ export function TreeRows({
             {...(statementNumbers === undefined ? {} : { statementNumbers })}
             tabStop={tabStop === key}
             {...(mark === undefined ? {} : { threadRead: mark })}
+            trailUnderWords={trailUnderWords}
           />
         );
       })}
