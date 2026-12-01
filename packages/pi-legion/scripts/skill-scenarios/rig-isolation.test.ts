@@ -210,6 +210,7 @@ function label(name: string, settings: string) {
     for (const [file, text] of [
       ["checkout", co],
       ["pin", "omp@stub"],
+      ["pin-sha256", "5".repeat(64)],
       ["profile", `skills-${name}`],
       ["built-from", `checkout ${co}`],
       ["ready", ""],
