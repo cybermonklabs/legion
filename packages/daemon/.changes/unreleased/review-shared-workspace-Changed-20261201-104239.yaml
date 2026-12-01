@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Reviewers start in the existing issue workspace without a separate clone. The `legion review-read` command reads files and diffs from verified objects at the recorded pull request head, without loading workspace Git configuration or moving the working copy. The `review-shared-workspace` contract entry (20261201103851) retains the contract floor. A reviewer in a pod on an older image waits for the pod's normal replacement.
+time: 2026-12-01T10:42:39Z
+custom:
+  Issue: review-shared-workspace

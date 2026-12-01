@@ -831,6 +831,7 @@ type SpawnSpec struct {
 	IssueTrailer      string
 	Backend           Backend
 	ReviewHead        string
+	ReviewBase        string
 }
 
 // Variant is one arm of one declared experiment a launch runs in (SpawnSpec.Variants): the

@@ -403,10 +403,8 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			l.kept = &kept
 		}
 	}
-	// A reviewer starts only in a pod at or above the contract floor: a pod a daemon below the
-	// floor made makes no reviewer's own clone, so a reviewer kept in it would review in the
-	// issue's shared workspace. Such a launch is refused, before anything of the pod is touched,
-	// until the pod's update round replaces it (reviewerAwaitsFloor).
+	// A reviewer needs a pod at the contract floor or above and the configured image.
+	// Other roles can work in an older pod until its update round replaces it.
 	if !replace {
 		if err := r.reviewerAwaitsFloor(l, s, pod); err != nil {
 			return runtime.Locator{}, err
@@ -760,28 +758,22 @@ func (r *Runtime) awaitsPodRound(trades bool) bool {
 	return r.dispatch.Broker && r.dispatch.Transition == "" && !trades
 }
 
-// reviewerAwaitsFloor refuses l, a reviewer's launch that keeps pod, the live pod of s, where s's
-// template records a daemon below the contract floor as the pod's maker (floorDrift): such a pod
-// runs a role-init and a launcher that make no reviewer's own clone (workspace.ProvisionReviewClone),
-// so the reviewer starts only in the pod that replaces it. The refusal is runtime.AwaitingPodRound
-// naming the pod by the locator this launch's process in it would have had (locatorFor), as
-// dispatchCredential's is: the supervisor waits for the pod's update round, charging nothing, and
-// the round, which the floor's drift opens over the pod and which the daemon opens at once for a
-// reviewer that waits on it (internal/daemon's reviewer_pod.go), replaces the pod through that
-// locator where no claim records a process there. Every other role keeps the pod until its round,
-// and nil answers every launch of another role and every pod at or above the floor.
+// reviewerAwaitsFloor refuses a launch into a kept pod whose contract or image
+// cannot serve the verified reviewer. The issue's update round replaces the pod.
 func (r *Runtime) reviewerAwaitsFloor(l launch, s *sandbox, pod *corev1.Pod) error {
 	if l.spec.Role != claim.RoleReviewer {
 		return nil
 	}
 	reason, below := r.floorDrift(s.Spec.PodTemplate.Metadata.Annotations)
 	if !below {
-		return nil
+		reason = r.reviewerImageDrift(pod)
+		if reason.Kind == "" {
+			return nil
+		}
 	}
 	return fmt.Errorf("launch %s: %w", l.spec.Claim, &runtime.AwaitingPodRound{
-		Pod: r.locatorFor(l.spec.Claim, l.spec.Role, pod.UID, l.spec.Generation),
-		Reason: fmt.Sprintf("a reviewer starts only in a pod at or above the contract floor, and pod %s was made at %s; its update round replaces it",
-			l.name, reason.Text),
+		Pod:    r.locatorFor(l.spec.Claim, l.spec.Role, pod.UID, l.spec.Generation),
+		Reason: fmt.Sprintf("pod %s needs replacement before review: %s; its update round replaces it", l.name, reason.Text),
 	})
 }
 

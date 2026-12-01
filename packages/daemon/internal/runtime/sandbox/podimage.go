@@ -78,7 +78,15 @@ func (r *Runtime) IssuePodContract(issue string) (PodContract, bool) {
 		return PodContract{}, false
 	}
 	recorded, present, _ := unstructured.NestedString(u.Object, "spec", "podTemplate", "metadata", "annotations", contractAnnotation)
-	return PodContract{Pod: string(pod.UID), Recorded: recorded, Present: present}, true
+	return PodContract{Pod: string(pod.UID), Recorded: recorded, Present: present, ReviewImage: r.reviewerImageDrift(pod)}, true
+}
+
+func (r *Runtime) reviewerImageDrift(pod *corev1.Pod) runtime.DriftReason {
+	image, other := imageDrift(pod, r.image)
+	if !other {
+		return runtime.DriftReason{}
+	}
+	return runtime.DriftReason{Kind: runtime.DriftReviewerImage, Text: "reviewer needs configured image " + r.image + "; pod runs " + image}
 }
 
 // podLiveness is how a launch reads the pod a Sandbox holds, by the Sandbox's uid, whether it is

@@ -19,8 +19,12 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
 3. Before you write the handoff, run `jj -R "$LEGION_WORKSPACE" status` and remove or restore every file you copied in that is not your phase's work:
    another role that commits next sets aside whatever the working copy holds.
 
-4. Every role but the reviewer, which has a clone of its own, writes the one workspace, so a file can change under your check.
-   Run checks from a copy of the head (`git archive`, or a clone under `$TMPDIR`) unless the check needs the workspace itself, and run `git diff --quiet <head> -- <files the check reads>` before you record a result.
+4. In review, use `legion review-read file <path>` and `legion review-read diff` for evidence from the recorded head.
+   The issue workspace provides context only.
+   If a verified read fails, report the refusal to the architect and end the round without a verdict.
+   Other roles share the working copy.
+   Run their checks from a copy of the head unless a check needs the workspace itself.
+   Before recording a result, those roles run `git diff --quiet <head> -- <files the check reads>`.
    A script that fails in the workspace is a finding only when it fails again with `sha256sum <script>` unchanged before and after.
    A run whose output you did not capture can be neither confirmed nor cleared.
 

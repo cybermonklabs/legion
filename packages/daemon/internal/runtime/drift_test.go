@@ -14,7 +14,7 @@ var (
 	}
 	breakingKinds = []DriftKind{
 		DriftAccount, DriftGhRepositoryDir, DriftGhNoPairs, DriftEnrollment, DriftExchangeIdentity,
-		DriftSessionStore, DriftUnreadableShape, DriftFloor, DriftRepository,
+		DriftSessionStore, DriftUnreadableShape, DriftFloor, DriftReviewerImage, DriftRepository,
 	}
 )
 

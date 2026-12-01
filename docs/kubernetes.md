@@ -5411,24 +5411,26 @@ A release that breaks a pod with no record raises the floor above the first floo
 A release that raises no floor reaches each running issue pod at its idle release, when the issue's next pod is made on the configured image ([Idle release](#idle-release)).
 The controller's pod is outside the floor: no round covers it, and its next launch that installs no plugin replaces it on another image ("Pinning a release that drops what a running pod still uses" above).
 
-The floor is the entry `reviewer-own-clone` (id 20261130013039), the reviewer's own clone.
-A pod's reviewer is told `LEGION_WORKSPACE=/legion/reviews/<owner>/<repo>/<issue key lowercased>`, and its role-init makes that clone, a partial clone of the pod's shared clone over its `file://` URL, or brings it to the head the daemon gives it (`LEGION_REVIEW_HEAD`, the head of the issue's pull request the daemon records), before the reviewer starts there; it refuses to start the reviewer, naming both commits, where `git rev-parse HEAD` in the clone is not that head.
-Every other role's role-init covers `/legion/reviews` with an empty filesystem of its own, so no other role sees or writes the clone, and the image's git wrapper runs every git command of the reviewer with `core.fsmonitor` off and `core.hooksPath=/dev/null`, a diff, log, show, format-patch, whatchanged, blame, annotate or `reflog show` with `--no-ext-diff --no-textconv`, and refuses a command that names `--ext-diff` or `--textconv`, a `range-diff` and a `format-patch --range-diff` (`packages/daemon/docker/git`).
-A reviewer's process outlives its round, and nothing moves its clone while it runs.
-So before the daemon sends a reviewer a task, or publishes it a merge forward's hold or landed message, it reads the pull request's head again; where that head is not the one the process's generation was given as `LEGION_REVIEW_HEAD`, the reviewer is started again on its session in the same pod first (`supervise.ReviewHeadMoved`), and the next generation's role-init brings the clone to the head as above.
+The contract floor remains the `reviewer-own-clone` entry (id 20261130013039).
+On the shared-workspace build, the reviewer starts in the issue workspace and does not move its checkout.
+Role initialization fills missing pull request commits in the existing object store and refuses an unverifiable launch head or base.
+For evidence, `legion review-read file` and `legion review-read diff` verify the objects they use without loading the workspace's Git configuration.
+Before sending a task or merge-forward message after the recorded head moves, the daemon starts another reviewer generation in the same session.
 The claim's row keeps the head each launch was given (`claims.review_launch_head` and `claims.review_launch_generation`), so a daemon that restarts goes on sending a live reviewer its tasks in the process it found while the head has not moved; only a process an earlier release launched, whose row records no head, is started again at its next task.
 The task or message goes to that generation once it is ready.
 A relaunch whose launch still gives the reviewer another head is not raised a second time for that head: the task waits, with one error line, until the record holds another head.
-The reviewer's shim reads only its own clone, so every read of the issue's workspace that the daemon makes through the reviewer — the idle release's and a left pod's close in `reviewing`, and an update round's before a replacement — is made by the launcher of the pod the reviewer runs in, which reads the issue's workspace (`sandbox.Runtime.WorkspaceWork`).
-The launcher makes every such read, this one and the reads below where no role process runs, in a namespace of its own and never in its own: its child `legion launcher workspace-read` (`WorkspaceRead`, `internal/launcher/workspaceread.go`) runs in its own user, mount, PID and IPC namespaces, covers every path a role's namespace covers — the roles directory, which holds every role's launcher token, among them — and the volume's `/legion/reviews`, which every role but the reviewer covers, each with an empty filesystem of its own, and runs each jj in the role's own user namespace nested in it, where those covers are locked.
-So a configuration a live role writes into the workspace's `.jj` between the read's guards and jj's read, which jj loads, makes jj run a program that reads no launcher token, writes no reviewer's clone and can unmount no cover.
-A pod made by a daemon before that entry runs a role-init that makes no such clone, so a reviewer starts or relaunches only in a pod at or above the floor.
-The Sandbox runtime refuses a reviewer's launch that would keep a pod below it until the pod's update round replaces the pod (`reviewerAwaitsFloor`, `internal/runtime/sandbox/relaunch.go`), and a reviewer whose process already runs in such a pod is handed no task and no held message there (`reviewerPods.waits`, `internal/daemon/reviewer_pod.go`).
-Either way the orphan sweep opens that pod's round at once, outside `pod_update_max_open_rounds` and `pod_update_rounds_per_minute`, or joins the round already open, and logs once for the pod
-`supervise: the issue pod is replaced before its reviewer starts, because it is below the contract floor`, with `issue`, `pod`, `contract` (the contract the pod records, `none` where it records none) and `floor`.
-The round asks each role in the pod to push and answer as every round does, and the reviewer starts in the pod that replaces it.
-The stale-plugin lane relaunches no reviewer in place in such a pod.
-A reviewer process that a daemon before this release started and that is in a turn when this release boots finishes that turn in the old pod's shared workspace, on its old contract; its next start goes through the replace.
+The launcher still reads the issue workspace for idle release and replacement (`sandbox.Runtime.WorkspaceWork`).
+It runs that read in separate user, mount, PID and IPC namespaces with the other roles' private paths covered.
+
+The runtime refuses a reviewer launch into a pod below the contract floor or on an image other than the configured worker image.
+A reviewer that already runs in such a pod receives neither a new task nor a held message there.
+An image mismatch waits for the normal update round; a reviewer below the floor retains its unpaced round.
+The stale-plugin lane does not restart the reviewer in either pod.
+Other roles can continue in the old pod until replacement.
+Pin the daemon and matching worker image together.
+Verify that the worker image has `legion review-read` before moving the pins.
+An older build still uses its separate review clone.
+Keep that clone while an older reviewer uses it.
 
 A release that changes what a producer writes **into an envelope** is rolled in one order, which the contract number above does not cover:
 that number holds a process to the daemon's API, while an envelope is written by one process and read by another, and the two are pinned separately.
@@ -7503,7 +7505,7 @@ The reviewer is told eleven, `GIT_CONFIG_COUNT=11`: those nine, then `core.fsmon
 The pack settings bound the pack data one git maps, 32 MiB at a time and 256 MiB at most; the last two bound the `pack-objects` a push runs, which the first two do not.
 git's defaults map 1 GiB windows up to 32 TiB, and gVisor counts every window a process has touched whole as the pod's memory: with the defaults, a `git log`, `git status`, push or fetch on one pack of 5.94 GB or 12.3 GB reached 5.2 GiB to 8.8 GB, and pods were killed at their 8 GiB limit.
 The same four are in the worker image's `/etc/gitconfig`, for provisioning's git, which reads none of these entries; in the issue clone's own `.git/config`, written at every provisioning, for the shared public leak check's git, which reads no other configuration; and on the command line of the repository cache's own git, whose repack keeps its own larger settings (`repackMemory`).
-The git that makes or refreshes the reviewer's own clone reads neither the image's `/etc/gitconfig` nor these entries, so it carries the four itself: as `GIT_CONFIG` pairs of its own (`reviewProvisionEnv`, `internal/workspace/reviewclone.go`), and, for its fetch of a head from GitHub, whose credential carries `GIT_CONFIG` pairs of its own, as `-c` arguments (`fetchFromOrigin`).
+The verified review reader uses private Git metadata and runs without the image's or workspace's Git configuration.
 Every Kubernetes issue clone and every host clone of the tmux runtime takes them in its `.git/config`, where they only bound git's pack windows.
 A role's own `-c` still overrides one of them for its command, and the entries win over a deployment image's own `/etc/gitconfig`.
 A role that runs when the release lands keeps its five pairs until its next generation: the entries travel in the role's start command, and a role the daemon adopts again is not relaunched for a change of them.
@@ -8123,11 +8125,12 @@ the `roles` container's spec holds only what the kubelet resolves, which is `POD
 — arrives in its launcher's start command (`launchEnvironment`, `manifest.go`);
 `/proc/<agent pid>/environ`, the process whose `argv[0]` is `omp` under the role's `legion worker-shim`, holds the agent's whole environment.
 The shell starts in the issue's workspace, the container's working directory.
-The clone is at `/legion/repos/github.com/<owner>/<repo>` and the issue's workspace at `/legion/workspaces/<owner>/<repo>/<issue key lowercased>` (`workspace.Location`, `internal/workspace/provision.go`);
-the reviewer's own clone of the issue is at `/legion/reviews/<owner>/<repo>/<issue key lowercased>` (`workspace.ReviewLocation`), which every other role's namespace covers.
+The clone is at `/legion/repos/github.com/<owner>/<repo>` and the issue workspace is at `/legion/workspaces/<owner>/<repo>/<issue key lowercased>` (`workspace.Location`).
 No other issue's workspace is on this volume.
-Every role but the reviewer writes the issue's shared clone and workspace, the reviewer writes its own clone alone, and no other role's process nor the launcher's workspace read sees that clone, so a role can plant configuration in the shared clone and workspace that starts a program
-— for jj a legacy `config.toml` without its `config-id` or a workspace's `.jj/repo` file pointing at a repository of the role's own, for git a filter, fsmonitor or promisor remote, for `omp` an extension under the workspace's `.omp/` — and a `jj`, `git` or `omp` run in this shell obeys it, as user 1000 outside every role's namespaces, with every role's credentials in reach.
+Every role starts in this workspace.
+A reviewer uses the verified reader for evidence, not a command that loads the workspace's configuration.
+This maintenance shell is outside the role namespaces.
+Do not run programs here that load configuration from the workspace.
 No flag makes a jj read safe: `--ignore-working-copy --no-pager` still verifies a signature through a planted `signing.backends.gpg.program`, and the migration of a planted legacy file writes the pod's shared config home.
 So run no `jj`, `git` or `omp` here; read files, and take work out of the pod as [Carrying unpushed work out of an issue's pod](#carrying-unpushed-work-out-of-an-issues-pod) says.
 A refusal's `jj` commands are not run in this shell either:

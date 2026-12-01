@@ -414,8 +414,14 @@ func (d Delivery) message(c Claim) (string, sentences) {
 	if relaunch && c.EndedWork.Tells() {
 		text, carried.ended = RelaunchSentence(c.EndedWork), true
 	}
-	if !relaunch && !d.RoundNamed && c.Role == claim.RoleReviewer {
-		text += reviewround.Sentences("", 0)
+	if !relaunch && c.Role == claim.RoleReviewer {
+		if !d.RoundNamed {
+			text += reviewround.Sentences("", 0)
+		}
+		if reviewround.IsHead(c.ReviewLaunchHead) {
+			body, footer, _ := reviewround.Split(text)
+			text = body + "\n\nRecorded review head: " + c.ReviewLaunchHead + "." + footer
+		}
 	}
 	var prefix string
 	if c.Abandoned.Tells() {
@@ -1250,7 +1256,8 @@ func unacknowledgedLook(d Delivery) bool { return d.CheckLook.Look > 0 && d.Deli
 // (unsentNews), a production check look task no prompt of its own carried to an
 // acknowledgement (unacknowledgedLook), or an adopting phase task no prompt carried to an acknowledgement.
 func (m *Machine) askFirstNeverTakes(d Delivery) bool {
-	return m.asksRoot(d) || unsentNews(d) || unacknowledgedLook(d) || (m.adopts(d) && d.DeliveredAt.IsZero())
+	review := m.claim.Role == claim.RoleReviewer && d.Phase != ""
+	return m.asksRoot(d) || unsentNews(d) || unacknowledgedLook(d) || ((m.adopts(d) || review) && d.DeliveredAt.IsZero())
 }
 
 // rootHears asks whether the root of this claim's tree has an architect to hear the task now
@@ -2110,10 +2117,10 @@ func (m *Machine) currentWorkingCopy(ctx context.Context) error {
 // controller's start — because the role is not about to commit for a phase, and the working copy
 // is the issue's rather than this claim's: an adoption made for a prompt that writes no phase
 // commit only takes the workspace from whichever role is working in it (dispatch://INFRA-714). A
-// daemon with no GitHub Apps (Deps.Identity nil) adopts nothing at all, and neither does the
-// project's controller, which works no checkout.
+// daemon with no GitHub Apps adopts nothing. The controller has no checkout,
+// and the reviewer reads evidence without changing the issue's workspace.
 func (m *Machine) adopts(d Delivery) bool {
-	return m.deps.Identity != nil && m.claim.Role != claim.RoleController && d.Phase != ""
+	return m.deps.Identity != nil && m.claim.Role != claim.RoleController && m.claim.Role != claim.RoleReviewer && d.Phase != ""
 }
 
 // issueInTurn names another claim of this claim's issue whose agent is in a turn now, or whose

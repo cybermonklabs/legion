@@ -615,7 +615,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// Supervision's outbox writes use the workflow's transaction and project scope.
 		plan.enqueue, plan.enqueueOnce = workflow.enqueueOutbox, workflow.enqueueOutboxOnce
 		plan.ensureWorkspace = workflow.ensureWorkspace
-		plan.ensureReviewClone, plan.reviewHead = workflow.ensureReviewClone, workflow.reviewHead
+		plan.prepareReview, plan.reviewHead = workflow.ensureReviewObjects, workflow.reviewHead
+		plan.reviewCommits = workflow.reviewCommits
 		plan.owner = workflow.owningArchitect
 		// The arms a launch runs in are read from the daemon's own store (launchVariants), not
 		// from here: the operator's spawn draws a tree's experiments with no workflow
@@ -1344,15 +1345,10 @@ type plan struct {
 	// missing, not checked out, or still carrying a checkout marker (workflowRuntime.ensureWorkspace);
 	// nil without a workflow.
 	ensureWorkspace func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
-	// ensureReviewClone makes the reviewer's own clone of an issue on the daemon's host, or brings
-	// the one there to the head of the issue's pull request, at every reviewer launch
-	// (workflowRuntime.ensureReviewClone); nil without a workflow.
-	ensureReviewClone func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch, head string) error
-	// reviewHead is the head of an issue's pull request the store records, which a reviewer's
-	// launch is given to review (workflowRuntime.reviewHead, specs.reviewHead), and which every
-	// send to a live reviewer, and every message held for one, is held to (supervise's
-	// Deps.ReviewHead); nil without a workflow.
-	reviewHead func(ctx context.Context, issue string) (string, error)
+	prepareReview   func(ctx context.Context, issue string, repo ghrepo.Repository, base, head string) (string, error)
+	// reviewHead fences delivery and held messages to the head in the store.
+	reviewHead    func(ctx context.Context, issue string) (string, error)
+	reviewCommits func(ctx context.Context, issue string) (head, base string, err error)
 	// owner is the architect that owns a claim on an issue that is not its tree's root, read from
 	// the claims the store records at each launch (workflowRuntime.owningArchitect), which the
 	// launch's addressing names; nil without a workflow.
@@ -2423,7 +2419,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			runtimeName: cfg.Runtime.Name, plugins: p.plugins,
 			commitIssueTrailerRepos: cfg.Projects[cfg.Project].CommitIssueTrailerRepos, same: p.repositories.same,
 			backend: cfg.BackendFor, hostWorkspaces: !rt.ProvisionsWorkspaces(), ensureWorkspace: p.ensureWorkspace,
-			ensureReviewClone: p.ensureReviewClone, reviewHead: p.reviewHead,
+			prepareReview: p.prepareReview, reviewCommits: p.reviewCommits,
 			variants: launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir),
 		},
 		Identity:                  adoptIdentity(p.identity, p.repository),

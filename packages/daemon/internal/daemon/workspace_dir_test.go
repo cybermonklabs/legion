@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // The engine names, in the working copy line each task opens with, the directory the runtime the
@@ -19,10 +18,8 @@ import (
 // under tmux, for the repository the issue's record names
 // (TestTheWorkspaceDirIsTheAgentContainersWorkingDirectory and
 // TestTheWorkspaceDirIsThePanesStartDirectory hold each runtime's own process to that directory).
-// The reviewer is told its own clone of the issue instead (workspace.ReviewLocation), on the
-// issue's volume under Kubernetes and under the state directory under tmux, at its phase's
-// composing and at every send to a reviewer's process, since it works there and in no other
-// role's workspace. An issue whose record holds no repository, or one that does not parse, names
+// The reviewer uses the same working copy for context as the other issue roles.
+// An issue whose record holds no repository, or one that does not parse, names
 // the branch alone on both runtimes: no launch of such a record reaches the runtime
 // (specs.workerSpawnSpec refuses it). A send to a process whose launch named none is asked of the
 // runtime for the zero Repository, as its launch was: tmux starts such a pane in
@@ -45,23 +42,15 @@ func TestEachTaskNamesTheDirectoryItsRuntimeStartsTheAgentIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	podReview, err := workspace.ReviewLocation(sandbox.TreeRoot, repo, issue.Key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	paneReview, err := workspace.ReviewLocation(stateDir, repo, issue.Key)
-	if err != nil {
-		t.Fatal(err)
-	}
 	const branchAlone = "Working copy: branch legion/LEGION-208."
 	for name, tc := range map[string]struct {
-		cfg          config.Config
-		want, review string
+		cfg  config.Config
+		want string
 		// unnamed is the working copy line of a send to a process whose launch named no repository.
 		unnamed string
 	}{
-		"kubernetes": {config.Config{Runtime: config.Runtime{Name: "kubernetes"}, StateDir: stateDir}, pod, podReview, branchAlone},
-		"tmux": {config.Config{Runtime: config.Runtime{Name: "tmux"}, StateDir: stateDir}, pane, paneReview,
+		"kubernetes": {config.Config{Runtime: config.Runtime{Name: "kubernetes"}, StateDir: stateDir}, pod, branchAlone},
+		"tmux": {config.Config{Runtime: config.Runtime{Name: "tmux"}, StateDir: stateDir}, pane,
 			"Working copy: branch legion/LEGION-208, directory " + unnamedPane + "."},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -70,15 +59,15 @@ func TestEachTaskNamesTheDirectoryItsRuntimeStartsTheAgentIn(t *testing.T) {
 			if got := dir(issue.Key, repo, claim.RoleImplementer); got != tc.want || got == "" {
 				t.Fatalf("the engine's workspace of %s = %q, want the runtime's %q", issue.Key, got, tc.want)
 			}
-			if got := dir(issue.Key, repo, claim.RoleReviewer); got != tc.review || got == tc.want {
-				t.Fatalf("the engine's workspace of the reviewer of %s = %q, want its own clone %q", issue.Key, got, tc.review)
+			if got := dir(issue.Key, repo, claim.RoleReviewer); got != tc.want {
+				t.Fatalf("the reviewer starts in %q, want the issue workspace %q", got, tc.want)
 			}
 			if got, want := workflow.WorkingCopy(issue, dir).String(), "Working copy: branch legion/LEGION-208, directory "+tc.want+"."; got != want {
 				t.Fatalf("the working copy line = %q, want %q", got, want)
 			}
 			reviewing := issue
 			reviewing.Phase = phase.Reviewing
-			if got, want := workflow.WorkingCopy(reviewing, dir).String(), "Working copy: branch legion/LEGION-208, directory "+tc.review+"."; got != want {
+			if got, want := workflow.WorkingCopy(reviewing, dir).String(), "Working copy: branch legion/LEGION-208, directory "+tc.want+"."; got != want {
 				t.Fatalf("the reviewer's working copy line = %q, want %q", got, want)
 			}
 			unparsed := issue
@@ -97,8 +86,8 @@ func TestEachTaskNamesTheDirectoryItsRuntimeStartsTheAgentIn(t *testing.T) {
 				t.Fatalf("the task sent to a process whose launch named no repository = %q, want %q", got, want)
 			}
 			implementers := "Working copy: branch legion/LEGION-208, directory " + tc.want + "." + rest
-			if got, want := engine.WorkingCopyAtSend(implementers, issue.Key, repo, claim.RoleReviewer), "Working copy: branch legion/LEGION-208, directory "+tc.review+"."+rest; got != want {
-				t.Fatalf("a task naming the issue's workspace sent to the reviewer = %q, want %q", got, want)
+			if got := engine.WorkingCopyAtSend(implementers, issue.Key, repo, claim.RoleReviewer); got != implementers {
+				t.Fatalf("the reviewer was sent %q, want %q", got, implementers)
 			}
 		})
 	}

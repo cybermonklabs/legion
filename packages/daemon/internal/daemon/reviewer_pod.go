@@ -1,26 +1,9 @@
 package daemon
 
-// A reviewer starts only in an issue pod at or above the contract floor. The reviewer works in a
-// git clone of its own, with a git that runs no program a configuration names
-// (internal/workspace's ProvisionReviewClone and ReviewGitEnv), and only a pod a daemon at or
-// above the floor made serves that: an older pod's role-init makes no clone and its launcher works
-// the wrong path, so a reviewer started in such a pod would review in the issue's shared
-// workspace. Each issue pod records the contract of the daemon that made it
-// (internal/runtime/sandbox's contractAnnotation), and the floor rule reads it
-// (sandbox.Contracts.Below).
-//
-// The replacement is the pod's own update round (podupdate.go): the floor's drift breaks the pod
-// (runtime.DriftFloor), so its round asks every role in the pod to push its work and answer, and
-// replaces the pod once they have, or at its bound. A reviewer's launch into such a pod is refused
-// by the Sandbox runtime until that round replaces it (sandbox's reviewerAwaitsFloor,
-// runtime.AwaitingPodRound), and its claim waits on the pod (supervise.Claim.AwaitsPod). A
-// reviewer whose process already runs in such a pod is handed no task and no held message there
-// (waits). Either way the round opens at once, outside the project's two limits on openings,
-// because a reviewer waits on it (reviewerWaitsOnFloor); a round already open is joined as it
-// stands. The reviewer starts in the pod the first launch after the replacement makes.
-//
-// Under a runtime that runs no issue pods (tmux) nothing here holds anything: a pane runs on the
-// daemon's own host, whose reviewer clone the daemon makes itself (specs.reviewerGit).
+// A reviewer needs both the contract floor and the configured worker image.
+// An older image may satisfy the floor but still lack the verified reader.
+// The pod's normal update round replaces that image. A wait below the floor
+// keeps its existing unpaced replacement. Neither check holds tmux reviewers.
 
 import (
 	"log/slog"
@@ -38,6 +21,7 @@ import (
 // reviewerPodReplacedLine is the line written once for each pod a reviewer waits on below the
 // contract floor.
 const reviewerPodReplacedLine = "supervise: the issue pod is replaced before its reviewer starts, because it is below the contract floor"
+const reviewerPodImageReplacedLine = "supervise: the issue pod is replaced before its reviewer starts, because it runs an image other than the configured one"
 
 // reviewerPods is the daemon's reviewer floor rule: whether a reviewer's issue pod is below the
 // floor, and, by issue, the pod a reviewer waits on to be replaced, which the update-round sweep
@@ -62,11 +46,8 @@ func newReviewerPods(rt runtime.Runtime, contracts sandbox.Contracts, log *slog.
 	return p
 }
 
-// belowFloor is the live pod of c's issue, the contract it records and the floor's reason, where c
-// is a reviewer's claim and that pod is below the floor (sandbox.Contracts.Below). A pod the
-// runtime does not answer live (no Sandbox, a suspended one, a pod that ended) is none: the launch
-// makes a fresh pod, which records this daemon's contract.
-func (p *reviewerPods) belowFloor(c supervise.Claim) (sandbox.PodContract, runtime.DriftReason, bool) {
+// replacement reads the role's live pod. A launch without one makes a fresh pod.
+func (p *reviewerPods) replacement(c supervise.Claim) (sandbox.PodContract, runtime.DriftReason, bool) {
 	if p == nil || p.pods == nil || c.Role != claim.RoleReviewer || c.Issue == "" {
 		return sandbox.PodContract{}, runtime.DriftReason{}, false
 	}
@@ -74,38 +55,34 @@ func (p *reviewerPods) belowFloor(c supervise.Claim) (sandbox.PodContract, runti
 	if !live {
 		return sandbox.PodContract{}, runtime.DriftReason{}, false
 	}
-	reason, below := p.contracts.Below(pod)
-	return pod, reason, below
+	if reason, below := p.contracts.Below(pod); below {
+		return pod, reason, true
+	}
+	return pod, pod.ReviewImage, pod.ReviewImage.Kind != ""
 }
 
-// behind is the stale-plugin lane's term (staleForTheLane): c is a reviewer whose issue pod is
-// below the floor, which the lane leaves to that pod's round. It records nothing, since the
-// state's count reads it too.
+// behind keeps a reviewer that needs a replacement out of the stale-plugin lane.
 func (p *reviewerPods) behind(c supervise.Claim) bool {
-	_, _, below := p.belowFloor(c)
-	return below
+	_, _, blocked := p.replacement(c)
+	return blocked
 }
 
-// waits is the rule at a task's send and a held message's (supervise.Deps.DeliveryWaits,
-// outbox.deliverHeld): a reviewer process already running in an issue pod below the floor is
-// handed nothing there, whichever backend runs it and whatever contract its plugin records. What
-// waits stays pending, the pod is recorded as the one the issue's reviewer waits for (note), so
-// the sweep opens its round at once, and the reviewer is handed it once it runs in the pod that
-// replaces this one. The wait is routine (routineWaiting): the daemon opens the round itself and
-// the round's bound ends it, so an outbox row that retries it stays at debug however long the
-// round runs. A reviewer the rule lets through drops what was recorded for its issue.
+// waits holds tasks and messages until a compatible reviewer pod starts.
 func (p *reviewerPods) waits(c supervise.Claim) error {
 	if p == nil || c.Role != claim.RoleReviewer {
 		return nil
 	}
-	pod, reason, below := p.belowFloor(c)
-	if !below {
+	pod, reason, blocked := p.replacement(c)
+	if !blocked {
 		p.mu.Lock()
 		delete(p.waiting, c.Issue)
 		p.mu.Unlock()
 		return nil
 	}
 	p.note(c.Issue, pod)
+	if reason.Kind == runtime.DriftReviewerImage {
+		return routineWaiting{err: wait.Errorf("the review of %s waits for its pod's update round: %s", c.Issue, reason.Text)}
+	}
 	return routineWaiting{err: wait.Errorf("the reviewer of %s starts only in a pod at or above the contract floor %d, and its pod %s was made at %s: the pod's update round replaces it first",
 		c.Issue, p.contracts.Floor, pod.Pod, reason.Text)}
 }
@@ -119,6 +96,10 @@ func (p *reviewerPods) note(issue string, pod sandbox.PodContract) {
 	p.waiting[issue] = pod.Pod
 	p.mu.Unlock()
 	if !first {
+		return
+	}
+	if _, below := p.contracts.Below(pod); !below && pod.ReviewImage.Kind != "" {
+		p.log.Info(reviewerPodImageReplacedLine, "issue", issue, "pod", pod.Pod, "reason", pod.ReviewImage.Text)
 		return
 	}
 	recorded := pod.Recorded

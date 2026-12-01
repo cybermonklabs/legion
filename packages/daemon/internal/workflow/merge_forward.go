@@ -845,6 +845,9 @@ func (f mergedForwardFence) Message() string {
 	if f.Wait {
 		next = fmt.Sprintf("Pull request #%d stands at head %s now, and the merge of %s forward onto head %s is asked and has not landed. Wait for the daemon's message that this merge landed, do the phase's work at the new head that message names, then %s; this completion changed nothing",
 			f.Number, f.Head, f.Base, f.Head, again)
+	} else if f.Role == claim.RoleReviewer {
+		next = fmt.Sprintf("Pull request #%d stands at head %s. Wait for the reviewer launch at that head. Check the full pull request and the merge with `legion review-read diff` and `legion review-read diff %s`, then %s; this completion changed nothing",
+			f.Number, f.Head, f.Replaced, again)
 	} else {
 		next = fmt.Sprintf("Pull request #%d stands at head %s now. Read what the merge changed with `git show --remerge-diff %s`, do the phase's work at head %s, then %s; this completion changed nothing",
 			f.Number, f.Head, f.Landed, f.Head, again)

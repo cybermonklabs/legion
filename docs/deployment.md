@@ -1283,34 +1283,21 @@ then `jj -R <clone> --ignore-working-copy config set --repo git.abandon-unreacha
 A directory there without `.jj` is removed and cloned again; one without `.git` is not a store.
 Boot rewrites every store's credential helper to `legion git-credential`.
 
-The reviewer works in no issue workspace. At every reviewer launch the daemon makes, or brings to
-the head, a clone of the issue's repository that is the reviewer's own, at
-`<state_dir>/reviews/<owner>/<repo>/<issue, lowercased>`, and the reviewer's pane starts there
-(`workspace.ProvisionReviewClone`, `workspace.ReviewLocation`). It is a partial clone of the
-issue's shared clone over that clone's `file://` URL:
-`git clone --no-checkout --filter=blob:none --upload-pack='git -c uploadpack.allowFilter=true upload-pack'`,
-with that upload-pack recorded as the clone's own `remote.origin.uploadpack`. Over `file://` git
-copies each object it reads through `upload-pack` and checks it against its name, so the review
-clone shares no object file with the shared clone, which every other role writes; a clone from a
-plain path would hard-link the object files and ignore `--filter`. The review clone holds the
-shared clone's commits and trees, and only the blobs the review reads, which git fetches from the
-shared clone at the first read. The head is the head of the issue's pull request that the daemon
-records; a head the shared clone lacks is fetched from GitHub straight into a clone made for it,
-with the implement App's read token, and never through the shared clone's configuration. Where the
-daemon records no pull request, the head is the issue's branch as the shared clone last fetched it,
-or else the default branch. The launch is refused, naming both commits, where `git rev-parse HEAD`
-in the clone is not that head. Every git command the reviewer runs reads no global or system
-configuration, runs with `core.fsmonitor` off and `core.hooksPath=/dev/null`, and a diff, log,
-show, format-patch, whatchanged, blame, annotate or `reflog show` runs with `--no-ext-diff
---no-textconv`; a command that names `--ext-diff` or `--textconv`, a `range-diff` and a
-`format-patch --range-diff` are refused (`workspace/reviewgit.go`, the shim at
-`<state_dir>/review-git/bin/git`). The clone goes with the issue's workspace when that is removed.
+The reviewer's pane starts in the existing issue workspace.
+It does not make a second clone or move the workspace's checkout.
+The daemon takes the pull request's base tip from the same GitHub response that confirms its recorded head.
+Before it starts the reviewer, the daemon fills missing commits in the issue's object store with the existing read credential.
+The fetch does not change shared refs, the index or the working tree.
 
-A reviewer's pane outlives its round, and nothing moves its clone while the pane runs. So before
-the daemon sends a reviewer a task, or publishes it a merge forward's hold or landed message, it
-reads the pull request's head again. Where that head is not the one the pane's launch was given,
-the pane is started again on its session first (`supervise.ReviewHeadMoved`), and that launch
-brings the clone to the head as above. The claim's row keeps the head each launch was given
+The reviewer uses `legion review-read file <path>` and `legion review-read diff` for evidence.
+The commands verify the Git objects they read.
+They do not load workspace Git configuration or run its programs.
+The working copy provides context only.
+A failed verified read reports its reason and does not fall back to the working copy.
+
+Before the daemon sends a review task or a merge-forward message, it compares the recorded head with the head the current reviewer process received.
+If the head moved, the daemon starts a new process in the same session before sending the message.
+The claim's row keeps the head each launch was given
 (`claims.review_launch_head`), so a daemon that restarts goes on sending a live reviewer its tasks
 in the pane it found while the head has not moved; only a pane an earlier release launched, whose
 row records no head, is started again at its next task. The task or message goes to the new pane

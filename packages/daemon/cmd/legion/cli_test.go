@@ -75,6 +75,7 @@ var legionCommands = [][]string{
 	{"probe-boot"},
 	{"controller"}, {"controller", "start"},
 	{"intake"}, {"intake", "replay"}, {"intake", "discard"},
+	{"review-read"}, {"review-read", "file"}, {"review-read", "diff"},
 }
 
 // legionHidden is every command only a program runs — a pod's, a pane's, git's or an image

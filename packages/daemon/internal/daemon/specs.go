@@ -149,18 +149,9 @@ type specs struct {
 	// workflow, whose launches work no repository.
 	hostWorkspaces  bool
 	ensureWorkspace func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
-	// ensureReviewClone makes the reviewer's own clone of an issue on the daemon's host, or brings
-	// the one there to head, at every reviewer launch (outbox.ensureReviewClone, through the
-	// workflow), once ensureWorkspace has made sure of the shared clone it is cloned from: the
-	// directory a tmux reviewer works in (reviewerGit). nil for a daemon with no workflow, whose
-	// launches work no repository.
-	ensureReviewClone func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch, head string) error
-	// reviewHead is the head of an issue's pull request as the store records it at the launch, ""
-	// for an issue it records none for (workflowRuntime.reviewHead): the commit a reviewer's launch
-	// is given to review (runtime.SpawnSpec.ReviewHead), at which its own clone stands or its
-	// start is refused (workspace.ProvisionReviewClone), on the daemon's host (ensureReviewClone)
-	// and in a pod's role-init alike. nil for a daemon with no workflow.
-	reviewHead func(ctx context.Context, issue string) (string, error)
+	prepareReview   func(ctx context.Context, issue string, repo ghrepo.Repository, base, head string) (string, error)
+	// reviewCommits binds the recorded head and the forge's base tip to one launch.
+	reviewCommits func(ctx context.Context, issue string) (head, base string, err error)
 }
 
 // rolePromptPath is where a claim's role prompt is kept for every launch of it.
@@ -266,23 +257,23 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		spec.Repository, spec.DefaultBranch, corrected = read.Repo, read.DefaultBranch, read.Corrected
 	}
 	spec.IssueTrailer = s.issueTrailer(spec.Repository, c.Issue)
-	if c.Role == claim.RoleReviewer && s.reviewHead != nil && !spec.Repository.IsZero() {
-		if spec.ReviewHead, err = s.reviewHead(ctx, c.Issue); err != nil {
-			return runtime.SpawnSpec{}, fmt.Errorf("the head %s reviews: %w", c.Token, err)
+	if c.Role == claim.RoleReviewer && s.reviewCommits != nil && !spec.Repository.IsZero() {
+		spec.ReviewHead, spec.ReviewBase, err = s.reviewCommits(ctx, c.Issue)
+		if err != nil {
+			return runtime.SpawnSpec{}, fmt.Errorf("the commits %s reviews: %w", c.Token, err)
 		}
 	}
 	// Every launch, not only a claim's first: a claim resumed, relaunched or recovered on this host
 	// may have no workspace here — its issue ran in another runtime's pods before, or its tree's
 	// linger removed it — and a pane cannot start without one. Provisioning checks out the issue's
-	// branch legion/<KEY> when GitHub has it, so whatever the claim pushed is there. A reviewer
-	// works in a clone of its own, made from that workspace's shared clone (reviewerGit).
+	// branch legion/<KEY> when GitHub has it, so whatever the claim pushed is there.
 	var reviewerEnv map[string]string
 	if s.hostWorkspaces && s.ensureWorkspace != nil && !spec.Repository.IsZero() {
 		if err := s.ensureWorkspace(ctx, c.Issue, spec.Repository, spec.DefaultBranch); err != nil {
 			return runtime.SpawnSpec{}, fmt.Errorf("the workspace of %s: %w", c.Token, err)
 		}
 		if c.Role == claim.RoleReviewer {
-			if reviewerEnv, err = s.reviewerGit(ctx, c, spec.Repository, spec.DefaultBranch, spec.ReviewHead); err != nil {
+			if reviewerEnv, err = s.reviewerEnvironment(ctx, c, spec); err != nil {
 				return runtime.SpawnSpec{}, err
 			}
 		}
@@ -349,48 +340,57 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	return spec, nil
 }
 
-// reviewerGit is a tmux reviewer's own clone and git (workspace/reviewgit.go): its clone of the
-// issue's repository, made or brought to the head the launch gives it (ensureReviewClone), at the
-// directory the tmux runtime starts its pane in (workspace.ReviewLocation), and the environment
-// its git runs under. That is the shim InstallReviewGit writes at each reviewer launch, first on a
-// PATH that is otherwise the daemon's own — the PATH every pane inherits, which the runtime then
-// puts its launcher directory in front of, so the launcher's git wrapper hands each command on to
-// the shim — no global or system configuration, and the GIT_CONFIG pairs every pod's role carries
-// (sandbox.GitConfigPairs), then the fsmonitor off and the hooks at /dev/null
-// (workspace.ReviewGitConfig), which git reads last and so takes. The pod's pairs are there for
-// `legion gh`, which hands the git gh runs only a caller's pairs that are one of those
-// (cmd/legion's ghChildGitConfig): they hold that git's fsmonitor off and its hooks at /dev/null
-// too. A pod's reviewer is told its own by the Sandbox runtime (mainEnvironment), which refuses
-// these names in a spec.
-func (s specs) reviewerGit(ctx context.Context, c supervise.Claim, repo ghrepo.Repository, defaultBranch, head string) (map[string]string, error) {
-	if s.ensureReviewClone != nil {
-		if err := s.ensureReviewClone(ctx, c.Issue, repo, defaultBranch, head); err != nil {
-			return nil, fmt.Errorf("the review clone of %s: %w", c.Token, err)
+// reviewerEnvironment keeps the reviewer's read-only Git shim and adds the
+// verified reader's launch inputs. It does not create a checkout.
+func (s specs) reviewerEnvironment(ctx context.Context, c supervise.Claim, spec runtime.SpawnSpec) (map[string]string, error) {
+	var executable string
+	if s.prepareReview != nil && spec.ReviewHead != "" {
+		git, err := s.prepareReview(ctx, c.Issue, spec.Repository, spec.ReviewBase, spec.ReviewHead)
+		if err != nil {
+			return nil, fmt.Errorf("prepare review of %s: %w", c.Token, err)
 		}
+		executable = git
 	}
 	git, err := workspace.InstallReviewGit(workspace.ReviewGitDir(s.stateDir))
 	if err != nil {
 		return nil, fmt.Errorf("the reviewer's git of %s: %w", c.Token, err)
 	}
-	return git.Env(os.Getenv("PATH"), sandbox.GitConfigPairs()), nil
+	env := git.Env(os.Getenv("PATH"), sandbox.GitConfigPairs())
+	env[workspace.ReviewHeadEnv] = spec.ReviewHead
+	env[workspace.ReviewBaseEnv] = spec.ReviewBase
+	env[workspace.ReviewGitExecEnv] = executable
+	return env, nil
 }
 
-// reviewHead is specs.reviewHead: the head of issue's pull request as the store records it now
-// (record.PullRequest's HeadSHA), "" where it records no pull request of the issue, read in a
-// read-only transaction of its own at each reviewer launch, as owningArchitect reads.
-func (w *workflowRuntime) reviewHead(ctx context.Context, issue string) (string, error) {
-	var head string
-	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		pr, err := w.records.PullRequest(ctx, tx, issue)
-		if err != nil || pr == nil {
-			return err
-		}
-		head = pr.HeadSHA
-		return nil
-	}); err != nil {
-		return "", fmt.Errorf("read the pull request head of %s: %w", issue, err)
+func (w *workflowRuntime) recordedReviewPR(ctx context.Context, issue string) (*record.PullRequest, error) {
+	var pr *record.PullRequest
+	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		pr, err = w.records.PullRequest(ctx, tx, issue)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the pull request of %s: %w", issue, err)
 	}
-	return head, nil
+	return pr, nil
+}
+
+// reviewHead reads the local record to fence delivery. It does not call GitHub.
+func (w *workflowRuntime) reviewHead(ctx context.Context, issue string) (string, error) {
+	pr, err := w.recordedReviewPR(ctx, issue)
+	if err != nil || pr == nil {
+		return "", err
+	}
+	return pr.HeadSHA, nil
+}
+
+func (w *workflowRuntime) reviewCommits(ctx context.Context, issue string) (head, base string, err error) {
+	pr, err := w.recordedReviewPR(ctx, issue)
+	if err != nil || pr == nil {
+		return "", "", err
+	}
+	base, err = w.readReviewBase(ctx, *pr)
+	return pr.HeadSHA, base, err
 }
 
 // roleIdentities is the table of every role's identity a launch of c carries

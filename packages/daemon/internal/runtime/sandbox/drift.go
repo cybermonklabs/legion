@@ -520,6 +520,11 @@ func (r *Runtime) drift(name, podUID string, roles []claim.Role, of string) (run
 			drifted = drifted.Union(runtime.DriftReason{Kind: facet.kind, Text: facet.moved.String()})
 		}
 	}
+	if slices.Contains(roles, claim.RoleReviewer) {
+		if reason := r.reviewerImageDrift(pod); reason.Kind != "" {
+			drifted = append(drifted, reason)
+		}
+	}
 	if reason, below := r.floorDrift(annotations); below {
 		drifted = append(drifted, reason)
 	}
@@ -551,9 +556,10 @@ func (r *Runtime) floorDrift(annotations map[string]string) (runtime.DriftReason
 // the pod's uid, where the reading names one; Recorded is the value as the template holds it, and
 // Present whether the template holds one at all.
 type PodContract struct {
-	Pod      string
-	Recorded string
-	Present  bool
+	Pod         string
+	Recorded    string
+	Present     bool
+	ReviewImage runtime.DriftReason
 }
 
 // Below is the floor's reason for pod, whose template records its maker's contract, and whether

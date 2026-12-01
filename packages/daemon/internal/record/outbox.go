@@ -2910,7 +2910,7 @@ func (p MergeForwardMessage) Message(issue, repo string) string {
 		}
 		return fmt.Sprintf("%s: %s at head %s conflicts with its base branch %s, and a second read of GitHub confirmed it."+
 			" The issue stays in %s. %s"+
-			" Merge %s forward in the issue workspace, $LEGION_WORKSPACE. Every role of the issue but the reviewer, which reads from a clone of its own, shares that one workspace."+
+			" Merge %s forward in the shared issue workspace, $LEGION_WORKSPACE."+
 			" Merge as skill://legion-worker/references/conflicts-and-rewrites.md says, and push the issue branch."+
 			" Write no handoff and make no completion for this forward merge.%s",
 			issue, pull, p.Head, p.Base, p.Phase, mergeForwardReason(p.Why, p.Base), p.Base, own)
@@ -2921,9 +2921,8 @@ func (p MergeForwardMessage) Message(issue, repo string) string {
 		case claim.RoleMerger:
 			merger = " Do not merge the pull request, and do not put it in the merge queue."
 		case claim.RoleReviewer:
-			where = fmt.Sprintf(" The implementer is asked to merge %s forward in the issue workspace."+
-				" Your $LEGION_WORKSPACE is your own clone of the issue, not that workspace, and the merge does not change it."+
-				" Before the daemon tells you the new head, it starts your process again in a clone at that head.", p.Base)
+			where = fmt.Sprintf(" The implementer is asked to merge %s forward in the shared issue workspace."+
+				" The daemon relaunches your process with the new review head before it sends the next task.", p.Base)
 			stop = " Stop your review now."
 			keep = " Your session is kept. The relaunch at the new head ends this process and the jobs of your turn."
 		}
@@ -2980,6 +2979,9 @@ func (p MergeForwardMessage) tells() claim.Role {
 // for the files the base brought in; for any other new head, `git diff` from the old head to the
 // new, whose diff holds the base's own changes too.
 func (p MergeForwardMessage) readMerge() string {
+	if p.Role == claim.RoleReviewer || p.Step == MergeForwardReview {
+		return fmt.Sprintf("run `legion review-read diff %s` after the relaunch at %s, and read the full pull request with `legion review-read diff` to check the merge resolution.", p.Head, p.Landed)
+	}
 	return fmt.Sprintf("for a merge of the base, `git show --remerge-diff %s` shows how the merge resolved the conflict,"+
 		" and `git diff --stat %s^1 %s` lists the files the base brought in; for any other new head, run `git diff %s %s`.",
 		p.Landed, p.Landed, p.Landed, p.Head, p.Landed)

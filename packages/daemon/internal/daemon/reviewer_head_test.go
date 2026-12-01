@@ -73,12 +73,15 @@ func TestALiveTmuxReviewersNextRoundIsReadInACloneAtTheNewHead(t *testing.T) {
 		},
 		hostWorkspaces:  true,
 		ensureWorkspace: func(context.Context, string, ghrepo.Repository, string) error { return nil },
-		reviewHead:      recorded.read,
-		ensureReviewClone: func(_ context.Context, _ string, _ ghrepo.Repository, _, at string) error {
+		reviewCommits: func(ctx context.Context, issue string) (string, string, error) {
+			head, err := recorded.read(ctx, issue)
+			return head, "", err
+		},
+		prepareReview: func(_ context.Context, _ string, _ ghrepo.Repository, _, at string) (string, error) {
 			mu.Lock()
 			defer mu.Unlock()
 			clones = append(clones, at)
-			return nil
+			return "/usr/bin/git", nil
 		},
 	}
 

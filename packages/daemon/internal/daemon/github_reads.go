@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
 // logReadFailure logs err, a GitHub read of the per-issue read that failed, at error level with
@@ -85,6 +86,7 @@ type githubPullRequest struct {
 	Body    string `json:"body"`
 	Base    struct {
 		Ref string `json:"ref"`
+		SHA string `json:"sha"`
 	} `json:"base"`
 	Head struct {
 		Ref string `json:"ref"`
@@ -191,6 +193,21 @@ func (w *workflowRuntime) readPullRequest(ctx context.Context, pr record.PullReq
 		return githubrest.Client{}, githubPullRequest{}, err
 	}
 	return github, pull, nil
+}
+
+// readReviewBase binds a forge base tip to the head already recorded for launch.
+func (w *workflowRuntime) readReviewBase(ctx context.Context, pr record.PullRequest) (string, error) {
+	_, pull, err := w.readPullRequest(ctx, pr)
+	if err != nil {
+		return "", err
+	}
+	if pull.Number != pr.Number || pull.Head.SHA != pr.HeadSHA || !reviewround.IsHead(pr.HeadSHA) {
+		return "", fmt.Errorf("pull request #%d no longer answers the recorded review head %q", pr.Number, pr.HeadSHA)
+	}
+	if !reviewround.IsHead(pull.Base.SHA) {
+		return "", fmt.Errorf("pull request #%d has no full base commit ID", pr.Number)
+	}
+	return pull.Base.SHA, nil
 }
 
 // etagBytes bounds the answer bodies the runtime keeps for its conditional reads (etags): about a

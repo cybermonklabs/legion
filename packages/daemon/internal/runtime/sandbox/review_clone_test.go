@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,11 +25,15 @@ func TestAReviewersLaunchIntoAPodBelowTheFloorWaitsForItsRound(t *testing.T) {
 	contracts := Contracts{Daemon: 240, Floor: 230, FirstFloor: 219}
 	for _, tc := range []struct {
 		recorded string
+		oldImage bool
 		refused  bool
-	}{{"225", true}, {"230", false}} {
-		t.Run("recorded at "+tc.recorded, func(t *testing.T) {
+	}{{"225", false, true}, {"230", false, false}, {"230", true, true}} {
+		t.Run(fmt.Sprintf("contract %s, old image %t", tc.recorded, tc.oldImage), func(t *testing.T) {
 			t.Parallel()
 			g, r2, loc := recordedAt(t, tc.recorded, contracts)
+			if tc.oldImage {
+				r2.image = nextImage
+			}
 			g.clearActions()
 			g.launcher(otherToken)
 			reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
@@ -42,11 +47,6 @@ func TestAReviewersLaunchIntoAPodBelowTheFloorWaitsForItsRound(t *testing.T) {
 			var refusal *runtime.AwaitingPodRound
 			if !errors.As(err, &refusal) || refusal.Pod.Sandbox.PodUID != loc.Sandbox.PodUID || refusal.Pod.Claim != otherToken {
 				t.Fatalf("the reviewer's launch into a pod recorded at %s = %v, want a runtime.AwaitingPodRound naming the reviewer in pod %s", tc.recorded, err, loc.Sandbox.PodUID)
-			}
-			for _, want := range []string{"contract floor", "contract 225, below the floor 230", "its update round replaces it"} {
-				if !strings.Contains(err.Error(), want) {
-					t.Errorf("the refusal %q does not say %q", err, want)
-				}
 			}
 			if writes := g.writes(); len(writes) > 0 {
 				t.Errorf("the refused launch wrote %+v, want nothing of the pod touched", writes)
@@ -70,7 +70,7 @@ func TestAReviewersLaunchIntoAPodBelowTheFloorWaitsForItsRound(t *testing.T) {
 // every role's git reads, the fsmonitor off and the hooks at /dev/null, which git takes since it
 // reads them last. Every other role works in the issue's workspace and is told none of it, and a
 // spec that names any of these is refused, as it is for every name the runtime sets.
-func TestAPodReviewerIsToldItsOwnCloneAndGit(t *testing.T) {
+func TestAPodReviewerUsesTheIssueWorkspace(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
@@ -80,18 +80,20 @@ func TestAPodReviewerIsToldItsOwnCloneAndGit(t *testing.T) {
 	reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
 	reviewer.DefaultBranch = "release/v7"
 	reviewer.ReviewHead = head
+	reviewer.ReviewBase = "1123456789abcdef0123456789abcdef01234567"
 	env := map[string]string{}
 	for _, entry := range r.mainEnvironment(launchOf(t, r, reviewer)) {
 		env[entry.Name] = entry.Value
 	}
-	review, err := workspace.ReviewLocation(TreeRoot, reviewer.Repository, reviewer.Issue)
+	review, err := WorkspaceDir(reviewer.Repository, reviewer.Issue)
 	if err != nil {
 		t.Fatal(err)
 	}
 	pairs := slices.Concat(gitConfigPairs, [][2]string{{"core.fsmonitor", "false"}, {"core.hooksPath", "/dev/null"}})
 	want := map[string]string{
 		"LEGION_WORKSPACE": review, "LEGION_DEFAULT_BRANCH": "release/v7", workspace.ReviewHeadEnv: head,
-		"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_COUNT": strconv.Itoa(len(pairs)),
+		workspace.ReviewBaseEnv: reviewer.ReviewBase,
+		"GIT_CONFIG_GLOBAL":     "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_COUNT": strconv.Itoa(len(pairs)),
 	}
 	for i, pair := range pairs {
 		want["GIT_CONFIG_KEY_"+strconv.Itoa(i)], want["GIT_CONFIG_VALUE_"+strconv.Itoa(i)] = pair[0], pair[1]

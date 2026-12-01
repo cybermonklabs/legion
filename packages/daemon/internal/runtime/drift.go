@@ -38,6 +38,7 @@ const (
 	DriftGhRepositoryDir        DriftKind = "gh_repository_dir"
 	DriftGhNoPairs              DriftKind = "gh_no_pairs"
 	DriftFloor                  DriftKind = "floor"
+	DriftReviewerImage          DriftKind = "reviewer_image"
 	DriftRepository             DriftKind = "repository"
 )
 
@@ -104,6 +105,8 @@ var driftDeclarations = []DriftDeclaration{
 		"renames file whose pushes failed with 403."},
 	{DriftFloor, false, "A pod made by a daemon below the floor runs a launcher, a shim, a " +
 		"workspace-init, a gh wrapper or an Oh My Pi this daemon can no longer serve."},
+	{DriftReviewerImage, false, "A reviewer needs the verified reader in the configured worker image. " +
+		"Other roles can keep working in the old pod until its round replaces it."},
 	{DriftRepository, false, "A pod clones the repository it was built from into the issue's " +
 		"workspace once, and holds that repository's owner's gh directories and token for its whole " +
 		"life, so no role can move the work onto the repository the issue's record has moved to in " +

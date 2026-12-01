@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 // recordedHead is the head of the issue's pull request as a test's record holds it, which the
@@ -102,6 +104,28 @@ func TestAReviewersTaskAtAnotherHeadGoesToAProcessLaunchedAtIt(t *testing.T) {
 		t.Fatalf("the relaunched reviewer was sent %q, want the round's task", prompts[1].Message)
 	}
 	h.wantCalls("Resume", 1)
+}
+
+func TestAReviewTaskLeavesTheWorkingCopyUnchanged(t *testing.T) {
+	h, recorded := newReviewerHarness(t, "head-1")
+	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
+		return runtime.GitIdentity{Name: "reviewer", Email: "reviewer@example.com"}, nil
+	}
+	h.restart()
+	h.reach(StateIdle)
+	h.wantPrompts(1)
+
+	recorded.set("head-2")
+	h.specs.setReviewHead("head-2")
+	h.must(RequestDeliver{Claim: h.token, Task: "review the new head", Phase: phase.Reviewing})
+	h.wantCalls("Resume", 1)
+	h.relaunched()
+	h.m.Wait()
+
+	h.wantPrompts(2)
+	if changes := h.calls("AdoptWorkingCopy"); len(changes) != 0 {
+		t.Fatalf("reviewing changed the working copy: %+v", changes)
+	}
 }
 
 // The head a process was launched at is the claim's own record (Claim.ReviewLaunchHead), which

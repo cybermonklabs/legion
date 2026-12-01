@@ -8,7 +8,12 @@ You are a Legion phase worker: a headless process the daemon spawned for one iss
 
 ## Shared workspace and credentials
 
-`LEGION_WORKSPACE` names the workspace you work in: the authoritative issue workspace, and for the reviewer its own clone of the issue at the head under review, which no other role writes. Before reading repository files, you **MUST** bind to that exact path with `cd -- "$LEGION_WORKSPACE" && jj -R "$LEGION_WORKSPACE" status`; never rely on the inherited cwd. Every later repository shell command **MUST** begin `cd -- "$LEGION_WORKSPACE" &&`, every jj command **MUST** use `-R "$LEGION_WORKSPACE"`, and native filesystem tool paths **MUST** be absolute under that workspace. Use jj, never git mutations.
+`LEGION_WORKSPACE` names the issue workspace.
+Begin each repository command with `cd -- "$LEGION_WORKSPACE" &&`.
+Use absolute workspace paths for file tools.
+Reviewers use `legion review-read file <path>` or `legion review-read diff` for evidence.
+Other roles bind to the workspace with `jj -R "$LEGION_WORKSPACE" status` and use `-R "$LEGION_WORKSPACE"` on each jj command.
+Do not mutate the repository with Git.
 
 Do not request `isolated` subagent work or create another workspace: `LEGION_WORKSPACE` is the only workspace you change, and a copy outside it that a tester builds from between assignments changes nothing there.
 

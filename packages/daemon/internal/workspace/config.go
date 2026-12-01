@@ -1106,9 +1106,7 @@ func replaceCloneConfig(ctx context.Context, run Runner, cloneDir string, pairs 
 // a fetch; the worker image's /etc/gitconfig (packages/daemon/docker/worker.Dockerfile), for
 // provisioning's git, whose runner removes the role's pairs (execRunner.Run); the shared clone's
 // own configuration (configurePackWindows), for the shared public leak check's git; the
-// isolatedGit command prefix, which reads no system file (isolatedGitConfig); and the GIT_CONFIG
-// pairs of the reviewer's own clone's provisioning (reviewProvisionEnv), whose git reads no system
-// file either, and whose fetch from origin takes isolatedGit (fetchFromOrigin).
+// isolatedGit command prefix and the verified review reader; neither reads the system file.
 // The Dockerfile cannot read this list, so it writes the four values out twice: its `git config
 // --system` writes, and the smoke list its build holds /etc/gitconfig to. What holds both copies to
 // this list in CI is TestTheWorkerImageWritesPackWindowConfig (sharedclone_test.go), which reads

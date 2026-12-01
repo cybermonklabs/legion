@@ -3,6 +3,9 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,30 +17,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// Under a runtime that leaves workspaces to the daemon's host (tmux), a reviewer's launch makes
-// sure of the issue's workspace and then of the reviewer's own clone (ensureReviewClone) at the
-// head of the issue's pull request the daemon records (reviewHead), and is told its git
-// (workspace/reviewgit.go): the shim InstallReviewGit writes first on its PATH, no global or
-// system configuration, and the pod's own git pairs followed by the fsmonitor off and the hooks at
-// /dev/null, after the role's git identity. Another role's launch is told none of it, makes no
-// review clone and reads no head; a launch whose head cannot be read or whose review clone cannot
-// be made is refused, naming the claim; and under a runtime that provisions its own (a Sandbox
-// pod), which refuses PATH and the GIT_CONFIG names in a spec, nothing of it is asked of the host
-// or told the spec but the head, which the spec carries to the pod's reviewer
-// (runtime.SpawnSpec.ReviewHead).
-func TestAHostReviewerWorksInACloneOfItsOwnWithItsOwnGit(t *testing.T) {
+func TestHostReviewerPreparesObjectsInTheExistingWorkspace(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
 		t.Fatalf("compose the shipped prompts: %v", err)
 	}
 	const head = "0123456789abcdef0123456789abcdef01234567"
+	const base = "1123456789abcdef0123456789abcdef01234567"
 	var ensured, headsRead []string
 	var refuse, refuseHead error
 	repo := ghrepo.MustParse("acme/widgets")
@@ -54,13 +48,13 @@ func TestAHostReviewerWorksInACloneOfItsOwnWithItsOwnGit(t *testing.T) {
 			ensured = append(ensured, "workspace "+issue+" "+repo.String()+"@"+defaultBranch)
 			return nil
 		},
-		reviewHead: func(_ context.Context, issue string) (string, error) {
+		reviewCommits: func(_ context.Context, issue string) (string, string, error) {
 			headsRead = append(headsRead, issue)
-			return head, refuseHead
+			return head, base, refuseHead
 		},
-		ensureReviewClone: func(_ context.Context, issue string, repo ghrepo.Repository, defaultBranch, at string) error {
-			ensured = append(ensured, "review clone "+issue+" "+repo.String()+"@"+defaultBranch+" at "+at)
-			return refuse
+		prepareReview: func(_ context.Context, issue string, repo ghrepo.Repository, base, at string) (string, error) {
+			ensured = append(ensured, "review objects "+issue+" "+repo.String()+" "+base+".."+at)
+			return "/usr/bin/git", refuse
 		},
 	}
 	launch := func(role claim.Role) (runtime.SpawnSpec, error) {
@@ -76,7 +70,7 @@ func TestAHostReviewerWorksInACloneOfItsOwnWithItsOwnGit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SpawnSpec of the reviewer: %v", err)
 	}
-	if want := []string{"workspace S1-2 acme/widgets@release/v7.1", "review clone S1-2 acme/widgets@release/v7.1 at " + head}; !slices.Equal(ensured, want) {
+	if want := []string{"workspace S1-2 acme/widgets@release/v7.1", "review objects S1-2 acme/widgets " + base + ".." + head}; !slices.Equal(ensured, want) {
 		t.Errorf("the reviewer's launch ensured %q, want %q", ensured, want)
 	}
 	if spec.ReviewHead != head || !slices.Equal(headsRead, []string{"S1-2"}) {
@@ -120,13 +114,13 @@ func TestAHostReviewerWorksInACloneOfItsOwnWithItsOwnGit(t *testing.T) {
 		}
 	}
 
-	refuse = errors.New("the shared clone records no branch")
+	refuse = errors.New("the recorded commit is unavailable")
 	reviewer, err := claim.NewToken("s1", "S1-2", claim.RoleReviewer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := launch(claim.RoleReviewer); err == nil || !strings.Contains(err.Error(), "the review clone of "+string(reviewer)) || !strings.Contains(err.Error(), "records no branch") {
-		t.Errorf("SpawnSpec with a review clone that failed = %v, want the refusal naming the claim", err)
+	if _, err := launch(claim.RoleReviewer); !errors.Is(err, refuse) || !strings.Contains(err.Error(), string(reviewer)) {
+		t.Errorf("SpawnSpec with an unavailable commit = %v, want the refusal naming the claim", err)
 	}
 	refuse, refuseHead = nil, errors.New("the store did not answer")
 	if _, err := launch(claim.RoleReviewer); err == nil || !strings.Contains(err.Error(), string(reviewer)) || !strings.Contains(err.Error(), "the store did not answer") {
@@ -142,8 +136,8 @@ func TestAHostReviewerWorksInACloneOfItsOwnWithItsOwnGit(t *testing.T) {
 	if len(ensured) != 0 {
 		t.Errorf("a pod reviewer's launch ensured %q on the host, want nothing", ensured)
 	}
-	if spec.ReviewHead != head {
-		t.Errorf("a pod reviewer's spec names head %q, want %s, which its role-init checks its own clone out at", spec.ReviewHead, head)
+	if spec.ReviewHead != head || spec.ReviewBase != base {
+		t.Errorf("pod review commits = %s..%s, want %s..%s", spec.ReviewBase, spec.ReviewHead, base, head)
 	}
 	for name := range spec.Env {
 		if name == "PATH" || strings.HasPrefix(name, "GIT_CONFIG_") {
@@ -165,5 +159,35 @@ func TestAReviewersHeadIsThePullRequestHeadTheStoreRecords(t *testing.T) {
 	seedCapture(t, pool, phase.Reviewing, "in_progress")
 	if head, err := w.reviewHead(context.Background(), "CAPTURE-1"); err != nil || head != "code" {
 		t.Fatalf("the head of CAPTURE-1 = %q, %v; want its pull request's recorded head code", head, err)
+	}
+}
+
+func TestReviewerUsesTheBaseFromTheMatchingPullRequest(t *testing.T) {
+	t.Parallel()
+	const head = "0123456789abcdef0123456789abcdef01234567"
+	const base = "1123456789abcdef0123456789abcdef01234567"
+	for _, tc := range []struct {
+		name, remoteHead, remoteBase, want string
+	}{
+		{"matched", head, base, base},
+		{"moved", base, head, ""},
+		{"missing base", head, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/repos/acme/widgets/pulls/42" {
+					http.NotFound(w, r)
+					return
+				}
+				fmt.Fprintf(w, `{"number":42,"head":{"sha":%q},"base":{"sha":%q}}`, tc.remoteHead, tc.remoteBase)
+			}))
+			t.Cleanup(github.Close)
+			w := readRuntime(nil, github.URL, quietLogger())
+			pr := record.PullRequest{Issue: "LEGION-1", Repo: "acme/widgets", Number: 42, HeadSHA: head}
+			got, err := w.readReviewBase(t.Context(), pr)
+			if got != tc.want || (err != nil) != (tc.want == "") {
+				t.Fatalf("review base = %q, %v; want %q, refusal=%v", got, err, tc.want, tc.want == "")
+			}
+		})
 	}
 }
