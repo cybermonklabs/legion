@@ -8,6 +8,7 @@
     "measure": false,
     "operator": false,
     "probe": false,
+    "stepdown": false,
     "webhook-listener": true
   },
   "session": false
