@@ -181,12 +181,12 @@ type pointerRule struct {
 // of them (spec requirement r-constraint-risk). Every write of this store holds each
 // relation it appends whose kind is here to its rule, in the write's own transaction, before it
 // appends anything (pointerCheck, from QueueWrite and QueueCaused), so no route keeps a type rule
-// of its own and a move through cybermonklabs/legion#4180's `/parent` meets the same one; the
-// pointer route reads the kinds it writes from here too (PointerKinds). A route keeps only what no
-// type rule says: api's pointerEnd answers a constraint of another issue as no far end of this
-// one, a 404, and a write that asserts a prevented_by takes the owner lock (store.LockOwner) of its
-// check's document before it reads a node (api's lockReasoningOwners). A kind that is not here is
-// let through to any node.
+// of its own and a move of a node's parent (PATCH /api/v1/issues/{key}/nodes/{id}) meets the
+// same one; the pointer route reads the kinds it writes from here too (PointerKinds). A route
+// keeps only what no type rule says: api's pointerEnd answers a constraint of another issue as
+// no far end of this one, a 404, and a write that asserts a prevented_by takes the owner lock
+// (store.LockOwner) of its check's document before it reads a node (api's lockReasoningOwners). A
+// kind that is not here is let through to any node.
 //
 // The table rules the types, the place of a triggered_by's far end in the order lenses were
 // invoked, and the project and the document of a risk's prevented_by: a check of any issue of the
@@ -531,9 +531,9 @@ func placesUnderAuthorOnly(kind, toKind, toID string) bool {
 // the type rule of the pointer's kind holds the move as it holds any other write, so a lens's
 // has_kind moves from one kind to another and stays one, and a pre-mortem's is refused with
 // ErrLensKindKept whatever hangs under it. A part_of is refused: a node moves to another parent
-// through cybermonklabs/legion#4180's `/parent`. That both far ends exist, are not gone and may be
-// seen by the caller is the route's to check before it calls this (pointerRules). api's
-// writeReasoningPointer is the one writer of the move.
+// through PATCH /api/v1/issues/{key}/nodes/{id} with a parent. That both far ends exist, are not
+// gone and may be seen by the caller is the route's to check before it calls this (pointerRules).
+// api's writeReasoningPointer is the one writer of the move.
 func PlanRetarget(ctx context.Context, tx pgx.Tx, pointer Tuple, toKind, toID string) ([]Tuple, error) {
 	if pointer.Kind == TuplePartOf {
 		return nil, errors.New("a part_of tuple is the node's place, which its parent route moves: it is never retargeted")
