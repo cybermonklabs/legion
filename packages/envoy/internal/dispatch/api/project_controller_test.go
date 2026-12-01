@@ -113,18 +113,18 @@ type controllerP0Case struct {
 	parent    *string
 }
 
-func (rig *controllerAPIRig) p0Cases(t *testing.T, parent string) []controllerP0Case {
+func (rig *controllerAPIRig) p0Cases(t *testing.T, parent, createTitleSuffix string) []controllerP0Case {
 	t.Helper()
 	const project = brokerTestProject
 	parented := rig.issue(t, project, "Preexisting child with priority two", map[string]any{"priority": 2, "parent": parent})
 	explicit := rig.issue(t, project, "Independent priority two issue", map[string]any{"priority": 2})
 	movable := rig.issue(t, project, "Independent unprioritized issue", nil)
 	return []controllerP0Case{
-		{name: "explicit-create", body: controllerIssueBody(project, "Issue filed explicitly at zero", map[string]any{"priority": 0}), own: new(0)},
+		{name: "explicit-create", body: controllerIssueBody(project, "Issue filed explicitly at zero"+createTitleSuffix, map[string]any{"priority": 0}), own: new(0)},
 		{name: "explicit-patch", key: explicit.Key, body: map[string]any{"priority": 0}, own: new(0)},
 		{name: "clear", key: parented.Key, body: map[string]any{"priority": nil}, parent: &parent},
 		{name: "move", key: movable.Key, body: map[string]any{"parent": parent}, parent: &parent},
-		{name: "implicit-child", body: controllerIssueBody(project, "New child with no own priority", map[string]any{"parent": parent}), parent: &parent},
+		{name: "implicit-child", body: controllerIssueBody(project, "New child with no own priority"+createTitleSuffix, map[string]any{"parent": parent}), parent: &parent},
 	}
 }
 
@@ -181,23 +181,28 @@ func TestProjectControllerGrantsP0ToProvenSession(t *testing.T) {
 			})
 			// Do not stop at a missing publication route on the base. The five writes must
 			// each show their baseline scope refusal in the test output.
-			for _, c := range rig.p0Cases(t, parent.Key) {
-				t.Run(c.name, func(t *testing.T) {
-					method, path := c.request()
-					wantStatus, eventType := http.StatusOK, "issue.updated"
-					if method == http.MethodPost {
-						wantStatus, eventType = http.StatusCreated, "issue.created"
-					}
-					written := rig.send(t, token, method, path, c.body)
-					requireTaken(t, c.name+" by the proven controller", written, wantStatus)
-					issue := decodeBody[model.Issue](t, written)
-					if issue.Project != brokerTestProject || !intPointersEqual(issue.Priority, c.own) ||
-						!stringPointersEqual(issue.Parent, c.parent) || !isP0(issue.ResolvedPriority) {
-						t.Fatalf("issue after %s = %+v, want effective P0 in %s", c.name, issue, brokerTestProject)
-					}
-					requireControllerP0Event(t, rig, issue, eventType, brokerTestSession, "controller")
-				})
+			rig.requireAllowedP0Cases(t, rig.p0Cases(t, parent.Key, ""), token, brokerTestSession)
+		})
+	}
+}
+
+func (rig *controllerAPIRig) requireAllowedP0Cases(t *testing.T, cases []controllerP0Case, token, session string) {
+	t.Helper()
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			method, path := c.request()
+			wantStatus, eventType := http.StatusOK, "issue.updated"
+			if method == http.MethodPost {
+				wantStatus, eventType = http.StatusCreated, "issue.created"
 			}
+			written := rig.send(t, token, method, path, c.body)
+			requireTaken(t, c.name+" by the proven controller", written, wantStatus)
+			issue := decodeBody[model.Issue](t, written)
+			if issue.Project != brokerTestProject || !intPointersEqual(issue.Priority, c.own) ||
+				!stringPointersEqual(issue.Parent, c.parent) || !isP0(issue.ResolvedPriority) {
+				t.Fatalf("issue after %s = %+v, want effective P0 in %s", c.name, issue, brokerTestProject)
+			}
+			requireControllerP0Event(t, rig, issue, eventType, session, "controller")
 		})
 	}
 }
@@ -236,6 +241,7 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 	rig := newControllerAPIRig(t, testServerOptions{envoyURL: listener.server.URL, settle: time.Hour})
 	const project = brokerTestProject
 	const replacement = "replacement-controller-session"
+	const replacementRevision = 2
 	path := controllerAPIPath(project)
 	rig.saySession("controller", project, brokerTestSession)
 	rig.saySession("replacement", project, replacement)
@@ -300,6 +306,7 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 		t.Fatalf("publication event = %+v, quiet=%t, want a quiet project change to %s", event, quiet, brokerTestSession)
 	}
 
+	// P's daemon later makes this same revisioned publication to replace the controller.
 	for _, refused := range []struct {
 		name, token string
 	}{
@@ -310,15 +317,20 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 	} {
 		t.Run("publication/"+refused.name, func(t *testing.T) {
 			body := map[string]any{"session": replacement}
-			var answer *httptest.ResponseRecorder
+			var request *http.Request
 			if refused.token == "" {
 				body["actor"] = daemonSessionOf(project)
-				answer = bearerRequest(t, rig.handler, http.MethodPut, path, body)
+				request = brokerRequest(t, http.MethodPut, path, body, "Bearer agent-token", "")
 			} else {
-				answer = rig.send(t, refused.token, http.MethodPut, path, body)
+				request = rig.caller.presenting(t, http.MethodPut, path, refused.token, body)
 			}
+			request.Header.Set(projectControllerRevisionHeader, strconv.Itoa(replacementRevision))
+			answer := rig.serve(request)
 			requireRefused(t, answer, http.StatusForbidden, apicode.RoleHolderForbidden.V1Name())
 			requireControllerRecord(t, rig.readController(t, project), new(brokerTestSession), stored.WrittenAt)
+			if n := projectEvents(); n != 1 {
+				t.Errorf("after a refused publication, have %d controller change events, want 1", n)
+			}
 		})
 	}
 	missing := rig.send(t, "daemon-"+project, http.MethodPut, path, map[string]any{})
@@ -333,13 +345,23 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 	requireControllerRecord(t, rig.readController(t, project), new(brokerTestSession), stored.WrittenAt)
 
 	parent := rig.issue(t, project, "Parent already at zero", map[string]any{"priority": 0})
-	cases := rig.p0Cases(t, parent.Key)
-	for _, key := range []string{parent.Key, cases[1].key, cases[2].key, cases[3].key} {
+	publishRoles := func(key string) {
 		answer := rig.send(t, "daemon-"+project, http.MethodPut, "/api/v1/issues/"+key+"/role-holders", map[string]any{
 			"holders": []issueRoleHolder{{Role: "tester", Session: "phase-worker-session"}, {Role: "architect", Session: "architect-session"}},
 		})
 		requireTaken(t, "publish fixture issue roles", answer, http.StatusOK)
 	}
+	publishRoles(parent.Key)
+	makeCases := func(createTitleSuffix string) []controllerP0Case {
+		cases := rig.p0Cases(t, parent.Key, createTitleSuffix)
+		for _, c := range cases {
+			if c.key != "" {
+				publishRoles(c.key)
+			}
+		}
+		return cases
+	}
+	cases := makeCases("")
 
 	sendAs := func(token string) func(*testing.T, string, string, map[string]any) *httptest.ResponseRecorder {
 		return func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
@@ -374,7 +396,14 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 		rig.requireRefusedP0Cases(t, []controllerP0Case{{name: "implicit-child", body: body}}, sendAs("controller"))
 	})
 
-	afterReplace := rig.publishRevision(t, project, new(replacement), 2)
+	// The refusals left these exact targets clean. Accept the same writes while S is registered.
+	t.Run("registered-controller", func(t *testing.T) {
+		rig.requireAllowedP0Cases(t, cases, "controller", brokerTestSession)
+	})
+
+	// Retry on equivalent untouched issues. New create titles keep the absence checks independent.
+	retryCases := makeCases(" (retry)")
+	afterReplace := rig.publishRevision(t, project, new(replacement), replacementRevision)
 	requireControllerRecord(t, rig.publishRevision(t, project, new(brokerTestSession), 1), new(replacement), afterReplace.WrittenAt)
 	requireControllerRecord(t, rig.publishRevision(t, project, nil, 0), new(replacement), afterReplace.WrittenAt)
 	// Revision 3 carried an intermediate binding. The same-session publication at 4 must
@@ -388,7 +417,7 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 	if n := projectEvents(); n != 2 {
 		t.Fatalf("have %d controller change events, want publish and replace only", n)
 	}
-	t.Run("retired-controller", func(t *testing.T) { rig.requireRefusedP0Cases(t, cases, sendAs("controller")) })
+	t.Run("retired-controller", func(t *testing.T) { rig.requireRefusedP0Cases(t, retryCases, sendAs("controller")) })
 
 	t.Run("private-project", func(t *testing.T) {
 		private := &privateProjectRig{brokerTokenRig: rig.brokerTokenRig, caller: rig.caller}
@@ -455,7 +484,7 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 	if n := projectEvents(); n != 3 {
 		t.Errorf("have %d controller change events, want publish, replace and clear only", n)
 	}
-	t.Run("cleared-controller", func(t *testing.T) { rig.requireRefusedP0Cases(t, cases, sendAs("replacement")) })
+	t.Run("cleared-controller", func(t *testing.T) { rig.requireRefusedP0Cases(t, retryCases, sendAs("replacement")) })
 
 	t.Run("revision-survives-manual-clear-and-revocation", func(t *testing.T) {
 		clearedAt := rig.readController(t, project).WrittenAt
@@ -477,6 +506,6 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 		if n := projectEvents(); n != 5 {
 			t.Fatalf("have %d controller change events, want one more each for the restore and daemon revocation", n)
 		}
-		t.Run("revoked-controller", func(t *testing.T) { rig.requireRefusedP0Cases(t, cases, sendAs("replacement")) })
+		t.Run("revoked-controller", func(t *testing.T) { rig.requireRefusedP0Cases(t, retryCases, sendAs("replacement")) })
 	})
 }
