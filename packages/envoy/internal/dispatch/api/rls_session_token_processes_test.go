@@ -1,13 +1,18 @@
 package api
 
-// rls_session_token_processes_test.go holds the token list a session's broker-issued tokens
-// record (recordSessionToken, session_token_projects): the token that expires last decides it,
-// whichever Dispatch process each request reaches and in whatever order, so a request still made
-// under an older token puts no older list back, even where the process it reaches remembers
-// nothing of the session or remembers a list another process has replaced since. A token whose
-// introspection answer names no expiry, and an approve-only token, record no list and change
-// none, and still tie their session to its person. Each private project a recorded list names
-// stays a project the session reached.
+// rls_session_token_processes_test.go holds the token list and listed reach a session's
+// broker-issued tokens record (recordSessionToken, session_token_projects,
+// session_reached_projects): the token that expires last decides the list, whichever Dispatch
+// process each request reaches and in whatever order, so a request still made under an older token
+// puts no older list back, even where the process it reaches remembers nothing of the session or
+// remembers a list another process has replaced since. A token whose introspection answer names no
+// expiry records no list and changes none, and still ties its session to its person and records
+// its listed private projects as reached. An approve-only token records no reach and no list and
+// changes none, and still ties its session to its person. Each private project any
+// non-approve-only token lists is recorded as one the session reached and stays so, whether or not
+// that token's list is the one recorded (T6, T7), and a project that was public when first listed
+// and later became private is recorded as reached from the session's next token once the access
+// change forgets the process's remembered reached sets (T8).
 
 import (
 	"context"
@@ -97,6 +102,49 @@ func (w *latestTokenWorld) requireListed(t *testing.T, after, want string) {
 	}
 }
 
+// requireReachedHush fails t unless session_reached_projects holds rlsHush alone for
+// writesTokenListed once the requests after names were made, and unless access.SessionContentClause
+// then refuses writesTokenListed's agent view to an open viewer who does not see rlsHush and allows
+// it to one who does, once the deployment's pairs are filled and the listener lists the session
+// with rlsOpen alone.
+func (w *latestTokenWorld) requireReachedHush(t *testing.T, after string) {
+	t.Helper()
+	a := w.servers[0]
+	if reached := a.text(t, `select coalesce(string_agg(project_key, ',' order by project_key), '') from session_reached_projects where session_id = $1`, writesTokenListed); reached != rlsHush {
+		t.Errorf("after %s, session_reached_projects holds %q for %s, want %s", after, reached, writesTokenListed, rlsHush)
+	}
+	// The listener now lists the session's credential as the renewal's, and the deployment's
+	// pairs are filled, so the content rule's listed arm would relay the session to every open
+	// viewer that sees rlsOpen: only the reach of rlsHush bounds it.
+	if _, err := a.database.Pool.Exec(context.Background(), `insert into session_projects_filled default values`); err != nil {
+		t.Fatalf("mark the deployment's pairs filled: %v", err)
+	}
+	if _, err := a.database.Pool.Exec(context.Background(), `
+		insert into route_roster (answered, sessions, sent_at, expires_at)
+		values (true, jsonb_build_array(jsonb_build_object('session_id', $1::text, 'projects', jsonb_build_array($2::text))), now(), now() + interval '1 hour')
+		on conflict (id) do update set answered = excluded.answered, sessions = excluded.sessions, sent_at = excluded.sent_at, expires_at = excluded.expires_at
+	`, writesTokenListed, rlsOpen); err != nil {
+		t.Fatalf("store the listener's answer listing %s with [%s]: %v", writesTokenListed, rlsOpen, err)
+	}
+	for _, viewer := range []struct {
+		name, sees string
+		relayed    bool
+	}{
+		{name: "an open viewer who does not see " + rlsHush, sees: `["` + rlsOpen + `"]`},
+		{name: "an open viewer who sees " + rlsHush + " (the control)", sees: `["` + rlsOpen + `", "` + rlsHush + `"]`, relayed: true},
+	} {
+		var relayed bool
+		if err := a.database.Pool.QueryRow(context.Background(), `select `+access.SessionContentClause("$2::text", "$1"),
+			`{"person": "`+rlsOwner+`", "sees": `+viewer.sees+`, "open": true, "all": false, "private": true}`, writesTokenListed,
+		).Scan(&relayed); err != nil {
+			t.Fatalf("ask the content rule of %s for %s: %v", writesTokenListed, viewer.name, err)
+		}
+		if relayed != viewer.relayed {
+			t.Errorf("the content rule relays %s to %s: %t, want %t", writesTokenListed, viewer.name, relayed, viewer.relayed)
+		}
+	}
+}
+
 // TestTheRecordedTokenListIsTheLatestExpiringTokens: rlsMember's session writesTokenListed holds
 // two live tokens, an older one that lists rlsHush and expires first, and its renewal, which
 // lists rlsOpen alone. The listener's answer does not list the session, so its recorded list
@@ -105,10 +153,15 @@ func (w *latestTokenWorld) requireListed(t *testing.T, after, want string) {
 // around the renewal's and whichever process they reach (T1, T2), while in one process the older
 // token alone records its list and the renewal then replaces it (T3). A token whose answer names
 // no expiry records no list, beside a later token's list or for a session with no other, and
-// still ties its session to its person, which bounds what the session is shown (T4). An
-// approve-only token of the session, which carries no list and outlives the renewal, changes
-// nothing (T5). The older token's rlsHush stays a project the session reached once the renewal
-// drops it, so the session's transcript is relayed to no viewer that does not see rlsHush (T6).
+// still ties its session to its person, which bounds what the session is shown, and records its
+// listed private projects as reached (T4). An approve-only token of the session, which carries no
+// list and outlives the renewal, records no reach and no list and changes nothing (T5). The older
+// token's rlsHush stays a project the session reached once the renewal drops it, so the session's
+// transcript is relayed to no viewer that does not see rlsHush (T6), and the same holds when the
+// renewal arrives first in one server and the older token arrives after it, leaving the recorded
+// list rlsOpen while still recording rlsHush as reached (T7). A project that was public when a
+// session's token first listed it and later became private is recorded as reached from the
+// session's next token once the access change clears the process's remembered reached sets (T8).
 func TestTheRecordedTokenListIsTheLatestExpiringTokens(t *testing.T) {
 	t.Parallel()
 	hush, open := "{"+rlsHush+"}", "{"+rlsOpen+"}"
@@ -181,6 +234,9 @@ func TestTheRecordedTokenListIsTheLatestExpiringTokens(t *testing.T) {
 		if listed := w.listed(t, tokenUndatedMember); listed != "no row" {
 			t.Errorf("after a request under %s's only token, which names no expiry, session_token_projects holds %s for it, want no row", tokenUndatedMember, listed)
 		}
+		if reached := a.text(t, `select coalesce(string_agg(project_key, ',' order by project_key), '') from session_reached_projects where session_id = $1`, tokenUndatedMember); reached != rlsHush {
+			t.Errorf("after a request under %s's only token, which names no expiry and lists %s, session_reached_projects holds %q for %s, want %s", tokenUndatedMember, rlsHush, reached, tokenUndatedMember, rlsHush)
+		}
 		a.requireRefused(t, route, tokenUndatedMember, rlsHush)
 		// (c) Such a token still ties its session to its person: rlsListed, a limited member whom
 		// rlsOpen's list does not name, so a route of rlsOpen's issue to the session is refused,
@@ -221,38 +277,35 @@ func TestTheRecordedTokenListIsTheLatestExpiringTokens(t *testing.T) {
 		a.whoamiUnder(t, w.caller, older)
 		a.whoamiUnder(t, w.caller, renewal)
 		w.requireListed(t, "the older token listing "+rlsHush+" and then the renewal listing "+rlsOpen, open)
-		if reached := a.text(t, `select coalesce(string_agg(project_key, ',' order by project_key), '') from session_reached_projects where session_id = $1`, writesTokenListed); reached != rlsHush {
-			t.Errorf("after the older token listing %s and the renewal, session_reached_projects holds %q for %s, want %s", rlsHush, reached, writesTokenListed, rlsHush)
+		w.requireReachedHush(t, "the older token listing "+rlsHush+" and the renewal")
+	})
+	t.Run("T7_an_older_tokens_list_records_its_reach", func(t *testing.T) {
+		t.Parallel()
+		w := newLatestTokenWorld(t, 1)
+		a := w.servers[0]
+		older, renewal := w.bobsTokens()
+		a.whoamiUnder(t, w.caller, renewal)
+		a.whoamiUnder(t, w.caller, older)
+		w.requireListed(t, "the renewal listing "+rlsOpen+" and then the older token listing "+rlsHush, open)
+		w.requireReachedHush(t, "the renewal listing "+rlsOpen+" and then the older token listing "+rlsHush)
+	})
+	t.Run("T8_a_switch_to_private_is_recorded_as_reach_from_the_next_token", func(t *testing.T) {
+		t.Parallel()
+		w := newLatestTokenWorld(t, 1)
+		a := w.servers[0]
+		first := w.says("a-broker-token-of-bobs-listing-open-while-public", writesTokenListed, rlsMember, time.Hour, rlsOpen)
+		a.whoamiUnder(t, w.caller, first)
+		if reached := a.text(t, `select coalesce(string_agg(project_key, ',' order by project_key), '') from session_reached_projects where session_id = $1`, writesTokenListed); reached != "" {
+			t.Errorf("while %s is public, session_reached_projects holds %q for %s, want empty", rlsOpen, reached, writesTokenListed)
 		}
-		// The listener now lists the session's credential as the renewal's, and the deployment's
-		// pairs are filled, so the content rule's listed arm would relay the session to every open
-		// viewer that sees rlsOpen: only the reach of rlsHush bounds it.
-		if _, err := a.database.Pool.Exec(context.Background(), `insert into session_projects_filled default values`); err != nil {
-			t.Fatalf("mark the deployment's pairs filled: %v", err)
-		}
-		if _, err := a.database.Pool.Exec(context.Background(), `
-			insert into route_roster (answered, sessions, sent_at, expires_at)
-			values (true, jsonb_build_array(jsonb_build_object('session_id', $1::text, 'projects', jsonb_build_array($2::text))), now(), now() + interval '1 hour')
-			on conflict (id) do update set answered = excluded.answered, sessions = excluded.sessions, sent_at = excluded.sent_at, expires_at = excluded.expires_at
-		`, writesTokenListed, rlsOpen); err != nil {
-			t.Fatalf("store the listener's answer listing %s with [%s]: %v", writesTokenListed, rlsOpen, err)
-		}
-		for _, viewer := range []struct {
-			name, sees string
-			relayed    bool
-		}{
-			{name: "an open viewer who does not see " + rlsHush, sees: `["` + rlsOpen + `"]`},
-			{name: "an open viewer who sees " + rlsHush + " (the control)", sees: `["` + rlsOpen + `", "` + rlsHush + `"]`, relayed: true},
-		} {
-			var relayed bool
-			if err := a.database.Pool.QueryRow(context.Background(), `select `+access.SessionContentClause("$2::text", "$1"),
-				`{"person": "`+rlsOwner+`", "sees": `+viewer.sees+`, "open": true, "all": false, "private": true}`, writesTokenListed,
-			).Scan(&relayed); err != nil {
-				t.Fatalf("ask the content rule of %s for %s: %v", writesTokenListed, viewer.name, err)
-			}
-			if relayed != viewer.relayed {
-				t.Errorf("the content rule relays %s to %s: %t, want %t", writesTokenListed, viewer.name, relayed, viewer.relayed)
-			}
+		makeRLSPrivate(t, a.database, a.deps.Events, rlsOpen)
+		// The test server runs without cmd/dispatch's shared listener hub, so deliver the
+		// store.AccessChangedChannel handler's forget call directly as main.go does.
+		a.served.forgetSessionReach()
+		next := w.says("a-broker-token-of-bobs-listing-open-after-private", writesTokenListed, rlsMember, 2*time.Hour, rlsOpen)
+		a.whoamiUnder(t, w.caller, next)
+		if reached := a.text(t, `select coalesce(string_agg(project_key, ',' order by project_key), '') from session_reached_projects where session_id = $1`, writesTokenListed); reached != rlsOpen {
+			t.Errorf("after %s became private and the session's next token listed it, session_reached_projects holds %q for %s, want %s", rlsOpen, reached, writesTokenListed, rlsOpen)
 		}
 	})
 }

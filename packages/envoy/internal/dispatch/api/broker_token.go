@@ -359,66 +359,109 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	return actor, false, nil
 }
 
-// sessionRecord is what recordSessionToken last recorded for one session: the person its token
-// named, "" for a token that names a service and no person, and the expiry of the latest-expiring
-// token whose project list it recorded, the zero time before it recorded any.
+// sessionRecord is what recordSessionToken has recorded for one session in this process: the person
+// of the last tie this process wrote for the session ("" before it wrote any), the expiry of the
+// latest-expiring token whose project list it recorded (the zero time before it recorded any), and
+// the set of projects it has passed to access.RecordListedReach for the session since the last
+// forgetSessionReach.
 type sessionRecord struct {
 	person  string
 	expires time.Time
+	reached map[string]struct{}
 }
 
-// sessionRecords is, for each session, what this process last recorded of the broker-issued token
-// that proved it (server.sessionRecords). A map under a lock, not a sync.Map, so the lookup each
-// broker-token request makes boxes no key.
+// sessionRecords is, for each session, what this process has recorded of the broker-issued tokens
+// that proved it (server.sessionRecords). A map under an RWMutex, not a sync.Map, so the lookup
+// each broker-token request makes boxes no key; the mutex guards both the outer map and each
+// entry's reached set. forgets counts forgetSessionReach calls so a request whose writes raced with
+// a forget does not put pre-forget projects back into reached.
 type sessionRecords struct {
 	mu       sync.RWMutex
+	forgets  uint64
 	recorded map[string]sessionRecord
+}
+
+// forgetSessionReach drops every session's remembered reached-project set in this process while
+// keeping each entry's person and expiry. cmd/dispatch calls it on each notification of
+// store.AccessChangedChannel and after each LISTEN of its shared listener
+// (Background.ForgetSessionReach), so a project that was public when first seen in a token list
+// and later became private is recorded as reached from the session's next token.
+func (s *server) forgetSessionReach() {
+	s.sessionRecords.mu.Lock()
+	s.sessionRecords.forgets++
+	for session, record := range s.sessionRecords.recorded {
+		if record.reached != nil {
+			record.reached = nil
+			s.sessionRecords.recorded[session] = record
+		}
+	}
+	s.sessionRecords.mu.Unlock()
 }
 
 // recordSessionToken records what caller, a verified broker-issued token, says of the session it
 // names, before the request does anything else, on the system store, as the server's own record of
-// a credential it verified, whatever the caller sees:
+// a credential it verified, whatever the caller sees, in this order:
 //
 //   - the tie of the session to the token's person (access.TieSession, session_owners), where the
 //     token names a person: a token that names a service and no person - a machine's, a read
 //     entry's, an account entry's naming no person, a job's - ties its session to nobody;
-//   - the token's project list for the session (access.RecordTokenProjects, which keeps the list of
-//     the token that expires last), and each private project of that list as one the session
-//     reached (access.RecordListedReach), written first so a request that fails between the two
-//     leaves the session bounded by the reach and the list recorded before.
+//   - each private project of the token's list as one the session reached (access.RecordListedReach,
+//     session_reached_projects), for every broker-issued token except an approve-only one, whether
+//     or not its introspection answer names an expiry and whether or not its list is the one
+//     recorded: the session still reads under that token's list, and writing reach before the list
+//     leaves a request that fails between the two bounded by the reach and the list recorded before;
+//   - the token's project list for the session (access.RecordTokenProjects, session_token_projects,
+//     which keeps the list of the token that expires last).
 //
-// Only a token that carries its session's list records one: a token whose introspection answer
-// names no expiry (expires is the zero time), which no other token can be ordered against, and an
-// approve-only token (ciphertoken.Caller.ApproveOnly), whose grant drops the session's list and
-// outlives its session's normal token, record no list and no reach, and still write their tie.
-// access.SessionSeesProjectClause reads the tie and the list.
+// An approve-only token (ciphertoken.Caller.ApproveOnly), whose grant drops the session's list and
+// outlives its session's normal token, records no reach and no list, and still writes its tie. A
+// token whose introspection answer names no expiry (expires is the zero time), which no other
+// token can be ordered against, records no list, and still writes its tie and its reach.
+// access.SessionSeesProjectClause reads the tie and the list; access.SessionContentClause reads
+// the reach.
 //
 // What this process wrote is remembered for each session, so each process writes at most once for
-// each token: the tie where the token names a person other than the one last recorded, and the
-// list where the token expires later than the latest-expiring token whose list this process
-// recorded. A list it skips is never newer than the table's: it skips only a token that expires no
-// later than one whose list it wrote. What it wrote is remembered only after its writes returned,
-// so a write that failed is made again by the session's next request, and two first requests of
-// one session at once may both write. A server with no system store has no database to record
-// them in.
+// each fact: the tie where the token names a person other than the one last recorded, reach for
+// each project of a non-approve-only token's list not yet passed to RecordListedReach for the
+// session since the last forgetSessionReach, and the list where a dated non-approve-only token
+// expires later than the latest-expiring token whose list this process recorded. A list it skips
+// is never newer than the table's: it skips only a token that expires no later than one whose
+// list it wrote. What it wrote is remembered only after all its writes returned, so a write that
+// failed is made again by the session's next request, and two concurrent first requests of one
+// session may both write. A server with no system store has no database to record them in.
 //
 // A write that fails refuses the request, answered 500 INTERNAL as every layer answers a caller
 // that did not resolve with a fault of the server's (writeAuthenticationError), sound as the token
-// is: a request that went on without its tie or its list would have its writes that give its
-// session work, and the outbox's copies to the session, judged by what an earlier token recorded,
-// or as for a session tied to nobody, which is shown every public project whatever its person sees.
+// is: a request that went on without its tie, its reach or its list would have its writes that
+// give its session work, and the outbox's copies to the session, judged by what an earlier token
+// recorded, or as for a session tied to nobody, which is shown every public project whatever its
+// person sees, or would leave its transcript unbounded by a private project it read under.
 func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Caller, expires time.Time) error {
 	system := s.deps.System
 	if system == nil || system.Pool == nil {
 		return nil
 	}
 	session, person := caller.Session, caller.Person
+	var (
+		tie     bool
+		list    bool
+		reach   []string
+		forgets uint64
+	)
 	s.sessionRecords.mu.RLock()
+	forgets = s.sessionRecords.forgets
 	last, seen := s.sessionRecords.recorded[session]
+	tie = person != "" && (!seen || last.person != person)
+	if !caller.ApproveOnly {
+		for _, project := range caller.Projects {
+			if _, ok := last.reached[project]; !ok {
+				reach = append(reach, project)
+			}
+		}
+		list = !expires.IsZero() && expires.After(last.expires)
+	}
 	s.sessionRecords.mu.RUnlock()
-	tie := person != "" && (!seen || last.person != person)
-	list := !caller.ApproveOnly && !expires.IsZero() && expires.After(last.expires)
-	if !tie && !list {
+	if !tie && len(reach) == 0 && !list {
 		return nil
 	}
 	if tie {
@@ -426,10 +469,12 @@ func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 			return fmt.Errorf("record the person of the session a broker-issued token proved: %w", err)
 		}
 	}
-	if list {
-		if err := access.RecordListedReach(ctx, system.Pool, session, caller.Projects); err != nil {
+	if len(reach) > 0 {
+		if err := access.RecordListedReach(ctx, system.Pool, session, reach); err != nil {
 			return fmt.Errorf("record the private projects the broker-issued token that proved a session lists: %w", err)
 		}
+	}
+	if list {
 		if err := access.RecordTokenProjects(ctx, system.Pool, session, caller.Projects, expires); err != nil {
 			return fmt.Errorf("record the project list of the broker-issued token that proved a session: %w", err)
 		}
@@ -440,7 +485,18 @@ func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 	}
 	// The expiry remembered only rises: a request that wrote an earlier token's list while
 	// another of the same session wrote a later one leaves the later expiry remembered.
-	record := sessionRecord{person: person, expires: s.sessionRecords.recorded[session].expires}
+	record := s.sessionRecords.recorded[session]
+	if tie {
+		record.person = person
+	}
+	if len(reach) > 0 && s.sessionRecords.forgets == forgets {
+		if record.reached == nil {
+			record.reached = make(map[string]struct{}, len(reach))
+		}
+		for _, project := range reach {
+			record.reached[project] = struct{}{}
+		}
+	}
 	if list && expires.After(record.expires) {
 		record.expires = expires
 	}

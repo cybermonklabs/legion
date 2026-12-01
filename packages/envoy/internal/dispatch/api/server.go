@@ -916,6 +916,7 @@ func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 		PostSystemMessage:     s.postSystemMessage,
 		RefreshListenerRecord: s.refreshListenerRecord,
 		AccessChanged:         s.accessChanged,
+		ForgetSessionReach:    s.forgetSessionReach,
 	}
 }
 
@@ -962,6 +963,12 @@ type Background struct {
 	// backstop for a notification it missed. It never waits, so it may run on the listener's own
 	// goroutine (pglisten.Hub).
 	AccessChanged func()
+	// ForgetSessionReach drops every session's remembered reached-project set in this process
+	// (forgetSessionReach). cmd/dispatch calls it on each notification of store.AccessChangedChannel
+	// its shared listener hears and after each LISTEN of that listener, never on
+	// events.SessionAccessChannel. It never waits, so it may run on the listener's own goroutine
+	// (pglisten.Hub).
+	ForgetSessionReach func()
 }
 
 // waitBackground waits for every keyed handler and every delivery a request left running past

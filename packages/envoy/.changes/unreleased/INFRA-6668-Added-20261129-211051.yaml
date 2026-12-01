@@ -13,12 +13,14 @@ body: |-
   message to such a session settles failed under `withheld:`. A request under a broker-issued
   token that names a person ties the token's session to that person, once in each Dispatch
   process, so a limited member's session is shown only the projects that person sees; a token
-  that names no person ties its session to nobody. Every broker-issued token also records its
-  project list with its expiry for its session: the token that expires last decides the list,
-  whichever Dispatch process each request reaches, a token that names no expiry and an
-  approve-only token record no list, and each private project a recorded list names stays a
-  project the session reached. A tie or a list Dispatch cannot record refuses the request `500
-  INTERNAL`. The listener's
+  that names no person ties its session to nobody. Every broker-issued token except an
+  approve-only one also records each private project of its list as one the session reached,
+  whether or not the token names an expiry and whether or not its list is the one recorded, and
+  every dated non-approve-only token records its project list with its expiry for its session:
+  the token that expires last decides the list, whichever Dispatch process each request reaches,
+  a token that names no expiry records no list, and an approve-only token records no reach and
+  no list. A tie, reach or list Dispatch cannot record refuses the request `500 INTERNAL`. The
+  listener's
   `GET /v1/sessions` and
   `GET /v1/registry/<session_id>` answer each session's `projects`: the list of the broker token it
   registered with, `[]` for a registration with no broker token, and no key for a session whose

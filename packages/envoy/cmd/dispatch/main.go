@@ -1230,20 +1230,31 @@ func main() {
 	// of this process through one handler on the hub's connection, so it opens none of its own:
 	// each document socket reads its room again under its person's viewer
 	// (docs.Service.AccessChanged), and each live socket resolves what its caller sees again
-	// (api.Background.AccessChanged, bound once the router has built the API server, below). It runs
-	// after each LISTEN too, since a change notified while the hub had no connection reached nobody.
-	// Each socket's heartbeat is the backstop for one this process missed all the same. Both only
-	// signal their sockets, so the hub's goroutine never waits on them.
+	// (api.Background.AccessChanged, bound once the router has built the API server, below). An
+	// access change on store.AccessChangedChannel, and each LISTEN, also forgets every session's
+	// remembered reached projects (api.Background.ForgetSessionReach), so a project made private
+	// after a session's token first listed it is recorded as reached from its next token;
+	// events.SessionAccessChannel does not. It runs after each LISTEN too, since a change notified
+	// while the hub had no connection reached nobody. Each socket's heartbeat is the backstop for
+	// one this process missed all the same. All only signal their sockets or clear process memory,
+	// so the hub's goroutine never waits on them.
 	var liveSocketsAccessChanged atomic.Pointer[func()]
+	var forgetSessionReach atomic.Pointer[func()]
 	accessChanged := func() {
 		documentService.AccessChanged()
 		if recheck := liveSocketsAccessChanged.Load(); recheck != nil {
 			(*recheck)()
 		}
 	}
-	listenerHub.Handle(store.AccessChangedChannel, func(string) { accessChanged() })
+	projectAccessChanged := func() {
+		if forget := forgetSessionReach.Load(); forget != nil {
+			(*forget)()
+		}
+		accessChanged()
+	}
+	listenerHub.Handle(store.AccessChangedChannel, func(string) { projectAccessChanged() })
 	listenerHub.Handle(events.SessionAccessChannel, func(string) { accessChanged() })
-	listenerHub.OnConnected(accessChanged)
+	listenerHub.OnConnected(projectAccessChanged)
 	go listenerHub.Run(ctx)
 	// Every live window each document socket this process serves that is writable is
 	// checked again against the live server processes' schema numbers (registered below), and one
@@ -1500,6 +1511,7 @@ func main() {
 	routesHandler, background := routes.New(appCtx)
 	postSystemMessage.Store(&background.PostSystemMessage)
 	liveSocketsAccessChanged.Store(&background.AccessChanged)
+	forgetSessionReach.Store(&background.ForgetSessionReach)
 	refreshListenerRecord.Store(&background.RefreshListenerRecord)
 	// The keyword fill (textversions.Run) writes search_text_versions, the keyword table of each
 	// past version of the searchable text, from the event log. It is a held duty, not a loop woken
