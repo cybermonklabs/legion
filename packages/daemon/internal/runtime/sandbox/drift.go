@@ -108,13 +108,6 @@ type podShapeRecord struct {
 	Mounts    []corev1.VolumeMount        `json:"mounts,omitempty"`
 	Disk      string                      `json:"disk"`
 	Sandbox   *sandboxShape               `json:"sandbox,omitempty"`
-	// Roles are the kind's roles beyond Legion's six, by name: each role the deployment defines,
-	// for an issue pod (podKind.roles), and none for the controller's pod or for a deployment
-	// that defines none, whose annotation is then the one a release before the roles of a
-	// deployment wrote, so no pod drifts for the field itself. A role added makes every issue
-	// pod's annotation differ, so PodDrift decodes its Sandbox, and the pod drifts on its roles
-	// only where a role it is read for is one it was built without (rolesDrift).
-	Roles []string `json:"roles,omitempty"`
 }
 
 // sandboxShape is the sandbox a microVM pod runs in, as its shape records it: the RuntimeClass
@@ -174,12 +167,6 @@ func podShape(r *Runtime, kind podKind, microVM *MicroVM) string {
 			where.Metadata = &sandboxMetadataShape{WorkloadPool: endpoint.WorkloadPool, IdentityProvider: endpoint.IdentityProvider}
 		}
 	}
-	var roles []string
-	for _, role := range kind.roles(r.issueRoles) {
-		if claim.IsDeploymentRole(role) {
-			roles = append(roles, string(role))
-		}
-	}
 	encoded, err := json.Marshal(podShapeRecord{
 		Image:     r.image,
 		Resources: kind.resources(r),
@@ -187,10 +174,9 @@ func podShape(r *Runtime, kind podKind, microVM *MicroVM) string {
 		Mounts:    r.pod.VolumeMounts,
 		Disk:      r.volumeSize.String(),
 		Sandbox:   where,
-		Roles:     roles,
 	})
 	if err != nil {
-		r.log.Error("sandbox runtime: the pod shape cannot be encoded; pods will be compared by image and roles alone", "error", err)
+		r.log.Error("sandbox runtime: the pod shape cannot be encoded; pods will be compared by image alone", "error", err)
 		return ""
 	}
 	return string(encoded)
@@ -409,17 +395,17 @@ func podImageDrift(s *sandbox, want string) bool {
 //
 // It is the configuration a running pod cannot be changed to carry, read from four sources: what
 // its template was built from (shapeDrift — the image, the kind's reservation, the operator's
-// volumes and mounts, the disk, and the sandbox its issue's pod runs in — and rolesDrift, the
-// roles its launcher runs), the leak check digest its install is held to (leakCheckDrift), the
-// ServiceAccount the pod runs as (accountDrift), and what driftedInPod reads of the pod itself —
-// the operator's volume and mount holding its role's overlays, the secrets broker's enrollment,
-// the exchange identity, the session store, and the GitHub owners its gh volume projects a
-// directory for. Beside them is the contract of the daemon that made the pod, read against the
-// floor (floorDrift). The daemon opens an update round over the pod for a kind that breaks
-// (runtime.DriftReasons.Breaks), and for the roles of a claim the pod was built without, which a
-// start waits on (runtime.DriftKind.StartWaits, runtime.DriftReasons.OpensRound); a pod whose drift
-// only drains otherwise keeps working until a release of it. The two facets whose worker cannot be
-// reached at all stay a launch's business and are never a round's (movedInPod).
+// volumes and mounts, the disk, and the sandbox its issue's pod runs in), the leak check digest
+// its install is held to (leakCheckDrift), the ServiceAccount the pod runs as (accountDrift), and
+// what the live pod itself holds: the roles its launcher runs (rolesDrift) and what driftedInPod
+// reads — the operator's volume and mount holding its role's overlays, the secrets broker's
+// enrollment, the exchange identity, the session store, and the GitHub owners its gh volume
+// projects a directory for. Beside them is the contract of the daemon that made the pod, read
+// against the floor (floorDrift). The daemon opens an update round over the pod for a kind that
+// breaks (runtime.DriftReasons.Breaks), and for the roles of a claim the pod was built without,
+// which a start waits on (runtime.DriftKind.StartWaits, runtime.DriftReasons.OpensRound); a pod
+// whose drift only drains otherwise keeps working until a release of it. The two facets whose
+// worker cannot be reached at all stay a launch's business and are never a round's (movedInPod).
 //
 // It answers nothing for a claim with no process — such a claim records no pod, so no pod of it
 // is gone — and nothing for a pod no round covers (roundCovers), today the project controller's:
@@ -520,7 +506,8 @@ func (r *Runtime) drift(name, podUID string, roles []claim.Role, of string) (run
 	// claim's or the group's, and drifts on its roles only where one of them is a role the live
 	// pod was built without (rolesDrift over builtRoles). Every other role keeps working in it.
 	built := builtRoles(pod.Spec)
-	drifted = append(drifted, rolesDrift(built, roles)...)
+	lacking := lackedRoles(built, roles)
+	drifted = append(drifted, rolesDrift(built, lacking)...)
 	// The leak check digest the pod records, read from the same stored template's annotations and,
 	// where the template records none, from the Sandbox's record of the check this daemon pushed
 	// into this very pod (recordedLeakChecker, leakCheckDrift). Such a pod keeps working: its
@@ -536,16 +523,8 @@ func (r *Runtime) drift(name, podUID string, roles []claim.Role, of string) (run
 	if account, accountDrifted := accountDrift(pod, r.pod.ServiceAccount); accountDrifted {
 		drifted = append(drifted, runtime.DriftReason{Kind: runtime.DriftAccount, Text: "account " + account + ", now " + serviceAccountOr(r.pod.ServiceAccount)})
 	}
-	// The facets of the pod, read for each role. A role the live pod was built without
-	// (lackedRoles over built) has none of its own volumes in it, and driftedFacets reads their
-	// absence as no move: under the secrets broker its missing key directory would read as a moved
-	// enrollment, of a kind that breaks, for a role whose launch waits on the pod already
-	// (relaunch's lacksRole) and whose reason is its roles (rolesDrift, above), which drains. Every
-	// facet of the whole pod is read for it as for any role: the overlays, the broker token's
-	// projection, the exchange identity and the session store. The exchange identity's kind is
-	// decided for each role (driftedFacets), and a phrase two roles read under different kinds is
-	// one reason, of the kind that breaks (runtime.DriftReasons.Union).
-	lacking := lackedRoles(built, roles)
+	// The facets of the pod for each role, lacked where the live pod was built without it
+	// (driftedFacets).
 	for _, role := range roles {
 		for _, facet := range r.driftedFacets(pod, role, slices.Contains(lacking, role)) {
 			drifted = drifted.Union(runtime.DriftReason{Kind: facet.kind, Text: facet.moved.String()})
@@ -842,16 +821,15 @@ func podKindFor(role claim.Role) podKind {
 	return issuePod{}
 }
 
-// rolesDrift is the one reason a pod built before a role of the deployment drifts by: where
-// roles (the roles the pod is read for, drift's) hold one that a pod built with the roles built
-// (builtRoles of the live pod's spec) lacks (lackedRoles), `roles <built>, without <each such
-// role>`, of the kind a start waits on (runtime.DriftRoles, which drains). A pod read for roles it
-// was built with gets no reason, whatever roles the deployment defined since: those roles keep
+// rolesDrift is the one reason a pod built before a role of the deployment drifts by: where the
+// roles the pod is read for hold some that a pod built with the roles built (builtRoles of the live
+// pod's spec) lacks (lacking, drift's lackedRoles), `roles <built>, without <each lacked role>`, of
+// the kind a start waits on (runtime.DriftRoles, which drains). A pod read for roles it was built
+// with lacks none and gets no reason, whatever roles the deployment defined since: those roles keep
 // working in it, and a role it lacks waits for it only once a start or a claim of that role does
 // (the outbox's roleWaitsForItsPod, and a launch's refusal in relaunch). A pod that names no role
 // lacks none, so it gets no reason either.
-func rolesDrift(built, roles []claim.Role) runtime.DriftReasons {
-	lacking := lackedRoles(built, roles)
+func rolesDrift(built, lacking []claim.Role) runtime.DriftReasons {
 	if len(lacking) == 0 {
 		return nil
 	}

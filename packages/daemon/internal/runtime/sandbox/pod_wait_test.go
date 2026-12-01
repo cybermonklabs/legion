@@ -218,13 +218,13 @@ func TestALaunchTheSupervisorMakesIntoAPodBuiltWithoutItsRoleIsRefusedNamingTheP
 	}
 }
 
-// A pod of the layout before roleFlag, whose stored template and live spec both name no role, as
-// every pod a release before that flag built does, is judged by no role (lackedRoles): read by the
-// issue for Legion's roles and a role the deployment defined since, it drifts on no kind, and it
-// lacks none of those roles. Before its role flags are dropped, the same pod lacks the checker.
-// The control is rolesDrift as it stood, which read every role as one such a pod lacks and named
-// `roles , without …`.
-func TestAPodOfTheLayoutBeforeTheRoleFlagLacksNoRole(t *testing.T) {
+// A pod built from a template no launcher of this layout wrote, whose stored template and live
+// spec both name no role, is judged by no role (lackedRoles): read by the issue for Legion's roles
+// and a role the deployment defined since, it drifts on no kind, and it lacks none of those roles.
+// Before its role flags are dropped, the same pod lacks the checker. The control is lackedRoles
+// without its rule for a pod that names no role, which reads every role as one such a pod lacks,
+// so that rolesDrift names `roles , without …`.
+func TestAPodWhoseTemplateNoLauncherWroteNamesNoRoleAndLacksNone(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
 	loc := podBuiltBeforeChecker(t, g)
@@ -287,8 +287,8 @@ func storesHold(t *testing.T, g *rig, loc runtime.Locator) {
 }
 
 // forgetRoleFlags drops each role flag from the commands of the stored Sandbox's pod template and
-// of its live pod, leaving both as a release before roleFlag built them (builtRoles names no role
-// in either), and waits for the stores r reads to hold both.
+// of its live pod, leaving both as a template no launcher of this layout wrote would build them
+// (builtRoles names no role in either), and waits for the stores r reads to hold both.
 func forgetRoleFlags(t *testing.T, g *rig, r *Runtime, name string) {
 	t.Helper()
 	s, pod := g.sandbox(name), g.pod(name)
