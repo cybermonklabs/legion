@@ -35,6 +35,10 @@ var touchedTablePatterns = []struct {
 }{
 	{regexp.MustCompile(`(?is)\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?([\w."]+)`), 0, nil},
 	{regexp.MustCompile(`(?is)\bcreate\s+(?:unique\s+)?index\s+(?:concurrently\s+)?(?:(?:if\s+not\s+exists\s+)?[\w."]+\s+)?on\s+(?:only\s+)?([\w."]+)`), 0, nil},
+	// A statistics object takes SHARE UPDATE EXCLUSIVE on the table it is built from, and an
+	// analyze the same on each table it names.
+	{regexp.MustCompile(`(?is)\bcreate\s+statistics\b[^;]*?\bfrom\s+(?:only\s+)?([\w."]+)`), 0, nil},
+	{regexp.MustCompile(`(?is)\banaly[sz]e\s+(?:verbose\s+)?([\w."]+(?:\s*,\s*[\w."]+)*)`), 0, nil},
 	{regexp.MustCompile(`(?is)\bdrop\s+table\s+(?:if\s+exists\s+)?([\w."]+(?:\s*,\s*[\w."]+)*)`), dropsTable, nil},
 	// A first name of on or or marks a truncate event in CREATE TRIGGER rather than a
 	// TRUNCATE statement. The trigger form finds its table. Quoted "on" and "or" are table names,
@@ -65,18 +69,18 @@ var touchedIndexPatterns = []*regexp.Regexp{
 }
 
 // TouchedTables names, sorted and once each, the tables a migration's statements lock above
-// ACCESS SHARE: the targets of alter table, create index … on, drop table, truncate, create
-// trigger … on, drop trigger … on, update (with or without an alias), delete from, insert into
-// and lock table, and the table a foreign key references. A table a statement only reads (insert
-// … select from, create view … as) is left out: its ACCESS SHARE waits only behind an ACCESS
-// EXCLUSIVE holder. It reads the statements the migration runs (readMigration): not its
-// comments, its string literals or the body of a function it defines, and a DO block's body as
-// statements; it lowercases and strips a public. qualifier and quotes. The forms are the ones
-// the repository's migrations use. What it reads from the text alone is part of the census's
-// reading, CensusTables, which every store's tests hold to what each of its migrations really
-// locks (pgmigratetest.CheckTouchedTablesAgainstLocks), so a migration written in a form this
-// does not know (reindex, cluster, create policy … on, merge into) fails there and needs a
-// pattern here.
+// ACCESS SHARE: the targets of alter table, create index … on, create statistics … from, analyze,
+// drop table, truncate, create trigger … on, drop trigger … on, update (with or without an
+// alias), delete from, insert into and lock table, and the table a foreign key references. A
+// table a statement only reads (insert … select from, create view … as) is left out: its ACCESS
+// SHARE waits only behind an ACCESS EXCLUSIVE holder. It reads the statements the migration runs
+// (readMigration): not its comments, its string literals or the body of a function it defines,
+// and a DO block's body as statements; it lowercases and strips a public. qualifier and quotes.
+// The forms are the ones the repository's migrations use. What it reads from the text alone is
+// part of the census's reading, CensusTables, which every store's tests hold to what each of its
+// migrations really locks (pgmigratetest.CheckTouchedTablesAgainstLocks), so a migration written
+// in a form this does not know (reindex, cluster, create policy … on, merge into) fails there and
+// needs a pattern here.
 func TouchedTables(sql string) []string {
 	return touchedNames(readMigration(sql).code)
 }

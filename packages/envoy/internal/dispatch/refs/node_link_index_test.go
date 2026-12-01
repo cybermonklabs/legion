@@ -220,3 +220,157 @@ func writeNodeLinkSeed(t *testing.T, pool *store.Pool, issue string) {
 		t.Fatalf("the view answers %d links into %s; the seed wrote %d", links, issue, nodeLinkIssueLinks)
 	}
 }
+
+// manyTargetsIssueLinks is how many blocks link the issue of the many-targets case: about the
+// 1,578 block links into the issue whose count a preview read through block_refs_to_source.
+const manyTargetsIssueLinks = 1500
+
+// manyTargetsOtherIssues is how many other issues the case's blocks link, each by one block and
+// every fifth of them by a second: thousands of targets of one or two block links each beside
+// the issue's, so block_refs holds about 1.4 rows for each distinct target.
+const manyTargetsOtherIssues = 8000
+
+// manyTargetsBlockID is the SQL of the id of block b of document a in the many-targets case, 35
+// bytes as production's block ids average: with a.ref_key it makes a node address of about 64
+// bytes, as wide as production's block nodes, which average 63.
+const manyTargetsBlockID = `'b' || b || '-' || md5(a.slug || '#' || b)`
+
+// The tuple arm's probe of block_refs binds each of its five equalities from the tuple, a value
+// the planner does not know when it plans the probe, and it estimates the rows an index's
+// equalities find as block_refs' rows over the distinct values of the columns they test. Where
+// nearly every block link points at one issue (the seed of
+// TestTheTupleArmReadsItsBlockRefsRowThroughTheNodeLinkIndex), that is many rows for
+// block_refs_to_source (to_kind, to_id, ...), and the planner reads block_refs_node_link. Where
+// block_refs links thousands of targets once or twice each beside the issue's links, it is about
+// one row for either index, and a preview holding a copy of production's largest issue read the
+// probe through block_refs_to_source: each of 3,158 probes read the issue's 1,579 block links and
+// kept one, 802 ms of the count's 851 ms.
+//
+// On an issue that manyTargetsIssueLinks blocks link beside manyTargetsOtherIssues other issues,
+// analyzed, the plan of readEdgeRows' in read of the issue and of ReferencedByCount's count of
+// the issue's list on the details surface each read every probe of block_refs (alias projected)
+// as an index scan of block_refs_node_link whose Index Cond names all five columns, and build no
+// BitmapAnd over block_refs_to_source: the plan Postgres builds for the statement's values, run,
+// and the generic plan.
+func TestTheTupleArmsProbeReadsTheNodeLinkIndexWhereTheTargetsAreMany(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	const issue = "CORE-1"
+	writeManyTargetsSeed(t, database.Pool, issue)
+
+	recorder := &statementRecorder{Queryer: database.Pool}
+	if _, err := readEdgeRows(ctx, recorder, model.Actor{}, Query{Direction: "in", Kind: "issue", ID: issue}); err != nil {
+		t.Fatalf("read the edges into %s: %v", issue, err)
+	}
+	if _, err := ReferencedByCount(ctx, recorder, model.Actor{}, referencedByQueryFor(issue, ReferencedByDetails)); err != nil {
+		t.Fatalf("count the referenced by rows of %s: %v", issue, err)
+	}
+	if len(recorder.statements) != 2 {
+		t.Fatalf("readEdgeRows and ReferencedByCount sent %d statements; the case reads their one each", len(recorder.statements))
+	}
+
+	connection, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection for the generic plans: %v", err)
+	}
+	defer connection.Release()
+	quoted := `'` + issue + `'::text`
+	probe := nodeLinkProbe{indexes: []string{"block_refs_node_link"}, keyed: []string{"node_kind", "node_address", "kind", "to_kind", "to_id"}}
+	for at, read := range []struct {
+		name, prepared  string
+		types, literals []string
+	}{
+		{name: "readEdgeRows' in read of the issue", prepared: "many_targets_edges",
+			types: []string{"text", "jsonb"}, literals: []string{quoted, "null"}},
+		{name: "ReferencedByCount's count of the issue's list", prepared: "many_targets_count",
+			types: []string{"text", "jsonb", "text[]", "text"}, literals: []string{quoted, "null", textArrayLiteral(referencedByDrawnEdgeKinds), quoted}},
+	} {
+		statement := recorder.statements[at]
+		custom := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, statement.sql, nodeLinkPlanSettings, statement.args...)
+		probe.require(t, custom, read.name+" under its custom plan", true)
+		generic := explaintest.GenericPlan(t, ctx, connection, read.prepared, statement.sql, read.types, read.literals, nodeLinkPlanSettings...)
+		probe.require(t, generic, read.name+" under its generic plan", false)
+	}
+}
+
+// writeManyTargetsSeed writes issue and manyTargetsOtherIssues more, and blocks ten to a document
+// as writeNodeLinkSeed writes them, each holding two links: manyTargetsIssueLinks blocks that link
+// issue and one other issue, then blocks that link two other issues, until each other issue is
+// linked by one block and every fifth of them by a second. It commits and analyzes every table the
+// two statements read.
+func writeManyTargetsSeed(t *testing.T, pool *store.Pool, issue string) {
+	t.Helper()
+	ctx := context.Background()
+	const perDocument, perBlock = 10, 2
+	otherLinks := manyTargetsOtherIssues + manyTargetsOtherIssues/5
+	blocks := manyTargetsIssueLinks + (otherLinks-manyTargetsIssueLinks*(perBlock-1))/perBlock
+	documents := blocks / perDocument
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the seed: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	for _, step := range []struct {
+		what, statement string
+		args            []any
+	}{
+		{"create the project", `insert into projects (key, name, default_assignee) values ('CORE', 'CORE project', 'alice')`, nil},
+		{"create the issues", `
+			insert into issues (key, project_key, number, title, created_by, rank)
+			select 'CORE-' || n, 'CORE', n, 'Issue ' || n, '{"kind":"user","id":"alice"}', 'U'
+			from generate_series(1, 1 + $1::int) n`, []any{manyTargetsOtherIssues}},
+		{"create the documents", `
+			insert into artifacts (project_key, slug, name, kind, created_by)
+			select 'CORE', 'doc-' || n || '-verification-md', 'doc-' || n, 'doc', '{"kind":"user","id":"alice"}'
+			from generate_series(1, $1::int) n`, []any{documents}},
+		{"write the blocks' nodes", `
+			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+			select 'block', a.ref_key || '#' || ` + manyTargetsBlockID + `, 'block', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0
+			from artifacts a cross join generate_series(1, $1::int) b where a.project_key = 'CORE'`, []any{perDocument}},
+		{"index the blocks", `
+			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at, node_kind, node_address)
+			select a.id, ` + manyTargetsBlockID + `, a.ref_key || '#' || ` + manyTargetsBlockID + `, 'paragraph', 'sha', 'excerpt', 1, now(),
+			       'block', a.ref_key || '#' || ` + manyTargetsBlockID + `
+			from artifacts a cross join generate_series(1, $1::int) b where a.project_key = 'CORE'`, []any{perDocument}},
+		// Link k of block g, the blocks counted in document order: the issue for the first link
+		// of each of the first $2 blocks; else the j-th link to another issue, CORE-(2 + j) for
+		// the first $4 of them and every fifth of those again after.
+		{"write the block links", `
+			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
+			select a.id, ` + manyTargetsBlockID + `, a.ref_key || '#' || ` + manyTargetsBlockID + `, 'issue',
+			       case when g <= $2::int and k = 0 then $3
+			            else 'CORE-' || (2 + case when j < $4::int then j else (j - $4::int) * 5 end) end,
+			       'mentions', 1, 'block', a.ref_key || '#' || ` + manyTargetsBlockID + `
+			from artifacts a cross join generate_series(1, $1::int) b cross join generate_series(0, $5::int - 1) k
+			cross join lateral (select (split_part(a.slug, '-', 2)::int - 1) * $1::int + b as g) block
+			cross join lateral (select case when g <= $2::int then (g - 1) * ($5::int - 1) + k - 1
+			                                else $2::int * ($5::int - 1) + (g - $2::int - 1) * $5::int + k end as j) link
+			where a.project_key = 'CORE'`, []any{perDocument, manyTargetsIssueLinks, issue, manyTargetsOtherIssues, perBlock}},
+		{"state the block links as tuples", `
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			select 'block', r.node_address, r.kind, r.to_kind, r.to_id, now(), '{"kind":"user","id":"alice"}', 0
+			from block_refs r`, nil},
+	} {
+		if _, err := tx.Exec(ctx, step.statement, step.args...); err != nil {
+			t.Fatalf("%s: %v", step.what, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the seed: %v", err)
+	}
+	if _, err := pool.Exec(ctx, "analyze projects, issues, artifacts, graph_nodes, document_blocks, block_refs, graph_tuples"); err != nil {
+		t.Fatalf("analyze the seed: %v", err)
+	}
+	var links, targets, rows int
+	if err := pool.QueryRow(ctx, `
+		select (select count(*) from graph_edges where to_kind = 'issue' and to_id = $1),
+		       count(distinct to_id), count(*)
+		from block_refs`, issue).Scan(&links, &targets, &rows); err != nil {
+		t.Fatalf("count the links into %s: %v", issue, err)
+	}
+	if links != manyTargetsIssueLinks || targets != 1+manyTargetsOtherIssues || rows != blocks*perBlock {
+		t.Fatalf("the seed holds %d links into %s, %d targets and %d block links; it wrote %d, %d and %d",
+			links, issue, targets, rows, manyTargetsIssueLinks, 1+manyTargetsOtherIssues, blocks*perBlock)
+	}
+}
