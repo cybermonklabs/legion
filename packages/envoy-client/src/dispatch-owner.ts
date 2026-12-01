@@ -1,7 +1,9 @@
 import {
   DISPATCH_DASHBOARD_PAGES,
   dispatchDocumentSubject,
-  legacyDispatchIssueSubject,
+  dispatchIssueSubject,
+  issueProject,
+  NO_PROJECT,
   type OpenAskOwner,
   parseBlockFragment,
 } from "@legion/contracts";
@@ -51,7 +53,7 @@ export function ownerTitle(owner: OpenAskOwner): string {
 }
 
 export function issueTopic(key: string): OwnerTopic {
-  return { label: key, topic: legacyDispatchIssueSubject(key, ">") };
+  return { label: key, topic: dispatchIssueSubject(issueProject(key) ?? NO_PROJECT, key, ">") };
 }
 
 export function documentTopicOf(project: string, slug: string): OwnerTopic {

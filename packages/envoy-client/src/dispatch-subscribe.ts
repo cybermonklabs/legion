@@ -1,4 +1,8 @@
-import { DispatchEventSchema, SubscriptionRemovedEventPayloadSchema } from "@legion/contracts";
+import {
+  canonicalTopic,
+  DispatchEventSchema,
+  SubscriptionRemovedEventPayloadSchema,
+} from "@legion/contracts";
 import { commandLine } from "./dispatch-command";
 import { documentTopicOf, issueTopic, type OwnerTopic } from "./dispatch-owner";
 import { parseFrameJSON } from "./frame-json";
@@ -61,7 +65,7 @@ export function ownerSubscribeLine(
  */
 export function subscriptionCovers(topic: string, owner: OwnerTopic): boolean {
   const base = owner.topic.slice(0, -".>".length).split(".");
-  for (const [index, part] of topic.split(".").entries()) {
+  for (const [index, part] of canonicalTopic(topic).canonical.split(".").entries()) {
     if (part === ">") return true;
     if (index >= base.length || (part !== "*" && part !== base[index])) return false;
   }
