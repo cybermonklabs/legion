@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Project responses and `project.updated` events now report `rank_order`. An unset project reports
+  `priority_first`, which uses resolved priority before board rank. A project set to
+  `board_rank_alone` reports that it uses only board rank. No route writes the setting in this release.
+time: 2026-12-01T14:16:45Z
+custom:
+    Issue: INFRA-7240

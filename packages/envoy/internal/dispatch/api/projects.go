@@ -17,7 +17,8 @@ import (
 // per project row (projectOpenAsksJoin). It is named here rather than written inside the handler
 // so the plan test explains the statement the route runs.
 const projectListQuery = `
-		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions, p.created_at
+		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions,
+			p.created_at, coalesce(p.rank_order, 'priority_first') as rank_order
 		from projects p` + projectOpenAsksJoin + `
 		order by p.key
 	`
@@ -45,7 +46,8 @@ const projectRowQuery = `select * from (` + projectListQuery + `) listed where l
 // scanListedProject reads one row of projectListQuery or projectRowQuery.
 func scanListedProject(row pgx.Row) (model.Project, error) {
 	var project model.Project
-	if err := row.Scan(&project.Key, &project.Name, &project.OpenAsks, &project.GatedSteps, &project.DefaultRepo, &project.ProvenSessions, &project.CreatedAt); err != nil {
+	if err := row.Scan(&project.Key, &project.Name, &project.OpenAsks, &project.GatedSteps,
+		&project.DefaultRepo, &project.ProvenSessions, &project.CreatedAt, &project.RankOrder); err != nil {
 		return model.Project{}, err
 	}
 	return project, nil
@@ -181,10 +183,12 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	defer tx.Rollback(r.Context())
 	var created createdProject
 	if err := tx.QueryRow(r.Context(), `
-		insert into projects (key, name, default_assignee) values ($1, $2, $3)
-		returning key, name, gated_steps, default_repo, proven_sessions, default_assignee, created_at
+		insert into projects as p (key, name, default_assignee) values ($1, $2, $3)
+		returning key, name, gated_steps, default_repo, proven_sessions, default_assignee, created_at,
+			coalesce(p.rank_order, 'priority_first')
 	`, input.Key, input.Name, projectDefault).Scan(
-		&created.Key, &created.Name, &created.GatedSteps, &created.DefaultRepo, &created.ProvenSessions, &created.DefaultAssignee, &created.CreatedAt); err != nil {
+		&created.Key, &created.Name, &created.GatedSteps, &created.DefaultRepo, &created.ProvenSessions,
+		&created.DefaultAssignee, &created.CreatedAt, &created.RankOrder); err != nil {
 		if isUniqueViolation(err) {
 			writeError(w, r, apicode.ProjectExists, "a project with this key already exists")
 			return createdProject{}, false

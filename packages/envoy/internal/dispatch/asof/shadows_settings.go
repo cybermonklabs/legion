@@ -63,6 +63,9 @@ func ProjectSettingTypes() []string { return slices.Clone(projectSettingTypes) }
 //     the setting appends project.updated with the row, api/project_proven_sessions.go), false in
 //     a payload written before the column existed, when no project had it on; else the present
 //     value when no such event is later than the cut; else false.
+//   - rank_order: the newest project.created or project.updated at the cut, if it carries the
+//     setting. Older payloads omit it. If the event has no setting, or there is no event at the
+//     cut, use the present value when no such event is later than the cut, else null.
 //   - owner, visibility, slack_channels and slack_channels_changed_at: the row's, as they stand
 //     now. They decide who may see the project and where its credentials may post, and no event
 //     records them (project.access_changed names the change and no value). Who may see what is
@@ -124,7 +127,15 @@ func projectsShadow(cut string) string {
 			case when not exists (
 				select from public.events e
 				where e.project_key = p.key and e.type in ` + projectList + ` and e.created_at > ` + cut + `)
-			then p.proven_sessions else false end) as proven_sessions
+			then p.proven_sessions else false end) as proven_sessions,
+		coalesce(
+			(select e.payload->>'rank_order' from public.events e
+				where e.project_key = p.key and e.type in ` + projectList + ` and e.created_at <= ` + cut + `
+				order by e.seq desc limit 1),
+			case when not exists (
+				select from public.events e
+				where e.project_key = p.key and e.type in ` + projectList + ` and e.created_at > ` + cut + `)
+			then p.rank_order end) as rank_order
 	from public.projects p
 	where p.created_at <= ` + cut
 }

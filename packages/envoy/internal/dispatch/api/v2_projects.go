@@ -96,17 +96,20 @@ type projectV2 struct {
 	DefaultRepository *string `json:"default_repository,omitempty"`
 	// ProvenSessions is model.Project's ProvenSessions: the project's proven-sessions setting,
 	// which PATCH /api/v2/projects/{key} writes.
-	ProvenSessions  bool      `json:"proven_sessions"`
+	ProvenSessions bool `json:"proven_sessions"`
+	// RankOrder is model.Project's read-only delivery-rank setting.
+	RankOrder       string    `json:"rank_order,omitempty" enum:"priority_first,board_rank_alone"`
 	CreatedAt       time.Time `json:"created_at"`
 	DefaultAssignee *string   `json:"default_assignee,omitempty"`
 }
 
 // projectV2Query reads the projects GET /api/v2/projects pages through, by key, each with its open
 // asks counted as GET /api/v1/projects counts them (projectOpenAsksJoin), its default repository,
-// its proven-sessions setting and its default assignee: every project, or the one $1 names, $2 of
-// them from $3.
+// its proven-sessions and delivery-rank settings and its default assignee: every project, or
+// the one $1 names, $2 of them from $3.
 const projectV2Query = `
-		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions, p.created_at, p.default_assignee
+		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions,
+			p.created_at, p.default_assignee, coalesce(p.rank_order, 'priority_first')
 		from projects p` + projectOpenAsksJoin + `
 		where $1::text is null or p.key = $1
 		order by p.key
@@ -122,7 +125,8 @@ func (s *server) readProjectsV2(r *http.Request, key *string, limit, offset int,
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (projectV2, error) {
 		var project projectV2
 		var assignee string
-		if err := row.Scan(&project.Key, &project.Name, &project.OpenAsks, &project.GatedSteps, &project.DefaultRepository, &project.ProvenSessions, &project.CreatedAt, &assignee); err != nil {
+		if err := row.Scan(&project.Key, &project.Name, &project.OpenAsks, &project.GatedSteps,
+			&project.DefaultRepository, &project.ProvenSessions, &project.CreatedAt, &assignee, &project.RankOrder); err != nil {
 			return projectV2{}, err
 		}
 		if withDefault {
@@ -165,7 +169,7 @@ func (s *server) createProjectV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusCreated, projectV2{
 		Key: created.Key, Name: created.Name, OpenAsks: created.OpenAsks, GatedSteps: created.GatedSteps,
 		DefaultRepository: created.DefaultRepo, ProvenSessions: created.ProvenSessions, CreatedAt: created.CreatedAt,
-		DefaultAssignee: &created.DefaultAssignee,
+		RankOrder: created.RankOrder, DefaultAssignee: &created.DefaultAssignee,
 	})
 }
 

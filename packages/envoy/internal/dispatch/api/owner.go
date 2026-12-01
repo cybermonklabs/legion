@@ -80,7 +80,9 @@ func (s *server) documentOwnerFromRequest(ctx context.Context, q queryer, r *htt
 func (s *server) loadProject(ctx context.Context, q queryer, key string) (model.Project, error) {
 	var project model.Project
 	if err := q.QueryRow(ctx, `
-		select key, name, gated_steps, default_repo, proven_sessions, created_at from projects where key = $1
+		select p.key, p.name, p.gated_steps, p.default_repo, p.proven_sessions, p.created_at,
+			coalesce(p.rank_order, 'priority_first')
+		from projects p where p.key = $1
 	`, key).Scan(
 		&project.Key,
 		&project.Name,
@@ -88,6 +90,7 @@ func (s *server) loadProject(ctx context.Context, q queryer, key string) (model.
 		&project.DefaultRepo,
 		&project.ProvenSessions,
 		&project.CreatedAt,
+		&project.RankOrder,
 	); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return model.Project{}, errorf(apicode.ProjectNotFound, "project not found")

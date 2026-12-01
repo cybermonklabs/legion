@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The Dispatch contracts describe `rank_order` in project responses and `project.updated` events.
+  An unset project reports `priority_first`. A project set to use only board rank reports
+  `board_rank_alone`. No route writes the setting in this release.
+time: 2026-12-01T14:16:45Z
+custom:
+    Issue: INFRA-7240
