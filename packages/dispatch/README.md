@@ -851,8 +851,21 @@ the form passes at 200 ms or under.
 Before it sends a read, the fleet must have served a commit carrying `MERGE_SHA` for three hours:
 `/healthz`'s `fleet_commit`, the commit every live server process serves, must carry it by
 GitHub's compare (`identical` or `ahead`).
-A look that has to wait for the fleet's three hours or for the probe's lines ends on the line
-`read again at or after <time> with ...`, which names the values the next look takes, and exits 3.
+`FLEET_SINCE` is the start of a look's three hours, which this look waits out before it sends its
+probe.
+The server writes a line once, when every live server process serves one build
+(`packages/envoy/internal/dispatch/startup/started.go`):
+`msg="dispatch: every live server process serves one build; announced it"`.
+The look reads the newest such line of the deployment's container logs over the 7 days before now.
+Where that line's `commit` field names the fleet's commit, a look's three hours start at the
+moment the fleet began to serve it: `FLEET_SINCE` is the time of that log entry, a fraction of a
+second counted as a whole one.
+Where it names another commit, or the log holds no such line, `FLEET_SINCE` is the earlier look's
+value where `FLEET_COMMIT` is the fleet's commit, and now otherwise.
+A look that has to wait for the fleet's three hours ends on the line
+`production's fleet serves <commit>, and its three hours start at <FLEET_SINCE>: read again at or after <FLEET_SINCE + 3 h> with FLEET_SINCE=<FLEET_SINCE> FLEET_COMMIT=<commit>`.
+A look that has to wait for the probe's lines ends on `read again at or after <time> with ...`.
+Each line names the values the next look takes, and the look exits 3.
 A look that has to wait for the fleet to carry `MERGE_SHA` ends on a line of its own, and exits 3:
 the fleet serves no one commit, it does not carry the merge (or, with `BEFORE_DEPLOY=1`, it does),
 GitHub did not answer, or GitHub's compare says neither way.
@@ -864,16 +877,18 @@ Google Cloud project that holds the deployment's container logs.
 This public repository names no such project, so the driver refuses to start without it (exit 2).
 Each time it takes or prints is UTC to the second, `YYYY-MM-DDTHH:MM:SSZ`.
 A later look also takes the values the line of an earlier one names: `FLEET_SINCE` and
-`FLEET_COMMIT`, the time the three hours started and the commit they count for, so a deploy in
-between starts them over; or `PROBE_ID`, `PROBE_AT` and `PROBE_STOPPED`, all three or none, with
+`FLEET_COMMIT`, the time the three hours started and the commit they count for, which the look
+counts from only where the log does not say when the fleet began to serve its commit, so a deploy
+in between starts them over; or `PROBE_ID`, `PROBE_AT` and `PROBE_STOPPED`, all three or none, with
 which the look sends nothing and reads back that probe's lines.
 `BEFORE_DEPLOY=1` is for the check's negative control alone: the look then requires a commit that
 does not carry `MERGE_SHA`, and skips the three-hour wait.
 `gh` and `gcloud` run as the accounts they are signed in with.
 It exits 0 when every form's p90 is at most 200 ms; 1 when a form's p90 is over 200 ms, a line's
 status is not 200 or the first answer of a form holds no issue; 2 when the look cannot measure (an
-input unset or malformed, a first answer that is not 200, no line of the probe in the log after 10
-minutes, or a probe id of another build); and 3 for a look that waits.
+input unset or malformed, a first answer that is not 200, a `gcloud logging read` that fails, an
+announcement of the fleet's commit whose entry holds no time as Logging writes one, no line of the
+probe in the log after 10 minutes, or a probe id of another build); and 3 for a look that waits.
 A look that finds a failure exits 1 even where it would also wait.
 The first look, from the repository root; each later one adds the values the last one named:
 
@@ -901,15 +916,29 @@ the form passes at 200 ms or under.
 Before it reads the log, `/healthz`'s `fleet_commit`, the commit every live server process serves,
 must carry `MERGE_SHA` by GitHub's compare (`identical` or `ahead`), and the three hours from
 `FLEET_SINCE` must have passed.
+`FLEET_SINCE` is the start of a look's three hours, as it is for the look above.
+The server writes `msg="dispatch: every live server process serves one build; announced it"` once,
+when every live server process serves one build
+(`packages/envoy/internal/dispatch/startup/started.go`), and the look reads the newest such line of
+the deployment's container logs over the 7 days before now.
+Where that line's `commit` field names the fleet's commit, a look's three hours start at the
+moment the fleet began to serve it: `FLEET_SINCE` is the time of that log entry, a fraction of a
+second counted as a whole one.
+Where it names another commit, or the log holds no such line, `FLEET_SINCE` is the earlier look's
+value where `FLEET_COMMIT` is the fleet's commit, and now otherwise.
+The three hours the look reads are the three from `FLEET_SINCE`.
 It prints how many lines of the route the log holds in those hours, and how many of them are a
 `GET` answered 200.
 For each form the three hours hold a read of, `the full read` or `the summary`, it then prints
 `<form>: p90 N ms over M reads, at most 200 ms` or `..., over 200 ms`, and
 `<form>: smallest S bytes, largest L bytes`.
 A form the three hours hold fewer than 200 reads of adds `<form>: M reads, fewer than 200`.
-A look that has to wait for the three hours to pass, or for a form's 200 reads, ends on the line
-`read again at or after <time> with FLEET_SINCE=<time>`, which names the value the next look takes,
-and exits 3.
+A look that has to wait for the fleet's three hours ends on the line
+`production's fleet serves <commit>, and its three hours start at <FLEET_SINCE>: read again at or after <FLEET_SINCE + 3 h> with FLEET_SINCE=<FLEET_SINCE> FLEET_COMMIT=<commit>`,
+and one that has to wait for a form's 200 reads on
+`read again at or after <time> with FLEET_SINCE=<time> FLEET_COMMIT=<commit>`
+(`WINDOW_START=<time>` under `WINDOW_START`).
+Each line names the values the next look takes, and the look exits 3.
 A look that has to wait for the fleet ends on a line of its own, and exits 3: the fleet serves no
 one commit, it does not carry `MERGE_SHA`, GitHub did not answer, or GitHub's compare says neither
 way.
@@ -921,21 +950,25 @@ logs.
 This public repository names no such project, so the driver refuses to start without it (exit 2).
 It takes no bearer: `/healthz` is the one request it sends to Dispatch.
 Each time it takes or prints is UTC to the second, `YYYY-MM-DDTHH:MM:SSZ`.
-A later look also takes `FLEET_SINCE`, the start of the three hours, as the line of an earlier
-look names it: the first look names the time it ran, and a look that found fewer than 200 reads
-of a form names the end of the three hours it read, where the next three start.
+A later look also takes the values the line of an earlier one names: `FLEET_SINCE`, the start of
+the three hours, and `FLEET_COMMIT`, the commit they count for, which the look counts from where
+the log does not say when the fleet began to serve its commit, so a deploy in between starts them
+over, and where the three hours it names start after that moment.
+A look that found fewer than 200 reads of a form names the end of the three hours it read, where
+the next three start, and that value stands where it is past the announcement.
 `WINDOW_START=<time>` is for the check's negative control alone: the look then reads the three
 hours from that time, skips the test of the fleet's commit, and names `WINDOW_START` in the line
 it ends on when it waits; it refuses `WINDOW_START` beside `FLEET_SINCE`.
 `gh` and `gcloud` run as the accounts they are signed in with.
 It exits 0 when both forms are at most 200 ms over at least 200 reads each; 1 when a form's p90 is
 over 200 ms; 2 when the look cannot measure (an input unset or malformed, no answer from
-`/healthz`, a log read that failed, or a line of the route without its `status`, `elapsed_ms` and
+`/healthz`, a log read that failed, an announcement of the fleet's commit whose entry holds no
+time as Logging writes one, or a line of the route without its `status`, `elapsed_ms` and
 `bytes`); and 3 for a look that waits (a fleet that does not carry the merge or serves no one
 commit, a compare GitHub does not answer, three hours still to come, or a form with fewer than
 200 reads).
 A look that finds a failure exits 1 even where it would also wait.
-The first look, from the repository root; each later one adds the value the last one named:
+The first look, from the repository root; each later one adds the values the last one named:
 
 ```bash
 DISPATCH_URL=https://dispatch.internal.example MERGE_SHA=<merge commit> \
@@ -1022,7 +1055,11 @@ It holds the check vocabulary, `pass`, `fail`, `skip`, `want_status`, `expect` a
 It also holds the steps the two looks at production share: `cannot_measure`, which ends a look
 that cannot measure with exit 2; `stamp` and `epoch`, a time as a look prints one and back again;
 `p90`; `fleet_commit`, the commit `/healthz` says the fleet serves; `carries`, GitHub's compare of
-`MERGE_SHA` with a commit; and `access_log`, the `gcloud logging read` of the access log's lines.
+`MERGE_SHA` with a commit; `container_log`, the `gcloud logging read` of Dispatch's container logs
+with the flags and terms it is given, through which `access_log` reads; `access_log`, the
+`gcloud logging read` of the access log's lines; `announcement`, the server's newest announcement
+of a build in those logs; `fleet_since`, the start of a look's three hours; and
+`fleet_waits`, the line that ends a look still waiting for the fleet's three hours (exit 3).
 `with-harness.sh` is no driver and sources none of it.
 
 `e2e/acceptance/outside-path-reach.sh` is the driver of the check `c-outside-path-reach`: it

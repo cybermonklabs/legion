@@ -126,7 +126,7 @@ func (s *server) recordDeploy(ctx context.Context, actor model.Actor, input depl
 	if !deployProgram.MatchString(input.Program) || !resultCommitSHA.MatchString(input.Commit) {
 		return model.Deploy{}, false, errorf(apicode.DeployInput, "program must be 1 to 64 lowercase letters, digits or hyphens, and commit must be 40 lowercase hexadecimal characters")
 	}
-	now := time.Now().UTC()
+	now := s.clock().Now().UTC()
 	deployedAt := now
 	if input.DeployedAt != nil {
 		deployedAt = input.DeployedAt.UTC()
