@@ -276,6 +276,7 @@ Once a pane's process group has ended, the rig ends what that generation left un
 After the driver exits, whatever its status, the `teardown` check reads the run's processes by their mark (`marked_processes`), waiting up to 10 seconds for one the driver's cleanup has just signalled.
 One still there fails the check, each named (`proc_describe`), and is ended (`stop_marked_processes`).
 The run's EXIT trap ends every process of the run still alive the same way before it removes the work directory, so a run a signal ended leaves none either.
+Both sweeps run with SIGHUP ignored: a run that leads a session of its own, as an agent's bash tool starts it, shares an orphaned process group with the driver and the nats-server, listener and scratch Dispatch the driver starts, and in an issue pod the sweep's SIGSTOP to one of them (`freeze_if`) makes the kernel (gVisor) send that whole group SIGHUP and then SIGCONT, whose SIGHUP would end the run inside its sweep.
 
 Step 10, `the-teardown-reader-names-the-rigs-processes`, is the teardown's positive read: run through bash from the driver, `marked_processes` names the listener, the nats-server, and each pane's shim and its Oh My Pi, each found apart from that read, so the teardown's read that no process is left is not blind.
 Step 11, `a-killed-process-group-leaves-no-process`, ends the process group of the implementer's current launch with `killGroup` and reads that within 10 seconds `marked_processes` names neither its shim nor its Oh My Pi, each held to its pid and start time.

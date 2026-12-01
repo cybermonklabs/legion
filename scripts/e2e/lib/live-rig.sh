@@ -193,8 +193,16 @@ live_rig_pin() {
 # live-daemon-proof.sh sources: PASS only for a run that reached run_end, live_rig_proof's last
 # statement, so a run a signal ended reads FAIL. It first ends every process of the run still
 # alive, a driver a signal stopped among them, and only for a run that marked its processes.
+# It ignores SIGHUP before that sweep, and nothing restores it, since the run is exiting. A run
+# that leads a session of its own, as an agent's bash tool starts it, has an orphaned process
+# group, which holds this shell, the driver, and the nats-server, listener and scratch Dispatch
+# the driver starts. In an issue pod the kernel (gVisor) answers a SIGSTOP to a process of that
+# group, which the sweep sends each before it ends it (freeze_if), with SIGHUP and then SIGCONT
+# to the whole group: the SIGHUP would end this shell inside its sweep, before the last line, and
+# the SIGCONT means such a process is killed running, not stopped.
 live_rig_cleanup() {
   local status=$?
+  trap '' HUP
   if [ -n "$work" ] && [ "${LEGION_E2E_RUN:-}" = "$work" ]; then
     stop_marked_processes "$work" || true
   fi
@@ -411,7 +419,11 @@ EOF
     while IFS= read -r line; do
       note "left: $line"
     done <<<"$leftovers"
+    # The run ignores SIGHUP across this sweep, for the reason live_rig_cleanup's comment gives,
+    # so the check reaches its FAIL line; after it a SIGHUP ends the run again.
+    trap '' HUP
     stop_marked_processes "$work" || note "stop_marked_processes could not end every one of them, and said why above"
+    trap - HUP
     fail "$(wc -l <<<"$leftovers") processes of the run (LEGION_E2E_RUN=$work) were still running 10 s after the driver exited, each named above; the run ended them"
   fi
   note "no process carries the run's mark (marked_processes $work names none)"
