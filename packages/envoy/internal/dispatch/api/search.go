@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -443,18 +444,21 @@ func searchPageAndTailSQL(legsSource string, seen int) string {
 }
 
 // searchPresentTexts is the page's lateral join that gives each hit the text its snippet is cut
-// from (txt.text): the item's present text.
-const searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/document/comment/ask/message -> table and text
+// from (txt.text): the item's present text. It is a var, not a const, because askSearchTextOf
+// builds its read of the ask's node from graphstore.CurrentTupleRead.
+var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/document/comment/ask/message -> table and text
   -- column); the two must stay in sync. issue reuses r.issue_title, already carried from the
   -- same issues row by kinds, rather than re-reading it. ask reads the text its search vector is
   -- built from (asks_search: the question, then ask_search_suffix's option labels and
-  -- descriptions, answer text and selected labels), so its snippet shows what the query matched.
+  -- descriptions, answer text and selected labels), so its snippet shows what the query matched,
+  -- with the answer read from the ask's node (askSearchTextOf, which says why the vector is the
+  -- row's).
   left join lateral (
     select case r.kind
       when 'issue' then r.issue_title
       when 'document' then (select v.markdown from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1) -- re-resolves the latest version kinds already found once; accepted, bounded by the page size
       when 'comment' then (select c.body from comments c where c.id = r.id::uuid)
-      when 'ask' then (select k.question || ' ' || ask_search_suffix(k.options, k.answer) from asks k where k.id = r.id::uuid)
+      when 'ask' then (select ` + askSearchTextOf("k") + ` from asks k where k.id = r.id::uuid)
       when 'message' then (select m.body from messages m where m.id = r.id::uuid)
     end as text
   ) txt on true
@@ -462,7 +466,7 @@ const searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/doc
 
 // searchPageAndTailReading is searchPageAndTailSQL with texts, the lateral join that gives each
 // hit of the page the text its snippet is cut from (txt.text): searchPresentTexts, or at a cut
-// searchAsOfTexts. texts, like legsSource, is always one of this package's own constants.
+// searchAsOfTexts. texts, like legsSource, is always this package's own text, never a request's.
 //
 // shown is empty for every statement of the present, and the page is the CTE `page`. At a cut it
 // is searchAsOfShown: the ranked page is then searchAsOfRankedPage, and shown, which this text
@@ -883,6 +887,13 @@ var searchStatementBound = 15 * time.Second
 
 // The fallback uses a short budget so a slow meaning search cannot consume two full allowances.
 const searchTimeoutFallbackBudget = time.Second
+
+// searchFallbackAllowance is the budget the keyword fallback after a meaning timeout runs under:
+// searchTimeoutFallbackBudget on every server the deployment builds, since register sets no
+// searchFallbackBudget, and whatever a test set otherwise.
+func (s *server) searchFallbackAllowance() time.Duration {
+	return cmp.Or(s.searchFallbackBudget, searchTimeoutFallbackBudget)
+}
 
 // searchClientConnectionCheck is the connection check both scans set (searchMeaningScan says
 // what it is for).
@@ -1639,7 +1650,7 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 // search route answer: a q of fewer than two characters, and one past the cap `dispatch search`
 // caps it at, counted after trimming so a query the command sends is never refused here. Nil for
 // a q they take. It rides in the URL, as the projects do; the URL budget in SEARCH_QUERY_MAX's doc
-// comment (packages/contracts/src/dispatch-tools.ts) says what keeps it short.
+// comment (packages/contracts/src/dispatch-tools-constants.ts) says what keeps it short.
 func searchTextProblem(searchText string) *apiError {
 	if utf8.RuneCountInString(searchText) < 2 {
 		return errorf(apicode.InvalidQuery, "q must be at least 2 characters")
@@ -1808,7 +1819,7 @@ func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters se
 		return response, err
 	}
 
-	fallbackCtx, cancel := context.WithTimeout(ctx, searchTimeoutFallbackBudget)
+	fallbackCtx, cancel := context.WithTimeout(ctx, s.searchFallbackAllowance())
 	defer cancel()
 	deadline, _ := fallbackCtx.Deadline()
 	bound := time.Until(deadline)
@@ -2273,7 +2284,7 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (mod
 // embeds a query differently from a stored document), bounded by searchEmbedTimeout so one
 // degraded request never holds the whole search handler open on a slow or wedged model service.
 func (s *server) embedQuery(ctx context.Context, q string) ([]float32, error) {
-	ctx, cancel := context.WithTimeout(ctx, searchEmbedTimeout)
+	ctx, cancel := s.clock().WithTimeout(ctx, searchEmbedTimeout)
 	defer cancel()
 	vectors, err := s.deps.Embedder.Embed(ctx, []string{q}, embed.InputQuery)
 	if err != nil {

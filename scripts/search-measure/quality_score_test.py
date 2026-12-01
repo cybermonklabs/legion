@@ -18,7 +18,7 @@ from quality_dispatch import ItemMetadata, ItemReads, read_seeded_items, referen
 from quality_run import SavedRun, baseline_label, read_baseline_answers, write_saved_run
 from quality_score import MEASURES, Estimate, ScoreRefused, keep_items, paired_differences, score_runs
 from quality_set import Query, QuerySet
-from quality_set_test import agent, data, header, json_lines
+from quality_set_test import agent, data, header, held_out, json_lines
 from score_set import main
 
 STAMP = "2026-01-01T00:00:00Z"
@@ -247,6 +247,9 @@ class FixtureReads:
             raise DispatchRefused(404, "not found")
         return self.routes[path]
 
+    def get_bytes(self, path):
+        return self.get(path)
+
 
 class DispatchTest(unittest.TestCase):
     def setUp(self):
@@ -288,6 +291,11 @@ class DispatchTest(unittest.TestCase):
 
 
 class ScoreCommandTest(unittest.TestCase):
+    def sample_file(self, directory):
+        path = directory / "sample.jsonl"
+        path.write_bytes(json_lines({"pair": "A001|issue:ACME-1", "score": 2, "model": "openai/gpt-6.2-sol"}))
+        return str(path)
+
     def test_missing_dispatch_settings_are_named_on_stderr(self):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         bearer = directory / "bearer"
@@ -332,6 +340,7 @@ class ScoreCommandTest(unittest.TestCase):
               patch.dict(os.environ, PARCEL_KEY="stand-in-key"),
               redirect_stdout(out), redirect_stderr(err)):
             status = main(["score", "--set-issue", "ACME-10", "--set-file", str(set_path),
+                           "--sample", self.sample_file(directory),
                            "--run", f"trial={run_path}", "--cache", str(directory / "cache"),
                            "--model-under-test", "claude-sonnet", "--gateway-url", "https://example.invalid",
                            "--gateway-key-env", "PARCEL_KEY"])
@@ -356,11 +365,16 @@ class ScoreCommandTest(unittest.TestCase):
         with (patch("score_set.ReadOnlyDispatch", return_value=client),
               patch("score_set.reference_tree", return_value=set()), redirect_stdout(stdout)):
             self.assertEqual(main(["score", "--set-issue", "ACME-10", "--set-file", str(set_path),
+                                   "--sample", self.sample_file(directory),
                                    "--baseline", str(baseline), "--compare", full, keywords,
                                    "--no-judge", "--model-under-test", "none"]), 0)
         self.assertIn(f"Paired difference: {keywords} minus {full}", stdout.getvalue())
 
     def test_saves_normal_runs_only_after_grading(self):
+        # quality_judge_test imports this module, so its prompt is imported here, not at the top.
+        from quality_judge import JudgePrompt
+        from quality_judge_test import PROMPT
+
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         set_path, a_path, b_path, grades_path = [
             directory / name for name in ("set.gz", "a.gz", "b.gz", "judgments.jsonl")
@@ -368,8 +382,13 @@ class ScoreCommandTest(unittest.TestCase):
         set_path.write_bytes(data(agent(pool={"issue:ACME-1": 2}, opened=[], unreadable=[])))
         for path, key in ((a_path, "issue:ACME-2"), (b_path, "issue:ACME-3")):
             write_saved_run(path, {"mode": "full", "set_version": 1}, [answer("A001", key)])
-        client = FixtureReads({"/api/v1/issues/ACME-10": {"key": "ACME-10"}})
+        # A local judgments file is checked against the published prompt's hash.
+        client = FixtureReads({"/api/v1/issues/ACME-10": {"key": "ACME-10"},
+                               "/api/v1/issues/ACME-10/artifacts": [
+                                   {"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"}],
+                               "/api/v1/artifacts/parcel-rubric/text": {"markdown": PROMPT}})
         arguments = ["score", "--set-issue", "ACME-10", "--set-file", str(set_path),
+                     "--sample", self.sample_file(directory),
                      "--run", f"a={a_path}", "--run", f"b={b_path}", "--cache", str(directory),
                      "--model-under-test", "none", "--no-judge"]
         with (patch("score_set.ReadOnlyDispatch", return_value=client),
@@ -385,7 +404,8 @@ class ScoreCommandTest(unittest.TestCase):
             with grades_path.open("w", encoding="utf-8") as stream:
                 for key in ("issue:ACME-2", "issue:ACME-3"):
                     stream.write(json.dumps({"query": "A001", "item": key, "grade": 0,
-                                             "model": header()["judge_model"], "prompt": "000000000000", "at": STAMP}) + "\n")
+                                             "model": header()["judge_model"], "prompt": JudgePrompt.parse(PROMPT).hash,
+                                             "at": STAMP}) + "\n")
             arguments += ["--judgments", str(grades_path), "--compare", "a", "b", "--seed", "17"]
             stdout = io.StringIO()
             with redirect_stdout(stdout):
@@ -399,14 +419,42 @@ class ScoreCommandTest(unittest.TestCase):
                 ("ACME-10", "answers-a.jsonl.gz", a_path), ("ACME-10", "answers-b.jsonl.gz", b_path),
             ])
 
+    def test_ungraded_items_refusal_names_only_tuning_pairs(self):
+        # quality_judge_test imports this module, so its prompt is imported here, not at the top.
+        from quality_judge_test import PROMPT
+
+        held_id = next(qid for n in range(4, 20) if held_out(qid := f"A{n:03d}"))
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        run_path = directory / "run.gz"
+        set_data = data(agent(), agent(held_id))
+        listing = "/api/v1/issues/ACME-10/artifacts"
+        slug = "set-v1-jsonl-gz"
+        client = FixtureReads({
+            listing: [{"kind": "file", "slug": slug, "versions": [{"number": 1}]},
+                      {"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"}],
+            f"{listing}/{slug}/versions/1": set_data,
+            "/api/v1/artifacts/parcel-rubric/text": {"markdown": PROMPT},
+        })
+        write_saved_run(run_path, {"mode": "full", "set_version": 1}, [
+            answer("A001", "issue:ACME-2"), answer(held_id, "issue:ACME-3"),
+        ])
+        stderr = io.StringIO()
+        with (patch("score_set.ReadOnlyDispatch", return_value=client),
+              patch("score_set.reference_tree", return_value=set()),
+              patch("score_set.write_artifact") as upload, redirect_stderr(stderr)):
+            self.assertEqual(main(["score", "--set-issue", "ACME-10", "--run", f"trial={run_path}",
+                                   "--model-under-test", "none", "--no-judge"]), 1)
+        self.assertEqual(stderr.getvalue(), "Ungraded items (2):\nA001 issue:ACME-2\nUngraded items, held-out: 1\n")
+        upload.assert_not_called()
+
     def test_a_query_that_failed_on_both_tries_is_named_and_counted_beside_each_measure(self):
-        # Two 5xx answers count as a failed search. A001 and A002 are held out and A003 is tuning.
+        held_id = next(qid for n in range(4, 20) if held_out(qid := f"A{n:03d}"))
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         set_path, run_path = directory / "set.gz", directory / "run.gz"
         set_path.write_bytes(data(*(agent(qid, pool={"issue:ACME-1": 2}, opened=[], unreadable=[])
-                                    for qid in ("A001", "A002", "A003"))))
+                                    for qid in ("A001", held_id, "A003"))))
         write_saved_run(run_path, {"mode": "full", "set_version": 1}, [
-            answer("A001", "issue:ACME-1"), answer("A002", requests=[request(503), request(503)]),
+            answer("A001", "issue:ACME-1"), answer(held_id, requests=[request(503), request(503)]),
             answer("A003", requests=[request(503), request(503)]),
         ])
         stdout = io.StringIO()
@@ -414,11 +462,12 @@ class ScoreCommandTest(unittest.TestCase):
               patch("score_set.reference_tree", return_value=set()),
               redirect_stdout(stdout), redirect_stderr(io.StringIO())):
             self.assertEqual(main(["score", "--set-issue", "ACME-10", "--set-file", str(set_path),
+                                   "--sample", self.sample_file(directory),
                                    "--run", f"trial={run_path}", "--cache", str(directory),
                                    "--model-under-test", "none", "--no-judge", "--no-save"]), 0)
         out = stdout.getvalue()
         self.assertRegex(out, r"\bA003\b", "the failed tuning-half query is not named")
-        self.assertNotRegex(out, r"\bA002\b", "the failed held-out query is named")
+        self.assertNotRegex(out, rf"\b{held_id}\b", "the failed held-out query is named")
         measures = [line for line in out.splitlines() if "success@3" in line]
         self.assertTrue(measures)
         for line in measures:
@@ -442,6 +491,7 @@ class ScoreCommandTest(unittest.TestCase):
               patch("score_set.reference_tree", return_value=set()),
               redirect_stdout(stdout), redirect_stderr(stderr)):
             status = main(["score", "--set-issue", "ACME-10", "--set-file", str(set_path),
+                           "--sample", self.sample_file(directory),
                            "--run", f"trial={run_path}", "--cache", str(directory),
                            "--model-under-test", "none", "--no-judge", "--no-save"])
         out = stdout.getvalue() + stderr.getvalue()
@@ -467,6 +517,7 @@ class ScoreCommandTest(unittest.TestCase):
                       patch("score_set.reference_tree", return_value=set()),
                       redirect_stdout(stdout), redirect_stderr(stderr)):
                     status = main(["score", "--set-issue", "ACME-10", "--set-file", str(set_path),
+                                   "--sample", self.sample_file(directory),
                                    "--run", f"trial={run_path}", "--cache", str(directory),
                                    "--model-under-test", "none", "--no-judge", "--no-save"])
                 self.assertEqual(status, 1, stdout.getvalue())
@@ -484,6 +535,7 @@ class ScoreCommandTest(unittest.TestCase):
               patch("score_set.reference_tree", return_value=set()),
               redirect_stdout(stdout), redirect_stderr(stderr)):
             status = main(["score", "--set-issue", "ACME-10", "--set-file", str(set_path),
+                           "--sample", self.sample_file(directory),
                            "--run", f"trial={run_path}", "--cache", str(directory),
                            "--model-under-test", "none", "--no-judge", "--no-save"])
         self.assertEqual(status, 1, stdout.getvalue())

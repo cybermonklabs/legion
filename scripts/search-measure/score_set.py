@@ -23,7 +23,7 @@ from quality_gate import (
     aimed_classes, build_record, check_step_name, gate_history, print_aims, print_comparison, save_record, start_check,
 )
 from quality_judge import (
-    JudgingResult, JudgingSetup, add_judge_arguments, check_judging, grade_runs, kappa_text, load_prompt,
+    JudgingResult, JudgingSetup, add_judge_arguments, check_judging, grade_runs, is_set_judge, kappa_text, load_prompt,
     parse_models_under_test, pool_grades, prepare_judgments, read_known_grades, sample_grades,
 )
 from quality_outcome import date_exclusions, later_label, report_outcome
@@ -96,7 +96,7 @@ def _read_set(args):
             raise SetRefused(f"unknown query id: {args.show_prompt}")
         if artifacts is None:
             artifacts = SetArtifacts(args.issue)
-        prompt = load_prompt(query_set, artifacts)
+        prompt = load_prompt(artifacts, query_set.meta["judge_prompt"])
         _attach_context(query_set, args.context_file, artifacts, args.issue)
         print(prompt.fill(query, "<item text>"))
         return
@@ -117,9 +117,11 @@ def _read_set(args):
 
 def _offline(args, local_set):
     """Whether all grading inputs can come from local files, without the set's artifacts."""
-    if local_set is None or not args.no_judge:
+    if local_set is None or not args.no_judge or args.judgments:
         return False
-    if args.judge_model and args.judge_model != local_set.meta["judge_model"]:
+    if not is_set_judge(args.set_issue, local_set.meta, args.judge_model or local_set.meta["judge_model"], None):
+        return False
+    if args.judge_prompt is not None and args.judge_prompt != local_set.meta["judge_prompt"]:
         return False
     if args.command == "outcome":
         return args.baseline is not None and local_set.version <= 2
@@ -154,15 +156,23 @@ def _ranked_candidates(query_set, groups, keep_item, run_removals):
     return candidates
 
 
-def _judging_for(args, query_set, artifacts):
-    return check_judging(query_set, artifacts, judge_model=args.judge_model, models_under_test=args.model_under_test,
-                         no_judge=args.no_judge, gateway_url=args.gateway_url, gateway_key_env=args.gateway_key_env,
-                         workers=args.judge_workers)
+def _judging_for(args, query_set, artifacts, *, promptless=False):
+    sample_path = getattr(args, "sample", None)
+    sample = None
+    if sample_path:
+        sample = sample_path.read_bytes()
+    elif promptless:
+        sample = artifacts.read_sample(query_set)
+    return check_judging(query_set, None if promptless else artifacts, judge_model=args.judge_model,
+                         judge_prompt=args.judge_prompt, second_judge=args.second_judge, sample_data=sample,
+                         set_issue=args.set_issue,
+                         models_under_test=args.model_under_test, no_judge=args.no_judge,
+                         gateway_url=args.gateway_url, gateway_key_env=args.gateway_key_env, workers=args.judge_workers)
 
 
 def _grade_runs(args, query_set, artifacts, items, judging, *, groups, keep_item, baseline_runs=(), run_removals=None):
     if args.no_judge:
-        judged = read_known_grades(query_set, artifacts, judging, b"")
+        judged = read_known_grades(query_set, judging)
         if not (judged.refused or judged.unjudged):
             return judged
         candidates = _ranked_candidates(query_set, groups, keep_item, run_removals)
@@ -207,9 +217,9 @@ def _scoring_inputs(args, query_set, artifacts, client, judging):
         _attach_context(query_set, getattr(args, "context_file", None), artifacts, artifacts.issue)
     judging = prepare_judgments(artifacts, judging, args.judgments.read_bytes() if args.judgments else b"")
     cache = args.cache if args.cache is not None else Path(tempfile.gettempdir()) / "score-set-cache"
-    # Item reads create the directory lazily. Check its nearest existing ancestor without writing.
+    # Item reads create the directory lazily. Check the nearest existing path or symlink without writing.
     for directory in (cache, *cache.parents):
-        if directory.exists():
+        if directory.is_symlink() or directory.exists():
             if not directory.is_dir() or not os.access(directory, os.W_OK | os.X_OK):
                 raise SetRefused(f"--cache: cannot write to {directory}")
             break
@@ -286,7 +296,7 @@ def _score(args):
         except UngradedItems as error:
             missing.update(error.pairs)
     if missing:
-        raise UngradedItems(missing)
+        raise UngradedItems(missing, held_out_ids={query.id for query in query_set.queries if query.held_out})
     scoring.print_judging(query_set, args.seed)
     failure_counts = {label: group_failure_counts(query_set, side.failed_queries) for label, side in scored.items()}
     for label in runs:
@@ -474,10 +484,14 @@ def _gate(args):
     client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
     query_set, artifacts = _scoring_set(args, client)
     # A scratch gate can use stored grades without publishing a prompt.
-    grading_artifacts = artifacts
-    if args.no_judge and args.set_issue != REFERENCE_SET_ISSUE and query_set.meta["judge_prompt"] not in artifacts.documents:
-        grading_artifacts = None
-    judging = _judging_for(args, query_set, grading_artifacts)
+    meta = query_set.meta
+    set_prompt = meta["judge_prompt"]
+    model = args.judge_model or meta["judge_model"]
+    promptless = (args.no_judge and not args.judgments
+                  and is_set_judge(args.set_issue, meta, model, None)
+                  and args.judge_prompt in (None, set_prompt) and set_prompt not in artifacts.documents)
+    grading_artifacts = None if promptless else artifacts
+    judging = _judging_for(args, query_set, artifacts, promptless=promptless)
     require_issue(client, args.issue)
     if args.dry_run:
         require_issue(client, args.record_issue)
@@ -509,17 +523,26 @@ def _gate(args):
     named_runs = {f"{mode} run {path}": run for (mode, path), run in runs.items()}
     validate_run_queries(query_set, named_runs)
     inputs = _scoring_inputs(args, query_set, grading_artifacts, client, judging)
-    _upload_gate_runs(args, whole_paths, step_paths)
     scoring = _prepare_scoring(args, query_set, grading_artifacts, inputs, named_runs, groups)
     judged = scoring.judged
 
+    missing = set()
+
     def comparisons(pairs):
-        return {mode: compare_gate(query_set, pair, judged.judge_id, judged.grades, aimed,
-                                   keep_item=scoring.keep_item, seed=args.seed)
-                for mode, pair in pairs.items()}
+        compared = {}
+        for mode, pair in pairs.items():
+            try:
+                compared[mode] = compare_gate(query_set, pair, judged.judge_id, judged.grades, aimed,
+                                              keep_item=scoring.keep_item, seed=args.seed)
+            except UngradedItems as error:
+                missing.update(error.pairs)
+        return compared
 
     modes = comparisons(whole)
     step_numbers = {name: comparisons(pairs) for name, pairs in steps.items()}
+    if missing:
+        raise UngradedItems(missing, held_out_ids={query.id for query in query_set.queries if query.held_out})
+    _upload_gate_runs(args, whole_paths, step_paths)
     record = build_record(dry_run=args.dry_run, commit=args.commit, named=named, first=first, count=count,
                           query_set=query_set, judge=judged.judge_id, seed=args.seed, modes=modes, steps=step_numbers)
     save_record(target, record, omit_env=args.gateway_key_env)
@@ -544,6 +567,7 @@ def _outcome_arguments(parser, *, allow_local_set=False):
     source.add_argument("--set-version", type=int)
     if allow_local_set:
         source.add_argument("--set-file", type=Path)
+        parser.add_argument("--sample", type=Path, help="second-judge JSON Lines sample for --set-file")
     parser.add_argument("--baseline", type=Path, help="use local baseline answers instead of the set issue's artifact")
     parser.add_argument("--items", type=Path)
     parser.add_argument("--judgments", type=Path, help="use extra grades from a local judgments file")
@@ -580,6 +604,7 @@ def main(argv=None):
     source = score.add_mutually_exclusive_group()
     source.add_argument("--set-version", type=int)
     source.add_argument("--set-file", type=Path)
+    score.add_argument("--sample", type=Path, help="second-judge JSON Lines sample for --set-file")
     score.add_argument("--run", metavar="LABEL=PATH", action="append", default=[])
     score.add_argument("--baseline", type=Path)
     score.add_argument("--compare", nargs=2, metavar=("A", "B"))
@@ -626,6 +651,11 @@ def main(argv=None):
     try:
         if hasattr(args, "model_under_test"):
             args.model_under_test = parse_models_under_test(args.model_under_test)
+        if args.command in ("score", "outcome"):
+            if args.set_file and not args.sample:
+                raise ScoreRefused("--set-file needs --sample, the second-judge sample file")
+            if args.sample and not args.set_file:
+                raise ScoreRefused("--sample requires --set-file")
         if args.command == "gate":
             return _gate(args)
         if args.command == "gate-check":

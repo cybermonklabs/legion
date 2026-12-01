@@ -35,7 +35,7 @@ CLASS_RULE = {
 def header(version=1, frozen=True):
     meta = {
         "version": version, "judge_model": "claude-opus-5-5", "judge_prompt": "judge-prompt.md",
-        "grades": "0 to 3", "held_out_rule": "sha256('neutral:'+id) even",
+        "grades": "0 to 3", "held_out_rule": "sha256('infra-4896-set-v1:'+id) even",
         "pool": "search and reference items", "class_rule": CLASS_RULE,
     }
     if frozen:
@@ -46,12 +46,15 @@ def header(version=1, frozen=True):
 
 
 def agent(qid="A001", **changes):
-    return {
+    row = {
         "id": qid, "part": "a", "text": "parcel delivery", "cut": False,
         "class": "short", "filters": {}, "caller": "agent", "held_out": held_out(qid),
         "host": "example.invalid", "unreadable": [DOC_SLUG], "opened": [ITEM, DOC, DOC_SLUG],
         "pool": {ITEM: 3, DOC: 1}, **changes,
     }
+    if "opened" not in changes:
+        row["opened"] = [key for key in row["opened"] if key in row["pool"] or key in row["unreadable"]]
+    return row
 
 
 def person(qid="P001"):
@@ -61,7 +64,7 @@ def person(qid="P001"):
 
 
 def held_out(qid):
-    return int(hashlib.sha256(f"neutral:{qid}".encode()).hexdigest(), 16) % 2 == 0
+    return int(hashlib.sha256(f"infra-4896-set-v1:{qid}".encode()).hexdigest(), 16) % 2 == 0
 
 
 def context(found=True):
@@ -140,6 +143,23 @@ class SetTest(unittest.TestCase):
     def test_wrong_held_out_mark_names_the_query(self):
         with self.assertRaisesRegex(SetRefused, "A078.*held_out"):
             read_set(data(agent("A078", held_out=not held_out("A078"))), ISSUE)
+
+    def test_another_held_out_salt_is_refused(self):
+        meta = {**header(2), "held_out_rule": "sha256('neutral:'+id) even"}
+        with self.assertRaises(SetRefused) as refused:
+            read_set(data(meta=meta), ISSUE)
+        self.assertEqual(str(refused.exception), "header held_out_rule: expected sha256('infra-4896-set-v1:'+id) even")
+
+    def test_opened_and_named_items_must_be_in_pool_or_unreadable(self):
+        key = "issue:ACME-99"
+        for row, field in ((agent("A001"), "opened"), (person("P001"), "named"),
+                           (agent("C001", part="c"), "opened")):
+            with self.subTest(part=row["part"]):
+                row[field].append(key)
+                with self.assertRaisesRegex(SetRefused, rf"{row['id']}.*{field}.*{key}"):
+                    read_set(data(row), ISSUE)
+                row["unreadable"].append(key)
+                read_set(data(row), ISSUE)
 
     def test_refusal_collects_header_and_row_faults(self):
         meta = header()

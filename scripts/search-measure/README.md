@@ -141,9 +141,35 @@ Neither judge can share a model family with a model under test or with the other
 Bedrock IDs can include a numeric version suffix and a region prefix of `us.`, `eu.`, or `apac.`.
 Bedrock provider aliases use the same family table as bare model names, so `bedrock/qwen.qwen3-32b-v1:0` belongs to the Alibaba family.
 
+Scoring defaults to the judge model and prompt document named in the set header.
+Use `--judge-model MODEL` to select another model and `--judge-prompt NAME` to select a prompt document on the set's issue.
+The run uses the set's pool grades only when its judge matches the set's model and prompt hash.
+The prompt hash keeps the System and User blocks separate, so moving a line between them makes a new judge; on the reference issue the set's judge is `claude-opus-5-5` with the pinned hash.
+
+The second judge defaults to the model in the stored sample.
+If no stored sample exists, the command selects a default from a different family.
+Use `--second-judge MODEL` to select a different second judge.
+If the stored second judge shares the run judge's family, the command names both models and refuses the run.
+Use `--second-judge` to name a judge from another family in that case.
+
+Every scoring run reports linear weighted kappa and the number of pairs compared.
+The command reuses the stored sample's pairs and grades when the run uses the set's judge and the second judge matches the sample model.
+Otherwise, it draws up to 200 pool pairs with a fixed seed.
+If the second judge matches the set's model and prompt hash, the command uses pool grades for that judge without a gateway call.
+For other judges it uses their judgments document for the run's prompt.
+Under `--no-judge`, kappa covers only pairs both judges graded, even if the second judge's document is missing or incomplete.
+
 All four scoring commands validate their set, judge selection, and scoring inputs before reading result items, writing artifacts, or searching.
 They load the prompt for a Dispatch-backed set even with `--no-judge`.
-The exceptions are local scoring with the set's judge and a non-reference gate set with no published prompt, both with `--no-judge`.
+On the reference issue, a run always reads its judge prompt from Dispatch, even with `--set-file`.
+Local scoring with `--set-file` on a non-reference issue can skip the prompt.
+For `score` or `outcome`, `--set-file` requires `--sample FILE`, and `--sample` requires `--set-file`.
+With these options the command reads the sample from the file, not from Dispatch.
+Each JSON Lines sample row has the fields `pair` (`"<qid>|<item>"`), `score` (an integer from 0 to 3), and `model` (the second judge).
+A gate on a non-reference set can also skip the prompt if the set has no published prompt.
+A scratch gate with neither a published prompt nor a stored sample reports `n/a over 0 pairs`.
+Both exceptions require `--no-judge`, the set header's model and prompt name, and no `--judgments` file.
+`--judgments` always needs the prompt to check the file's prompt hash.
 When judging is on, they also check the gateway URL and key.
 `--judge-workers` must be at least 1, including with `--no-judge`.
 
@@ -152,7 +178,7 @@ Use `agent-secrets` to lend the key to that command alone.
 The command reads the key from `LEGION_GATEWAY_KEY_INFRA` by default.
 To use a different environment variable, pass its name to `--gateway-key-env`.
 With `--no-judge`, the command scores known grades without calls to the gateway or writes of judgments.
-Without access to the prompt, `--no-judge` requires the set's judge.
+Without access to the prompt, `--no-judge` requires the set header's model and prompt name.
 This flag does not stop writes of answers or gate records.
 
 The scoring commands cache item metadata and judge excerpts in `score-set-cache` under the system temporary directory, normally `$TMPDIR`.
@@ -184,7 +210,8 @@ Answers uploads create new versions without a precondition token.
 
 `gate` and its dry run validate the runs and check that the change issue exists before uploading any answers.
 A dry run also checks that its record issue exists before uploading any answers.
-Both commands upload the original run files before grading or scoring.
+Both commands grade and score the whole change and all steps before uploading the original run files.
+They upload the runs before saving the record.
 They use `answers-gate-<change-key>-<side>-<mode>.jsonl.gz`, not the label in the saved run header.
 The change key is the lowercase `--issue` key, or the lowercase `--record-issue` key in a dry run.
 The side is `main`, `change`, or the step name, and the mode is `full` or `keywords_only`.
@@ -206,6 +233,9 @@ A final HTTP 5xx with no successful request scores as an empty answer.
 Each measure line gives the failed-query count for its group.
 `score` and `gate` list failed tuning query IDs and give only the count for held-out queries.
 `production` and `outcome` list all failed queries and the error or HTTP status of each attempt.
+If `--no-judge` refuses a run for missing grades, `Ungraded items` gives the total number of missing pairs.
+`score` and `gate`, including a dry run, list only tuning pairs and give a count for any held-out pairs.
+`production` and `outcome` list all ungraded pairs.
 
 For each compared mode, the gate reads the verdict once with failed queries scored as misses.
 It reads the verdict again without any query that failed on either side.

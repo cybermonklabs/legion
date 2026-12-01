@@ -44,6 +44,11 @@ class OutcomeTest(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.set_file = self.directory / "set.gz"
+        self.sample = self.directory / "sample.jsonl"
+        self.sample.write_bytes(json_lines(
+            {"pair": f"A052|{GOOD}", "model": OTHER_MODEL, "score": 2},
+            {"pair": f"A03|{GOOD}", "model": OTHER_MODEL, "score": 1},
+        ))
         self.baseline = self.directory / "baseline.gz"
         self.later = {mode: self.directory / f"{mode}.gz" for mode in MODES}
         self.grades = self.directory / "judgments.jsonl"
@@ -70,6 +75,8 @@ class OutcomeTest(unittest.TestCase):
                                             "prompt": JudgePrompt.parse(PROMPT).hash, "at": CUT}))
         self.artifacts = f"/api/v1/issues/{ISSUE}/artifacts"
         self.client = ArtifactReads({
+            self.artifacts: [{"kind": "doc", "name": "judge-prompt.md", "id": "rubric"}],
+            "/api/v1/artifacts/rubric/text": {"markdown": PROMPT},
             f"/api/v1/issues/{REFERENCE_SET_ISSUE}": {"children": [{"key": "ACME-71"}]},
             "/api/v1/issues/ACME-71": {"children": [{"key": "ACME-72"}]},
             "/api/v1/issues/ACME-72": {"children": []},
@@ -88,6 +95,7 @@ class OutcomeTest(unittest.TestCase):
     def outcome(self, full, *extra, local_baseline=True, local_judgments=True, judge=False):
         write_saved_run(self.later["full"], {"mode": "full", "set_version": 1}, full)
         args = ["outcome", "--set-issue", ISSUE, "--set-file", str(self.set_file),
+                "--sample", str(self.sample),
                 "--later-full", str(self.later["full"]), "--later-keywords", str(self.later["keywords_only"]),
                 "--cache", str(self.directory / "cache"), "--model-under-test", "none", *extra]
         if local_baseline:
@@ -102,14 +110,34 @@ class OutcomeTest(unittest.TestCase):
         return out
 
     def test_local_outcome_with_the_set_judge_and_baseline_does_not_read_set_artifacts(self):
-        out = self.outcome(self.clean, "--judge-model", SET_MODEL)
-        self.assertIn(f"Judge {SET_MODEL}@", out)
+        full = [answer("A03", GOOD) if line["id"] == "A03" else line for line in self.clean]
+        out = self.outcome(full, "--judge-model", SET_MODEL, local_judgments=False)
+        self.assertIn(f"Judge {SET_MODEL}@judge-prompt.md: 0 judge calls", out)
+        self.assertIn(f"second judge {OTHER_MODEL}: linear weighted kappa 1.000 over 2 pairs", out)
         self.assertNotIn(self.artifacts, self.client.paths)
+
+    def test_offline_outcome_refuses_judgments_for_another_prompt(self):
+        self.grades.write_bytes(json_lines({"query": "A03", "item": NOVEL, "grade": 3, "model": SET_MODEL,
+                                            "prompt": "0123456789ab", "at": CUT}))
+        write_saved_run(self.later["full"], {"mode": "full", "set_version": 1}, self.clean)
+        with (patch("score_set.ReadOnlyDispatch", return_value=self.client),
+              patch("quality_judge.write_artifact") as write,
+              patch("quality_judge._gateway_grade") as grade):
+            out, err = self.invoke(["outcome", "--set-issue", ISSUE, "--set-file", str(self.set_file),
+                                    "--sample", str(self.sample),
+                                    "--baseline", str(self.baseline), "--later-full", str(self.later["full"]),
+                                    "--later-keywords", str(self.later["keywords_only"]), "--no-judge",
+                                    "--model-under-test", "none", "--judgments", str(self.grades)], expected=1)
+        self.assertEqual(out, "")
+        self.assertIn(f"expected judge {SET_MODEL}@{JudgePrompt.parse(PROMPT).hash}", err)
+        write.assert_not_called()
+        grade.assert_not_called()
 
     def test_outcome_refuses_a_family_clash_before_item_metadata_reads(self):
         write_saved_run(self.later["full"], {"mode": "full", "set_version": 1}, self.clean)
         with patch("score_set.ReadOnlyDispatch", return_value=self.client):
             out, err = self.invoke(["outcome", "--set-issue", ISSUE, "--set-file", str(self.set_file),
+                                    "--sample", str(self.sample),
                                     "--baseline", str(self.baseline), "--later-full", str(self.later["full"]),
                                     "--later-keywords", str(self.later["keywords_only"]), "--no-judge",
                                     "--model-under-test", "claude-sonnet", "--cache", str(self.directory / "cache")],
@@ -167,9 +195,10 @@ class OutcomeTest(unittest.TestCase):
                 self.assertIn(f"Part ({part}) {half}:", full)
                 self.assertIn(f"Part ({part}) {half}:", keywords)
         agents_held_out = full.split("Part (a) held-out:\n")[1].split("Part (b)")[0]
-        self.assertIn("nDCG@10 (stored): baseline 0.72 (n=2), later 1.00 (n=2)", agents_held_out)
+        # Under the set's held-out rule A052 and A03 are held out, and so are six of the nine people's queries.
+        self.assertIn("nDCG@10 (stored): baseline 1.00 (n=2), later 0.50 (n=2)", agents_held_out)
         people_held_out = full.split("Part (b) held-out:\n")[1].split("Part (c)")[0]
-        self.assertIn("baseline 5 of 5, later 3 of 5, target 2 (not met)", people_held_out)
+        self.assertIn("baseline 6 of 6, later 3 of 6, target 3 (met)", people_held_out)
         self.assertIn("baseline 2 of 2 (100%), later 2 of 2 (100%), target 50% (not met)", keywords)
         self.assertIn("nDCG@10: baseline 0.00 (n=3), later 0.00 (n=3), paired difference +0.000", keywords)
         self.assertIn(f"{BAR} first later full-search result: 2", keywords)
@@ -196,12 +225,34 @@ class OutcomeTest(unittest.TestCase):
                         [line for line in self.clean if line["id"] not in missing])
         with patch("score_set.ReadOnlyDispatch", return_value=self.client):
             out, err = self.invoke(["outcome", "--set-issue", ISSUE, "--set-file", str(self.set_file),
+                                    "--sample", str(self.sample),
                                     "--baseline", str(self.baseline), "--later-full", str(self.later["full"]),
                                     "--later-keywords", str(self.later["keywords_only"]), "--no-judge",
                                     "--model-under-test", "none", "--judgments", str(self.grades)], expected=1)
         self.assertEqual(out, "")
         for qid in missing:
             self.assertRegex(err, rf"\b{qid}\b")
+
+    def test_ungraded_items_refusal_names_both_halves(self):
+        # A02 is tuning and A03 is held out.
+        self.client.routes[self.artifacts].append(
+            {"kind": "file", "slug": "set-v1-jsonl-gz", "versions": [{"number": 1}]})
+        self.client.routes[f"{self.artifacts}/set-v1-jsonl-gz/versions/1"] = self.set_file.read_bytes()
+        later = [answer("A02", "issue:ACME-6") if line["id"] == "A02" else
+                 answer("A03", GOOD) if line["id"] == "A03" else line for line in self.clean]
+        write_saved_run(self.later["full"], {"mode": "full", "set_version": 1}, later)
+        write_saved_run(self.later["keywords_only"], {"mode": "keywords_only", "set_version": 1}, [
+            answer(row["id"], NOVEL) if row["id"] == "A03" else answer(row["id"]) for row in self.rows
+        ])
+        with (patch("score_set.ReadOnlyDispatch", return_value=self.client),
+              patch("score_set.write_artifact") as upload):
+            out, err = self.invoke(["outcome", "--set-issue", ISSUE, "--baseline", str(self.baseline),
+                                    "--later-full", str(self.later["full"]),
+                                    "--later-keywords", str(self.later["keywords_only"]), "--no-judge",
+                                    "--model-under-test", "none", "--cache", str(self.directory / "cache")], expected=1)
+        self.assertEqual(out, "")
+        self.assertEqual(err, f"Ungraded items (2):\nA02 issue:ACME-6\nA03 {NOVEL}\n")
+        upload.assert_not_called()
 
     def test_a_later_query_that_failed_on_both_tries_is_named_with_its_error_and_counted(self):
         # A final HTTP 503 is scored as a miss and reported with both attempts and the count.
@@ -304,7 +355,8 @@ class OutcomeTest(unittest.TestCase):
         with (patch("quality_judge._gateway_grade", side_effect=grade), patch("quality_judge.write_artifact"),
               patch.dict(os.environ, ANTHROPIC_BASE_URL="https://example.invalid",
                          LEGION_GATEWAY_KEY_INFRA="stand-in-key")):
-            out = self.outcome(self.clean, "--judge-model", OTHER_MODEL, "--judge-workers", "1", judge=True)
+            out = self.outcome(self.clean, "--judge-model", OTHER_MODEL, "--second-judge", SET_MODEL,
+                               "--judge-workers", "1", judge=True)
         prompts = [prompt for model, prompt in called if model == OTHER_MODEL]
         for key in ("ACME-71", "ACME-72"):
             self.assertTrue(any(f"Issue {key} " in prompt for prompt in prompts))

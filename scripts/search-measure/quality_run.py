@@ -239,17 +239,20 @@ def _result(row, rank):
             "rank": rank, "score": row.get("rank"), "block_id": row.get("block_id")}
 
 
-def check_search_url(url, label):
+def valid_server_url(url: str) -> bool:
     try:
         parts = urllib.parse.urlsplit(url)
-        valid = (parts.scheme in ("http", "https") and parts.hostname
-                 and parts.username is None and parts.password is None
-                 and not parts.query and not parts.fragment
-                 and (parts.port is None or parts.port > 0)
-                 and all("!" <= character <= "~" for character in url))
+        return (parts.scheme in ("http", "https") and bool(parts.hostname)
+                and parts.username is None and parts.password is None
+                and "?" not in url and "#" not in url
+                and (parts.port is None or parts.port > 0)
+                and all("!" <= character <= "~" for character in url))
     except ValueError:
-        valid = False
-    if not valid:
+        return False
+
+
+def check_search_url(url, label):
+    if not valid_server_url(url):
         raise RunRefused(f"{label}: expected an HTTP(S) server URL")
 
 

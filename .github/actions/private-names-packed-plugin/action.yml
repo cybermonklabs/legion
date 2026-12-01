@@ -5,10 +5,13 @@ description: >-
   sjawhar-claude-envoy tarball, lays that tarball's dist/ and legion/ out at their repository
   path, packages/claude-envoy (the vendored NATS client's exception is a path,
   packages/claude-envoy/dist/envoy-channel.js), and runs .github/scripts/check-private-names.sh
-  over the two from the checkout's root with the deployment's term list. It runs that shell
+  over the two from the checkout's root, with the deployment's term list where its caller holds
+  it and public-only where it does not. It runs that shell
   script, tar and mkdir and nothing else, so the job that calls it runs no dependency code
   (.github/scripts/check-release-credentials.sh reads these steps). ci-job-claude-envoy.yaml's
-  private-names job and release.yaml's claude_envoy_names call it; each keeps its own needs,
+  private-names job (public-only, since a pull request's own workflow files run it) and
+  release.yaml's claude_envoy_names (with the list, from the release Environment) call it; each
+  keeps its own needs,
   conditions, permissions, checkout of the .github cone and ci-ok report. Pull-request CI packs
   the Codex plugin's tarball into the same artifact, and this action passes over it: its dist/ is
   the checked dist/ this tarball carries, copied byte for byte (scripts/build.ts --codex-out
@@ -21,10 +24,18 @@ inputs:
     required: true
   private-name-terms:
     description: >-
-      The deployment's term list, PRIVATE_NAME_TERMS, from the Actions secret of that name. The
-      check fails a merge group's, a push's or a dispatched run's scan without it.
+      The deployment's term list, PRIVATE_NAME_TERMS, from the secret of that name in the calling
+      job's Environment. The check fails a merge group's, a push's or a dispatched run's scan
+      without it, unless public-only is yes.
     required: false
     default: ""
+  public-only:
+    description: >-
+      yes for a job that runs a pull request's own workflow files, which holds no secret: the
+      check runs the rules it spells on any event and fails if it is handed a term list
+      (PRIVATE_NAME_PUBLIC_ONLY, .github/scripts/check-private-names.sh's header).
+    required: false
+    default: "no"
 
 runs:
   using: composite
@@ -56,5 +67,6 @@ runs:
       working-directory: ${{ github.workspace }}
       env:
         PRIVATE_NAME_TERMS: ${{ inputs.private-name-terms }}
+        PRIVATE_NAME_PUBLIC_ONLY: ${{ inputs.public-only }}
       run: |
         "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" packages/claude-envoy/dist packages/claude-envoy/legion

@@ -10,8 +10,8 @@ from pathlib import Path
 from dispatch_read import ReadOnlyDispatch, SEARCH_USER_AGENT
 from quality_dispatch import SetArtifacts, write_artifact
 from quality_run import RunRefused
-from quality_score import (Estimate, ScoreRefused, format_failed_counts, group_failure_counts, paired_differences,
-                           print_run_details, query_half_summary, score_runs)
+from quality_score import (Estimate, ScoreRefused, format_failed_counts, group_failure_counts,
+                           paired_differences, print_run_details, query_half_summary, score_runs)
 from quality_set import CLASSES
 
 GATE_RECORD = "search-gate-record.json"
