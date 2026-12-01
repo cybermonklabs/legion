@@ -128,8 +128,7 @@ func foldDesignNews(ctx context.Context, tx pgx.Tx, token claim.Token, delivery 
 
 // deliveryMarks is the mark of a delivery's news and of the copy its prompt carried, for a write
 // of the delivery on token: a write of the same news keeps its mark, so each rendering is marked
-// once, when it is first written. News or a copy that is none holds 0, and a write of neither
-// reads nothing.
+// once, when it is first written. News or a copy that is none holds 0.
 func deliveryMarks(ctx context.Context, tx pgx.Tx, token claim.Token, news, carried []byte) (newsMark, carriedMark int64, err error) {
 	if news == nil && carried == nil {
 		return 0, 0, nil
