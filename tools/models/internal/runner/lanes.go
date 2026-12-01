@@ -63,14 +63,19 @@ func (ln *lane) finish() {
 func (s *session) overlap(stages ...func(*session) error) error {
 	l := &lanes{parent: s}
 	errs := make([]error, len(stages))
+	// Every lane and every stage's copy of the session exist before any stage starts: a stage that
+	// ends reads the lane order, and a stage that records writes the session's results.
+	children := make([]session, len(stages))
+	for i := range children {
+		children[i] = *s
+		children[i].lane = l.add()
+	}
 	var running sync.WaitGroup
 	for i, stage := range stages {
-		ln := l.add()
-		child := *s
-		child.lane = ln
+		child := &children[i]
 		running.Go(func() {
-			defer ln.finish()
-			errs[i] = stage(&child)
+			defer child.lane.finish()
+			errs[i] = stage(child)
 		})
 	}
 	running.Wait()
