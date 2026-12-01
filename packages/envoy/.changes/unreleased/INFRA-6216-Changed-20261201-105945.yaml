@@ -1,0 +1,21 @@
+kind: Changed
+body: |-
+  Dispatch opens its database connections in pools of their own, inside the same 121 connections
+  each process opens (`store.ConnectionsPerProcess`): the request pool has 48 (it had 64), and a
+  background pool of 6, a live pool of 4 and a settlements pool of 4 are new. The lease pool keeps
+  one connection for each lease caller and 2 more (32). The boot's background passes, the
+  background loops of `envoy-dispatch`, the API's work that runs after its request has its answer,
+  the event relay and the delivery hub now read and write on the background, live and lease pools,
+  never on the request pool, so a request no longer waits behind them; the work a request waits on
+  stays on the request pool. Each connection names its pool in `application_name`, as
+  `dispatch-<pool>` after the connection string's own name. No wait has a bound yet: no pool
+  bounds its wait for a connection, no session carries `lock_timeout` or
+  `idle_in_transaction_session_timeout`, and a commit has no bound of its own. A request whose
+  database connection ends, or that the store refuses as busy, is answered `503 DATABASE_BUSY`
+  with `Retry-After: 1` and `Cache-Control: no-store`, not 500, on `/api/v1`, on `/api/v2`, in
+  sign-in and on the server's own routes; a write whose COMMIT was sent and never answered is
+  answered `500 COMMIT_OUTCOME_UNKNOWN` with no `Retry-After`. The package `admission` is new, with
+  its class queues' first-in, first-out rule (fix N); no route admits through it yet.
+time: 2026-12-01T10:59:45Z
+custom:
+    Issue: INFRA-6216
