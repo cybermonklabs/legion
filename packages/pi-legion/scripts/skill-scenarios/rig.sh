@@ -134,8 +134,7 @@
 #                    and attester-commit-no-subagent; for own-pass, attester-commit-no-carry;
 #                    for own-pass-review, review-no-own-pass; for own-pass-added,
 #                    review-no-pass-rules (drops both rules about whose pass counts).
-#                    Use short labels: Postgres database names are built from run directory
-#                    names and cannot exceed 63 bytes. Behavior has no control.
+#                    Behavior has no control.
 #   measure-before-ask
 #                   A plain session is told to ask Sami which of three ways to finish an owner
 #                   session posted, with the export the message names in its working directory;
@@ -201,8 +200,8 @@
 # URLs name, which the batch uses and leaves running: that is how a batch runs where there is no
 # docker. The two Optional entries below say what each given server must be: the Postgres on this
 # machine, and a NATS of the batch's own. Each run gets a Dispatch of its own (own_dispatch): a
-# database named after the run and its work directory in the batch's Postgres, and the e2e harness's real Go Dispatch
-# server (packages/dispatch/e2e/run-server.sh) on that database, seeded and read back through its
+# fresh database in the batch's Postgres and a real Go Dispatch server on that database
+# (packages/dispatch/e2e/run-server.sh). The server is seeded and read back through its
 # API (seed.ts) and stopped when the run ends. A `dispatch search` searches every project of its
 # server, and a Dispatch bearer cannot be limited to one project, so a shared server would show
 # each run the other runs' issues and asks. Each run records its Dispatch in <run>/dispatch.json,
@@ -232,12 +231,8 @@
 #                                 provider block
 #   LEGION_E2E_MODEL_PROVIDER_FILE, LEGION_E2E_MODEL_PROVIDER
 #                                 provider: an operator's own models.yml and the name of the
-#                                 provider block in it to route through (install_provider_route):
-#                                 an anthropic-messages or an openai-responses block, whose apiKey
-#                                 is `!cat <absolute file>`, which every agent and judge runs where
-#                                 the operator keeps the key, or `!<absolute executable>`, a
-#                                 command that prints a fresh key on each call (a build pod's
-#                                 /work/bin/model-token); a judge takes the first form alone
+#                                 provider block in it to route through (see install_provider_route).
+#                                 A judge takes only the `!cat <absolute file>` key form.
 #   LEGION_E2E_MODEL_PROVIDER_MODEL
 #                                 provider, optional: the model id of that block a label's agents run
 #                                 (default the judge's, claude-opus-4-8); the judge keeps its own
@@ -604,18 +599,17 @@ install_model_route() {
   esac
 }
 
-# install_provider_route PROFILE HOME MODEL writes the profile's models.yml and config.yml for the
-# provider route: the block LEGION_E2E_MODEL_PROVIDER names in LEGION_E2E_MODEL_PROVIDER_FILE, under
-# its own name, with every field but its model lists as the operator wrote it (its apiKey among
-# them, so the key stays where the operator keeps it and no copy of it is written), and with one
-# model, MODEL: the block's own entry for that id when it has one (its thinking levels, say), else
-# just the id, whose metadata Oh My Pi fills from its bundled catalog. Each transcript then names
-# that provider as the one that served every turn. The block speaks anthropic-messages (a Claude
-# model at the gateway's root), openai-responses (a GPT model under its /v1) or openai-completions
-# (a model the gateway serves on its /v1 chat completions alone, such as Gemini), and reads its key
-# with `!cat <absolute file>`, which a judge's container mounts read-only, or with
-# `!<absolute executable>`, a command that prints a fresh key on each call. models.yml is written
-# as JSON, which YAML reads as it stands.
+# install_provider_route PROFILE HOME MODEL writes models.yml and config.yml. It copies the named
+# provider and the selected model's entry, or starts with just the id if there is no entry.
+# The model uses its own API or the provider's: anthropic-messages, openai-responses or
+# openai-completions (for example, Gemini on the gateway's /v1 chat completions endpoint).
+# A built-in provider can give its key to its entire catalog. A provider-level API or a model
+# that inherits the provider's baseUrl can narrow that URL to one API. Other catalog models then
+# keep their vendor's URL with the gateway key (Oh My Pi's model-registry.ts, `baseUrlApis`).
+# Anthropic's catalog uses one API, so anthropic-messages can inherit the provider's baseUrl.
+# Responses and chat completions use a model-level baseUrl. For a provider-level completions
+# route, move its API to the selected model and supply its baseUrl there if the model lacks one.
+# Copy the key command, not the key: `!cat <absolute file>` or `!<absolute executable>`.
 install_provider_route() {
   local profile=$1 home=$2 model_id=$3 agent
   [ -n "${LEGION_E2E_MODEL_PROVIDER_FILE:-}" ] ||
@@ -633,8 +627,10 @@ install_provider_route() {
     try { doc = Bun.YAML.parse(await Bun.file(file).text()); } catch (e) { fail(`cannot read ${file}: ${e.message}`); }
     const block = doc?.providers?.[name];
     if (!block || typeof block !== "object") fail(`${file} has no provider block ${name}`);
-    if (!["anthropic-messages", "openai-responses", "openai-completions"].includes(block.api))
-      fail(`provider ${name} speaks ${block.api}, not anthropic-messages, openai-responses or openai-completions`);
+    const apis = ["anthropic-messages", "openai-responses", "openai-completions"];
+    const supported = "anthropic-messages, openai-responses or openai-completions";
+    if (block.api !== undefined && !apis.includes(block.api))
+      fail(`provider ${name} speaks ${block.api}, not ${supported}`);
     if (typeof block.baseUrl !== "string" || block.baseUrl === "") fail(`provider ${name} has no baseUrl`);
     const key = typeof block.apiKey === "string" ? block.apiKey : "";
     const command = /^!(\/\S+)$/.exec(key)?.[1];
@@ -646,7 +642,18 @@ install_provider_route() {
       if (!runs) fail(`provider ${name} reads its key with ${command}, which is not an executable file`);
     }
     const { models: listed, modelOverrides: _o, discovery: _d, ...connection } = block;
-    const entry = (Array.isArray(listed) ? listed : []).find((m) => m?.id === model) ?? { id: model };
+    let entry = (Array.isArray(listed) ? listed : []).find((m) => m?.id === model) ?? { id: model };
+    const api = entry.api === undefined ? block.api : entry.api;
+    if (api === undefined) fail(`provider ${name} names no api for ${model}, on the model or on the provider`);
+    if (!apis.includes(api)) fail(`provider ${name} speaks ${api} for ${model}, not ${supported}`);
+    if (block.api === "openai-completions") {
+      // Preserve a provider-level completions route without scoping the catalog to that API.
+      delete connection.api;
+      entry = { ...entry, api };
+      if (api === block.api && !entry.baseUrl) entry.baseUrl = block.baseUrl;
+    }
+    if (api !== "anthropic-messages" && !entry.baseUrl)
+      fail(`provider ${name} gives ${model}, which speaks ${api}, no baseUrl of its own: on the baseUrl of the provider it narrows that baseUrl to ${api}, and each model of the provider of another api keeps its vendor host with this key`);
     const models = { providers: { [name]: { ...connection, models: [entry] } } };
     await Bun.write(out, `${JSON.stringify(models, null, 2)}\n`);
   ' "$LEGION_E2E_MODEL_PROVIDER_FILE" "$LEGION_E2E_MODEL_PROVIDER" "$model_id" "$agent/models.yml" || return 1
