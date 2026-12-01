@@ -1,0 +1,5 @@
+kind: Changed
+body: "The implementer's role prompt names `legion-carry` beside the plain `jj new` as the way to merge the base forward, for a base that gained a structural move's map since the branch forked or a branch that adds one, and points at the legion-worker skill's \"Reintegrating the base\" for when to use which."
+time: 2026-12-01T17:34:49Z
+custom:
+    Issue: INFRA-7269
