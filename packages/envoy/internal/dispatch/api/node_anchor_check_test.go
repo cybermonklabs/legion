@@ -1245,6 +1245,12 @@ func TestACommentOnANodesTextHangsUnderThatNode(t *testing.T) {
 	if err := removal.Commit(ctx); err != nil {
 		t.Fatalf("commit the artifact.removed event of %s: %v", staleDocAddress, err)
 	}
+	// The event moved last_seq, which the list's ETag hashes, so the read without node_anchor, which
+	// kept its ETag across the delete of the rows, answers another now.
+	if moved := commentListValidator(t, handler, plainList, "GET "+plainList+" after the artifact.removed event of "+staleDocAddress); moved == plainTag {
+		t.Errorf("the artifact.removed event of %s left the ETag of GET %s at %s, want it moved with last_seq",
+			staleDocAddress, plainList, plainTag)
+	}
 	for _, address := range []string{staleLens.Address, staleFinding.Address} {
 		if state := storedNodeOf(t, database, address).State; state != graphstore.StateLive {
 			t.Fatalf("after the removal of %s as the release before makes it, %s reads %s in graph_nodes, want live so staleness alone decides",
