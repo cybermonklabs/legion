@@ -1,14 +1,14 @@
 -- 20261201082432_search_items_queue.up.sql — the queue of items whose row in 20261201082431's
--- search_items is owed a write, and the six triggers that fill it (INFRA-7142).
+-- search_items is owed a write, and the six triggers that fill it.
 --
--- No person's write waits on search_items (INFRA-7142's RT2). So a write of an item does not
--- write that table: the trigger on the item's table writes at most one row here, inside the
--- person's transaction, and the worker (store.DrainSearchItemsQueue, which the server runs every
--- second) takes the rows in its own transaction, reads each item's current row from the live
--- tables, and writes the item's row of search_items, or deletes it where the item is gone or no
--- longer searched. The fill (store.FillSearchItems) reads every item once; a write made while it
--- runs is queued here like any other, so the worker writes it after the fill has passed the item,
--- and no write of the fill's time is lost.
+-- No person's write waits on search_items. So a write of an item does not write that table: the
+-- trigger on the item's table writes at most one row here, inside the person's transaction, and
+-- the worker (store.DrainSearchItemsQueue, which the server runs every second) takes the rows in
+-- its own transaction, reads each item's current row from the live tables, and writes the item's
+-- row of search_items, or deletes it where the item is gone or no longer searched. The fill
+-- (store.FillSearchItems) reads every item once; a write made while it runs is queued here like
+-- any other, so the worker writes it after the fill has passed the item, and no write of the
+-- fill's time is lost.
 --
 -- Each trigger is at most one insert of one row and reads no row: the item's kind and id are in
 -- the row the trigger was handed. An issue's update queues the key its row holds, which no update

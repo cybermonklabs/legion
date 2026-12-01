@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// The two migrations of INFRA-7142's search table: 20261201082431 creates search_items and the
+// The two migrations of the search table: 20261201082431 creates search_items and the
 // fill's record, and 20261201082432 creates the worker's queue and the six triggers that fill it.
 const (
 	searchItemsTableVersion = 20261201082431

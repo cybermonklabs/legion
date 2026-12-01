@@ -14,12 +14,12 @@ import (
 )
 
 // search_items (migration 20261201082431) holds one row for every item today's five keyword
-// arms search (api/search.go, searchKeywordLegsIn), and nothing in this release reads it:
-// INFRA-5537 builds its bm25 indexes on the filled table and moves search onto it. Two writers
+// arms search (api/search.go, searchKeywordLegsIn), and nothing in this release reads it: a
+// later release builds its bm25 indexes on the filled table and moves search onto it. Two writers
 // keep it, and only these two: the worker, which takes the queue 20261201082432's triggers fill
 // inside each person's write (DrainSearchItemsQueue), and the fill, which walks every item once
 // (FillSearchItems). Both write from the same per-kind read (searchItemSources), compute the
-// name in Go (SearchNameWords), and write through the same upsert.
+// name in Go (SearchNameOfIssue, SearchNameOfDocument), and write through the same upsert.
 
 // SearchNameWords is the one normalization of the name field: the words of text in lower case,
 // with each `-`, `_` and `.` read as a space, each run of white space read as one space, and no
@@ -292,7 +292,7 @@ func readSearchItems(ctx context.Context, tx pgx.Tx, source searchItemSource, qu
 // worker that reads an item again after a write that changed none of its values (an edit
 // that left the text as it was, an artifact's write of a column the row does not hold) and a
 // fill that passes an item the worker already wrote leave the row's tuple as it is: every
-// rewrite of a row will cost INFRA-5537's bm25 index an entry.
+// rewrite of a row will cost an entry in the bm25 index a later release builds on the table.
 const upsertSearchItemsQuery = `
 	insert into search_items (kind, id, project_key, issue_key, author, written_at, node_kind, node_id, name, text, search)
 	select u.kind, u.id, u.project_key, u.issue_key, u.author::jsonb, u.written_at, u.node_kind, u.node_id, u.name, u.text,
@@ -358,7 +358,7 @@ func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int6
 // again, so the newest state of every item is the last one written.
 //
 // A person's write never takes this lock: the trigger in its transaction writes at most one queue
-// row and waits on nothing of the table's (INFRA-7142's RT2).
+// row and waits on nothing of the table's.
 const lockSearchItemsQuery = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
 
 // SearchItemsQueueBatch is how many queue rows one batch of DrainSearchItemsQueue takes.
@@ -501,15 +501,15 @@ const SearchItemsFillBatch = 200
 // Why a time and not a count. The worker and the fill take one lock (lockSearchItemsQuery), so a
 // worker batch that comes while a fill batch holds it waits for that batch's commit: the fill
 // batch's length is added to the way to the table of every write whose queue row that worker
-// batch takes. RT2 gives that way, from a person's commit to the item's row, two seconds at p95,
-// and the worker's one-second tick takes up to half of it before any batch runs. How long a batch
-// holds the lock is set by the size of its items, not by their count - a document's text is its
-// whole markdown, read and normalized again - and a count that is short for issues and comments
-// is long for documents of hundreds of KB: over a seeded database whose documents run to that
-// size, the tester's run at f0d48601, whose fill read 200 items in every batch, read the writes'
-// p95 at 1.949 s while the fill ran. 250 ms, an eighth of the two seconds, leaves the tick, the
-// worker's own batch and the one fill batch it can wait behind well inside them, and is still
-// long beside the fixed costs each batch pays, which a shorter target would pay for fewer items.
+// batch takes. That way, from a person's commit to the item's row, is bounded at two seconds at
+// p95, and the worker's one-second tick takes up to half of it before any batch runs. How long a
+// batch holds the lock is set by the size of its items, not by their count - a document's text is
+// its whole markdown, read and normalized again - and a count that is short for issues and
+// comments is long for documents of hundreds of KB: on a seeded database whose documents run to
+// that size, a fill that read 200 items in every batch put the writes' p95 at 1.949 s while it
+// ran. 250 ms, an eighth of the two seconds, leaves the tick, the worker's own batch and the one
+// fill batch it can wait behind well inside them, and is still long beside the fixed costs each
+// batch pays, which a shorter target would pay for fewer items.
 const SearchItemsFillBatchTarget = 250 * time.Millisecond
 
 // nextSearchItemsFillBatch is how many items the fill's next batch reads, after a batch that
@@ -525,11 +525,11 @@ const SearchItemsFillBatchTarget = 250 * time.Millisecond
 // the size of its items, which the pass does not know before it reads them, and a worker batch
 // that comes meanwhile waits for the whole of it. Measured on a live envoy-dispatch over a
 // database dispatch-seed --scale 0.1 wrote (57,001 items, issue specs and documents of hundreds
-// of KB), under the rule this replaced, where a pass started at SearchItemsFillBatch and a long
-// batch halved the next: the first batch, of 200 issues, held the lock about 8 s, and halving
-// took five long batches to get under the target, so the writes made in the first 9 s of the
-// fill waited 2.2 to 6.4 s for their rows. Of the 400 writes made while the fill ran, p50 was
-// 903 ms, p95 1,796 ms and the slowest 6,366 ms, and the 11 slowest were all in those 9 s.
+// of KB), with a pass that started at SearchItemsFillBatch and halved the size after a long
+// batch: the first batch, of 200 issues, held the lock about 8 s, and halving took five long
+// batches to get under the target, so the writes made in the first 9 s of the fill waited 2.2 to
+// 6.4 s for their rows. Of the 400 writes made while the fill ran, p50 was 903 ms, p95 1,796 ms
+// and the slowest 6,366 ms, and the 11 slowest were all in those 9 s.
 // Under this rule the first batch costs the worker one item's time; a size doubles only after a
 // batch under half the target, so the doubled batch stays under the target unless its items are
 // larger than the ones before; and a batch past the target sets the next to the size that would
@@ -583,7 +583,7 @@ func (s *Store) SearchItemsFillDone(ctx context.Context) (bool, error) {
 // FillSearchItems writes the row of every item stored before 20261201082432's triggers went
 // live, and answers how many rows it inserted or changed. The server runs it in the background
 // under a lease, so one process of a roll fills and the server serves while it runs; nothing in
-// this release reads the table, and INFRA-5537 reads done before it builds its indexes on it.
+// this release reads the table, and the release that builds its indexes reads done first.
 //
 // A pass already finished costs one row: the record 20261201082431 creates says so, and this
 // reads nothing else. Otherwise it loops, each iteration one short transaction

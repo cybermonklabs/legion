@@ -40,10 +40,10 @@ type leasedFill struct {
 // Why it tries again rather than making one attempt. duty.Exclusive makes exactly one: a
 // process that finds the lease held logs duty's own "leased pass skipped" line and is done with
 // the fill for the life of that process. The embeddings project_key fill made that one attempt
-// until INFRA-988's second round measured what it costs. Two processes were raced at a database
-// of unlabelled rows: the loser skipped and never looked again, the winner was killed mid-pass,
-// and three rows stayed unlabelled with a live process beside them that would have labelled them
-// - until something booted. A project-scoped meaning search keeps the owner-joined predicate for
+// until what it costs was measured. Two processes were raced at a database of unlabelled rows:
+// the loser skipped and never looked again, the winner was killed mid-pass, and three rows
+// stayed unlabelled with a live process beside them that would have labelled them - until
+// something booted. A project-scoped meaning search keeps the owner-joined predicate for
 // exactly as long as that lasts (api/search.go, meaningProjectScope), so "until something boots"
 // is the recall the slower read serves. Trying again every fill.retry bounds it: the lease is the
 // session's, so a dead holder's goes back as its backend exits, and the next try takes it and
@@ -138,8 +138,8 @@ func runLeasedFill(ctx context.Context, leases duty.Leases, fill leasedFill) {
 // does not bring either back: the pass cannot read the cursor it starts from and the loop's own
 // check cannot read its done, so both of them fail every time. Left to try again, this process
 // logged two errors and took the lease every embeddingProjectKeyFillRetry for the rest of its
-// life (INFRA-988). It says so once and stops; a project-scoped meaning search answers by the
-// owner each arm joins meanwhile, as it does whenever that row cannot be read (api/search.go,
+// life. It says so once and stops; a project-scoped meaning search answers by the owner each arm
+// joins meanwhile, as it does whenever that row cannot be read (api/search.go,
 // embeddingProjectKeysFilled). The search items fill's record (20261201082431) is the same case.
 func (fill leasedFill) progressRowGone(err error) bool {
 	if !errors.Is(err, fill.gone) {

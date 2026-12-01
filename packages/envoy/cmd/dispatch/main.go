@@ -1212,15 +1212,16 @@ func main() {
 	// lease pool, which is opened below that: one process of a roll fills and the other skips,
 	// since two of them would each pay the same hours for one result. The process that skipped
 	// tries again every five minutes until the labelling is over, so a holder killed mid-pass
-	// costs the fill that wait rather than lasting until something next boots
-	// (api.RunEmbeddingProjectKeyFill, which says why the retry is written there and not taken
-	// from duty's loops). It and the search items fill below are the leased callers here that stop
-	// of their own accord, so each one's goroutine and its connection of the lease pool go back for
-	// good once its pass is over.
+	// costs the fill that wait rather than lasting until something next boots (runLeasedFill in
+	// api/leased_fill.go, the loop this fill and the search items fill below both make their
+	// passes through, says why the retry is written there and not taken from duty's loops). It and
+	// the search items fill are the leased callers here that stop of their own accord, so each
+	// one's goroutine and its connection of the lease pool go back for good once its pass is over.
 	go api.RunEmbeddingProjectKeyFill(ctx, database, embeddingProjectKeyFillLeases)
 	// search_items (migrations 20261201082431 and 20261201082432) holds one row for every item
-	// the five keyword arms search, for INFRA-5537's indexes; nothing in this release reads it.
-	// Two writers keep it, both started here, among the loops, and stopping with ctx as they do.
+	// the five keyword arms search, for the indexes a later release builds on the filled table;
+	// nothing in this release reads it. Two writers keep it, both started here, among the loops,
+	// and stopping with ctx as they do.
 	//
 	// The worker runs in every process with no lease: every second it drains the queue the
 	// triggers fill inside each person's write, at once again while a batch is full, and each of

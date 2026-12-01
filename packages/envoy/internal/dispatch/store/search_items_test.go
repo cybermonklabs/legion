@@ -304,10 +304,10 @@ func requireSearchItems(t *testing.T, got, want map[searchItemKey]searchItemRow)
 
 // The fill's record reads complete after the migrations alone on a database with nothing to
 // fill, so a new database - CI's, testpg's, an issue pod's - is complete before any server boots
-// or any pass runs (RT3). A database that holds one searchable item of any kind when
-// 20261201082431 applies reads not done, so the fill runs there; and one that holds only what no
-// arm searches reads done, since the fill would find nothing. And on the migrated database the
-// first item written is queued, once, by 20261201082432's trigger.
+// or any pass runs. A database that holds one searchable item of any kind when 20261201082431
+// applies reads not done, so the fill runs there; and one that holds only what no arm searches
+// reads done, since the fill would find nothing. And on the migrated database the first item
+// written is queued, once, by 20261201082432's trigger.
 //
 // Negative control: a migration that inserts the record `default values`, done false on every
 // database, fails the first row; seen failing so.
@@ -592,11 +592,11 @@ func TestSearchTableFillKeepsWritesDuringTheFill(t *testing.T) {
 // size stays within two. A batch that moved the cursor to the next kind sets the next to one item
 // however fast it was, so each kind starts as a pass does.
 //
-// Negative control: the rule this replaced, which halved the size after a long batch, follows
-// the 8 s batch with one of 100 and fails that row and the one-second row; a rule that scales
-// with no floor reaches zero, a batch that reads nothing and never moves the cursor, and fails
-// the 8 s row; a rule that reads no kind boundary doubles the size after a fast batch that ended
-// a kind and fails the two rows of batches that each end one. Seen failing all three.
+// Negative control: a rule that halves the size after a long batch follows the 8 s batch with
+// one of 100 and fails that row and the one-second row; a rule that scales with no floor reaches
+// zero, a batch that reads nothing and never moves the cursor, and fails the 8 s row; a rule that
+// reads no kind boundary doubles the size after a fast batch that ended a kind and fails the two
+// rows of batches that each end one. Seen failing all three.
 func TestSearchTableFillSizesItsBatchesByTheirTime(t *testing.T) {
 	t.Parallel()
 	slow := SearchItemsFillBatchTarget + time.Millisecond
@@ -827,9 +827,8 @@ func TestSearchTableQueuesOnlyMessagesOnAnIssue(t *testing.T) {
 // search_vector makes: its write and the worker's drain of it do not fail.
 //
 // Negative control: to_tsvector of that comment's body alone raises 54000, which is asserted
-// below, so the text does pass the limit. A document vector made of the name and slug beside the
-// markdown (search_vector of the two, f0d48601's source) fails the document_search equality; seen
-// failing so.
+// below, so the text does pass the limit. A document vector made from its name and slug beside
+// its markdown (search_vector of the two) fails the document_search equality; seen failing so.
 func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -964,7 +963,7 @@ func TestSearchTableNormalizesNames(t *testing.T) {
 		SearchNameOfDocument("Infra_Controller", "infra-controller"); file != words || file != "infra controller" {
 		t.Errorf("a file-named document is named %q and a word-named one %q, want both \"infra controller\"", file, words)
 	}
-	if got := SearchNameOfIssue("INFRA-7142", "Dispatch keeps a keyword search_table"); got != "infra 7142 dispatch keeps a keyword search table" {
+	if got := SearchNameOfIssue("ACME-7142", "Dispatch keeps a keyword search_table"); got != "acme 7142 dispatch keeps a keyword search table" {
 		t.Errorf("SearchNameOfIssue = %q, want its key's and its title's words", got)
 	}
 }

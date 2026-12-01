@@ -26,7 +26,7 @@ func DistinctWords(n int, paragraph string) string {
 	return text.String()
 }
 
-// ExpectedItemsQuery is the row of every item today's five keyword arms search, as INFRA-7142's
+// ExpectedItemsQuery is the row of every item today's five keyword arms search, as the table's
 // design gives search_items' columns, read from the live tables, in the columns kind, id,
 // project_key, issue_key, author (as text), written_at, node_kind, node_id, first and second (the
 // two parts the name is made of, which the test makes the name of), text and search (as text).

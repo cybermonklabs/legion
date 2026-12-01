@@ -6,15 +6,15 @@ body: |-
   `search` column, and a document's `document_search` vector, so a document's name and slug are in
   its text and its name and not in its vector. No search reads the table yet; a later release builds
   its indexes on the filled table and moves keyword search onto it. No person's write waits on it:
-  each write of an item queues one row in `search_items_queue` (migration `20261201082432`), and
-  every server process drains that queue every second, so a write reaches the table within a second
-  or two. One server process fills the rows of the items stored before the deploy, in the background
-  under the lease `search-items-fill`, in batches of at most 200 items that shrink while a batch
-  holds the table's lock past 250 ms, so the queue's drain waits little behind the fill, and records
-  in `search_items_fill` when it is done; the boot does not wait for it. The lease takes one more
-  connection of the lease pool (`store.LeasePoolSize` 31), so a server opens up to 122 connections
-  to Postgres (`store.ConnectionsPerProcess`), envoy-infra's `dispatchConnectionsPerPod` is 122 to
-  match, and the worker image's test Postgres allows 999.
+  each write of an item queues at most one row in `search_items_queue` (migration
+  `20261201082432`), and every server process drains that queue every second, so a write reaches the
+  table within a second or two. One server process fills the rows of the items stored before the
+  deploy, in the background under the lease `search-items-fill`, in batches of at most 200 items
+  that shrink while a batch holds the table's lock past 250 ms, so the queue's drain waits little
+  behind the fill, and records in `search_items_fill` when it is done; the boot does not wait for
+  it. The lease takes one more connection of the lease pool (`store.LeasePoolSize` 31), so a server
+  opens up to 122 connections to Postgres (`store.ConnectionsPerProcess`), envoy-infra's
+  `dispatchConnectionsPerPod` is 122 to match, and the worker image's test Postgres allows 999.
 time: 2026-12-01T10:29:18Z
 custom:
     Issue: search-items-table

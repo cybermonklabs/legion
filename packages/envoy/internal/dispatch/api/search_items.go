@@ -10,8 +10,7 @@ import (
 )
 
 // searchItemsWorkerInterval is how often the worker drains search_items_queue. A second, so that a
-// write reaches search_items within the two seconds at p95 INFRA-7142's RT2 gives it, a tick at
-// most and the batch after it.
+// write reaches search_items within two seconds at p95: a tick at most and the batch after it.
 const searchItemsWorkerInterval = time.Second
 
 // RunSearchItemsWorker keeps search_items up to date with the writes of the five searched kinds:
@@ -20,9 +19,8 @@ const searchItemsWorkerInterval = time.Second
 // ends. The boot starts it in every process (cmd/dispatch/main.go).
 //
 // It polls rather than waking on a notification because no trigger notifies: inside a person's
-// transaction the trigger writes at most one queue row and nothing else (INFRA-7142's RT2), so the
-// poll is what finds the row. An idle tick costs one short transaction that takes the queue's empty
-// head.
+// transaction the trigger writes at most one queue row and nothing else, so the poll is what finds
+// the row. An idle tick costs one short transaction that takes the queue's empty head.
 //
 // It takes no lease. Each batch takes, first in its own transaction, the one advisory lock every
 // writer of search_items takes, the fill's batches too (store's lockSearchItemsQuery), so two
