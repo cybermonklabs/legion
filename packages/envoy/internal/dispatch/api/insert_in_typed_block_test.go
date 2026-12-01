@@ -270,6 +270,69 @@ func TestAMoveAnchoredInsideATypedBlockLandsInsideIt(t *testing.T) {
 	}
 }
 
+// lastTaskPlan is a plan whose last block is a plan task holding three paragraphs, and
+// strayAfterTask the same plan with a paragraph after the task, at the document's own level.
+const (
+	lastTaskPlan = "Intro.\n\n:::plan_task{#s8f steps=\"implementer reviewer\"}\n**S8f. The scored Job.** It writes the gateway entries.\n\n" +
+		"It carries no compaction role.\n\nChecks: the Job's surface, at each new head.\n:::\n"
+	strayAfterTask = lastTaskPlan + "\nThe pin is the checkout's.\n"
+)
+
+// A plan task that is the plan's last block holds what an insert or a move anchored on one of its
+// paragraphs puts beside that paragraph, so none of it lands at the end of the document: an insert
+// after a paragraph's block: anchor, its middle one or its last, writes the paragraph inside the
+// task; and a move of the paragraph that stands after the task, beside a quote of a paragraph
+// inside it, takes the paragraph into the task and writes a version.
+func TestAnEditAnchoredInsideAPlanTaskThatEndsThePlanLandsInsideIt(t *testing.T) {
+	t.Parallel()
+	const pin = "The pin is the checkout's."
+	for _, test := range []struct {
+		name string
+		// plan is the document the row writes; op is "insert" or "move", and anchor the block: text
+		// of an insert's anchor or the quote of a move's.
+		plan, op, anchor string
+		// holds is the stretch of the plan that holds the paragraph inside the task.
+		holds string
+	}{
+		{
+			name: "an insert after the task's middle paragraph", plan: lastTaskPlan, op: "insert", anchor: "It carries no compaction role.",
+			holds: "It carries no compaction role.\n\n" + pin + "\n\nChecks: the Job's surface, at each new head.\n:::\n",
+		},
+		{
+			name: "an insert after the task's last paragraph", plan: lastTaskPlan, op: "insert", anchor: "Checks: the Job's surface, at each new head.",
+			holds: "Checks: the Job's surface, at each new head.\n\n" + pin + "\n:::\n",
+		},
+		{
+			name: "a move after a quote of the task's last paragraph", plan: strayAfterTask, op: "move", anchor: "the Job's surface",
+			holds: "Checks: the Job's surface, at each new head.\n\n" + pin + "\n:::\n",
+		},
+		{
+			name: "a move after a quote of the task's middle paragraph", plan: strayAfterTask, op: "move", anchor: "no compaction role",
+			holds: "It carries no compaction role.\n\n" + pin + "\n\nChecks: the Job's surface, at each new head.\n:::\n",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			handler := newTestHandler(t)
+			issue := createInteractionIssue(t, handler, "TYPED", "Edit a plan task that ends the plan", typedMoveSpec)
+			artifactID := createIssueDocument(t, handler, issue.Key, "plan.md", test.plan).ID
+			var status int
+			var code, refusal string
+			if test.op == "insert" {
+				status, code, refusal = insertAfter(t, handler, artifactID, test.anchor, pin)
+			} else {
+				status, code, refusal = moveBeside(t, handler, artifactID, pin, "after", test.anchor)
+			}
+			if status != http.StatusOK {
+				t.Fatalf("%s after %q: status=%d code=%q error=%q, want 200", test.op, test.anchor, status, code, refusal)
+			}
+			markdown := documentMarkdown(t, handler, artifactID)
+			if !strings.Contains(markdown, test.holds) || !strings.HasSuffix(markdown, ":::\n") || strings.Count(markdown, pin) != 1 {
+				t.Fatalf("plan after the %s = %q, want the task, the plan's last block, to hold the paragraph once: %q", test.op, markdown, test.holds)
+			}
+		})
+	}
+}
+
 // A move of a block the content rule of the typed block it lands in cannot hold there is refused
 // 400 INSERT_DOES_NOT_FIT, naming the move, its anchor, the block, its rule and what breaks it,
 // and the anchor on the block itself that lands the moved block beside it; the document keeps its
