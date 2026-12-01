@@ -26,15 +26,26 @@ import (
 // marks the comparison unordered, and each merged head stays a basis. An issue with no pull
 // request compares with nothing, and nothingReason says which of the three kinds of nothing it is.
 //
+// repo is the repository a check CI proves names in `ci_repo` (comparedWith), and "" for every
+// other check. Where it names one, the heads are the issue's pull requests in that repository
+// alone (repositoryHeads, R3), and each decision above is made within them: whether a pull
+// request is open there, whether the merged ones there can be ordered, and which of them merged
+// last there. A head of another repository is then neither a basis nor a subject of the check,
+// and where the issue has no pull request in that repository, the check compares with nothing
+// for the reason nothingReason gives an issue with none.
+//
 // The pull request heads answer whether or not Dispatch can read the repository. A head
 // Dispatch holds is a fact about the work whatever the App can see today, so a result at one
 // stands at it, and only a result at no head of the list needs the repository read at all
 // (commitStands).
-func (c *comparisonReader) headBases(ctx context.Context, issueKey string) comparison {
+func (c *comparisonReader) headBases(ctx context.Context, issueKey, repo string) comparison {
 	heads, err := c.server.deps.Attributor.HeadsAttributedTo(ctx, c.server.deps.Store.Pool, issueKey, c.answers)
 	if err != nil {
 		slog.Warn("dispatch: read the pull request heads of a check's issue", "issue", issueKey, "error", err)
 		return noBases(model.ReasonReadFailed)
+	}
+	if repo != "" {
+		heads = repositoryHeads(heads, repo)
 	}
 	var issueRepo *string
 	if len(heads) > 0 {
@@ -67,6 +78,25 @@ func (c *comparisonReader) mergedInOrder(ctx context.Context, heads []delivery.A
 		heads[index].MergedAt = rows[index].MergedAt
 	}
 	return ordered
+}
+
+// repositoryHeads is the rows of heads, the pull request heads of one issue as
+// delivery.Attributor.HeadsAttributedTo lists them, whose repository is repo, compared without
+// case, in the order heads lists them, each with NewestMerged taken from NewestMergedInRepo: the
+// merged row SQL marks as the one that merged last among that repository's rows alone. So every
+// reader of an issue's heads runs unchanged over one repository's: pullRequestBases, and the
+// decisions of whether a pull request is open, whether the merged ones can be ordered, and which
+// of them merged last (headBases, ciHeadsOf). Both read a check that names its repository in
+// `ci_repo` through it, so the heads its CI is read at are the heads its comparison names.
+func repositoryHeads(heads []delivery.AttributedHead, repo string) []delivery.AttributedHead {
+	var own []delivery.AttributedHead
+	for _, head := range heads {
+		if strings.EqualFold(head.Repo, repo) {
+			head.NewestMerged = head.NewestMergedInRepo
+			own = append(own, head)
+		}
+	}
+	return own
 }
 
 // pullRequestBases is the basis of each of heads, the pull request heads of one issue in the order

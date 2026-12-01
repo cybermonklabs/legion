@@ -51,14 +51,19 @@ var _ = declareRow(func(s *server) routeRow {
 			"retraction stands against it, which makes it no evidence. A check CI proves carries ci, " +
 			"read from that check run at the head of each open pull request of " +
 			"the issue, each in that pull request's own repository, or with none open at the final head of the " +
-			"newest merged one: ci is the read of the open pull request of the highest number, each subject carries " +
+			"newest merged one. One that carries ci_repo is read at the heads of the issue's pull requests in " +
+			"that repository alone, compared without case: the head of each open one there, or with none open " +
+			"there the final head of the one that merged last there; those heads alone are what it is compared " +
+			"with and its subjects, and Dispatch reads no check run of another repository for it. ci is the read " +
+			"of the open pull request of the highest number among its heads, each subject carries " +
 			"the read at its own head, and a result is derived from the run at each head on every read, standing at " +
-			"the head it was read at. Where Dispatch holds no head of the issue (the case no_head), ci names no " +
+			"the head it was read at. Where Dispatch holds no head of the issue, or none in the check's ci_repo " +
+			"where it carries one (the case no_head), ci names no " +
 			"commit, and names the check's ci_repo as repo where the check carries one. at=<commit> compares the " +
 			"checks with that one commit, 40 lowercase hex characters (400 INVALID_QUERY " +
 			"otherwise), and a check CI proves then carries as ci the read at the head that commit is, or where it " +
-			"is none of them no_result for the case not_derived_at, whose commit is that commit and whose detail " +
-			"names each head the check is derived at. limit 1 to 200 (default 50) and offset; " +
+			"is none of its heads no_result for the case not_derived_at, whose commit is that commit and whose detail " +
+			"names each head the check is derived at and no other. limit 1 to 200 (default 50) and offset; " +
 			"an issue with no Verification document answers no checks. A caller that sent " +
 			"Dispatch-Trees: 1 is also given each check's text_tree, its whole content as the tree a reader is shown, " +
 			"links and references kept, and each result's observed_tree, the tree its observed text is shown as. " +

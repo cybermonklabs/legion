@@ -13,6 +13,10 @@ body: |-
     settlement deletes such a `ci_repo` from what a browser writes, with the `ci_check` beside it
     where that `ci_check` breaks a rule, posting one `block.invalid`. `GET /api/v1/issues/{key}/results`
     and `GET /api/v2/issues/{key}/checks` serve a check's `ci_repo` as written.
+    Both read a check CI proves that carries `ci_repo` at the heads of the issue's pull requests in
+    that repository alone, compared without case (its open ones there, or with none open there the
+    one that merged last there, else `no_head` naming that repository), and read no check run of
+    another repository for it.
     This release creates the elements version 12 reads: the `decision` and `reading` blocks, every
     attribute of `decision`, and an ask's `shaped`. So it follows a deployed release that reads
     version 12, the first legion-envoy release that carries #5542: a release before that one

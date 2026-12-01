@@ -703,14 +703,18 @@ type issueCheckResults struct {
 // none is open at the final head of the merged one that merged last, and its results are the one
 // derived from the run its `ci_check` names at each head (deriveCIResults), each judged as a
 // recorded result is. A reader of one result of such a check finds the derived one by its id
-// (ci-run:<check run id>).
+// (ci-run:<check run id>). Such a check that names the repository its CI runs in (`ci_repo`) is
+// read at the heads of the issue's pull requests in that repository alone, compared without case
+// (R3): its open ones there, or where none is open there the one that merged last there. Those
+// heads alone are its subjects, no check run of another repository is read for it, and where the
+// issue has no pull request there its `ci` is the case no_head and names that repository.
 //
 // ?at=<commit> replaces what every check is compared with by the one commit the reader names.
-// The only read of GitHub it leaves is the check runs of a check CI proves, read at each open pull
-// request head as on every read: the derived result of each is that head's, and stands at the named
+// The only read of GitHub it leaves is the check runs of a check CI proves, read at each of its
+// heads as on every read: the derived result of each is that head's, and stands at the named
 // commit only where that commit is the head. The check's `ci` is the read at the head the named
-// commit is, and where it is no such head, no result there for the case not_derived_at, which
-// names each head the check is derived at (ciAt).
+// commit is, and where it is none of the check's heads, no result there for the case
+// not_derived_at, which names each head the check is derived at and no other (ciAt).
 //
 // At a cut the read reads the checks of the Verification document's version then, makes no read
 // of GitHub and writes nothing (results_as_of.go), and refuses ?at=.
