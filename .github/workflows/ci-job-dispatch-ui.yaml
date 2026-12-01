@@ -80,6 +80,20 @@ jobs:
           fi
           ../../.github/scripts/bun_test_run.py web bun run "${web[@]}"
         working-directory: packages/dispatch
+      # The suite of packages/dispatch/scripts, search-speed.test.ts, which drives the search speed
+      # client against a stand-in Dispatch it serves on loopback. It loads no DOM, so it runs as a
+      # plain `bun test` and in none of the `test` script's lanes. It names `./scripts`, a
+      # directory: bun reads a bare `scripts` as a substring of any test file's path, which
+      # web/scripts/ or a file named transcripts.test.ts would match. bunfig.toml randomizes its
+      # order, as it does the lanes'.
+      - name: Test dispatch scripts
+        run: ../../.github/scripts/bun_test_run.py scripts bun test ./scripts
+        working-directory: packages/dispatch
+      # The harness serves a stand-in build's /healthz from python3's http.server on 127.0.0.1 and
+      # puts a stand-in bun first on PATH, so it needs python3, curl and jq, which the runner image
+      # carries, and starts no Dispatch.
+      - name: Test search-speed-copy.sh (a stand-in build on loopback and a stand-in bun; no Dispatch)
+        run: bash packages/dispatch/scripts/search-speed-copy.test.sh
       # The build writes dist/THIRD_PARTY_NOTICES.txt, failing on a bundled package whose license
       # cannot be determined; the listing shows the build shipped it. The two flags are for the
       # chunk check below alone: `--manifest` writes `dist/.vite/manifest.json`, and

@@ -60,6 +60,29 @@ plain-HTTP proxy) unless `PLAYWRIGHT_BASE_URL` selects a deployed server, and
 `e2e/global-teardown.ts` stops them. It keeps the stacks' logs unless the run
 showed that it passed. A run of one stack writes none, since that stack's
 servers write to the run's own stderr.
+
+To time search on a deployment, run `bun scripts/search-speed.ts --base <origin>` from this package.
+Set `DISPATCH_SEARCH_QUERIES` to a local JSON file with 20 queries per class: `keys`, `rare`, `common`, `prefix`, and `multiword`.
+Set `DISPATCH_EXPECTED_COMMIT` to the build to measure and use `DISPATCH_TOKEN_FILE` or the session's Dispatch token.
+The command checks `/healthz` before it sends queries and reports separate keyword and whole-search timings.
+
+`--mode keyword` times only the keyword tier, whose requests send `keywords_only=true`, and `--mode whole` only the whole search; with no `--mode` the command times both, the keyword tier first.
+`--filter NAME=VALUE` sends a filter with every request; give it once for each filter to send, out of `project`, `status`, `author` and `updated_since`, which takes an RFC 3339 time.
+An answer whose `filters` does not repeat each filter sent counts as a failure.
+`--count none` sends `count=none` with every request.
+The report has one line for each tier and query class, and each line names the run's `filters` and `count`.
+Each line gives `p50Ms` beside `p95Ms`, the 50th and 95th percentiles of the requests' wall times, and `tookP50Ms` and `tookP95Ms`, the same percentiles of the `took_ms` each answer reports; an answer without `took_ms` counts as a failure.
+The command refuses an option it does not take, and a value of `--mode`, `--count` or `--filter` it cannot use, before it sends anything.
+Only a run with no filter checks that each answer has a first result and that a key's query has that key's issue first: under a filter, an empty page or another first result can be the right answer.
+
+`scripts/search-speed-copy.sh` times one build for the copy run of dispatch://INFRA-6681, which restores a copy of the corpus and serves each build it measures on 127.0.0.1.
+Its arguments are `BASE_URL COMMIT PROJECT STATUS AUTHOR UPDATED_SINCE`: the URL the build serves at, the build's 40-hex commit, and one value for each of the four filters.
+It reads the commit the build reports at `/healthz` and, when that is not COMMIT, exits 1 before it sends a query.
+Then it runs `search-speed.ts` 15 times with `DISPATCH_EXPECTED_COMMIT` set to COMMIT: `--mode keyword`, `--mode keyword --count none` and `--mode whole`, each with no filter and then with each of the four filters alone.
+After all 15 runs it exits 1 if any of them failed; it exits 2 for an argument or a setting it cannot use.
+It needs bun, curl and jq, `DISPATCH_SEARCH_QUERIES`, and `DISPATCH_TOKEN_FILE` naming the bearer the build takes.
+`scripts/search-speed-copy.test.sh` tests it against a stand-in build and a stand-in bun.
+
 Playwright runs under Node, which reads `@legion/contracts` from that package's
 built `dist/`, and a fresh checkout has no `dist/`: `bun install` makes none.
 The hook does not build it and cannot. Playwright loads
