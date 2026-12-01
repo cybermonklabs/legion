@@ -56,6 +56,7 @@ import { RefusableButton } from "../../components/RefusableButton";
 import { SearchBox } from "../../components/SearchBox";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useNestedPanels } from "../../components/useNestedPanels";
+import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
 import { commaListText } from "../../lib/page-address";
@@ -1341,6 +1342,18 @@ function BroadcastComposer({
   // line on screen shows it), so a refusal naming agents names them as `AgentName` does.
   const refusal = sendState.refusal === null ? null : sendState.refusal.map(text.part).join("");
   const noticeId = useId();
+  /** The press Send makes, which Ctrl/Cmd+Enter in the message makes too. This composer is no
+   *  form, so the key has nothing to submit and calls this itself; it owes the refusal Send
+   *  owes, which `RefusableButton` applies to a click alone. */
+  const send = () => {
+    if (refusal !== null) return;
+    onSend({
+      input: composed.input,
+      key: composed.key,
+      picked: !defaulted,
+      selected: [...selected],
+    });
+  };
   // On a narrow or short screen this section is what sticks to the foot of the page's scroll
   // (`BroadcastFoot` has no box there), in the foot's page layer (`hooks/useFootInset.ts` lists
   // the foot's layers and the elements in each). Elsewhere that wrapper holds it and sticks
@@ -1451,6 +1464,7 @@ function BroadcastComposer({
         labelClassName="mt-2 block w-full narrow-or-short:order-1 narrow-or-short:col-span-full narrow-or-short:mt-0 short:col-span-2"
         labelHidden
         onChange={(change) => onBody(change.body)}
+        onKeyDown={(event) => submitOnModifiedEnter(event, { onFormlessSubmit: send })}
         placeholder="One message, sent to each selected agent"
         rows={3}
         writing={dispatchWritingBox("broadcast", "broadcast")}
@@ -1478,14 +1492,7 @@ function BroadcastComposer({
       <RefusableButton
         className="mt-2 narrow-or-short:order-2 narrow-or-short:col-start-3 narrow-or-short:mt-0 narrow-or-short:justify-self-end short:col-start-4"
         describedBy={sendState.notice === null || sendState.refusalOnNotice ? undefined : noticeId}
-        onPress={() =>
-          onSend({
-            input: composed.input,
-            key: composed.key,
-            picked: !defaulted,
-            selected: [...selected],
-          })
-        }
+        onPress={send}
         refusal={refusal}
         refusalShownBy={sendState.refusalOnNotice ? noticeId : undefined}
       >
