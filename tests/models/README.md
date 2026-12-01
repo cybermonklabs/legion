@@ -49,7 +49,7 @@ The validator refuses unknown fields.
 | `depths.<depth>.simulate.trace_module` | Optional module in the effective simulation main file for witnesses and non-temporal `violate` searches and their faults. Holds keep the stage's `module`. |
 | `depths.<depth>.exhaustive` | Quint exhaustive settings: positive TLC `workers`, JVM `heap` such as `2G`, and optional `main` and `module` overrides. |
 | `depths.<depth>.exhaustive.temporal_module` | Optional module in the effective exhaustive main file for temporal properties and their faults. Other searches keep the stage's `module`. |
-| `depths.<depth>.exhaustive.timeout` | Positive Go duration for each TLC run, default `1800s`. It also bounds each transpile of the stage's entries to TLA+. |
+| `depths.<depth>.exhaustive.timeout` | Positive Go duration for each exhaustive check, default `1800s`. See [TLC time bounds](#tlc-time-bounds). |
 | `depths.<depth>.exhaustive.timeouts` | Optional object that overrides `timeout` by run kind: `hold`, `violate`, `temporal`, `witness` or `fault`. |
 | `depths.<depth>.fuzz` | Positive Go duration per Go fuzz target. Required at each Lean depth if any `go_tests` entry names a `fuzz` target. Not allowed otherwise. |
 | `inputs` | Additional inputs with `path`, `depth` (`ci` or `deep`) and `use` (`quint-test`, `go-test-data` or `tlc-main`). `quint-test` needs a file and a Quint model. `tlc-main` needs a family. A Quint model that imports a Quint file outside its `dir`, directly or through such a file, names each of those files here; validation refuses one that no input names, and every scratch tree of the model holds them, at every depth. |
@@ -75,6 +75,9 @@ A non-temporal `hold` property cannot, because the hold properties share one run
 The `hold` bound applies to one run for all non-temporal `hold` invariants, not to each invariant separately.
 TLC uses the same `hold` bound when it reruns each invariant after a combined violation.
 A run that reaches its bound returns `NORESULT`.
+A check's bound also covers the transpile of its entry to TLA+ when that check runs it: the transpile has the check's bound, and TLC has what remains of it, as one `quint verify` command bounded both.
+A transpile that reaches that bound gives that check `NORESULT`, and the next check of the entry transpiles it again within its own bound.
+So a budget that counts a run at its bound also counts the transpile that run needs.
 
 The validator checks the 350-minute `deep` budget separately for each model.
 For a Lean model, the budget counts the fuzz duration once per Go fuzz target.
@@ -345,7 +348,7 @@ Quint starts the Apalache server for a transpile on a separate local port.
 Each TLC run reads a wrapper module that extends the transpiled one and defines the one operator that `quint verify --backend=tlc` would generate for that check (`q_inv`, `q_temporalProps` or `q_noObservation0`), and a config that names it, so TLC prints what it prints under `quint verify`.
 A wrapper is named `<n>_run`, for the entry's nth run. A Quint module name cannot begin with a digit, so a wrapper never replaces the transpiled module.
 An entry is a scratch tree, a main file and a module, so the temporal module and each fault's patched tree get a transpile of their own.
-A failed transpile gives `NORESULT` for each check of that entry, naming the module, and is not retried for the next check.
+A failed transpile gives `NORESULT` for each check of that entry, naming the module, and is not retried for the next check, unless it reached the bound of the check that ran it.
 Without `MODELS_JAVA=1`, each check that still needs TLC reports `NOTRUN`.
 Use that option only in CI or a build Job, not in a development pod.
 

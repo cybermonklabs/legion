@@ -333,3 +333,70 @@ func TestTranspileTimeCountsOnceInTheCheckThatRanIt(t *testing.T) {
 		t.Fatalf("model total %s, want 23s: two transpiles and three TLC runs", total)
 	}
 }
+
+// A check's bound covers the transpile it runs, as one quint verify command covered both: the
+// transpile has the bound of the check that runs it, that check's TLC run has what remains, and a
+// TLC run that reaches it reports the check's whole bound. A later check of the entry has its own.
+func TestCheckBoundCoversTheTranspileItRuns(t *testing.T) {
+	s, m := searchFixture(t)
+	m.Properties = []manifest.Property{{Name: "mutex", Kind: "hold"}, {Name: "expected", Kind: "violate", Timeout: "9s"}}
+	m.Depths["ci"].Exhaustive.Timeouts["hold"] = "1m"
+	var commands []string
+	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		if c.Args[0] == "git" {
+			return checker.Capture(ctx, c)
+		}
+		if isTranspile(c) {
+			commands = append(commands, "compile "+c.Timeout.String())
+			out := transpiledFrom(t, c)
+			out.Elapsed = new(10 * time.Second)
+			return out
+		}
+		commands = append(commands, tlcCheckOf(t, c)+" "+c.Timeout.String())
+		if tlcCheckOf(t, c) == "q_inv == expected" {
+			return checker.Output{Text: tlcBad, Code: 12, Elapsed: new(time.Second)}
+		}
+		return checker.Output{Code: -1, Problem: checker.TimedOutAfter(c.Timeout), Elapsed: new(c.Timeout)}
+	}
+	s.runSearchForTest(t, *m, []string{"exhaustive"})
+	if want := []string{"compile 1m0s", "q_inv == mutex 50s", "q_inv == expected 9s"}; !slices.Equal(commands, want) {
+		t.Fatalf("commands %q, want %q", commands, want)
+	}
+	rows := s.results.Rows
+	if len(rows) != 2 || rows[0].Verdict.Status != verdict.NoResult || rows[0].Verdict.Detail != "timed out after 60s" ||
+		*rows[0].Elapsed != time.Minute || rows[1].Verdict.Status != verdict.Pass {
+		t.Fatalf("rows: %+v", rows)
+	}
+}
+
+// A transpile that reaches the bound of the check that ran it is that check's result alone: the
+// next check of the entry transpiles it again, within its own bound.
+func TestTranspileThatReachesItsCheckBoundRunsAgainForTheNextCheck(t *testing.T) {
+	s, m := searchFixture(t)
+	m.Properties = []manifest.Property{{Name: "mutex", Kind: "hold"}, {Name: "expected", Kind: "violate", Timeout: "9s"}}
+	m.Depths["ci"].Exhaustive.Timeouts["hold"] = "1m"
+	var commands []string
+	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		if c.Args[0] == "git" {
+			return checker.Capture(ctx, c)
+		}
+		if isTranspile(c) {
+			commands = append(commands, "compile "+c.Timeout.String())
+			if len(commands) == 1 {
+				return checker.Output{Code: -1, Problem: checker.TimedOutAfter(c.Timeout), Elapsed: new(c.Timeout)}
+			}
+			return transpiledFrom(t, c)
+		}
+		commands = append(commands, tlcCheckOf(t, c)+" "+c.Timeout.String())
+		return checker.Output{Text: tlcBad, Code: 12}
+	}
+	s.runSearchForTest(t, *m, []string{"exhaustive"})
+	if want := []string{"compile 1m0s", "compile 9s", "q_inv == expected 9s"}; !slices.Equal(commands, want) {
+		t.Fatalf("commands %q, want %q", commands, want)
+	}
+	rows := s.results.Rows
+	if len(rows) != 2 || rows[0].Verdict.Status != verdict.NoResult || rows[0].Verdict.Detail != "quint compile --target=tlaplus main: timed out after 60s" ||
+		rows[1].Verdict.Status != verdict.Pass {
+		t.Fatalf("rows: %+v", rows)
+	}
+}
