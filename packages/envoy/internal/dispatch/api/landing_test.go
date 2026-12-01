@@ -21,7 +21,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -499,6 +501,69 @@ func TestLandingCoverageCarriesTheTreesTheCoverageRouteAnswers(t *testing.T) {
 	for i, requirement := range coverage.Requirements {
 		if len(requirement.TextTree) == 0 || string(requirement.TextTree) == "null" {
 			t.Errorf("requirement %d of the coverage route has no text_tree, so the comparison above proves nothing", i)
+		}
+	}
+}
+
+// The dashboard reads the text routes with `Dispatch-Asks: 1` (readsAsks) and sends it on the
+// landing too, so the text a page opens, which it seeds as the text route's answer, is in the form
+// that route serves the same reader: markdown with none of an ask block's server-owned attributes
+// for a request that sends the header, and the kept form for one that does not (R5). Each landing
+// names the header in Vary, as the text route does, since the header chooses its bytes. The
+// document holds an answered ask, so the two forms differ and each comparison proves its form.
+func TestLandingCarriesTheTextInTheFormItsRequestReads(t *testing.T) {
+	t.Parallel()
+	var documentService *docs.Service
+	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
+		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
+		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		return documentService
+	})
+	issue := createInteractionIssue(t, handler, "LAND", "Two forms of the landing's text", "Before\n")
+	const stripped = ":::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Ship: Now.\n- Hold: Later.\n:::\n"
+	if _, err := replaceDocumentText(database, documentService, issue.PrimaryArtifactID, stripped, model.Actor{Kind: "session", ID: "session-1"}); err != nil {
+		t.Fatalf("write ask block: %v", err)
+	}
+	created := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+		"question": "Ship it?", "options": []map[string]string{{"label": "Ship", "description": "Now."}, {"label": "Hold", "description": "Later."}},
+		"actor": model.Actor{Kind: "session", ID: "session-1"},
+	})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create indexed ask: status=%d body=%s", created.Code, created.Body.String())
+	}
+	askID := decodeBody[model.Ask](t, created).ID
+	if _, err := database.Pool.Exec(context.Background(), `
+		update asks set block_id = 'ask-1', block_artifact_id = $2 where id = $1
+	`, askID, issue.PrimaryArtifactID); err != nil {
+		t.Fatalf("attach indexed ask to block: %v", err)
+	}
+	if answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
+		"selected": []string{"Ship"}, "text": "Ship it now.",
+	}, "alice"); answered.Code != http.StatusOK {
+		t.Fatalf("answer ask: status=%d body=%s", answered.Code, answered.Body.String())
+	}
+
+	target := "/api/v1/landing?page=issue&key=" + issue.Key
+	for _, readsAsks := range []bool{true, false} {
+		part := fmt.Sprintf("page.issue.document.text (Dispatch-Asks %t)", readsAsks)
+		response := textRead(t, handler, target, readsAsks)
+		if vary := response.Header().Values("Vary"); !slices.Contains(vary, contracts.DispatchAsksHeader) {
+			t.Errorf("GET %s (Dispatch-Asks %t): Vary = %v, want %s named in it", target, readsAsks, vary, contracts.DispatchAsksHeader)
+		}
+		text := documentOf(t, landingFrom(t, target, response).partOf(t, "issue"))["text"]
+		route := textRead(t, handler, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", readsAsks)
+		if route.Code != http.StatusOK {
+			t.Fatalf("GET the text route (Dispatch-Asks %t): status=%d body=%s", readsAsks, route.Code, route.Body.String())
+		}
+		assertSameJSON(t, part, text, route.Body.Bytes())
+		var served struct {
+			Markdown string `json:"markdown"`
+		}
+		if err := json.Unmarshal(text, &served); err != nil {
+			t.Fatalf("decode the landing's %s %s: %v", part, text, err)
+		}
+		if (served.Markdown == stripped) != readsAsks {
+			t.Errorf("the landing's %s holds\n%s\nwant the ask block with none of the server-owned attributes exactly where the request sent Dispatch-Asks: 1:\n%s", part, served.Markdown, stripped)
 		}
 	}
 }

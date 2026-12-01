@@ -46,6 +46,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -361,6 +362,10 @@ func parseLandingRequest(w http.ResponseWriter, r *http.Request) (landingRequest
 // The dashboard asks every read for the display trees of the stored texts it answers
 // (`Dispatch-Trees: 1`, wantsDisplayTrees), this one included, and each part is read with what
 // this request asked for, so a part carries exactly the trees the route it stands in for would.
+// So with the form of a document's markdown: the dashboard reads the text routes with
+// `Dispatch-Asks: 1` (readsAsks), and sends it here too, so the text a page opens is read in the
+// form its text route serves that reader (loadArtifactText), and a request without it reads the
+// kept form that route serves one. The answer depends on that header, so it names it in Vary.
 //
 // Each part that reads the node and tuple store reads it for the reader its route reads it for,
 // so a node reserved for its author is in the part exactly when it is in the route's answer. For
@@ -373,6 +378,7 @@ func parseLandingRequest(w http.ResponseWriter, r *http.Request) (landingRequest
 // the owner: read for the caller, the landing would seed the block a reply answers where the
 // route leaves it null, and the page would drop it at its first refetch.
 func (s *server) getLanding(w http.ResponseWriter, r *http.Request) {
+	w.Header().Add("Vary", contracts.DispatchAsksHeader)
 	caller, ok := s.actingPerson(w, r)
 	if !ok {
 		return
@@ -398,6 +404,8 @@ func (s *server) getLanding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := wantsDisplayTrees(r)
+	// kept for one release: stored-ask-state
+	kept := !readsAsks(r)
 	// The landing's roster read and the parts a service answers are on their way before the first
 	// database part is read. The service parts are taken after the last database part, so a slow
 	// listener, broker or GitHub costs them landingServiceBound beside the database reads; the
@@ -411,7 +419,7 @@ func (s *server) getLanding(w http.ResponseWriter, r *http.Request) {
 	}
 	switch read.page {
 	case landingPageIssue:
-		answer.Page.Issue = s.landingIssuePage(ctx, caller, read.key, trees)
+		answer.Page.Issue = s.landingIssuePage(ctx, caller, read.key, kept, trees)
 		answer.Page.Issue.Subscribers = services.issueSubscribers.wait()
 		answer.Page.Issue.Results = services.issueResults.wait()
 	case landingPageBoard:
@@ -419,7 +427,7 @@ func (s *server) getLanding(w http.ResponseWriter, r *http.Request) {
 	case landingPageInbox:
 		answer.Page.Inbox = s.landingInboxPage(ctx, caller, trees)
 	case landingPageDocument:
-		answer.Page.Document = s.landingDocumentPage(ctx, caller, read.project, read.slug, trees)
+		answer.Page.Document = s.landingDocumentPage(ctx, caller, read.project, read.slug, kept, trees)
 	}
 	answer.Shell.Agents = services.agents.wait()
 	answer.Shell.CredentialRequests = services.credentialRequests.wait()
@@ -786,7 +794,7 @@ func (s *server) landingCredentialRequests(ctx context.Context, caller model.Act
 // (landing_test.go, TestLandingLeavesAnUnknownIssueNullAndAnswersTheShell). Its subscribers,
 // which the listener answers, and its check results, which read GitHub, are read beside it
 // (startLandingServices) and set into it by getLanding.
-func (s *server) landingIssuePage(ctx context.Context, caller model.Actor, key string, trees bool) *landingIssuePage {
+func (s *server) landingIssuePage(ctx context.Context, caller model.Actor, key string, kept, trees bool) *landingIssuePage {
 	page := &landingIssuePage{}
 
 	read, err := s.loadIssueDetail(ctx, caller, key, trees)
@@ -840,7 +848,7 @@ func (s *server) landingIssuePage(ctx context.Context, caller model.Actor, key s
 		sources, err := s.loadProjectArchitectureSources(ctx, page.Issue.Project)
 		page.ArchitectureSources = landingPart(ctx, "issue.architecture_sources", sources, err)
 
-		page.Document = s.landingIssueDocument(ctx, caller, page.Issue, trees)
+		page.Document = s.landingIssueDocument(ctx, caller, page.Issue, kept, trees)
 		page.DocumentBlocks = s.landingIssueDocumentBlocks(ctx, page.Issue)
 		if page.Decisions != nil {
 			page.DecisionChanges = s.landingDecisionChanges(ctx, key, page.Issue, page.Decisions, reader)
@@ -867,7 +875,9 @@ func (s *server) landingIssuePage(ctx context.Context, caller model.Actor, key s
 // is the whole issue: its artifacts, its labels and its relations. Taken by value it
 // would all be copied to read an id and a list. Its artifacts are already shaped as the artifact
 // route shapes one (readIssue), so the document part carries the same trees that route would.
-func (s *server) landingIssueDocument(ctx context.Context, caller model.Actor, issue *issueDetail, trees bool) *landingIssueDocument {
+// kept and trees are the form and the trees the request asked for (getLanding), which the text
+// is read with.
+func (s *server) landingIssueDocument(ctx context.Context, caller model.Actor, issue *issueDetail, kept, trees bool) *landingIssueDocument {
 	primary := issue.PrimaryArtifactID
 	if primary == "" {
 		return nil
@@ -884,7 +894,7 @@ func (s *server) landingIssueDocument(ctx context.Context, caller model.Actor, i
 	document := &landingIssueDocument{Artifact: artifact}
 
 	// No blocks beside the text: the document's blocks are a part of their own, below.
-	text, err := s.loadArtifactText(ctx, artifact.Artifact, false, trees)
+	text, err := s.loadArtifactText(ctx, artifact.Artifact, false, kept, trees)
 	document.Text = landingPart(ctx, "issue.document.text", &text, err)
 
 	blocks, err := s.loadArtifactBlocks(ctx, artifact.Artifact)
@@ -995,7 +1005,7 @@ func (s *server) landingInboxPage(ctx context.Context, caller model.Actor, trees
 // reader for the page, so the three are one read of the stored trees. The subscribers, which the
 // listener answers, are read beside the database parts (landingServicePart), started here rather
 // than with the shell's because they name the document this reads first.
-func (s *server) landingDocumentPage(ctx context.Context, caller model.Actor, project, slug string, trees bool) *landingDocumentPage {
+func (s *server) landingDocumentPage(ctx context.Context, caller model.Actor, project, slug string, kept, trees bool) *landingDocumentPage {
 	page := &landingDocumentPage{}
 
 	artifact, err := s.loadArtifactByDocumentReference(ctx, s.deps.Store.Pool, artifactTarget{Project: project}, slug)
@@ -1016,7 +1026,7 @@ func (s *server) landingDocumentPage(ctx context.Context, caller model.Actor, pr
 	page.Artifact.shape(reader)
 
 	// No blocks beside the text: the page's blocks are a part of their own, below.
-	text, err := s.loadArtifactText(ctx, artifact, false, trees)
+	text, err := s.loadArtifactText(ctx, artifact, false, kept, trees)
 	page.Text = landingPart(ctx, "document.text", &text, err)
 
 	blocks, err := s.loadArtifactBlocks(ctx, artifact)

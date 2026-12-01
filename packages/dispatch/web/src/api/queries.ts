@@ -275,8 +275,10 @@ export const ownerCommentsQuery = (owner: ListOwner | undefined) =>
 /** Every ask of the owner in every state: the issue's, each with its newest reply and without
  *  its thread (`GET /api/v1/issues/{key}/asks?state=all`), or a project document's own
  *  (`GET /api/v1/artifacts/{id}/asks?state=all`). A document that belongs to an issue keeps its
- *  asks on the issue. The document's decision blocks (`features/doc/ProofDocument.tsx`), the
- *  margin (`features/margin/useAnsweredAsks.ts`), the issue page's outline
+ *  asks on the issue. The document's decision blocks (`features/doc/ProofDocument.tsx`) and the
+ *  Inbox's reading column (`features/inbox/ReadingPane.tsx`) read who asked from these, and the
+ *  server's read of a block's ask (`servedAskOfBlock`). The margin
+ *  (`features/margin/useAnsweredAsks.ts`), the issue page's outline
  *  (`features/issue-page/useIssueTree.ts`, with its failed-read lines in `outline-reads.ts` and
  *  its writer in `outline-writer.tsx`) and its pins (`features/issue-page/IssuePins.tsx`) draw
  *  them. The issue's list is unpaged, so only a reader that draws the threads asks for them: the
@@ -387,14 +389,15 @@ export const artifactQueryOptions = (artifactId: string) =>
     queryFn: () => api.getArtifact(artifactId),
   });
 
-/** The live document's text as the server reads it now (`GET /api/v1/artifacts/{id}/text`). A
+/** The live document's text as the server reads it now (`GET /api/v1/artifacts/{id}/text`), with
+ *  `asks`, each ask block's state and answer as the server reads them (`Dispatch-Asks: 1`). A
  *  read of it decides whether the editor may connect: the server answers `409 DOC_SCHEMA` for a
  *  stored tree outside the Proof schema. The live document (`features/doc/ProofDocument.tsx`),
- *  the Inbox's reading column (`features/inbox/PaneDocument.tsx`) and a reference's hover card
- *  (`artifactTextQuery` in `features/refs/reference-target.ts`) read it under this one key. It
- *  is declared here, beside the landing that seeds it, and not in `ProofDocument`: the entry
- *  imports this file, and importing the factory from there would bring the whole document
- *  module into the entry. */
+ *  the Inbox's reading column (`features/inbox/PaneDocument.tsx`, and `ReadingPane.tsx` for the
+ *  server's read of a version's ask blocks) and a reference's hover card (`artifactTextQuery` in
+ *  `features/refs/reference-target.ts`) read it under this one key. It is declared here, beside
+ *  the landing that seeds it, and not in `ProofDocument`: the entry imports this file, and
+ *  importing the factory from there would bring the whole document module into the entry. */
 export const liveTextQueryOptions = (artifactId: string) =>
   queryOptions({
     queryKey: ["artifact", artifactId, "text"],
@@ -1200,7 +1203,8 @@ function seedDocumentPage(
 }
 
 /** One document under the three keys its readers share: the artifact itself
- *  (`artifactQueryOptions`), its live text (`liveTextQueryOptions`) and its blocks
+ *  (`artifactQueryOptions`), its live text (`liveTextQueryOptions`), which the landing reads in
+ *  the form that read is served, under `Dispatch-Asks: 1` (`getLanding`), and its blocks
  *  (`artifactBlocksQuery`). The live editor's admission read of that text is deliberately not
  *  started here: it carries `staleTime: 0`, so it reads again whatever this key holds and
  *  whatever a read started here had already answered, which measured as two requests for one

@@ -9,6 +9,7 @@ import type {
 import {
   AUTH_NO_IDENTITY,
   answerNotKept,
+  DISPATCH_ASKS_HEADER,
   DISPATCH_LOGIN_HEADER,
   everyBuildReadsSearch,
   ID_AMBIGUOUS,
@@ -232,6 +233,13 @@ export type ReferenceSourceKind = NonNullable<
  *  policy, as a dropped connection is. A body that keeps moving, either way, goes on however long
  *  it takes: the deadline is on the silence, not the transfer. */
 export const REQUEST_DEADLINE_MS = 30_000;
+
+/** What a read of the text routes, and of the landing that carries their answers (`getLanding`),
+ *  sends beside the page's own headers: `Dispatch-Asks: 1` (`DISPATCH_ASKS_HEADER`), which says
+ *  the page reads each ask's state and answer from the answer's `asks` member, so Dispatch serves
+ *  markdown with none of an ask block's server-owned attributes rather than the form it keeps for
+ *  one release for the readers of the release before. */
+const readsAsks: RequestInit = { headers: [[DISPATCH_ASKS_HEADER, "1"]] };
 
 /** How many references one `getReferenceTargets` may name: `REFERENCE_TARGETS_MAX`, the literal in
  *  `@legion/contracts` that is generated into Go and that the server reads as its own cap
@@ -1891,20 +1899,33 @@ export class DispatchApiClient {
     return this.read("/api/v1/agents/{session_id}/artifacts", { session_id: sessionId });
   }
 
+  /** `GET /api/v1/artifacts/{id}/text`: the document's live markdown, token, version and asks.
+   *  The page reads each ask's state and answer from `asks`, so it sends `Dispatch-Asks: 1`
+   *  (`readsAsks`) and is served markdown with none of an ask block's server-owned attributes. */
   getArtifactText(id: string) {
-    return this.read("/api/v1/artifacts/{id}/text", { id });
+    return this.read("/api/v1/artifacts/{id}/text", { id }, undefined, readsAsks);
   }
 
   /** `GET …/artifacts/{slug}/text`: the markdown, version and whole-document token of the
-   *  document `owner` holds under `slug`, which may be its slug or its filename. `404
-   *  ARTIFACT_NOT_FOUND` when the owner holds no such document, which is what the first upload
-   *  of a name reads. A conversation holds files and pictures and no document at all, and
-   *  serves no such route, which is why its owner is not one this takes. */
+   *  document `owner` holds under `slug`, which may be its slug or its filename, read as
+   *  `getArtifactText` reads it. `404 ARTIFACT_NOT_FOUND` when the owner holds no such document,
+   *  which is what the first upload of a name reads. A conversation holds files and pictures and
+   *  no document at all, and serves no such route, which is why its owner is not one this takes. */
   ownerArtifactText(owner: { issue: string } | { project: string }, slug: string) {
     if ("issue" in owner) {
-      return this.read("/api/v1/issues/{key}/artifacts/{slug}/text", { key: owner.issue, slug });
+      return this.read(
+        "/api/v1/issues/{key}/artifacts/{slug}/text",
+        { key: owner.issue, slug },
+        undefined,
+        readsAsks
+      );
     }
-    return this.read("/api/v1/projects/{key}/artifacts/{slug}/text", { key: owner.project, slug });
+    return this.read(
+      "/api/v1/projects/{key}/artifacts/{slug}/text",
+      { key: owner.project, slug },
+      undefined,
+      readsAsks
+    );
   }
 
   rebuildArtifact(id: string, markdown: string | undefined, bounds: WriteBounds) {
@@ -2197,12 +2218,16 @@ export class DispatchApiClient {
    *  page whose names are absent with `400 LANDING_INPUT`. A Dispatch older than the route
    *  answers 404, which is what the caller falls back on (`api/queries.ts`, `readLanding`).
    *
+   *  It sends `Dispatch-Asks: 1` (`readsAsks`) as `getArtifactText` does, so the text a page
+   *  opens, which the answer carries and the page seeds as that read's answer, is the markdown
+   *  with none of an ask block's server-owned attributes that `getArtifactText` is served.
+   *
    *  Sent once, without the no-route retry every other request has (`answered`): that 404 is
    *  answered by the caller's fallback, the reads the page made before this route, so sending it
    *  again through the retry's waits only kept a cold page on its skeleton for them, during the
    *  very rolling deploy that puts such a Dispatch in front of the browser. */
   getLanding(read: Query<"/api/v1/landing", "get">, init: { signal?: AbortSignal } = {}) {
-    return this.read("/api/v1/landing", {}, read, init, undefined, false);
+    return this.read("/api/v1/landing", {}, read, { ...init, ...readsAsks }, undefined, false);
   }
 
   /** Ends this browser's session. `/auth/logout` sits outside Dispatch's keyed layer and is the

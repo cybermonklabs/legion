@@ -1707,7 +1707,7 @@ RACE_FILLS = [
 # built from this list, so go-test-step-expansion.py finds no pair the two steps both run and
 # neither step can come to name a package the other does not leave out.
 NOTE_AND_SPEC_PACKAGES = ["internal/dispatch/architecture/notes", "internal/runnerlog", "internal/dispatch/specgraph",
-                          "cmd/architecture-check", "cmd/spec-check"]
+                          "cmd/architecture-check", "cmd/spec-check", "cmd/ci-report"]
 NOTE_AND_SPEC_STEP = "Test the architecture-note and spec-file rules and their commands"
 NOTE_AND_SPEC_PKGS = [f"./{p}/" for p in NOTE_AND_SPEC_PACKAGES]
 NOTE_AND_SPEC_TEXT = "go test -count=1 " + " ".join(NOTE_AND_SPEC_PKGS)
@@ -2348,9 +2348,10 @@ def by_name_job(path: Path) -> str:
 # The priorities read's tests over its corpus of production's counts (internal/dispatch/api,
 # INFRA-5791), keyed by path as TEXT_CHECK_TESTS is. Each carries `//go:build !race`, so the walk
 # below puts them in the plain run the race build cannot make. They assert no time: the bound's test
-# holds the answers of the reads it times and their shape under each plan (the statements, the round
-# trips and the event probes) and prints their times, which c-both-forms' step, outside CI, holds to
-# the bound, and the other three hold answers, walks and buffer ratios. So they stay in that run's
+# holds the answers of the reads it times, their shape under each plan (the statements, the round
+# trips and the event probes) and each form's buffers on the generic plan against the plan for its
+# values, and prints their times, which c-both-forms' step, outside CI, holds to the bound, and the
+# other three hold answers, walks and buffer ratios. So they stay in that run's
 # rows that measure no time, in envoy-go-race-impossible (RACE_IMPOSSIBLE_STEP). The bound's test
 # reads each statement's database time from pg_stat_statements and stops where the server does not
 # preload it, and the four are checks whose server is a Postgres of the image CI pins started with
