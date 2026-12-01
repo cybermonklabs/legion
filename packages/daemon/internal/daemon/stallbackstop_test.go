@@ -4,13 +4,16 @@ package daemon
 // read, which ends the turn of every claim whose recorded last step is older than its role's
 // bound and tells the owner once per stall. It is driven directly over a bare supervisor (no
 // store, no HTTP), the construction plugin_test.go's boot cases use, because what it decides is
-// decided from the claims it is handed and the configuration it holds.
+// decided from the claims it is handed and the configuration it holds. One case alone builds the
+// supervision as the boot does, over a store and the worker stream (openSupervision), because
+// what it holds is that build's own wiring of the machines' hooks.
 
 import (
 	"context"
 	"errors"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -25,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -1623,5 +1627,104 @@ func TestAHoldOverTenMinutesIsToldAsAWorkerStalledNotice(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// The daemon's own build of its supervision (openSupervision) tells the architect that owns a
+// claim's notices of a phase task held long behind another claim of its issue, and of a pending
+// task whose sends keep failing with an answer, each as one `worker-stalled` notice: it hands the
+// machines supervision's issueHoldReached and promptAnswersReached as their Deps.IssueHoldReached
+// and Deps.PromptAnswersReached once their deps are built, and nothing else writes either notice,
+// so a build that dropped either line would tell that news to nobody. The two cases above call
+// those methods directly and so cannot see that wiring; this one builds the supervision as the
+// daemon does, over a store, the worker stream and the fake runtime, and calls each hook the
+// machines were handed, as a machine would.
+func TestTheDaemonsSupervisionTellsTheArchitectOfALongHoldAndOfAnsweredSends(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, err := store.Open(ctx, isolatedOutboxPool(t).Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	cfg := config.Config{Project: "T" + randomSuffix(t)[:9], StateDir: shortTempDir(t), Runtime: config.Runtime{Name: "tmux"},
+		WorkerRPCTimeout: 5 * time.Second}
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := strings.ToUpper(cfg.Project) + "-219"
+	tokenOf := func(role claim.Role) claim.Token {
+		t.Helper()
+		token, err := claim.NewToken(project, issue, role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return token
+	}
+	// rows are the outbox payloads supervision wrote, by issue, each on the goroutine tellOwner
+	// starts for it, so they are read under mu and waited for.
+	var mu sync.Mutex
+	rows := map[string][]record.OutboxPayload{}
+	s, err := openSupervision(ctx, cfg, quietLogger(), plan{
+		project: project, stream: "unix://" + filepath.Join(cfg.StateDir, streamSocket),
+		newRuntime: fakeRuntime(fake.NewRuntime(), &built{}).runtime, clock: stillClock{},
+		enqueue: func(_ context.Context, key string, payloads ...record.OutboxPayload) (bool, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			rows[key] = append(rows[key], payloads...)
+			return true, nil
+		},
+	}, st, nil, nil, 0, supervise.NewRefreshGate(0), nil)
+	if err != nil {
+		t.Fatalf("openSupervision: %v", err)
+	}
+	t.Cleanup(s.stop)
+	notices := func(want int) []record.Notice {
+		t.Helper()
+		return testwait.Until(t, fmt.Sprintf("%d notice rows on %s", want, issue), func() ([]record.Notice, bool) {
+			mu.Lock()
+			defer mu.Unlock()
+			var told []record.Notice
+			for _, payload := range rows[issue] {
+				if notice, ok := payload.(record.Notice); ok {
+					told = append(told, notice)
+				}
+			}
+			return told, len(told) == want
+		})
+	}
+
+	held := s.supervisor.deps.IssueHoldReached
+	if held == nil {
+		t.Fatalf("openSupervision leaves the machines' Deps.IssueHoldReached nil: a phase task held long behind another claim of its issue is told to nobody")
+	}
+	tester := supervise.Claim{Token: tokenOf(claim.RoleTester), Project: project, Tree: issue, Issue: issue, Role: claim.RoleTester,
+		Generation: 1, State: supervise.StateReady,
+		Pending: &supervise.Delivery{ID: "outbox:31", Task: "test the branch", Phase: phase.Testing, Generation: 5}}
+	holder := tokenOf(claim.RoleImplementer)
+	held(tester, holder, supervise.IssueHoldTurn, 10*time.Minute+time.Second)
+
+	n := notices(1)[0]
+	if n.Kind != stallBackstopNotice || n.Role != claim.RoleTester {
+		t.Fatalf("notice = %+v, want one %s notice of the tester", n, stallBackstopNotice)
+	}
+	for _, want := range []string{string(tester.Token), "testing task outbox:31", string(holder), "10m1s"} {
+		if !strings.Contains(n.Reason, want) {
+			t.Errorf("the hold's notice reason %q does not name %q", n.Reason, want)
+		}
+	}
+
+	answered := s.supervisor.deps.PromptAnswersReached
+	if answered == nil {
+		t.Fatalf("openSupervision leaves the machines' Deps.PromptAnswersReached nil: a pending task whose sends keep failing with an answer is told to nobody")
+	}
+	implementer := supervise.Claim{Token: holder, Project: project, Tree: issue, Issue: issue, Role: claim.RoleImplementer,
+		Generation: 1, State: supervise.StateWorking}
+	const reason = "The implementer claim did not get its task: 3 sends of this task have failed with an answer since it was queued or a turn last took it."
+	answered(implementer, reason)
+
+	if n := notices(2)[1]; n.Kind != stallBackstopNotice || n.Role != claim.RoleImplementer || n.Reason != reason {
+		t.Fatalf("notice = %+v, want a second %s notice of the implementer carrying the machine's reason", n, stallBackstopNotice)
 	}
 }
