@@ -40,12 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// exchangeWaitRateLimited is the reading a token wait starts with: a wait's failure names the last
-// state it read, and until the address's bucket lets a request through that state is its refusal.
-const exchangeWaitRateLimited = "none but 429 RATE_LIMITED yet"
 
 const (
 	// exchangeGrantType is RFC 8693's own grant type, which the library spells in a package its
@@ -101,12 +96,9 @@ const (
 	firstPodUID  = "pod-uid-1"
 	secondPodUID = "pod-uid-2"
 	thirdPodUID  = "pod-uid-3"
-	// longAccessSeconds is the access-token lifetime of the run every step but the renewal drives,
-	// long enough that a token minted at its start is still live at its end; shortAccessSeconds is
-	// the lifetime the renewal run is started with, BROKER_ACCESS_TOKEN_SECONDS' minimum of one
-	// second, so that proof waits a second, not minutes.
-	longAccessSeconds  = 900
-	shortAccessSeconds = 1
+	// longAccessSeconds is the access-token lifetime of every broker run here, long enough that a
+	// token minted at its start is still live at its end unless its row ends it in the database.
+	longAccessSeconds = 900
 	// The two fleets the Google half of this test drives, each a placeholder: pinnedFleet's
 	// account is held to one Compute Engine project and one instance-name pattern and is given a
 	// person and a project, so its machines write as that person; poolFleet's is pinned to
@@ -151,6 +143,40 @@ const (
 func fakeSecret(path, owner, value string) string {
 	return `{"name": "` + path + `", "tags": {"owner": "` +
 		owner + `", "tier": "agent"}, "value": "` + value + `"}`
+}
+
+// requireStampedLifetime fails t unless the broker stamped token, which an exchange answered with
+// answer, with lifetime, in the two halves that hold however long the exchange took. The library
+// stamps the request's requestedAt as it starts on the request and the expiry at issue, as its
+// clock then plus the lifetime (authelia.com/provider/oauth2 handler/rfc8693/
+// access_token_type_handler.go:174), so the stored expiry is at least requestedAt plus the
+// lifetime. It answers expires_in after it stored the token, as the whole seconds from its clock
+// then to that expiry (access_token_type_handler.go:208 and :246-252, access_response.go:33-35), so
+// the answer is at most the lifetime. A broker that stamps a shorter lifetime fails the first half,
+// and one that stamps a longer lifetime fails the second.
+func requireStampedLifetime(t *testing.T, db *pgx.Conn, token string, answer map[string]any, lifetime time.Duration) {
+	t.Helper()
+	_, signature, ok := strings.Cut(token, ".")
+	if !ok || signature == "" {
+		t.Fatal("the access token has no signature to look up")
+	}
+	var requestID string
+	var holds bool
+	if err := db.QueryRow(t.Context(), `select request_id,
+		expires_at >= (request->>'requestedAt')::timestamptz + interval '1 second' * $2::double precision
+		from oauth_access_tokens where signature = $1`, signature, lifetime.Seconds()).Scan(&requestID, &holds); err != nil {
+		t.Fatalf("read the issued access token's stored lifetime: %v", err)
+	}
+	if !holds {
+		t.Fatalf("access token for request %s expires less than %s after requestedAt", requestID, lifetime)
+	}
+	expiresIn, ok := answer["expires_in"].(float64)
+	if !ok {
+		t.Fatalf("exchange for request %s did not answer expires_in as a JSON number", requestID)
+	}
+	if expiresIn > lifetime.Seconds() {
+		t.Fatalf("exchange for request %s answered expires_in = %g seconds, want at most %g", requestID, expiresIn, lifetime.Seconds())
+	}
 }
 
 // TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt is the live proof of the exchange: the
@@ -269,13 +295,13 @@ func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 	})
 
 	t.Run("a lapsed token is renewed by the same standing pod token", func(t *testing.T) {
-		// Its own broker run, on a database of its own, started with an access-token lifetime of
-		// one second: the proof is that the first token lapses, not that the test waits.
+		// Its own broker run, on a database of its own, whose tokens live longAccessSeconds: no
+		// token it mints lapses while the row runs, so the row ends the first one in the database
+		// and reads every answer once, waiting out no lifetime.
 		renewalDB := storetest.URL(t)
-		renewalBroker := startBroker(t, brokerOptions{Env: exchangeEnv(t, renewalDB, cluster, github, shortAccessSeconds)})
+		renewalBroker := startBroker(t, brokerOptions{Env: exchangeEnv(t, renewalDB, cluster, github, longAccessSeconds)})
 		renewalBroker.Await(t, "token exchange")
-		renewalAddr := renewalBroker.Addr
-		renewal := newLiveBroker(renewalAddr, key)
+		renewal := newLiveBroker(renewalBroker.Addr, key)
 		podToken := mintPodToken(t, cluster, clusterKey, podAccount, exchangeAudience, "pod-uid-renewal")
 		renewal.registered(t, mintPodToken(t, cluster, clusterKey, podAccount, enrolmentAudience, "pod-uid-renewal"), renewalSession, registrarToken)
 
@@ -285,100 +311,52 @@ func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 			t.Fatalf("the renewing role's first exchange = %d %v, want 200 with an access token", status, body)
 		}
 
-		// The lifetime the broker stamped on the first token, read from the one row it stored
-		// an access token in: the expiry it wrote against the moment the exchange request was
-		// made (the stored request's requestedAt), both on the broker's clock. The stamp is the
-		// configured lifetime plus the milliseconds the exchange took between those two moments,
-		// so it is read to the whole second.
+		// The first token is the one row this broker stored an access token in, stamped with
+		// the lifetime the broker was started with. No sweep can take that row before this
+		// read, since it lives longAccessSeconds.
+		db := connectToBroker(t, renewalDB)
 		var tokens int
-		var stamped float64
-		if err := connectToBroker(t, renewalDB).QueryRow(t.Context(), `select count(*), coalesce(max(extract(epoch from expires_at - (request->>'requestedAt')::timestamptz)), 0)::float8
-			from oauth_access_tokens`).Scan(&tokens, &stamped); err != nil {
-			t.Fatalf("read the first token's stored lifetime: %v", err)
+		if err := db.QueryRow(t.Context(), `select count(*) from oauth_access_tokens`).Scan(&tokens); err != nil {
+			t.Fatalf("count the stored access tokens: %v", err)
 		}
-		if lifetime := time.Duration(stamped * float64(time.Second)); tokens != 1 || lifetime.Truncate(time.Second) != shortAccessSeconds*time.Second {
-			t.Fatalf("the broker stored %d access tokens, the first stamped to live %s from its request; want one, stamped with the %ds access-token lifetime this broker was started with", tokens, lifetime, shortAccessSeconds)
+		if tokens != 1 {
+			t.Fatalf("the broker stored %d access tokens after one exchange, want one", tokens)
+		}
+		lifetime := longAccessSeconds * time.Second
+		requireStampedLifetime(t, db, first, body, lifetime)
+
+		// The first token lapses as exchangeFixture.expire in internal/cipher/oauth ends one:
+		// its row's expiry and its stored session's access-token expiry, both set long past.
+		// The broker reads the stored session's expiry against its own clock when it
+		// introspects (authelia.com/provider/oauth2 handler/oauth2/strategy_hmac.go:136), so
+		// its one introspection answers inactive at once, at any load.
+		_, signature, _ := strings.Cut(first, ".")
+		tag, err := db.Exec(t.Context(), `update oauth_access_tokens set expires_at = timestamptz '2000-01-01 00:00:00+00',
+			request = jsonb_set(request, '{session,expires_at,access_token}', to_jsonb(timestamptz '2000-01-01 00:00:00+00'))
+			where signature = $1`, signature)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("expire the first access token = %v, %v; want its one row updated", tag, err)
+		}
+		status, body = renewal.introspect(t, first, apiToken)
+		if status != http.StatusOK || body["active"] != false {
+			t.Fatalf("introspection of the expired first token = %d %v, want 200 and inactive", status, body)
 		}
 
-		// The first token lapses at this broker's own access-token lifetime, which it was
-		// started with: the row waits for the introspection that says so. Each introspection
-		// spends the listed caller's address bucket, so an answer of 429 RATE_LIMITED reads as
-		// not yet: a refused request spends nothing, so the wait's pace still reads the broker
-		// once for each refill, and a token that never lapses fails the wait with its last
-		// introspection rather than with the bucket's refusal.
-		lapseReading := map[string]any{"answer": exchangeWaitRateLimited}
-		testwait.Until(t, "the first access token to lapse", func() (map[string]any, bool) {
-			status, body := renewal.introspect(t, first, apiToken)
-			if status == http.StatusTooManyRequests && body["code"] == "RATE_LIMITED" {
-				return lapseReading, false
-			}
-			if status != http.StatusOK {
-				t.Fatalf("introspection of the first token = %d %v, want 200", status, body)
-			}
-			lapseReading = body
-			return body, body["active"] == false
-		})
-
-		// The renewed token also lives one second. If it lapses before introspection, exchange
-		// again until an introspection reads a live token. The same principal can claim its own
-		// session name again even while its previous token is live (oauthstore.BindSession).
-		// Each exchange and each introspection spends a bucket of the address's, so an answer
-		// of 429 RATE_LIMITED to either reads as not yet, as in the wait above, and the wait's
-		// reading is the last introspection: a renewed token that never reads live fails it
-		// with what the broker said of it. The exchange's own answer is no reading, since it
-		// holds the access token.
-		renewalReading := map[string]any{"answer": exchangeWaitRateLimited}
-		testwait.Until(t, "a renewed access token to introspect live under "+renewalSession, func() (map[string]any, bool) {
-			status, body := renewal.exchange(t, exchangeForm(podToken, renewalSession))
-			if status == http.StatusTooManyRequests && body["code"] == "RATE_LIMITED" {
-				return renewalReading, false
-			}
-			second, _ := body["access_token"].(string)
-			if status != http.StatusOK || second == "" {
-				t.Fatalf("the second exchange of the same standing pod token = %d %v, want 200: a pod's projected token is a standing credential its kubelet refreshes, so a role renewing under its own session name presents it again and is not refused as a replay", status, body)
-			}
-			if second == first {
-				t.Fatal("the renewal answered the very token that lapsed, want a token of its own")
-			}
-			status, body = renewal.introspect(t, second, apiToken)
-			if status == http.StatusTooManyRequests && body["code"] == "RATE_LIMITED" {
-				return renewalReading, false
-			}
-			live := body["active"] == true && body["session"] == renewalSession
-			if status != http.StatusOK || (!live && body["active"] != false) {
-				t.Fatalf("introspection of the renewed token = %d %v, want 200 and either inactive or live under the session %s", status, body, renewalSession)
-			}
-			renewalReading = body
-			return body, live
-		})
-
-		// The wait retries a renewed token that introspects inactive, where a single
-		// introspection failed the row at once on a renewal that had already ended. So every
-		// token the renewal broker stored is held to the lifetime it was started with, as the
-		// first token is above: a broker that minted any renewal already ended, or with another
-		// lifetime, fails the row although a later renewal introspects live.
-		rows, err := connectToBroker(t, renewalDB).Query(t.Context(), `select request_id, extract(epoch from expires_at - (request->>'requestedAt')::timestamptz)::float8
-			from oauth_access_tokens`)
-		if err != nil {
-			t.Fatalf("read the stored access-token lifetimes: %v", err)
+		// The same standing pod token is exchanged again under the renewing role's own session
+		// name, which the same principal may claim again (oauthstore.BindSession), and the new
+		// token is stamped with the same lifetime and introspects live under that session.
+		status, body = renewal.exchange(t, exchangeForm(podToken, renewalSession))
+		second, _ := body["access_token"].(string)
+		if status != http.StatusOK || second == "" {
+			t.Fatalf("the second exchange of the same standing pod token = %d %v, want 200: a pod's projected token is a standing credential its kubelet refreshes, so a role renewing under its own session name presents it again and is not refused as a replay", status, body)
 		}
-		defer rows.Close()
-		tokens = 0
-		for rows.Next() {
-			var requestID string
-			if err := rows.Scan(&requestID, &stamped); err != nil {
-				t.Fatalf("read a stored access-token lifetime: %v", err)
-			}
-			tokens++
-			if lifetime := time.Duration(stamped * float64(time.Second)); lifetime.Truncate(time.Second) != shortAccessSeconds*time.Second {
-				t.Errorf("the access token for request %s was stamped to live %s from its request; want the %ds access-token lifetime this broker was started with", requestID, lifetime, shortAccessSeconds)
-			}
+		if second == first {
+			t.Fatal("the renewal answered the very token that lapsed, want a token of its own")
 		}
-		if err := rows.Err(); err != nil {
-			t.Fatalf("read the stored access-token lifetimes: %v", err)
-		}
-		if tokens < 2 {
-			t.Fatalf("the broker stored %d access tokens, want at least two (the first token and at least one renewal)", tokens)
+		requireStampedLifetime(t, db, second, body, lifetime)
+		status, body = renewal.introspect(t, second, apiToken)
+		if status != http.StatusOK || body["active"] != true || body["session"] != renewalSession {
+			t.Fatalf("introspection of the renewed token = %d %v, want 200, live, under the session %s", status, body, renewalSession)
 		}
 	})
 

@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -30,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The approval page's two cookies (internal/cipher/approval): the session a sign-in makes, and
@@ -39,10 +37,6 @@ const (
 	sessionCookieName = "__Host-broker-session"
 	signInCookieName  = "__Host-broker-signin"
 )
-
-// approvalWaitRateLimited is the reading a page wait starts with: a wait's failure names the last
-// state it read, and until the address's bucket lets a request through that state is its refusal.
-const approvalWaitRateLimited = "no answer but 429 yet"
 
 // approvalFixture is everything a broker started for the approval page shares: one local issuer
 // standing in for both the cluster's ServiceAccount token issuer (BROKER_K8S_OIDC_ISSUER) and the
@@ -523,82 +517,79 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 	})
 
 	t.Run("A2: a session past its expiry decides nothing and signs in again", func(t *testing.T) {
-		// A second process on the same database and public URL, whose sessions last one second.
+		// sessionHash is the key a session's row is stored under: the SHA-256 of the raw secret,
+		// which the cookie carries base64url-encoded without padding (approval/signin.go).
+		sessionHash := func(cookie *http.Cookie) [sha256.Size]byte {
+			t.Helper()
+			secret, err := base64.RawURLEncoding.DecodeString(cookie.Value)
+			if err != nil || len(secret) == 0 {
+				t.Fatal("the session cookie holds no valid base64url secret")
+			}
+			return sha256.Sum256(secret)
+		}
+
+		// BROKER_SIGNIN_SESSION_SECONDS reaches the session a sign-in makes: on a second process
+		// on the same database and public URL, started with sessions of one second, the
+		// callback sets the cookie with that Max-Age and stores the session to expire that long
+		// after its own clock. The callback reads that clock between the test's two readings
+		// around it, so the stored expiry lies between them plus the lifetime at any load, and
+		// nothing is read from the broker after the callback, so no check rests on the session
+		// still being live.
+		const lifetime = time.Second
 		short := f.start(t, databaseURL, public.URL, append(f.signInEnv(), "BROKER_SIGNIN_SESSION_SECONDS=1")...)
 		public.route(t, short)
 		defer public.route(t, broker)
-		// The decision form is read inside a live session, which on this broker lasts one
-		// second, and the session cookie leaves the browser's jar with it. So the row waits for
-		// an attempt whose sign-in set its cookie and whose page, read with it, offered the form,
-		// rather than holding the sign-in and the read to that second. A callback whose answer
-		// sets no session cookie fails the row at once, so a 302 to sign in on the page read can
-		// only say the second passed before the read, and reads as not yet: the next attempt
-		// signs in again on a browser of its own. A 429 of the address's bucket
-		// (DefaultAccountLimit) reads as not yet too, since a refused request spends nothing.
-		// Every other answer fails the row at once, as a page read in a live session does: a
-		// status other than 200, and a 200 served with no session cookie or no decision form.
-		var cookie string
-		reading := approvalWaitRateLimited
-		var form url.Values
+		b := newBrowser(t)
 		path := "/approve/" + recordB
-		testwait.Until(t, "ada's decision form in a live short session", func() (string, bool) {
-			b := newBrowser(t)
-			start := b.Get(t, path)
-			if start.Status == http.StatusTooManyRequests {
-				return reading, false
-			}
-			if start.Status != http.StatusFound {
-				t.Fatalf("GET %s = %d, want 302 to the provider:\n%s", path, start.Status, start.Body)
-			}
-			callback := b.Get(t, b.Authorize(t, start.Location(t), ciphertest.Person(ada)))
-			if callback.Status == http.StatusTooManyRequests {
-				return reading, false
-			}
-			if callback.Status != http.StatusSeeOther || callback.Header.Get("Location") != path {
-				t.Fatalf("callback = %d to %q, want 303 to %s:\n%s", callback.Status, callback.Header.Get("Location"), path, callback.Body)
-			}
-			if callback.Cookie(sessionCookieName) == nil {
-				t.Fatalf("callback = %d, but it set no session cookie %s:\n%s", callback.Status, sessionCookieName, callback.Body)
-			}
-			cookie = b.Cookie(t, sessionCookieName)
-			page := b.Get(t, path)
-			switch page.Status {
-			case http.StatusTooManyRequests:
-				return reading, false
-			case http.StatusFound:
-				form = nil // The session expired before the page read.
-			case http.StatusOK:
-				if cookie == "" {
-					t.Fatalf("GET %s = 200, but the page was served with no session cookie:\n%s", path, page.Body)
-				}
-				form = ciphertest.DecisionForm(t, page.Body, recordB)
-				if form == nil {
-					t.Fatalf("GET %s = 200, but the page offers no decision form:\n%s", path, page.Body)
-				}
-			default:
-				t.Fatalf("GET %s = %d, want the page:\n%s", path, page.Status, page.Body)
-			}
-			reading = fmt.Sprintf("session cookie present=%t, page status=%d, decision form present=%t", cookie != "", page.Status, form != nil)
-			return reading, page.Status == http.StatusOK
-		})
-		old := &http.Cookie{Name: sessionCookieName, Value: cookie}
-		// The session's one-second absolute expiry is this broker's own setting, in a process of
-		// its own, so what the row waits for is the first read that shows the session gone — a
-		// GET answered with the sign-in redirect — rather than a span of its own. A 429 from the
-		// address's bucket reads as not yet, as above, so a session that never ends fails the
-		// wait with the last page the broker answered.
-		expired := newBrowser(t)
-		expiryReading := approvalWaitRateLimited
-		testwait.Until(t, "the short-session broker's session to pass its expiry", func() (string, bool) {
-			res := expired.Get(t, path, old)
-			if res.Status == http.StatusTooManyRequests {
-				return expiryReading, false
-			}
-			expiryReading = fmt.Sprintf("%d to %q", res.Status, res.Header.Get("Location"))
-			return expiryReading, res.Status == http.StatusFound
-		})
+		start := b.StartSignIn(t, path)
+		cb := b.Authorize(t, start, ciphertest.Person(ada))
+		before := time.Now()
+		res := b.Get(t, cb)
+		after := time.Now()
+		if res.Status != http.StatusSeeOther || res.Header.Get("Location") != path {
+			t.Fatalf("callback = %d to %q, want 303 to %s:\n%s", res.Status, res.Header.Get("Location"), path, res.Body)
+		}
+		cookie := res.Cookie(sessionCookieName)
+		if cookie == nil {
+			t.Fatalf("callback = %d, but it set no session cookie %s:\n%s", res.Status, sessionCookieName, res.Body)
+		}
+		if want := int(lifetime / time.Second); cookie.MaxAge != want {
+			t.Fatalf("callback session cookie Max-Age = %d, want %d", cookie.MaxAge, want)
+		}
+		db := connectToBroker(t, databaseURL)
+		hash := sessionHash(cookie)
+		var expires time.Time
+		if err := db.QueryRow(t.Context(), `select expires_at from browser_sessions where secret_hash = $1`, hash[:]).Scan(&expires); err != nil {
+			t.Fatalf("the callback cookie names no readable stored session: %v", err)
+		}
+		// Postgres keeps the expiry to the microsecond, rounded, so the bounds are too.
+		earliest := before.Truncate(time.Microsecond).Add(lifetime)
+		latest := after.Truncate(time.Microsecond).Add(time.Microsecond + lifetime)
+		if expires.Before(earliest) || expires.After(latest) {
+			t.Fatalf("stored session expires_at = %s, want within [%s, %s]", expires, earliest, latest)
+		}
+		public.route(t, broker)
+
+		// A session past its expiry decides nothing: ada signs in on the main broker, whose
+		// page offers her the decision form, and then her session ends in the database, its
+		// expiry set long past, as TestAnExpiredResultGrantEndsTheProxysUse ends its grant, rather
+		// than by waiting out a lifetime. The page reads a session's expiry against the broker's
+		// own clock (approval.Page.Authenticate, store.BrowserSession), so the replays below meet
+		// an ended session at any load.
+		b = newBrowser(t)
+		b.SignIn(t, recordB, ciphertest.Person(ada))
+		form := ciphertest.DecisionForm(t, b.Page(t, recordB).Body, recordB)
+		if form == nil {
+			t.Fatalf("ada's page for %s offers no decision", recordB)
+		}
+		old := &http.Cookie{Name: sessionCookieName, Value: b.Cookie(t, sessionCookieName)}
+		hash = sessionHash(old)
+		tag, err := db.Exec(t.Context(), `update browser_sessions set expires_at = timestamptz '2000-01-01 00:00:00+00' where secret_hash = $1`, hash[:])
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("expire the browser session = %v, %v; want its one row updated", tag, err)
+		}
 		replay := newBrowser(t)
-		res := replay.Post(t, "/approve", ciphertest.Decision(form, "approve"), map[string]string{"Origin": base}, old)
+		res = replay.Post(t, "/approve", ciphertest.Decision(form, "approve"), map[string]string{"Origin": base}, old)
 		if res.Status != http.StatusOK || !strings.Contains(ciphertest.PageText(t, res.Body), "Not signed in") ||
 			!strings.Contains(res.Body, `href="/approve/`+recordB+`"`) {
 			t.Fatalf("Approve with the expired session's cookie = %d, want 200 not signed in linking the record:\n%s", res.Status, res.Body)
