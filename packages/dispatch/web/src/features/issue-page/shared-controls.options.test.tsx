@@ -3167,13 +3167,9 @@ test("the default shapes keep their recorded class strings", async () => {
     if (markdown === null) throw new Error("the card drew no question");
     const words = parentOf(markdown);
     expect(classOf(words)).toEqual(
-      expect.arrayContaining([
-        "text-[15px]",
-        "leading-relaxed",
-        "font-medium",
-        "text-slate-900",
-        "dark:text-slate-100",
-      ])
+      // The design language's 14 px body on the card's question (Part 3), in place of `main`'s
+      // 15 px medium.
+      expect.arrayContaining(["text-sm", "leading-5", "text-slate-900", "dark:text-slate-100"])
     );
     classAt("AskCard bullet", article.querySelector("[data-ask-bullet] > i"));
     const kind = card.getByText("question", { exact: true });

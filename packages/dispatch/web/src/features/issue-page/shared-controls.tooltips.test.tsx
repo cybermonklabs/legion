@@ -439,17 +439,17 @@ function pressing(name: string | RegExp) {
 /** The roots of what `AskCard`'s children of other files draw (the rule that no shared control
  *  sets a `title` leaves them out, since the new page draws no `AskCard`): each option row
  *  (`AskChoiceRow`, the label inside the options' fieldset), the decline control
- *  (`DeclineControl`, around its button), the recipients (`AskRecipients`), the replies
- *  (`AskThread`) and the question's Markdown body. */
+ *  (`DeclineControl`, its own button), the recipients (`AskRecipients`), the replies
+ *  (`AskThread`) and the question's Markdown body. `DeclineControl` draws its button straight
+ *  into the box's one line of controls, so the button itself is the root left out: its parent
+ *  is that line, which the card's own submit stands in.
+ */
 function askCardChildren(root: HTMLElement): Element[] {
-  const declines = within(root)
-    .queryAllByRole("button", { name: "Decline to answer" })
-    .flatMap((button) => (button.parentElement === null ? [] : [button.parentElement]));
   return [
     ...root.querySelectorAll(
       "form fieldset > label, section[aria-label='Recipients'], section[aria-label='Replies'], .dispatch-markdown"
     ),
-    ...declines,
+    ...within(root).queryAllByRole("button", { name: "Decline to answer" }),
   ];
 }
 
@@ -653,8 +653,10 @@ const MOUNTS: readonly Mount[] = [
     outside: askCardChildren,
     settle: async (view, user) => {
       await settleReads();
+      // The session's handles stand in the head's "⋯" menu now, not behind a disclosure on the
+      // asker's name (`AskFrameHead`'s `MoreMenu`).
       await user.click(
-        within(view.container).getByRole("button", { expanded: false, name: /Implementer/ })
+        within(view.container).getByRole("button", { expanded: false, name: /^More for/ })
       );
       await within(view.container).findByRole("button", { name: /Copy session ID/ });
     },
@@ -1073,7 +1075,9 @@ const personAsksForApproval: Mount = {
   outside: askCardChildren,
   settle: async (view, user) => {
     await settleReads();
-    await user.click(within(view.container).getByRole("radio", { name: "Request changes" }));
+    // In a card an approval request is answered by its own two controls, not by option rows
+    // (`AskBody`'s `approvalActions`; the design's Part 2, 9.2 row 10d).
+    await user.click(within(view.container).getByRole("button", { name: "Request changes" }));
     await settleReads();
   },
 };
@@ -1447,34 +1451,39 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
   [
     mountNamed("AskCard, an open blocking question with its session's handles open"),
     [
-      RUNNING_READING,
-      "Implementer · session-live-0001",
-      "Open live conversation with Implementer",
-      localTime("2026-10-08T00:00:00Z"),
+      // The head's "⋯" carries its own title and opens the menu holding the session's handles;
+      // the asker's name is the link to its live conversation, named by its words, so neither
+      // the name nor a disclosure over it sets a title (`AskFrameHead`'s `MoreMenu`).
+      "More for CORE-1: Which release path?",
       "Copy reference dispatch://CORE-1/ask/ask-1",
       "Copy session ID session-live-0001",
       "Copy session title Implementer",
       "Copy tmux target legion:3",
+      RUNNING_READING,
+      localTime("2026-10-08T00:00:00Z"),
     ],
   ],
   [
     mountNamed("AskCard, an open approval request, compact"),
     [
-      RUNNING_READING,
-      "Implementer · session-live-0001",
-      "Open live conversation with Implementer",
-      localTime("2026-10-08T00:00:00Z"),
+      "More for CORE-1: Approve spec.md (version 12)?",
       "Copy reference dispatch://CORE-1/ask/ask-2",
+      "Copy session ID session-live-0001",
+      "Copy session title Implementer",
+      "Copy tmux target legion:3",
+      RUNNING_READING,
+      localTime("2026-10-08T00:00:00Z"),
     ],
   ],
   [
     personAsksForApproval,
     [
-      "alice",
-      localTime("2026-10-08T00:00:00Z"),
-      // The card's reference stands under the ask body, after its submit (INFRA-5702 R16).
-      "Add a reason to send Request changes",
+      // The card's reference stands in the head's "⋯" menu now, over the whole body; a person
+      // author is named by their login alone, with no title over it.
+      "More for CORE-1: Approve spec.md (version 12)?",
       "Copy reference dispatch://CORE-1/ask/ask-2",
+      localTime("2026-10-08T00:00:00Z"),
+      "Add a reason to send the request for changes",
     ],
   ],
   // The priorities' line draws each priority as its chip (`PriorityChip`), which carries the
@@ -2134,7 +2143,6 @@ const ON_PAGE_FILES = [
   "components/MultiSelect.tsx",
   "features/ask-body/AskBody.tsx",
   "features/doc/ApprovalChip.tsx",
-  "features/inbox/AskCard.tsx",
   "features/inbox/AskThread.tsx",
   "features/issue-page/IssueFieldForms.tsx",
   "features/issue/RepoControl.tsx",
@@ -2502,7 +2510,7 @@ test("inside NoTooltips no shared control sets a title", async () => {
     [
       mountNamed("AskCard, an open blocking question with its session's handles open"),
       (view) => [
-        scope(view).getByRole("button", { expanded: true, name: /Implementer/ }),
+        scope(view).getByRole("button", { expanded: true, name: /^More for/ }),
         scope(view).getByRole("button", { name: "Answer" }),
       ],
     ],
@@ -2510,7 +2518,8 @@ test("inside NoTooltips no shared control sets a title", async () => {
       personAsksForApproval,
       (view) => [
         scope(view).getByText("alice"),
-        scope(view).getByRole("button", { name: "Answer" }),
+        // An approval request is sent by its own submit, not by Answer (`approvalActions`).
+        scope(view).getByRole("button", { name: "Send request for changes" }),
       ],
     ],
     [
@@ -3435,18 +3444,17 @@ test("inside NoTooltips a session nothing names reads as An agent, never by its 
     },
     settle: async (view, user) => {
       await settleReads();
+      // The asker's handles stand in the head's "⋯" menu now, not behind a disclosure on its
+      // name, which is the link to its live conversation (`AskFrameHead`'s `MoreMenu`).
       await user.click(
-        within(view.container).getByRole("button", {
-          expanded: false,
-          name: CONTROL_LABELS.unnamed_author,
-        })
+        within(view.container).getByRole("button", { expanded: false, name: /^More for/ })
       );
       await within(view.container).findByRole("button", { name: /Copy session ID/ });
     },
   };
   await readDrawn(askedByNameless, "inside", (view) => {
     const asker = view.container.querySelector(`[data-agent-name="${nameless}"]`);
-    expect(asker?.querySelector("button")?.textContent).toBe(CONTROL_LABELS.unnamed_author);
+    expect(asker?.querySelector("a")?.textContent).toBe(CONTROL_LABELS.unnamed_author);
     expect(
       within(view.container).getByRole("button", { name: `Copy session ID ${nameless}` })
     ).toBeTruthy();

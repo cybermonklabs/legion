@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import type { Ask, AskUrgency, InboxRow, IssuePriority } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { dsGhostControl, MoreIcon } from "../../components/design-controls";
+import { useTooltips } from "../../components/tooltips";
 import {
   dsCardHead,
   dsOrangeText,
@@ -225,6 +226,9 @@ function MoreMenu({
   const [open, setOpen] = useState(false);
   const panelId = useId();
   const box = useRef<HTMLSpanElement>(null);
+  // Inside `NoTooltips` (the new issue page) the control sets no `title`: its `aria-label`
+  // names it, and the page says in words what a tooltip would.
+  const tooltips = useTooltips();
   useEffect(() => {
     if (!open) return;
     const close = (event: PointerEvent) => {
@@ -260,7 +264,7 @@ function MoreMenu({
         className={dsGhostControl}
         data-ask-more=""
         onClick={() => setOpen((was) => !was)}
-        title={`More for ${label}`}
+        title={tooltips ? `More for ${label}` : undefined}
         type="button"
       >
         <MoreIcon />
@@ -479,7 +483,10 @@ export function AskFrameHead({
       )}
       {/* The controls stand 8 px apart from 768 px up and 12 px apart below it, so the centres
           of two 32 px controls stand 44 px apart and each finger's target is its own. */}
-      <span className="ml-auto flex shrink-0 items-center gap-2 max-md:gap-3">
+      {/* Each control inside keeps its own width (`dsGhostControl`, `dsGhostSelectBox`), so the
+          group holds none: the "⋯" menu's values - a session's id, its title, its tmux target -
+          wrap inside the menu rather than being held on one line by a group above them. */}
+      <span className="ml-auto flex items-center gap-2 max-md:gap-3">
         {snooze}
         {more}
       </span>

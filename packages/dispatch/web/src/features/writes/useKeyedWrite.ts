@@ -245,16 +245,24 @@ export function livePress<TVariables>(write: {
 
 /** Registers `subject` with `register` while a write of it is live: `true` once it is, and
  *  `false` once the write is decided, the subject changes, or the surface goes. `subject` is the
- *  live press's own (`livePress`), and `undefined` registers nothing. */
+ *  live press's own (`livePress`), and `undefined` registers nothing.
+ *
+ *  The registration follows the subject alone. A host that writes `register` into its JSX hands
+ *  a new function every render (`inbox/AskFrameHead.tsx`'s Assign to me), and keying the effect
+ *  on it would unregister and register the write on every commit; a host whose unregister moves
+ *  its own state then renders again, and the two have no end. So the newest `register` is read
+ *  through a ref, and only the subject starts and ends a registration. */
 export function useLiveRegistration(
   subject: string | undefined,
   register: (subject: string, live: boolean) => void
 ): void {
+  const latest = useRef(register);
+  latest.current = register;
   useEffect(() => {
     if (subject === undefined) return;
-    register(subject, true);
-    return () => register(subject, false);
-  }, [register, subject]);
+    latest.current(subject, true);
+    return () => latest.current(subject, false);
+  }, [subject]);
 }
 
 /** The callbacks a surface hands one `mutate`, as TanStack calls them with the press the hook made

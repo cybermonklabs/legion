@@ -2,6 +2,7 @@ import { type ReactNode, useContext, useId, useState } from "react";
 
 import type { DeclineAskInput, WriteBounds } from "../../api/client";
 import type { AnswerAskInput, Ask, AskRead, Comment, CreateCommentInput } from "../../api/types";
+import { useTooltips } from "../../components/tooltips";
 import { compareTimestamps } from "../../lib/timestamps";
 import { dsCardFrame } from "../../theme/classes";
 import { AskBody, askUploadOwner } from "../ask-body/AskBody";
@@ -176,6 +177,11 @@ export function AskCard({
   // and the copy handles stand in its More panel, so the card takes the tighter padding of that
   // width.
   const dense = useContext(ReadingViewSlotsContext) !== null;
+  // The card's children - its options, its record, Decline to answer and the approval it
+  // follows - take the page's colours wherever the card is drawn inside `NoTooltips` (the new
+  // issue page's rows, `issue-page/AskRowCard.tsx`), and `main`'s everywhere else: no host of
+  // the card hands a palette, so the card reads the one the surface it stands on is drawn in.
+  const palette = useTooltips() ? "main" : "page";
   // The thread's own "still open?" wording must track the post-answer ask, not the possibly
   // stale prop passed to this instance: `completed` renders before an invalidated `ask` prop
   // round-trips down from the parent.
@@ -303,6 +309,7 @@ export function AskCard({
       markRecord={answerIsNewest ? markNewest : undefined}
       onAnswered={onAnswered}
       owner={owner}
+      palette={palette}
       questionTestId={questionTestId}
       recipients={recipients}
       renderText={markdownText}

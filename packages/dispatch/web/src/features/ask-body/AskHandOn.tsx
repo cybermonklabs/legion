@@ -3,7 +3,7 @@ import { type ReactNode, useContext, useState } from "react";
 
 import { usersQuery, whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
-import { dsGhostSelectBox, dsOverlaySelect } from "../../components/design-controls";
+import { dsGhostSelectBoxValue, dsOverlaySelect } from "../../components/design-controls";
 import { QueryError } from "../../components/QueryError";
 import { usePageWords } from "../../components/tooltips";
 import {
@@ -231,11 +231,14 @@ export function AskHandOn({
       >
         {turn}
         <span
-          className={`${dsGhostSelectBox} ${reader && waitingOnAgent === undefined ? dsOrangeText : ""}`}
+          className={`${dsGhostSelectBoxValue} ${reader && waitingOnAgent === undefined ? dsOrangeText : ""}`}
         >
+          {/* The control names a person, a value the reader's installation stores, so it breaks
+              inside the word and the box grows with it rather than the login running past the
+              card (the design's Part 5, 21.2 rule 4). */}
           <span
             aria-hidden="true"
-            className="whitespace-nowrap"
+            className="min-w-0 max-w-full [overflow-wrap:anywhere]"
             data-testid={turn === null ? `turn-${ask.id}` : undefined}
           >
             {control}

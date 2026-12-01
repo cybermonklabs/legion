@@ -14,6 +14,12 @@ export const dsGhostControl = `ds-control inline-flex h-7 shrink-0 items-center 
  *  the same look as `dsGhostControl`, with the focus ring drawn for the select inside it. */
 export const dsGhostSelectBox = `relative inline-flex h-7 min-w-0 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium has-focus-visible:ring-2 max-md:h-9 ${hasFocusVisibleRing} ${dsGhostHoverOnHead}`;
 
+/** The same box for a control whose words are a stored value a reader wrote - the login of the
+ *  person a question is asked of - rather than the page's own: it shrinks with the row it is in
+ *  and grows past the one line where the value is longer than the room, so the value wraps
+ *  inside its card rather than runs past it (the design's Part 5, 21.2 rule 4). */
+export const dsGhostSelectBoxValue = `relative inline-flex min-h-7 min-w-0 items-center gap-1 rounded-md px-2 text-sm font-medium has-focus-visible:ring-2 max-md:min-h-9 ${hasFocusVisibleRing} ${dsGhostHoverOnHead}`;
+
 /** The invisible native select over a `dsGhostSelectBox`: the box's own size under a mouse, and
  *  44 by 44 px or more, centred on it, under a finger (styles.css, `.ds-overlay`). */
 export const dsOverlaySelect =

@@ -32,6 +32,7 @@ import type {
   InboxRow,
   Issue,
 } from "../../api/types";
+import { ASK_CARD_WORDS } from "../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { InboxRoute } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -373,7 +374,9 @@ test("Inbox keeps rows waiting on agents below Waiting on you without duplicatin
       .getAllByRole("heading", { level: 2 })
       .map((heading) => heading.textContent);
     expect(headings).toEqual(["Waiting on you (1)", "Waiting on agents (1)"]);
-    expect(screen.getByText(wholeText("Waiting on session:session-…"))).toBeTruthy();
+    // The card names a session with no title by its word, never by its short id (the design's
+    // Part 2, 9.2 row 4; `AgentName`'s `unnamedAs`).
+    expect(screen.getByText(wholeText(`Waiting on ${ASK_CARD_WORDS.unnamed_agent}`))).toBeTruthy();
     // No `?agent=`, so no agent filter to clear.
     expect(screen.queryByRole("link", { name: "Clear agent filter" })).not.toBeInTheDocument();
   } finally {
@@ -471,7 +474,7 @@ test("Inbox partitions by waiting_on: an agent's progress note keeps its ask und
       .map((heading) => heading.textContent);
     expect(headings).toEqual(["Waiting on agents (1)"]);
     expect(screen.queryByText(wholeText("session:session-… replied"))).not.toBeInTheDocument();
-    expect(screen.getByText(wholeText("Waiting on session:session-…"))).toBeTruthy();
+    expect(screen.getByText(wholeText(`Waiting on ${ASK_CARD_WORDS.unnamed_agent}`))).toBeTruthy();
   } finally {
     view.unmount();
     getAsk.mockRestore();
@@ -984,7 +987,9 @@ test("a row being typed into stays under Waiting on you when an agent's note fli
     // The list sorts itself now (newest first), and the held row keeps its place after ask-a.
     expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]);
     expect(moved.closest("[data-inbox-section]")?.getAttribute("data-inbox-section")).toBe("human");
-    expect(screen.getByTestId("turn-ask-b").textContent).toBe("Waiting on session:session-…");
+    expect(screen.getByTestId("turn-ask-b").textContent).toBe(
+      `Waiting on ${ASK_CARD_WORDS.unnamed_agent}`
+    );
 
     // Their focus leaves the row: it takes its place under Waiting on agents, draft intact.
     // Their pointer, which the clicks above put on the row, leaves with it: the row is held by
@@ -1091,7 +1096,9 @@ test("the reader's own Ask back keeps the row under Waiting on you, unscrolled, 
     // the reader's hand, and the view is not dragged after it.
     await within(card).findByText("Ship what, exactly?");
     await waitFor(() =>
-      expect(screen.getByTestId("turn-ask-b").textContent).toBe("Waiting on session:session-…")
+      expect(screen.getByTestId("turn-ask-b").textContent).toBe(
+        `Waiting on ${ASK_CARD_WORDS.unnamed_agent}`
+      )
     );
     expect(createComment).toHaveBeenCalledWith(
       "CORE-2",
