@@ -1,6 +1,9 @@
 package manifest
 
-import "slices"
+import (
+	"path/filepath"
+	"slices"
+)
 
 // ChecksAt maps the ad-hoc sim depth to the ci property selection.
 func (p Property) ChecksAt(depth string) bool {
@@ -14,4 +17,47 @@ func (p Property) ChecksAt(depth string) bool {
 func (p Property) ChecksStage(stage string) bool {
 	return p.GoTest == "" && p.Theorem == "" && (p.Stage == "" || p.Stage == stage) &&
 		(stage == "exhaustive" || stage == "simulate" && !p.Temporal)
+}
+
+// QuintEntry identifies a check's effective source and the field that chose its module.
+type QuintEntry struct{ Main, Module, ModuleField string }
+
+// Entry resolves the hold, searched-trace or temporal entry point of a property.
+func (s Search) Entry(config Quint, stage string, p Property) QuintEntry {
+	e := QuintEntry{Main: config.Main, Module: config.Module, ModuleField: "module"}
+	if s.Main != "" {
+		e.Main = s.Main
+	}
+	if s.Module != "" {
+		e.Module = s.Module
+	}
+	if stage == "simulate" && p.Kind != "hold" && !p.Temporal && s.TraceModule != "" {
+		e.Module, e.ModuleField = s.TraceModule, "trace_module"
+	}
+	if stage == "exhaustive" && p.Temporal && s.TemporalModule != "" {
+		e.Module, e.ModuleField = s.TemporalModule, "temporal_module"
+	}
+	if e.Main != "" {
+		e.Main = filepath.Clean(e.Main)
+	}
+	return e
+}
+
+func entryBounds(bounds object) Search {
+	return Search{Main: bounds.text("main"), Module: bounds.text("module"),
+		TraceModule: bounds.text("trace_module"), TemporalModule: bounds.text("temporal_module")}
+}
+
+func entryConfig(config object) Quint {
+	return Quint{Main: config.text("main"), Module: config.text("module")}
+}
+
+// SimulationBacked implements decision 10 for the property's effective entries.
+func SimulationBacked(config Quint, depth Depth, stages []string, p Property) bool {
+	if depth.Simulate == nil || depth.Exhaustive == nil || !p.ChecksStage("simulate") || !p.ChecksStage("exhaustive") ||
+		!slices.Contains(stages, "simulate") || !slices.Contains(stages, "exhaustive") {
+		return false
+	}
+	sim, tlc := depth.Simulate.Entry(config, "simulate", p), depth.Exhaustive.Entry(config, "exhaustive", p)
+	return SameQuintEntry(sim.Main, sim.Module, tlc.Main, tlc.Module)
 }

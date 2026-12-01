@@ -83,15 +83,20 @@ func tlcRunCount(config, depth object, props []property, faults []fault, stages 
 	if !depth.has("exhaustive") || !slices.Contains(stages, "exhaustive") {
 		return counts
 	}
-	simMain, simModule := quintEntry(config, depth.obj("simulate"))
-	tlcMain, tlcModule := quintEntry(config, depth.obj("exhaustive"))
-	backed := depth.has("simulate") && slices.Contains(stages, "simulate") &&
-		SameQuintEntry(simMain.(string), simModule.(string), tlcMain.(string), tlcModule.(string))
+	d := Depth{}
+	if depth.has("simulate") {
+		b := entryBounds(depth.obj("simulate"))
+		d.Simulate = &b
+	}
+	if depth.has("exhaustive") {
+		b := entryBounds(depth.obj("exhaustive"))
+		d.Exhaustive = &b
+	}
 	for _, p := range props {
 		if !p.routing().ChecksStage("exhaustive") {
 			continue
 		}
-		decided := backed && p.stage == "" && !p.temporal
+		decided := SimulationBacked(entryConfig(config), d, stages, p.routing()) && p.stage == "" && !p.temporal
 		switch {
 		case p.temporal:
 			counts["temporal"]++
@@ -133,9 +138,10 @@ func (m Manifest) ExhaustiveBudget(id, depth string) *big.Int {
 			continue
 		}
 		props := array(model, "properties", func(p object) property {
-			return property{p.text("name"), p.text("kind"), p.get("temporal") == true, p.has("go_test")}
+			return property{name: p.text("name"), kind: p.text("kind"), temporal: p.get("temporal") == true, goTest: p.has("go_test"), stage: p.text("stage"), depths: texts(p, "depths")}
 		})
-		faults := array(model, "faults", func(f object) fault { return fault{f.text("violates")} })
+		props = slices.DeleteFunc(props, func(p property) bool { return !p.routing().ChecksAt(depth) })
+		faults := array(model, "faults", func(f object) fault { return fault{violates: f.text("violates"), stage: f.text("stage")} })
 		return tlcBudget(model.obj("quint"), model.obj("depths").obj(depth), props, faults, []string{"exhaustive"})
 	}
 	return new(big.Int)
@@ -293,7 +299,7 @@ func (v validator) stage(value any, facts modelFacts, depth, stage, field string
 		if depth == "ci" {
 			required = "seed " + required
 		}
-		bounds, err = v.fields(value, field, required, "main module")
+		bounds, err = v.fields(value, field, required, "main module trace_module")
 		if err != nil {
 			return err
 		}
@@ -302,7 +308,7 @@ func (v validator) stage(value any, facts modelFacts, depth, stage, field string
 		}
 		ints = []string{"samples", "steps"}
 	} else {
-		bounds, err = v.fields(value, field, "workers heap", "main module timeout timeouts")
+		bounds, err = v.fields(value, field, "workers heap", "main module temporal_module timeout timeouts")
 		if err != nil {
 			return err
 		}
@@ -330,31 +336,50 @@ func (v validator) stage(value any, facts modelFacts, depth, stage, field string
 			return v.error(field+"."+name, "expected a positive integer")
 		}
 	}
-	if !bounds.has("main") && !bounds.has("module") {
-		return nil
-	}
-	defs, err := v.quintMain(facts.config, bounds, field, facts.dir)
-	if err != nil {
-		return err
-	}
-	var missing, mismatched []string
-	for _, p := range facts.props {
-		if !p.routing().ChecksAt(depth) || !p.routing().ChecksStage(stage) {
-			continue
-		}
-		if defs[p.name] == "" {
-			missing = append(missing, p.name)
-		} else if (defs[p.name] == "temporal") != p.temporal {
-			mismatched = append(mismatched, p.name)
+	if bounds.has("main") {
+		if _, err := v.path(bounds.get("main"), field+".main", facts.dir, "file"); err != nil {
+			return err
 		}
 	}
-	if len(missing) > 0 {
-		slices.Sort(missing)
-		return v.error(field+".module", "missing definitions: "+strings.Join(missing, ", "))
+	for _, key := range []string{"module", "trace_module", "temporal_module"} {
+		if bounds.has(key) && !identPattern.matches(bounds.get(key)) {
+			return v.error(field+"."+key, "expected a Quint module name")
+		}
 	}
-	if len(mismatched) > 0 {
-		slices.Sort(mismatched)
-		return v.error(field+".module", mismatched[0]+" does not match its temporal flag")
+	b := entryBounds(bounds)
+	config := entryConfig(facts.config)
+	entries := []QuintEntry{b.Entry(config, stage, Property{Kind: "hold"})}
+	if bounds.has("trace_module") {
+		entries = append(entries, b.Entry(config, stage, Property{Kind: "witness"}))
+	}
+	if bounds.has("temporal_module") {
+		entries = append(entries, b.Entry(config, stage, Property{Temporal: true}))
+	}
+	for _, entry := range entries {
+		defs, err := v.quintMain(entry, field, facts.dir)
+		if err != nil {
+			return err
+		}
+		var missing, mismatched []string
+		for _, p := range facts.props {
+			prop := p.routing()
+			if !prop.ChecksAt(depth) || !prop.ChecksStage(stage) || b.Entry(config, stage, prop).ModuleField != entry.ModuleField {
+				continue
+			}
+			if defs[p.name] == "" {
+				missing = append(missing, p.name)
+			} else if (defs[p.name] == "temporal") != p.temporal {
+				mismatched = append(mismatched, p.name)
+			}
+		}
+		if len(missing) > 0 {
+			slices.Sort(missing)
+			return v.error(field+"."+entry.ModuleField, "missing definitions: "+strings.Join(missing, ", "))
+		}
+		if len(mismatched) > 0 {
+			slices.Sort(mismatched)
+			return v.error(field+"."+entry.ModuleField, mismatched[0]+" does not match its temporal flag")
+		}
 	}
 	return nil
 }

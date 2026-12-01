@@ -43,7 +43,9 @@ The validator refuses unknown fields.
 | `depths.<depth>.seeds` | Optional nonempty array of unsigned 64-bit integer strings for Go tests. Accepts decimal and `0x`, `0b` and `0o` prefixes. |
 | `depths.<depth>.cases` | Optional positive integer for the number of fixed test cases. |
 | `depths.<depth>.simulate` | Quint simulation settings: positive `samples` and `steps`, optional `main` and `module` overrides, and a `seed` string required at `ci` and forbidden at `deep`. The seed is a nonnegative integer string and accepts the same prefixes as `seeds`. |
+| `depths.<depth>.simulate.trace_module` | Optional module in the effective simulation main file for witnesses and non-temporal `violate` searches and their faults. Holds keep the stage's `module`. |
 | `depths.<depth>.exhaustive` | Quint exhaustive settings: positive TLC `workers`, JVM `heap` such as `2G`, and optional `main` and `module` overrides. |
+| `depths.<depth>.exhaustive.temporal_module` | Optional module in the effective exhaustive main file for temporal properties and their faults. Other searches keep the stage's `module`. |
 | `depths.<depth>.exhaustive.timeout` | Positive Go duration for each TLC run, default `1800s`. |
 | `depths.<depth>.exhaustive.timeouts` | Optional object that overrides `timeout` by run kind: `hold`, `violate`, `temporal`, `witness` or `fault`. |
 | `depths.<depth>.fuzz` | Positive Go duration per Go fuzz target. Required at each Lean depth if any `go_tests` entry names a `fuzz` target. Not allowed otherwise. |
@@ -58,8 +60,8 @@ Each fault names a `hold` or `witness` property of the same model.
 Each Quint depth needs at least one of `simulate` or `exhaustive`.
 Temporal properties, their faults, and faults on witnesses require `exhaustive` at each depth that selects them.
 An explicit property or fault stage needs bounds at every depth that selects the property.
-The module selected by a stage override must declare the same properties with matching temporal flags.
-A `simulate` override need not declare the temporal properties.
+Each effective stage module must declare the properties it checks, with matching temporal flags.
+Validation, execution, reports, trace reuse and budgets use the same effective entry.
 
 ### TLC time bounds
 
@@ -73,8 +75,8 @@ The validator checks the 350-minute `deep` budget separately for each model.
 For a Lean model, the budget counts the fuzz duration once per Go fuzz target.
 For a Quint model, it adds the per-kind bounds for all TLC runs needed when the invariants hold and simulation finds every requested trace.
 This counts the combined hold run, if needed, and one run for each temporal property, fault on a temporal property, and fault on a witness.
-If simulation is absent or uses a different main file or module, the count also includes every non-temporal `violate` property, witness, and fault on a non-temporal `hold` property.
-The count excludes properties and faults checked by Go.
+If simulation is absent or a property's effective main file or module differs, the count also includes every non-temporal `violate` property, witness, and fault on a non-temporal `hold` property.
+The count excludes properties not selected at `deep`, their faults, and properties and faults checked by Go.
 The count adds the `timeout` of each family once, because one shard runs per family.
 
 ## Commands
@@ -165,7 +167,7 @@ Simulation checks each `violate` property in its own run.
 A witness passes if at least one trace reaches it.
 
 A completed sample with no deciding trace records `DEFERRED` when TLC follows, and `NOTRUN` otherwise.
-TLC skips an expected violation, witness or fault that simulation decided only when both stages use the same main file and module and the check does not explicitly name a stage.
+TLC skips an expected violation, witness or fault that simulation decided only when both stages use the same effective main file and module for that property and the check does not explicitly name a stage.
 TLC checks non-temporal `hold` invariants together and checks each alone after a combined violation.
 TLC checks each temporal property, remaining expected violation and remaining witness separately.
 

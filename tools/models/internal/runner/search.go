@@ -43,14 +43,8 @@ func (s *session) apalacheVersion(ctx context.Context) (string, error) {
 }
 
 func (s *session) newSearch(ctx context.Context, m manifest.Model, stage string, b manifest.Search) (*search, error) {
-	q := &search{session: s, model: m, bounds: b, stage: stage, file: b.Main, module: b.Module}
-	if q.file == "" {
-		q.file = m.Quint.Main
-	}
-	q.file = filepath.Clean(q.file)
-	if q.module == "" {
-		q.module = m.Quint.Module
-	}
+	entry := b.Entry(m.Quint, stage, manifest.Property{Kind: "hold"})
+	q := &search{session: s, model: m, bounds: b, stage: stage, file: entry.Main, module: entry.Module}
 	if !q.tlc() {
 		q.backend = s.rustBackend()
 		q.limits = fmt.Sprintf("samples=%s steps=%s threads=1", b.Samples, b.Steps)
@@ -147,6 +141,16 @@ func (q *search) run(ctx context.Context, tree string, flags []string, kind stri
 	return out, seed
 }
 
+func (q *search) forProperty(p manifest.Property) *search {
+	entry := q.bounds.Entry(q.model.Quint, q.stage, p)
+	if q.file == entry.Main && q.module == entry.Module {
+		return q
+	}
+	effective := *q
+	effective.file, effective.module = entry.Main, entry.Module
+	return &effective
+}
+
 func searchKind(p manifest.Property) string {
 	if p.Temporal {
 		return "temporal"
@@ -184,6 +188,7 @@ func (q *search) javaRequired() verdict.Verdict {
 }
 
 func (q *search) one(ctx context.Context, tree string, p manifest.Property, kind, fault string, deferAbsence bool) report.Row {
+	q = q.forProperty(p)
 	row := q.row(p.Name, kind, verdict.Verdict{})
 	row.Fault = fault
 	if detail := limitDetail(ctx, ""); detail != "" {
@@ -241,14 +246,15 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 		}
 	}
 	if len(witnesses) != 0 && !q.tlc() && limitDetail(ctx, "") == "" {
-		out, seed := q.run(ctx, tree, groupedFlags([]string{"--no-invariant", "--witnesses"}, witnesses), "witness", false)
+		searched := q.forProperty(witnesses[0])
+		out, seed := searched.run(ctx, tree, groupedFlags([]string{"--no-invariant", "--witnesses"}, witnesses), "witness", false)
 		verdicts := verdict.QuintWitnesses(out, witnesses)
 		for _, p := range witnesses {
 			v, ok := verdicts[p.Name]
 			if !ok {
 				v = sampledMiss("sampling found no deciding trace")
 			}
-			row := q.row(p.Name, "witness", v)
+			row := searched.row(p.Name, "witness", v)
 			row.Seed, row.Elapsed = seed, out.Elapsed
 			rows[p.Name] = row
 		}
@@ -299,7 +305,7 @@ func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest
 		return nil, err
 	}
 	defer os.RemoveAll(tree)
-	backed := sim != nil && tlc != nil && manifest.SameQuintEntry(sim.file, sim.module, tlc.file, tlc.module)
+	backed := func(p manifest.Property) bool { return manifest.SimulationBacked(m.Quint, d, m.Stages, p) }
 	var simulated, exhaustive map[string]report.Row
 	if sim != nil {
 		checks := slices.DeleteFunc(slices.Clone(props), func(p manifest.Property) bool { return !p.ChecksStage("simulate") })
@@ -307,11 +313,11 @@ func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest
 	}
 	if tlc != nil {
 		checks := slices.DeleteFunc(slices.Clone(props), func(p manifest.Property) bool {
-			return !p.ChecksStage("exhaustive") || backed && p.Stage == "" && p.Kind != "hold" && simulated[p.Name].Verdict.Status == verdict.Pass
+			return !p.ChecksStage("exhaustive") || backed(p) && p.Stage == "" && p.Kind != "hold" && simulated[p.Name].Verdict.Status == verdict.Pass
 		})
 		exhaustive = tlc.baseline(ctx, tree, checks, false)
 		for _, p := range props {
-			if backed && p.Stage == "" && p.ChecksStage("exhaustive") && p.Kind != "hold" && simulated[p.Name].Verdict.Status == verdict.Pass {
+			if backed(p) && p.Stage == "" && p.ChecksStage("exhaustive") && p.Kind != "hold" && simulated[p.Name].Verdict.Status == verdict.Pass {
 				exhaustive[p.Name] = simulated[p.Name]
 			}
 		}
@@ -334,12 +340,12 @@ func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest
 		p := props[i]
 		var eligible []faultSearch
 		if sim != nil && p.ChecksStage("simulate") && f.Stage != "exhaustive" && (p.Kind != "witness" || f.Stage == "simulate") {
-			eligible = append(eligible, faultSearch{sim, simulated[p.Name].Verdict})
+			eligible = append(eligible, faultSearch{sim.forProperty(p), simulated[p.Name].Verdict})
 		}
 		if tlc != nil && p.ChecksStage("exhaustive") && f.Stage != "simulate" {
-			eligible = append(eligible, faultSearch{tlc, exhaustive[p.Name].Verdict})
+			eligible = append(eligible, faultSearch{tlc.forProperty(p), exhaustive[p.Name].Verdict})
 		}
-		tasks[f.Name] = func(ctx context.Context) []report.Row { return s.quintFault(ctx, m.Model, p, f, eligible, backed) }
+		tasks[f.Name] = func(ctx context.Context) []report.Row { return s.quintFault(ctx, m.Model, p, f, eligible, backed(p)) }
 	}
 	return tlc, nil
 }

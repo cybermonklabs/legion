@@ -239,33 +239,21 @@ func product(path string) string {
 	return ""
 }
 
-func quintEntry(config, bounds object) (main, module any) {
-	main, module = config.get("main"), config.get("module")
-	if bounds.has("main") {
-		main = bounds.get("main")
-	}
-	if bounds.has("module") {
-		module = bounds.get("module")
-	}
-	return main, module
-}
-
-func (v validator) quintMain(config, bounds object, field, dir string) (map[string]string, error) {
-	main, module := quintEntry(config, bounds)
-	path, err := v.path(main, field+".main", dir, "file")
+func (v validator) quintMain(entry QuintEntry, field, dir string) (map[string]string, error) {
+	path, err := v.path(entry.Main, field+".main", dir, "file")
 	if err != nil {
 		return nil, err
 	}
-	if !identPattern.matches(module) {
-		return nil, v.error(field+".module", "expected a Quint module name")
+	if !identPattern.matches(entry.Module) {
+		return nil, v.error(field+"."+entry.ModuleField, "expected a Quint module name")
 	}
 	source, err := ReadSource(path)
 	if err != nil {
 		return nil, v.error(field+".main", err.Error())
 	}
-	defs := quintDefinitions(source, module.(string))
+	defs := quintDefinitions(source, entry.Module)
 	if defs == nil {
-		return nil, v.error(field+".module", fmt.Sprintf("%s is not declared in %s", module, filepath.Base(main.(string))))
+		return nil, v.error(field+"."+entry.ModuleField, fmt.Sprintf("%s is not declared in %s", entry.Module, filepath.Base(entry.Main)))
 	}
 	return defs, nil
 }
@@ -407,7 +395,7 @@ func (v validator) config(m object, kind, dir string) (object, map[string]string
 		if err != nil {
 			return c, nil, err
 		}
-		defs, err := v.quintMain(c, object{}, kind, dir)
+		defs, err := v.quintMain((Search{}).Entry(entryConfig(c), "", Property{}), kind, dir)
 		if err != nil {
 			return c, nil, err
 		}
