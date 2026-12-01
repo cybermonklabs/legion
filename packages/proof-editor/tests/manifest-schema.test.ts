@@ -39,12 +39,8 @@ test("the ProseMirror schema the editor builds has exactly the manifest's nodes 
   expect(Object.keys(headless.schema.marks).sort()).toEqual(wantMarks);
 });
 
-/** The version the build after this one reads: the one it introduces its new elements from. */
 const stagedVersion = manifest.version + 1;
 
-/** The manifest of the build that introduces a typed block, an attribute, an enum value, a node
- *  and a mark: each read from that build's own version and created only from the one after it,
- *  so an editor built from this manifest reads them and creates none of them. */
 const laterManifest = {
   ...manifest,
   version: stagedVersion,
@@ -140,7 +136,6 @@ test("the editor reads but never offers a typed block, attribute or value it can
   );
 });
 
-/** Each element of `laterManifest` that an editor of its version may not create, that `doc` holds. */
 function uncreatable(doc: ProseMirrorNode): string[] {
   const found = new Set<string>();
   doc.descendants((node) => {
@@ -156,7 +151,6 @@ function uncreatable(doc: ProseMirrorNode): string[] {
 
 const everyUncreatable = ["future", "hr", "strike_through", "tone loud", "urgency critical"];
 
-/** Each element an editor of `laterManifest`'s version may not create, as markdown, and why it is refused. */
 const uncreatableMarkdown: [string, string][] = [
   [":::future\nFuture text\n:::", 'this editor cannot create typed block "future" yet'],
   [
@@ -171,17 +165,13 @@ const uncreatableMarkdown: [string, string][] = [
   ["Above\n\n***\n\nBelow", 'this editor cannot create node "hr" yet'],
 ];
 
-/** A document a later build stored, holding every element an editor of that version only reads. */
 const storedMarkdown = uncreatableMarkdown.map(([markdown]) => markdown).join("\n\n");
 
-/** The stored document as a reader parses it. */
 async function storedDocument(): Promise<ProseMirrorNode> {
   const reader = await createHeadlessProof({ blockSchema: laterManifest, readOnly: true });
   return reader.parseMarkdown(storedMarkdown);
 }
 
-/** A collaborator's update that adds `doc`'s blocks reaches `ydoc`, as a stored document's
- *  content reaches an open editor. */
 function receive(ydoc: Y.Doc, doc: ProseMirrorNode): void {
   const collaborator = new Y.Doc();
   prosemirrorToYXmlFragment(doc, collaborator.getXmlFragment("prosemirror"));
@@ -211,7 +201,6 @@ test("a markdown paste or import of an element the editor cannot create yet is r
     { blockSchema: laterManifest }
   );
 
-  // A version view reads a stored version's markdown into a read-only editor.
   await withMarksEditor(
     "",
     ({ handle, view }) => {

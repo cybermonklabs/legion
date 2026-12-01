@@ -7,7 +7,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"reflect"
 	"slices"
 	"strconv"
@@ -405,19 +404,6 @@ func TestASendReadsASessionWhoseConnectionClosedAsStopped(t *testing.T) {
 	t.Logf("the send to a session whose connection closed answered stopped after %s", stopped.elapsed)
 }
 
-// asListenerUser is uri with the credentials listenerGrant's configuration gives the listener's
-// NATS user. They are set through net/url rather than written into the string, so no literal of
-// the form scheme://user:password@host stands in the tree.
-func asListenerUser(t *testing.T, uri string) string {
-	t.Helper()
-	parsed, err := url.Parse(uri)
-	if err != nil {
-		t.Fatalf("parse the server's URL %q: %v", uri, err)
-	}
-	parsed.User = url.UserPassword("listener", "listener")
-	return parsed.String()
-}
-
 // Serial (listenerTestParallelism): it holds a wall-clock bound within a second or two of what it
 // waits for: a send answered inside 1.5 s with no probe.
 //
@@ -474,7 +460,7 @@ func TestASendToAnEntryWithoutConsumerDeliveryIsNotProbed(t *testing.T) {
 	startSecondListener(t, rig.url)
 
 	const older = "ses_older_entry"
-	storeSessionHeartbeat(t, rig.harness.client, older, time.Now())
+	storeSessionHeartbeat(t, rig.harness.client, older, rig.harness.sessionClock.Now())
 	if entry, err := rig.harness.sessions.Refresh(context.Background(), older); err != nil || entry.Delivery != "" {
 		t.Fatalf("the entry written straight into the bucket reads %+v (error %v), want one recording no delivery", entry, err)
 	}
@@ -858,7 +844,7 @@ func TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotForAProbeStoppedEntry(t *tes
 	awaitWake(t, wakes, wakeKindAgent, cleanlyStopped)
 
 	const pastHorizon = "ses_wake_past_horizon"
-	storeSessionHeartbeat(t, rig.harness.client, pastHorizon, time.Now().Add(-(session.GoneHorizon + time.Minute)))
+	storeSessionHeartbeat(t, rig.harness.client, pastHorizon, rig.harness.sessionClock.Now().Add(-(session.GoneHorizon + time.Minute)))
 	if err := rig.known.RecordWithin(context.Background(), session.KnownSession{SessionID: pastHorizon, Title: "a session past its horizon"}); err != nil {
 		t.Fatalf("record %s: %v", pastHorizon, err)
 	}
