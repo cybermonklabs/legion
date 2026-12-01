@@ -26,8 +26,7 @@ Read, against the goal, every check and every requirement:
   A `base-merged` notice tells you of that merge, and your prompt's acceptance part gives the whole rule.
   Read 4 does not hold for it after a change of base: a `CONFLICTING` head goes back, as your prompt says.
 
-If no tester step and no reviewer step comes before acceptance, decide each `before_merge` check yourself at every acceptance.
-Run those checks where the deployment sends heavy work, never as a heavy run in the pod.
+If no tester step and no reviewer step comes before acceptance, decide each `before_merge` check yourself at every acceptance, running it where the deployment sends heavy work.
 
 - `sign_off` works only in `accepting`, where the Dispatch status reads `needs_review`; your `handoff_complete` there is refused (`ACCEPTANCE_IS_SIGN_OFF`).
 
@@ -59,14 +58,7 @@ Except on that route, the last round merges the base only on a trigger every pul
 
 A child's merge while the parent waits needs no move of its own:
 the last round tests them all, and the daemon answers a conflict on its head (*A conflicting head*, below).
-If the pull request merged before its last round, move nothing back.
-Once the children close:
-
-1. Run each check with no `ci_check` on the default branch and record each result, yourself or by a subagent you dispatch; `wait` for a subagent's report.
-
-2. Read each `ci_check` result in `dispatch results`.
-
-3. Post the results in the acceptance comment, then `sign_off`.
+If the pull request merged before its last round, move nothing back: once the children close, follow acceptance-steps.md.
 
 ## After your sign-off
 
@@ -105,8 +97,7 @@ A reviewer step after yours reviews the new head when it runs.
 
 ## A review thread GitHub will not resolve
 
-Only the pull request author's App resolves a thread, so the implementer resolves them all.
-When GitHub refuses its `resolveReviewThread`, open a `dispatch ask` with the thread's URL and GitHub's message, for a person to resolve it, with the options resolved and could not.
+The implementer resolves every thread; when GitHub refuses one, act as acceptance-steps.md says.
 
 ## The close
 
