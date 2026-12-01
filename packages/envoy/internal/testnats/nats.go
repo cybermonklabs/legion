@@ -1250,9 +1250,8 @@ func awaitAuth(t testing.TB, uri string, admit bool) {
 // ConnectSeed connects to uri as the nkey user whose seed is seed, or with no credential when seed
 // is "", with main's one-second connect timeout (connectSeedTimeout) and no reconnect, then opts,
 // and returns the connection or the server's answer: a test that expects a refusal reads it from
-// the error. It makes one try, whose dial and handshake that timeout bounds, which a caller may
-// replace by passing natsgo.Timeout among opts; a test whose verdict needs the server's answer
-// connects through AwaitConnectSeed instead.
+// the error. It makes one try. Pass SingleConnectTimeout(t) when the test counts what the server
+// did with that try. When retries are acceptable, AwaitConnectSeed waits for the server's answer.
 func ConnectSeed(t testing.TB, uri, seed string, opts ...natsgo.Option) (*natsgo.Conn, error) {
 	t.Helper()
 	options := append([]natsgo.Option{natsgo.Timeout(connectSeedTimeout), natsgo.NoReconnect()}, seedOptions(t, seed)...)
@@ -1263,6 +1262,14 @@ func ConnectSeed(t testing.TB, uri, seed string, opts ...natsgo.Option) (*natsgo
 // bounds the try's dial through nats.go's own dialer and its handshake (nats.go v1.55.0
 // nats.go:2017-2021, 2944).
 const connectSeedTimeout = time.Second
+
+// SingleConnectTimeout sets the timeout for ConnectSeed's one try. On a loaded machine the
+// default second can elapse before the server answers. Retrying can count a connection twice.
+// The client applies its timeout to the dial and again to the handshake, so each gets half
+// the remaining test wait.
+func SingleConnectTimeout(t testing.TB) natsgo.Option {
+	return natsgo.Timeout(left(t) / 2)
+}
 
 // seedOptions is the option that signs a connect as the nkey user whose seed is seed, or none when
 // seed is "".
