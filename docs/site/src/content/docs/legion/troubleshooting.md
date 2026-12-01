@@ -795,10 +795,15 @@ child's own architect's claim to the architect above that child and the controll
 and nothing is stopped by that count. A prompt's task is still kept and still sent again on the
 ladder, and the notice says so; a turn that no prompt of the daemon's ran carried no task, so
 nothing is sent again for it, the reminders keep their pace, and a notice whose sixth turn was such
-a turn says that the daemon sends no task again for it. The run goes back to zero three ways: at a
-turn of that claim that ends with no provider error, at a compaction of its session that ran
-(`legion claims compact`, or the controller's `compact`; one Oh My Pi refused or skipped resets
-nothing, since the session is as it was), and when the claim's recorded session is forgotten, by
+a turn says that the daemon sends no task again for it. A notice whose sixth turn ended in HTTP 429
+ends `A compaction does not clear a rate limit. Do not compact this agent.`: the controller
+compacts an agent only for a refusal that a shorter session can clear, such as a context or
+payload refusal, and waits out a rate limit or an outage (HTTP 408, or 500 and above), since a
+compaction sends the provider one more request and the daemon sends the task again all the same.
+The run goes back to zero three ways: at a turn of that claim that ends with no provider error, at
+a compaction of its session that ran (`legion claims compact`, or the controller's `compact`; one
+Oh My Pi refused or skipped resets nothing, since the session is as it was), and when the claim's
+recorded session is forgotten, by
 `legion claims retry --fresh-session`, the controller's `fresh_session`,
 `legion claims forget-session`, or any new launch of the agent of a claim held for `cyber_policy`.
 Only after one of those can another notice go. The notice is the claim's own — the issue and the
@@ -1007,7 +1012,10 @@ of its own, and a root whose tree lingers or stands at `phase: done` is re-admit
 generation, which is what the restart above does.
 
 `legion claims compact --claim <token>` is the first recovery for a claim whose session a
-provider keeps refusing: the daemon has Oh My Pi write a handoff document of that session, with
+provider keeps refusing with a refusal that a shorter session can clear, such as a context or
+payload refusal; a rate limit or an outage is not one, since a compaction sends the provider one
+more request and the ladder sends the task again all the same. The daemon has Oh My Pi write a
+handoff document of that session, with
 Oh My Pi's `handoff` request and never its `compact` request, whose summary request Anthropic
 refuses for a long Claude session, and then sends the claim whatever task it owed again, so the
 session, its workspace and everything the worker knows of its issue stay, and only the

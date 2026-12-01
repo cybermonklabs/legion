@@ -358,6 +358,31 @@ func TestTheNoticeOfARunEndedByAPluginTurnSendsNoTaskAgain(t *testing.T) {
 	}
 }
 
+// A run of rate-limited turns, HTTP 429, that ran no prompt of the daemon's says what such a run
+// of prompts says of a compaction (rateLimitAdvice), and still says that nothing is sent again:
+// the advice is the error's, whatever ran the turn.
+func TestARunOfRateLimitedTurnsWithNoPromptAlsoSaysACompactionDoesNotClearIt(t *testing.T) {
+	var reasons []string
+	h := idleClaim(t, func(d *Deps) {
+		d.ProviderErrorRunReached = func(_ Claim, reason string) { reasons = append(reasons, reason) }
+	})
+
+	for turn := 1; turn <= providerErrorRunTold; turn++ {
+		h.pluginTurn(uint64(turn), true, 429)
+	}
+
+	if len(reasons) != 1 {
+		t.Fatalf("the run was handed on %d times, want once: %q", len(reasons), reasons)
+	}
+	for _, want := range []string{
+		"6 turns in a row", "HTTP 429", "sends no task again", "A compaction does not clear a rate limit.", "Do not compact this agent.",
+	} {
+		if !strings.Contains(reasons[0], want) {
+			t.Errorf("the notice is %q, want it to say %q", reasons[0], want)
+		}
+	}
+}
+
 // The turn-outcome answer says whether this report failed the claim, read under the report's own
 // decision (HandleTurnOutcome): true for the report of a plugin turn refused with a 400, and false
 // for a clean report, a refused report of a turn a prompt ran, and one that can clear. The answer

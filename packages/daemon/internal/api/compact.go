@@ -166,11 +166,16 @@ func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
 // controller's compact (claimCompact) both run: the claim's Oh My Pi session is compacted, and
 // then the task the claim owes is sent to it again.
 //
-// It is what a claim whose provider keeps refusing its session reaches for first. The session,
-// its workspace and everything the worker knows of its issue stay where they are, and what goes
-// is the length of the transcript the provider is asked to read — where a fresh session keeps
-// nothing at all. The controller's skill has it try this one first and ask for a fresh session
-// only when the claim is still refused after it (skills/legion-controller).
+// It is what a claim whose provider keeps refusing its session reaches for first, when that
+// refusal is one a shorter session can clear, such as a context or payload refusal. A rate limit
+// (HTTP 429) or an outage is not one: a compaction clears neither, it sends the provider one more
+// request of its own, and the task goes again all the same, on supervise's ladder; so the
+// provider-errors notice of a run of 429s says not to compact (supervise's rateLimitAdvice). The
+// session, its workspace and everything the worker knows of its issue stay where they are, and
+// what goes is the length of the transcript the provider is asked to read — where a fresh session
+// keeps nothing at all. The controller's skill has it try this one first for such a refusal, wait
+// out a rate limit or an outage, and ask for a fresh session only when the claim is still refused
+// after it (skills/legion-controller).
 //
 // It reaches a claim whose agent is ready or idle and no suspension is held over, which is the
 // pair of states the machine itself takes a compaction in (supervise's onCompact rows). The

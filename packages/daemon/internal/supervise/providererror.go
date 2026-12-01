@@ -176,7 +176,7 @@ func (m *Machine) providerErrorTurnEnded(ctx context.Context, t providerErrorTur
 	class := classifyProviderError(t.status, t.code)
 	m.claim.ProviderErrorRun++
 	m.log.Warn(t.line, append(t.attrs, "httpStatus", t.status, "model", t.model, "providerErrorRun", m.claim.ProviderErrorRun)...)
-	m.tellOfProviderErrors(t.model, class.cause, t.next)
+	m.tellOfProviderErrors(t.model, class, t.next)
 	if t.before != nil {
 		if err := t.before(ctx); err != nil {
 			return class.cause, false, err
@@ -277,17 +277,30 @@ func (m *Machine) providerErrorRunOver(line string, attrs ...any) bool {
 }
 
 // providerErrorClass is one provider error as classifyProviderError decides it: cause, the words
-// that name what ended the turn, and fails, the word the claim fails under for an error that
-// cannot clear, so that the workflow holds the issue for its architect and the ladder sends
-// nothing again, and "" for one that can.
+// that name what ended the turn; fails, the word the claim fails under for an error that cannot
+// clear, so that the workflow holds the issue for its architect and the ladder sends nothing
+// again, and "" for one that can; and advice, the sentences the notice at providerErrorRunTold
+// adds for a run this error reached the count of (tellOfProviderErrors), and "" for none.
 type providerErrorClass struct {
-	cause string
-	fails FailureCause
+	cause  string
+	fails  FailureCause
+	advice string
 }
 
+// rateLimitAdvice is the advice of a rate limit, HTTP 429 (classifyProviderError). The project's
+// controller reads the notice, and its skill compacts an agent only for a refusal that a shorter
+// session can clear, such as a context or payload refusal
+// (skills/legion-controller/references/wakes.md, `provider-errors`). A rate limit is not one: the
+// provider counts requests, not the session's length, a compaction sends one more request of its
+// own (api's compact, Oh My Pi's handoff) and writes the shortened session to the provider's
+// cache again, and the task goes again all the same, on the ladder or behind that compaction.
+// Another agent reads it, so it follows ASD-STE100: one instruction per sentence. Every other
+// class has no advice, so the skill's rule stands for it alone.
+const rateLimitAdvice = "A compaction does not clear a rate limit. Do not compact this agent."
+
 // classifyProviderError decides one provider error, once, from its HTTP status and Oh My Pi's
-// class alone: the words that name it and whether it fails the claim. A new class of error is
-// added here and nowhere else.
+// class alone: the words that name it, whether it fails the claim, and what the notice of a run it
+// ends advises. A new class of error is added here and nowhere else.
 //
 // The words are a cyber-policy refusal or the session's cost cap by name, with the status when
 // the refusal carried one, else the HTTP status the provider answered, else nothing more than that
@@ -302,7 +315,8 @@ type providerErrorClass struct {
 // runtime.OutcomeProviderError (failureCause: CauseProviderError). A malformed request is the
 // case the second exists for. Every other error sends the task again:
 //
-//   - an outage (httpoutage.Is), is the provider saying "not now", which the ladder waits out;
+//   - an outage (httpoutage.Is), is the provider saying "not now", which the ladder waits out. A
+//     rate limit, 429, is one, and it is the one class with advice (rateLimitAdvice);
 //   - 401 and 403 are a credential, which is the fleet's and not this claim's work
 //     (dispatch://INFRA-956/comment/838bf35d-69dd-4fb2-a1b3-4b474b4525b3). Failing every claim
 //     whose turn hits one is worse than sending the task again: the notice at
@@ -345,6 +359,9 @@ func classifyProviderError(status int, code string) providerErrorClass {
 		class.cause = "the session's cost cap (Oh My Pi's session.maxCost, cost_cap)"
 	}
 	if httpoutage.Is(status) {
+		if status == http.StatusTooManyRequests {
+			class.advice = rateLimitAdvice
+		}
 		return class
 	}
 	switch status {
@@ -406,16 +423,17 @@ func providerErrorTask(cause string) string {
 // what puts it there). Who is told is that callback's to decide (internal/daemon's
 // providerErrorRunReached). It is a notice rather than a hold, and it ends no run: R2 forbids an
 // attempt limit. model is the model the failed request went to, and is empty when the error named
-// none. next is what the daemon does about the turn that reached the count, in the caller's words:
-// a prompt's task is kept and sent again, and a turn that ran no prompt of the daemon's has no task
-// to send (providerErrorTurnEnded).
+// none. class is the error of the turn that reached the count (classifyProviderError): the
+// reason names its cause and ends with its advice, where it has any. next is what the daemon does
+// about that turn, in the caller's words: a prompt's task is kept and sent again, and a turn that
+// ran no prompt of the daemon's has no task to send (providerErrorTurnEnded).
 //
 // The notice reports the decision's result, the run's count, so it waits for the claim write that
 // records that count (awaitRecord, afterRecord.told): it goes once that write lands or fails owed
 // (tellProviderErrorRun), and a write the store refuses drops it. The claim is then built again
 // over the row, whose run is one turn short of the count, so the next such turn reaches the count
 // again and tells the run once.
-func (m *Machine) tellOfProviderErrors(model, cause, next string) {
+func (m *Machine) tellOfProviderErrors(model string, class providerErrorClass, next string) {
 	if m.claim.ProviderErrorRun != providerErrorRunTold || m.deps.ProviderErrorRunReached == nil {
 		return
 	}
@@ -423,7 +441,10 @@ func (m *Machine) tellOfProviderErrors(model, cause, next string) {
 	if model != "" {
 		on = " on " + model
 	}
-	reason := fmt.Sprintf("%d turns in a row%s ended in %s; %s", m.claim.ProviderErrorRun, on, cause, next)
+	reason := fmt.Sprintf("%d turns in a row%s ended in %s; %s", m.claim.ProviderErrorRun, on, class.cause, next)
+	if class.advice != "" {
+		reason += ". " + class.advice
+	}
 	m.awaitRecord(afterRecord{told: &providerErrorNotice{claim: m.current(), model: model, reason: reason}})
 }
 

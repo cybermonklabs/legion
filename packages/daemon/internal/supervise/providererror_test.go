@@ -636,6 +636,67 @@ func TestTheSixthProviderErrorTurnInARowHandsTheRunOnOnce(t *testing.T) {
 	}
 }
 
+// A run of rate-limited turns, HTTP 429, tells the controller that a compaction does not clear a
+// rate limit, and that the daemon keeps the task and sends it again (rateLimitAdvice): the
+// controller's skill waits on a rate limit, since a compaction of such a session sends one more
+// request and clears nothing. The notice goes once, at the sixth turn, and the seventh changes
+// nothing.
+func TestARunOfRateLimitedTurnsTellsTheControllerThatACompactionDoesNotClearIt(t *testing.T) {
+	var reasons []string
+	h := workingClaim(t, func(d *Deps) {
+		d.ProviderErrorRunReached = func(_ Claim, reason string) { reasons = append(reasons, reason) }
+	})
+
+	sent := 1
+	for turn := range providerErrorRunTold + 1 {
+		h.errorTurn(StreamPromptResult{Error: "429 rate_limit_error: too many requests", HTTPStatus: 429, Model: "claude-opus-4-8"})
+		h.climbs(sent, promptRetryDelay(turn+1))
+		sent++
+	}
+
+	if len(reasons) != 1 {
+		t.Fatalf("the run was handed on %d times over %d rate-limited turns, want once: %q", len(reasons), providerErrorRunTold+1, reasons)
+	}
+	for _, want := range []string{
+		"6 turns in a row on claude-opus-4-8", "HTTP 429", "the daemon keeps the task and sends it again",
+		"A compaction does not clear a rate limit.", "Do not compact this agent.",
+	} {
+		if !strings.Contains(reasons[0], want) {
+			t.Errorf("the reason is %q, want it to say %q", reasons[0], want)
+		}
+	}
+}
+
+// A run of refusals whose results carry no status, a refusal that a shorter session may clear
+// among them, gets no advice: its reason says nothing of a compaction, so the controller's skill,
+// which compacts an agent for such a refusal, decides alone. A reason that warned against a
+// compaction for every run would keep from the claim the one recovery that can clear it.
+func TestARunOfStatuslessRefusalsLeavesTheCompactAdviceStanding(t *testing.T) {
+	var reasons []string
+	h := workingClaim(t, func(d *Deps) {
+		d.ProviderErrorRunReached = func(_ Claim, reason string) { reasons = append(reasons, reason) }
+	})
+
+	sent := 1
+	for turn := range providerErrorRunTold {
+		h.errorTurn(StreamPromptResult{Error: "the provider refused the request", Model: "claude-opus-4-8"})
+		h.climbs(sent, promptRetryDelay(turn+1))
+		sent++
+	}
+
+	if len(reasons) != 1 {
+		t.Fatalf("the run was handed on %d times over %d statusless refusals, want once: %q", len(reasons), providerErrorRunTold, reasons)
+	}
+	for _, want := range []string{"6 turns in a row on claude-opus-4-8", "ended in a provider error;", "the daemon keeps the task and sends it again"} {
+		if !strings.Contains(reasons[0], want) {
+			t.Errorf("the reason is %q, want it to say %q", reasons[0], want)
+		}
+	}
+	if strings.Contains(strings.ToLower(reasons[0]), "compact") {
+		t.Errorf("the reason is %q, want no word of a compaction: the skill's compact advice stands for a refusal a shorter session can clear", reasons[0])
+	}
+}
+
 // A claim whose retry restarts no phase keeps the task the ladder kept: that retry relaunches
 // this same claim and sends what the claim kept (table.go's retry), and nothing else ever gives
 // the task again, because the outbox row that gave it is recorded on the claim

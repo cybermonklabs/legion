@@ -42,7 +42,13 @@ The daemon could not ask the session store for a role's start. Open one finding 
 
 ## `provider-errors`
 
-Six turns of `role` in a row ended in a provider error; the daemon keeps prompting. It tells an architect too, except for a tree root architect's own run, which comes to you alone. Name the run and its model in the day's report, and send no architect anything. When one agent stays stuck, `compact` it; `fresh_session` it only when a later notice says it is still refused. A dead role (`CLAIM_NOT_RUNNING`) takes `fresh_session`.
+Six turns of `role` in a row ended in a provider error; the daemon keeps prompting.
+It tells an architect too, except for a tree root architect's own run, which comes to you alone.
+Name the run and its model in the day's report, and send no architect anything.
+For a rate limit (HTTP 429) or an outage (HTTP 408, or 500 and above), wait: a compaction does not clear it, and the daemon sends the task again.
+Compact an agent only when it stays stuck on a refusal that a shorter session can clear, such as a context or payload refusal.
+`fresh_session` it only when a later notice says it is still refused.
+A dead role (`CLAIM_NOT_RUNNING`) takes `fresh_session`.
 
 ## A root architect's stuck tool call
 

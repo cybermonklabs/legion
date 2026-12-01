@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The `provider-errors` notice of a run whose sixth turn ended in HTTP 429 now ends `A compaction does not clear a rate limit. Do not compact this agent.`, after the words that say what the daemon does about that turn; the notice of every other run reads as before.
+  The controller's skill (`skills/legion-controller`, its `provider-errors` wake and its `compact` operation) compacts an agent only for a refusal that a shorter session can clear, such as a context or payload refusal, and waits out a rate limit or an outage (HTTP 408, or 500 and above), since a compaction sends the provider one more request and the daemon sends the task again all the same.
+time: 2026-12-01T12:45:12Z
+custom:
+  Issue: INFRA-6536

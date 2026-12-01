@@ -341,26 +341,30 @@ func TestAStoredCauseReadsAsCyberPolicyOnlyBesideItsProviderError(t *testing.T) 
 // One classification decides both what a provider error is called and whether it fails the claim
 // (classifyProviderError), so the two cannot drift for a class. A cyber-policy refusal fails under
 // its own word whatever its status; a client error that is none of 401, 403, 408 and 429 fails
-// under provider_error, a cost cap among them, and every other error clears.
+// under provider_error, a cost cap among them, and every other error clears. A 429 alone carries
+// advice, the notice's word against a compaction (rateLimitAdvice).
 func TestOneClassificationNamesAProviderErrorAndDecidesItsFailure(t *testing.T) {
 	for _, tc := range []struct {
 		status int
 		code   string
 		cause  string
 		fails  FailureCause
+		advice string
 	}{
-		{0, codeCyberPolicy, "OpenAI's cyber_policy refusal of this session's content", CauseCyberPolicy},
-		{503, codeCyberPolicy, "OpenAI's cyber_policy refusal of this session's content (HTTP 503)", CauseCyberPolicy},
-		{0, codeCostCap, "the session's cost cap (Oh My Pi's session.maxCost, cost_cap)", ""},
-		{400, codeCostCap, "the session's cost cap (Oh My Pi's session.maxCost, cost_cap)", CauseProviderError},
-		{400, "", "a provider error (HTTP 400)", CauseProviderError},
-		{429, "", "a provider error (HTTP 429)", ""},
-		{401, "", "a provider error (HTTP 401)", ""},
-		{529, "", "a provider error (HTTP 529)", ""},
-		{0, "", "a provider error", ""},
+		{0, codeCyberPolicy, "OpenAI's cyber_policy refusal of this session's content", CauseCyberPolicy, ""},
+		{503, codeCyberPolicy, "OpenAI's cyber_policy refusal of this session's content (HTTP 503)", CauseCyberPolicy, ""},
+		{0, codeCostCap, "the session's cost cap (Oh My Pi's session.maxCost, cost_cap)", "", ""},
+		{400, codeCostCap, "the session's cost cap (Oh My Pi's session.maxCost, cost_cap)", CauseProviderError, ""},
+		{400, "", "a provider error (HTTP 400)", CauseProviderError, ""},
+		{429, "", "a provider error (HTTP 429)", "", rateLimitAdvice},
+		{401, "", "a provider error (HTTP 401)", "", ""},
+		{529, "", "a provider error (HTTP 529)", "", ""},
+		{0, "", "a provider error", "", ""},
 	} {
-		if got := classifyProviderError(tc.status, tc.code); got != (providerErrorClass{cause: tc.cause, fails: tc.fails}) {
-			t.Errorf("classifyProviderError(%d, %q) = %+v, want cause %q failing under %q", tc.status, tc.code, got, tc.cause, tc.fails)
+		want := providerErrorClass{cause: tc.cause, fails: tc.fails, advice: tc.advice}
+		if got := classifyProviderError(tc.status, tc.code); got != want {
+			t.Errorf("classifyProviderError(%d, %q) = %+v, want cause %q failing under %q with advice %q",
+				tc.status, tc.code, got, tc.cause, tc.fails, tc.advice)
 		}
 	}
 }
