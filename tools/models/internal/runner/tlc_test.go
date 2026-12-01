@@ -165,6 +165,37 @@ func TestFaultTreeGetsItsOwnTranspile(t *testing.T) {
 	}
 }
 
+// A run's wrapper module has a name no Quint module can have, so it cannot replace the transpile of
+// a main module that is named like a wrapper.
+func TestWrapperKeepsAMainModuleNamedLikeIt(t *testing.T) {
+	s, m := searchFixture(t)
+	m.Quint.Module = "q_run_1"
+	m.Properties = []manifest.Property{{Name: "mutex", Kind: "hold"}, {Name: "expected", Kind: "violate"}}
+	var runs []string
+	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		if c.Args[0] == "git" {
+			return checker.Capture(ctx, c)
+		}
+		if isTranspile(c) {
+			return transpiledFrom(t, c)
+		}
+		main := c.Args[len(c.Args)-1]
+		module, err := os.ReadFile(filepath.Join(filepath.Dir(main), "q_run_1.tla"))
+		runs = append(runs, fmt.Sprintf("%s extends %s; q_run_1.tla %q %v", filepath.Base(main), tlcModuleOf(t, c), module, err))
+		if !strings.HasPrefix(string(module), "---- MODULE q_run_1 ----\n\\* source: ") || filepath.Base(main) == "q_run_1.tla" {
+			return checker.Output{Code: 1, Text: "Error: the transpiled module is gone\n"}
+		}
+		if tlcCheckOf(t, c) == "q_inv == expected" {
+			return checker.Output{Text: tlcBad, Code: 12}
+		}
+		return checker.Output{Text: tlcOK}
+	}
+	s.runSearchForTest(t, *m, []string{"exhaustive"})
+	if len(runs) != 2 || s.results.ExitCode() != 0 {
+		t.Fatalf("TLC runs:\n%s\nrows: %+v", strings.Join(runs, "\n"), s.results.Rows)
+	}
+}
+
 // A failed transpile decides no check of its entry: each one is NORESULT, naming the module, and
 // the entry is not transpiled again for each check.
 func TestTranspileFailureNamesTheModule(t *testing.T) {

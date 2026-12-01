@@ -164,7 +164,9 @@ func (q *search) transpile(ctx context.Context, dir, file, module string) (strin
 func (q *search) runTLC(ctx context.Context, m *tlaModule, module string, c tlcCheck, timeout string) checker.Output {
 	m.mu.Lock()
 	m.runs++
-	name := fmt.Sprintf("q_run_%d", m.runs)
+	// A TLA+ module name may begin with a digit and a Quint module name may not, so no transpiled
+	// module in the directory has a wrapper's name.
+	name := fmt.Sprintf("%d_run", m.runs)
 	m.mu.Unlock()
 	meta := filepath.Join(m.dir, name)
 	wrapper := fmt.Sprintf("---- MODULE %s ----\nEXTENDS %s\n%s == %s\n====\n", name, module, c.op, c.expr)
