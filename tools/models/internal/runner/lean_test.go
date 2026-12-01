@@ -22,7 +22,7 @@ func leanFixture(t *testing.T) (Runner, selection.Model, *bytes.Buffer) {
 	t.Helper()
 	root := t.TempDir()
 	var stdout bytes.Buffer
-	r := Runner{Root: root, Stdout: &stdout, Stderr: io.Discard, InstallLake: func(context.Context, checker.Env) error { return nil }, Packages: func(context.Context, manifest.GoTest) (map[string][]string, error) { return nil, nil }}
+	r := Runner{Root: root, Stdout: &stdout, Stderr: io.Discard, InstallLean: func(context.Context, checker.Env, string) error { return nil }, Packages: func(context.Context, manifest.GoTest) (map[string][]string, error) { return nil, nil }}
 	for name, contents := range map[string]string{"lean/lean-toolchain": "leanprover/lean4:test\n", "lean/README.md": "", "lean/Proofs.lean": "theorem T1 : True := by\n  trivial\ntheorem T2 : True := by trivial\n", "scripts/axioms.sh": ""} {
 		file(t, root, name, contents)
 	}
@@ -233,6 +233,7 @@ func TestFuzzStageDecidesItsGoProperty(t *testing.T) {
 			t.Setenv("LEGION_TEST_PG_DSN", "test-dsn")
 			m.Depths["ci"] = manifest.Depth{Limit: "1m", Fuzz: "3s", Seeds: []string{"1", "42"}, Cases: "7"}
 			m.Inputs = []manifest.Input{{Use: "go-test-data", Depth: "ci", Path: "lean/input"}}
+			m.Faults = []manifest.Fault{{Name: "example-fault", Patch: "lean/fault.patch", Violates: "agrees"}}
 			file(t, r.Root, "lean/input", "")
 			cache := t.TempDir()
 			corpus := filepath.Join("fuzz", goPackage, "FuzzComparison")
@@ -269,7 +270,7 @@ func TestFuzzStageDecidesItsGoProperty(t *testing.T) {
 					return checker.Output{}
 				}
 			}
-			o := Options{Depth: "ci", Report: filepath.Join(r.Root, "report.jsonl")}
+			o := Options{Depth: "ci", EnforceLimit: true, Report: filepath.Join(r.Root, "report.jsonl")}
 			run(t, r, []selection.Model{m}, o, test.status)
 			want := [][]string{{"lake", "build"}, {"go", "list", "-tags", "integration,lean", "-f", "{{.ImportPath}}", "."}, {"go", "env", "GOCACHE"}, {"go", "test", "-tags", "integration,lean", "-json", "-count=1", "-run", pattern, "-fuzz", pattern, "-fuzztime", "3s", "-timeout=0", "."}}
 			if !slices.EqualFunc(calls, want, slices.Equal[[]string, string]) {

@@ -119,3 +119,13 @@ func TestModelsRetainStageAndDepthFields(t *testing.T) {
 		t.Fatalf("lost routing settings: %s", data)
 	}
 }
+
+func TestModelsRetainPerRunTimeouts(t *testing.T) {
+	f := newFixture(t)
+	f.prop(1)["timeout"], f.fault()["timeout"] = "10m", "7m"
+	m := f.load().Models()[0]
+	// The runner bounds each run by these, so the budget and the run agree only if they arrive.
+	if m.Properties[1].Timeout != "10m" || m.Faults[0].Timeout != "7m" {
+		t.Fatalf("lost per-run timeouts: %+v %+v", m.Properties[1], m.Faults[0])
+	}
+}

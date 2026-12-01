@@ -166,12 +166,10 @@ func TestFaultParallelismAccountsForRunningTLCWorkers(t *testing.T) {
 						}
 						return checker.Output{}
 					}
-					data, err := os.ReadFile(filepath.Join(c.Dir, "model.qnt"))
-					if err != nil {
-						t.Error(err)
-						return checker.Output{Code: 1}
+					if isTranspile(c) { // A transpile serves the runs of its tree; only checkers are gated.
+						return transpiledFrom(t, c)
 					}
-					if string(data) == "planted\n" {
+					if sourceOf(t, c) == "planted" {
 						mu.Lock()
 						active++
 						peak = max(peak, active)
@@ -181,12 +179,12 @@ func TestFaultParallelismAccountsForRunningTLCWorkers(t *testing.T) {
 						mu.Lock()
 						active--
 						mu.Unlock()
-						if c.Args[1] == "verify" {
+						if isTLC(c) {
 							return checker.Output{Text: tlcBad, Code: 1}
 						}
 						return checker.Output{Text: "[violation] Found an issue\n❌ mutex\n", Code: 1}
 					}
-					if c.Args[1] == "verify" {
+					if isTLC(c) {
 						return checker.Output{Text: tlcOK}
 					}
 					return checker.Output{Text: simOK}
@@ -206,7 +204,8 @@ func TestFaultParallelismAccountsForRunningTLCWorkers(t *testing.T) {
 	}
 }
 
-func TestConcurrentTLCFaultsGetDistinctApalacheEndpoints(t *testing.T) {
+// Only a transpile talks to an Apalache server; TLC runs on the transpiled file without one.
+func TestConcurrentFaultTranspilesGetDistinctApalacheEndpoints(t *testing.T) {
 	s, m := searchFixture(t)
 	s.options.Jobs = 2
 	m.Properties = append(m.Properties, manifest.Property{Name: "reached", Kind: "witness"})
@@ -238,32 +237,38 @@ func TestConcurrentTLCFaultsGetDistinctApalacheEndpoints(t *testing.T) {
 		}
 		port := ""
 		for _, arg := range c.Args {
-			if v, ok := strings.CutPrefix(arg, "--server-endpoint=localhost:"); ok {
-				port = v
+			if v, ok := strings.CutPrefix(arg, "--server-endpoint="); ok {
+				port = strings.TrimPrefix(v, "localhost:")
 			}
+		}
+		if isTLC(c) {
+			if port != "" {
+				t.Errorf("TLC run holds an Apalache endpoint: %v", c.Args)
+			}
+			switch source := tlcSourceOf(t, c); {
+			case strings.HasPrefix(tlcCheckOf(t, c), "q_noObservation0 =="):
+				witness = source
+				return checker.Output{Text: tlcWitness, Code: 1}
+			case source == "baseline":
+				return checker.Output{Text: tlcOK}
+			}
+			return checker.Output{Text: tlcBad, Code: 1}
 		}
 		if n, err := strconv.Atoi(port); err != nil || n <= 0 {
 			t.Error(c.Args)
 		}
-		data, err := os.ReadFile(filepath.Join(c.Dir, "model.qnt"))
-		if err != nil {
-			t.Error(err)
-		}
-		switch {
-		case slices.Contains(c.Args, "--observation=reached"):
-			witness = port
-			return checker.Output{Text: tlcWitness, Code: 1}
-		case string(data) == "baseline\n":
+		out := transpiledFrom(t, c)
+		if strings.Contains(out.Text, "source: baseline") {
 			hold = port
-			return checker.Output{Text: tlcOK}
+			return out
 		}
 		faultPorts <- port
 		<-both
-		return checker.Output{Text: tlcBad, Code: 1}
+		return out
 	}
 	s.runSearchForTest(t, *m, []string{"exhaustive"})
 	ports := <-done
-	if hold == "" || witness == "" || len(ports) != 2 || ports[0] == ports[1] || len(s.results.Rows) != 4 || s.results.ExitCode() != 0 {
+	if hold == "" || witness != "baseline" || len(ports) != 2 || ports[0] == ports[1] || len(s.results.Rows) != 4 || s.results.ExitCode() != 0 {
 		t.Fatalf("ports %v; rows %v", ports, s.results.Rows)
 	}
 }
@@ -296,6 +301,7 @@ func TestGoFaultsReuseExecutableOrKeepWarmBuildAndDoNotKeepEvents(t *testing.T) 
 	m.Stages = []string{"go-tests"}
 	m.Properties = []manifest.Property{{Name: "agrees", Kind: "hold", GoTest: "comparison"}}
 	m.GoTests = []manifest.GoTest{{Name: "comparison", Module: "lean", Package: ".", Run: "^TestComparison$", Fuzz: "FuzzComparison"}}
+	m.Depths["ci"] = manifest.Depth{Fuzz: "3s"}
 	m.Code = []string{"code/logic.go"}
 	file(t, r.Root, "lean/go.mod", "go 1.27.3\n")
 	for _, tc := range []struct{ name, target string }{{"go-only", "code/logic.go"}, {"lean-model", "lean/Proofs.lean"}} {

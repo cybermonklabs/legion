@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
@@ -32,18 +33,23 @@ func TestStageBoundPropertyAndFaultRunOnlyThere(t *testing.T) {
 				if c.Args[0] == "git" {
 					return checker.Capture(ctx, c)
 				}
-				actual := "simulate"
-				if c.Args[1] == "verify" {
-					actual = "exhaustive"
+				if isTranspile(c) {
+					return transpiledFrom(t, c)
+				}
+				actual, source := "simulate", ""
+				if isTLC(c) {
+					actual, source = "exhaustive", tlcSourceOf(t, c)
+				} else {
+					data, err := os.ReadFile(filepath.Join(c.Dir, "model.qnt"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					source = strings.TrimSpace(string(data))
 				}
 				if actual != stage {
 					t.Errorf("check ran in %s, want only %s", actual, stage)
 				}
-				data, err := os.ReadFile(filepath.Join(c.Dir, "model.qnt"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if string(data) == "fault\n" {
+				if source == "fault" {
 					if actual == "exhaustive" {
 						return checker.Output{Text: tlcBad, Code: 1}
 					}
@@ -78,10 +84,14 @@ func TestExhaustiveFaultRunsOnlyInExhaustive(t *testing.T) {
 		if c.Args[0] == "git" {
 			return checker.Capture(ctx, c)
 		}
-		commands = append(commands, c.Args[1])
-		if c.Args[1] == "verify" {
+		if isTranspile(c) {
+			return transpiledFrom(t, c)
+		}
+		if isTLC(c) {
+			commands = append(commands, "tlc")
 			return checker.Output{Text: tlcOK}
 		}
+		commands = append(commands, c.Args[1])
 		return checker.Output{Text: simOK}
 	}
 	s.runSearchForTest(t, *m, []string{"simulate", "exhaustive"})
@@ -91,7 +101,8 @@ func TestExhaustiveFaultRunsOnlyInExhaustive(t *testing.T) {
 			faultStages = append(faultStages, r.Stage)
 		}
 	}
-	if !slices.Equal(faultStages, []string{"exhaustive"}) || !slices.Equal(commands, []string{"run", "verify", "verify"}) {
+	// The baselines of the two stages run side by side; the fault's TLC run follows both.
+	if !slices.Equal(faultStages, []string{"exhaustive"}) || !slices.Equal(slices.Sorted(slices.Values(commands)), []string{"run", "tlc", "tlc"}) || commands[len(commands)-1] != "tlc" {
 		t.Fatalf("faults=%v commands=%v", faultStages, commands)
 	}
 }
@@ -107,7 +118,10 @@ func TestDeferredBaselineDoesNotDropSimulateOnlyFault(t *testing.T) {
 		if c.Args[0] == "git" {
 			return checker.Capture(ctx, c)
 		}
-		if c.Args[1] == "verify" {
+		if isTranspile(c) {
+			return transpiledFrom(t, c)
+		}
+		if isTLC(c) {
 			return checker.Output{Text: tlcOK}
 		}
 		return checker.Output{Text: "[violation] Found an issue (3ms).\n ❌ first\n", Code: 1}
@@ -130,7 +144,10 @@ func TestDeferredBaselineDoesNotDropSimulateOnlyFault(t *testing.T) {
 func TestSimulationNoResultIsNotDeferred(t *testing.T) {
 	s, m := searchFixture(t)
 	s.Capture = func(_ context.Context, c checker.Command) checker.Output {
-		if c.Args[1] == "verify" {
+		if isTranspile(c) {
+			return checker.Output{Text: transpiled}
+		}
+		if isTLC(c) {
 			return checker.Output{Text: tlcOK}
 		}
 		return checker.Output{Problem: "timed out", Code: -1}

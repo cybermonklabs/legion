@@ -114,6 +114,25 @@ func TestFaultEventsFollowPropertiesInManifestOrder(t *testing.T) {
 	}
 }
 
+func TestFaultStatusCountsTowardPropertyEnd(t *testing.T) {
+	for _, tc := range []struct{ status, end string }{{verdict.NotRun, ""}, {verdict.Fail, "fail"}} {
+		t.Run(tc.status, func(t *testing.T) {
+			r := fixture()
+			baseline := result("mutex", "exhaustive", verdict.Pass, nil)
+			fault := result("mutex", "exhaustive", tc.status, nil)
+			fault.Fault = "break-mutex"
+			r.Rows = []Row{baseline, fault}
+			want := []string{"run", "output", "output", "output"}
+			if tc.end != "" {
+				want = append(want, "output", tc.end)
+			}
+			if got := actions(propertyEvents(eventsFor(r), "mutex")); !slices.Equal(got, want) {
+				t.Fatalf("property actions = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 func TestPassingPackageOutputIsNotAFrame(t *testing.T) {
 	r := fixture()
 	duration := 2*time.Second + 12_345_590*time.Nanosecond
@@ -179,6 +198,44 @@ func TestPropertyNeedsAllRowsToPass(t *testing.T) {
 			}
 			if got := actions(propertyEvents(eventsFor(r), "proof")); !slices.Equal(got, want) {
 				t.Fatalf("%v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestSimulationPassNeedsItsScheduledTLCResult(t *testing.T) {
+	for _, tc := range []struct {
+		name, exhaustive, end string
+		awaiting              bool
+	}{
+		{name: "simulation alone", end: "pass"},
+		{name: "interrupted TLC", awaiting: true},
+		{name: "TLC without a result", exhaustive: verdict.NoResult, awaiting: true},
+		{name: "completed TLC", exhaustive: verdict.Pass, end: "pass", awaiting: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := fixture()
+			r.Models[0].Properties = r.Models[0].Properties[:1]
+			sim := result("mutex", "simulate", verdict.Pass, nil)
+			sim.AwaitingTLC = tc.awaiting
+			r.Rows = []Row{sim}
+			if tc.exhaustive != "" {
+				r.Rows = append(r.Rows, result("mutex", "exhaustive", tc.exhaustive, nil))
+			} else if tc.awaiting {
+				stop := result("", "selection", verdict.NoResult, nil)
+				stop.Verdict.Detail = "interrupted"
+				r.Rows = append(r.Rows, stop)
+				r.Interrupted = true
+			}
+			var end string
+			for _, e := range propertyEvents(eventsFor(r), "mutex") {
+				if e.Elapsed != nil {
+					end = e.Action
+				}
+			}
+			undecided := strings.Contains(r.Summary(), "`mutex`: not decided by this run.")
+			if end != tc.end || undecided != (tc.end == "") {
+				t.Errorf("end=%q (want %q), summary:\n%s", end, tc.end, r.Summary())
 			}
 		})
 	}

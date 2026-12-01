@@ -38,7 +38,7 @@ type searchOutput struct {
 
 func classifySearch(out checker.Output, tlc bool, samples ...json.Number) searchOutput {
 	text := manifest.NormalizeLines(out.Text)
-	result := searchOutput{Output: out, text: text, tlc: tlc, problem: quintProblem(out, text)}
+	result := searchOutput{Output: out, text: text, tlc: tlc, problem: quintProblem(out)}
 	var bound json.Number
 	if len(samples) > 0 {
 		bound = samples[0]
@@ -81,10 +81,17 @@ func (r searchOutput) property(prop manifest.Property, module string, deferAbsen
 	}
 	name := prop.Name
 	if prop.Kind == "witness" {
-		if (!r.tlc || r.invariant == "q_noObservation0") && namesProperty(observed, r.text, name) {
+		// One TLC run checks one negated observation, so its violation is the observation.
+		// A simulation says so in its own words, because it searches every witness at once.
+		reached := namesProperty(observed, r.text, name)
+		absent := namesProperty(notObserved, r.text, name)
+		if r.tlc {
+			reached, absent = r.invariant == "q_noObservation0", r.complete
+		}
+		if reached {
 			return Verdict{Status: Pass, Detail: "observed " + name}
 		}
-		if (!r.tlc || r.complete) && namesProperty(notObserved, r.text, name) {
+		if absent {
 			if deferAbsence {
 				return Verdict{}
 			}

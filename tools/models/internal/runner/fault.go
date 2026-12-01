@@ -31,9 +31,9 @@ func (s *session) runFaults(ctx context.Context, m manifest.Model, tasks faultTa
 	}
 	runCheckPool(ctx, s.options.Jobs, workers, len(ordered), func(ctx context.Context, i int) []report.Row {
 		return ordered[i](ctx)
-	}, func(_ int, rows []report.Row) {
+	}, unfinishedRows, func(_ int, rows []report.Row) {
 		for _, row := range rows {
-			s.results.Time(m.ID, row.Stage+" fault "+row.Fault, row.Bounds, row.Elapsed)
+			s.time(m.ID, row.Stage+" fault "+row.Fault, row.Bounds, row.Elapsed)
 			s.record(row)
 		}
 	})
@@ -60,8 +60,12 @@ func faultError(row report.Row, detail string) []report.Row {
 }
 
 func faultTreeError(ctx context.Context, row report.Row, err error) []report.Row {
+	if detail := limitDetail(ctx, ""); detail != "" {
+		row.Seed = ""
+		return faultError(row, detail)
+	}
 	if ctx.Err() != nil {
-		return faultError(row, limitDetail(ctx, "interrupted"))
+		return faultError(row, "interrupted")
 	}
 	return faultError(row, err.Error())
 }
@@ -91,28 +95,31 @@ func (s *session) quintFault(ctx context.Context, m manifest.Model, p manifest.P
 				if limitDetail(ctx, "") != "" {
 					break // Emit every unfinished stage below.
 				}
-				row := q.row(p.Name, "fault", verdict.Verdict{})
+				row := q.row(p.Name, "fault", f.Timeout, verdict.Verdict{})
 				row.Fault = f.Name
 				return faultTreeError(ctx, row, err)
 			}
-			defer os.RemoveAll(tree)
+			defer s.removeTree(tree)
 			break
 		}
 	}
 	follows := len(searches) == 2
 	var rows []report.Row
 	for _, q := range searches {
+		if interruptErr(ctx) != nil {
+			break
+		}
 		var row report.Row
 		switch {
 		case limitDetail(ctx, "") != "":
-			row = q.row(p.Name, "fault", noResult(limitDetail(ctx, "")))
+			row = q.row(p.Name, "fault", f.Timeout, noResult(limitDetail(ctx, "")))
 			row.Fault = f.Name
 		case q.unavailable() || q.base.Status == verdict.Pass:
-			row = q.one(ctx, tree, p, "fault", f.Name, !q.tlc() && f.Stage != "simulate")
+			row = q.one(ctx, tree, p, "fault", f, !q.tlc() && f.Stage != "simulate")
 		case !q.tlc() && follows && q.base.Status == verdict.Deferred:
 			continue
 		default:
-			row = q.row(p.Name, "fault", noResult(unpatched))
+			row = q.row(p.Name, "fault", f.Timeout, noResult(unpatched))
 			row.Fault = f.Name
 		}
 		if follows && !q.tlc() {
@@ -138,6 +145,9 @@ func (s *session) leanFault(ctx context.Context, m manifest.Model, p manifest.Pr
 	defer os.RemoveAll(tree)
 	dir := filepath.Join(tree, m.Dir)
 	out, build, _, env, err := s.leanBuild(ctx, m, dir)
+	if interruptErr(ctx) != nil {
+		return nil
+	}
 	if err != nil {
 		return faultError(row, err.Error())
 	}
@@ -153,8 +163,12 @@ func (s *session) leanFault(ctx context.Context, m manifest.Model, p manifest.Pr
 
 func (s *session) goFault(ctx context.Context, m manifest.Model, f manifest.Fault, test manifest.GoTest, exe, warm string, depth manifest.Depth, row report.Row) []report.Row {
 	row.Fault, row.Elapsed = f.Name, nil
-	if row.Verdict.Status != verdict.Pass || limitDetail(ctx, "") != "" {
-		return faultError(row, limitDetail(ctx, unpatched))
+	if detail := limitDetail(ctx, ""); detail != "" {
+		row.Seed = ""
+		return faultError(row, detail)
+	}
+	if row.Verdict.Status != verdict.Pass {
+		return faultError(row, unpatched)
 	}
 	patched, err := manifest.PatchPaths(filepath.Join(s.Root, f.Patch))
 	if err != nil {
@@ -181,11 +195,17 @@ func (s *session) goFault(ctx context.Context, m manifest.Model, f manifest.Faul
 	if rebuild {
 		var build verdict.BuildResult
 		buildOut, build, exe, _, err = s.leanBuild(ctx, m, filepath.Join(tree, m.Dir))
+		if interruptErr(ctx) != nil {
+			return nil
+		}
 		if err != nil {
 			return faultError(row, err.Error())
 		}
 		if build.Status != verdict.Pass {
 			row.Verdict, row.Elapsed = verdict.Verdict{Status: verdict.NoResult, Detail: cmp.Or(buildOut.Problem, "faulted Lean build did not pass"), Trace: build.Trace}, buildOut.Elapsed
+			if limitDetail(ctx, "") != "" {
+				row.Seed = ""
+			}
 			return []report.Row{row}
 		}
 	}

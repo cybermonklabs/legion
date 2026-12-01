@@ -19,7 +19,10 @@ func TestSimulateOnlyFaultIsJudgedBySimulatorAlone(t *testing.T) {
 		if c.Args[0] == "git" {
 			return checker.Capture(ctx, c)
 		}
-		if c.Args[1] == "verify" {
+		if isTranspile(c) {
+			return transpiledFrom(t, c)
+		}
+		if isTLC(c) {
 			return checker.Output{Text: tlcOK}
 		}
 		return checker.Output{Text: simOK}

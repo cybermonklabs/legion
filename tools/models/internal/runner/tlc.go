@@ -1,0 +1,199 @@
+package runner
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/sjawhar/legion/tools/models/internal/checker"
+	"github.com/sjawhar/legion/tools/models/internal/manifest"
+	"github.com/sjawhar/legion/tools/models/internal/verdict"
+)
+
+// The exhaustive stage transpiles each entry once and then runs TLC for each check on that one
+// TLA+ file, with a config of its own. Quint's own TLC backend works this way for its observation
+// rounds: one transpile, one config per run (quint/src/verify.ts:123-131 at v0.35.0). The transpile
+// is `quint compile --target=tlaplus`, which calls the same Apalache command with the same argument
+// as `quint verify --backend=tlc`, so it writes the same TLA+ bytes (quint/src/verify.ts:63-78,
+// quint/src/cliCommands.ts:901-922). `--invariant true` leaves quint's `q_inv` out of the module
+// (quint/src/cliHelpers.ts:143), which lets each run's wrapper module define the operator its
+// config names, as quint would have transpiled it.
+const (
+	tlcStackSize  = "-Xss515m" // quint/src/tlc.ts:25
+	tlaProperties = "INIT q_init\nNEXT q_step\n"
+)
+
+type tlaKey struct{ dir, file, module string }
+
+// tlaCache holds one transpiled module for each entry an exhaustive stage checks.
+type tlaCache struct {
+	mu      sync.Mutex
+	modules map[tlaKey]*tlaModule
+}
+
+// A session made outside a model run (as some tests make one) gets its cache on first use.
+var tlaCacheInit sync.Mutex
+
+func (s *session) transpiles() *tlaCache {
+	tlaCacheInit.Lock()
+	defer tlaCacheInit.Unlock()
+	if s.tla == nil {
+		s.tla = &tlaCache{}
+	}
+	return s.tla
+}
+
+type tlaModule struct {
+	once sync.Once
+	dir  string // Holds <module>.tla and the wrapper module of each run.
+	err  error
+
+	mu   sync.Mutex
+	runs int
+}
+
+// tlcCheck is the one operator a TLC run checks: the name its config gives TLC, and its body.
+type tlcCheck struct {
+	op, expr string
+	temporal bool
+}
+
+// check is one search run, as each stage states it.
+type check struct {
+	flags []string // Simulation flags for `quint run`.
+	tlc   tlcCheck
+}
+
+func tlcCheckFor(p manifest.Property) tlcCheck {
+	switch searchKind(p) {
+	case "witness":
+		return tlcCheck{op: "q_noObservation0", expr: "~" + p.Name}
+	case "temporal":
+		return tlcCheck{op: "q_temporalProps", expr: p.Name, temporal: true}
+	}
+	return tlcCheck{op: "q_inv", expr: p.Name}
+}
+
+// holdCheck is the combined run of every non-temporal hold, as quint's `--invariants` builds it.
+func holdCheck(props []manifest.Property) tlcCheck {
+	names := make([]string, 0, len(props))
+	for _, p := range props {
+		names = append(names, p.Name)
+	}
+	return tlcCheck{op: "q_inv", expr: strings.Join(names, " /\\ ")}
+}
+
+func (q *search) jar() string {
+	return filepath.Join(q.env["QUINT_HOME"], "apalache-dist-"+q.apalache, "apalache", "lib", "apalache.jar")
+}
+
+// transpiled returns the directory holding the TLA+ of one entry, transpiling it on first use.
+// The entry is keyed by its tree, so a fault's patched tree is transpiled on its own. The output of
+// the transpile goes to the one check that ran it, whose time includes it.
+func (s *session) transpiled(ctx context.Context, q *search, dir, file, module string) (*tlaModule, checker.Output, error) {
+	key, cache := tlaKey{dir, file, module}, s.transpiles()
+	cache.mu.Lock()
+	m, ok := cache.modules[key]
+	if !ok {
+		m = &tlaModule{}
+		if cache.modules == nil {
+			cache.modules = make(map[tlaKey]*tlaModule)
+		}
+		cache.modules[key] = m
+	}
+	cache.mu.Unlock()
+	var ran checker.Output
+	m.once.Do(func() { m.dir, ran, m.err = q.transpile(ctx, dir, file, module) })
+	return m, ran, m.err
+}
+
+// removeTree removes a scratch tree and the TLA+ transpiled from it. Every check on the tree has
+// ended by then, and a later tree that reuses the path must transpile its own text.
+func (s *session) removeTree(tree string) {
+	cache := s.transpiles()
+	cache.mu.Lock()
+	for key, m := range cache.modules {
+		if key.dir == tree || strings.HasPrefix(key.dir, tree+string(filepath.Separator)) {
+			delete(cache.modules, key)
+			if m.dir != "" {
+				os.RemoveAll(m.dir)
+			}
+		}
+	}
+	cache.mu.Unlock()
+	os.RemoveAll(tree)
+}
+
+func (q *search) transpile(ctx context.Context, dir, file, module string) (string, checker.Output, error) {
+	if ctx.Err() != nil {
+		return "", checker.Output{}, fmt.Errorf("%s", limitDetail(ctx, "interrupted"))
+	}
+	endpoint, release, err := tlcPorts.reserve(ctx)
+	if err != nil {
+		return "", checker.Output{}, err
+	}
+	defer release()
+	timeout, _ := time.ParseDuration(cmp.Or(q.bounds.Timeout, manifest.DefaultTLCTimeout))
+	args := []string{q.env["QUINT"], "compile", "--target=tlaplus", "--main", module,
+		"--invariant", "true", "--apalache-version", q.apalache, endpoint, "--verbosity=0", file}
+	out := q.session.capture(ctx, checker.Command{Args: args, Dir: dir, Env: q.env, Timeout: timeout, SplitStderr: true})
+	// Quint writes this notice to stdout at any verbosity, before the TLA+.
+	if tool := verdict.Fetched(out); tool != "" {
+		return "", out, fmt.Errorf("quint compile --target=tlaplus %s: Quint tried to fetch %s", module, tool)
+	}
+	if out.Problem != "" || out.Code != 0 || !strings.HasPrefix(out.Text, "----") {
+		detail := out.Problem
+		if detail == "" {
+			detail = manifest.OneLine(cmp.Or(strings.TrimSpace(out.Stderr), strings.TrimSpace(out.Text), "no TLA+ on stdout"))
+		}
+		return "", out, fmt.Errorf("quint compile --target=tlaplus %s: %s", module, detail)
+	}
+	target, err := os.MkdirTemp(q.work, "tla-")
+	if err != nil {
+		return "", out, err
+	}
+	return target, out, os.WriteFile(filepath.Join(target, module+".tla"), []byte(out.Text), 0o644)
+}
+
+// runTLC runs one check against an already transpiled entry.
+func (q *search) runTLC(ctx context.Context, m *tlaModule, module string, c tlcCheck, timeout string) checker.Output {
+	m.mu.Lock()
+	m.runs++
+	name := fmt.Sprintf("q_run_%d", m.runs)
+	m.mu.Unlock()
+	meta := filepath.Join(m.dir, name)
+	wrapper := fmt.Sprintf("---- MODULE %s ----\nEXTENDS %s\n%s == %s\n====\n", name, module, c.op, c.expr)
+	cfg := tlaProperties + "INVARIANT " + c.op + "\n"
+	if c.temporal {
+		cfg = tlaProperties + "PROPERTY " + c.op + "\n"
+	}
+	main, config := filepath.Join(m.dir, name+".tla"), filepath.Join(m.dir, name+".cfg")
+	defer func() { // TLC's states can be large; the output holds what the verdict reads.
+		os.RemoveAll(meta)
+		os.Remove(main)
+		os.Remove(config)
+	}()
+	err := os.Mkdir(meta, 0o755)
+	if err == nil {
+		err = os.WriteFile(main, []byte(wrapper), 0o644)
+	}
+	if err == nil {
+		err = os.WriteFile(config, []byte(cfg), 0o644)
+	}
+	if err != nil {
+		return checker.Output{Code: -1, Problem: manifest.OneLine(err.Error())}
+	}
+	limit, _ := time.ParseDuration(timeout)
+	// TLC reads <module>.cfg beside its main file, so the config is not an argument
+	// (quint/src/tlc.ts:139-152 runs the same command line).
+	args := []string{filepath.Join(q.env["JAVA_HOME"], "bin", "java"),
+		"-Xmx" + cmp.Or(q.bounds.Heap, "1G"), tlcStackSize, "-Djava.io.tmpdir=" + meta,
+		"-cp", q.jar(), "tlc2.TLC", "-deadlock", "-workers", cmp.Or(q.bounds.Workers.String(), "1"),
+		"-metadir", meta, main}
+	return q.session.captureSlots(ctx, checker.Command{Args: args, Dir: m.dir, Env: q.env, Timeout: limit}, q.workers)
+}

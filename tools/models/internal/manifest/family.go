@@ -53,14 +53,15 @@ func (v validator) family(in object, kind, field string, names set) error {
 		if !ok || strings.ContainsRune(text, 0) {
 			return v.error(fmt.Sprintf("%s.generate[%d]", field, i), "expected a string without NUL")
 		}
-		if i != 0 {
-			shardTokens += strings.Count(text, ShardToken)
-		}
+		shardTokens += strings.Count(text, ShardToken)
+	}
+	program := args[0].(string)
+	if strings.Contains(program, ShardToken) {
+		return v.error(field+".generate[0]", "{shard} is not allowed in the generator program")
 	}
 	if shardTokens != 1 {
 		return v.error(field+".generate", "expected exactly one {shard} in the generator arguments")
 	}
-	program := args[0].(string)
 	if GeneratorIsTool(v.root, program) {
 		v.recordPath(filepath.Join(v.root, generatorPins[program].path))
 		return nil

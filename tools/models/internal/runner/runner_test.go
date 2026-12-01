@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -160,9 +162,8 @@ func TestInterruptDuringGoScratchTreeSetup(t *testing.T) {
 				}
 				return
 			}
-			if len(rows) != 3 || rows[0].Verdict.Status != verdict.Pass || rows[1].Fault != f.Name ||
-				rows[1].Verdict.Status != verdict.NoResult || rows[1].Verdict.Detail != "interrupted" {
-				t.Fatalf("expected baseline PASS and interrupted fault before selection row: %v", rows)
+			if len(rows) != 2 || rows[0].Stage != "go-tests" || rows[0].Fault != "" || rows[0].Verdict.Status != verdict.Pass {
+				t.Fatalf("expected baseline PASS and only one interruption row: %v", rows)
 			}
 		})
 	}
@@ -202,6 +203,102 @@ func TestGoInputsRequireTheSelectedDepth(t *testing.T) {
 	if len(rows) != 1 || rows[0].Model != m.ID || rows[0].Property != "" || rows[0].Stage != "selection" ||
 		rows[0].Verdict.Status != verdict.NoResult || rows[0].Verdict.Detail != "model has no depth ci" || s.results.ExitCode() != 1 {
 		t.Fatalf("rows=%+v, status=%d", rows, s.results.ExitCode())
+	}
+}
+
+func TestStageSetupFailureSkipsFaultRows(t *testing.T) {
+	for _, stage := range []string{"tools", "setup"} {
+		t.Run(stage, func(t *testing.T) {
+			s, m, stdout := fixture(t)
+			m.Properties = []manifest.Property{{Name: "mutex", Kind: "hold"}}
+			m.Faults = []manifest.Fault{{Name: "break-mutex", Violates: "mutex"}}
+			m.Depths["ci"] = manifest.Depth{Exhaustive: &manifest.Search{}}
+			s.Tools = func(context.Context, string, bool, io.Writer) (map[string]string, error) {
+				return map[string]string{"QUINT": "/example/quint"}, nil
+			}
+			if stage == "tools" {
+				dir := t.TempDir()
+				if err := os.Chmod(dir, 0o770); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("MODELS_TOOLS_DIR", dir)
+				s.Tools = nil // Use the real permission check.
+			} else {
+				s.Root = filepath.Join(s.Root, "missing-checkout")
+			}
+			s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				t.Fatalf("checker started after %s failure: %v", stage, c.Args)
+				return checker.Output{}
+			}
+			models := []selection.Model{{Model: m, Stages: []string{"typecheck", "exhaustive"}}}
+			options := Options{
+				Depth: "ci", Report: filepath.Join(s.work, "report.jsonl"), Summary: filepath.Join(s.work, "summary.md"),
+			}
+			code, err := s.Run(t.Context(), models, options)
+			if code != 1 || err != nil || !strings.Contains(stdout.String(), "NORESULT fixture "+stage+":") || strings.Contains(stdout.String(), "break-mutex") {
+				t.Fatalf("exit=%d, error=%v, stdout:\n%s", code, err, stdout)
+			}
+			for _, path := range []string{options.Report, options.Summary} {
+				data, err := os.ReadFile(path)
+				if err != nil || !bytes.Contains(data, []byte("fixture")) || bytes.Contains(data, []byte("break-mutex")) {
+					t.Errorf("%s: %v\n%s", path, err, data)
+				}
+			}
+		})
+	}
+}
+
+func TestTemporalPropertiesWithoutExhaustive(t *testing.T) {
+	for _, tc := range []struct {
+		name, depth    string
+		stages         []string
+		status, detail string
+		exit           int
+	}{
+		{"simulate-stage", "ci", []string{"simulate"}, verdict.NotRun, "temporal properties require exhaustive", 3},
+		{"sim-depth", "sim", nil, verdict.NotRun, "temporal properties require exhaustive", 3},
+		{"exhaustive-selected", "ci", []string{"simulate", "exhaustive"}, verdict.Pass, "no violation of live found", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m := searchFixture(t)
+			stdout := s.Stdout.(*bytes.Buffer)
+			m.Properties = []manifest.Property{
+				{Name: "live", Kind: "hold", Temporal: true},
+				{Name: "filtered", Kind: "hold", Temporal: true},
+			}
+			options := selection.Options{
+				Models: []string{m.ID}, Properties: []string{"live"}, Depth: tc.depth, Stages: tc.stages, Jobs: 1,
+			}
+			if tc.depth == "sim" {
+				s.options.Seed, s.options.Samples = "1", 10
+				options.Seed, options.Samples = &s.options.Seed, &s.options.Samples
+			}
+			models, err := selection.Select(t.Context(), s.Root, []manifest.Model{*m}, options, nil, io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantVerify := slices.Contains(tc.stages, "exhaustive")
+			verified := false
+			s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				if wantVerify && isTranspile(c) {
+					return checker.Output{Text: transpiled}
+				}
+				if !wantVerify || verified || !isTLC(c) || tlcCheckOf(t, c) != "q_temporalProps == live" {
+					t.Fatalf("unexpected search: %v", c.Args)
+				}
+				verified = true
+				return checker.Output{Text: tlcOK}
+			}
+			s.options.Depth = tc.depth
+			s.model(t.Context(), models[0], nil)
+			rows := s.results.Rows
+			if verified != wantVerify || s.results.ExitCode() != tc.exit || len(rows) != 1 ||
+				rows[0].Model != m.ID || rows[0].Property != "live" || rows[0].Stage != "exhaustive" || rows[0].Fault != "" ||
+				rows[0].Verdict.Status != tc.status || rows[0].Verdict.Detail != tc.detail ||
+				(!wantVerify && rows[0].Backend != report.Pipeline) || stdout.String() != rows[0].Line()+"\n" {
+				t.Fatalf("verified=%t, exit=%d, rows=%+v, stdout:\n%s", verified, s.results.ExitCode(), rows, stdout)
+			}
+		})
 	}
 }
 
@@ -356,6 +453,96 @@ func TestGoTestsGetOnlyTheSeedsAndCasesFromTheDepth(t *testing.T) {
 				t.Fatal("kept Go events without a report")
 			}
 		})
+	}
+}
+
+// The simulate, exhaustive and go-tests stages run side by side. An interrupt during simulation
+// stops the TLC run and the Go test running beside it, records neither, starts nothing after it,
+// and leaves the model's one interrupted row after the check that had finished.
+func TestInterruptDuringSimulateStopsEveryStageAndStartsNothingAfterIt(t *testing.T) {
+	s, m := searchFixture(t)
+	t.Setenv("MODELS_JAVA", "1")
+	s.env["APALACHE_VERSION"] = "0.62.4"
+	m.Depths["deep"] = m.Depths["ci"]
+	m.Properties = append(m.Properties,
+		manifest.Property{Name: "expected", Kind: "violate"},
+		manifest.Property{Name: "agrees", Kind: "hold", GoTest: "comparison"},
+	)
+	m.Inputs = append(m.Inputs, manifest.Input{
+		Family: "approved", Path: "shard_{shard}.qnt", Shards: 2, Depth: "deep", Use: "tlc-main", Timeout: "1m",
+	})
+	s.Tools = func(context.Context, string, bool, io.Writer) (map[string]string, error) { return s.env, nil }
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var calls atomic.Int32
+	var interrupted atomic.Bool
+	tlcStarted, goStarted, holds := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var tlcOnce, goOnce sync.Once
+	blocked := func(ctx context.Context, started chan struct{}, once *sync.Once) checker.Output {
+		once.Do(func() { close(started) })
+		<-ctx.Done()
+		return checker.Output{Code: -1, Problem: "interrupted"}
+	}
+	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		calls.Add(1)
+		if interrupted.Load() {
+			t.Errorf("checker started after the interrupt: %v", c.Args)
+		}
+		switch {
+		case isTranspile(c):
+			return checker.Output{Text: transpiled}
+		case isTLC(c):
+			return blocked(ctx, tlcStarted, &tlcOnce)
+		case c.Args[0] == "go" && c.Args[1] == "list":
+			return checker.Output{Text: goPackage + "\n"}
+		case c.Args[0] == "go" && slices.Contains(c.Args, "-list"):
+			return checker.Output{Text: "TestComp\n"}
+		case c.Args[0] == "go":
+			return blocked(ctx, goStarted, &goOnce)
+		case c.Args[1] == "run" && slices.Contains(c.Args, "--invariants"):
+			defer close(holds)
+			return checker.Output{Text: simOK}
+		case c.Args[1] == "run" && slices.Contains(c.Args, "--invariant=expected"):
+			// The interrupt lands once the hold batch has finished and the other stages have started.
+			for _, started := range []chan struct{}{holds, tlcStarted, goStarted} {
+				select {
+				case <-started:
+				case <-time.After(10 * time.Second):
+					t.Error("the exhaustive and go-tests stages did not run beside simulation")
+				}
+			}
+			interrupted.Store(true)
+			cancel()
+			return checker.Output{Code: -1, Problem: "interrupted"}
+		}
+		t.Errorf("unexpected checker: %v", c.Args)
+		return checker.Output{}
+	}
+	path := filepath.Join(s.work, "report.jsonl")
+	model := selected(*m, "simulate", "exhaustive", "go-tests")
+	status, err := s.Run(ctx, []selection.Model{model}, Options{Depth: "deep", Report: path})
+	// The simulations, the transpile, TLC's combined hold run, and go list, go test -list and go test.
+	if status != 1 || err != nil || calls.Load() != 7 {
+		t.Fatalf("status=%d, calls=%d, err=%v", status, calls.Load(), err)
+	}
+	lines := func(text string) []string {
+		var rows []string
+		for line := range strings.SplitSeq(text, "\n") {
+			if strings.Contains(line, " [backend=") {
+				rows = append(rows, strings.SplitN(line, " [backend=", 2)[0])
+			}
+		}
+		return rows
+	}
+	var output strings.Builder
+	for _, e := range reportEvents(t, path) {
+		output.WriteString(e.Output)
+	}
+	want := []string{"PASS fixture mutex simulate: no violation of mutex found", "NORESULT fixture selection: interrupted"}
+	for _, text := range []string{s.Stdout.(*bytes.Buffer).String(), output.String()} {
+		if got := lines(text); !slices.Equal(got, want) {
+			t.Errorf("rows %q, want %q", got, want)
+		}
 	}
 }
 

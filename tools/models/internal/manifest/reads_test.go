@@ -231,6 +231,18 @@ func TestDerivedReadsUseNearestSafeDirectoryAndDropCoveredPaths(t *testing.T) {
 	}
 }
 
+// tlcRunCount groups the runs of tlcRuns by kind, which only this test needs.
+func tlcRunCount(config, depth object, props []property, faults []fault, stages []string) map[string]int {
+	counts := make(map[string]int, len(tlcKinds))
+	for _, k := range tlcKinds {
+		counts[k] = 0
+	}
+	for _, run := range tlcRuns(config, depth, props, faults, stages) {
+		counts[run.kind]++
+	}
+	return counts
+}
+
 func TestRunCountAndBudgetDependOnStagesAndEntry(t *testing.T) {
 	o := func(items fields) object {
 		t.Helper()

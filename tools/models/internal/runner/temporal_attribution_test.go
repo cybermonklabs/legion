@@ -2,8 +2,6 @@ package runner
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
@@ -34,12 +32,11 @@ func TestTemporalFaultRequiresItsEffectiveModuleAndExactProperty(t *testing.T) {
 				if c.Args[0] == "git" {
 					return checker.Capture(ctx, c)
 				}
-				data, err := os.ReadFile(filepath.Join(c.Dir, "model.qnt"))
-				if err != nil {
-					t.Fatal(err)
+				if isTranspile(c) {
+					return transpiledFrom(t, c)
 				}
 				calls++
-				if string(data) == "fault\n" {
+				if tlcSourceOf(t, c) == "fault" {
 					return checker.Output{Text: "Error: Invariant " + tc.invariant + " is violated.\n", Code: 1}
 				}
 				return checker.Output{Text: tlcOK}

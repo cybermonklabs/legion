@@ -23,6 +23,7 @@ const Pipeline = "pipeline schema 1"
 type Row struct {
 	Model, Property, Stage string
 	Verdict                verdict.Verdict
+	AwaitingTLC            bool // A simulation pass that needs an exhaustive result.
 	Backend, Bounds, Seed  string
 	Elapsed                *time.Duration
 	Fault, Family          string
@@ -41,7 +42,7 @@ func (r Row) Line() string {
 		subject += fmt.Sprintf(" family %s shard %d/%d", r.Family, r.Shard, r.Shards)
 	}
 	completed := "no"
-	if r.Verdict.Status == verdict.Pass || r.Verdict.Status == verdict.Fail || r.Verdict.Status == verdict.Deferred || r.Verdict.Searched {
+	if r.Verdict.Status == verdict.Pass || r.Verdict.Status == verdict.Fail || r.Verdict.Searched {
 		completed = "yes"
 	}
 	timing := r.measurements()
@@ -75,6 +76,7 @@ type Timing struct {
 type WallTime struct {
 	Elapsed      time.Duration
 	Depth, Limit string
+	OverLimit    bool
 }
 
 type Run struct {
@@ -125,7 +127,8 @@ func DecidingStages(p manifest.Property) []string {
 func decided(rows []Row, prop manifest.Property) bool {
 	stages := DecidingStages(prop)
 	return slices.ContainsFunc(rows, func(row Row) bool {
-		return row.Fault == "" && (row.Verdict.Status == verdict.Fail || (row.Verdict.Status == verdict.Pass && slices.Contains(stages, row.Stage)))
+		return row.Fault == "" && (row.Verdict.Status == verdict.Fail ||
+			(row.Verdict.Status == verdict.Pass && !row.AwaitingTLC && slices.Contains(stages, row.Stage)))
 	})
 }
 
@@ -187,7 +190,12 @@ func (r Run) events(yield func(event) bool) {
 		if !yield(pkg) {
 			return
 		}
+		var interrupted Row
 		for _, row := range modelRows {
+			if row.Stage == "selection" && row.Verdict.Status == verdict.NoResult && row.Verdict.Detail == "interrupted" {
+				interrupted = row
+				continue
+			}
 			if !rowEvents(pkg, row, yield) {
 				return
 			}
@@ -210,6 +218,7 @@ func (r Run) events(yield func(event) bool) {
 			hasPass := false
 			var elapsed time.Duration
 			for _, row := range testRows {
+				// Fault rows are printed later, but still count toward this property's end.
 				if row.Fault == "" && !rowEvents(test, row, yield) {
 					return
 				}
@@ -248,6 +257,9 @@ func (r Run) events(yield func(event) bool) {
 			if !yield(e) {
 				return
 			}
+		}
+		if interrupted.Stage != "" && !rowEvents(pkg, interrupted, yield) {
+			return
 		}
 		label, action := "ok  ", "pass"
 		if bad {
@@ -303,7 +315,11 @@ func (r Run) Summary() string {
 		if len(checks) > 0 || wall.Limit != "" {
 			fmt.Fprintf(&out, "- `%s`: %.1fs total checker time", model.ID, r.total(model.ID).Seconds())
 			if wall.Limit != "" {
-				fmt.Fprintf(&out, " (%.1fs wall time, %s limit %s)", wall.Elapsed.Seconds(), wall.Depth, wall.Limit)
+				fmt.Fprintf(&out, " (%.1fs wall time, %s limit %s", wall.Elapsed.Seconds(), wall.Depth, wall.Limit)
+				if wall.OverLimit {
+					fmt.Fprintf(&out, ", over the %s limit", wall.Depth)
+				}
+				out.WriteByte(')')
 			}
 			out.WriteString(".\n")
 			for _, check := range checks {

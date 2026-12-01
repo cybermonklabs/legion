@@ -14,10 +14,11 @@ type searchBatch struct {
 	rows         []report.Row
 	kind, limits string // limits replaces the stage's own in the batch's timing label.
 	elapsed      *time.Duration
+	settled      string // A check another stage decided, so this stage records no row for it.
 }
 
 func (q *search) holdBatch(ctx context.Context, tree string, props []manifest.Property, follows bool) searchBatch {
-	out, seed := q.run(ctx, tree, groupedFlags([]string{"--invariants"}, props), "hold")
+	out, seed := q.run(ctx, tree, check{flags: groupedFlags([]string{"--invariants"}, props), tlc: holdCheck(props)}, "hold", "")
 	verdicts := verdict.QuintHolds(out, props, q.tlc(), q.bounds.Samples)
 	batch := searchBatch{kind: "hold", elapsed: out.Elapsed, rows: make([]report.Row, 0, len(props))}
 	var unresolved verdict.Exploration
@@ -33,7 +34,7 @@ func (q *search) holdBatch(ctx context.Context, tree string, props []manifest.Pr
 			v = sampledMiss("simulation stopped at a violation")
 			v.Exploration = unresolved
 		}
-		row := q.row(p.Name, "hold", v)
+		row := q.row(p.Name, "hold", "", v)
 		row.Seed, row.Elapsed = seed, out.Elapsed
 		batch.rows = append(batch.rows, row)
 	}
@@ -42,7 +43,7 @@ func (q *search) holdBatch(ctx context.Context, tree string, props []manifest.Pr
 
 func (q *search) witnessBatch(ctx context.Context, tree string, props []manifest.Property) searchBatch {
 	q = q.forProperty(props[0])
-	out, seed := q.run(ctx, tree, groupedFlags([]string{"--no-invariant", "--witnesses"}, props), "witness")
+	out, seed := q.run(ctx, tree, check{flags: groupedFlags([]string{"--no-invariant", "--witnesses"}, props)}, "witness", "")
 	verdicts := verdict.QuintWitnesses(out, props, q.bounds.Samples)
 	batch := searchBatch{kind: "witness", elapsed: out.Elapsed, rows: make([]report.Row, 0, len(props))}
 	var unresolved verdict.Exploration
@@ -55,14 +56,23 @@ func (q *search) witnessBatch(ctx context.Context, tree string, props []manifest
 			v = sampledMiss("sampling found no deciding trace")
 			v.Exploration = unresolved
 		}
-		row := q.row(p.Name, "witness", v)
+		row := q.row(p.Name, "witness", "", v)
 		row.Seed, row.Elapsed = seed, out.Elapsed
 		batch.rows = append(batch.rows, row)
 	}
 	return batch
 }
 
-func (q *search) baseline(ctx context.Context, tree string, props []manifest.Property, follows bool) map[string]report.Row {
+// baseline runs a stage's unpatched checks. needs returns nil for a check this stage runs at once,
+// and otherwise a wait for what decides whether the stage still needs it; those checks start after
+// every other one.
+func (q *search) baseline(ctx context.Context, tree string, props []manifest.Property, follows bool, needs func(manifest.Property) func() bool) map[string]report.Row {
+	if interruptErr(ctx) != nil {
+		return nil
+	}
+	if needs == nil {
+		needs = func(manifest.Property) func() bool { return nil }
+	}
 	var holds, witnesses []manifest.Property
 	for _, p := range props {
 		switch {
@@ -87,19 +97,31 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 		tasks = append(tasks, func(ctx context.Context) searchBatch { return q.witnessBatch(ctx, tree, witnesses) })
 	}
 	one := func(ctx context.Context, p manifest.Property) searchBatch {
-		row := q.one(ctx, tree, p, searchKind(p), "", !q.tlc() && p.Kind != "hold")
+		row := q.one(ctx, tree, p, searchKind(p), manifest.Fault{}, !q.tlc() && p.Kind != "hold")
 		return searchBatch{rows: []report.Row{row}, kind: searchKind(p), elapsed: row.Elapsed}
 	}
+	var waiting []func(context.Context) searchBatch
 	for _, p := range props {
 		if groupedHolds && p.Kind == "hold" && !p.Temporal || groupedWitnesses && searchKind(p) == "witness" {
 			continue
 		}
+		if needed := needs(p); needed != nil {
+			waiting = append(waiting, func(ctx context.Context) searchBatch {
+				if !needed() {
+					return searchBatch{kind: searchKind(p), settled: p.Name}
+				}
+				return one(ctx, p)
+			})
+			continue
+		}
 		tasks = append(tasks, func(ctx context.Context) searchBatch { return one(ctx, p) })
 	}
+	tasks = append(tasks, waiting...)
 	rows := make(map[string]report.Row, len(props))
 	var faultRows []report.Row
+	settled := make(map[string]bool)
 	collect := func(_ int, batch searchBatch) {
-		q.results.Time(q.model.ID, q.stage, batch.kind+" "+cmp.Or(batch.limits, q.limits), batch.elapsed)
+		q.time(q.model.ID, q.stage, batch.kind+" "+cmp.Or(batch.limits, q.limits), batch.elapsed)
 		for _, row := range batch.rows {
 			if row.Fault != "" {
 				faultRows = append(faultRows, row)
@@ -107,17 +129,21 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 				rows[row.Property] = row
 			}
 		}
+		if batch.settled != "" {
+			settled[batch.settled] = true
+		}
 	}
 	workers := max(1, q.workers)
-	runCheckPool(ctx, q.options.Jobs, workers, len(tasks), func(ctx context.Context, i int) searchBatch { return tasks[i](ctx) }, collect)
+	unfinished := func(batch searchBatch) bool { return batch.settled == "" && unfinishedRows(batch.rows) }
+	runCheckPool(ctx, q.options.Jobs, workers, len(tasks), func(ctx context.Context, i int) searchBatch { return tasks[i](ctx) }, unfinished, collect)
 	// A combined violation can leave holds undecided; only these need a second wave.
 	var unresolved []manifest.Property
 	for _, p := range props {
-		if _, ok := rows[p.Name]; !ok {
+		if _, ok := rows[p.Name]; !ok && !settled[p.Name] {
 			unresolved = append(unresolved, p)
 		}
 	}
-	runCheckPool(ctx, q.options.Jobs, workers, len(unresolved), func(ctx context.Context, i int) searchBatch { return one(ctx, unresolved[i]) }, collect)
+	runCheckPool(ctx, q.options.Jobs, workers, len(unresolved), func(ctx context.Context, i int) searchBatch { return one(ctx, unresolved[i]) }, unfinished, collect)
 	for _, p := range props {
 		row, ok := rows[p.Name]
 		if !ok {
@@ -125,6 +151,8 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 		} // A plain interruption does not start queued checks.
 		if follows && p.ChecksStage("exhaustive") {
 			row = deferSample(row)
+			// A simulated pass of a hold, or of a check another entry decides, ends no property.
+			row.AwaitingTLC = row.Verdict.Status == verdict.Pass && (p.Kind == "hold" || q.backed == nil || !q.backed(p))
 		}
 		rows[p.Name] = row
 		q.record(row)

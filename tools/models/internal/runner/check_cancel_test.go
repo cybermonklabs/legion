@@ -33,36 +33,37 @@ func TestConcurrentChecksStopQueuedWorkOnInterruptAndDrainModelLimits(t *testing
 					both, done := make(chan struct{}), make(chan struct{})
 					var started atomic.Int32
 					s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+						if isTranspile(c) { // One transpile serves every TLC run of the entry.
+							return checker.Output{Text: transpiled}
+						}
 						if started.Add(1) == 2 {
 							close(both)
 						}
 						<-ctx.Done()
 						return checker.Output{Code: -1, Problem: limitDetail(ctx, "interrupted")}
 					}
+					var err error
 					go func() {
 						defer close(done)
 						if kind == "quint-test" {
-							if err := s.quintTest(ctx, *m, m.Depths["ci"]); err != nil {
-								t.Error(err)
-							}
+							err = s.quintTest(ctx, *m, m.Depths["ci"])
 							return
 						}
-						tasks := make(faultTasks)
-						if _, err := s.quintSearch(ctx, selected(*m, "exhaustive"), m.Depths["ci"], tasks); err != nil {
-							t.Error(err)
-						}
+						err = s.searchStages(ctx, selected(*m, "exhaustive"), m.Depths["ci"])
 					}()
 					<-both
-					want, detail := 2, "interrupted"
+					// An interrupt records none of the checks it cut short and stops the stage; the
+					// model records its one interrupted row. A model limit records each unfinished check.
+					want, detail, wantErr := 0, "", error(context.Canceled)
 					if limited {
-						want, detail = 4, "reached the ci limit of 5m"
+						want, detail, wantErr = 4, "reached the ci limit of 5m", nil
 						cancel(&modelLimit{"ci", "5m"})
 					} else {
 						cancel(context.Canceled)
 					}
 					<-done
-					if started.Load() != 2 || len(s.results.Rows) != want {
-						t.Fatalf("started=%d rows=%+v", started.Load(), s.results.Rows)
+					if started.Load() != 2 || len(s.results.Rows) != want || err != wantErr {
+						t.Fatalf("started=%d err=%v rows=%+v", started.Load(), err, s.results.Rows)
 					}
 					for i, row := range s.results.Rows {
 						if row.Verdict.Status != verdict.NoResult || !strings.Contains(row.Verdict.Detail, detail) {

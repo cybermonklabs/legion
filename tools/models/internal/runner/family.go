@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
@@ -38,6 +39,9 @@ func ParseRunNumber(explicit bool, value string) (uint64, error) {
 }
 
 func (s *session) families(ctx context.Context, m selection.Model, q *search) error {
+	if err := interruptErr(ctx); err != nil {
+		return err
+	}
 	if !m.RunsFamilies(s.options.Depth) {
 		return nil
 	}
@@ -55,9 +59,15 @@ func (s *session) families(ctx context.Context, m selection.Model, q *search) er
 		}
 	}
 	for _, in := range m.Inputs {
+		if err := interruptErr(ctx); err != nil {
+			return err
+		}
 		if in.Family != "" {
 			row, err := q.family(ctx, in, holds)
 			if err != nil {
+				return err
+			}
+			if err := interruptErr(ctx); err != nil {
 				return err
 			}
 			s.record(row)
@@ -84,7 +94,7 @@ func (q *search) family(ctx context.Context, in manifest.Input, holds []manifest
 	var generate checker.Output
 	defer func() {
 		row.Elapsed = checker.Elapsed(generate, checker.Output{Elapsed: row.Elapsed})
-		q.results.Time(q.model.ID, fmt.Sprintf("exhaustive family %s shard %d/%d", in.Family, shard, in.Shards), row.Bounds, row.Elapsed)
+		q.time(q.model.ID, fmt.Sprintf("exhaustive family %s shard %d/%d", in.Family, shard, in.Shards), row.Bounds, row.Elapsed)
 	}()
 	fail := func(err error) (report.Row, error) {
 		row.Verdict = noResult(limitDetail(ctx, manifest.OneLine(err.Error())))
@@ -93,8 +103,10 @@ func (q *search) family(ctx context.Context, in manifest.Input, holds []manifest
 	paths := []string{path}
 	args := slices.Clone(in.Generate)
 	repoProgram := len(args) != 0 && !manifest.GeneratorIsTool(q.Root, args[0])
-	for i, arg := range args {
-		args[i] = strings.ReplaceAll(arg, manifest.ShardToken, shardText)
+	for i := range args {
+		if i != 0 {
+			args[i] = strings.ReplaceAll(args[i], manifest.ShardToken, shardText)
+		}
 		// The generator's literal file arguments can live outside the model directory.
 		if (i != 0 || repoProgram) && manifest.RelativePath(args[i]) && manifest.RegularFile(filepath.Join(q.Root, args[i])) {
 			paths = append(paths, args[i])
@@ -102,17 +114,27 @@ func (q *search) family(ctx context.Context, in manifest.Input, holds []manifest
 	}
 	tree, err := q.tree(ctx, q.model, treeOptions{extra: paths})
 	if err != nil {
-		if ctx.Err() != nil && limitDetail(ctx, "") == "" {
-			return row, ctx.Err()
+		if interrupted := interruptErr(ctx); interrupted != nil {
+			return row, interrupted
 		}
 		return fail(err)
 	}
-	defer os.RemoveAll(tree)
+	defer q.removeTree(tree)
 	root, err := os.OpenRoot(tree)
 	if err != nil {
 		return fail(err)
 	}
 	defer root.Close()
+	limit, _ := time.ParseDuration(in.Timeout) // The manifest validates the duration.
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	defer func() {
+		if detail := limitDetail(ctx, ""); detail != "" {
+			row.Verdict = noResult(detail)
+		} else if ctx.Err() == context.DeadlineExceeded {
+			row.Verdict = noResult("family timed out after " + in.Timeout)
+		}
+	}()
 	if len(args) != 0 {
 		// A generator must create this shard, even if the copy contains a committed one.
 		if info, err := root.Lstat(path); err == nil && !info.IsDir() {
@@ -123,7 +145,10 @@ func (q *search) family(ctx context.Context, in manifest.Input, holds []manifest
 		if repoProgram {
 			args[0] = filepath.Join(tree, args[0])
 		}
-		generate = q.session.capture(ctx, checker.Command{Args: args, Dir: tree, Env: q.env})
+		generate = q.session.capture(ctx, checker.Command{Args: args, Dir: tree, Env: q.env, Timeout: limit})
+		if err := ctx.Err(); err != nil {
+			return fail(err)
+		}
 		if generate.Incomplete() || generate.Code != 0 {
 			row.Verdict = verdict.Unavailable(generate, fmt.Sprintf("generator failed (exit %d)", generate.Code))
 			return row, nil
@@ -137,9 +162,12 @@ func (q *search) family(ctx context.Context, in manifest.Input, holds []manifest
 	if err := manifest.CheckShardModule(main, module, holds); err != nil {
 		return fail(err)
 	}
-	flags := groupedFlags([]string{"--invariants"}, holds)
-	// An omitted --main makes Quint use the shard file's module name.
-	out, _ := q.capture(ctx, tree, main, "", flags, in.Timeout)
+	if err := ctx.Err(); err != nil {
+		return fail(err)
+	}
+	c := check{flags: groupedFlags([]string{"--invariants"}, holds), tlc: holdCheck(holds)}
+	// A shard's own module is the main module of its one run.
+	out, _ := q.capture(ctx, tree, main, module, c, in.Timeout)
 	row.Verdict, row.Elapsed = verdict.FamilyHolds(out, holds), out.Elapsed
 	return row, nil
 }

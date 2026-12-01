@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"iter"
 	"math/big"
 	"os"
@@ -35,6 +36,9 @@ var (
 var theorem = regexp.MustCompile(`(?m)^\s*(?:private\s+)?theorem\s+([^\s\[({:]+)`)
 var quintComments = regexp.MustCompile(`//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"`)
 var quintTokens = regexp.MustCompile(Ident + `(?:::` + Ident + `)*|[{}]`)
+
+// quintImport finds the file of each Quint import or export, outside comments: `... from "./file"`.
+var quintImport = regexp.MustCompile(`//[^\n]*|/\*[\s\S]*?\*/|\bfrom\s+"([^"]+)"`)
 
 func IsIdent(s string) bool { return identPattern.matches(s) }
 
@@ -357,6 +361,11 @@ func (v validator) model(ctx context.Context, m object) error {
 	if err := v.inputs(m, &facts); err != nil {
 		return err
 	}
+	if kind == "quint" {
+		if err := v.quintImports(m, dir); err != nil {
+			return err
+		}
+	}
 	return v.budget(m.obj("depths").obj("deep"), &facts)
 }
 
@@ -501,11 +510,11 @@ func (v validator) goTests(m object, kind string) (set, int, error) {
 }
 
 type property struct {
-	name, kind, stage string
-	temporal, goTest  bool
-	depths            []string
+	name, kind, stage, timeout string
+	temporal, goTest           bool
+	depths                     []string
 }
-type fault struct{ name, violates, stage string }
+type fault struct{ name, violates, stage, timeout string }
 
 func (p property) routing() Property {
 	goTest := ""
@@ -525,7 +534,7 @@ func (v validator) properties(m object, kind string, defs map[string]string, goN
 	var temporal []string
 	for i, item := range items {
 		field := fmt.Sprintf("properties[%d]", i)
-		p, err := v.fields(item, field, "name kind", "go_test theorem temporal stage depths")
+		p, err := v.fields(item, field, "name kind", "go_test theorem temporal stage depths timeout")
 		if err != nil {
 			return nil, nil, err
 		}
@@ -608,6 +617,20 @@ func (v validator) properties(m object, kind string, defs map[string]string, goN
 				temporal = append(temporal, field+".temporal")
 			}
 		}
+		if p.has("timeout") {
+			switch {
+			case prop.goTest || kind != "quint":
+				return nil, nil, v.error(field+".timeout", "a Go or Lean property has no TLC run")
+			case prop.stage == "simulate":
+				return nil, nil, v.error(field+".timeout", "a property checked only in simulate has no TLC run")
+			case prop.kind == "hold" && !prop.temporal:
+				return nil, nil, v.error(field+".timeout", "the hold properties share one run, whose bound is depths.<depth>.exhaustive.timeouts.hold")
+			}
+			prop.timeout = p.text("timeout")
+			if duration(prop.timeout) <= 0 {
+				return nil, nil, v.error(field+".timeout", "expected a positive Go duration")
+			}
+		}
 		props = append(props, prop)
 	}
 	if len(props) == 0 {
@@ -635,7 +658,7 @@ func (v validator) faults(ctx context.Context, m object, props []property) ([]fa
 	var faults []fault
 	for i, item := range items {
 		field := fmt.Sprintf("faults[%d]", i)
-		f, err := v.fields(item, field, "name patch violates", "stage")
+		f, err := v.fields(item, field, "name patch violates", "stage timeout")
 		if err != nil {
 			return nil, nil, err
 		}
@@ -669,6 +692,14 @@ func (v validator) faults(ctx context.Context, m object, props []property) ([]fa
 				return nil, nil, v.error(field+".stage", name+" is checked only in the "+bound+" stage, and a fault runs only in a stage that checks its property")
 			}
 		}
+		if f.has("timeout") {
+			if m.text("kind") != "quint" || p.goTest || p.stage == "simulate" || f.text("stage") == "simulate" {
+				return nil, nil, v.error(field+".timeout", "this fault has no TLC run")
+			}
+			if duration(f.text("timeout")) <= 0 {
+				return nil, nil, v.error(field+".timeout", "expected a positive Go duration")
+			}
+		}
 		if tlcOnly[name] {
 			fields = append(fields, field+".violates")
 		}
@@ -688,7 +719,7 @@ func (v validator) faults(ctx context.Context, m object, props []property) ([]fa
 		if err := v.checkPatch(ctx, path); err != nil {
 			return nil, nil, v.error(field+".patch", err.Error())
 		}
-		faults = append(faults, fault{name: f.text("name"), violates: name, stage: f.text("stage")})
+		faults = append(faults, fault{name: f.text("name"), violates: name, stage: f.text("stage"), timeout: f.text("timeout")})
 	}
 	return faults, fields, nil
 }
@@ -746,6 +777,79 @@ func (v validator) inputs(m object, facts *modelFacts) error {
 		if !slices.Contains([]string{"ci", "deep"}, in.text("depth")) {
 			return v.error(field+".depth", "expected ci or deep")
 		}
+	}
+	return nil
+}
+
+// OutsideImport is a Quint import of a file outside a model's directory: the importing file, the
+// import as written, and the imported file, both relative to the repository root.
+type OutsideImport struct{ From, Spec, Path string }
+
+// QuintImportsOutside lists each Quint file outside dir that a Quint file under dir imports, and
+// each file those import in turn, in the order found. A file it cannot read imports nothing.
+func QuintImportsOutside(root, dir string) ([]OutsideImport, error) {
+	var files []string
+	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err == nil && entry.Type().IsRegular() && strings.HasSuffix(path, ".qnt") {
+			files = append(files, path)
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	var imports []OutsideImport
+	seen := make(set)
+	for len(files) > 0 {
+		file := files[0]
+		files = files[1:]
+		if seen[file] {
+			continue
+		}
+		seen[file] = true
+		source, err := ReadSource(file)
+		if err != nil {
+			continue
+		}
+		for _, match := range quintImport.FindAllStringSubmatch(string(source), -1) {
+			if match[1] == "" {
+				continue // A comment.
+			}
+			target := filepath.Join(filepath.Dir(file), match[1])
+			if !strings.HasSuffix(target, ".qnt") {
+				target += ".qnt"
+			}
+			if Within(dir, target) {
+				continue
+			}
+			from, _ := filepath.Rel(root, file)
+			rel, _ := filepath.Rel(root, target)
+			imports = append(imports, OutsideImport{From: from, Spec: match[1], Path: rel})
+			files = append(files, target)
+		}
+	}
+	return imports, nil
+}
+
+// quintImports refuses a Quint import from outside the model's directory that no inputs entry
+// names, since a check's scratch tree holds the directory and those files alone.
+func (v validator) quintImports(m object, dir string) error {
+	declared := make(set)
+	inputs, _ := m.get("inputs").([]any)
+	for _, item := range inputs {
+		if in, ok := item.(object); ok && !in.has("family") && in.text("use") != "tlc-main" {
+			declared[filepath.Clean(in.text("path"))] = true
+		}
+	}
+	imports, err := QuintImportsOutside(v.root, dir)
+	if err != nil {
+		return v.error("dir", err.Error())
+	}
+	for _, imp := range imports {
+		if !declared[imp.Path] {
+			return v.error("inputs", fmt.Sprintf("%s imports %q from outside the model directory, and no inputs entry names %s", imp.From, imp.Spec, imp.Path))
+		}
+		v.recordPath(filepath.Join(v.root, imp.Path))
 	}
 	return nil
 }

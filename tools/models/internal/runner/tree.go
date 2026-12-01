@@ -47,6 +47,17 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 		return "", context.Cause(ctx)
 	}
 	paths := append([]string{model.Dir}, opts.extra...)
+	if model.Kind == "quint" {
+		// Each Quint file the model imports from outside its directory, which validation requires
+		// an inputs entry to name, goes into every stage's tree.
+		imports, err := manifest.QuintImportsOutside(s.Root, filepath.Join(s.Root, model.Dir))
+		if err != nil {
+			return "", err
+		}
+		for _, imp := range imports {
+			paths = append(paths, imp.Path)
+		}
+	}
 	copyCode := opts.lean || opts.test != nil
 	for path := range opts.patched {
 		paths = append(paths, path)
@@ -70,6 +81,9 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 			return "", err
 		}
 		for dir, embeds := range packages {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
 			entries, err := os.ReadDir(filepath.Join(s.Root, dir))
 			if err != nil {
 				return "", err
@@ -87,6 +101,9 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 		if model.Kind == "quint" {
 			paths = append(paths, manifest.ToolRows)
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
 	tree, err := os.MkdirTemp(s.work, "tree-")
 	if err != nil {
@@ -119,6 +136,9 @@ func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeO
 			return err
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if opts.fault != "" {
 		out := s.capture(ctx, checker.Command{Args: []string{"git", "apply", "-p1", filepath.Join(s.Root, opts.fault)}, Dir: tree, Env: s.env})
 		if out.Problem != "" {
@@ -128,7 +148,7 @@ func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeO
 			return fmt.Errorf("patch did not apply in the copy: %s", manifest.OneLine(out.Text))
 		}
 	}
-	return nil
+	return ctx.Err()
 }
 
 func copyPaths(ctx context.Context, source, target string, paths []string) error {
@@ -146,6 +166,9 @@ func copyPaths(ctx context.Context, source, target string, paths []string) error
 	defer root.Close()
 	var directories []string
 	for _, p := range paths {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if slices.ContainsFunc(directories, func(dir string) bool { return manifest.Within(dir, p) }) {
 			continue
 		}
@@ -185,6 +208,9 @@ func copyPath(ctx context.Context, root *os.Root, source, target string, info fs
 		}
 		parents = append(parents, info)
 		for _, entry := range entries {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			name := entry.Name()
 			if !verbatim && (name == ".git" || name == ".jj" || name == "__pycache__" || name == ".lake") {
 				continue

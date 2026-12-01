@@ -26,6 +26,12 @@ func TestDepthFilterOmitsPropertyItsFaultAndMissingResult(t *testing.T) {
 		if strings.Contains(strings.Join(c.Args, " "), "ciOnly") {
 			t.Fatal(c.Args)
 		}
+		if isTranspile(c) {
+			return checker.Output{Text: transpiled}
+		}
+		if isTLC(c) && strings.Contains(tlcCheckOf(t, c), "ciOnly") {
+			t.Error(tlcCheckOf(t, c))
+		}
 		return checker.Output{Text: tlcOK}
 	}
 	s.model(t.Context(), models[0], nil)
