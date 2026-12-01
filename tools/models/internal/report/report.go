@@ -23,6 +23,7 @@ const Pipeline = "pipeline schema 1"
 type Row struct {
 	Model, Property, Stage string
 	Verdict                verdict.Verdict
+	AwaitingTLC            bool // A simulation pass that needs an exhaustive result.
 	Backend, Bounds, Seed  string
 	Elapsed                *time.Duration
 	Fault, Family          string
@@ -75,6 +76,7 @@ type Timing struct {
 type WallTime struct {
 	Elapsed      time.Duration
 	Depth, Limit string
+	OverLimit    bool
 }
 
 type Run struct {
@@ -125,7 +127,8 @@ func DecidingStages(p manifest.Property) []string {
 func decided(rows []Row, prop manifest.Property) bool {
 	stages := DecidingStages(prop)
 	return slices.ContainsFunc(rows, func(row Row) bool {
-		return row.Fault == "" && (row.Verdict.Status == verdict.Fail || (row.Verdict.Status == verdict.Pass && slices.Contains(stages, row.Stage)))
+		return row.Fault == "" && (row.Verdict.Status == verdict.Fail ||
+			(row.Verdict.Status == verdict.Pass && !row.AwaitingTLC && slices.Contains(stages, row.Stage)))
 	})
 }
 
@@ -312,7 +315,11 @@ func (r Run) Summary() string {
 		if len(checks) > 0 || wall.Limit != "" {
 			fmt.Fprintf(&out, "- `%s`: %.1fs total checker time", model.ID, r.total(model.ID).Seconds())
 			if wall.Limit != "" {
-				fmt.Fprintf(&out, " (%.1fs wall time, %s limit %s)", wall.Elapsed.Seconds(), wall.Depth, wall.Limit)
+				fmt.Fprintf(&out, " (%.1fs wall time, %s limit %s", wall.Elapsed.Seconds(), wall.Depth, wall.Limit)
+				if wall.OverLimit {
+					fmt.Fprintf(&out, ", over the %s limit", wall.Depth)
+				}
+				out.WriteByte(')')
 			}
 			out.WriteString(".\n")
 			for _, check := range checks {

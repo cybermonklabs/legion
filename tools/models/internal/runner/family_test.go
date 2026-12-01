@@ -229,6 +229,42 @@ func TestFamilyModelLimitAndInterrupt(t *testing.T) {
 	}
 }
 
+func TestFamilyReportsModelDeadlineInsteadOfFamilyTimeout(t *testing.T) {
+	s, m := searchFixture(t)
+	s.options.Depth = "deep"
+	m.Inputs = []manifest.Input{{
+		Family: "approved", Path: "shard_{shard}.qnt", Shards: 2,
+		Depth: "deep", Use: "tlc-main", Timeout: "1m",
+	}}
+	file(t, s.Root, "shard_0.qnt", "module shard_0 { invariant mutex = true }\n")
+	cause := &modelLimit{"deep", "1s"}
+	ctx, cancel := context.WithDeadlineCause(t.Context(), time.Now().Add(time.Second), cause)
+	defer cancel()
+	called := false
+	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		called = true
+		if !isTranspile(c) && !isTLC(c) {
+			t.Fatalf("unexpected checker: %v", c.Args)
+		}
+		if _, ok := ctx.Deadline(); !ok {
+			t.Fatal("family checker did not receive a deadline")
+		}
+		<-ctx.Done()
+		if ctx.Err() != context.DeadlineExceeded || context.Cause(ctx) != cause {
+			t.Fatalf("family context: error = %v, cause = %v", ctx.Err(), context.Cause(ctx))
+		}
+		return checker.Output{Code: -1, Problem: ctx.Err().Error()}
+	}
+	err := s.families(ctx, selected(*m, "exhaustive"), nil)
+	rows := s.results.Rows
+	if err != nil || !called || len(rows) != 1 {
+		t.Fatalf("error = %v, TLC called = %t, rows = %v", err, called, rows)
+	}
+	if row := rows[0]; row.Verdict.Status != verdict.NoResult || row.Verdict.Detail != cause.Error() {
+		t.Fatalf("want NORESULT for %q, got %s", cause, row.Line())
+	}
+}
+
 func TestFamilyDoesNotRunOrInstallJavaWithoutSelectedHold(t *testing.T) {
 	t.Setenv("MODELS_JAVA", "1")
 	for _, p := range []manifest.Property{

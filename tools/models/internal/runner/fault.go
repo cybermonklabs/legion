@@ -60,8 +60,12 @@ func faultError(row report.Row, detail string) []report.Row {
 }
 
 func faultTreeError(ctx context.Context, row report.Row, err error) []report.Row {
+	if detail := limitDetail(ctx, ""); detail != "" {
+		row.Seed = ""
+		return faultError(row, detail)
+	}
 	if ctx.Err() != nil {
-		return faultError(row, limitDetail(ctx, "interrupted"))
+		return faultError(row, "interrupted")
 	}
 	return faultError(row, err.Error())
 }
@@ -159,8 +163,12 @@ func (s *session) leanFault(ctx context.Context, m manifest.Model, p manifest.Pr
 
 func (s *session) goFault(ctx context.Context, m manifest.Model, f manifest.Fault, test manifest.GoTest, exe, warm string, depth manifest.Depth, row report.Row) []report.Row {
 	row.Fault, row.Elapsed = f.Name, nil
-	if row.Verdict.Status != verdict.Pass || limitDetail(ctx, "") != "" {
-		return faultError(row, limitDetail(ctx, unpatched))
+	if detail := limitDetail(ctx, ""); detail != "" {
+		row.Seed = ""
+		return faultError(row, detail)
+	}
+	if row.Verdict.Status != verdict.Pass {
+		return faultError(row, unpatched)
 	}
 	patched, err := manifest.PatchPaths(filepath.Join(s.Root, f.Patch))
 	if err != nil {
@@ -195,6 +203,9 @@ func (s *session) goFault(ctx context.Context, m manifest.Model, f manifest.Faul
 		}
 		if build.Status != verdict.Pass {
 			row.Verdict, row.Elapsed = verdict.Verdict{Status: verdict.NoResult, Detail: cmp.Or(buildOut.Problem, "faulted Lean build did not pass"), Trace: build.Trace}, buildOut.Elapsed
+			if limitDetail(ctx, "") != "" {
+				row.Seed = ""
+			}
 			return []report.Row{row}
 		}
 	}

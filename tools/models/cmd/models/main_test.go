@@ -350,6 +350,39 @@ func TestRunExitBecomesProcessStatus(t *testing.T) {
 	t.Fatal(stdout.String())
 }
 
+func TestRunEnforceLimit(t *testing.T) {
+	root := runRepo(t, strings.Replace(lockCatalog, `"limit":"1m"`, `"limit":"50ms"`, 1))
+	dir := t.TempDir()
+	t.Setenv("MODELS_TOOLS_DIR", dir)
+	const install = `printf 'QUINT=%s/quint\nQUINT_VERSION=1\nQUINT_HOME=%s\nQUINT_EVALUATOR_VERSION=2\n' "$1" "$1"`
+	if err := os.WriteFile(filepath.Join(root, ".github/actions/install-model-tools/install.sh"), []byte(install), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const quint = "#!/bin/sh\nsleep 0.2\nprintf '[ok] No violation found (200ms).\\nChecked invariants: mutex\\n'\n"
+	if err := os.WriteFile(filepath.Join(dir, "quint"), []byte(quint), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		flags  []string
+		status int
+		row    string
+		wall   string
+	}{
+		{"report only", nil, 0, "PASS lock mutex simulate:", "wall time, ci limit 50ms, over the ci limit)."},
+		{"enforce", []string{"--enforce-limit"}, 1, "NORESULT lock mutex simulate: reached the ci limit of 50ms", "wall time, ci limit 50ms)."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"run", "lock", "--depth", "ci", "--stage", "simulate"}, tc.flags...)
+			var stdout, stderr bytes.Buffer
+			if code := execute(root, args, &stdout, &stderr); code != tc.status || stderr.Len() != 0 ||
+				!strings.Contains(stdout.String(), tc.row) || !strings.Contains(stdout.String(), tc.wall) {
+				t.Fatalf("%v = (%d, %q, %q)", args, code, &stdout, &stderr)
+			}
+		})
+	}
+}
+
 func TestDeepFamilyNeedsRunNumberBeforeStartingTools(t *testing.T) {
 	catalog := strings.Replace(lockCatalog, `"inputs":[]`, `"inputs":[{"family":"approved","path":"shards/approved_{shard}.qnt","shards":16,"depth":"deep","use":"tlc-main","timeout":"75m"}]`, 1)
 	root := runRepo(t, catalog)
@@ -371,13 +404,13 @@ func TestDeepFamilyNeedsRunNumberBeforeStartingTools(t *testing.T) {
 
 func TestChangedSinceSelectsFamilyInputs(t *testing.T) {
 	catalog := strings.Replace(lockCatalog, `"inputs":[]`, `"inputs":[{"family":"approved","path":"shards/sub/approved_{shard}.qnt","shards":16,
-		"depth":"deep","use":"tlc-main","timeout":"75m","generate":["generate","data/source.txt","{shard}","unrelated.txt"]},
+		"depth":"deep","use":"tlc-main","timeout":"75m","generate":["generate","data/source.txt","data/{shard}.json","unrelated.txt"]},
 		{"family":"root","path":"approved_{shard}.qnt","shards":16,"depth":"deep","use":"tlc-main","timeout":"75m"}]`, 1)
 	root := runRepo(t, catalog)
 	if err := os.Mkdir(filepath.Join(root, "data"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"generate", "data/source.txt"} {
+	for _, path := range []string{"generate", "data/source.txt", "data/3.json", "data/16.json"} {
 		if err := os.WriteFile(filepath.Join(root, path), nil, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -390,7 +423,18 @@ func TestChangedSinceSelectsFamilyInputs(t *testing.T) {
 	for _, tc := range []struct {
 		path string
 		want int
-	}{{"shards/sub/approved_3.qnt", 1}, {"generate", 1}, {"data/source.txt", 1}, {"shards/elsewhere.qnt", 0}, {"unrelated.txt", 0}} {
+	}{
+		{"shards/sub/approved_3.qnt", 1},
+		{"shards/sub/other.qnt", 1},
+		{"approved_3.qnt", 1},
+		{"approved_16.qnt", 0},
+		{"generate", 1},
+		{"data/source.txt", 1},
+		{"data/3.json", 1},
+		{"data/16.json", 0},
+		{"shards/elsewhere.qnt", 0},
+		{"unrelated.txt", 0},
+	} {
 		if got := selection.Changed(t.Context(), models, []string{tc.path}, nil, &bytes.Buffer{}); len(got) != tc.want {
 			t.Errorf("change to %s selected %v, want %d model(s)", tc.path, got, tc.want)
 		}

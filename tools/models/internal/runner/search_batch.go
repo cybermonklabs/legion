@@ -140,6 +140,8 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 		} // A plain interruption does not start queued checks.
 		if follows && p.ChecksStage("exhaustive") {
 			row = deferSample(row)
+			// A simulated pass of a hold, or of a check another entry decides, ends no property.
+			row.AwaitingTLC = row.Verdict.Status == verdict.Pass && (p.Kind == "hold" || q.backed == nil || !q.backed(p))
 		}
 		rows[p.Name] = row
 		q.record(row)

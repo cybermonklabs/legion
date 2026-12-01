@@ -128,6 +128,9 @@ func TestJobPrintsPackagesPlacementAndDeadline(t *testing.T) {
 		t.Fatal(stdout.String())
 	}
 	script := container["command"].([]any)[2].(string)
+	if strings.Contains(script, "--enforce-limit") {
+		t.Fatalf("Job must not enforce the model limit: %s", script)
+	}
 	for _, want := range []string{
 		"apt-get install -y --no-install-recommends python3 python3-yaml git curl ca-certificates patch jq\n",
 		".github/scripts/go-install-archive.sh tools/go.mod",

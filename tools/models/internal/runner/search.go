@@ -23,6 +23,8 @@ type search struct {
 	file, module, stage, backend, limits string
 	args                                 []string
 	workers                              int
+	// backed, on a simulation that TLC follows, says whether a simulated trace decides a property.
+	backed func(manifest.Property) bool
 }
 
 func (s *session) apalacheVersion(ctx context.Context) (string, error) {
@@ -110,7 +112,11 @@ func (q *search) capture(ctx context.Context, cwd, file, module string, c check,
 		args = append(args, "--main", module)
 	}
 	args = append(args, c.flags...)
-	return q.session.capture(ctx, checker.Command{Args: args, Dir: cwd, Env: q.env, Timeout: checker.Timeout}), seed
+	out := q.session.capture(ctx, checker.Command{Args: args, Dir: cwd, Env: q.env, Timeout: checker.Timeout})
+	if limitBeforeStart(ctx, out) {
+		seed = ""
+	}
+	return out, seed
 }
 
 func (q *search) run(ctx context.Context, tree string, c check, kind, own string) (checker.Output, string) {
@@ -150,7 +156,7 @@ func sampledMiss(detail string) verdict.Verdict {
 }
 
 func deferSample(row report.Row) report.Row {
-	if row.Verdict.Status == verdict.NotRun {
+	if row.Verdict.Status == verdict.NotRun && row.Verdict.Searched {
 		row.Verdict.Status = verdict.Deferred
 		row.Verdict.Detail += "; TLC decides"
 	}
@@ -246,13 +252,22 @@ func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest
 	if err != nil {
 		return nil, err
 	}
-	return &searchStages{model: m, props: props, sim: sim, tlc: tlc, tree: tree, simulatedDone: make(chan struct{}),
-		backed: func(p manifest.Property) bool { return manifest.SimulationBacked(m.Quint, d, m.Stages, p) }}, nil
+	backed := func(p manifest.Property) bool { return manifest.SimulationBacked(m.Quint, d, m.Stages, p) }
+	if sim != nil {
+		sim.backed = backed
+	}
+	return &searchStages{model: m, props: props, sim: sim, tlc: tlc, tree: tree, simulatedDone: make(chan struct{}), backed: backed}, nil
 }
 
-// simulationDecides reports a check that TLC skips when simulation passes it.
+// simulationDecides reports a check that a passing simulation may decide, so TLC waits for it.
 func (st *searchStages) simulationDecides(p manifest.Property) bool {
 	return st.sim != nil && st.backed(p) && p.Stage == "" && p.Kind != "hold"
+}
+
+// decidedInSimulation reports a simulated pass that needs no exhaustive result.
+func (st *searchStages) decidedInSimulation(p manifest.Property) bool {
+	row, ok := st.simulated[p.Name]
+	return ok && row.Verdict.Status == verdict.Pass && !row.AwaitingTLC
 }
 
 // on returns a copy of a stage's search that records into session c.
@@ -298,7 +313,7 @@ func (st *searchStages) exhaustiveStage(ctx context.Context, c *session) error {
 		}
 		return func() bool {
 			<-st.simulatedDone
-			return st.simulated[p.Name].Verdict.Status != verdict.Pass
+			return !st.decidedInSimulation(p)
 		}
 	}
 	st.exhaustive = on(st.tlc, c).baseline(ctx, st.tree, checks, false, needs)
@@ -309,7 +324,7 @@ func (st *searchStages) exhaustiveStage(ctx context.Context, c *session) error {
 func (st *searchStages) faults(s *session, tasks faultTasks) {
 	if st.tlc != nil {
 		for _, p := range st.props {
-			if st.simulationDecides(p) && p.ChecksStage("exhaustive") && st.simulated[p.Name].Verdict.Status == verdict.Pass {
+			if st.simulationDecides(p) && p.ChecksStage("exhaustive") && st.decidedInSimulation(p) {
 				st.exhaustive[p.Name] = st.simulated[p.Name]
 			}
 		}
