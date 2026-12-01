@@ -298,6 +298,11 @@ func (e *Engine) logTestingMove(ctx context.Context, issue, move, head string, m
 // only an event that changed a state or a set. An event of an issue the workflow does not record
 // is no state of its work and is held nowhere.
 //
+// A newer state of a check a CI job runs that says its job ended at the head without a pass
+// (ciJobFailed), where the state the daemon held there before said no such failure, is told to the
+// implementer at once, in the same transaction and in any phase (tellCIFailure): the failure does
+// not wait for the tester's or the reviewer's step to end, and it moves nothing.
+//
 // While the issue is in testing and its tester has completed, the event decides the testing move
 // again (decideTesting), whatever head it names: an event at another head can still be the one the
 // fence waits for. In any other phase, and before the tester's completion, it is held and moves
@@ -312,13 +317,28 @@ func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.Dispatch
 		return intake.Result{}, err
 	}
 	if fact.Check != "" {
+		failed := ciJobFailed(fact.State, fact.CICase)
+		var before record.CheckState
+		var wasHeld bool
+		if failed {
+			held, err := e.store.HeadStates(ctx, tx, fact.Key, fact.Repo, fact.Head)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			before, wasHeld = held.States[fact.Check]
+		}
 		state := record.CheckState{Issue: fact.Key, Repo: fact.Repo, Head: fact.Head, Check: fact.Check,
 			State: fact.State, Reason: fact.Reason, CICase: fact.CICase, Roles: fact.Roles, Seq: fact.Mark.Seq}
-		stateChanged, err := e.store.PutCheckState(ctx, tx, state)
+		newer, err := e.store.PutCheckState(ctx, tx, state)
 		if err != nil {
 			return intake.Result{}, err
 		}
-		changed = changed || stateChanged
+		changed = changed || newer
+		if failed && newer && !(wasHeld && sameFailure(before, state)) {
+			if err := e.tellCIFailure(ctx, tx, *issue, state); err != nil {
+				return intake.Result{}, err
+			}
+		}
 	}
 	if err := e.store.PutCheckStateSerial(ctx, tx, fact.Key, fact.Serial); err != nil {
 		return intake.Result{}, err
@@ -339,4 +359,57 @@ func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.Dispatch
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.decideTesting(ctx, tx, *issue, row, pr, false)
+}
+
+// ciJobFailed says whether a state of a check is one of a check a CI job runs whose job ended at
+// its head without a pass: the state names a CI case that is an end, as this module's own list of
+// the cases that are not (cicase.NotEnded) says, the case is not a success, and the state is not
+// yes. A cancelled or skipped job ended without a pass too.
+func ciJobFailed(state, ciCase string) bool {
+	return ciCase != "" && !cicase.NotEnded(ciCase) && ciCase != "success" && state != stateYes
+}
+
+// sameFailure says whether two states of one check at one head say the same failure: the same
+// answer, the same reason and the same case of its job, whatever roles the results came from.
+func sameFailure(a, b record.CheckState) bool {
+	return a.State == b.State && a.Reason == b.Reason && a.CICase == b.CICase
+}
+
+// tellCIFailure tells the implementer of issue that state, a check a CI job runs, fails at its
+// head: one message on the implementer's role topic (record.RoleMessage) naming the pull request,
+// the check, the head, the job's case and the state, written in the state event's own transaction.
+// The implementer reads the job's log and decides whose failure it is. Only a state at the head of
+// the open pull request on record, in its repository, is told: a head the pull request has left is
+// no head the implementer works on. It tells no other role, starts no implementer and moves
+// nothing, so the tester or the reviewer that works goes on. Linger holds a member of a closed tree
+// where it stood (record.TreeLingers), so nobody is told there, as tellChecks tells nobody.
+func (e *Engine) tellCIFailure(ctx context.Context, tx pgx.Tx, issue record.Issue, state record.CheckState) error {
+	pr, err := e.store.PullRequest(ctx, tx, issue.Key)
+	if err != nil || pr == nil {
+		return err
+	}
+	if pr.State != record.PullRequestOpen || pr.Repo != state.Repo || pr.HeadSHA != state.Head {
+		return nil
+	}
+	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+		return err
+	}
+	addressed, err := e.addressRoles(issue.Project, []roleRecipient{{issue: issue.Key, role: claim.RoleImplementer, row: issue.Key}}, nil)
+	if err != nil {
+		return err
+	}
+	answer := state.State
+	if state.Reason != "" {
+		answer += " (" + state.Reason + ")"
+	}
+	body := fmt.Sprintf("Pull request #%d: check %s fails at %s, where its CI job ended %s; its state there is %s. Nothing moved on it: read the job's log and decide whose failure it is.",
+		pr.Number, state.Check, state.Head, state.CICase, answer)
+	for _, to := range addressed {
+		if err := e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: body}); err != nil {
+			return err
+		}
+	}
+	e.logOnCommit(ctx, "workflow: the implementer is told of a failed CI job", "issue", issue.Key, "check", state.Check,
+		"repo", state.Repo, "head", state.Head, "ci_case", state.CICase)
+	return nil
 }
