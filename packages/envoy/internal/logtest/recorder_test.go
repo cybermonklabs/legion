@@ -135,6 +135,23 @@ func TestTheRecorderKeepsEveryDerivedLoggersRecordsInWriteOrder(t *testing.T) {
 	)
 }
 
+// Two loggers derived from one parent keep their own attributes and neither the other's. After
+// three With calls the parent's steps leave room in their slice, so a child that wrote its step
+// into the parent's slice rather than a slice of its own would show in its sibling's records.
+func TestSiblingLoggersOfOneParentKeepOnlyTheirOwnAttributes(t *testing.T) {
+	t.Parallel()
+	var rec logtest.Recorder
+	parent := slog.New(&rec).With("a", 1).With("b", 2).With("c", 3)
+	x := parent.With("x", 1)
+	y := parent.With("y", 2)
+	x.Info("x")
+	y.Info("y")
+	requireRecords(t, rec.Records(),
+		wantRecord{"x", []kept{value("a", int64(1)), value("b", int64(2)), value("c", int64(3)), value("x", int64(1))}},
+		wantRecord{"y", []kept{value("a", int64(1)), value("b", int64(2)), value("c", int64(3)), value("y", int64(2))}},
+	)
+}
+
 // Goroutines logging through one derived logger at once lose no record and mix no attribute of
 // one record into another's; each goroutine's records are kept in the order it wrote them.
 func TestGoroutinesLoggingThroughOneDerivedLoggerKeepEveryRecord(t *testing.T) {
