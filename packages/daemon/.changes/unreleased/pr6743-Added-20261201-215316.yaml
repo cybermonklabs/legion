@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  A workflow start or a claim's launch of a role that the issue's live pod was built without
+  opens that pod's update round at once, over the drift of the pod's roles, which only drains:
+  the round asks each role of the pod to push its work, and its read replaces the pod with one
+  that runs the role. Where the pod's workspace holds work that origin does not hold, the round
+  keeps the pod, and while that keep stands and no role of the issue has started or run a turn
+  since its read, no new round opens for those waits; a wait that began after that read opens
+  the round at once. A pod that lacks a role that no start or launch waits on opens no round. A
+  round that was open at the daemon's boot and that a start waits on goes on. A start's wait is
+  dated by its outbox row's `awaits_pod_since`, so a restart of the daemon keeps the date.
+time: 2026-12-01T21:53:16Z
+custom:
+    Issue: pr6743
