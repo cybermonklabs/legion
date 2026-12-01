@@ -107,9 +107,6 @@ func (j *jjCheckout) Head(ctx context.Context) (string, error) {
 }
 
 func (j *jjCheckout) Heads(ctx context.Context, target string) (string, string, error) {
-	if target == "" {
-		target = j.DefaultTarget()
-	}
 	j.target = target
 	head, err := j.Head(ctx)
 	if err != nil {
@@ -232,14 +229,13 @@ func (j *jjCheckout) leave(merge string) string {
 }
 
 func (j *jjCheckout) sameHead(ctx context.Context, head string) error {
-	current, err := j.one(ctx, "@-", "commit_id")
+	current, err := j.Head(ctx)
 	if err != nil {
 		return err
 	}
 	if current != head {
 		return fmt.Errorf("@- moved from %s to %s while the carry ran, so its merge is no longer of this branch; nothing was written", short(head), short(current))
 	}
-	j.head = head
 	return nil
 }
 
@@ -394,14 +390,23 @@ func (j *jjCheckout) WriteConflict(ctx context.Context, c Conflict) error {
 		return err
 	}
 	var helpers []string
+	// The branch and target trees do not depend on forced, which changes only the base: each is
+	// built once.
+	sides := map[int]string{3: branchTree}
 	// merged makes the helper commits over a base whose paths of forced are sentinels, has jj
 	// merge them, and returns jj's merge and the conflicted paths jj merged clean.
 	merged := func(forced []string) (string, []string, error) {
 		var commits [3]string
 		for i, n := range []int{1, 3, 2} {
-			tree, err := treeAt(n, forced)
-			if err != nil {
-				return "", nil, err
+			var err error
+			tree, built := sides[n]
+			if !built {
+				if tree, err = treeAt(n, forced); err != nil {
+					return "", nil, err
+				}
+				if n != 1 {
+					sides[n] = tree
+				}
 			}
 			parents, message := []string{commits[0]}, []string{"legion-carry: the merge base with the moves applied", branchLabel, j.targetLabel()}[i]
 			if i == 0 {

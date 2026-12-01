@@ -17,9 +17,6 @@ import (
 // map's registry directory is kept from H and the result is left as the merge of onto into H,
 // parents [H, onto], for the author to commit: a move taking main forward.
 func apply(ctx context.Context, dir, id, onto string, stdout io.Writer) error {
-	if dir == "" {
-		dir = "."
-	}
 	co, err := vcs.Detect(ctx, dir)
 	if err != nil {
 		return err
