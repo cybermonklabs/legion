@@ -1,10 +1,10 @@
 # The plan workflow
 
-A Quint model of the plan workflow of dispatch://INFRA-3570/spec at version 30, the version a person approved
-(its text is version 28's): an owner's plan of tasks, their parts under sub-owners, the steps of each task and their
-agents, attestation, steps that run together, returns, the fix after a failed CI check, joins, merges, the retro, the
-issue's close, and the owner's stop and later version. The issue is dispatch://INFRA-6542 (requirements R1 to R7 of its
-spec). The model checks the approved text; a variant, the rules the first model proposed
+A Quint model of the plan workflow of dispatch://INFRA-3570/spec at version 32, the version a person approved (its
+text differs from version 30's in R26 and R27 alone): an owner's plan of tasks, their parts under sub-owners, the steps
+of each task and their agents, attestation, steps that run together, returns, the fix after a failed CI check, joins,
+merges, the retro, the issue's close, and the owner's stop and later version. The issue is dispatch://INFRA-6542
+(requirements R1 to R7 of its spec). The model checks the approved text; a variant, the rules the first model proposed
 (dispatch://INFRA-3570/comment/46a6d91d-47fc-4409-b633-b434af8a042b); a second variant with a candidate rule for each
 of the three findings the first leaves (INFRA-6542 R5); and a corpus of fourteen real plans.
 
@@ -115,7 +115,9 @@ the guards, so that a state where nothing can happen is visible to an invariant.
 
 Each run is one plan under one text, chosen at init among the pairs the refusals accept.
 
-- `approved`: dispatch://INFRA-3570/spec at version 30.
+- `approved`: dispatch://INFRA-3570/spec at version 32. Version 32 changes from version 30 only which checks a testing
+  step runs again at a later head (R26, R27), which is below the model's level (the R27 row below), so the text the
+  model states is the same as at version 30.
 - `variant`: the approved text with the rules of the first model's early-start arm, ported from its sources
   (dispatch://INFRA-3570/artifact/workflow-model-v29-policies-tar-gz): a stale pass runs again at the head that holds the
   write, and a re-read whose only new commits are cleanups pushes nothing (F-A, `v-confirm-stale`, `v-cleanup-readonly`);
@@ -530,9 +532,9 @@ dispatch://INFRA-6542/comment/e6b0cf90-1b92-4712-b579-2cce064d9a18).
 
 ## The root spec's requirements
 
-Each requirement of dispatch://INFRA-3570/spec at version 30 (approved; the same text as version 28), with the actions
-and properties that state it, or the gap and its reason. A gap is a part that Dispatch, GitHub, the deployment or an
-agent's text holds, which the model takes as an input or leaves out.
+Each requirement of dispatch://INFRA-3570/spec at version 32 (approved), with the actions and properties that state it,
+or the gap and its reason. A gap is a part that Dispatch, GitHub, the deployment or an agent's text holds, which the
+model takes as an input or leaves out.
 
 | Root | What the model states | Actions | Properties | Gap and reason |
 | --- | --- | --- | --- | --- |
@@ -542,7 +544,7 @@ agent's text holds, which the model takes as an input or leaves out.
 | R4 (w-prompt) | A return carries every report of its group; a fix gets the reports given to it. | `settle`, `afterFix` | `oneFixPerHead` | The words an agent's task holds: text, no state. |
 | R5 (w-default) | The default steps `planner implementer tester+reviewer acceptance:owner` as a plan of one task. | (`examples.qnt`) | all | Which defaults a deployment sets, and the issue that gives no plan: the model takes a plan at init. |
 | R6 (w-agents) | Keys: steps with one key share one agent; an unkeyed step has its own; `owner` is the task's owner; a return keeps the step's agent; one agent does one step at a time. | `acquire`, `startFix`, `runFix` | `oneStepPerAgent` | A lost session and the fresh agent that replaces it: an agent's identity is all the model reads, and a fresh agent made no commit, so a loss only widens who may attest. |
-| R7 (w-carry-out) | Pass and fail; the next step on a pass; a task done when its last step passed at its head, each attester passed at a head holding it, no fix runs or waits and CI passed; a merging task done when its merge is on main; a done task does not return; start rules; returns to the named step or the first implementation step before; a stop with the owner told; a stopped task restarts when its owner changes it; only Legion starts a step. | `pass`, `reportFailure`, `settle`, `lastDone`, `merge`, `stop`, `restart` | `attestedDone`, `doneStays`, `startOrder`, `onlyAllowedStarts`, `completion` | The counts at which Legion tells the owner and the hooks that prompt agents: notices with no effect on the state. A testing step's own run of the checks is its pass or fail. |
+| R7 (w-carry-out) | Pass and fail; the next step on a pass; a task done when its last step passed at its head, each attester passed at a head holding it, no fix runs or waits and CI passed; a merging task done when its merge is on main; a done task does not return; start rules; returns to the named step or the first implementation step before; a stop with the owner told; a stopped task restarts when its owner changes it; only Legion starts a step. | `pass`, `reportFailure`, `settle`, `lastDone`, `merge`, `stop`, `restart` | `attestedDone`, `doneStays`, `startOrder`, `onlyAllowedStarts`, `completion` | The counts at which Legion tells the owner and the hooks that prompt agents: notices with no effect on the state. A testing step's decision on the checks at the head (its own runs, or an earlier pass that counts, R27) is its pass or fail. |
 | R7a (w-fix) | A fix after a failed CI check: when it starts, its agent, its wait, its working copy, no other push while it runs, at most one per check per head, the three ways after it, and the notice when no fix starts. | `ciReport`, `startFix`, `runFix`, `endFix`, `afterFix`, `ciNotice` | `oneFixPerHead`, `fixAlone`, `completion` | One CI check per task: several checks of one task act alike for each head. The job's log, its name and address: text. |
 | R8 (w-parallel) | Tasks that need nothing of each other run at one time, each on its own head; a task starts from the joined work of what it needs. | `startTask` | `startOrder` | A join that conflicts and its repair by the first step: the model has no conflict. One pod: no state. |
 | R9 (w-place) | A test or review as a task of its own that needs other tasks and attests them. | `settle`, `rejoin` | `attestedDone` | Where the test runs: the task's text. |
@@ -562,8 +564,8 @@ agent's text holds, which the model takes as an input or leaves out.
 | R23 (w-forward) | After the last step passed, the retro and the merge return no task for a defect their role sees; it waits as a defect. | `reportDefect`, `refuseMerge` | `oneRetroPerMerge`, `doneStays` | The texts of the roles, and the count that decides a refusal later. |
 | R24 (w-attest) | Which steps attest which tasks; at least one attester that made none of a task's commits; a failed attestation returns each named task to its last implementation step, once per group; a sub-owner task returns to its sub-owner, which adds a part; verdicts kept; re-runs after a return; a task that needs an attesting task starts from the head its steps passed; a task that needs an implementation task starts before it is attested; notices of a failure and of a new attested head; no done and no merge before each early input is attested at a head the task holds. | `pass`, `reportFailure`, `settle`, `rejoin`, `tellAttested`, `takeHead`, `lastDone` | `attestedDone`, `attestedMerge` | — |
 | R25 (w-together) | Joined steps start on one head and return once after every report, to the earliest step the reports name. | `settle` | `onlyAllowedStarts` | Each review's own range (R11); the round count. |
-| R26 (w-own-work) | No pass where its recorder made an implementation commit of the judged change; cleanup commits change no behavior. | `pass`, `acquire` (variant) | `noOwnPass`, `attestedDone` | The subagent that reviews a cleanup commit, and a commit that changes behavior under an attester's hand, which goes back as a failed attestation: both are the attester's choice to fail. A person's commit: the model has none. |
-| R27 (w-checks) | A testing step's pass is its own run of the checks at the head it tests. | `pass` | — | Which branches a check names and when Dispatch compares it: Dispatch's. |
+| R26 (w-own-work) | No pass where its recorder made an implementation commit of the judged change; cleanup commits change no behavior; the testing step keeps only an earlier pass that counts. | `pass`, `acquire` (variant) | `noOwnPass`, `attestedDone` | The subagent that reviews a cleanup commit, and a commit that changes behavior under an attester's hand, which goes back as a failed attestation: both are the attester's choice to fail. A person's commit: the model has none. |
+| R27 (w-checks) | A testing step decides at each head it tests: its pass there is its verdict on that head, recorded at that head. | `pass` | — | Each check, which the model does not state one by one: whether a testing step runs a check again at a later head, or keeps an earlier pass that counts (R26) where the change cannot affect it, is the step's judgment inside its one verdict at the head. Which branches a check names and when Dispatch compares it: Dispatch's. |
 
 ## Gaps of the plan form that the corpus writers reported
 
