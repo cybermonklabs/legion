@@ -41,8 +41,7 @@ func TestASessionConsumerKeepsANarrowedFilterSubjectOnAThreeCopyStream(t *testin
 	owner := startOnCluster(t, cluster, answered(t, WithReplicas(3))...)
 	// The row's reads and updates of the stream need answers, so its JetStream context waits to the
 	// test's give-up (testnats.MaxWait), not Cluster.JetStream's ten seconds, which a loaded runner
-	// can pass (INFRA-3149's ruling on the request wait); the one publish that may go unanswered
-	// names a wait of its own (step 2).
+	// can pass; the one publish that may go unanswered names a wait of its own (step 2).
 	conn := testnats.Connect(t, cluster.URL())
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
