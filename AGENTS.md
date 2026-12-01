@@ -65,6 +65,9 @@ Each directory below that is marked "guide" has an `AGENTS.md` of its own.
 
 - `scripts/e2e/`: the end-to-end tests; `scripts/e2e/README.md` says how each one runs.
 
+- `tools/moves/`: `legion-carry`, which carries an open pull request across a structural move, and the move maps under `registry/`;
+  `tools/moves/README.md` says how to make a move and how to carry a branch.
+
 - `.github/workflows/ci.yaml`: the CI router; its header says how a job joins it.
 
 ## Pull requests and merging
