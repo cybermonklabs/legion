@@ -410,14 +410,11 @@ func (st *searchStages) exhaustiveStage(ctx context.Context, c *session) error {
 		return nil
 	}
 	checks := slices.DeleteFunc(slices.Clone(st.props), func(p manifest.Property) bool { return !p.ChecksStage("exhaustive") })
-	needs := func(p manifest.Property) func() bool {
+	needs := func(p manifest.Property) (<-chan struct{}, func() bool) {
 		if !st.simulationDecides(p) {
-			return nil
+			return nil, nil
 		}
-		return func() bool {
-			<-st.base.done[[2]string{"simulate", p.Name}]
-			return !st.settledInSimulation(p)
-		}
+		return st.base.done[[2]string{"simulate", p.Name}], func() bool { return !st.settledInSimulation(p) }
 	}
 	q := on(st.tlc, c)
 	q.decided = func(name string, row *report.Row) { st.base.decide("exhaustive", name, row) }
