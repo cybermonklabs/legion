@@ -1096,22 +1096,21 @@ func migrateRoleLanesOffStream(js nats.JetStreamContext, oldConfig, newConfig *n
 // subjectsOverlap reports whether some subject matches both patterns. JetStream refuses two such
 // subjects in one stream.
 func subjectsOverlap(a, b string) bool {
-	return tokensOverlap(strings.Split(a, "."), strings.Split(b, "."))
+	return TokensOverlap(strings.Split(a, "."), strings.Split(b, "."))
 }
 
 // SubjectsOverlap reports whether some subject matches both patterns a and b (subjectsOverlap), for
-// a caller outside this package. No production code calls it: the listener weighs a session's
-// filters through SessionConsumerReduction, which records which topics fed each merge. The
-// listener's reduction test reads it to check that each of its rows overlaps as the case says
-// (cmd/listener's TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut), and it stays
-// exported because a test in another package cannot reach the unexported one.
+// a caller outside this package: cmd/listener's reduction test reads it to check that each of its
+// rows overlaps as the case says (TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut).
+// A caller that weighs each subject against many others splits it once and calls TokensOverlap.
 func SubjectsOverlap(a, b string) bool {
 	return subjectsOverlap(a, b)
 }
 
-// tokensOverlap is subjectsOverlap on two subjects already split into their tokens, for a caller
-// that weighs each subject against many others and splits it once.
-func tokensOverlap(aTokens, bTokens []string) bool {
+// TokensOverlap is subjectsOverlap on two subjects already split into their tokens, for a caller
+// that weighs each subject against many others and splits it once: the reduction of a consumer's
+// filters here, and natsgrant.ForCallout's weighing of a grant's entries against the stream calls.
+func TokensOverlap(aTokens, bTokens []string) bool {
 	for index := 0; index < len(aTokens) && index < len(bTokens); index++ {
 		aToken, bToken := aTokens[index], bTokens[index]
 		if aToken == ">" || bToken == ">" {

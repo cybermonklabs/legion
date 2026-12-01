@@ -1,6 +1,7 @@
 package streams
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,14 +16,11 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// SessionConsumerRecordsBucket is the bucket that records each listener session consumer's name
-// and shape, which the census reads, after its barrier on the bucket, for the session consumers
-// it keeps.
-const SessionConsumerRecordsBucket = "envoy_session_consumers"
-
-// recordsStream is the records bucket's stream, which the census keeps: it is the hold's own, made
-// by the writer hold's create-bucket step, and not of the declared set the build configures.
-const recordsStream = "KV_" + SessionConsumerRecordsBucket
+// recordsStream is the stream of the bucket that records each listener session consumer's name
+// and shape (bus.SessionConsumersBucket), which the census reads, after its barrier on the bucket,
+// for the session consumers it keeps. The census keeps the stream: it is the hold's own, made by
+// the writer hold's create-bucket step, and not of the declared set the build configures.
+const recordsStream = "KV_" + bus.SessionConsumersBucket
 
 // CutoverDone is a family's cutover row's state once the writer hold's convert has moved it.
 const CutoverDone = "done"
@@ -42,9 +40,14 @@ type ConsumerShape struct {
 	Ordered bool
 	// FilterSubjects are the consumer's filter subjects, in any order.
 	FilterSubjects []string
-	// Push is a consumer that delivers to a reply inbox the server made for it (nats.NewInbox,
-	// _INBOX.<nuid>); a consumer with no deliver subject is a pull consumer.
+	// Push is a consumer that delivers to a reply inbox its client's connection made for it
+	// (nats.Conn.NewInbox): nats.go's own, _INBOX.<nuid>, or <prefix>.<nuid> under one of Inboxes;
+	// a consumer with no deliver subject is a pull consumer.
 	Push bool
+	// Inboxes are the inbox prefixes (nats.CustomInboxPrefix) besides nats.go's own _INBOX under
+	// which a Push or Ordered consumer of this shape delivers: an edge listener's connections take
+	// its machine's (natsgrant.EdgeInboxPrefix), so its durable and its watchers deliver there.
+	Inboxes []string
 	// DeliverGroup is a push consumer's deliver group, empty for none.
 	DeliverGroup string
 	// AckPolicy is the consumer's ack policy.
@@ -61,22 +64,28 @@ type ConsumerSet struct {
 
 // DeclaredConsumers are the consumer shapes the declared set names but the recorded session
 // consumers: each listener's durable (bus.ListenerDurable), a push consumer of every notification
-// subject the build carries, acknowledged one at a time; Dispatch's three durables, in the shape
-// its intakes build them on (bus.DispatchDeliveryConsumer, bus.DispatchJobConsumer,
-// bus.DispatchLegionStateConsumer); set's daemons'; and on each declared bucket, its watchers'
-// ordered consumers.
+// subject the build carries, acknowledged one at a time, delivering under nats.go's _INBOX or, for
+// an edge listener, its machine's inbox prefix (natsgrant.EdgeInboxPrefix); Dispatch's three
+// durables, in the shape its intakes build them on (bus.DispatchDeliveryConsumer,
+// bus.DispatchJobConsumer, bus.DispatchLegionStateConsumer); set's daemons'; and on each declared
+// bucket, its watchers' ordered consumers, delivering under _INBOX or any listener machine's edge
+// prefix.
 func DeclaredConsumers(set ConsumerSet) []ConsumerShape {
+	edges := make([]string, len(set.ListenerMachineIDs))
+	for index, machineID := range set.ListenerMachineIDs {
+		edges[index] = natsgrant.EdgeInboxPrefix(machineID)
+	}
 	var shapes []ConsumerShape
 	for _, stream := range streamset.Declared(streamset.Settings{}) {
 		if stream.Bucket != nil {
-			shapes = append(shapes, ConsumerShape{Stream: stream.Name, Ordered: true})
+			shapes = append(shapes, ConsumerShape{Stream: stream.Name, Ordered: true, Inboxes: edges})
 		}
 	}
-	shapes = append(shapes, ConsumerShape{Stream: recordsStream, Ordered: true})
-	for _, machineID := range set.ListenerMachineIDs {
+	shapes = append(shapes, ConsumerShape{Stream: recordsStream, Ordered: true, Inboxes: edges})
+	for index, machineID := range set.ListenerMachineIDs {
 		shapes = append(shapes, ConsumerShape{
 			Stream: bus.Stream, Name: bus.ListenerDurable(machineID), FilterSubjects: bus.StreamSubjects(),
-			Push: true, AckPolicy: nats.AckExplicitPolicy,
+			Push: true, Inboxes: edges[index : index+1 : index+1], AckPolicy: nats.AckExplicitPolicy,
 		})
 	}
 	for _, config := range []nats.ConsumerConfig{bus.DispatchDeliveryConsumer(), bus.DispatchJobConsumer(), bus.DispatchLegionStateConsumer()} {
@@ -155,8 +164,8 @@ func Census(ctx context.Context, conn *nats.Conn, in CensusInput) (Report, error
 	if in.Barrier == nil || in.RecordedSessionConsumers == nil || in.RecordedFreshNames == nil {
 		return Report{Unknown: []string{"no barrier or no reader of the recorded session consumers or fresh names: their consumers cannot be told from planted ones"}}, nil
 	}
-	if err := in.Barrier(ctx, SessionConsumerRecordsBucket); err != nil {
-		return Report{Unknown: []string{"the barrier on " + SessionConsumerRecordsBucket + ": " + err.Error()}}, nil
+	if err := in.Barrier(ctx, bus.SessionConsumersBucket); err != nil {
+		return Report{Unknown: []string{"the barrier on " + bus.SessionConsumersBucket + ": " + err.Error()}}, nil
 	}
 	recorded, err := in.RecordedSessionConsumers(ctx)
 	if err != nil {
@@ -256,20 +265,13 @@ func requireConverted(ctx context.Context, in CensusInput) error {
 	var waiting []string
 	for _, family := range in.Families {
 		if state := rows[family]; state != CutoverDone {
-			waiting = append(waiting, fmt.Sprintf("%s (%s)", family, cmpOr(state, "no row")))
+			waiting = append(waiting, fmt.Sprintf("%s (%s)", family, cmp.Or(state, "no row")))
 		}
 	}
 	if len(waiting) > 0 {
 		return fmt.Errorf("streams census: %w: run convert first; not done: %s", ErrNotConverted, strings.Join(waiting, ", "))
 	}
 	return nil
-}
-
-func cmpOr(value, fallback string) string {
-	if value == "" {
-		return fallback
-	}
-	return value
 }
 
 // unswitchable names the first setting of info's stream nats-server cannot turn off once it is on,
@@ -315,7 +317,7 @@ func shapeMismatch(shapes []ConsumerShape, fresh map[string]bool, stream string,
 			continue
 		}
 		if shape.Ordered {
-			if orderedWatcher(stream, consumer.Config) {
+			if orderedWatcher(stream, consumer.Config, shape.Inboxes) {
 				return ""
 			}
 			continue
@@ -386,8 +388,8 @@ func configMismatch(shape ConsumerShape, config nats.ConsumerConfig) string {
 		return fmt.Sprintf("its filter subjects are %v, want %v", got, want)
 	case shape.Push != (config.DeliverSubject != ""):
 		return fmt.Sprintf("its deliver subject is %q", config.DeliverSubject)
-	case shape.Push && !replyInbox(config.DeliverSubject):
-		return fmt.Sprintf("it delivers to %q, which is no reply inbox the server made", config.DeliverSubject)
+	case shape.Push && !replyInbox(config.DeliverSubject, shape.Inboxes):
+		return fmt.Sprintf("it delivers to %q, which is no reply inbox its client's connection made", config.DeliverSubject)
 	case config.DeliverGroup != shape.DeliverGroup:
 		return fmt.Sprintf("its deliver group is %q, want %q", config.DeliverGroup, shape.DeliverGroup)
 	case config.AckPolicy != shape.AckPolicy:
@@ -396,21 +398,38 @@ func configMismatch(shape ConsumerShape, config nats.ConsumerConfig) string {
 	return ""
 }
 
-// replyInbox reports whether subject is a reply inbox nats.NewInbox makes: _INBOX.<nuid>.
-func replyInbox(subject string) bool {
-	rest, found := strings.CutPrefix(subject, nats.InboxPrefix)
+// replyInbox reports whether subject is a reply inbox a connection makes (nats.Conn.NewInbox):
+// nats.go's own, _INBOX.<nuid>, or <prefix>.<nuid> under one of inboxes, a connection's custom
+// prefixes (ConsumerShape.Inboxes).
+func replyInbox(subject string, inboxes []string) bool {
+	rest, found := inboxRest(subject, inboxes)
 	return found && nuidLike(rest)
 }
 
+// inboxRest is subject past the inbox prefix it begins with, nats.go's _INBOX or one of inboxes,
+// and false when it begins with none.
+func inboxRest(subject string, inboxes []string) (string, bool) {
+	if rest, found := strings.CutPrefix(subject, nats.InboxPrefix); found {
+		return rest, true
+	}
+	for _, prefix := range inboxes {
+		if rest, found := strings.CutPrefix(subject, prefix+"."); found {
+			return rest, true
+		}
+	}
+	return "", false
+}
+
 // orderedWatcher reports whether config is a KV watcher's ordered consumer on stream, a bucket's:
-// no durable name, no acknowledgement, delivery to a reply inbox, every filter within the bucket's
-// subjects, and an inactive threshold, past which the server removes it.
-func orderedWatcher(stream string, config nats.ConsumerConfig) bool {
+// no durable name, no acknowledgement, delivery under nats.go's _INBOX or one of inboxes (a
+// listener's edge prefix), every filter within the bucket's subjects, and an inactive threshold,
+// past which the server removes it.
+func orderedWatcher(stream string, config nats.ConsumerConfig, inboxes []string) bool {
 	bucket, isBucket := strings.CutPrefix(stream, "KV_")
 	if !isBucket || config.Durable != "" || config.AckPolicy != nats.AckNonePolicy || config.InactiveThreshold <= 0 {
 		return false
 	}
-	if !strings.HasPrefix(config.DeliverSubject, nats.InboxPrefix) {
+	if _, inbox := inboxRest(config.DeliverSubject, inboxes); !inbox {
 		return false
 	}
 	filters := filterSubjects(config)
@@ -427,49 +446,92 @@ func filterSubjects(config nats.ConsumerConfig) []string {
 	return slices.Clone(config.FilterSubjects)
 }
 
-// page is the paging of a JetStream list answer.
-type page struct {
-	Total  int `json:"total"`
-	Offset int `json:"offset"`
-	Limit  int `json:"limit"`
+// listPage is one page of a JetStream list answer: its paging, the entries it lists under whichever
+// key its subject's answer names them, and the names it says it could not read.
+type listPage[E any] struct {
+	Total     int      `json:"total"`
+	Offset    int      `json:"offset"`
+	Limit     int      `json:"limit"`
+	Streams   []E      `json:"streams"`
+	Consumers []E      `json:"consumers"`
+	Missing   []string `json:"missing"`
 }
 
-// listStreams is every stream of the account, from STREAM.LIST, page by page, and a non-empty
-// unknown naming why the listing is not complete: a page that drew no answer or an error, a total
-// that differs from the streams returned, a missing list, or STREAM.NAMES naming other streams.
-func listStreams(ctx context.Context, conn *nats.Conn) ([]streamset.Info, string) {
-	var streams []streamset.Info
+// listAll reads every page of the JetStream list at subject, what in its messages, each page's
+// entries read by entries and each named by key, and returns them once they reach the total, with
+// a non-empty unknown naming why the listing is not complete otherwise: a page that drew no answer
+// or an error, or whose entries do not decode; a missing list; an offset other than the one asked
+// for; a total that changes between pages; an entry listed twice; more entries than the total; and
+// a page that adds none before the total is reached. These are the rules the writer hold's census
+// reads its lists by (packages/envoy/infra/writerhold, listAll): each page is asked at the count
+// listed so far, so an entry deleted between two pages shifts the offsets, and the next page skips
+// one and answers a smaller total that the entries listed still match, and an entry created
+// between them can be listed again.
+func listAll[E, T any](ctx context.Context, conn *nats.Conn, subject, what string, entries func(*listPage[E]) ([]T, error), key func(T) string) ([]T, string) {
+	var all []T
+	seen := map[string]bool{}
 	total := -1
 	for {
-		raw, err := request(ctx, conn, "$JS.API.STREAM.LIST", map[string]int{"offset": len(streams)})
+		offset := len(all)
+		raw, err := request(ctx, conn, subject, map[string]int{"offset": offset})
 		if err != nil {
-			return nil, "list the streams: " + err.Error()
+			return nil, "read " + what + ": " + err.Error()
 		}
-		var answer struct {
-			page
-			Streams []json.RawMessage `json:"streams"`
-			Missing []string          `json:"missing"`
+		var page listPage[E]
+		if err := json.Unmarshal(raw, &page); err != nil {
+			return nil, "read " + what + ": " + err.Error()
 		}
-		if err := json.Unmarshal(raw, &answer); err != nil {
-			return nil, "read the stream list: " + err.Error()
+		switch {
+		case len(page.Missing) > 0:
+			return nil, what + " names entries it could not read: " + strings.Join(page.Missing, ", ")
+		case page.Offset != offset:
+			return nil, fmt.Sprintf("%s answered offset %d to a request at offset %d", what, page.Offset, offset)
+		case total >= 0 && page.Total != total:
+			return nil, fmt.Sprintf("%s's total changed from %d to %d between pages", what, total, page.Total)
 		}
-		if len(answer.Missing) > 0 {
-			return nil, "the stream list names streams it could not read: " + strings.Join(answer.Missing, ", ")
+		total = page.Total
+		added, err := entries(&page)
+		if err != nil {
+			return nil, "read " + what + ": " + err.Error()
 		}
-		total = answer.Total
-		for _, item := range answer.Streams {
-			info, err := decodeListed(item)
-			if err != nil {
-				return nil, "read the stream list: " + err.Error()
+		for _, entry := range added {
+			name := key(entry)
+			if seen[name] {
+				return nil, fmt.Sprintf("%s listed %q twice", what, name)
 			}
-			streams = append(streams, info)
+			seen[name] = true
+			all = append(all, entry)
 		}
-		if len(answer.Streams) == 0 || len(streams) >= total {
-			break
+		switch {
+		case len(all) == total:
+			return all, ""
+		case len(all) > total:
+			return nil, fmt.Sprintf("%s listed %d entries of a total of %d", what, len(all), total)
+		case len(added) == 0:
+			return nil, fmt.Sprintf("%s returned %d entries of the %d it counts", what, len(all), total)
 		}
 	}
-	if len(streams) != total {
-		return nil, fmt.Sprintf("the stream list returned %d streams of the %d it counts", len(streams), total)
+}
+
+// listStreams is every stream of the account, from STREAM.LIST, page by page, each read as
+// streamset.DecodeInfo reads a STREAM.INFO answer, and a non-empty unknown naming why the listing
+// is not complete: listAll's rules, or STREAM.NAMES naming other streams.
+func listStreams(ctx context.Context, conn *nats.Conn) ([]streamset.Info, string) {
+	streams, unknown := listAll(ctx, conn, "$JS.API.STREAM.LIST", "the stream list",
+		func(page *listPage[json.RawMessage]) ([]streamset.Info, error) {
+			infos := make([]streamset.Info, len(page.Streams))
+			for index, item := range page.Streams {
+				info, err := streamset.DecodeInfo(item)
+				if err != nil {
+					return nil, err
+				}
+				infos[index] = info
+			}
+			return infos, nil
+		},
+		func(info streamset.Info) string { return info.Config.Name })
+	if unknown != "" {
+		return nil, unknown
 	}
 	names, unknown := listStreamNames(ctx, conn)
 	if unknown != "" {
@@ -487,64 +549,18 @@ func listStreams(ctx context.Context, conn *nats.Conn) ([]streamset.Info, string
 	return streams, ""
 }
 
-// decodeListed reads one stream of a STREAM.LIST page as streamset.DecodeInfo reads a STREAM.INFO
-// answer.
-func decodeListed(raw json.RawMessage) (streamset.Info, error) {
-	return streamset.DecodeInfo(raw)
-}
-
 // listStreamNames is every stream name STREAM.NAMES gives, page by page, and why the listing is not
-// complete.
+// complete (listAll).
 func listStreamNames(ctx context.Context, conn *nats.Conn) ([]string, string) {
-	var names []string
-	for {
-		raw, err := request(ctx, conn, "$JS.API.STREAM.NAMES", map[string]int{"offset": len(names)})
-		if err != nil {
-			return nil, "list the stream names: " + err.Error()
-		}
-		var answer struct {
-			page
-			Streams []string `json:"streams"`
-		}
-		if err := json.Unmarshal(raw, &answer); err != nil {
-			return nil, "read the stream names: " + err.Error()
-		}
-		names = append(names, answer.Streams...)
-		if len(answer.Streams) == 0 || len(names) >= answer.Total {
-			if len(names) != answer.Total {
-				return nil, fmt.Sprintf("STREAM.NAMES returned %d names of the %d it counts", len(names), answer.Total)
-			}
-			return names, ""
-		}
-	}
+	return listAll(ctx, conn, "$JS.API.STREAM.NAMES", "the stream names",
+		func(page *listPage[string]) ([]string, error) { return page.Streams, nil },
+		func(name string) string { return name })
 }
 
 // listConsumers is every consumer of stream, from CONSUMER.LIST, page by page, and why the listing
-// is not complete.
+// is not complete (listAll).
 func listConsumers(ctx context.Context, conn *nats.Conn, stream string) ([]*nats.ConsumerInfo, string) {
-	var consumers []*nats.ConsumerInfo
-	for {
-		raw, err := request(ctx, conn, "$JS.API.CONSUMER.LIST."+stream, map[string]int{"offset": len(consumers)})
-		if err != nil {
-			return nil, "list " + stream + "'s consumers: " + err.Error()
-		}
-		var answer struct {
-			page
-			Consumers []*nats.ConsumerInfo `json:"consumers"`
-			Missing   []string             `json:"missing"`
-		}
-		if err := json.Unmarshal(raw, &answer); err != nil {
-			return nil, "read " + stream + "'s consumer list: " + err.Error()
-		}
-		if len(answer.Missing) > 0 {
-			return nil, stream + "'s consumer list names consumers it could not read: " + strings.Join(answer.Missing, ", ")
-		}
-		consumers = append(consumers, answer.Consumers...)
-		if len(answer.Consumers) == 0 || len(consumers) >= answer.Total {
-			if len(consumers) != answer.Total {
-				return nil, fmt.Sprintf("%s's consumer list returned %d of the %d it counts", stream, len(consumers), answer.Total)
-			}
-			return consumers, ""
-		}
-	}
+	return listAll(ctx, conn, "$JS.API.CONSUMER.LIST."+stream, stream+"'s consumer list",
+		func(page *listPage[*nats.ConsumerInfo]) ([]*nats.ConsumerInfo, error) { return page.Consumers, nil },
+		func(consumer *nats.ConsumerInfo) string { return consumer.Name })
 }

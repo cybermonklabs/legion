@@ -66,7 +66,7 @@ func (c *census) input() streams.CensusInput {
 			return map[string]string{"session": streams.CutoverDone, "dispatch": streams.CutoverDone}, nil
 		},
 		Barrier: func(_ context.Context, bucket string) error {
-			if bucket == streams.SessionConsumerRecordsBucket {
+			if bucket == bus.SessionConsumersBucket {
 				c.barrierAt.Store(c.calls.Add(1))
 			}
 			return nil
@@ -194,6 +194,39 @@ func TestStreamsCensusKeepsDispatchsLegionStateDurable(t *testing.T) {
 	require.NoError(t, err)
 	requireConsumerFailure(t, report, bus.Stream, bus.DispatchLegionStateDurable, "matches no declared consumer")
 	require.NotContains(t, c.consumers(t, bus.Stream), bus.DispatchLegionStateDurable, "control: a census without the shape kept the durable")
+}
+
+// An edge listener's consumers deliver under its machine's own inbox prefix
+// (natsgrant.EdgeInboxPrefix, cmd/listener in edge mode), not nats.go's _INBOX: the census keeps
+// the durable of listener x, a declared machine, delivering to _INBOX_envoy_edge_x.<nuid>, and a
+// watcher's ordered consumer on a declared bucket delivering there too, and removes a watcher that
+// delivers under the prefix of a machine the deployment does not declare. Control: a census that
+// took only _INBOX.<nuid> for a reply inbox, which removed the edge listener's durable and watcher.
+func TestStreamsCensusKeepsAnEdgeListenersConsumers(t *testing.T) {
+	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
+	durable := listenerConsumer(bus.ListenerDurable("x"))
+	durable.DeliverSubject = natsgrant.EdgeInboxPrefix("x") + "." + nuid.Next()
+	_, err := c.js.AddConsumer(bus.Stream, durable)
+	require.NoError(t, err)
+	interests := "KV_" + bus.InterestBucket
+	watcher := func(machine string) string {
+		info, err := c.js.AddConsumer(interests, &natsgo.ConsumerConfig{
+			DeliverSubject: natsgrant.EdgeInboxPrefix(machine) + "." + nuid.Next(), AckPolicy: natsgo.AckNonePolicy,
+			FilterSubject: "$KV." + bus.InterestBucket + ".>", InactiveThreshold: 5 * time.Minute,
+		})
+		require.NoError(t, err)
+		return info.Name
+	}
+	kept, planted := watcher("x"), watcher("y")
+
+	report, err := streams.Census(t.Context(), c.connect(t, operatorInbox, nil), c.input())
+	require.NoError(t, err)
+	require.Empty(t, report.Unknown)
+	requireConsumerFailure(t, report, interests, planted, "matches no declared consumer")
+	require.Contains(t, c.consumers(t, bus.Stream), bus.ListenerDurable("x"), "the census removed the edge listener's durable: %v", report.Lines())
+	left := c.consumers(t, interests)
+	require.Contains(t, left, kept, "the census removed the edge listener's watcher: %v", report.Lines())
+	require.NotContains(t, left, planted, "the census kept a watcher delivering under an undeclared machine's prefix")
 }
 
 // A census that cannot list every stream is UNKNOWN, exit 2, and changes nothing: under a held
@@ -344,7 +377,7 @@ func TestStreamsCensusReadsFreshNamesAfterItsBarrier(t *testing.T) {
 	in := c.input()
 	barrier := in.Barrier
 	in.Barrier = func(ctx context.Context, bucket string) error {
-		if bucket == streams.SessionConsumerRecordsBucket {
+		if bucket == bus.SessionConsumersBucket {
 			records["session"] = append(records["session"], late)
 		}
 		return barrier(ctx, bucket)

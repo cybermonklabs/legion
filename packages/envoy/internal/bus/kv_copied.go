@@ -68,5 +68,5 @@ func openCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamCon
 		return KeyValue{}, fmt.Errorf("%s is no bucket a listener copies", bucket)
 	}
 	owner := clientOwning(conn)
-	return openKeyValue(withWaitClock(ctx, owner.ownClock()), owner.log(), startHangGuard, conn, js, &config, mode)
+	return openKeyValue(withWaitClock(ctx, owner.ownClock()), owner.log(), startHangGuard, owner, conn, js, &config, mode)
 }

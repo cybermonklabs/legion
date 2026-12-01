@@ -70,7 +70,6 @@ type pendingRun struct {
 }
 
 const (
-	jobSubject       = bus.DispatchJobFilter
 	jobQuiet         = 2 * time.Second
 	jobMaxWait       = 10 * time.Second
 	jobMaxAckPending = 64

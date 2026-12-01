@@ -926,11 +926,12 @@ ENVOY_FORCED_ORDER_TEST_STEP = "Test forced-order.sh's refusals"
 ENVOY_FORCED_ORDER_TEST_PKGS = ["./internal/testnats/hooktest/skiponly/"]
 
 
-def envoy_forced_order_step(server):
-    """The envoy-go-race step that runs the forced-order tests on nats-server `server`, or, for "",
-    on the version the workspace links."""
-    return f"Forced-order tests on the hooked nats-server v{server}" if server else \
-        "Forced-order tests on the hooked nats-server the module links"
+def envoy_forced_order_step(server, title="Forced-order tests"):
+    """The step that runs the forced-order tests on nats-server `server`, or, for "", on the version
+    the workspace links: envoy-go-race's under the default title, and envoy-infra-go's writer hold
+    steps under "Writer hold forced-order tests"."""
+    return f"{title} on the hooked nats-server v{server}" if server else \
+        f"{title} on the hooked nats-server the module links"
 
 
 def forced_order_run(job, step, workdir, pkgs, workflow=""):
@@ -1137,16 +1138,22 @@ def packages_kept(root: str, pattern: str, under: str = ".") -> list:
 
 
 # envoy-infra's plain run, which leaves the text checks out the way the other two lanes leave
-# theirs out: `go test ./...` cannot name "every package but one", so the step's script lists the
-# module's packages and drops that one before go test sees them. It runs under the race detector:
-# no test file of the module carries a race build constraint, so the race build runs every test
-# the plain one would. The step runs INFRA_RACE_UNIT_SCRIPT in its run mode, and
-# ci-caches.yaml's envoy-infra fill runs it in its compile mode (ci_workflow_rules.py's
-# check_race_fill_scripts), so the two take one package list and one -race from one file.
+# theirs out, and the writer hold's packages, whose rows run on the broker's hold routes over
+# Postgres, a slow suite the merge-queue job envoy-infra-go runs in its hold step: `go test ./...`
+# cannot name "every package but these", so the step's script lists the module's packages and drops
+# those before go test sees them. It runs under the race detector: no test file of the module
+# carries a race build constraint, so the race build runs every test the plain one would. The step
+# runs INFRA_RACE_UNIT_SCRIPT in its run mode, envoy-infra-go's hold step runs it in its hold mode
+# over INFRA_HOLD_PACKAGES, which fails on any skipped test, and ci-caches.yaml's envoy-infra fill
+# runs it in its compile mode, over both lists (ci_workflow_rules.py's check_race_fill_scripts), so
+# the three take their package lists and one -race from one file.
 INFRA_PLAIN_STEP = "Unit test envoy-infra"
-INFRA_PLAIN_PATTERN = f"/{TEXT_CHECK_PACKAGE}$"
+INFRA_HOLD_PACKAGES = ["./writerhold/...", "./buckets/"]
+INFRA_PLAIN_PATTERN = f"/{TEXT_CHECK_PACKAGE}$|/writerhold(/.*)?$|/buckets$"
 INFRA_RACE_UNIT_SCRIPT = f"{INFRA}/scripts/race-unit.sh"
 INFRA_PLAIN_SCRIPT = "scripts/race-unit.sh run"
+INFRA_HOLD_STEP = "Writer hold rows against Postgres"
+INFRA_HOLD_SCRIPT = "scripts/race-unit.sh hold"
 # ci-caches.yaml's fills that compile a race step's script, each (fill job, script, the directory
 # the fill runs it in, the one line it runs it with): ci_workflow_rules.py's check_race_fill_scripts
 # holds each job to that line and to no race build of its own.
@@ -1154,15 +1161,20 @@ RACE_FILL_SCRIPTS = [("envoy-infra", INFRA_RACE_UNIT_SCRIPT, INFRA, "scripts/rac
 
 
 def hold_infra_race_unit_script():
-    """Refuse a race-unit.sh whose EXCLUDE is not INFRA_PLAIN_PATTERN. The step's Run below claims
-    the packages that pattern keeps, so a script dropping another package would leave the claim
-    naming a package the step no longer runs, with every check green."""
+    """Refuse a race-unit.sh whose EXCLUDE is not INFRA_PLAIN_PATTERN, or whose HOLD is not
+    INFRA_HOLD_PACKAGES. The unit step's Run below claims the packages that pattern keeps, and the
+    hold step's the hold packages, so a script dropping another package, or holding another, would
+    leave a claim naming a package its step no longer runs, with every check green."""
     text = Path(INFRA_RACE_UNIT_SCRIPT).read_text()
     found = re.findall(r"^EXCLUDE='(.*)'$", text, re.M)
     if found != [INFRA_PLAIN_PATTERN]:
         raise ValueError(f"{INFRA_RACE_UNIT_SCRIPT}'s EXCLUDE is {found}, and INFRA_PLAIN_PATTERN here is "
                          f"'{INFRA_PLAIN_PATTERN}': make them one pattern, the packages envoy-infra-build's unit "
-                         f"step leaves to the text-check job")
+                         f"step leaves to the text-check job and to envoy-infra-go's hold step")
+    held = re.findall(r"^HOLD=\((.*)\)$", text, re.M)
+    if held != [" ".join(INFRA_HOLD_PACKAGES)]:
+        raise ValueError(f"{INFRA_RACE_UNIT_SCRIPT}'s HOLD is {held}, and INFRA_HOLD_PACKAGES here is "
+                         f"{INFRA_HOLD_PACKAGES}: make them one list, the packages envoy-infra-go's hold step runs")
 
 
 hold_infra_race_unit_script()

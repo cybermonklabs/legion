@@ -399,12 +399,13 @@ func CheckFilterSubject(subject string) error {
 // may hold wildcards; a wildcard in subject is contained only by a wildcard in pattern at least as
 // wide (`a.>` contains `a.*.b` and `a.>`, `a.*` contains `a.*` but not `a.>`).
 func SubjectContains(pattern, subject string) bool {
-	return tokensContain(strings.Split(pattern, "."), strings.Split(subject, "."))
+	return TokensContain(strings.Split(pattern, "."), strings.Split(subject, "."))
 }
 
-// tokensContain is SubjectContains on two subjects already split into their tokens, for a caller
-// that weighs each subject against many others and splits it once.
-func tokensContain(patternTokens, subjectTokens []string) bool {
+// TokensContain is SubjectContains on two subjects already split into their tokens, for a caller
+// that weighs each subject against many others and splits it once: the reduction of a consumer's
+// filters here, and natsgrant.ForCallout's weighing of a grant's entries against the stream calls.
+func TokensContain(patternTokens, subjectTokens []string) bool {
 	for index, patternToken := range patternTokens {
 		if patternToken == ">" {
 			return index < len(subjectTokens)
@@ -528,11 +529,11 @@ func reduceFilterPairs(subjects []filterSubject) ([]filterSubject, bool, int) {
 			a, b := subjects[i], subjects[j]
 			weighed++
 			switch {
-			case !tokensOverlap(a.tokens, b.tokens):
+			case !TokensOverlap(a.tokens, b.tokens):
 				j++
-			case tokensContain(a.tokens, b.tokens):
+			case TokensContain(a.tokens, b.tokens):
 				subjects = slices.Delete(subjects, j, j+1)
-			case tokensContain(b.tokens, a.tokens):
+			case TokensContain(b.tokens, a.tokens):
 				subjects = slices.Delete(subjects, i, i+1)
 				j = i + 1
 			default:

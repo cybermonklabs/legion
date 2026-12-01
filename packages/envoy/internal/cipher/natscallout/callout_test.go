@@ -184,6 +184,31 @@ func TestTheServicesConnectionIsNamedHoldAware(t *testing.T) {
 		len(strings.Fields(names[0])) == 3, "the service's connection is named %q", names[0])
 }
 
+// A broker whose image stamped its commit (docker/Dockerfile's -X of internal/buildversion's
+// commit, which buildversion.ConnectionBuild answers as legion@<commit>) names its auth service's
+// connection `envoy-auth <the commit's first 12 characters> hold-aware`, the build bus appends to
+// every connection name after it, and bus.CutConnectionBuild takes that build off again leaving the
+// name whole: three words, ending ` hold-aware`, as the writer hold's report and callout-check.sh
+// read it. A build that holds no commit names its connection `envoy-auth dev hold-aware`. Control:
+// the word read from Go's VCS stamp alone, which an image, built with no .git, never carries, so
+// every image named its connection `envoy-auth dev hold-aware`.
+func TestAStampedBuildNamesItsCommitInTheServicesConnectionName(t *testing.T) {
+	// Not parallel: it swaps connectionBuild, the package variable the service's connection name is
+	// built from.
+	const commit = "0123456789abcdef0123456789abcdef01234567"
+	previous := connectionBuild
+	t.Cleanup(func() { connectionBuild = previous })
+	connectionBuild = func() string { return "legion@" + commit }
+	name := connectionName()
+	require.Equal(t, "envoy-auth 0123456789ab hold-aware", name, "a stamped build's connection does not name its commit")
+	listed, cut := bus.CutConnectionBuild(name + " legion@" + commit)
+	require.True(t, cut, "the build bus appends to %q was not cut", name)
+	require.Equal(t, name, listed, "the name less the build bus appends is not the service's own")
+
+	connectionBuild = func() string { return "" }
+	require.Equal(t, "envoy-auth dev hold-aware", connectionName(), "a build with no commit named one")
+}
+
 // Through the service, the hub refuses the connection of a session whose person Dispatch holds,
 // whose token the broker's introspection answers live and held, and admits a session whose person
 // it does not hold, on the same hub at the same time: a held person's broker token opens no NATS

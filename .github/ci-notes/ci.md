@@ -3485,7 +3485,12 @@ workspace. Two jobs call that file
 envoy-infra-build checks the module's format, vets it, the files behind the live-test tags
 (pulumilive, natslive) included, as linux and as darwin compile them, and runs its unit tests
 under the race detector: builds, vets and fast tests, which a pull request runs (3.0 minutes).
-The unit tests start no container. envoy-infra-go runs the natslive files against real
+The unit tests start no container and open no database: the writer hold's packages, writerhold
+and buckets, whose rows run on the broker's hold routes over Postgres, each a 3-server cluster a
+hold restarts, are left to envoy-infra-go's "Writer hold rows against Postgres" step, which runs
+every test of the two once under -race through packages/envoy/infra/scripts/race-unit.sh's hold
+mode, over the job's Postgres service, and fails on any skipped test, since a row that loses its
+database skips. envoy-infra-go runs the natslive files against real
 nats-server and Postgres, on testnats.Image, testnats.HubImage and testpg.Image, pulled first
 for the reason .github/actions/pull-test-images gives: a slow suite (14.0 minutes at the 90th
 percentile as the one job it was), held back behind its `envoy_infra_go` output

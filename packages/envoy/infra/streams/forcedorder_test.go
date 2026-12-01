@@ -36,7 +36,7 @@ const (
 	// reachWithin bounds each step the row waits for once nothing holds it.
 	reachWithin = 30 * time.Second
 	// recordsStream is the session consumers' records bucket's stream.
-	recordsStream = "KV_" + streams.SessionConsumerRecordsBucket
+	recordsStream = "KV_" + bus.SessionConsumersBucket
 	// barrierHoldID is the hold whose id the census's barrier key carries.
 	barrierHoldID = "hold1"
 	// controlConsumer is the session consumer whose record the control's census misses.
@@ -59,7 +59,7 @@ func startForcedCensus(t *testing.T) *forcedCensus {
 	f.makeDeclared(t, streamset.Settings{})
 	var err error
 	f.records, err = f.js.CreateKeyValue(&natsgo.KeyValueConfig{
-		Bucket: streams.SessionConsumerRecordsBucket, Replicas: 3, Storage: natsgo.FileStorage,
+		Bucket: bus.SessionConsumersBucket, Replicas: 3, Storage: natsgo.FileStorage,
 	})
 	require.NoError(t, err)
 	f.hooks = testnats.Hook(t)
@@ -95,7 +95,7 @@ func (f *forcedCensus) holdApply(t *testing.T, name string) *testnats.Hold {
 	leader := f.cluster.Member(info.Cluster.Leader)
 	require.GreaterOrEqual(t, leader, 0, "stream %s's leader %q", recordsStream, info.Cluster.Leader)
 	return f.hooks.Hold(testnats.StreamApply, testnats.OnServer(f.cluster.Servers[leader]),
-		testnats.Stream(recordsStream), testnats.Subject("$KV."+streams.SessionConsumerRecordsBucket+"."+name))
+		testnats.Stream(recordsStream), testnats.Subject("$KV."+bus.SessionConsumersBucket+"."+name))
 }
 
 // record writes name's record, its shape, into the records bucket as the admin, on a goroutine of
@@ -222,7 +222,7 @@ func (f *forcedCensus) consumers() []string {
 // leader answers (nats-server jetstream_api.go), the last record of each key decoded as its
 // consumer's shape, the bucket's system keys (a key holding a '.', as hold.barrier.<id>) skipped.
 func recordedSessionConsumers(ctx context.Context, conn *natsgo.Conn) ([]streams.ConsumerShape, error) {
-	prefix := "$KV." + streams.SessionConsumerRecordsBucket + "."
+	prefix := "$KV." + bus.SessionConsumersBucket + "."
 	last := map[string]streams.ConsumerShape{}
 	for seq := uint64(1); ; seq++ {
 		request, err := json.Marshal(map[string]any{"seq": seq, "next_by_subj": prefix + ">"})
@@ -315,7 +315,7 @@ func TestForcedOrderCensusBarrier(t *testing.T) {
 	written = f.record(t, sessionConsumer)
 	t.Logf("held %s", hold.Reached(t))
 	run := f.census(t, true)
-	barrier := []testnats.Match{testnats.Subject("$KV." + streams.SessionConsumerRecordsBucket + ".hold.barrier." + barrierHoldID)}
+	barrier := []testnats.Match{testnats.Subject("$KV." + bus.SessionConsumersBucket + ".hold.barrier." + barrierHoldID)}
 	sentBy := time.Now().Add(reachWithin)
 	for len(f.hooks.Events(testnats.ClientPublish, barrier...)) == 0 {
 		require.True(t, time.Now().Before(sentBy), "the census sent no barrier within %s", reachWithin)

@@ -119,6 +119,8 @@ func TestAConnectionOfABuildThatHoldsNoCommitNamesNoBuild(t *testing.T) {
 // the build, a build that is not a whole commit id, and a commit with no `legion@` are each
 // returned as they are, so a reader of the end of a name sees no build where there is none.
 func TestCutConnectionBuildTakesOffTheOneBuildWordConnectionNameAppends(t *testing.T) {
+	// Not parallel: it swaps connectionBuild, the package variable every connection's name is
+	// built from.
 	const build = "legion@0123456789abcdef0123456789abcdef01234567"
 	previous := connectionBuild
 	connectionBuild = func() string { return build }

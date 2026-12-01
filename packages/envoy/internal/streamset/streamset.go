@@ -21,8 +21,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -34,19 +32,19 @@ type Settings struct {
 	// StreamMaxBytes is ENVOY_STREAM_MAX_BYTES, the notification stream's byte limit; 0 sets none.
 	StreamMaxBytes int64
 	// SessionMaxAge is ENVOY_SESSION_MAX_AGE, the session bucket's age; 0 is the bucket's own
-	// default, session.BucketMaxAge, the age the listener creates it with.
+	// default, bus.SessionBucketMaxAge (session.BucketMaxAge), the age it is created with.
 	SessionMaxAge time.Duration
 }
 
 func (s Settings) replicas() int { return max(s.Replicas, 1) }
 
-// MeasureStream is ENVOY_MEASURE, a stream on subjects of its own, envoy-measure.>, which no
-// grant publishes on. The operator makes and raises it inside a hold (envoy-infra streams update,
-// Update), and no other client makes, changes or removes it: its configuration would be the
-// caller's choosing. It is the one stream that is not protected (Protected: the writer hold does
-// not hold it), and its copies are held to the deployment's count like every other stream's
-// (Drift).
-const MeasureStream = "ENVOY_MEASURE"
+// MeasureStream is ENVOY_MEASURE (natsgrant.MeasureStream), a stream on subjects of its own,
+// envoy-measure.>, which no grant publishes on. The operator makes and raises it inside a hold
+// (envoy-infra streams update, Update), and no other client makes, changes or removes it: its
+// configuration would be the caller's choosing. It is the one stream that is not protected
+// (Protected: the writer hold does not hold it), and its copies are held to the deployment's count
+// like every other stream's (Drift).
+const MeasureStream = natsgrant.MeasureStream
 
 // measureMaxBytes is MeasureStream's byte limit: it stores nothing, and an account may require one.
 const measureMaxBytes = 1 << 20
@@ -62,7 +60,7 @@ type Stream struct {
 	// Transient is the writer hold's barrier (natsgrant.HoldBarrierStream), which the hold makes and
 	// removes: the census keeps it while it stands, and nothing else makes it or misses it.
 	Transient bool
-	// Copied is a bucket a listener keeps a watcher-fed copy of (copiedBuckets). Only the
+	// Copied is a bucket a listener keeps a watcher-fed copy of (bus.CopiedBuckets). Only the
 	// operator's `envoy-infra buckets` makes one, inside its own held workflows: a write one of
 	// them acknowledged is lost when it is deleted and made again, and its writer was told it
 	// landed. So Update raises a deployed copied bucket's copies, and reports a missing one,
@@ -83,9 +81,10 @@ type Stream struct {
 func Declared(s Settings) []Stream {
 	notifications := bus.NotificationStreamConfig(s.replicas(), s.StreamMaxBytes)
 	streams := []Stream{{Name: bus.Stream, Protected: true, Config: notifications}}
+	copied := bus.CopiedBuckets()
 	for _, name := range slices.Concat(bus.ListenerBuckets(), []string{bus.WebhookRedeliveryBucket}) {
 		bucket := BucketConfig(name, s)
-		streams = append(streams, Stream{Name: "KV_" + name, Protected: true, Copied: slices.Contains(copiedBuckets, name), Bucket: bucket, Config: BucketStreamConfig(bucket)})
+		streams = append(streams, Stream{Name: "KV_" + name, Protected: true, Copied: slices.Contains(copied, name), Bucket: bucket, Config: BucketStreamConfig(bucket)})
 	}
 	return append(streams,
 		Stream{Name: MeasureStream, Config: nats.StreamConfig{
@@ -95,11 +94,6 @@ func Declared(s Settings) []Stream {
 		Stream{Name: natsgrant.HoldBarrierStream, Protected: true, Transient: true},
 	)
 }
-
-// copiedBuckets are the buckets a listener keeps a watcher-fed copy of (internal/kvwatch): the
-// interest and role-claim buckets (internal/store), the session registry and the known-session
-// store (internal/session), and the CI state bucket (internal/cistore).
-var copiedBuckets = []string{bus.InterestBucket, bus.RoleClaimBucket, bus.SessionBucket, bus.KnownSessionBucket, bus.CIStateBucket}
 
 // Find is the declared stream named name in streams, and false for an undeclared one.
 func Find(streams []Stream, name string) (Stream, bool) {
@@ -112,27 +106,24 @@ func Find(streams []Stream, name string) (Stream, bool) {
 }
 
 // BucketConfig is the configuration the program that owns bucket opens it with under s, the one
-// the operator makes it with: the interest and role-claim buckets (internal/store), the session
-// registry at the deployment's age and the known-session store (internal/session), the Legion
-// agent registry with one entry of history (internal/legionagents), the CI state
-// (internal/cistore), the spent proofs (cmd/listener/brokerauth.go) and Dispatch's webhook
-// redelivery state (internal/dispatch/redeliver, at bus.WebhookRedeliveryRetention). Every one is
-// on file at the deployment's copies. A bucket it does not know is nil.
+// the operator makes it with: a copied bucket's is the one it is created with
+// (bus.CopiedBucketConfig: the interest and role-claim buckets, the session registry, here at the
+// deployment's age, the known-session store and the CI state), and then the Legion agent registry
+// with one entry of history (internal/legionagents), the spent proofs (cmd/listener/brokerauth.go)
+// and Dispatch's webhook redelivery state (internal/dispatch/redeliver, at
+// bus.WebhookRedeliveryRetention). Every one is on file at the deployment's copies. A bucket it
+// does not know is nil.
 func BucketConfig(bucket string, s Settings) *nats.KeyValueConfig {
+	if copied, ok := bus.CopiedBucketConfig(bucket, s.replicas()); ok {
+		if bucket == bus.SessionBucket && s.SessionMaxAge > 0 {
+			copied.TTL = s.SessionMaxAge
+		}
+		return &copied
+	}
 	cfg := &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: s.replicas()}
 	switch bucket {
-	case bus.InterestBucket, bus.RoleClaimBucket:
-	case bus.SessionBucket:
-		cfg.TTL = session.BucketMaxAge
-		if s.SessionMaxAge > 0 {
-			cfg.TTL = s.SessionMaxAge
-		}
-	case bus.KnownSessionBucket:
-		cfg.TTL = session.KnownSessionRetention
 	case bus.LegionAgentBucket:
 		cfg.History = 1
-	case bus.CIStateBucket:
-		cfg.TTL = cistore.Retention
 	case bus.DPoPProofBucket:
 		cfg.TTL = ciphertoken.SpentProofRetention
 	case bus.WebhookRedeliveryBucket:
@@ -192,20 +183,18 @@ type Info struct {
 	AllowMsgSchedules bool
 }
 
-// ErrStreamNotFound is a STREAM.INFO answer naming no stream (JetStream's err_code 10059).
+// ErrStreamNotFound is a STREAM.INFO answer naming no stream (JetStream's err_code 10059,
+// nats.JSErrCodeStreamNotFound).
 var ErrStreamNotFound = errors.New("stream not found")
-
-// jsStreamNotFound is JetStream's error code for a stream that does not exist.
-const jsStreamNotFound = 10059
 
 // DecodeInfo reads raw, the body of a $JS.API.STREAM.INFO.<name> answer: the stream's info, or the
 // error the answer carries, ErrStreamNotFound for a stream that does not exist.
 func DecodeInfo(raw []byte) (Info, error) {
 	var answer struct {
 		Error *struct {
-			Code        int    `json:"code"`
-			ErrCode     int    `json:"err_code"`
-			Description string `json:"description"`
+			Code        int            `json:"code"`
+			ErrCode     nats.ErrorCode `json:"err_code"`
+			Description string         `json:"description"`
 		} `json:"error"`
 		Config struct {
 			AllowMsgSchedules bool `json:"allow_msg_schedules"`
@@ -215,7 +204,7 @@ func DecodeInfo(raw []byte) (Info, error) {
 		return Info{}, fmt.Errorf("read a stream's info: %w", err)
 	}
 	if answer.Error != nil {
-		if answer.Error.ErrCode == jsStreamNotFound {
+		if answer.Error.ErrCode == nats.JSErrCodeStreamNotFound {
 			return Info{}, ErrStreamNotFound
 		}
 		return Info{}, fmt.Errorf("stream info refused: %s (%d, err_code %d)", answer.Error.Description, answer.Error.Code, answer.Error.ErrCode)
@@ -390,12 +379,16 @@ func sourceNames(sources []*nats.StreamSource) []string {
 // Ensure makes stream on conn, through js, with the build's configuration when the server has
 // none, or raises the one it has by a start's own rules: the notification stream by a start's
 // create and reconcile (bus.EnsureNotificationStream: subjects only added, limits only raised, its
-// id kept), a bucket by its program's own open (bus.EnsureKeyValue, which makes it or raises its
-// copies) and, for the session bucket, its age (bus.SetKeyValueMaxAge), and MeasureStream by a
-// create when it is missing and a raise of its copies when it has fewer. conn must be a connection no client beside the auth service owns
-// (bus.StreamsOperatorMadeEnvVar), whose grant holds the creates and updates: the operator's inside
-// a hold (envoy-infra streams update), or a test's or a dev stack's own admin user. A transient
-// stream is the hold's own to make, and is refused.
+// id kept), a bucket by its program's own open (bus.EnsureKeyValue, which makes a missing one or
+// raises its copies) and, for the session bucket, its age (bus.SetKeyValueMaxAge), and
+// MeasureStream by a create when it is missing and a raise of its copies when it has fewer. A
+// copied bucket (Stream.Copied) it only opens and raises: bus.EnsureKeyValue makes none, but on a
+// connection a test fixture marked as its own (bus.CreateCopiedBucketsOn), and answers a missing
+// one bus.ErrBucketMissing, so the caller makes it first, as `envoy-infra buckets` does in a
+// deployment (bus.CreateCopiedBucket). conn must be a connection no client beside the auth service
+// owns (bus.StreamsOperatorMadeEnvVar), whose grant holds the creates and updates: the operator's
+// inside a hold (envoy-infra streams update), or a test's or a dev stack's own admin user. A
+// transient stream is the hold's own to make, and is refused.
 func Ensure(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, stream Stream) error {
 	switch {
 	case stream.Transient:
@@ -433,7 +426,8 @@ func Ensure(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, stre
 // (Ensure), in Declared's order, and stops at the first that fails, naming it. It is how a test's
 // fixture and a dev stack make their streams as their own admin user before any program connects
 // beside the auth service, which makes none (bus.StreamsOperatorMadeEnvVar); in a deployment the
-// operator's update makes them (envoy-infra streams update).
+// operator's update makes them (envoy-infra streams update). It makes no copied bucket (Ensure):
+// its caller makes those first, and a missing one stops it with bus.ErrBucketMissing.
 func EnsureStreams(ctx context.Context, conn *nats.Conn, settings Settings) error {
 	js, err := conn.JetStream(nats.MaxWait(10 * time.Second))
 	if err != nil {

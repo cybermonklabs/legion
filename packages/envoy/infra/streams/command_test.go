@@ -104,3 +104,52 @@ func TestTheStreamsCommandWords(t *testing.T) {
 		require.Equal(t, "CLEAN\n", stdout)
 	})
 }
+
+// A word `streams check` cannot read as its own is never echoed, since an nkey seed may have been
+// pasted there, as `envoy-infra buckets` and `hold` refuse one (internal/flagerr): the word itself
+// is refused in fixed text, a stray word by its position, an unknown flag not at all, and a flag
+// value that holds a seed by the flag. Each is a usage error, 2, before anything connects. The seed
+// is a real one (testnats.User). Control: the flag package's own parse, which printed an unknown
+// flag whole, a word that was not check after the command's name, and a stray word not at all.
+func TestNoWordTheStreamsCheckCannotReadIsEchoed(t *testing.T) {
+	seed, _ := testnats.User(t)
+	const nowhere = "nats://127.0.0.1:1"
+	for _, c := range []struct {
+		name string
+		args []string
+		says string
+	}{
+		{"the word", []string{seed, "--nats-url", nowhere, "--token-file", "x"}, "the word is check (not echoed"},
+		{"an unknown flag", []string{"check", "--nats-url", nowhere, "--" + seed}, "a flag this command does not take, or a malformed one"},
+		{"an unknown flag with a value", []string{"check", "--nats-url", nowhere, "--x=" + seed}, "a flag this command does not take, or a malformed one"},
+		{"a stray word", []string{"check", "--nats-url", nowhere, "--token-file", "x", seed}, `word 6 after "streams" is no flag and no flag's value`},
+		{"a seed as --nats-url", []string{"check", "--nats-url", seed, "--token-file", "x"}, "--nats-url: an nkey seed, which is never an argument"},
+		{"a seed inside --token-file", []string{"check", "--nats-url", nowhere, "--token-file", "/x/" + seed}, "--token-file: an nkey seed, which is never an argument"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			code, stdout, stderr := run(t, c.args...)
+			if strings.Contains(stdout+stderr, seed) || strings.Contains(stdout+stderr, seed[:20]) {
+				t.Fatalf("%s echoed the seed (exit %d):\n%s%s", c.name, code, stdout, stderr)
+			}
+			require.Equal(t, 2, code, "%s", stderr)
+			require.Contains(t, stderr, c.says)
+		})
+	}
+}
+
+// A credential file `streams check` cannot read is refused naming its flag and never its path,
+// where a pasted token or seed may sit: the token file as natscred.ServiceFile reads it, and the
+// seed file by the system's reason alone. Control: the command's own reads, which printed the
+// path whole beside the system's error.
+func TestStreamsCheckNamesACredentialFileByItsFlagAlone(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "SECRETDIR", "file")
+	for flag, says := range map[string]string{
+		"--token-file":     "--token-file names a service token file that could not be read",
+		"--nkey-seed-file": "--nkey-seed-file names a seed file that could not be read",
+	} {
+		code, stdout, stderr := run(t, "check", "--nats-url", "nats://127.0.0.1:1", flag, missing)
+		require.Equal(t, 2, code, "%s %s", flag, stderr)
+		require.Contains(t, stderr, says, "%s", flag)
+		require.NotContains(t, stdout+stderr, "SECRETDIR", "%s printed the file's path", flag)
+	}
+}

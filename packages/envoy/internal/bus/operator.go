@@ -36,5 +36,5 @@ func EnsureNotificationStream(ctx context.Context, conn *nats.Conn, js nats.JetS
 	if err != nil {
 		return nil, err
 	}
-	return ensureStreamWithConfig(withWaitClock(ctx, owner.ownClock()), owner.log(), readsRefusals(conn, js), &cfg, defaultsAnUnsetCap, atStart)
+	return ensureStreamWithConfig(withWaitClock(ctx, owner.ownClock()), owner.log(), owner.readsOwnRefusals(conn, js), &cfg, defaultsAnUnsetCap, atStart)
 }

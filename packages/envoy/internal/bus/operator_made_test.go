@@ -31,10 +31,11 @@ func makeNotificationStream(t *testing.T, js natsgo.JetStreamContext) {
 
 // Beside the auth service (ENVOY_STREAMS_OPERATOR_MADE=1) a start reads its streams and makes
 // none: with ENVOY_NOTIFICATIONS missing, ConnectOwningStream stops naming it and the operator's
-// command, and once the operator has made it, a listener start's open of a missing KV_envoy_roles
-// stops the same way. The start asks the server for no stream create and no update, and a bucket
-// the operator made then opens as it is.
+// command, and once the operator has made it, a start's open of a missing KV_legion_agents, a
+// bucket no listener copies, stops the same way. The start asks the server for no stream create
+// and no update, and a bucket the operator made then opens as it is.
 func TestAStartStopsOnAMissingStream(t *testing.T) {
+	t.Parallel()
 	_, uri := testnats.Start(t)
 	admin := testnats.Connect(t, uri)
 	t.Cleanup(admin.Close)
@@ -56,29 +57,60 @@ func TestAStartStopsOnAMissingStream(t *testing.T) {
 	require.NoError(t, err, "a start found the stream the operator made and did not go on")
 	t.Cleanup(client.Close)
 
-	bucket := &natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: natsgo.FileStorage}
+	bucket := &natsgo.KeyValueConfig{Bucket: bus.LegionAgentBucket, Storage: natsgo.FileStorage}
 	_, err = bus.EnsureKeyValue(t.Context(), client.Conn, client.JS(), bucket)
-	require.ErrorIs(t, err, bus.ErrStreamNotMade, "a start with no role bucket went on")
-	require.ErrorContains(t, err, "KV_"+bus.RoleClaimBucket)
+	require.ErrorIs(t, err, bus.ErrStreamNotMade, "a start with no agent bucket went on")
+	require.ErrorContains(t, err, "KV_"+bus.LegionAgentBucket)
 	require.ErrorContains(t, err, "envoy-infra streams update")
-	_, err = adminJS.StreamInfo("KV_" + bus.RoleClaimBucket)
-	require.ErrorIs(t, err, natsgo.ErrStreamNotFound, "the start made the role bucket")
+	_, err = adminJS.StreamInfo("KV_" + bus.LegionAgentBucket)
+	require.ErrorIs(t, err, natsgo.ErrStreamNotFound, "the start made the agent bucket")
 	require.Empty(t, writes.Take(t), "the start asked for a stream write")
 
-	made, err := adminJS.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: natsgo.FileStorage, TTL: time.Hour})
+	made, err := adminJS.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.LegionAgentBucket, Storage: natsgo.FileStorage, TTL: time.Hour})
 	require.NoError(t, err)
-	_, err = made.Put("role.a", []byte("ses_a"))
+	_, err = made.Put("agent.a", []byte("ses_a"))
 	require.NoError(t, err)
 	writes.Take(t)
 	kv, err := bus.EnsureKeyValue(t.Context(), client.Conn, client.JS(), bucket)
 	require.NoError(t, err, "a start did not open the bucket the operator made")
-	entry, err := kv.Get("role.a")
+	entry, err := kv.Get("agent.a")
 	require.NoError(t, err)
 	require.Equal(t, "ses_a", string(entry.Value()))
 	require.Empty(t, writes.Take(t), "the start asked for a stream write")
-	info, err := adminJS.StreamInfo("KV_" + bus.RoleClaimBucket)
+	info, err := adminJS.StreamInfo("KV_" + bus.LegionAgentBucket)
 	require.NoError(t, err)
 	require.Equal(t, time.Hour, info.Config.MaxAge, "the start changed the bucket the operator made")
+}
+
+// Beside the auth service a missing copied bucket (bus.CopiedBuckets) is ErrBucketMissing, as it
+// is everywhere: only `envoy-infra buckets` makes one, never `envoy-infra streams update`, and a
+// listener's start waits for it again on that error alone (cmd/listener's openExisting), so the
+// start holds at its gates rather than ending. The start asks the server for no stream write.
+// Control: the operator-made case read before the copied bucket's, which answered
+// ErrStreamNotMade naming `envoy-infra streams update`.
+func TestAnOperatorMadeStartAnswersAMissingCopiedBucketAsMissing(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	admin := testnats.Connect(t, uri)
+	t.Cleanup(admin.Close)
+	adminJS, err := admin.JetStream()
+	require.NoError(t, err)
+	makeNotificationStream(t, adminJS)
+	writes := testnats.WatchStreamWrites(t, uri)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithEnvironment(operatorMade))
+	require.NoError(t, err)
+	t.Cleanup(client.Close)
+	writes.Take(t)
+
+	bucket := &natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: natsgo.FileStorage}
+	_, err = bus.EnsureKeyValue(t.Context(), client.Conn, client.JS(), bucket)
+	require.ErrorIs(t, err, bus.ErrBucketMissing, "a missing copied bucket was not answered missing")
+	require.NotErrorIs(t, err, bus.ErrStreamNotMade, "a missing copied bucket named the streams command, which makes none")
+	require.ErrorContains(t, err, "KV_"+bus.RoleClaimBucket)
+	require.ErrorContains(t, err, "envoy-infra buckets")
+	_, err = adminJS.StreamInfo("KV_" + bus.RoleClaimBucket)
+	require.ErrorIs(t, err, natsgo.ErrStreamNotFound, "the start made the copied bucket")
+	require.Empty(t, writes.Take(t), "the start asked for a stream write")
 }
 
 // Beside the auth service the program runs no keeper and sets no bucket's age: a stream whose
@@ -86,6 +118,7 @@ func TestAStartStopsOnAMissingStream(t *testing.T) {
 // period, is left as the operator made it, and SetKeyValueMaxAge answers the age the bucket
 // carries and writes none.
 func TestAnOperatorMadeStartKeepsNothing(t *testing.T) {
+	t.Parallel()
 	_, uri := testnats.Start(t)
 	admin := testnats.Connect(t, uri)
 	t.Cleanup(admin.Close)
@@ -115,6 +148,7 @@ func TestAnOperatorMadeStartKeepsNothing(t *testing.T) {
 // The setting reads "1" as on, "0", unset or blank as off, and refuses anything else by name,
 // before any dial: a "true" read as off would have the start make its streams.
 func TestTheOperatorMadeSettingIsReadStrictly(t *testing.T) {
+	t.Parallel()
 	for raw, want := range map[string]bool{"": false, " ": false, "0": false, "1": true, " 1 ": true} {
 		got, err := bus.ParseStreamsOperatorMade(raw)
 		require.NoError(t, err, "%q", raw)

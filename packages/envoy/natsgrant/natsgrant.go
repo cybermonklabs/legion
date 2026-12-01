@@ -842,7 +842,7 @@ func Measure() Permissions {
 			jsAPI + "CONSUMER.LIST.*",
 			jsAPI + "CONSUMER.INFO.*.*",
 			jsAPI + "DIRECT.GET." + kvStream + bus.ListenerStateBucket + "." + kvSubjects + bus.ListenerStateBucket + ".lease.>",
-			jsAPI + "STREAM.MSG.GET." + kvStream + sessionConsumerRecordsBucket,
+			jsAPI + "STREAM.MSG.GET." + kvStream + bus.SessionConsumersBucket,
 			legacyMeasureInbox + ".cutover.>",
 			MeasureInbox + ".cutover.>",
 		},
@@ -950,13 +950,14 @@ func ForCallout(p Permissions) Permissions {
 	}
 	deny := slices.Clone(p.PublishDeny)
 	for _, entry := range p.Publish {
-		if slices.ContainsFunc(streamConfigurationCalls, func(call string) bool { return subjectWithin(entry, call) }) {
+		tokens := strings.Split(entry, ".")
+		if slices.ContainsFunc(streamConfigurationCallTokens, func(call []string) bool { return bus.TokensContain(call, tokens) }) {
 			continue
 		}
 		publish = append(publish, entry)
-		for _, call := range streamConfigurationCalls {
-			if subjectsCollide(entry, call) && !slices.Contains(deny, call) {
-				deny = append(deny, call)
+		for index, call := range streamConfigurationCallTokens {
+			if bus.TokensOverlap(tokens, call) && !slices.Contains(deny, streamConfigurationCalls[index]) {
+				deny = append(deny, streamConfigurationCalls[index])
 			}
 		}
 	}
@@ -968,39 +969,16 @@ func ForCallout(p Permissions) Permissions {
 	}
 }
 
-// subjectWithin reports whether every subject a matches, b matches too: a is b or narrower, both
-// subjects or wildcards ("*" one token, ">" the rest).
-func subjectWithin(a, b string) bool {
-	aTokens, bTokens := strings.Split(a, "."), strings.Split(b, ".")
-	for index, bToken := range bTokens {
-		if bToken == ">" {
-			return index < len(aTokens)
-		}
-		if index >= len(aTokens) || aTokens[index] == ">" {
-			return false
-		}
-		if bToken != "*" && (aTokens[index] == "*" || aTokens[index] != bToken) {
-			return false
-		}
+// streamConfigurationCallTokens are streamConfigurationCalls split into their tokens, in the same
+// order, once for every ForCallout: the auth service answers every connection but the operator's
+// through it, so each entry of a grant is split once and weighed against these.
+var streamConfigurationCallTokens = func() [][]string {
+	tokens := make([][]string, len(streamConfigurationCalls))
+	for index, call := range streamConfigurationCalls {
+		tokens[index] = strings.Split(call, ".")
 	}
-	return len(aTokens) == len(bTokens)
-}
-
-// subjectsCollide reports whether one subject can match both a and b, two subjects or wildcards
-// ("*" one token, ">" the rest), as nats-server's SubjectsCollide reads them.
-func subjectsCollide(a, b string) bool {
-	aTokens, bTokens := strings.Split(a, "."), strings.Split(b, ".")
-	for index := 0; index < len(aTokens) && index < len(bTokens); index++ {
-		aToken, bToken := aTokens[index], bTokens[index]
-		if aToken == ">" || bToken == ">" {
-			return true
-		}
-		if aToken != "*" && bToken != "*" && aToken != bToken {
-			return false
-		}
-	}
-	return len(aTokens) == len(bTokens)
-}
+	return tokens
+}()
 
 // OperatorPhase is the phase of the hold row in the broker's Postgres (public.nats_hold), which
 // decides the operator's grant (Operator). The row holds one of the three phases below, and the
@@ -1028,15 +1006,11 @@ const OperatorInbox = ReplyRoot + "._operator"
 // grant names it exactly; envoy-infra's streams census and its hold take it from here.
 const HoldBarrierStream = "ENVOY_HOLD_BARRIER"
 
-// sessionConsumerRecordsBucket is the bucket that records each listener session consumer's name
-// (envoy-infra consumer-names), which the operator reads outside a hold, message by message, and
-// snapshots and rewrites inside one.
-const sessionConsumerRecordsBucket = "envoy_session_consumers"
-
-// measureStream is the measurement job's stream, the one stream no client depends on, which the
-// operator creates only inside a hold (envoy-infra streams update): a create carries a
-// configuration of the caller's choosing, whose republish or source can write any subject.
-const measureStream = "ENVOY_MEASURE"
+// MeasureStream is the measurement job's stream, ENVOY_MEASURE, the one stream no client depends
+// on, which the operator creates only inside a hold (envoy-infra streams update): a create carries
+// a configuration of the caller's choosing, whose republish or source can write any subject. Its
+// name is literal, so the grants name it exactly; internal/streamset declares it from here.
+const MeasureStream = "ENVOY_MEASURE"
 
 // copiedBuckets are the buckets envoy-infra buckets copies: their infos are read outside a hold,
 // and their streams are snapshotted, made, changed, removed and restored only inside one, since a
@@ -1088,16 +1062,16 @@ func operatorReleased() []string {
 	publish := []string{
 		jsAPI + "INFO",
 		jsAPI + "STREAM.INFO." + bus.Stream,
-		jsAPI + "STREAM.INFO." + kvStream + sessionConsumerRecordsBucket,
+		jsAPI + "STREAM.INFO." + kvStream + bus.SessionConsumersBucket,
 	}
 	for _, bucket := range copiedBuckets() {
 		publish = append(publish, jsAPI+"STREAM.INFO."+kvStream+bucket)
 	}
 	return append(publish,
-		jsAPI+"STREAM.MSG.GET."+kvStream+sessionConsumerRecordsBucket,
+		jsAPI+"STREAM.MSG.GET."+kvStream+bus.SessionConsumersBucket,
 		jsAPI+"CONSUMER.NAMES."+bus.Stream,
 		jsAPI+"CONSUMER.INFO."+bus.Stream+".*",
-		jsAPI+"STREAM.INFO."+measureStream,
+		jsAPI+"STREAM.INFO."+MeasureStream,
 	)
 }
 
@@ -1131,13 +1105,13 @@ func operatorHeld() []string {
 		jsAPI+"STREAM.NAMES",
 		jsAPI+"CONSUMER.LIST.*",
 		jsAPI+"CONSUMER.DELETE."+bus.Stream+".*",
-		jsAPI+"STREAM.CREATE."+measureStream,
-		kvSubjects+sessionConsumerRecordsBucket+".>",
-		jsAPI+"STREAM.CREATE."+kvStream+sessionConsumerRecordsBucket,
-		jsAPI+"STREAM.SNAPSHOT."+kvStream+sessionConsumerRecordsBucket,
-		"$JS.SNAPSHOT.ACK."+kvStream+sessionConsumerRecordsBucket+".>",
-		jsAPI+"STREAM.RESTORE."+kvStream+sessionConsumerRecordsBucket,
-		"$JS.SNAPSHOT.RESTORE."+kvStream+sessionConsumerRecordsBucket+".*",
+		jsAPI+"STREAM.CREATE."+MeasureStream,
+		kvSubjects+bus.SessionConsumersBucket+".>",
+		jsAPI+"STREAM.CREATE."+kvStream+bus.SessionConsumersBucket,
+		jsAPI+"STREAM.SNAPSHOT."+kvStream+bus.SessionConsumersBucket,
+		"$JS.SNAPSHOT.ACK."+kvStream+bus.SessionConsumersBucket+".>",
+		jsAPI+"STREAM.RESTORE."+kvStream+bus.SessionConsumersBucket,
+		"$JS.SNAPSHOT.RESTORE."+kvStream+bus.SessionConsumersBucket+".*",
 	)
 	for _, bucket := range copiedBuckets() {
 		stream := kvStream + bucket
@@ -1160,7 +1134,7 @@ func operatorHeld() []string {
 	}
 	// ENVOY_MEASURE's update, which envoy-infra streams update sends to raise its copies: no grant
 	// outside a hold holds a stream update, whose republish could write any subject.
-	publish = append(publish, jsAPI+"STREAM.UPDATE."+measureStream)
+	publish = append(publish, jsAPI+"STREAM.UPDATE."+MeasureStream)
 	publish = append(publish, jsAPI+"STREAM.DELETE.*", jsAPI+"CONSUMER.DELETE.*.*")
 	for _, stream := range otherDeclaredStreams() {
 		publish = append(publish,

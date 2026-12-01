@@ -14,8 +14,9 @@ name: CI job envoy-infra-go
 # The two are the halves of what was one job, and each runs every one of its steps wherever it
 # runs. envoy-infra-build checks the module's format, vets it as linux and as darwin compile it
 # and runs its unit tests under the race detector, which a pull request runs. envoy-infra-go runs
-# the live tests against nats-server and Postgres and the writer hold's forced-order tests, slow
-# suites: its `envoy_infra_go` output is held back on a pull request without the label full-ci or
+# the live tests against nats-server and Postgres, the writer hold's rows on the broker's hold
+# routes over this job's Postgres and the writer hold's forced-order tests, slow suites: its
+# `envoy_infra_go` output is held back on a pull request without the label full-ci or
 # lane:envoy_infra_go, so it runs in the merge queue
 # (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 #
@@ -61,11 +62,35 @@ jobs:
     # 1898 s, the 32 minutes here. No run has measured this half alone yet, so the limit stays
     # the one it ran under. The writer hold's two forced-order steps run here too, a slow suite
     # like the live tests: each runs under forced-order.sh's -timeout of 10 minutes and is given
-    # 15, as the envoy-go-race job's are, so 32 + 30 = 62.
-    timeout-minutes: 62
+    # 15, as the envoy-go-race job's are. So are the writer hold's packages (writerhold, buckets),
+    # whose rows run on the broker's real hold routes over this job's Postgres, each a 3-server
+    # cluster whose every server a hold restarts: 15 to 70 s a row on a dev box without -race, about
+    # 40 rows, one after another. With no measurement of them here yet, the hold step is given
+    # race-unit.sh's -timeout of 40 minutes. 32 + 2 x 15 + 40 = 102.
+    timeout-minutes: 102
+    services:
+      postgres:
+        # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1000 -c max_prepared_transactions=10
+        options: >-
+          --shm-size=1g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-start-period 60s
+          --health-start-interval 1s
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 62 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 102 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       TESTCONTAINERS_RYUK_DISABLED: "true"
+      # The broker's store, which the writer hold's rows open (holdrecordtest.Start). Without it
+      # they skip, and the hold step fails rather than count a skip as a pass (race-unit.sh hold).
+      BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -91,6 +116,11 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('packages/envoy/infra/go.work', 'packages/envoy/infra/go.work.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum') }}
           restore-keys: ${{ format('go-envoy-infra-{0}-{1}-', runner.os, runner.arch) }}
+      # The settings the service's command: line asks for, read back from the server; why each one
+      # is .github/scripts/postgres-service-settings.sh's header.
+      - name: Read the service's settings back
+        timeout-minutes: 2
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Pull the NATS and Postgres test container images
         uses: ./.github/actions/pull-test-images
         with:
@@ -101,6 +131,14 @@ jobs:
       - name: Live tests of envoy-infra against nats-server (natslive)
         # why: .github/ci-notes/ci.md#the-envoy-infra-module-its-own-workspace-and-its-live-tests
         run: scripts/natslive.sh ./core ./seed ./gcp
+        working-directory: packages/envoy/infra
+      # The writer hold's packages, writerhold and buckets, whose rows run on the broker's real hold
+      # routes over this job's Postgres: race-unit.sh's hold mode runs every test of the two under
+      # -race, as envoy-infra-build's unit step runs the rest of the module, which leaves these two
+      # to this step, so each test runs once. go test counts a skipped test as a pass, so the mode
+      # refuses to run without BROKER_TEST_DATABASE_URL and fails naming each test that skipped.
+      - name: Writer hold rows against Postgres
+        run: scripts/race-unit.sh hold
         working-directory: packages/envoy/infra
       # The writer hold's forced-order tests (packages/envoy/scripts/forced-order.sh, run against
       # this module with -C): every TestForcedOrderHold test of writerhold and streams'
@@ -138,34 +176,11 @@ jobs:
     # above gives. With a go-envoy-infra entry filled for the run's module files both vets take a
     # second and the unit step under -race 50 s (run 44565671151); with none, the two vets took
     # 175 and 162 s and the race unit step 234 s (run 44563221379). No run has measured this half
-    # alone yet, so the limit stays the one it ran under, 32. The writer hold's packages
-    # (writerhold, buckets) add to the unit step their rows on the broker's real hold routes over
-    # this job's Postgres, each a 3-server cluster whose every server a hold restarts: 15 to 70 s a
-    # row on a dev box without -race, about 40 rows. With no measurement of them here yet, the unit
-    # step is given 40 minutes (race-unit.sh's -timeout): 32 + 40 = 72.
-    timeout-minutes: 72
-    services:
-      postgres:
-        # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
-        env:
-          POSTGRES_PASSWORD: ci
-        ports: ["5432:5432"]
-        # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1000 -c max_prepared_transactions=10
-        options: >-
-          --shm-size=1g
-          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
-          --health-start-period 60s
-          --health-start-interval 1s
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
+    # alone yet, so the limit stays the one it ran under. The writer hold's packages, whose rows
+    # need Postgres, run in envoy-infra-go's hold step, not here, so this job carries no service.
+    timeout-minutes: 32
     env:
-      JOB_TIMEOUT_MINUTES: 72 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      # The broker's store, which the writer hold's rows open (holdrecordtest.Start) and skip
-      # without; a skip is a pass, so without this variable the hold's rows never run here.
-      BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      JOB_TIMEOUT_MINUTES: 32 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -189,11 +204,6 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('packages/envoy/infra/go.work', 'packages/envoy/infra/go.work.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum') }}
           restore-keys: ${{ format('go-envoy-infra-{0}-{1}-', runner.os, runner.arch) }}
-      # The settings the service's command: line asks for, read back from the server; why each one
-      # is .github/scripts/postgres-service-settings.sh's header.
-      - name: Read the service's settings back
-        timeout-minutes: 2
-        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check Go formatting
         run: |
           unformatted=$(gofmt -l .)
@@ -221,14 +231,16 @@ jobs:
           done <<< "$flags"
         working-directory: packages/envoy/infra
       # Every package of the module except internal/textcheck, whose tests are the text-check
-      # job's: a change to only what they read must not start this job, and they must not run
-      # twice. scripts/race-unit.sh lists the packages, drops that one and runs go test -count=1
-      # -race over the rest; ci-caches.yaml's envoy-infra fill runs the same script's compile mode,
-      # so the race objects the cache holds are the ones this step links, and neither caller can
-      # name another package or flag than the other. .github/scripts/ci_job_reads.py pins this
-      # step's run: and the script's pattern, which it builds from the package name the text-check
-      # job's own steps are built from. The vet step above still compiles the text checks, which
-      # keeps them compiling as the module changes.
+      # job's, and the writer hold's packages, writerhold and buckets, whose rows envoy-infra-go's
+      # hold step runs over its Postgres: a change to only what they read must not start this job,
+      # and they must not run twice. scripts/race-unit.sh lists the packages, drops those and runs
+      # go test -count=1 -race over the rest; ci-caches.yaml's envoy-infra fill runs the same
+      # script's compile mode, so the race objects the cache holds are the ones this step links,
+      # and neither caller can name another package or flag than the other.
+      # .github/scripts/ci_job_reads.py pins this step's run: and the script's pattern, which it
+      # builds from the package name the text-check job's own steps are built from and the hold
+      # step's packages. The vet step above still compiles the text checks and the hold's
+      # packages, which keeps them compiling as the module changes.
       # Under the race detector: the gate's tests drive an httptest server from a child process,
       # whose handler shares state with the test, and two of them raced that way unseen while this
       # step ran without it. With the fill's entry the step took 50 s (run 44565671151); with none,

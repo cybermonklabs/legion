@@ -53,10 +53,10 @@ type Deps struct {
 	// nothing.
 	Metrics *Metrics
 	// Hold is the view of the writer hold's row in the broker's Postgres (NewHoldView), which
-	// decides the operator's grant and, while it cannot be read, refuses every other client. Every
-	// decision made through these Deps reads it, so they share its floor. Nil is a broker whose
-	// BROKER_NATS_HOLD_READ is false: nothing reads the row, and every decision is answered as if
-	// the row held released.
+	// decides the operator's grant and, while it holds held or cannot be read, refuses every other
+	// client. Every decision made through these Deps reads it, so they share its floor. Nil is a
+	// broker whose BROKER_NATS_HOLD_READ is false: nothing reads the row, and every decision is
+	// answered as if the row held released.
 	Hold *HoldView
 }
 
@@ -213,11 +213,13 @@ const holdUnknownReason = "hold_unknown: the NATS writer hold cannot be read"
 const heldReason = "held: the NATS writer hold is set, and admits only its operator"
 
 // outsideTheHold is decision, the answer to a client other than the operator, under released and
-// prepare; the refusal held while the hold row holds held; and the refusal hold_unknown while it
-// cannot be read (HoldView). The row is read once, now, inside the decision's budget. So while a
-// hold is set no client but the operator is admitted to any server of the hub, and one that the
-// hold's restart disconnects is refused again at each reconnect. With Hold nil nothing is read and
-// the decision stands.
+// prepare, its grant less any stream create, update, delete or restore (natsgrant.ForCallout);
+// the refusal held while the hold row holds held; and the refusal hold_unknown while it cannot be
+// read (HoldView). The row is read once, now, inside the decision's budget. So while a hold is set
+// no client but the operator is admitted to any server of the hub, and one that the hold's restart
+// disconnects is refused again at each reconnect. ForCallout runs only once the hold admits the
+// client, so a refused one costs none of its work. With Hold nil nothing is read and the decision
+// stands, less those calls.
 func outsideTheHold(ctx context.Context, deps Deps, decision Decision) (Decision, error) {
 	phase, err := deps.Hold.phase(ctx)
 	switch {
@@ -226,6 +228,7 @@ func outsideTheHold(ctx context.Context, deps Deps, decision Decision) (Decision
 	case phase == natsgrant.OperatorPhaseHeld:
 		return Decision{}, refuse(labelHeld, heldReason)
 	}
+	decision.Grant = natsgrant.ForCallout(decision.Grant)
 	return decision, nil
 }
 
@@ -254,14 +257,15 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, ex
 // service with its kind's grant, held to its projects (scopeGrant), once its platform token
 // verifies and lives no longer than a token login may (an hour, beside the proof clock skew) and
 // its account is listed in services. Every answer but the operator's is the grant so decided less
-// any stream create, update, delete or restore (natsgrant.ForCallout, applied to whatever
-// natsgrant.Session or scopeGrant returns, never in place of them), so no connection it admits but
-// the operator's makes, changes or removes a stream, while what a kind may reach and the projects
-// it is held to stay scopeGrant's. The operator entry's grant is the writer hold's phase's
-// (decideOperator), and every other client it would admit is refused while the hold row holds held
-// or cannot be read (outsideTheHold); either reads the row once, after the credential verified, so
-// a client refused for its credential costs the broker's Postgres nothing. The grant it answers is
-// not yet checked: every answer passes the guard in admit (callout.go), whatever decided it.
+// any stream create, update, delete or restore (natsgrant.ForCallout, applied by outsideTheHold
+// to whatever natsgrant.Session or scopeGrant returns, never in place of them, once the hold
+// admits it), so no connection it admits but the operator's makes, changes or removes a stream,
+// while what a kind may reach and the projects it is held to stay scopeGrant's. The operator
+// entry's grant is the writer hold's phase's (decideOperator), and every other client it would
+// admit is refused while the hold row holds held or cannot be read (outsideTheHold); either reads
+// the row once, after the credential verified, so a client refused for its credential costs the
+// broker's Postgres nothing. The grant it answers is not yet checked: every answer passes the
+// guard in admit (callout.go), whatever decided it.
 func Decide(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 	switch credentialKind(req) {
 	case credentialSession:
@@ -368,7 +372,7 @@ func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error
 			expires = deadline
 		}
 	}
-	return Decision{Name: sessionNamePrefix + caller.Session, Grant: natsgrant.ForCallout(grant), Expires: expires}, nil
+	return Decision{Name: sessionNamePrefix + caller.Session, Grant: grant, Expires: expires}, nil
 }
 
 // longestServiceToken is the longest life a service's platform token may have from its issue: a
@@ -410,5 +414,5 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	if err != nil {
 		return Decision{}, err
 	}
-	return outsideTheHold(ctx, deps, Decision{Name: entry.Name(), Grant: natsgrant.ForCallout(scoped), Expires: expiry})
+	return outsideTheHold(ctx, deps, Decision{Name: entry.Name(), Grant: scoped, Expires: expiry})
 }

@@ -17,9 +17,8 @@ import (
 func TestTheClustersStatisticsAreHeldOnceEveryMemberHoldsEveryMembersStatistics(t *testing.T) {
 	t.Parallel()
 	cluster := StartCluster(t, 3)
-	cluster.AwaitStatistics(t)
 	if err := cluster.statisticsHeld(); err != nil {
-		t.Fatalf("after AwaitStatistics, statisticsHeld = %v, want nil", err)
+		t.Fatalf("once StartCluster returned (its AwaitReady runs AwaitStatistics), statisticsHeld = %v, want nil", err)
 	}
 
 	forgetStatistics(t, cluster.Servers[0].natsServer(), cluster.Name(2))
@@ -47,8 +46,6 @@ func TestTheClustersStatisticsAreHeldOnceEveryMemberHoldsEveryMembersStatistics(
 func TestAwaitReadyWaitsUntilEveryMemberHoldsEveryMembersStatistics(t *testing.T) {
 	t.Parallel()
 	cluster := StartCluster(t, 3)
-	cluster.AwaitStatistics(t)
-
 	follower := -1
 	for i, server := range cluster.Servers {
 		if !server.natsServer().JetStreamIsLeader() {

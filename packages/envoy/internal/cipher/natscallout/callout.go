@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 
+	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -43,23 +43,21 @@ const (
 // build names its connection otherwise, and its connection stops the hold.
 func connectionName() string { return "envoy-auth " + buildName() + " hold-aware" }
 
-// buildName names the build the service runs, one word: the commit it was built from (the first 12
-// characters of vcs.revision, which go build records from the checkout), else the module's
-// version, else "dev".
+// connectionBuild is the build this binary names after its connection names
+// (buildversion.ConnectionBuild): legion@<commit>, or "" for a build that holds no commit. A test
+// replaces it.
+var connectionBuild = buildversion.ConnectionBuild
+
+// buildName names the build the service runs, one word: the first 12 characters of the commit
+// connectionBuild names (legion@<commit>: the commit the image stamps, or the one Go recorded
+// building from a checkout with no change), so the name carries the build bus appends after it in
+// short and never twice whole; "dev" for a build that holds no commit.
 func buildName() string {
-	info, ok := debug.ReadBuildInfo()
-	if !ok {
+	_, commit, found := strings.Cut(connectionBuild(), "@")
+	if !found || len(commit) < 12 {
 		return "dev"
 	}
-	for _, setting := range info.Settings {
-		if setting.Key == "vcs.revision" && len(setting.Value) >= 12 {
-			return setting.Value[:12]
-		}
-	}
-	if version := info.Main.Version; version != "" && version != "(devel)" && !strings.ContainsAny(version, " \t") {
-		return version
-	}
-	return "dev"
+	return commit[:12]
 }
 
 // concurrentDecisions bounds the decisions one replica makes at once: a reconnect storm after a

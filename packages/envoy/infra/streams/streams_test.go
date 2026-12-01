@@ -405,28 +405,6 @@ func mustJSON(t *testing.T, value any) []byte {
 	return raw
 }
 
-// awaitPublishViolation waits for the server's publish permissions violation naming subject among
-// errs.
-func awaitPublishViolation(t *testing.T, errs <-chan error, subject string) {
-	t.Helper()
-	want := `Permissions Violation for Publish to "` + subject + `"`
-	deadline := time.After(10 * time.Second)
-	for {
-		select {
-		case err := <-errs:
-			if strings.Contains(err.Error(), want) {
-				return
-			}
-		case <-deadline:
-			t.Fatalf("no %s", want)
-		}
-	}
-}
-
-// copiedBuckets are the buckets a listener keeps a watcher-fed copy of, which only envoy-infra
-// buckets creates.
-var copiedBuckets = []string{bus.InterestBucket, bus.RoleClaimBucket, bus.SessionBucket, bus.KnownSessionBucket, bus.CIStateBucket}
-
 // update makes no copied bucket: with every copied bucket deleted, and the spent-proof bucket, which
 // is not copied, deleted too, it reports each copied bucket missing, naming envoy-infra buckets
 // create, sends no create of any, and makes the spent-proof bucket, and ENVOY_MEASURE, which the
@@ -434,7 +412,7 @@ var copiedBuckets = []string{bus.InterestBucket, bus.RoleClaimBucket, bus.Sessio
 func TestStreamsUpdateMakesNoCopiedBucket(t *testing.T) {
 	h := startHub(t, 1, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
 	h.makeDeclared(t, streamset.Settings{})
-	for _, bucket := range append(slices.Clone(copiedBuckets), bus.DPoPProofBucket) {
+	for _, bucket := range append(bus.CopiedBuckets(), bus.DPoPProofBucket) {
 		require.NoError(t, h.js.DeleteKeyValue(bucket))
 	}
 	h.writes.Take(t)
@@ -445,7 +423,7 @@ func TestStreamsUpdateMakesNoCopiedBucket(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, report.Unknown)
 	require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
-	for _, bucket := range copiedBuckets {
+	for _, bucket := range bus.CopiedBuckets() {
 		requireFailureNaming(t, report, "KV_"+bucket, "envoy-infra buckets create")
 		_, err := h.js.StreamInfo("KV_" + bucket)
 		require.ErrorIs(t, err, natsgo.ErrStreamNotFound, "update made the copied bucket KV_%s", bucket)

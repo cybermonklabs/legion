@@ -195,6 +195,7 @@ func TestAnUnansweredCreateOfAMissingCopiedBucketIsSentAgain(t *testing.T) {
 // on the wall clock arms nothing on the client's clock, and the row fails naming the lost lookup's
 // read limit.
 func TestAnUnansweredLookupOfAMissingCopiedBucketIsSentAgainOnTheClientsClock(t *testing.T) {
+	t.Parallel()
 	start := time.Now()
 	fake := clocktest.New(start)
 	relay := startUnansweredRelayOn(t, testnats.URL(t), openSubject(SessionBucket))
