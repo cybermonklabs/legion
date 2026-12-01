@@ -33,6 +33,7 @@ tree. The rest of each learning stands.
 
 ## Evidence
 
-An agent or the controller opens an ask and a person decides whether a finding needs a new
-issue. In the three days measured before the change, Legion agents had filed 78 of a deployment's
+Since cybermonklabs/legion#2130, an agent or the controller opens an ask and a person decides
+whether a finding needs a new issue. In the three days measured before #2130, Legion agents had
+filed 78 of a deployment's
 project's 158 issues, and the controller had admitted 21 of its own filings to `todo` itself.

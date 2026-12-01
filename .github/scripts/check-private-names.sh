@@ -73,8 +73,8 @@
 #      by itself: no rule refuses a link for being one; a name, term or issue key
 #      in it is still refused.
 #
-# Rule 6 reads new text only: the tree keeps the keys from before it, and nothing already public
-# is removed. PRIVATE_NAME_RULES picks the rules a run reads: `names`
+# Rule 6 reads new text only: it does not ask to remove the keys the tree held before it.
+# PRIVATE_NAME_RULES picks the rules a run reads: `names`
 # (the default) reads rules 1 to 5, and `keys` reads rule 6 alone, which check-pr-text.sh asks for
 # over a pull request's new text (its header says which text, and from when).
 #

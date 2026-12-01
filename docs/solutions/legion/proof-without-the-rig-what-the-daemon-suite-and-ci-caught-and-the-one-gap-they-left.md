@@ -85,8 +85,8 @@ approve the change and what tells the next issue where a real surface is still m
 
 ## Related
 
-- `smoke-rig-modes-gate-checkpoints-and-the-pin-has-one-home.md` — the rig this order retired,
-  for the record of what it could do.
+- `smoke-rig-modes-gate-checkpoints-and-the-pin-has-one-home.md` — the smoke rig that was
+  retired, for the record of what it could do.
 - `../daemon/a-bounded-counter-on-a-relaunched-claim-audit-every-constructor-advance-after-the-stop-reset-in-one-place.md`
   — the change these surfaces proved.
 - `../testing/tick-budgets-over-real-io-flake-await-the-event-the-production-path-emits.md` —
