@@ -58,3 +58,37 @@ func TestExtractRefusesAnIssueDocumentHrefNamingTwoItems(t *testing.T) {
 		t.Fatalf("expected a plain URL reference, got %#v", refs)
 	}
 }
+
+// DashboardReference writes a dashboard URL of the server in the dispatch:// form the dashboard
+// builds for the page it opens (buildDispatchReference over referenceRouteFromHref,
+// web/src/features/refs/routes.ts), which is the form the page asks the names read for.
+func TestDashboardReferenceWritesTheDashboardsForm(t *testing.T) {
+	const server = "https://dispatch.test"
+	for _, row := range []struct{ href, want string }{
+		{"/issues/CORE-1", "dispatch://CORE-1"},
+		{"/issues/CORE-1/verification", "dispatch://CORE-1"},
+		{"/issues/CORE-1/spec", "dispatch://CORE-1/spec"},
+		{"/issues/CORE-1/spec?v=3", "dispatch://CORE-1/artifact/spec@v3"},
+		{"/issues/CORE-1/spec#b-ship-it", "dispatch://CORE-1/spec#b-ship-it"},
+		{"/issues/CORE-1/artifacts/notes-md", "dispatch://CORE-1/artifact/notes-md"},
+		{"/issues/CORE-1/artifact/notes-md?v=2", "dispatch://CORE-1/artifact/notes-md@v2"},
+		{"/issues/CORE-1/decisions?v=2", "dispatch://CORE-1/artifact/decisions-md"},
+		{"/issues/CORE-1/spec?comment=c1", "dispatch://CORE-1/comment/c1"},
+		{"/issues/CORE-1/comments/c1#b-b2", "dispatch://CORE-1/comment/c1#b-b2"},
+		{"/projects/CORE/documents/rollout-md", "dispatch://CORE/artifact/rollout-md"},
+		{"/projects/CORE/documents/rollout-md?version=4", "dispatch://CORE/artifact/rollout-md@v4"},
+		{"/projects/CORE/documents/rollout-md?version=4&ask=a1", "dispatch://CORE/artifact/rollout-md@v4/ask/a1"},
+	} {
+		located := ExtractAt(server+row.href, NewOrigins(server))
+		if len(located) != 1 {
+			t.Fatalf("%s extracted as %#v, want one reference", row.href, located)
+		}
+		got, ok := DashboardReference(located[0].Ref, server+row.href)
+		if !ok || got != row.want {
+			t.Errorf("%s writes %q (%t), want %q", row.href, got, ok, row.want)
+		}
+	}
+	if got, ok := DashboardReference(Ref{Kind: "issue", IssueKey: "CORE-1", ID: "CORE-1"}, "dispatch://CORE-1/plan"); ok {
+		t.Errorf("a dispatch:// reference writes %q, want it left as written", got)
+	}
+}

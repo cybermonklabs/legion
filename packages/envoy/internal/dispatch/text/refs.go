@@ -556,6 +556,84 @@ func FormatBlockRef(ref Ref) (string, bool) {
 	return written, true
 }
 
+// DashboardReference is the `dispatch://` reference the dashboard writes for a dashboard URL of
+// this Dispatch that a text cites: ref is what Extract read written as, and written is the URL as
+// the text writes it (ReferenceAt). It is the form the page asks the names read for
+// (`citedReferences` in web/src/features/issue-page/row-references.ts, which writes
+// buildDispatchReference over referenceRouteFromHref, web/src/features/refs/routes.ts):
+//
+//   - an issue, and every tab of it, `dispatch://<KEY>`;
+//   - an issue's spec `dispatch://<KEY>/spec` and any other document of it, its Decisions tab
+//     among them, `dispatch://<KEY>/artifact/<slug>`; a version of either (`?v=<N>`), the spec's
+//     included, `dispatch://<KEY>/artifact/<slug>@v<N>`;
+//   - a project's document `dispatch://<PROJECT>/artifact/<slug>`, `@v<N>` after the slug where its
+//     page names a version (`?version=<N>`), and an agent conversation's
+//     `dispatch://agent/<session>/artifact/<slug>`, `@v<N>` where its page names one (`?v=<N>`);
+//   - an ask, a comment or a message of an issue `dispatch://<KEY>/<kind>/<id>`, and an ask or a
+//     comment of a project's document that document's reference, its version included, then
+//     `/<kind>/<id>`;
+//   - a block of a document as FormatBlockRef writes it, and a block of an issue's ask, comment
+//     or message its item's reference, `#b-` and the block's id as EncodeBlockID writes it.
+//
+// A version is read as Extract reads the page it stands on: a version page names the document
+// whatever its fragment, and the Decisions tab names its document whatever its query. It is false
+// for a reference written as `dispatch://`, which the dashboard asks for as written, and for one
+// of any other kind.
+func DashboardReference(ref Ref, written string) (string, bool) {
+	if strings.HasPrefix(written, "dispatch://") {
+		return "", false
+	}
+	page, err := url.Parse(written)
+	if err != nil {
+		return "", false
+	}
+	query := searchParams(page.RawQuery)
+	version := func(param string) string {
+		if value := query.Get(param); versionPattern.MatchString(value) {
+			return "@v" + value
+		}
+		return ""
+	}
+	switch ref.Kind {
+	case "issue":
+		return "dispatch://" + ref.IssueKey, ref.IssueKey != ""
+	case "artifact":
+		switch {
+		case ref.Session != "":
+			return "dispatch://agent/" + ref.Session + "/artifact/" + ref.ID + version("v"), true
+		case ref.Project != "":
+			return "dispatch://" + ref.Project + "/artifact/" + ref.ID + version("version"), true
+		case ref.IssueKey == "":
+			return "", false
+		}
+		segments := strings.Split(strings.TrimSuffix(page.Path, "/"), "/")
+		decisionsTab := len(segments) >= 2 && segments[len(segments)-1] == "decisions" &&
+			issueKeyPattern.MatchString(segments[len(segments)-2])
+		if pinned := version("v"); pinned != "" && !decisionsTab {
+			return "dispatch://" + ref.IssueKey + "/artifact/" + ref.ID + pinned, true
+		}
+		if ref.ID == "spec" {
+			return "dispatch://" + ref.IssueKey + "/spec", true
+		}
+		return "dispatch://" + ref.IssueKey + "/artifact/" + ref.ID, true
+	case "ask", "comment", "message":
+		if ref.Project != "" {
+			return "dispatch://" + ref.Project + "/artifact/" + ref.Document + version("version") +
+				"/" + ref.Kind + "/" + url.PathEscape(ref.ID), ref.Document != ""
+		}
+		return "dispatch://" + ref.IssueKey + "/" + ref.Kind + "/" + url.PathEscape(ref.ID), ref.IssueKey != ""
+	case "block":
+		if ref.Item == "" {
+			return FormatBlockRef(ref)
+		}
+		if ref.IssueKey == "" {
+			return "", false
+		}
+		return "dispatch://" + ref.IssueKey + "/" + ref.Item + "/" + url.PathEscape(ref.ID) + "#b-" + EncodeBlockID(ref.Block), true
+	}
+	return "", false
+}
+
 // CanonicalBlockRef reads value as one block of a document written exactly as FormatBlockRef
 // writes it - the one way a typed block's `block[]` attribute holds a pointer: value is the one
 // reference text would cite there (ExtractAt with no origins, so a dashboard URL is never one),

@@ -70,11 +70,13 @@ import { once } from "node:events";
 import type { LandingResponse } from "../web/src/api/types";
 import { setLiveSessions } from "./agents";
 import {
+  baseUrl,
   createAsk,
   createIssue,
   createIssueArtifact,
   createProject,
   createProjectDocument,
+  getArtifactText,
   getIssue,
   getIssueDecisions,
   getIssueResults,
@@ -212,8 +214,11 @@ const ISSUE_TITLE = "Measure the landing waterfall";
  * an issue holds are all on this page. Each address one of its texts cites is named by that text
  * alone, so a names read that went out without it would have to be asked again:
  *
- * - its plan's one task cites the project document, which no node of the tree holds, and whose
- *   name the outline reads from the answer that gives the task its words;
+ * - its plan's first task cites a project document, rollout.md, and a second one, budget.md, as a
+ *   dashboard URL of this server (`OutlineIssue.budgetUrl`), which the page asks for in its
+ *   `dispatch://` form; its second task's words run past the runes of a block's stored excerpt
+ *   (`EXCERPT_RUNES`) and cite a third, waves.md, only there. No node of the tree holds any of the
+ *   three, and the outline reads each one's name from the answer that gives the task its words;
  * - its Verification document's one check has one recorded result, whose observed words cite a
  *   comment of `World.issue` that only the result names;
  * - its decisions document holds one decision;
@@ -225,10 +230,20 @@ interface OutlineIssue {
   readonly plan: string;
   readonly verification: string;
   readonly decisions: string;
+  /** The dashboard URL of budget.md the plan's first task writes. */
+  readonly budgetUrl: string;
+  /** The `dispatch://` reference of waves.md, which the plan's second task cites past its
+   *  excerpt. */
+  readonly wavesRef: string;
   /** The test id of each Dashboard item that cites `World.issue`: the open question, then the
    *  comment, the message and the ask thread. */
   readonly items: readonly string[];
 }
+
+/** The runes of a block's stored excerpt (`BlockExcerptRunes` in
+ *  `packages/envoy/internal/dispatch/refs/heads.go`), which is the name a names read answers for a
+ *  plan task: the plan's second task cites waves.md past them, so only its whole words cite it. */
+const EXCERPT_RUNES = 480;
 
 /**
  * Groups `reads` into waves - what a WAVE is, at the top of this file - and nothing more.
@@ -424,6 +439,14 @@ async function seedWorld(): Promise<World> {
     content: "# Rollout\n\nHow the landing is cut to two waves.\n",
     name: "rollout.md",
   });
+  const budget = await createProjectDocument("CORE", {
+    content: "# Budget\n\nHow many reads a landing may send.\n",
+    name: "budget.md",
+  });
+  const waves = await createProjectDocument("CORE", {
+    content: "# Waves\n\nHow the waves of a landing are counted.\n",
+    name: "waves.md",
+  });
   const head = await seedCommentThread(
     issue.key,
     "How many waves does a cold landing take?",
@@ -442,8 +465,16 @@ async function seedWorld(): Promise<World> {
     { question: `Is ${issue.key} where the waves are counted?` },
     asSession()
   );
+  // The plan's first task cites rollout.md as a `dispatch://` reference and budget.md as a
+  // dashboard URL of this server; its second task cites waves.md only past its stored excerpt.
+  const budgetUrl = new URL(`/projects/CORE/documents/${budget.artifact.slug}`, baseUrl).href;
+  const wavesRef = `dispatch://CORE/artifact/${waves.artifact.slug}`;
+  const longWords = `Count ${"each wave as it lands on the outline reader's page, ".repeat(10)}`;
   const plan = await createIssueArtifact(outline.key, {
-    content: `:::plan_task{#t1}\nDraw the outline as dispatch://CORE/artifact/${rollout.artifact.slug} cuts it.\n:::\n`,
+    content:
+      `:::plan_task{#t1}\nDraw the outline as dispatch://CORE/artifact/${rollout.artifact.slug} ` +
+      `cuts it and as ${budgetUrl} budgets it.\n:::\n\n` +
+      `:::plan_task{#t2}\n${longWords}as ${wavesRef} counts them.\n:::\n`,
     name: "plan.md",
   });
   const verification = await createIssueArtifact(outline.key, {
@@ -501,8 +532,10 @@ async function seedWorld(): Promise<World> {
         `dashboard-item-thread-${asked}`,
       ],
       key: outline.key,
+      budgetUrl,
       plan: plan.artifact.id,
       verification: verification.artifact.id,
+      wavesRef,
     },
   };
 }
@@ -513,6 +546,14 @@ async function seedWorld(): Promise<World> {
 async function outlineSeed(outline: OutlineIssue): Promise<{ faults: string[]; lines: string[] }> {
   const issue = await getIssue(outline.key);
   const results = await getIssueResults(outline.key);
+  const planText = (await getArtifactText(outline.plan)).markdown;
+  // The plan's task that cites waves.md, and how many runes of its words stand before that
+  // citation: more than a block's stored excerpt holds.
+  const pastExcerpt = planText
+    .split(":::plan_task")
+    .filter((task) => task.includes(outline.wavesRef))
+    .map((task) => [...task.slice(0, task.indexOf(outline.wavesRef))].length)
+    .find((runes) => runes > EXCERPT_RUNES);
   const waiting = (await listIssueAsks(outline.key)).filter(
     (ask) => ask.state === "open" && ask.waiting_on_person === "alice"
   );
@@ -540,11 +581,21 @@ async function outlineSeed(outline: OutlineIssue): Promise<{ faults: string[]; l
   if (waiting.length === 0 || outline.items.length < 4) {
     faults.push("the outline reader's Dashboard cites no references");
   }
+  if (pastExcerpt === undefined) {
+    faults.push(
+      `the outline reader's plan holds no task citing an address past its ${EXCERPT_RUNES}-rune excerpt`
+    );
+  }
+  if (!planText.includes(outline.budgetUrl)) {
+    faults.push("the outline reader's plan holds no citation written as a dashboard URL");
+  }
   return {
     faults,
     lines: [
       `the outline reader's issue ${outline.key} holds`,
-      `  plan ${issue.plan_artifact_id}, whose task cites a project document no node holds`,
+      `  plan ${issue.plan_artifact_id}, whose tasks cite project documents no node holds`,
+      `  a citation past the excerpt: ${outline.wavesRef}, ${pastExcerpt ?? "no"} runes into its task's words`,
+      `  a citation written as a dashboard URL: ${outline.budgetUrl}`,
       `  Verification document ${issue.verification_artifact_id}, with ${recorded.length} result(s), whose words cite a comment only they name`,
       `  decisions document ${issue.decisions_artifact_id}`,
       `  Dashboard references: ${waiting.length} open question(s) waiting on the reader and the items ${outline.items.join(", ")}, each citing the first issue`,

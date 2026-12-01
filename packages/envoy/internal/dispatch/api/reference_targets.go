@@ -87,7 +87,7 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	targets, err := s.referenceTargets(r.Context(), who, r.URL.Query()["ref"], trees)
+	targets, wholes, err := s.readReferenceTargets(r.Context(), who, r.URL.Query()["ref"], trees, true)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -95,7 +95,7 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 	trees.resolve()
 	// After the trees: what they registered is a pointer into each member the request named,
 	// which a slice that grows past them would leave behind.
-	cited, err := s.citedTargets(r.Context(), who, r.URL.Query()["ref"], targets)
+	cited, err := s.citedTargets(r.Context(), who, r.URL.Query()["ref"], targets, wholes)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -111,32 +111,44 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 // citedTargets is the members GET /api/v1/reference-targets adds after the ones its request named:
 // one for each address that the words of a block it answered cite and that the request names
 // nowhere, each read as the request's own members are (referenceTargets), with no tree. A plan
-// task's and a callout's words are the name this read answers for the block itself, so a page
-// that draws them from its answer could otherwise ask for the names of what they cite only in a
-// read after it, as the new issue page's outline would in its one more names read
-// (`useIssueTree.ts`), a third wave of its cold page. Read in the same answer, they cost no read
-// of their own.
+// task's and a callout's words are the name this read answers for the block itself, and their
+// whole text the tree it answers, so a page that draws them from its answer could otherwise ask
+// for the names of what they cite only in a read after it, as the new issue page's outline would
+// in its one more names read (`useIssueTree.ts`), a third wave of its cold page. Read in the same
+// answer, they cost no read of their own.
+//
+// A block's words are read whole: wholes holds, at each member's index, the text the block index
+// stores of that block (refs.BlockTexts, read once for the request's blocks by
+// readReferenceTargets), which the member's name is the first refs.BlockExcerptRunes runes of, so
+// a citation past that cut is answered as one inside it is. A member whose text the index does
+// not hold is read from its name.
 //
 // A cited address is written as the page asks for it (`citedReferences` in
-// web/src/features/issue-page/row-references.ts): a reference as its words write it
-// (text.ReferenceAt), and an issue key written bare as that issue's own reference,
+// web/src/features/issue-page/row-references.ts): a `dispatch://` reference as its words write it
+// (text.ReferenceAt); a dashboard URL of this Dispatch's served or former origins (Deps.Origins) as
+// the `dispatch://` reference the page writes for it (text.DashboardReference), which is not the
+// URL the words write; and an issue key written bare as that issue's own reference,
 // `dispatch://<KEY>`, whether or not an issue holds the key, as the page asks for every bare key.
 // An address that names a party, that the request already names, or that this read refuses to
 // name is left out, and at most referenceTargetsMax are added. The members the request named keep
 // their places and their order, so a caller that reads the answer by index, or one built before
 // these members, reads them as it did; it is GET /api/v1's alone, and GET /api/v2's answer holds
 // one member per ?ref= as it did.
-func (s *server) citedTargets(ctx context.Context, who model.Actor, raw []string, answered []model.ReferenceTarget) ([]model.ReferenceTarget, error) {
+func (s *server) citedTargets(ctx context.Context, who model.Actor, raw []string, answered []model.ReferenceTarget, wholes []string) ([]model.ReferenceTarget, error) {
 	asked := map[string]struct{}{}
 	for _, value := range raw {
 		asked[strings.TrimSpace(value)] = struct{}{}
 	}
 	var cited []string
-	for _, answer := range answered {
+	for index, answer := range answered {
 		if answer.Kind != "block" || answer.Gone || answer.Name == "" {
 			continue
 		}
-		mentions, err := text.Mentions(answer.Name, s.deps.Origins, everyIssueKey{})
+		words := answer.Name
+		if index < len(wholes) && wholes[index] != "" {
+			words = wholes[index]
+		}
+		mentions, err := text.Mentions(words, s.deps.Origins, everyIssueKey{})
 		if err != nil {
 			return nil, err
 		}
@@ -144,7 +156,10 @@ func (s *server) citedTargets(ctx context.Context, who model.Actor, raw []string
 			if mention.IsParty() {
 				continue
 			}
-			reference := text.ReferenceAt(answer.Name, mention.Offset)
+			reference := text.ReferenceAt(words, mention.Offset)
+			if written, ok := text.DashboardReference(mention.Ref, reference); ok {
+				reference = written
+			}
 			if reference == "" {
 				if mention.Kind != "issue" || mention.IssueKey == "" {
 					continue
@@ -204,23 +219,33 @@ func (everyIssueKey) Items([]text.Prefix) (map[int]string, error) { return nil, 
 // names are read under. trees is the request's own reader, nil for a caller that asked for no
 // tree, which then reads no block's text at all.
 func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []string, trees *displayTreeReader) ([]model.ReferenceTarget, error) {
+	answers, _, err := s.readReferenceTargets(ctx, who, raw, trees, false)
+	return answers, err
+}
+
+// readReferenceTargets is referenceTargets, answering beside the members, at each one's index, the
+// whole text the block index stores of the block it names, where wholes is true: "" for a member
+// that names no block, is gone, or whose text the index does not hold. The texts are read in one
+// batch for the request's blocks (refs.BlockTexts), the batch blockTrees registers their trees
+// from, so a caller that asks for both reads them once.
+func (s *server) readReferenceTargets(ctx context.Context, who model.Actor, raw []string, trees *displayTreeReader, wholes bool) ([]model.ReferenceTarget, []string, error) {
 	if len(raw) == 0 {
-		return nil, errorf(apicode.InvalidReference, "ref is required, once per reference to resolve")
+		return nil, nil, errorf(apicode.InvalidReference, "ref is required, once per reference to resolve")
 	}
 	if len(raw) > referenceTargetsMax {
-		return nil, countExceededError(apicode.CapExceeded, "ref", len(raw), referenceTargetsMax)
+		return nil, nil, countExceededError(apicode.CapExceeded, "ref", len(raw), referenceTargetsMax)
 	}
 	parsed := make([]text.Ref, len(raw))
 	for index, value := range raw {
 		ref, err := parseRequestRef(strings.TrimSpace(value), s.deps.Origins)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		parsed[index] = ref
 	}
 	ambiguous, err := s.wholeReferences(ctx, who, parsed)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	answers := make([]model.ReferenceTarget, len(raw))
 	named := make([]refs.Target, len(raw))
@@ -237,7 +262,7 @@ func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []st
 	}
 	names, err := refs.TargetNames(ctx, s.deps.Store.Pool, who, named, s.deps.Origins)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for index, target := range named {
 		if name, found := names[target]; found {
@@ -246,10 +271,40 @@ func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []st
 			answer.EditedAt, answer.DeletedAt, answer.DeletedBy = name.EditedAt, name.DeletedAt, name.DeletedBy
 		}
 	}
-	if err := s.blockTrees(ctx, answers, named, trees); err != nil {
-		return nil, err
+	if trees == nil && !wholes {
+		return answers, nil, nil
 	}
-	return answers, nil
+	var blocks []refs.Target
+	seen := map[refs.Target]struct{}{}
+	for index, target := range named {
+		if answers[index].Kind != "block" || answers[index].Gone {
+			continue
+		}
+		if _, duplicate := seen[target]; !duplicate {
+			seen[target] = struct{}{}
+			blocks = append(blocks, target)
+		}
+	}
+	if len(blocks) == 0 {
+		return answers, nil, nil
+	}
+	texts, documents, err := refs.BlockTexts(ctx, s.deps.Store.Pool, blocks)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := s.blockTrees(ctx, answers, named, blocks, texts, documents, trees); err != nil {
+		return nil, nil, err
+	}
+	if !wholes {
+		return answers, nil, nil
+	}
+	held := make([]string, len(answers))
+	for index, target := range named {
+		if answers[index].Kind == "block" && !answers[index].Gone {
+			held[index] = texts[target]
+		}
+	}
+	return answers, held, nil
 }
 
 // wholeReferences writes, in place, the whole id into each of references whose item id or block
@@ -311,11 +366,13 @@ func (s *server) wholeReferences(ctx context.Context, who model.Actor, reference
 // blockTrees registers, for each member that names a block something answers to, that block's
 // whole text with trees as the member's text_tree: the page draws a plan task, a requirement or a
 // check it reaches by reference from it, where the member's name is the block's stored excerpt,
-// cut at refs.BlockExcerptRunes and holding a typed block's opening line. The texts are read in
-// one statement per kind of block the request names (refs.BlockTexts), beside the one per kind
-// the names cost: a block of a document, a comment or an ask has its text read from the block
-// index, and a block of a message has its text split again from its message's body, since no
-// table records it. A document's block is registered with the footnotes it calls that its
+// cut at refs.BlockExcerptRunes and holding a typed block's opening line. The texts, in texts and
+// documents, are the request's blocks (blocks) as readReferenceTargets read them, in one statement
+// per kind of block the request names (refs.BlockTexts), beside the one per kind the names cost:
+// a block of a document, a comment or an ask has its text read from the block index, and a block
+// of a message has its text split again from its message's body, since no table records it. Those
+// same texts are what citedTargets reads a block's words from. A document's block is registered
+// with the footnotes it calls that its
 // document defines outside it (registerBlockTree), as the coverage and the results reads register
 // a typed block's, and one whose text holds a call (`[^`) is handed to calledFootnotes, which
 // reads its document for them; every other block registers its text as it stands.
@@ -377,27 +434,12 @@ func (s *server) wholeReferences(ctx context.Context, who model.Actor, reference
 // not see out of the answer: such a block is gone, and no text of it is read.
 //
 // answers must have stopped growing: what is registered is a pointer into each member.
-func (s *server) blockTrees(ctx context.Context, answers []model.ReferenceTarget, named []refs.Target, trees *displayTreeReader) error {
+func (s *server) blockTrees(
+	ctx context.Context, answers []model.ReferenceTarget, named, blocks []refs.Target,
+	texts map[refs.Target]string, documents map[refs.Target]refs.DocumentBlock, trees *displayTreeReader,
+) error {
 	if trees == nil {
 		return nil
-	}
-	var blocks []refs.Target
-	seen := map[refs.Target]struct{}{}
-	for index, target := range named {
-		if answers[index].Kind != "block" || answers[index].Gone {
-			continue
-		}
-		if _, duplicate := seen[target]; !duplicate {
-			seen[target] = struct{}{}
-			blocks = append(blocks, target)
-		}
-	}
-	if len(blocks) == 0 {
-		return nil
-	}
-	texts, documents, err := refs.BlockTexts(ctx, s.deps.Store.Pool, blocks)
-	if err != nil {
-		return err
 	}
 	// placing is each document's block of the request, in the order the request names it
 	// (blocks), with its target in targets and its stored text in wholes, and held each of them

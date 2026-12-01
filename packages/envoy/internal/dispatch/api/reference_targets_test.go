@@ -8,8 +8,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -444,5 +446,92 @@ func TestReferenceTargetsAnswerWhatABlocksWordsCiteAfterTheRequestsMembers(t *te
 	}
 	if want := (model.ReferenceTarget{Ref: "dispatch://OTHER-9", Kind: "issue", Gone: true}); !reflect.DeepEqual(targets[3], want) {
 		t.Errorf("the key no issue holds answered %#v, want %#v", targets[3], want)
+	}
+}
+
+// citingBlock is a spec of one paragraph holding words, on a fresh issue of project CORE, and the
+// reference to that paragraph's block, for a read of what its words cite. The block is the spec's
+// one block, whatever the stored markdown makes of a URL in the words.
+func citingBlock(t *testing.T, handler http.Handler, words string) string {
+	t.Helper()
+	issue := createSpecIssue(t, handler, "CORE", words+"\n")
+	blocks := blockIDsByText(t, handler, issue.PrimaryArtifactID)
+	if len(blocks) != 1 {
+		t.Fatalf("the spec of the words %q holds the blocks %v, want one", words, blocks)
+	}
+	for _, id := range blocks {
+		return "dispatch://" + issue.Key + "/spec#b-" + text.EncodeBlockID(id)
+	}
+	return ""
+}
+
+// citedIssues creates one issue of project CORE for each title, forced past the duplicate guard.
+func citedIssues(t *testing.T, handler http.Handler, titles ...string) []model.Issue {
+	t.Helper()
+	issues := make([]model.Issue, len(titles))
+	for index, title := range titles {
+		response := createIssueRequest(t, handler, map[string]any{"project": "CORE", "title": title, "force": true})
+		if response.Code != http.StatusCreated {
+			t.Fatalf("create issue %q: status=%d body=%s", title, response.Code, response.Body.String())
+		}
+		issues[index] = decodeBody[model.Issue](t, response)
+	}
+	return issues
+}
+
+// A block's name is its stored excerpt, cut at refs.BlockExcerptRunes, and the page reads the
+// block's words whole from its tree, so what the words cite past that cut is answered in the same
+// read as what they cite inside it: the read takes the block's whole stored text.
+func TestReferenceTargetsAnswerWhatABlocksWordsCitePastItsExcerpt(t *testing.T) {
+	t.Parallel()
+	handler, _ := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	cited := citedIssues(t, handler, "The issue cited past the excerpt")[0]
+	words := "Count " + strings.Repeat("each wave as it lands on the page, ", 16) + "as dispatch://" + cited.Key + " counts them."
+	if utf8.RuneCountInString(words) <= refs.BlockExcerptRunes+40 {
+		t.Fatalf("the words hold %d runes, want the citation past the %d-rune excerpt", utf8.RuneCountInString(words), refs.BlockExcerptRunes)
+	}
+	block := citingBlock(t, handler, words)
+
+	targets, _ := referenceTargets(t, handler, []string{block})
+	if len(targets) == 0 || strings.Contains(targets[0].Name, cited.Key) {
+		t.Fatalf("the block answered %#v, want a name cut before the citation", targets)
+	}
+	want := []model.ReferenceTarget{
+		targets[0],
+		{Ref: "dispatch://" + cited.Key, Kind: "issue", Name: cited.Title},
+	}
+	if !reflect.DeepEqual(targets, want) {
+		t.Fatalf("the read answered %#v, want the block and then the issue its words cite past the excerpt: %#v", targets, want)
+	}
+}
+
+// A dashboard URL of this Dispatch that a block's words cite is answered under the dispatch://
+// reference the page asks for it by (citedReferences, which writes buildDispatchReference over
+// the page the URL opens), not as the words write it: an issue's page, and a version of one of
+// its documents.
+func TestReferenceTargetsAnswerADashboardURLABlockCitesInThePagesForm(t *testing.T) {
+	t.Parallel()
+	handler, _ := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	issues := citedIssues(t, handler, "The issue a dashboard URL opens", "The issue whose document a URL opens")
+	page, document := issues[0], issues[1]
+	words := "Measured at " + testServerURL + "/issues/" + page.Key + " and " +
+		testServerURL + "/issues/" + document.Key + "/artifacts/notes-md?v=2 together."
+	block := citingBlock(t, handler, words)
+
+	targets, _ := referenceTargets(t, handler, []string{block})
+	answered := make([]string, len(targets))
+	for index, target := range targets {
+		answered[index] = target.Ref
+	}
+	if want := []string{block, "dispatch://" + page.Key, "dispatch://" + document.Key + "/artifact/notes-md@v2"}; !reflect.DeepEqual(answered, want) {
+		t.Fatalf("the read answered %v, want the block and then each URL its words cite as the page asks for it: %v", answered, want)
+	}
+	if want := (model.ReferenceTarget{Ref: "dispatch://" + page.Key, Kind: "issue", Name: page.Title}); !reflect.DeepEqual(targets[1], want) {
+		t.Errorf("the issue's page answered %#v, want %#v", targets[1], want)
+	}
+	if targets[2].Kind != "artifact" || !targets[2].Gone {
+		t.Errorf("the version of a document the issue does not hold answered %#v, want it gone", targets[2])
 	}
 }
