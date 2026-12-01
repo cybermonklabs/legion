@@ -1,0 +1,15 @@
+[
+  {
+    "timestamp": "2026-12-01T14:41:35.049986764Z",
+    "jsonPayload": {
+      "claim": "legion-acme-acme-311-merger",
+      "error": "launch legion-acme-acme-311-merger: write its launcher secrets: write the github credential for implementer: read the owners the implement App is installed on for implementer: GitHub App installation discovery failed (500)",
+      "generation": 8,
+      "launchFailures": 1,
+      "level": "WARN",
+      "limit": 20,
+      "msg": "supervise: launch failed",
+      "time": "2026-12-01T14:41:35.049810914Z"
+    }
+  }
+]

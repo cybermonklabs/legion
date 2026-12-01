@@ -62,6 +62,7 @@ packages/daemon:
       - internal/repocache                      # 20 s
       - cmd/legion-sim
       - internal/sim
+      - internal/sim/raw
     2:
       - internal/store                          # 274 s
       - internal/cipher                         # 9 s

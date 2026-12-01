@@ -1,0 +1,38 @@
+[
+  {
+    "jsonPayload": {
+      "time": "2026-12-01T20:22:46.510351495Z",
+      "level": "INFO",
+      "msg": "admission: a pass moved slots",
+      "slots": 1,
+      "cap": 1,
+      "given": [
+        {
+          "issue": "ACME-5",
+          "kind": "queued_root"
+        }
+      ],
+      "taken": null,
+      "passed": [
+        {
+          "issue": "ACME-6",
+          "kind": "queued_root",
+          "place": 2,
+          "reason": "waits"
+        },
+        {
+          "issue": "ACME-7",
+          "kind": "queued_root",
+          "place": 3,
+          "reason": "cap"
+        },
+        {
+          "issue": "ACME-8",
+          "kind": "queued_root",
+          "place": 4,
+          "reason": "held_key"
+        }
+      ]
+    }
+  }
+]

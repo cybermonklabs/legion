@@ -1,0 +1,15 @@
+[
+  {
+    "timestamp": "2026-12-01T19:45:09.070071696Z",
+    "jsonPayload": {
+      "attemptLimit": "10s",
+      "attempts": 10,
+      "firstWait": "1s",
+      "level": "INFO",
+      "longestTotal": "3m15s",
+      "longestWait": "16s",
+      "msg": "daemon: opening the store; a connection error that the next attempt can clear is tried again",
+      "time": "2026-12-01T19:45:09.069880466Z"
+    }
+  }
+]
