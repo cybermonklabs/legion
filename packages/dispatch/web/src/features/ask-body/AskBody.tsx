@@ -337,7 +337,8 @@ export function AskBody({
   }: AskAnswerActions<AnswerRefusalName>): ReactNode =>
     choiceShown ? (
       // The pair a question-shaped answer offers is two more sends of this body. Answer with it
-      // anyway is held as its siblings are: a write of the form, or a picture the draft is still
+      // anyway is held as its siblings are: while its own send is out it says "Answering…"
+      // (`busy`), and a write of another send of the form, or a picture the draft is still
       // taking, keeps its label standing and takes the press away. Ask back instead is the body's
       // own button, which a picture still uploading disables, and outside `NoTooltips` a write of
       // the form too, as on `main`; inside it a write of the form holds it with the focus kept.
