@@ -39,13 +39,9 @@ export interface ColumnFilterProps<TData> {
    *  has not answered. A value that is not counted draws no count beside it, never a 0 that
    *  would say no row holds it; every other value draws its count. */
   readonly counted?: boolean | ((value: string) => boolean);
-  /** What one row of the table is, which a count of rows is read in: `3 issues` on the project
-   *  List, `3 priorities` on the priorities table. */
   readonly noun: RowNoun;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
-  /** How much room the funnel takes (`ControlSize`): the table's own `size`, which is the
-   *  page's. */
   readonly size?: ControlSize;
   /** The values whose rows are not loaded yet: each says `load` rather than count them as
    *  none, as Status does for Done before the closed issues are read. */
@@ -136,8 +132,6 @@ export function ColumnFilter<TData>({
       onChange={(next) => column.setFilterValue(next.length === 0 ? undefined : next)}
       onOpenChange={onOpenChange}
       open={open}
-      // An option whose rows are not read yet says so rather than claim a count of zero, and one
-      // that is not counted yet draws no count at all.
       optionDetail={detail}
       optionDetailLabel={detailLabel}
       optionLabel={show}
