@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -104,5 +105,43 @@ func TestAConnectionOfABuildThatHoldsNoCommitNamesNoBuild(t *testing.T) {
 	t.Cleanup(func() { connectionBuild = previous })
 	if got := connectionName("envoy"); got != "envoy" {
 		t.Fatalf("connectionName(envoy) with no build = %q, want envoy", got)
+	}
+}
+
+// TestClientNameReadsBackTheNameConnectionNameWasGiven holds ClientName to connectionName's
+// inverse, since the auth service reads the intake a connection asks for from the client's name
+// (natsgrant.ParseDispatchConnection): a name presented with a build after it, with the build
+// before a trailing PrivacyRequiredSuffix, or with no build, reads back as the name the client gave,
+// without the suffix. A name that holds another word, the client's own or one after the build,
+// and a build that is not legion@ and a whole commit id, read as no client's name.
+func TestClientNameReadsBackTheNameConnectionNameWasGiven(t *testing.T) {
+	const build = "legion@0123456789abcdef0123456789abcdef01234567"
+	const name = "dispatch-intake/delivery-events/GenNowA1b2C3d4E5f6G7h8"
+	previous := connectionBuild
+	t.Cleanup(func() { connectionBuild = previous })
+	for _, stamped := range []string{build, ""} {
+		connectionBuild = func() string { return stamped }
+		for _, given := range []string{name, name + PrivacyRequiredSuffix} {
+			presented := connectionName(given)
+			if got, ok := ClientName(presented); got != name || !ok {
+				t.Errorf("ClientName(%q), presented for %q under the build %q, = %q, %t; want %q, true", presented, given, stamped, got, ok, name)
+			}
+		}
+		stray := connectionName(name + " stray")
+		if got, ok := ClientName(stray); ok {
+			t.Errorf("ClientName(%q), presented under the build %q, = %q, true; want no client's name", stray, stamped, got)
+		}
+	}
+	for _, presented := range []string{
+		name + " " + build + " stray",
+		name + " " + build + " " + build,
+		name + " stray" + PrivacyRequiredSuffix,
+		name + " legion@0123",
+		name + " legion@" + strings.Repeat("g", 40),
+		name + " legion@" + strings.ToUpper(build[len("legion@"):]),
+	} {
+		if got, ok := ClientName(presented); ok {
+			t.Errorf("ClientName(%q) = %q, true; want no client's name", presented, got)
+		}
 	}
 }

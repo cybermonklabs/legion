@@ -313,3 +313,57 @@ func TestAListenerIntakeConnectionIsGrantedItsOwnGenerationsExactly(t *testing.T
 		require.Equal(t, want, allows(dottedGrant, subject), "%s for a listener intake of the dotted machine %s", subject, dotted)
 	}
 }
+
+// Dispatch is exported, and a DispatchIntake can be built by hand as well as read from a name, so
+// the grant itself, not ParseDispatchConnection alone, refuses an intake no name could ask for: a
+// durable that is a wildcard or none of DispatchDurables, a generation or old generation that is
+// no generation token (a wildcard, a dot, empty, too long), an old generation that is the new one,
+// a cleanup that names an old generation, and an intake that names both a listener machine and a
+// durable. Each is granted exactly the fixed grant. The control is each well-formed kind of
+// intake, which is granted more than the fixed grant, so a row above cannot pass by a grant that
+// ignores its intake.
+func TestAnIntakeNoConnectionNameAsksForIsGrantedTheFixedGrantAlone(t *testing.T) {
+	fixed := natsgrant.Dispatch(exampleMachine, natsgrant.DispatchIntake{})
+	long := strings.Repeat("a", 65)
+	for name, intake := range map[string]natsgrant.DispatchIntake{
+		"a wildcard durable":                              {Logical: "*", Generation: ownGen},
+		"a full wildcard durable":                         {Logical: ">", Generation: ownGen},
+		"a full wildcard durable's cleanup":               {Logical: ">", Generation: ownGen, Cleanup: true},
+		"a durable not Dispatch's":                        {Logical: "listener-m2", Generation: ownGen},
+		"a session's durable":                             {Logical: "s-x", Generation: ownGen, Old: oldGen},
+		"a full wildcard generation":                      {Logical: bus.DispatchDeliveryDurable, Generation: ">"},
+		"a wildcard generation":                           {Logical: bus.DispatchDeliveryDurable, Generation: "*"},
+		"a dotted generation":                             {Logical: bus.DispatchDeliveryDurable, Generation: "a.b"},
+		"an empty generation":                             {Logical: bus.DispatchDeliveryDurable},
+		"an empty generation's cleanup":                   {Logical: bus.DispatchDeliveryDurable, Cleanup: true},
+		"a wildcard generation's cleanup":                 {Logical: bus.DispatchJobDurable, Generation: "*", Cleanup: true},
+		"a 65-character generation":                       {Logical: bus.DispatchDeliveryDurable, Generation: long},
+		"a wildcard old generation":                       {Logical: bus.DispatchDeliveryDurable, Generation: ownGen, Old: "*"},
+		"a full wildcard old generation":                  {Logical: bus.DispatchDeliveryDurable, Generation: ownGen, Old: ">"},
+		"a 65-character old generation":                   {Logical: bus.DispatchDeliveryDurable, Generation: ownGen, Old: long},
+		"an old generation that is the new one":           {Logical: bus.DispatchLegionStateDurable, Generation: ownGen, Old: ownGen},
+		"a cleanup with an old generation":                {Logical: bus.DispatchJobDurable, Generation: ownGen, Old: oldGen, Cleanup: true},
+		"a listener intake that names a durable":          {ListenerMachine: exampleMachine, Logical: bus.DispatchDeliveryDurable, Generation: ownGen},
+		"a listener intake that names a wildcard durable": {ListenerMachine: exampleMachine, Logical: "*", Generation: ownGen},
+		"a listener full wildcard generation":             {ListenerMachine: exampleMachine, Generation: ">"},
+		"a listener empty generation":                     {ListenerMachine: exampleMachine},
+		"a listener wildcard old generation":              {ListenerMachine: exampleMachine, Generation: ownGen, Old: "*"},
+		"a listener old generation that is the new one":   {ListenerMachine: exampleMachine, Generation: ownGen, Old: ownGen},
+		"a listener cleanup with an old generation":       {ListenerMachine: exampleMachine, Generation: ownGen, Old: oldGen, Cleanup: true},
+		"a listener wildcard generation's cleanup":        {ListenerMachine: exampleMachine, Generation: "*", Cleanup: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.Equal(t, fixed, natsgrant.Dispatch(exampleMachine, intake), "the grant of the intake %+v", intake)
+		})
+	}
+	t.Run("control: each well-formed kind of intake is granted more than the fixed grant", func(t *testing.T) {
+		for _, intake := range []natsgrant.DispatchIntake{
+			{Logical: bus.DispatchDeliveryDurable, Generation: ownGen, Old: oldGen},
+			{Logical: bus.DispatchJobDurable, Generation: oldGen, Cleanup: true},
+			{ListenerMachine: exampleMachine, Generation: ownGen, Old: oldGen},
+			{ListenerMachine: exampleMachine, Generation: oldGen, Cleanup: true},
+		} {
+			require.Greater(t, len(natsgrant.Dispatch(exampleMachine, intake).Publish), len(fixed.Publish), "the intake %+v", intake)
+		}
+	})
+}

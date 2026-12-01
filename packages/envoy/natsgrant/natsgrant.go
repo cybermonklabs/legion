@@ -10,7 +10,6 @@ package natsgrant
 import (
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -716,14 +715,14 @@ func ListenerCleanupConnection(machineID, generation string) string {
 // and DispatchCleanupConnection's shapes, for a logical name of DispatchDurables, and
 // ListenerIntakeConnection's and ListenerCleanupConnection's, with each generation one to
 // maxGenerationLen letters and digits and
-// an old generation other than the new one. The name is read without what bus appends to every
-// connection's name (clientName): a deployed build's ` legion@<commit>`, and a private listener's
-// ` privacy-required` after it. Any other name, Dispatch's publisher's and the fixed
-// mode's intakes' included, asks for nothing (the zero DispatchIntake), so no name reaches past
-// Dispatch's own durables (DispatchDurables) and its own listener's or holds a wildcard, a dot or
-// another word.
+// an old generation other than the new one. The name is read as the client gave it to bus
+// (bus.ClientName), without what bus writes into every connection's name: a deployed build's
+// ` legion@<commit>`, and a private listener's ` privacy-required` after it. Any other name,
+// Dispatch's publisher's and the fixed mode's intakes' included, asks for nothing (the zero
+// DispatchIntake), so no name reaches past Dispatch's own durables (DispatchDurables) and its own
+// listener's or holds a wildcard, a dot or another word.
 func ParseDispatchConnection(name string) DispatchIntake {
-	name, ok := clientName(name)
+	name, ok := bus.ClientName(name)
 	if !ok {
 		return DispatchIntake{}
 	}
@@ -753,21 +752,6 @@ func ParseDispatchConnection(name string) DispatchIntake {
 	return DispatchIntake{}
 }
 
-// connectionBuild is the build bus appends to a connection's name (bus.connectionName,
-// buildversion.ConnectionBuild): a space, `legion@` and a commit of 40 hexadecimal characters.
-var connectionBuild = regexp.MustCompile(` legion@[0-9a-f]{40}$`)
-
-// clientName is name as its client gave it to bus, without the ` privacy-required` a private
-// listener's name ends with (bus.PrivacyRequiredSuffix) and the build before it (connectionBuild),
-// and false for a name that still holds a space: no word but those two is ever appended.
-func clientName(name string) (string, bool) {
-	name = strings.TrimSuffix(name, bus.PrivacyRequiredSuffix)
-	if build := connectionBuild.FindStringIndex(name); build != nil {
-		name = name[:build[0]]
-	}
-	return name, !strings.Contains(name, " ")
-}
-
 // generationToken reports whether token can be a generation: one to maxGenerationLen ASCII letters
 // and digits.
 func generationToken(token string) bool {
@@ -784,16 +768,29 @@ func generationToken(token string) bool {
 // connection's create, info and acknowledgements of its own generation, then the info and delete
 // of the old one; a cleanup connection's info and delete of its one generation. A Dispatch durable's
 // create is nats.go's form with the filter subject after the name; a listener generation's is the
-// one form the listener's fixed durable is granted (listenerGrant), without it. None for the zero
-// DispatchIntake, nor for a listener intake naming another machine than machineID. The listener
+// one form the listener's fixed durable is granted (listenerGrant), without it. The listener
 // names its connections by its durable's spelling of its machine id (bus.ListenerSpelling, which
 // escapes a dot, `host%2Eexample%2Einternal`), so that spelling is what the name's machine must be.
+//
+// None for the zero DispatchIntake, nor for a listener intake naming another machine than
+// machineID, nor for any intake ParseDispatchConnection never answers, since Dispatch takes a
+// DispatchIntake from any caller: a listener intake that names a durable too; a Dispatch intake
+// whose durable is none of DispatchDurables; a generation, or an old generation, that is no
+// generation token, so no entry holds a wildcard, a dot or an empty token; an old generation that
+// is the new one; and a cleanup that names an old generation.
 func (intake DispatchIntake) entries(machineID string) []string {
 	durable, create := intake.Logical, ".>"
 	switch {
-	case intake.ListenerMachine != "" && intake.ListenerMachine == bus.ListenerSpelling(machineID):
+	case intake.ListenerMachine == "" && slices.Contains(DispatchDurables(), intake.Logical):
+	case intake.ListenerMachine != "" && intake.ListenerMachine == bus.ListenerSpelling(machineID) && intake.Logical == "":
 		durable, create = bus.ListenerDurable(machineID), ""
-	case intake.ListenerMachine != "", intake.Logical == "":
+	default:
+		return nil
+	}
+	if !generationToken(intake.Generation) {
+		return nil
+	}
+	if intake.Old != "" && (intake.Cleanup || !generationToken(intake.Old) || intake.Old == intake.Generation) {
 		return nil
 	}
 	consumer := func(generation string) string { return bus.Stream + "." + durable + "~" + generation }

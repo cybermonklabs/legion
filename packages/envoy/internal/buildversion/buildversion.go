@@ -3,12 +3,14 @@
 // Package buildversion names the build a binary was made from: the release a host binary
 // (agent-secrets, agent-secrets-helper) was built as, for `--version` and the helper's startup
 // line, and the commit every program that connects to NATS names in its connection name
-// (ConnectionBuild), which legacy-subjects-gate.sh reads from the hub's census of connections.
+// (ConnectionBuild, which IsConnectionBuild recognises), which legacy-subjects-gate.sh reads from
+// the hub's census of connections.
 package buildversion
 
 import (
 	"regexp"
 	"runtime/debug"
+	"strings"
 )
 
 // tag is the release tag, stamped only by the release_build job of
@@ -30,6 +32,9 @@ var commit string
 // fullCommit is a whole commit id, the only form a connection name carries.
 var fullCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
+// connectionBuildPrefix is what a build ConnectionBuild names starts with, before its commit.
+const connectionBuildPrefix = "legion@"
+
 // ConnectionBuild is the build a NATS connection of this binary names after its name:
 // legion@<commit>, the stamped commit, or else the commit Go recorded when it built from a checkout
 // with no change (vcs.revision, vcs.modified false); "" for any other build, a test binary and a
@@ -37,7 +42,7 @@ var fullCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
 // hold.
 func ConnectionBuild() string {
 	if fullCommit.MatchString(commit) {
-		return "legion@" + commit
+		return connectionBuildPrefix + commit
 	}
 	info, ok := debug.ReadBuildInfo()
 	if !ok {
@@ -55,7 +60,14 @@ func ConnectionBuild() string {
 	if modified != "false" || !fullCommit.MatchString(revision) {
 		return ""
 	}
-	return "legion@" + revision
+	return connectionBuildPrefix + revision
+}
+
+// IsConnectionBuild reports whether word is a build ConnectionBuild can name: legion@ and a whole
+// commit id. A reader of a connection's name (bus.ClientName) knows the build by it.
+func IsConnectionBuild(word string) bool {
+	id, ok := strings.CutPrefix(word, connectionBuildPrefix)
+	return ok && fullCommit.MatchString(id)
 }
 
 // String is the stamped release tag, or "devel" for any other build, followed by the commit and

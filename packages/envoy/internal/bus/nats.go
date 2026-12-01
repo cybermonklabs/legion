@@ -158,6 +158,19 @@ func connectionName(name string) string {
 	return name + " " + build
 }
 
+// ClientName is connectionName's inverse: the name a client gave, read from presented, the name
+// its connection presents, without the build connectionName writes after it
+// (buildversion.IsConnectionBuild) and without a trailing PrivacyRequiredSuffix; and false when
+// what is left still holds a space, since connectionName writes no other word. The auth service
+// reads the intake a connection asks for from this name (natsgrant.ParseDispatchConnection).
+func ClientName(presented string) (string, bool) {
+	name := strings.TrimSuffix(presented, PrivacyRequiredSuffix)
+	if space := strings.LastIndexByte(name, ' '); space >= 0 && buildversion.IsConnectionBuild(name[space+1:]) {
+		name = name[:space]
+	}
+	return name, !strings.Contains(name, " ")
+}
+
 // streamConfig is the stream ConnectOwningStream ensures: streamCfg at the deployment's replica
 // count and byte limit.
 func (o connectOpts) streamConfig() nats.StreamConfig {
