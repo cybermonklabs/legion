@@ -31,8 +31,6 @@ func TestHashGateSeedReadDoesNotOutrankALaterApproval(t *testing.T) {
 			ApprovedMark: record.EventMark{Seq: 10, At: closedAt.Add(-time.Hour)},
 			Verdict:      &record.GateVerdict{Version: 8, Current: false, Mark: changes}, ToldOpen: new(false)}
 	}
-	// What the seed read: the approval of 7, not standing at 8, no digest owed, the person's review
-	// of 8 not yet committed.
 	staleBody := func(t *testing.T) []byte {
 		return hashGateBody(t, "artifact.json", seedRoot, reviewed(10, closedAt.Add(-time.Hour), func(approval map[string]any) {
 			versions(7, 8)(approval)

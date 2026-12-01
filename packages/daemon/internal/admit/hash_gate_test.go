@@ -45,7 +45,6 @@ func TestHashGateReadmissionKeepsTheVerdict(t *testing.T) {
 		}
 		basis := record.GateBasis{Issue: "LEGION-UP", ArtifactID: "artifact-up", Version: 3, Approval: record.EventMark{Seq: 40, At: fixedNow},
 			Approver: "user:alice", RegisteredAt: fixedNow}
-		// The person approved version 2 of LEGION-ROOT's primary document; the basis opened version 4.
 		onBasis := func(current bool) record.DesignGate {
 			gate := record.OpenOnBasis(record.DesignGate{Issue: "LEGION-ROOT", ArtifactID: "artifact-root", LatestVersion: 4,
 				ApprovedVersion: new(2), ApprovedMark: m10}, basis)

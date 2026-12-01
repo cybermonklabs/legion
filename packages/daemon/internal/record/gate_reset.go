@@ -9,19 +9,15 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// GateReset is what ResetGatesAfterEarlierRelease did, for the boot's log line.
 type GateReset struct {
 	// EarlierBoot is the newest boot of the project before this one, which ran no reset and so has
 	// no row of design_gate_verdict_boots: an earlier release's, or this release's without the
 	// workflow. It is 0 where the project has no boot or its newest boot ran the reset, and the
 	// reset did nothing.
 	EarlierBoot int64
-	// Rows is how many design_gates rows held a value of a column the hash gate added, which the
-	// reset cleared, and Seeds how many gate seeds it queued.
 	Rows, Seeds int
 }
 
-// projectIssues is the condition of a design_gates row of one of the issues of the project $1.
 const projectIssues = `issue in (select key from issues where project = $1)`
 
 // ResetGatesAfterEarlierRelease is the boot's reset after an earlier release's boot

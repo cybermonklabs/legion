@@ -25,7 +25,6 @@ func (s *Postgres) HasDeferredReviewRows(ctx context.Context, tx pgx.Tx, project
 	return due, nil
 }
 
-// DeferredReviewRows is Store.DeferredReviewRows. Read only due reviewer rows.
 func (s *Postgres) DeferredReviewRows(ctx context.Context, tx pgx.Tx, project string, completedBy time.Time) ([]PhaseRow, error) {
 	rows, err := tx.Query(ctx, `select `+phaseColumns+dueReviewRows+` order by issue`, project, claim.RoleReviewer, completedBy)
 	if err != nil {
