@@ -2,6 +2,7 @@ package githubapp
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -186,5 +188,71 @@ func TestArtifactZipRefusesAnotherAnswerAndNamesNoLocation(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), row.says) || strings.Contains(err.Error(), artifactSignature) || body != nil {
 			t.Errorf("%s: ArtifactZip = %q, %v; want no body and an error saying %q that names no storage location", row.name, body, err, row.says)
 		}
+	}
+}
+
+// A redirect whose location does not parse is an error that names the artifact and the failure,
+// and neither the location nor its query, which grants the read, and nothing the client notes on
+// the attempt names them either. net/http's Client.Do reads that location before CheckRedirect is
+// asked and fails with an error that quotes it, which a read sent through it would return and note.
+func TestArtifactZipNamesNoLocationThatDoesNotParse(t *testing.T) {
+	const location = "https://[storage.test/blobs/7?" + artifactSignature
+	_, client := artifactAPI(t, redirectTo(t, location))
+	ctx, attempt := githubreads.Begin(context.Background(), githubreads.CIReconcile)
+	body, _, _, err := client.ArtifactZip(ctx, "ghs_installation", "acme", "web", 7, 1<<20)
+	if err == nil || body != nil {
+		t.Fatalf("ArtifactZip = %q, %v; want no body and an error", body, err)
+	}
+	for _, says := range []string{"artifact 7 of acme/web", "storage location", "does not parse"} {
+		if !strings.Contains(err.Error(), says) {
+			t.Errorf("ArtifactZip's error %q does not say %q", err, says)
+		}
+	}
+	if strings.Contains(err.Error(), artifactSignature) || strings.Contains(err.Error(), location) {
+		t.Errorf("ArtifactZip's error %q names the storage location", err)
+	}
+	sent, _, cause := attempt.Outcome()
+	if !sent || strings.Contains(cause, artifactSignature) || strings.Contains(cause, location) {
+		t.Errorf("sent %v, cause %q; want GitHub asked and no note that names the storage location", sent, cause)
+	}
+}
+
+// A redirect of storage's own whose location does not parse is an error that names the artifact
+// and storage's status, and neither the location GitHub named nor the one storage named, nor the
+// query of either, and nothing the client notes on the attempt names them either. net/http's
+// Client.Do reads storage's location before CheckRedirect is asked and fails with an error that
+// quotes it, which withoutLocation, cutting only the URL of the request, would keep.
+func TestArtifactZipNamesNoLocationOfStoragesRedirectThatDoesNotParse(t *testing.T) {
+	const secret = "sig=storage-redirect-secret"
+	const redirected = "https://[elsewhere.test/blobs/7?" + secret
+	location, carried := tokenlessStorage(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", redirected)
+		w.WriteHeader(http.StatusFound)
+	})
+	_, client := artifactAPI(t, redirectTo(t, location))
+	ctx, attempt := githubreads.Begin(context.Background(), githubreads.CIReconcile)
+	body, _, _, err := client.ArtifactZip(ctx, "ghs_installation", "acme", "web", 7, 1<<20)
+	if err == nil || body != nil {
+		t.Fatalf("ArtifactZip = %q, %v; want no body and an error", body, err)
+	}
+	for _, says := range []string{"artifact 7 of acme/web", "storage answered status 302"} {
+		if !strings.Contains(err.Error(), says) {
+			t.Errorf("ArtifactZip's error %q does not say %q", err, says)
+		}
+	}
+	sent, _, cause := attempt.Outcome()
+	if !sent {
+		t.Errorf("GitHub was not asked: sent %v", sent)
+	}
+	for _, named := range []string{secret, redirected, artifactSignature, location} {
+		if strings.Contains(err.Error(), named) {
+			t.Errorf("ArtifactZip's error %q names %q", err, named)
+		}
+		if strings.Contains(cause, named) {
+			t.Errorf("the attempt's cause %q names %q", cause, named)
+		}
+	}
+	if refused := carried(); refused != 0 {
+		t.Errorf("storage was handed the installation token %d times, want never", refused)
 	}
 }
