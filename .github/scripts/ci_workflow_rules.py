@@ -65,9 +65,14 @@ from workflow_paths import MERGE_GROUP_CHECKS, REQUIRED_CHECKS, events
 
 
 # ---------------------------------------------------------------- the conditions ci.yaml cannot hold
-# ci.yaml runs on a pull request, a merge group and a workflow_dispatch, and on no push, so an if:
-# testing for a push event, or comparing github.ref with a branch ref, holds its job or step back
-# on every run there is. Either way round, as a GitHub expression may be written; its strings are
+# ci.yaml runs on no push, so an if: testing for a push event decides nothing (`== 'push'` never
+# holds and `!= 'push'` always does). One comparing github.ref with a branch ref decides nothing on
+# a pull request or in a merge group, whose github.ref is a merge ref or the queue's branch and
+# never the ref the comparison names; on a dispatch, of a branch or a tag, and on a scheduled run,
+# the changes job's ref step, whose shell test does not ignore case as `==` does, is what an if:
+# reads to tell whether the run is of main
+# (.github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own). Either
+# comparison is read either way round, as a GitHub expression may be written; its strings are
 # single-quoted, a double-quoted one being no expression at all. github.ref_name, and github.ref
 # in anything but such a comparison - startsWith against refs/heads/gh-readonly-queue/, the branch
 # a merge_group run does carry, among them - are left alone.
@@ -76,13 +81,13 @@ def comparison(left: str, right: str) -> str:
     return rf"{left}\s*[=!]=\s*{right}|{right}\s*[=!]=\s*{left}"
 
 
-PUSH_CONDITION = re.compile("|".join((comparison(r"github\.event_name", "'push'"),
-                                      comparison(r"github\.ref", r"'refs/heads/[^']*'"))))
-# Where the work such a condition used to gate lives now.
+PUSH_EVENT = re.compile(comparison(r"github\.event_name", "'push'"))
+PUSH_CONDITION = re.compile("|".join((PUSH_EVENT.pattern, comparison(r"github\.ref", r"'refs/heads/[^']*'"))))
+# Where the work such a condition would gate belongs.
 PUSH_INSTEAD = (f"a cache that must be filled on a push to main belongs in {CACHE_WORKFLOW}, and ci-caches-changes.yaml "
                 f"holds only the changes job's two entries, which must land once per commit; a job that must "
-                f"run at main's tip is started by the workflow_dispatch "
-                f".github/workflows/main-bypass-check.yaml sends")
+                f"run at main's tip runs in the workflow_dispatch .github/workflows/main-bypass-check.yaml sends "
+                f"and in the daily scheduled run, which both select every job")
 # The one `on:` a workflow this rule reads beyond ci.yaml may declare, and the directory and the
 # two suffixes GitHub reads it in, which this rule and the merge-group rule at the foot of this
 # module both walk.
@@ -112,7 +117,7 @@ def ci_only_documents(documents: dict) -> dict:
     each workflow it calls that no other workflow of this repository calls and whose `on:`
     declares workflow_call and nothing else.
 
-    The rule below is about conditions that are dead because the workflow they are in has no
+    The rule below is about conditions that decide nothing because the workflow they are in has no
     push trigger, and that reason carries to a called file only when ci.yaml is the only way
     into it. A reusable workflow runs inside its caller's run and under its caller's event, so a
     file two workflows call is live under each caller's events, and a file with a trigger of its
@@ -122,7 +127,7 @@ def ci_only_documents(documents: dict) -> dict:
     caller; .github/workflows/worker-image.yaml is called by release.yaml twice. The
     .github/workflows/ci-job-*.yaml files, which hold the steps of one ci.yaml job each, are the
     other case: nothing else calls them and they run on workflow_call alone, so a push condition
-    in one of them is as dead as it would be in ci.yaml."""
+    in one of them decides nothing, as in ci.yaml."""
     called_elsewhere: set = set()
     for path, document in directory_workflows().items():
         if path != WORKFLOW:
@@ -134,12 +139,14 @@ def ci_only_documents(documents: dict) -> dict:
 
 def check_push_conditions(documents: dict, problems: list) -> None:
     """A job or a step of ci.yaml, or of a workflow only ci.yaml calls, gated on a push event,
-    or on github.ref being a branch ref, is
-    dead: the workflow has no push trigger, and on its three events github.ref is a pull request's
-    merge ref or the merge queue's own branch, never the ref such a condition names. Dead code
+    or on github.ref being a branch ref, is refused. A push condition decides nothing: the
+    workflow has no push trigger. A github.ref one decides nothing on a pull request or
+    in the queue, where github.ref is the pull request's merge ref or the queue's own branch and
+    never the ref the comparison names; on a dispatch, of a branch or a tag, and on the daily
+    scheduled run, the changes job's ref step, whose shell test reads case, is what an if: reads
+    to tell whether the run is of main (the comment above). Dead code
     that reads as live is worse than none - a step held back by `if: github.event_name ==
-    'push'`, or a job by `if: github.ref == 'refs/heads/main'`, runs in no run of this workflow
-    while its text says it runs on main - so a later pull
+    'push'` runs in no run of this workflow while its text says it runs on main - so a later pull
     request may not bring one back. Read off the if: text, one comparison at a time: a committer
     who writes the same test as a function call is the review's to catch. Which files it reads,
     and why it is not every file ci.yaml calls, is ci_only_documents above; each refusal names
@@ -153,10 +160,16 @@ def check_push_conditions(documents: dict, problems: list) -> None:
                     where = where_if(job_id, step)
                     runs = (f"{WORKFLOW} runs" if path == WORKFLOW
                             else f"{path} runs only as part of {WORKFLOW}, which runs")
+                    if PUSH_EVENT.fullmatch(found):
+                        why = f"{runs} on no push"
+                    else:
+                        why = (f"{runs} on a pull request and in the merge queue, where github.ref is a "
+                               f"merge ref or the queue's branch and never the ref the comparison names, and "
+                               f"on a dispatch and the daily scheduled run, where whether the run is of main "
+                               f"is read by the changes job's ref step, whose shell test reads case where "
+                               f"`==` does not")
                     problems.append(error(path, f"{where} has `if: {squash(condition)}`, which tests "
-                                                f"`{found}`: {runs} on a pull request, a merge group and a "
-                                                f"workflow_dispatch, never on a push to main, so nothing that condition "
-                                                f"gates ever runs; {PUSH_INSTEAD}"))
+                                                f"`{found}`: {why}; {PUSH_INSTEAD}"))
 
 
 # ------------------------------------------------------- the re-run of a merge-group run
@@ -176,7 +189,8 @@ def check_push_conditions(documents: dict, problems: list) -> None:
 # the check a failure; .github/ci-notes/ci.md#why-pr-title-refuses-a-re-run-attempt-in-a-step-of-its-own
 # and .github/ci-notes/ci.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step say so.
 # A MERGE_GROUP_CHECKS job is the exception, held as a merge-group-only job is: its name is an
-# expression whose condition is its `if:`, so a skip posts that expression's text and no check of
+# expression that is the required check only where a group's first attempt runs it
+# (workflow_paths.MERGE_GROUP_CHECK_IF), so a skip posts that expression's text and no check of
 # the required name, and a re-run attempt leaves the first attempt's check standing.
 RERUN_GUARD = ("(github.event_name != 'merge_group' || github.run_attempt == '1')",
                re.compile(r"\(\s*github\.event_name\s*!=\s*'merge_group'\s*\|\|"
