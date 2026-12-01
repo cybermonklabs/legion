@@ -193,6 +193,7 @@ func (r Run) events(yield func(event) bool) {
 			hasPass := false
 			var elapsed time.Duration
 			for _, row := range testRows {
+				// Fault rows are printed later, but still count toward this property's end.
 				if row.Fault == "" && !rowEvents(test, row, yield) {
 					return
 				}

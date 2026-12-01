@@ -198,6 +198,7 @@ The report uses `models:<id>` for model events and the manifest's property names
 It also includes Go events from unpatched runs under their original package and test names.
 A property ends with `pass` only if its deciding stage passed and all its non-deferred rows passed.
 Any `FAIL` row ends the property with `fail`. An undecided property has no terminal event.
+A fault row counts toward the end event, but the summary does not count it as a deciding row.
 A terminal event's `Elapsed` matches the printed time: two decimal places for a property and three for a model.
 The model's `FAIL` output is a frame. Its `ok` output is plain. Output events have no `Elapsed`.
 
@@ -208,6 +209,8 @@ It lists `FAIL`, `NORESULT` and `NOTRUN` rows, all family rows (including `PASS`
 A selected deciding stage that produces no result records `NORESULT`.
 If no selected check ran for a model, the model also records `NORESULT`.
 A model with no settings for the selected depth gets one model-level `NORESULT` row.
+If the simulate search stage is selected without an exhaustive stage at that depth, each selected temporal property records `NOTRUN` with detail `temporal properties require exhaustive`.
+If the model cannot start its tools or set up a stage, the run records no planted fault rows for that model.
 On interruption, every unfinished model gets a model-level `NORESULT` row with detail `interrupted`.
 The exception is `--all` when an interrupt arrives before the manifest loads.
 In that case, the report has no model rows and the summary says `Run interrupted.`.

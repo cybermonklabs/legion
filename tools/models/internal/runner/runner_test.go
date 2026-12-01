@@ -142,6 +142,99 @@ func TestGoInputsRequireTheSelectedDepth(t *testing.T) {
 	}
 }
 
+func TestStageSetupFailureSkipsFaultRows(t *testing.T) {
+	for _, stage := range []string{"tools", "setup"} {
+		t.Run(stage, func(t *testing.T) {
+			s, m, stdout := fixture(t)
+			m.Properties = []manifest.Property{{Name: "mutex", Kind: "hold"}}
+			m.Faults = []manifest.Fault{{Name: "break-mutex", Violates: "mutex"}}
+			m.Depths["ci"] = manifest.Depth{Exhaustive: &manifest.Search{}}
+			s.Tools = func(context.Context, string, bool, io.Writer) (map[string]string, error) {
+				return map[string]string{"QUINT": "/example/quint"}, nil
+			}
+			if stage == "tools" {
+				dir := t.TempDir()
+				if err := os.Chmod(dir, 0o770); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("MODELS_TOOLS_DIR", dir)
+				s.Tools = nil // Use the real permission check.
+			} else {
+				s.Root = filepath.Join(s.Root, "missing-checkout")
+			}
+			s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				t.Fatalf("checker started after %s failure: %v", stage, c.Args)
+				return checker.Output{}
+			}
+			models := []selection.Model{{Model: m, Stages: []string{"typecheck", "exhaustive"}}}
+			options := Options{
+				Depth: "ci", Report: filepath.Join(s.work, "report.jsonl"), Summary: filepath.Join(s.work, "summary.md"),
+			}
+			code, err := s.Run(t.Context(), models, options)
+			if code != 1 || err != nil || !strings.Contains(stdout.String(), "NORESULT fixture "+stage+":") || strings.Contains(stdout.String(), "break-mutex") {
+				t.Fatalf("exit=%d, error=%v, stdout:\n%s", code, err, stdout)
+			}
+			for _, path := range []string{options.Report, options.Summary} {
+				data, err := os.ReadFile(path)
+				if err != nil || !bytes.Contains(data, []byte("fixture")) || bytes.Contains(data, []byte("break-mutex")) {
+					t.Errorf("%s: %v\n%s", path, err, data)
+				}
+			}
+		})
+	}
+}
+
+func TestTemporalPropertiesWithoutExhaustive(t *testing.T) {
+	for _, tc := range []struct {
+		name, depth    string
+		stages         []string
+		status, detail string
+		exit           int
+	}{
+		{"simulate-stage", "ci", []string{"simulate"}, verdict.NotRun, "temporal properties require exhaustive", 3},
+		{"sim-depth", "sim", nil, verdict.NotRun, "temporal properties require exhaustive", 3},
+		{"exhaustive-selected", "ci", []string{"simulate", "exhaustive"}, verdict.Pass, "no violation of live found", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m := searchFixture(t)
+			stdout := s.Stdout.(*bytes.Buffer)
+			m.Properties = []manifest.Property{
+				{Name: "live", Kind: "hold", Temporal: true},
+				{Name: "filtered", Kind: "hold", Temporal: true},
+			}
+			options := selection.Options{
+				Models: []string{m.ID}, Properties: []string{"live"}, Depth: tc.depth, Stages: tc.stages, Jobs: 1,
+			}
+			if tc.depth == "sim" {
+				s.options.Seed, s.options.Samples = "1", 10
+				options.Seed, options.Samples = &s.options.Seed, &s.options.Samples
+			}
+			models, err := selection.Select(t.Context(), s.Root, []manifest.Model{*m}, options, nil, io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantVerify := slices.Contains(tc.stages, "exhaustive")
+			verified := false
+			s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				if !wantVerify || verified || c.Args[1] != "verify" || !slices.Contains(c.Args, "--temporal=live") {
+					t.Fatalf("unexpected search: %v", c.Args)
+				}
+				verified = true
+				return checker.Output{Text: tlcOK}
+			}
+			s.options.Depth = tc.depth
+			s.model(t.Context(), models[0], nil)
+			rows := s.results.Rows
+			if verified != wantVerify || s.results.ExitCode() != tc.exit || len(rows) != 1 ||
+				rows[0].Model != m.ID || rows[0].Property != "live" || rows[0].Stage != "exhaustive" || rows[0].Fault != "" ||
+				rows[0].Verdict.Status != tc.status || rows[0].Verdict.Detail != tc.detail ||
+				(!wantVerify && rows[0].Backend != report.Pipeline) || stdout.String() != rows[0].Line()+"\n" {
+				t.Fatalf("verified=%t, exit=%d, rows=%+v, stdout:\n%s", verified, s.results.ExitCode(), rows, stdout)
+			}
+		})
+	}
+}
+
 func TestSelectedGoFaultUsesReportForm(t *testing.T) {
 	s, m, stdout := fixture(t)
 	m.GoTests[0].Run = "^TestComparison$"

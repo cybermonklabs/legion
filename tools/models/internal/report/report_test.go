@@ -114,6 +114,25 @@ func TestFaultEventsFollowPropertiesInManifestOrder(t *testing.T) {
 	}
 }
 
+func TestFaultStatusCountsTowardPropertyEnd(t *testing.T) {
+	for _, tc := range []struct{ status, end string }{{verdict.NotRun, ""}, {verdict.Fail, "fail"}} {
+		t.Run(tc.status, func(t *testing.T) {
+			r := fixture()
+			baseline := result("mutex", "exhaustive", verdict.Pass, nil)
+			fault := result("mutex", "exhaustive", tc.status, nil)
+			fault.Fault = "break-mutex"
+			r.Rows = []Row{baseline, fault}
+			want := []string{"run", "output", "output", "output"}
+			if tc.end != "" {
+				want = append(want, "output", tc.end)
+			}
+			if got := actions(propertyEvents(eventsFor(r), "mutex")); !slices.Equal(got, want) {
+				t.Fatalf("property actions = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 func TestPassingPackageOutputIsNotAFrame(t *testing.T) {
 	r := fixture()
 	duration := 2*time.Second + 12_345_590*time.Nanosecond
