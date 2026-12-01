@@ -56,10 +56,10 @@ import (
 // line, and the second finds nothing left to write. It is the two-key form, which Postgres keeps
 // apart from the single-key locks. The other first keys of the two-key space are the copy locks'
 // (docs.copiedAsksLockNamespace), the owner locks' (OwnerLockNamespace), the owner lock gate's
-// (OwnerLockGateNamespace), the loop leases' (duty.leaseNamespace), the test hooks' (the api
-// package's testHookLockNamespace), a conditional edit's admission's
-// (docs.conditionalEditQueueLockNamespace), the issue dependencies' (api's
-// lockProjectIssueDependencies), the deployment's own issue dependencies' (api's
+// (OwnerLockGateNamespace), the loop leases' (duty.leaseNamespace), the person marks' (api's
+// personMarksLockNamespace), the test hooks' (the api package's testHookLockNamespace), a
+// conditional edit's admission's (docs.conditionalEditQueueLockNamespace), the issue
+// dependencies' (api's lockProjectIssueDependencies), the deployment's own issue dependencies' (api's
 // lockDeploymentIssueDependencies) and the session projects fill's
 // (access.sessionProjectsFillLockNamespace), none of them this one.
 const repoRenameLockNamespace int32 = 0x524E414D

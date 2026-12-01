@@ -280,9 +280,10 @@ const copiedAsksLockNamespace int32 = 0x434F5059
 // dependencies' (api's
 // lockProjectIssueDependencies, hashtext('dispatch-issue-dependencies')), the one dependency lock
 // that is no project's, which every dependency write takes last (api's
-// lockDeploymentIssueDependencies, hashtext('dispatch-issue-dependencies-deployment')), and the
-// boot's repository rename pass's (store.repoRenameLockNamespace), so a copy lock cannot collide
-// with any of those. hashtext is 32 bits wide, so two projects can still share the second key.
+// lockDeploymentIssueDependencies, hashtext('dispatch-issue-dependencies-deployment')), the
+// boot's repository rename pass's (store.repoRenameLockNamespace) and the session projects fill's
+// (access.sessionProjectsFillLockNamespace), so a copy lock cannot collide with any of those.
+// hashtext is 32 bits wide, so two projects can still share the second key.
 // They then take turns on their copy bookkeeping and on nothing else, and
 // cannot deadlock: a holder takes the copy lock before any doc_settlements_pending row and before
 // any event append (TestCopyLockComesBeforeEveryPendingRowAndEvent), and an append takes only its

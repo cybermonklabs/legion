@@ -174,8 +174,8 @@ const ownerClosedAtJSON = `coalesce((
 // store.LatestEventID. An event whose actor, or the act of whose actor, names a session a
 // credential proved then records the project that session acted in (queueSessionProject), which
 // draws no id, in the same round trip: one statement more, or up to three with the switch to the
-// owner and back that store.QueueAsOwner queues around it where the transaction's policies do not
-// pass every row.
+// owner and back that store.QueueAsOwner queues around it, which store.WriteBatch.Send sends only
+// where the transaction's policies do not pass every row (the store package's switchesToOwner).
 //
 // A caller with several events to write queues each of them here: the batch sends them all in one
 // round trip, so the transaction's statements grow with the events but its round trips do not.
