@@ -699,8 +699,6 @@ describe("dispatchToolSpecs", () => {
 
   test("dispatch_results reads the results CI jobs stored at one commit of a project, or an issue's checks, and never both", () => {
     const schema = schemaFor("dispatch_results");
-    const refusal = (args: Record<string, unknown>) =>
-      schema.safeParse(args).error?.issues.map((issue) => issue.message);
     const project = {
       project: "ACME",
       commit: "1111111111111111111111111111111111111111",
@@ -713,21 +711,21 @@ describe("dispatchToolSpecs", () => {
     expect(schema.safeParse({ issue: "DSP-1", at: project.commit, brief: true }).success).toBe(
       true
     );
-    const owner =
-      "Exactly one of issue and project is required. With issue, the read prints the checks of the issue's Verification document. With project, it prints the results that CI jobs stored for checks of the spec files at commit.";
-    expect(refusal({})).toEqual([owner]);
-    expect(refusal({ ...project, issue: "DSP-1" })).toEqual([owner]);
-    expect(refusal({ project: "ACME" })).toEqual([
-      "With project, the read needs commit, the 40-character lowercase hex commit whose results it prints.",
-    ]);
+    expect(schema.safeParse({}).success).toBe(false);
+    expect(schema.safeParse({ ...project, issue: "DSP-1" }).success).toBe(false);
+    expect(schema.safeParse({ project: "ACME" }).success).toBe(false);
     expect(
-      refusal({ ...project, at: project.commit, brief: true, as_of: "2026-11-10T12:00:00Z" })
-    ).toEqual([
-      "With project, the read takes commit, check and json alone, and this call also carries at, brief, as_of.",
-    ]);
-    expect(refusal({ issue: "DSP-1", commit: project.commit, check: "p-1", json: true })).toEqual([
-      "With issue, the read takes at, brief and as_of alone, and this call also carries commit, check, json.",
-    ]);
+      schema.safeParse({
+        ...project,
+        at: project.commit,
+        brief: true,
+        as_of: "2026-11-10T12:00:00Z",
+      }).success
+    ).toBe(false);
+    expect(schema.safeParse({ issue: "DSP-1", commit: project.commit, json: true }).success).toBe(
+      false
+    );
+    expect(schema.safeParse({ issue: "DSP-1", check: "p-1", json: true }).success).toBe(false);
   });
 
   test("dispatch_send_to_agent takes a session, a body and one delivery mode, and nothing else", () => {

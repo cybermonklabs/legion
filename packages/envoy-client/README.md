@@ -1901,9 +1901,9 @@ cannot use (above). A usage error
 includes every refusal of the flags or arguments before any request, and a corrupted `state.json`.
 Under Claude Code the whole output stays under 25,000 characters: the result text is cut to fit,
 the full text written to a file the output names, and the picture lines and follow notice kept.
-The one exception is a call whose whole output is one JSON object (`dispatch issues --json`,
-`printsJson`): a cut object is no JSON object, so it is printed whole on every host, and the CLI
-prints its own lines on stderr. A `409 PARENT_STATUS_CONFLICT`, whichever command Dispatch refused,
+The CLI does not apply this limit to `dispatch issues --json` or issue results from
+`dispatch results --json`. It prints the complete JSON on every host and sends its own lines
+to stderr (`printsJson`). A `409 PARENT_STATUS_CONFLICT`, whichever command Dispatch refused,
 prints the refusal, then each issue that holds the rule as `KEY [status] title`, then what to do
 next, and exits 1, as a near copy's refusal does.
 That last part follows what the call changed, so it names no step that the rule refuses.
@@ -1964,8 +1964,9 @@ requests. A block read (`--ref …#b-…`) reads its block from the document, th
 the message at the cut. `search` sends a search at a cut to `GET /api/v1/search/results`, because
 `everyBuildReadsSearch` sends there each member beyond the ones every build reads.
 
-At a cut the first line of the output is always `Left out at <cut>: …`. It names each part that
-the command did not read, and each field that an answer named in `Dispatch-As-Of-Absent`, in words
+At a cut the CLI prints `Left out at <cut>: …` before text output. For issue results in JSON
+and for `dispatch api`, the notice goes to stderr. The notice names each part that the command did
+not read, and each field that an answer named in `Dispatch-As-Of-Absent`, in words
 (`absentFieldWords`), or it says `nothing`. `ABSENT_FIELD_WORDS` holds words for each member that
 `asof.AbsentFields` (`packages/envoy/internal/dispatch/asof/absent.go`) names, and a test of
 `dispatch-as-of.test.ts` reads that file and fails on a member with no words and on words for no
