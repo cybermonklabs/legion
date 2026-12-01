@@ -150,6 +150,32 @@ func TestFaultFillCopiesALinkAsTheKernelReadsIt(t *testing.T) {
 	}
 }
 
+// A fault that points go.mod at lib-two and also edits lib-two/go.mod gets that
+// pin copied before the patch, since the patch names it. The patched workspace
+// reaches lib-two for the first time, so the fill copies the rest of lib-two,
+// over no file the patch wrote: the patched go.mod stands, and lib.go arrives.
+func TestFaultFillsAModuleWhosePinThePatchAlsoChanges(t *testing.T) {
+	s, m := replacementFixture(t)
+	file(t, s.Root, "mod/go.mod", "module example.com/checks\ngo 1.23\nrequire example.com/lib v0.0.0\nreplace example.com/lib => ../lib\n")
+	file(t, s.Root, "lib-two/go.mod", "module example.com/lib\ngo 1.23\n")
+	file(t, s.Root, "lib-two/lib.go", "package lib\nfunc Value() int { return 2 }\n")
+	f := manifest.Fault{Name: "other-module", Patch: "patches/other-module.patch", Violates: "agrees"}
+	file(t, s.Root, f.Patch, "--- a/lib-two/go.mod\n+++ b/lib-two/go.mod\n@@ -1,2 +1,3 @@\n module example.com/lib\n go 1.23\n+// patched\n"+
+		"--- a/mod/go.mod\n+++ b/mod/go.mod\n@@ -1,4 +1,4 @@\n module example.com/checks\n go 1.23\n require example.com/lib v0.0.0\n-replace example.com/lib => ../lib\n+replace example.com/lib => ../lib-two\n")
+	tree, err := s.faultTree(t.Context(), m, f, treeOptions{test: &m.GoTests[0]})
+	if err != nil {
+		t.Fatalf("fault tree: %v", err)
+	}
+	defer os.RemoveAll(tree)
+	if data, err := os.ReadFile(filepath.Join(tree, "lib-two/go.mod")); err != nil || !strings.Contains(string(data), "// patched") {
+		t.Fatalf("lib-two/go.mod in the tree is %q (%v), want the patched pin", data, err)
+	}
+	row, err := s.goInTree(t.Context(), m, m.GoTests[0], "", tree, manifest.Depth{}, report.Row{Model: m.ID, Stage: "go-tests"}, "^TestLib$", "")
+	if err != nil || row.Verdict.Status != verdict.Fail || !strings.Contains(row.Verdict.Detail+row.Verdict.Trace, "replacement changed") {
+		t.Fatalf("the fault's tree builds lib-two: %+v %v, want TestLib to fail on Value 2", row.Verdict, err)
+	}
+}
+
 func TestPatchedWorkspaceVersion(t *testing.T) {
 	s, m := replacementFixture(t)
 	file(t, s.Root, "go.work", "go 1.23\n")
