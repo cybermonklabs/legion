@@ -193,15 +193,14 @@ interface AskHeaderAsker {
  * body's first line, the answered record, the resolved record and a document's decision block
  * cannot disagree about them.
  *
- * Each place keeps its own layout. The ask body's first line is drawn as the new issue page draws
- * a question's row (`NodeRow.tsx`): the kind, who asked and when, then the state label and the
- * copy control, on a line of their own above the question's words, which the host passes as
- * `children` and which take the row's whole width. A record draws its anchor and the host's
- * parts (`children`) above its one line, "Asked … · Answered by …", which the label opens and
- * the copy control ends. A block has no content of its own, and its header is all it draws. The
- * parts that are one place's alone - the first line's kind, the records' own sentences, the
- * block's `Decision`, "Answered by" and `Copied from` - come in through `leading` and
- * `trailing`.
+ * Each place keeps its own layout. The ask body's first line holds the kind, who asked and when,
+ * then the state label and the copy control, on a line of their own above the question's words,
+ * which the host passes as `children` and which take the row's whole width. A record draws its
+ * anchor and the host's parts (`children`) above its one line, "Asked … · Answered by …", which
+ * the label opens and the copy control ends. A block has no content of its own, and its header is
+ * all it draws. The parts that are one place's alone - the first line's kind, the records' own
+ * sentences, the block's `Decision`, "Answered by" and `Copied from` - come in through `leading`
+ * and `trailing`.
  *
  * The state label is drawn at every place, as text, and its words are one function of where the
  * ask stands (`askStateLabel`): `Open`, `Answered`, and for a resolved ask the word naming how it
@@ -554,13 +553,12 @@ const UNLED: Readonly<Partial<Record<keyof typeof LED, string>>> = {
 };
 
 /**
- * The ask body's first line, drawn as the new issue page draws a question's row (`NodeRow.tsx`):
- * what the host leads with (`leading`: an approval request's mark and the urgency word a caller
- * asked for beside the kind, the kind in its colour, `NodeRow.tsx`'s `RowMargin`), then who
- * asked and when, then the state label and the copy control, on a line of their own above the
- * question's words (`children`), which take the row's whole width at every width of the body.
- * In a document's ask block the block's frame draws the question and the kind, so the line holds
- * the rest alone.
+ * The ask body's first line: what the host leads with (`leading`: an approval request's mark and
+ * the urgency word a caller asked for beside the kind, the kind's tag in its colour from
+ * `NodeRow.tsx`'s `RowMargin`), then who asked and when, then the state label and the copy
+ * control, on a line of their own above the question's words (`children`), which take the row's
+ * whole width at every width of the body. In a document's ask block the block's frame draws the
+ * question and the kind, so the line holds the rest alone.
  *
  * Outside `NoTooltips` the asker's name is what gives up width first, cut with its tooltip;
  * inside it no title gives back what an ellipsis cut, and a name and an instant are values,
@@ -611,7 +609,6 @@ function CardAskHeader({
   // fit beside it (the end's own comment below says how), since where nothing leads, who asked
   // is the end's first part and holds the copy control's line.
   const leads = leading !== null && leading !== undefined;
-  // Each element's classes of the layout `leads` picks (`LED`, `UNLED`).
   const layout = (part: keyof typeof LED) => (leads ? LED[part] : (UNLED[part] ?? ""));
   // The asker's name, cut with its tooltip where one is drawn, and never cut to nothing. It is
   // one line clamped at its end (`line-clamp-1`) rather than a line that never breaks, so beside

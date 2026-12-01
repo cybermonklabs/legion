@@ -164,14 +164,14 @@ export interface AskBodyProps {
  * ask's answering controls where no card stands around them, and keep working on a record's
  * (`inbox/ask-card.ts`).
  *
- * An open ask is root R34's row, as the new issue page draws a question's (`NodeRow.tsx`): a
- * bullet in the question's colour, then its first line - the kind, who asked and when, the state
- * label and the copy control - on a line of its own (`AskHeader`, the one header every place
- * draws an ask's fields through), the question's words under it at the row's whole width, and
- * under the words everything else the body draws. In a document's ask block the block's frame
- * draws the question and its kind, so the body draws neither, and no bullet; its first line
- * keeps who asked and when. The answer box always stands in place under the options, in the
- * ask's one answer area (`AskAnswerArea`).
+ * An open ask starts with a bullet in the question's colour, as `NodeRow.tsx` draws a question's
+ * bullet, beside the body's own layout: a first line holding the kind's tag (in its colour from
+ * `NodeRow.tsx`'s `RowMargin`), who asked and when, the state label and the copy control on a
+ * line of their own (`AskHeader`, the one header every place draws an ask's fields through), the
+ * question's words under it across the row's whole width, and under the words everything else the
+ * body draws. In a document's ask block the block's frame draws the question and its kind, so the
+ * body draws neither, and no bullet; its first line keeps who asked and when. The answer box
+ * always stands in place under the options, in the ask's one answer area (`AskAnswerArea`).
  *
  * It sends no request of its own: it draws from the ask its caller hands it and the form
  * (`useAskAnswerForm`), and a control reads only when the reader presses it or reaches for it
@@ -574,10 +574,9 @@ export function AskBody({
   );
   const rest = (
     <>
-      {/* The one header every place draws an ask's fields through, as the new issue page draws a
-          question's row (`NodeRow.tsx`): the kind, who asked and when, the state label and the
-          copy control on the row's first line, and the question's words on the line under it,
-          across the row's whole width (`basis-full`, `CardAskHeader`). */}
+      {/* The one header every place draws an ask's fields through: the kind, who asked and when,
+          the state label and the copy control on the row's first line, and the question's words
+          on the line under it, across the row's whole width (`basis-full`, `CardAskHeader`). */}
       <AskHeader
         agentNames={agentNames}
         ask={displayedAsk}

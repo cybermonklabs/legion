@@ -383,10 +383,11 @@ test("on a phone the Inbox card's copy control is on the label's line above the 
       const title = `${author.title} · ${author.session_id}`;
       const line = await cardLine(card, title);
       expect(line.failures, `${turn}: the phone card's header at its own width`).toEqual([]);
-      // A phone: an ask body under `ASK_BODY_WIDE`, the first line above the question's words,
-      // where each of the line's parts takes a line of its own before it gives up width. The
-      // viewport check does not pick that layout; it says this row reads the card as a phone
-      // does, under `md`, where the copy control and the live link are 44 px touch boxes.
+      // A phone: an ask body under `ASK_BODY_STACKED` (about 310 px here), the first line above
+      // the question's words, where each of the line's parts takes a line of its own before it
+      // gives up width. The viewport check does not pick that layout; it says this row reads the
+      // card as a phone does, under `md`, where the copy control and the live link are 44 px
+      // touch boxes.
       expect(line.viewport, `${turn}: the viewport is under md`).toBeLessThan(768);
       expect(line.body, `${turn}: the phone card's body is under 32rem`).toBeLessThan(
         ASK_BODY_WIDE
