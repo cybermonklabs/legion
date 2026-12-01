@@ -730,6 +730,12 @@ describe("dispatchToolSpecs", () => {
       false
     );
     expect(schema.safeParse({ issue: "DSP-1", check: "p-1", json: true }).success).toBe(false);
+    const issueWithProjectFields = { issue: "DSP-1", commit: project.commit, check: "p-1" };
+    const problems = refusal({ ...issueWithProjectFields, json: true });
+    expect(problems).toEqual(refusal(issueWithProjectFields));
+    for (const field of ["at", "brief", "as_of", "json", "commit", "check"]) {
+      expect(problems?.[0], field).toMatch(new RegExp(`\\b${field}\\b`, "u"));
+    }
   });
 
   test("dispatch_send_to_agent takes a session, a body and one delivery mode, and nothing else", () => {

@@ -6,7 +6,6 @@ import {
   DISPATCH_AS_OF_TOKEN_NOT_SERVED,
   DISPATCH_INVALID_AS_OF,
 } from "@legion/contracts";
-import { RESULTS_AT_AS_OF_PROBLEM, resultsAtACutProblem } from "../dispatch-commands/as-of";
 import { READ_COMMANDS, READ_FORMS, type Run, refusal, startAsOfStandIn } from "./as-of-stand-in";
 import { ISSUE } from "./dispatch-command-surface-responses";
 
@@ -141,7 +140,9 @@ test("issue results put the historical notice beside the JSON output", async () 
   expect(run.stderr).toContain(`Left out at ${CUT}:`);
 });
 
-describe("results --at with a cut", () => {
+describe.each(["text", "JSON"] as const)("results --at with a cut (%s)", (format) => {
+  const flags = format === "JSON" ? ["--json"] : [];
+
   test("--at beside --as-of is refused before any call", async () => {
     const run = await standIn.run([
       "results",
@@ -151,27 +152,23 @@ describe("results --at with a cut", () => {
       "abc1234",
       "--as-of",
       CUT,
-      "--json",
+      ...flags,
     ]);
-    expect({
-      code: run.code,
-      calls: run.calls.map((call) => call.text),
-      says: output(run).includes(RESULTS_AT_AS_OF_PROBLEM),
-    }).toEqual({ code: 2, calls: [], says: true });
+    expect(run.code, output(run)).toBe(2);
+    expect(run.calls.map((call) => call.text)).toEqual([]);
+    expect(output(run)).toMatch(/--at[^\n]*--as-of[^\n]*GitHub/u);
   });
 
   // An issue named by an external reference is resolved through Dispatch, so a refusal after the
   // owner's resolution makes that call before it.
   for (const issue of [ISSUE, "owner/repo#12"]) {
     test(`--at under a token that carries a cut is refused after whoami alone: --issue ${issue}`, async () => {
-      const run = await standIn.run(["results", "--issue", issue, "--at", "abc1234", "--json"], {
+      const run = await standIn.run(["results", "--issue", issue, "--at", "abc1234", ...flags], {
         whoamiCut: TOKEN_CUT,
       });
-      expect({
-        code: run.code,
-        calls: run.calls.map((call) => call.text),
-        says: output(run).includes(resultsAtACutProblem(TOKEN_CUT)),
-      }).toEqual({ code: 2, calls: ["GET /api/v1/whoami"], says: true });
+      expect(run.code, output(run)).toBe(2);
+      expect(run.calls.map((call) => call.text)).toEqual(["GET /api/v1/whoami"]);
+      expect(output(run)).toMatch(new RegExp(`${TOKEN_CUT}[^\\n]*--at`, "u"));
     });
   }
 });
