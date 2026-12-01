@@ -4,8 +4,8 @@ import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
 import { whoAmIQuery } from "../../../api/queries";
-import { pageLineBorder, pagePaperBg } from "../../../theme/classes";
-import { CONTENTS_PANE_QUERY, OutlineSheet, PAGE_INSET } from "../contents-frame";
+import { framePageInset, pageLineBorder, pagePaperBg } from "../../../theme/classes";
+import { CONTENTS_PANE_QUERY, OutlineSheet } from "../contents-frame";
 import { IssuePresets } from "../IssuePresets";
 import { HEADER_SCROLLS_QUERY } from "../identity-block";
 import { issueAddress } from "../issue-address";
@@ -66,7 +66,7 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
   useIssueKeymap(issue.key);
   return (
     <div
-      className={`border-b ${PAGE_INSET} ${pageLineBorder} ${pagePaperBg} @max-[761px]/frame:sticky @max-[761px]/frame:top-0 @max-[761px]/frame:z-[19]`}
+      className={`border-b ${framePageInset} ${pageLineBorder} ${pagePaperBg} @max-[761px]/frame:sticky @max-[761px]/frame:top-0 @max-[761px]/frame:z-[19]`}
       ref={row}
     >
       <IssuePresets

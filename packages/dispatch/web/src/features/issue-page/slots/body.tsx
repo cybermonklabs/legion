@@ -124,13 +124,11 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   return (
     <NoTooltips>
       {given === undefined && <ReaderActsWatch into={own} key={following} />}
-      {/* The outline's measure, the prototype's `#pane`: at most 1000 px, in the middle of the
-          column. On a phone 4 px from the left edge and 10 px from the right, as the
-          prototype's `#reading` is there, so the bullets keep the picture's place. Its
-          `data-issue-body` is the body's own mark, which tells it from a view drawn in its place
-          (`StageSlot`): a view draws a tree named as the outline is. */}
+      {/* On a narrow frame the outline extends into the column's padding to give the bullets
+          room. `data-issue-body` distinguishes it from a view drawn in its place (`StageSlot`):
+          a view can draw a tree with the same name. */}
       <div
-        className="mx-auto flex w-full max-w-[1000px] min-w-0 flex-col @max-[761px]/frame:-mr-1 @max-[761px]/frame:-ml-2.5 @max-[761px]/frame:w-auto"
+        className="flex w-full min-w-0 flex-col @max-[761px]/frame:-mr-1 @max-[761px]/frame:-ml-2.5 @max-[761px]/frame:w-auto"
         data-issue-body=""
         ref={box}
       >

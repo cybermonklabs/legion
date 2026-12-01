@@ -8,6 +8,7 @@ import { approvalPillClassName } from "../../components/Pill";
 import {
   bgTransparent,
   focusVisibleRing,
+  framePageInset,
   pageInkText,
   pageLabelChip,
   pageLineBorder,
@@ -114,7 +115,7 @@ export function IssuePropertiesRow({
 
   return (
     <div
-      className={`flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b px-3.5 pt-1 pb-2.5 text-sm leading-5 @min-[761px]/frame:gap-x-3 @min-[761px]/frame:px-7 @min-[761px]/frame:pt-0.5 @min-[761px]/frame:pb-[7px] ${pageLineBorder} ${pageMutedText}`}
+      className={`flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b pt-1 pb-2.5 text-sm leading-5 @min-[761px]/frame:gap-x-3 @min-[761px]/frame:pt-0.5 @min-[761px]/frame:pb-[7px] ${framePageInset} ${pageLineBorder} ${pageMutedText}`}
       data-testid="issue-state-actions"
     >
       {/* The prototype's `.pill`: the status's shape and word inside a rule of its colour. The

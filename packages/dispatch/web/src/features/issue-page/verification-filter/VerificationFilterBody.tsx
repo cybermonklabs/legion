@@ -786,12 +786,8 @@ const CHECK_STATES = Object.keys(NODE_STATE_WORDS.check) as CheckState[];
 /** A column heading, in the prototype's `.cap`. */
 export const CAP = `text-xs leading-4 font-semibold tracking-[0.08em] uppercase ${pageQuietText}`;
 
-/** The body's measure (the prototype's `.ver`): at 760 px and below the width of the element
- *  around it less 20 px, 10 px under what stands above it; from 761 px up 1180 px wide, or that
- *  width less 48 px where that is less, 22 px under it. At every width it stands in the middle of
- *  that element with 120 px under it. */
 const BODY =
-  "mx-auto mt-2.5 mb-[120px] flex w-full min-w-0 max-w-[calc(100%-20px)] flex-col @min-[761px]/frame:mt-[22px] @min-[761px]/frame:w-[1180px] @min-[761px]/frame:max-w-[calc(100%-48px)]";
+  "mt-2.5 mb-[120px] flex w-full min-w-0 flex-col @max-[761px]/frame:mx-2.5 @max-[761px]/frame:w-auto @min-[761px]/frame:mt-[22px]";
 
 /** The table (the prototype's `.vt`): from 761 px up one frame, 1 px round it with 10 px
  *  corners, its rows bands inside it; at 760 px and below no frame, and each row a card of its

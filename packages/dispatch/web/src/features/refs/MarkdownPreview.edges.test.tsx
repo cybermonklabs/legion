@@ -115,8 +115,7 @@ afterEach(() => {
 
 test("a preview's clamp is its own display: no display utility that outranks line-clamp, and no prose width cap", async () => {
   // Tailwind emits `.block` after `.line-clamp-N` in the same layer, so a root carrying both
-  // computes `display: block` and never clamps; prose's own `max-width: 65ch` cuts the line
-  // short of its host. Neither may be on the root.
+  // computes `display: block` and never clamps. The preview uses its container's full measure.
   const view = render(<MarkdownPreview lines={1} markdown="**held**" />);
   try {
     const classes = preview(view.container).className.split(/\s+/);

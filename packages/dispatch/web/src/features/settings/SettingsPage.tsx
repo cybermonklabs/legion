@@ -90,7 +90,7 @@ export function SettingsPage(): ReactNode {
   }, [brokerSettled]);
 
   return (
-    <section className="max-w-4xl">
+    <section>
       <header className="mb-6">
         <h1 className={`text-2xl font-semibold ${textPrimaryOnCanvas}`}>Settings</h1>
         <p className={`mt-1 ${textSecondaryOnCanvas}`}>

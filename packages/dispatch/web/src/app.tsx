@@ -119,8 +119,10 @@ import {
   calloutWarningBorder,
   canvasText,
   card,
+  framePageInset,
   linkHoverText,
   linkText,
+  pageInset,
   pagePaperBg,
   primaryButtonBg,
   primaryButtonHoverBg,
@@ -283,7 +285,7 @@ function IssueFrameBoundary({
  */
 function IssueFrameFallback(): ReactNode {
   return (
-    <div aria-busy="true" className="px-3.5 pt-2 @min-[48rem]/frame:px-7">
+    <div aria-busy="true" className={`pt-2 ${framePageInset}`}>
       <div className={`h-4 w-16 animate-pulse rounded ${skeletonBg}`} />
       <div className={`mt-2 h-7 w-2/3 animate-pulse rounded ${skeletonBg}`} />
       <div
@@ -721,8 +723,8 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       ? "px-5 pb-3"
       : "px-5 pb-32"
     : fillsViewport
-      ? "p-6"
-      : "p-6 pb-32 xl:pb-6";
+      ? pageInset
+      : `${pageInset} pb-32 xl:pb-6`;
   // The session whose live view the address names, or `null` on every other page. The shell
   // mounts that view and the one the person left (`MountedLiveViews`, below `<Routes>`), so it
   // is the one thing about the live view the router still decides.

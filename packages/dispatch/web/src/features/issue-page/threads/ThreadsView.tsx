@@ -59,7 +59,7 @@ interface DrawnRecord {
  * where its choice now holds it.
  *
  * It draws no outline, no children's section, none of the issue's three sentences and no version
- * control (R1): only the two columns, in the outline's measure.
+ * control (R1): only Threads, with the record beside the list when the frame is wide enough.
  */
 export function ThreadsView({ issue, route }: SlotProps): ReactNode {
   const { hash, search, state } = useLocation();
@@ -202,10 +202,7 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
     </div>
   );
   return (
-    <section
-      aria-label={PRESET_NAMES.threads}
-      className="mx-auto flex w-full max-w-[1000px] min-w-0 gap-6 pb-6"
-    >
+    <section aria-label={PRESET_NAMES.threads} className="flex w-full min-w-0 gap-6 pb-6">
       {wide || !open ? (
         <div className={wide ? "w-[340px] min-w-0 shrink-0" : "w-full min-w-0"}>
           <ThreadList

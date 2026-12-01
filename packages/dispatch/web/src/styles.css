@@ -1,6 +1,11 @@
 @import "tailwindcss";
 @plugin "@tailwindcss/typography";
 
+/* INFRA-6938, “No cap for text, either”: prose uses the width its container gives it. */
+.prose {
+  max-width: none;
+}
+
 /* A screen too narrow or too short for a wide sticky panel: a phone in either orientation, or a
    tablet-width window below `md`. The Agents broadcast composer compacts under it (and further
    under `short`, where two stacked rows of controls would still take half the height). The
@@ -664,11 +669,8 @@ html:has([data-issue-page])
   }
 }
 
-/* The library mounts the editor with Tailwind Typography's `prose`, whose 65ch cap left the
-   document at ~600px inside a column twice as wide; the column is the measure here. */
 .dispatch-doc .milkdown .editor {
   min-height: 24rem;
-  max-width: none;
 }
 
 /* A priority's description is drawn in the documents' editor (`PriorityDescription.tsx`), but it

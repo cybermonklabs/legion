@@ -6,6 +6,7 @@ import {
   calloutWarningBg,
   calloutWarningBorder,
   calloutWarningText,
+  framePageInset,
   pageFailedText,
   pageInkText,
   pageMutedText,
@@ -169,7 +170,7 @@ export function IssueHeader({
           from the first pixel the page scrolls, and its soft shadow under it past 40 px; at the
           page's top, and where it scrolls away, neither (`useIdentityBlock`). */}
       <div
-        className={`z-20 flex min-w-0 flex-col px-3.5 pt-2 pb-0.5 @min-[761px]/frame:sticky @min-[761px]/frame:top-0 @min-[761px]/frame:px-7 @min-[761px]/frame:pt-[7px] @min-[761px]/frame:pb-px ${pagePaperBg} ${pageInkText} ${
+        className={`z-20 flex min-w-0 flex-col pt-2 pb-0.5 @min-[761px]/frame:sticky @min-[761px]/frame:top-0 @min-[761px]/frame:pt-[7px] @min-[761px]/frame:pb-px ${framePageInset} ${pagePaperBg} ${pageInkText} ${
           condensed
             ? "shadow-[0_1px_0_var(--color-page-line),0_6px_14px_rgba(28,25,23,0.06)]"
             : scrolled
@@ -210,7 +211,7 @@ export function IssueHeader({
       />
       {/* What the page says in answer to a write of the reader's, under the line it came from:
           drawn only while there is one, so the header is its three lines otherwise. */}
-      <div className="flex min-w-0 flex-col gap-1 px-3.5 empty:hidden @min-[761px]/frame:px-7">
+      <div className={`flex min-w-0 flex-col gap-1 empty:hidden ${framePageInset}`}>
         {writes.statusSaving ? (
           <span className={`block text-xs ${pageMutedText}`} role="status" {...pageChrome}>
             {pendingStatus === "done"

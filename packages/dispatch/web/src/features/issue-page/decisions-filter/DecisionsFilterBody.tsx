@@ -769,7 +769,7 @@ export function DecisionsFilterBody({
     // and the focus are read over the whole of it.
     <section
       aria-label={PRESET_NAMES.decisions}
-      className="mx-auto mt-3.5 mb-[120px] flex w-full max-w-[960px] min-w-0 flex-col @max-[761px]/frame:mt-2.5"
+      className="mt-3.5 mb-[120px] flex w-full min-w-0 flex-col @max-[761px]/frame:mt-2.5"
       data-decisions-body=""
       onBlur={releaseFocus}
       // A focus on a refused read's Retry is off every row, as one on the foot's control is.

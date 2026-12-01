@@ -199,7 +199,7 @@ export function PipelineView({
         {(checks.slowest_jobs ?? []).length === 0 ? (
           <p className={`mt-1 text-xs ${textMutedOnCanvas}`}>No job has 50 timed results yet.</p>
         ) : (
-          <TableShell className="mt-1 max-w-6xl" label="PR CI: slowest jobs" size="compact">
+          <TableShell className="mt-1" label="PR CI: slowest jobs" size="compact">
             <TableHead>
               <TableHeadCell>Job</TableHeadCell>
               <TableHeadCell align="right">Today median</TableHeadCell>
@@ -255,7 +255,7 @@ export function PipelineView({
           <p className={`mt-1 text-xs ${textMutedOnCanvas}`}>No job failed in the last 24 hours.</p>
         ) : (
           <TableShell
-            className="mt-1 max-w-4xl"
+            className="mt-1"
             // Each row links its last failure's run.
             holdsControls
             label="PR CI: jobs that failed in the last 24 hours"

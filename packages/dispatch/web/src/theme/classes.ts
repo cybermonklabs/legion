@@ -54,6 +54,16 @@ function registerText(
   CONTRAST_CHECKS.push({ background, description, foreground, minRatio });
 }
 
+// INFRA-6938 R1: The content column fills the space beside the rail and open panels, less
+// the page inset. Keep the 24 px inset (Tailwind spacing step 6) in literal classes for the scanner.
+const PAGE_INSET = {
+  shell: "p-6",
+  frame: "px-3.5 @min-[48rem]/frame:px-6",
+} as const;
+export const pageInset = PAGE_INSET.shell;
+export const framePageInset = PAGE_INSET.frame;
+export const pageColumn = "w-full min-w-0";
+
 // ---------------------------------------------------------------------------------------------
 // Canvas and surfaces
 // ---------------------------------------------------------------------------------------------

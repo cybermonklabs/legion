@@ -473,13 +473,12 @@ function step(
  * before the name, the name (14 px: Conversation 88 px, Spec 34, Verification 76, Plan 28,
  * Decisions 64), the label's 6 px and 12 px and the room (Spec 23 px, Verification 91, Plan 61,
  * Decisions 110), and 2 px between controls. Dashboard, which holds no room, adds its name and
- * those 32 px. With Keys (50 px) and the row's two 8 px gaps the row needs 798 px and
- * Dashboard's, which the 1168 px the row has at 1280 px (less the 56 px rail and the 28 px
- * insets) and the 1328 px it has at 1440 px hold on one line. Below 1280 px the one control's
- * widest name and room, Decisions', take 230 px of the 362 px it has at 390 px; the menu is at
- * least 260 px wide (`pageMenu`), and its widest item, Decisions with its room, takes 214 px of
- * the 246 px inside its padding and rule, so no item widens it when the signals arrive. Threads,
- * the last control of the row, holds no room (`Signal`), so these widths leave it out.
+ * those 32 px. With Keys (50 px) and the row's two 8 px gaps the row needs 798 px plus Dashboard's
+ * width. The controls fit on one line from a frame width of 1280 px. Below that, the single
+ * control's widest name and room, Decisions', take 230 px of the 362 px it has at 390 px.
+ * The menu is at least 260 px wide (`pageMenu`), and its widest item, Decisions with its room,
+ * takes 214 px of the 246 px inside its padding and rule, so no item widens it when the signals
+ * arrive. Threads, the last control of the row, holds no room (`Signal`), so these widths leave it out.
  */
 const SIGNAL_ROOM: Readonly<Record<Filter, string>> = {
   decisions: "min-w-[14.5ch]",
