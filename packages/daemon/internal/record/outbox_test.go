@@ -77,6 +77,8 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 			Generation: 2, RegisteredAt: now.Add(-time.Hour + 123*time.Microsecond)},
 		ReparentSeed{Parent: "LEGION-301", Tree: "LEGION-300", Ran: "it ran as a tree of its own from 2026-11-01"},
 		Notice{Kind: "basis-changes-requested", Version: 3, Actor: "user:alice", Ref: "dispatch://LEGION-100/spec", Reason: "name the rollback path"},
+		Notice{Kind: BranchRefusedNotice, Role: claim.RoleArchitect,
+			Reason: "Legion could not create branch legion/LEGION-208 on GitHub, and it will not try again. Ask a person to fix the refusal."},
 		LingerClose{Generation: 7},
 		WorkspaceRemove{Linger: 3},
 		GatedStepsPublish{Project: "LEGION", Steps: []DesignStep{DesignStepCriteria, DesignStepSpec}},

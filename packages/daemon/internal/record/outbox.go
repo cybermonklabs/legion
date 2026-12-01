@@ -1220,6 +1220,15 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // admit.Admission.wakeController: the daemon applies that fact once for each claim, generation,
 // SQLSTATE and constraint, also across a restart (the daemon's claimWriteRefused). validNoticeKinds
 // says which architect is told, and for which claim none.
+//
+// A branch-refused notice names an issue whose branch create GitHub refused for good: its Role is
+// the issue's architect, and its Reason names the branch, the refusal's kind and the create's
+// error, with GitHub's answer quoted as data. It is told once for each generation of the issue,
+// the generation the refused create served (the daemon's branchRefusedNotice, Store.RefuseBranch):
+// a second refused create of the generation, and one run again after a restart, tell nobody. The
+// issue's roles start without the branch, so their first push must create it, and a later create
+// GitHub takes clears the refusal (Store.ClearBranchRefusals). No architect inside the tree acts
+// on it; the owning architect reads it and asks a person to grant the App what it lacks.
 const (
 	TriageNotice            NoticeKind = "triage"
 	SlotFreeNotice          NoticeKind = "slot-free"
@@ -1235,6 +1244,7 @@ const (
 	ProjectResumedNotice    NoticeKind = "project-resumed"
 	IntakeGaveUpNotice      NoticeKind = "intake-gave-up"
 	ClaimWriteRefusedNotice NoticeKind = "claim-write-refused"
+	BranchRefusedNotice     NoticeKind = "branch-refused"
 )
 
 // ArchitectStallArm names which reading raised an architect-stalled notice. It is part of the
@@ -3947,7 +3957,7 @@ var validNoticeKinds = []NoticeKind{
 	"child-closed", "child-status", "children-first", "awaiting-children", "child-release-stalled", "child-not-recorded",
 	"catch-up", "checks-red", "review-stuck", "status-reasserted", VolumeNearFullNotice,
 	"session-lost", "session-forgotten", "session-store-fault", ProviderErrorsNotice,
-	ClaimWriteRefusedNotice,
+	ClaimWriteRefusedNotice, BranchRefusedNotice,
 	"task-stopped", "plan-not-taken", "retro-held",
 	WorkspaceKeptNotice, WorkspaceTakenNotice,
 	HookPromptUndeliveredNotice,
