@@ -143,6 +143,13 @@ func TestTheReplacedAccountsApprovalPageEndsWithTheRevoke(t *testing.T) {
 //     start 0 ms: p at least 0.965, 5 rounds.
 //   - The unchanged code caught nothing in any run.
 //
+// The test's own loop, in its own order and with the cancel and the lifetime step below, was
+// measured the same way: nine runs of 1000 rounds, 826 of them at 0 ms, on two runners. The no-lock
+// control caught 147 to 705 of 826 at 0 ms; at the worst run p = 0.1534, which needs 83 rounds. The
+// session control caught at least 819 of 826 at 0 ms, which needs 4. The unchanged code caught
+// nothing. So the rounds at 0 ms are the larger of 112 and 83, and at the loop's own worst run 112
+// rounds miss the no-lock defect with probability about 8 × 10⁻⁹.
+//
 // The test runs 136 rounds in eight groups of 17: 14 at head start 0 ms, then one each at 1, 2 and
 // 3 ms. The 112 rounds at 0 ms carry the claim above; the 24 at 1 to 3 ms keep under test the order
 // in which the decision commits first. Each round asks on a request of its own, as nearly every
