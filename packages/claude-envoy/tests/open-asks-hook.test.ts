@@ -2150,7 +2150,7 @@ async function projectedTokenFile(scratch: string): Promise<string> {
 // starts and waits beside the jj start, its timer and the read's deadline, so a wait added anywhere
 // on that route fails here by name.
 //
-// These rows' rung is 32 busy loops, 16 per CPU, below the 80 this file's other rows hold at. Above
+// These rows' rung is 32 busy loops, 16 per CPU, below the 96 this file's other rows hold at. Above
 // it the hook's own 3 s bound on the Dispatch read (`OPEN_ASKS_TIMEOUT_MS`), a production budget no
 // guard can widen, can end the read before a starved host has traded the credential: the
 // credential's share of it (`credentialDeadline`) fires, and the census then holds none of the
