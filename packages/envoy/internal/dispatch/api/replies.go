@@ -1007,7 +1007,7 @@ func (s *server) putThreadRead(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidState, "read_through is required")
 		return
 	}
-	if _, err := parseAgentStateCutoff("read_through", input.ReadThrough); err != nil {
+	if _, err := parseAgentStateCutoff(s.clock().Now(), "read_through", input.ReadThrough); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
