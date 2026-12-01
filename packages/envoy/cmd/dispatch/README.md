@@ -6799,6 +6799,7 @@ Each item below names a path with its method and identity, then its purpose.
 
   One issue's own row, read without its documents: each field of the issue that `PATCH /api/v1/issues/{key}` answers, and no `artifacts` member.
   The read runs two statements in one round trip, the issue's row and its external links, which that `PATCH` runs for its answer, and no statement on the issue's documents and their versions, asks, comments, events or children, so its time does not grow with them.
+  One exception, which every `/api/v2` read of an issue has: a request with `Dispatch-Trees: 1`, on an issue whose components attachment gives a reason for touching none, also reads that reason's stored display tree (`components_reason_tree`).
   `include=` still adds the members it names, each read as on the default read.
   The Legion daemon reads one issue this way (`IssueRow`, `packages/daemon/internal/dispatch/client.go`).
   `404 ISSUE_NOT_FOUND` for no such issue.

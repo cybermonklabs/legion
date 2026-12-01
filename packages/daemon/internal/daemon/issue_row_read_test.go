@@ -21,11 +21,11 @@ import (
 
 // The tests of this file read one issue through the daemon's own Dispatch client, over HTTP, from
 // a Dispatch that serves the issue's row and holds every read of its detail, as the detail of an
-// issue with thousands of document versions outlived the client's bound in production
-// (dispatch://INFRA-7026). Every other call they make is answered by the fakes of the boot
-// catch-up's and the outbox's own tests. The one-issue read is the embedded client's own method,
-// and no line of this file names it, so the file builds at every commit whatever that method is
-// called, and a commit whose daemon reads the detail fails these tests on the detail read.
+// issue with thousands of document versions can take longer than the client's bound. Every other
+// call they make is answered by the fakes of the boot catch-up's and the outbox's own tests. The
+// one-issue read is the embedded client's own method, and no line of this file names it, so the
+// file builds at every commit whatever that method is called, and a commit whose daemon reads the
+// detail fails these tests on the detail read.
 
 // rowOnlyServer is rowOnlyDispatch: the daemon's own Dispatch client of it, and what it was asked
 // of one issue, the reads of the issue's row it answered and the reads of its detail it held.

@@ -546,9 +546,8 @@ func TestIssueReadCostsTwoRoundTrips(t *testing.T) {
 	}
 }
 
-// issueRowReadPath is the read of one issue's row alone (dispatch://INFRA-7026 R1): GET
-// /api/v2/issues/{key} with exclude=artifacts and no include, the read the Legion daemon makes of
-// one issue.
+// issueRowReadPath is the read of one issue's row alone: GET /api/v2/issues/{key} with
+// exclude=artifacts and no include, the read the Legion daemon makes of one issue.
 func issueRowReadPath(key string) string {
 	return "/api/v2/issues/" + key + "?exclude=artifacts"
 }
@@ -581,11 +580,12 @@ func issueReadStatementNames(statements []string) []string {
 
 // The read of an issue's row alone answers the issue's own fields, each as the row PATCH answers
 // is read (loadIssue) and as the detail answers it, and nothing of the issue's documents, asks,
-// comments or children. It costs one round trip, one batch of the row's statement and its external
-// links', whatever the issue holds: an issue with two documents of two versions each, a file,
-// three asks and a child with a grandchild runs no statement on any of them. Each reader the
-// detail takes reads it alike - a person, an agent's bearer, and a broker-issued token, the Legion
-// daemon's - and a key no issue carries answers 404 ISSUE_NOT_FOUND (dispatch://INFRA-7026 R1).
+// comments or children. Read with no Dispatch-Trees header, as here, it costs one round trip, one
+// batch of the row's statement and its external links', whatever the issue holds: an issue with
+// two documents of two versions each, a file, three asks and a child with a grandchild runs no
+// statement on any of them. Each reader the detail takes reads it alike - a person, an agent's
+// bearer, and a broker-issued token, the Legion daemon's - and a key no issue carries answers 404
+// ISSUE_NOT_FOUND.
 func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	t.Parallel()
 	counter := &roundTrips{}
@@ -662,10 +662,9 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	}
 }
 
-// The issue read with no exclude answers what it always has: the issue's artifacts, each as GET
-// /api/v2/issues/{key}/artifacts lists it and read by the issue's artifact statement, and [] for
-// an issue that holds none, never an absent member (dispatch://INFRA-7026 R1: the answers of
-// Dispatch's other routes do not change).
+// The issue read with no exclude answers what it always has, as every other read of Dispatch
+// does: the issue's artifacts, each as GET /api/v2/issues/{key}/artifacts lists it and read by the
+// issue's artifact statement, and [] for an issue that holds none, never an absent member.
 func TestTheIssueReadWithoutExcludeKeepsItsArtifacts(t *testing.T) {
 	t.Parallel()
 	counter := &roundTrips{}

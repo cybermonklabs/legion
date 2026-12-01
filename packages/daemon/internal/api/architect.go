@@ -1031,14 +1031,12 @@ type issueReader func(w http.ResponseWriter, r *http.Request, key string) (dispa
 // for every child.
 //
 // An issue whose read fails (dispatch.Client.IssueRow), other than one Dispatch says does not
-// exist, is read from the project's listing instead, once per request (listedIssues). Dispatch's
-// detail read, which the daemon made here before it read the issue's row alone, loads the issue's
-// documents, asks, children and references beside it; in a deployment it failed for some
-// children again and again while the listing, which the daemon's boot reads in full, still carried
-// them, so every release_children naming one of them answered 502 and the child, already todo,
-// was never recorded. A release needs only what the listing carries: the status, the parent chain,
-// the blockers and the issue's sequence. An issue the listing does not carry either is a failed
-// read, answered 502 with both errors and the operation, which retries.
+// exist, is read from the project's listing instead, once per request (listedIssues). The read of
+// one issue can fail while the listing, which the daemon's boot reads in full, still carries the
+// issue; reading it from the listing keeps release_children from answering 502 for such a child
+// and leaving it, already todo, unrecorded. A release needs only what the listing carries: the
+// status, the parent chain, the blockers and the issue's sequence. An issue the listing does not
+// carry either is a failed read, answered 502 with both errors and the operation, which retries.
 func (s *server) cachedIssueReader(operation string) issueReader {
 	seen := map[string]dispatch.Issue{}
 	var listed map[string]dispatch.IssueSummary

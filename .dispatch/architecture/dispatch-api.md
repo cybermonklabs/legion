@@ -28,6 +28,7 @@ A stored object where any of those seven members does not decode, or that names 
 The board's card reads three of the members (`legionBoardWaitOf`), so such an object can still give a card its wait.
 
 `GET /api/v2/issues/{key}?exclude=artifacts` answers the issue's own row alone, the fields `PATCH /api/v1/issues/{key}` answers, with no `artifacts` member: `readIssueParts` then queues only the row statement and the external links' statement (`issueReadParts.artifacts` unset), so the read runs no statement on the issue's documents and their versions.
+Beside them it reads only what every `/api/v2` read of an issue reads: for a request with `Dispatch-Trees: 1`, on an issue whose components attachment gives a reason for touching none, the stored display tree of that reason (`components_reason_tree`).
 The Legion daemon reads one issue this way (`IssueRow`, `packages/daemon/internal/dispatch`), and a Dispatch from before the `exclude` key refuses the read with `400 QUERY_KEY_UNKNOWN`, which the daemon reads as a read not served.
 
 `GET /api/v1/issues/{key}/handoffs/bodies?ids=<id>,<id>` (`handoff_bodies.go`) answers the bodies of up to `contracts.HandoffBodiesMaxIDs` (20) handoffs of one issue, `{bodies: [{id, body}], left: [id]}`, so the new issue page reads the bodies of the history's entries near the view in one request rather than one `GET /api/v1/handoffs/{id}` each.

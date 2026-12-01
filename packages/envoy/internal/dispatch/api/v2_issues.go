@@ -236,8 +236,10 @@ type projectIssuesV2Query struct {
 type issueReadV2Query struct {
 	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion"`
 	// Exclude leaves out a member the read answers unasked: artifacts, whose statements the read
-	// then does not run, so exclude=artifacts with no include reads the issue's row alone
-	// (dispatch://INFRA-7026 R1).
+	// then does not run, so exclude=artifacts with no include reads the issue's row alone, but for
+	// the one read every query of this route makes: a request that asks for display trees
+	// (Dispatch-Trees: 1), of an issue whose components attachment gives a reason for touching
+	// none, also reads that reason's stored display tree (getIssueV2).
 	Exclude []string `query:"exclude,comma" enum:"artifacts"`
 }
 
@@ -701,8 +703,11 @@ func (s *server) createIssueV2(w http.ResponseWriter, r *http.Request) {
 // getIssueV2 answers GET /api/v2/issues/{key}: the issue's row, read as GET /api/v1/issues/{key}
 // reads it (readIssueParts), its artifacts unless exclude= names them, and each member include=
 // names, each read only where it is answered. exclude=artifacts with no include reads the row
-// alone, in one round trip of the row's statement and its external links' (dispatch://INFRA-7026
-// R1).
+// alone, in one round trip of the row's statement and its external links', but for the one read
+// every query of this route makes: a request that asks for display trees (Dispatch-Trees: 1), of
+// an issue whose components attachment gives a reason for touching none
+// (Components.Mode == "none"), also reads that reason's stored display tree
+// (components_reason_tree, readDisplayTrees).
 func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
