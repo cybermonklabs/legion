@@ -21,7 +21,7 @@ import (
 const TraceCacheEnv = "LEGION_TEST_MODEL_TRACE_CACHE"
 
 // cached serializes producers across processes and publishes only complete runs by rename.
-func (q QuintRunner) cached(t testing.TB, cache string, opts RunOptions) string {
+func (q QuintRunner) cached(t testing.TB, cache string, opts RunOptions) []Trace {
 	t.Helper()
 	key, err := q.traceKey(t, opts)
 	if err != nil {
@@ -30,7 +30,7 @@ func (q QuintRunner) cached(t testing.TB, cache string, opts RunOptions) string 
 	dir := filepath.Join(cache, key)
 	if hasTraces(dir) {
 		t.Logf("Quint traces of %s %s (seed %s) reused from %s", opts.Main, opts.Module, opts.Seed, dir)
-		return dir
+		return loadTraces(t, opts.Main, dir)
 	}
 	if err := os.MkdirAll(cache, 0o755); err != nil {
 		t.Fatalf("model replay unavailable: trace cache: %v", err)
@@ -46,18 +46,18 @@ func (q QuintRunner) cached(t testing.TB, cache string, opts RunOptions) string 
 	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
 	if hasTraces(dir) {
 		t.Logf("Quint traces of %s %s (seed %s) reused from %s", opts.Main, opts.Module, opts.Seed, dir)
-		return dir
+		return loadTraces(t, opts.Main, dir)
 	}
 	scratch, err := os.MkdirTemp(cache, key+".tmp-")
 	if err != nil {
 		t.Fatalf("model replay unavailable: trace cache: %v", err)
 	}
 	defer os.RemoveAll(scratch)
-	q.generate(t, opts, scratch)
+	traces := q.generate(t, opts, scratch)
 	if err := os.Rename(scratch, dir); err != nil {
 		t.Fatalf("model replay unavailable: publish the cached traces: %v", err)
 	}
-	return dir
+	return traces
 }
 
 func hasTraces(dir string) bool {

@@ -169,16 +169,17 @@ func (q QuintRunner) Run(t testing.TB, opts RunOptions) []Trace {
 	}
 	// One snapshot feeds both the cache key and every child command of this call.
 	q.env = q.environment()
-	var dir string
 	if cache := os.Getenv(TraceCacheEnv); cache != "" {
-		dir = q.cached(t, cache, opts)
-	} else {
-		dir = t.TempDir()
-		q.generate(t, opts, dir)
+		return q.cached(t, cache, opts)
 	}
+	return q.generate(t, opts, t.TempDir())
+}
+
+func loadTraces(t testing.TB, main, dir string) []Trace {
+	t.Helper()
 	files, err := filepath.Glob(filepath.Join(dir, "trace_*.itf.json"))
 	if err != nil || len(files) == 0 {
-		t.Fatalf("model replay unavailable: quint run %s left no ITF traces in %s (%v)", opts.Main, dir, err)
+		t.Fatalf("model replay unavailable: quint run %s left no ITF traces in %s (%v)", main, dir, err)
 	}
 	traces := make([]Trace, 0, len(files))
 	for _, path := range files {
@@ -192,8 +193,8 @@ func (q QuintRunner) Run(t testing.TB, opts RunOptions) []Trace {
 	return traces
 }
 
-// generate fails unless the pinned Quint ends cleanly with at least one trace.
-func (q QuintRunner) generate(t testing.TB, opts RunOptions, dir string) {
+// generate returns only decoded, validated traces from a successful Quint command.
+func (q QuintRunner) generate(t testing.TB, opts RunOptions, dir string) []Trace {
 	t.Helper()
 	file := filepath.Join(q.root, opts.Main)
 	args := []string{"run", file, "--mbt", "--out-itf=" + filepath.Join(dir, "trace_{seq}.itf.json"),
@@ -213,9 +214,7 @@ func (q QuintRunner) generate(t testing.TB, opts RunOptions, dir string) {
 	if err != nil {
 		t.Fatalf("model replay unavailable: quint run %s: %v\n%s", opts.Main, err, out)
 	}
-	if files, err := filepath.Glob(filepath.Join(dir, "trace_*.itf.json")); err != nil || len(files) == 0 {
-		t.Fatalf("model replay unavailable: quint run %s wrote no ITF traces (%v)\n%s", opts.Main, err, out)
-	}
+	return loadTraces(t, opts.Main, dir)
 }
 
 func (q QuintRunner) environment() []string {
