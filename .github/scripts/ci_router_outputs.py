@@ -48,12 +48,14 @@ false.
 Usage: ci_router_outputs.py <workflow> --filters <file> --event <name> [--ref <ref>] [--sha <sha>]
   [--base <sha>] [--pull-base <sha>] [--input <name>=<value>]... [--label <name>]...
   [--verdict <filter>=<value>]... [--verdicts <true|false>] [--step-outputs <id>=<file>]...
-  [--filter-step | --generate-step | --concurrency | --steps <job> [--changes-result <result>]]
-       ci_router_outputs.py <workflow> --label-readers
+  [--filter-step | --generate-step | --concurrency | --step-env <step name>
+   | --steps <job> [--changes-result <result>]]
+       ci_router_outputs.py <workflow> --held-back
 Prints `<output>=<value>` for each output of the `changes` job, in the file's order. --filters is
 the changes job's filters, which it computes when it runs (.github/scripts/ci-filters-generate.sh)
 and no file of the repository holds; the filter names are its keys. --verdicts sets every filter's
-verdict (default true); --verdict overrides one. --ref defaults to a pull request's merge ref, the
+verdict (default true); --verdict overrides one. --ref defaults to a pull request's merge ref (on
+pull_request and pull_request_review, whose payload carries the pull request as well), the
 queue's branch, or refs/heads/main for any other event; --sha to forty 1s. --base is the commit
 the run is measured against, forty 3s by default: a merge group's base, or the commit the `base`
 step finds - the first parent of a pull request's merge commit, the merge base with main on a
@@ -63,15 +65,16 @@ than the first parent when main has moved since the branch's base (98 of 149 pul
 the changes job's step <id> as that step wrote them, a GITHUB_OUTPUT file of `<name>=<value>`
 lines, in place of running or modelling it (the generate step's, for one: ci-filters-generate.sh
 writes every_filter=true there when it falls open). --filter-step prints whether the filter step
-runs and the `base` and `ref` it is handed when it starts; --generate-step prints the
+runs and the `base`, `ref` and `filters` it is handed when it starts; --generate-step prints the
 CI_FILTERS_BASE the filter generation step is handed when it starts, its whole `env:` evaluated
-there; --concurrency prints the workflow's concurrency `group` and
+there; --step-env prints, as one JSON object, the whole `env:` of the changes job's step of that
+name, evaluated when it starts, and refuses a step that is skipped; --concurrency prints the workflow's concurrency `group` and
 `cancel-in-progress`. --steps <job> prints instead, for the workflow that job of <workflow>
 calls, `<step>=<true|false>` for each step whose `if:` reads an input the job fills from the
 changes job, with that job's `with:` evaluated over those outputs and needs.changes.result
-(default success). --label-readers prints, one per line, each output whose expression reads the
-pull request's labels, found in the text rather than by evaluating it, so a broken term cannot
-drop an output from that list.
+(default success). --held-back prints, one per line, the outputs a pull request holds back without
+a label, the slow suites'. It finds each by the label read in its expression's text rather than by
+evaluating it, so a broken term cannot drop one from that list.
 Run from anywhere; ci.yaml's test job runs its harness."""
 import argparse
 import json
@@ -101,8 +104,8 @@ class Refused(Exception):
 # temporary directory, an input, and a
 # step's outputs or one of them; and under --steps the changes job's result and outputs, which only
 # that mode's context holds. A read of anything else, `github.event.pull_request` or `github.event`
-# as a whole among them, is refused, so an output can read the labels only through the path
-# --label-readers finds in its text.
+# as a whole among them, is refused, so an output can read the labels only through that explicit
+# path, the one held_back looks for in its text.
 MODELLED = re.compile(r"github\.event_name|github\.ref|github\.sha|github\.event\.pull_request\.number"
                       r"|github\.event\.pull_request\.labels\.\*\.name|github\.event\.pull_request\.base\.sha"
                       r"|github\.event\.merge_group\.base_sha|runner\.temp|inputs\.[A-Za-z0-9_-]+"
@@ -326,6 +329,11 @@ def run_step(step, env, context):
     return outputs
 
 
+def evaluated_env(step, evaluator):
+    """A step's whole `env:`, every value evaluated by `evaluator` and written as text_of writes it."""
+    return {str(name): text_of(interpolate(value, evaluator)) for name, value in (step.get("env") or {}).items()}
+
+
 def run_steps(job, context, filter_outputs, base, given):
     """Each step of the job in order, as the runner takes them, its outputs into
     context["steps"] under its `id`: a step given with --step-outputs has those outputs, the
@@ -356,8 +364,7 @@ def run_steps(job, context, filter_outputs, base, given):
         elif step_id == "generate":
             outputs = {}
         elif "run" in step:
-            env = {str(name): text_of(interpolate(value, evaluator)) for name, value in (step.get("env") or {}).items()}
-            outputs = run_step(step, env, context)
+            outputs = run_step(step, evaluated_env(step, evaluator), context)
         else:
             raise Refused(f"step {step_id} uses {step.get('uses')}, whose outputs this reader does not model")
         context["steps"][step_id] = {"outputs": outputs}
@@ -371,6 +378,15 @@ def started_step(started, chosen, what):
     if len(found) != 1:
         raise Refused(f"the changes job holds {len(found)} {what}, not one")
     return found[0]
+
+
+def step_env(started, chosen, what):
+    """The whole `env:` of the one step `chosen` picks, every value evaluated as the runner evaluates
+    it when the step starts; a skipped step is refused, since it is handed no env."""
+    step, at_start, ran = started_step(started, chosen, what)
+    if not ran:
+        raise Refused(f"the {what} is skipped, so it is handed no env")
+    return evaluated_env(step, Evaluator(at_start))
 
 
 def dispatch_inputs(document, event, given):
@@ -430,6 +446,20 @@ def steps_of(workflow, document, job_id, outputs, context, result):
     return out
 
 
+def held_back(document):
+    """The outputs of the changes job that a pull request holds back without a label: the slow
+    suites'. Each reads the pull request's labels, found in its text rather than by evaluating it,
+    so a broken label term cannot drop it from the list. The output of a job that
+    CI_OK_PULL_REQUEST_ONLY names is left out: dispatch_browser_pr reads the labels too, to give way
+    to the full browser lane, but holds nothing back. --held-back prints them, and lane-verdicts.py
+    reads them."""
+    outputs = document["jobs"]["changes"]["outputs"]
+    selected_by = json.loads(document["env"]["CI_OK_SELECTED_BY"])
+    pr_only = {selected_by[job] for job in json.loads(document["env"]["CI_OK_PULL_REQUEST_ONLY"])}
+    return [name for name, expression in outputs.items()
+            if name not in pr_only and "github.event.pull_request.labels" in str(expression)]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("workflow")
@@ -440,7 +470,7 @@ def main():
     parser.add_argument("--base", default="3" * 40)
     parser.add_argument("--pull-base")
     parser.add_argument("--input", action="append", default=[])
-    parser.add_argument("--label-readers", action="store_true")
+    parser.add_argument("--held-back", action="store_true")
     parser.add_argument("--filter-step", action="store_true")
     parser.add_argument("--generate-step", action="store_true")
     parser.add_argument("--concurrency", action="store_true")
@@ -450,16 +480,16 @@ def main():
     parser.add_argument("--steps")
     parser.add_argument("--changes-result", default="success")
     parser.add_argument("--step-outputs", action="append", default=[])
+    parser.add_argument("--step-env")
     args = parser.parse_args()
     document = yaml.safe_load(Path(args.workflow).read_text())
     outputs = document["jobs"]["changes"]["outputs"]
-    if args.label_readers:
-        for name, expression in outputs.items():
-            if "github.event.pull_request.labels" in str(expression):
-                print(name)
+    if args.held_back:
+        for name in held_back(document):
+            print(name)
         return 0
     if not args.event or not args.filters:
-        parser.error("--event and --filters are required unless --label-readers is given")
+        parser.error("--event and --filters are required unless --held-back is given")
     filters = yaml.safe_load(Path(args.filters).read_text())
     verdicts = {name: args.verdicts for name in filters}
     for pair in args.verdict:
@@ -490,9 +520,11 @@ def main():
                 print(f"ci_router_outputs: --step-outputs {pair}: {line!r} is no <name>=<value> line", file=sys.stderr)
                 return 2
             given[step_id][name] = value
-    ref = args.ref or {"pull_request": "refs/pull/1/merge",
-                       "merge_group": f"refs/heads/gh-readonly-queue/main/pr-1-{args.sha}"}.get(args.event, "refs/heads/main")
-    pull_request = args.event == "pull_request"
+    # A review's event carries the pull request it reviews, and its run checks out that pull
+    # request's merge ref, as a pull request's own run does.
+    pull_request = args.event in ("pull_request", "pull_request_review")
+    ref = args.ref or ("refs/pull/1/merge" if pull_request else
+                       {"merge_group": f"refs/heads/gh-readonly-queue/main/pr-1-{args.sha}"}.get(args.event, "refs/heads/main"))
     try:
         context = {
             "runner": {"temp": "/home/runner/work/_temp"},
@@ -515,18 +547,16 @@ def main():
             step, at_start, ran = started_step(started, lambda s: s.get("id") == "filter", "step of id filter")
             with_ = step.get("with") or {}
             print(f"runs={text_of(ran)}")
-            for key in ("base", "ref"):
+            for key in ("base", "ref", "filters"):
                 print(f"{key}={text_of(interpolate(with_.get(key, ''), Evaluator(at_start)))}")
             return 0
         if args.generate_step:
-            step, at_start, ran = started_step(started, lambda s: "ci-filters-generate.sh" in str(s.get("run", "")),
-                                               "step that runs ci-filters-generate.sh")
-            if not ran:
-                raise Refused("the step that runs ci-filters-generate.sh is skipped, so it is handed no env")
-            # Every value of the step's env, as the runner evaluates it when the step starts.
-            env = {str(name): text_of(interpolate(value, Evaluator(at_start)))
-                   for name, value in (step.get("env") or {}).items()}
+            env = step_env(started, lambda s: "ci-filters-generate.sh" in str(s.get("run", "")),
+                           "step that runs ci-filters-generate.sh")
             print(f"filters-base={env.get('CI_FILTERS_BASE', '')}")
+            return 0
+        if args.step_env:
+            print(json.dumps(step_env(started, lambda s: s.get("name") == args.step_env, f"step named {args.step_env!r}")))
             return 0
     except Refused as refusal:
         print(f"ci_router_outputs: {refusal}", file=sys.stderr)

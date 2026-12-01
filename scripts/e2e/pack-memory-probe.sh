@@ -1139,8 +1139,8 @@ if going; then
     find "$clone/.git/objects/pack" -maxdepth 1 -type f -printf '  %s %f\n' | sort -k2
     tracked=$(setup_git -C "$ws" ls-files --error-unmatch -- "$walk_file" 2>&1)
     same "setup walk file" "$tracked" "$walk_file"
-    # A role pushes to origin, so the leak guard reads only what origin's remote-tracking refs do
-    # not hold. The push rows go there too, with origin's push URL the daemon's copy of the clone.
+    # The leak guard reads the refs advertised by the push URL, the git daemon's copy of the clone.
+    # The push rows use that same URL.
     setup_git --git-dir="$clone/.git" config remote.origin.pushurl "git://127.0.0.1:$daemon_port/source.git"
   else
     stop "the workspace's git common dir is not its own clone's .git"
@@ -1765,9 +1765,9 @@ fresh_path() {
 # packs are hardlinked, then the original provision's jj commands as the measuring jj recorded
 # them, each with this copy's jj and budget, in its order, in its working directory and with its
 # argv, both rewritten to the fresh root. Each runs as provisioning runs it: without the role's
-# GIT_CONFIG block, which provisioning strips. Its origin is GitHub, and each fresh clone below
-# copies the provisioned clone's local objects. A step that fails ends the replay, since every later
-# step rests on it, and the root is removed once its rows are read.
+# GIT_CONFIG block, which provisioning strips. Its origin is the provisioned clone itself. A step
+# that fails ends the replay, since every later step rests on it, and the root is removed once its
+# rows are read.
 r10_provision() {
   local copy=$1 jj=${copy_jj[$1]} step label cwd n=0 status i source_inodes fresh_inodes
   local -a limit=() argv

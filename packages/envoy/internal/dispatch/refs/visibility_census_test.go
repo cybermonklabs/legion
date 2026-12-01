@@ -146,12 +146,16 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 // Why each exported read of the store that takes no acting person binds no visibility
 // predicate. Each reason is one of the few that hold: the read is the server's own work and
 // answers no reader, or it answers no node at all, or it reads one node its caller has already
-// read through a read that binds that node's predicate and answers nothing of any other node. A
-// read whose answer reaches a reader and names a node is none of these: it takes the acting
-// person instead, and the census above holds it to the registry. The one other reason is a rule
-// of a write that must hold over every node, seen or not (IssueAncestors, IssueDescendantRows):
-// such a read binds no predicate, because a rule that skipped a node would let the write break
-// it, and its entry says which nodes the write names to the caller who asked for it.
+// read through a read that binds that node's predicate and answers nothing of any other node.
+// Such a read may read the texts of other nodes, but only to answer a detail of the node its
+// caller has already read, and it answers nothing of those nodes: OutermostContainers and
+// OutermostContainerAt read the text of the container that holds a block only to take that
+// container's prefix off the block's own text, whose lines already carry it. A read whose answer
+// reaches a reader and names a node is none of these: it takes the acting person instead, and the
+// census above holds it to the registry. The one other reason is a rule of a write that must hold
+// over every node, seen or not (IssueAncestors, IssueDescendantRows): such a read binds no
+// predicate, because a rule that skipped a node would let the write break it, and its entry says
+// which nodes the write names to the caller who asked for it.
 const (
 	serverWork = "the server's own work: a pass or a write calls it, and its answer reaches no reader"
 	noNode     = "it answers no node: a fact about one row the caller names, never a node's id or text"
@@ -175,6 +179,8 @@ var readsWithoutAViewer = map[string]string{
 	"CountedChanges":       serverWork + " - a write records what its own text cites, as the addresses that text already spells",
 	"CurrentBlockText":     nodeDetail,
 	"CurrentItemBlockText": nodeDetail,
+	"DocumentCopiedFrom": serverWork + " - settlement's claimCopies reads the copied_from each block node of its document holds, " +
+		"to retract it from a block that is no longer an ask copy",
 	"DocumentIsCited":      noNode,
 	"DocumentsOwedWindows": serverWork,
 	"DriftedExcerpts":      serverWork,
@@ -192,13 +198,25 @@ var readsWithoutAViewer = map[string]string{
 		"may not see would leave that issue open under a done parent, and a move check that skipped one would let a writer " +
 		"take that issue by moving the issue above it; the plan names the issues it will move or unlink to the caller who " +
 		"asked to move or unlink them, in its dry run, its answer and its 403 PROJECT_SCOPE",
+	"IssueInheritingDescendantRows": "every caller is a rule of a write - the issues whose resolved priority a write of " +
+		"an issue's own priority or its parent moves, each of which takes its priority from that issue in whatever project " +
+		"it is in - and a set that skipped an issue its writer may not see would leave that issue's resolved priority, to " +
+		"every reader that keeps one from its events, as it was before the write; it names none of them to the writer",
 	"IssueRepository":  noNode,
 	"ItemBlockAt":      nodeDetail,
 	"ItemsOwedWindows": serverWork,
 	"ListOwed":         serverWork,
 	"ListOwedAfter":    serverWork + " - the forms drain walks its queue by a keyset cursor, a batch a pass",
 	"NextExcerptRetry": serverWork,
-	"OwedItemBlocks":   serverWork,
+	"OutermostContainerAt": "it reads, for one document block its caller has already read and pinned to a version - through Node, " +
+		"or, for a removed pin, through blockReferenceNode's own refs.VisibleKind test of the block, since Node answers a hidden block " +
+		"as a removed one - the text at that version of the block at the document's top level that held it, and the caller answers " +
+		"only the pin's own text with its containers' prefix taken off, which its lines already carry, and nothing of any other node",
+	"OutermostContainers": "it reads, for each document block its caller has already read through a read that binds that block's predicate " +
+		"(TargetNames for GET /api/v1/reference-targets, Node for GET /api/v1/references), the text of the block at the top level of the " +
+		"same document that holds it, and the caller answers only that block's own text with its containers' prefix taken off, which its " +
+		"lines already carry, and nothing of any other node",
+	"OwedItemBlocks": serverWork,
 	"PendingDocument.Scope": serverWork + " - the document a source whose row is only queued belongs to, which the index-time " +
 		"resolver reads for no person",
 	"PlanBlocks":         serverWork + " - a version write's read phase plans its block index against what the store holds of the document",
@@ -329,7 +347,7 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store) []grap
 	}
 	for _, kind := range nodeKinds {
 		record("TargetNames", "TargetNames of kind "+kind, func() error {
-			_, err := TargetNames(ctx, recorder, who, []Target{{Kind: kind, ID: "no-such-node"}}, "")
+			_, err := TargetNames(ctx, recorder, who, []Target{{Kind: kind, ID: "no-such-node"}}, text.Origins{})
 			return err
 		})
 		record("Node", "Node of kind "+kind, func() error {
@@ -354,7 +372,7 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store) []grap
 		})
 	}
 	record("ReferencedBy", "ReferencedBy of CORE-1/spec", func() error {
-		_, err := ReferencedBy(ctx, recorder, who, "CORE-1/spec", "")
+		_, err := ReferencedBy(ctx, recorder, who, "CORE-1/spec", text.Origins{})
 		return err
 	})
 	// A message's blocks record no revisions, so no block of one is ever removed and
@@ -374,7 +392,7 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store) []grap
 		return err
 	})
 	record("Closure", "Closure of CORE-1", func() error {
-		_, err := Closure(ctx, recorder, who, "CORE-1", "")
+		_, err := Closure(ctx, recorder, who, "CORE-1", text.Origins{})
 		return err
 	})
 	record("Outgoing", "Outgoing of a document", func() error {
@@ -408,7 +426,7 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store) []grap
 		{Kind: "block", Scope: Scope{Document: "CORE-1/spec", Version: 1}, Prefix: "00000000"},
 	} {
 		record("ResolvePrefixes", fmt.Sprintf("ResolvePrefixes of kind %s in %+v", asked.Kind, asked.Scope), func() error {
-			_, _, err := ResolvePrefixes(ctx, recorder, &who, []ShortID{asked}, "")
+			_, _, err := ResolvePrefixes(ctx, recorder, &who, []ShortID{asked}, text.Origins{})
 			return err
 		})
 	}
@@ -417,11 +435,11 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store) []grap
 	// statement that resolves it is the read of the graph the census holds it to.
 	const shortComment = "See dispatch://CORE-1/comment/00000000."
 	record("NewReader", "NewReader's resolution of a short comment id", func() error {
-		NewReader(ctx, recorder, who, "comment", "00000000-0000-4000-8000-000000000002", "https://dispatch.example").Mentions(shortComment)
+		NewReader(ctx, recorder, who, "comment", "00000000-0000-4000-8000-000000000002", text.NewOrigins("https://dispatch.example")).Mentions(shortComment)
 		return nil
 	})
 	record("NewReaderInScope", "NewReaderInScope's resolution of a short comment id", func() error {
-		NewReaderInScope(ctx, recorder, who, "comment", "00000000-0000-4000-8000-000000000002", "https://dispatch.example", nil).Mentions(shortComment)
+		NewReaderInScope(ctx, recorder, who, "comment", "00000000-0000-4000-8000-000000000002", text.NewOrigins("https://dispatch.example"), nil).Mentions(shortComment)
 		return nil
 	})
 	// A document's own scope is its id, answered with no statement; the three kinds whose scope
@@ -477,8 +495,8 @@ func seedBlockLink(t *testing.T, ctx context.Context, database *store.Store) str
 		{ID: "source", Type: "paragraph", From: 0, To: len(source)},
 		{ID: "target", Type: "paragraph", From: len(source), To: len(markdown)},
 	}
-	located := text.ExtractAt(markdown, "https://dispatch.example")
-	_, _, write, err := IndexBlocks(ctx, tx, artifact, 1, time.Now(), markdown, blocks, located, nil, "")
+	located := text.ExtractAt(markdown, text.NewOrigins("https://dispatch.example"))
+	_, _, write, err := IndexBlocks(ctx, tx, artifact, 1, time.Now(), markdown, blocks, located, nil, text.Origins{})
 	if err != nil {
 		t.Fatalf("index the linked document: %v", err)
 	}

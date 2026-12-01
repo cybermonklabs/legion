@@ -283,8 +283,11 @@ type liveSession struct {
 }
 
 // register brings the launched claim of role to a registered session, as its pane's shim and its
-// agent do: it waits for the launch, dials the worker stream with the launch's boot token and
-// registers the session. ready then reports it ready.
+// agent do: it waits for the launch, makes the session the holder of its role on the proof's Envoy
+// stand-in (noticeListener's holds), as the session's own claim of its role at its start makes it
+// the holder the real listener names, dials the worker stream with the launch's boot token and
+// registers the session. The holder is marked before the registration, so no publish the
+// registration lets through finds the role unheld. ready then reports it ready.
 func (p *liveIssueProof) register(role claim.Role, session string) *liveSession {
 	t := p.t
 	t.Helper()
@@ -293,6 +296,7 @@ func (p *liveIssueProof) register(role claim.Role, session string) *liveSession 
 	p.built.mu.Lock()
 	address := p.built.address
 	p.built.mu.Unlock()
+	p.notices.holds(string(token), session)
 	sh := dialShim(t, address, launch.BootToken)
 	status, body := p.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
@@ -460,6 +464,8 @@ type liveGitHub struct {
 	// mergeState, when set, is the pull request's `mergeable_state`, which GitHub computes beside
 	// `mergeable` ("clean" for one it would merge); unset, the answer carries none.
 	mergeState string
+	// reportEmptyChecks makes the batch show its head with no check runs or commit statuses.
+	reportEmptyChecks bool
 	// also is what one proof's stand-in answers beyond that, each answer by its path under
 	// /repos/acme/widgets.
 	also map[string]any
@@ -467,8 +473,8 @@ type liveGitHub struct {
 	// sha is the pull request's head on GitHub, which a push moves.
 	sha string
 	// conflicting is what GitHub's lazily computed `mergeable` answers: false once the base has
-	// moved past the head, which the daemon reads twice and merges forward in the phase the issue
-	// stands in (workflow's mergeability).
+	// moved past the head, which the daemon reads twice to confirm and then decides on in the phase
+	// the issue stands in (workflow's mergeability).
 	conflicting bool
 }
 
@@ -489,7 +495,7 @@ func (g *liveGitHub) head(sha string) {
 }
 
 // conflicts makes GitHub answer `mergeable: false` for the head, as it does once the base has
-// moved past it, and answer it mergeable again once the implementer has merged the base forward.
+// moved past it, and answer it mergeable again once the base has been merged forward.
 func (g *liveGitHub) conflicts(yes bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -519,6 +525,11 @@ func (g *liveGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 // /pulls/<number> in GET /pulls/{number}'s shape.
 func (g *liveGitHub) batchNodes() map[int]map[string]any {
 	nodes := map[int]map[string]any{g.number: liveBatchNode(g.number, g.sha, "legion/"+g.key, g.base, !g.conflicting, g.mergeState)}
+	if g.reportEmptyChecks {
+		nodes[g.number]["commits"] = map[string]any{"nodes": []any{
+			map[string]any{"commit": map[string]any{"oid": g.sha, "statusCheckRollup": nil}},
+		}}
+	}
 	for path, answer := range g.also {
 		number, isPull := strings.CutPrefix(path, "/pulls/")
 		pull, isObject := answer.(map[string]any)

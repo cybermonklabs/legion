@@ -181,6 +181,7 @@ type sessionRelay interface {
 // connection fails, and only a test builds a listener without one.
 type sessionDelivery struct {
 	consumers *bus.SessionConsumers
+	reconnect relayReconnect
 	// stream is the client whose verdict decides which topics /v1/interests/subscribe adds to a
 	// session's row (splitUncapturedTopics, bus.Client.ReachesNoSession): every topic but one
 	// neither the deployed stream, as the client last read its subjects, nor this build captures.
@@ -203,10 +204,11 @@ type sessionDelivery struct {
 	marks atomic.Uint64
 	// now is the clock of the no-grant backoff; time.Now unless a test sets it.
 	now func() time.Time
-	// clock is what a registration's consumer calls are bounded on (sessionConsumerCallTimeout in
-	// consumerFor). It is nil in production and clk reads it as clock.Real then; a test that holds
-	// the registration route's own bounds on a clocktest.Fake (listenerDeps.clock) hands the same
-	// fake here, so how long a loaded machine takes over those calls is not what answers it.
+	// clock bounds a registration's consumer calls (consumerFor), a fenced filter write
+	// (storedFilterWrite), and a consumer delete after it has the lock (deleteConsumer).
+	// It also measures the time left for the shutdown drain (drain). Tests that set both
+	// listenerDeps.clock and this clock give them the same clock so the bounds agree.
+	// In production clk uses the wall clock.
 	clock clock.Clock
 	// beforeRegister runs at the top of each register call, before the session's lock is taken and
 	// the consumer's filter set; nil unless a test sets it. The window between a registration's
@@ -359,7 +361,7 @@ func (d *sessionDelivery) resumeHeld(r *http.Request, sessionID string) {
 // (sessionDelivery.stream); no consumer filter is judged on it (sessionConsumerFilter). options
 // are the connection's own beside its name: in edge mode, the listener's inbox prefix
 // (edgeGrant.connectOptions), and, from main's start, the start's credential wait
-// (startSessionDelivery, natsStart.option).
+// (startSessionDelivery, natsStart.options).
 //
 // Every session takes its messages from the consumer this connection manages, so a failure is
 // the whole start's: main ends the process with it, as it does for the live topics lane. main
@@ -367,7 +369,10 @@ func (d *sessionDelivery) resumeHeld(r *http.Request, sessionID string) {
 // credential, as a hub that has yet to reload a new nkey on every server makes, is waited out
 // under the start's bound before it fails; any other failure ends the start as before.
 func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stream *bus.Client, logger *logging.Logger, options ...bus.ConnectOption) (*sessionDelivery, error) {
-	consumers, err := bus.ConnectSessionConsumers(urls, inactiveThreshold, logger.Slog(), options...)
+	delivery := &sessionDelivery{stream: stream, logger: logger, now: time.Now}
+	// A caller's start check takes precedence. If it adds one, it must also register the hook.
+	consumers, err := bus.ConnectSessionConsumers(urls, inactiveThreshold, logger.Slog(),
+		append([]bus.ConnectOption{bus.WithStartCheck(delivery.reconnect.register)}, options...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -402,7 +407,8 @@ func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stre
 	// it and one whose connection failed logs no threshold at all.
 	logger.Info("session consumer inactive threshold resolved; the server removes a session consumer this long after its last pull, which stands above the sweep's own bound",
 		slog.String("inactive_threshold", inactiveThreshold.String()))
-	return &sessionDelivery{consumers: consumers, stream: stream, logger: logger, now: time.Now}, nil
+	delivery.consumers = consumers
+	return delivery, nil
 }
 
 // close closes the session-consumer connection, if one is open.
@@ -412,8 +418,7 @@ func (m *sessionDelivery) close() {
 	}
 }
 
-// clk is the clock a registration's consumer calls are bounded on: the one a test gave m, and
-// clock.Real otherwise, which every production listener is.
+// clk returns the delivery's clock, or the wall clock if none was set.
 func (m *sessionDelivery) clk() clock.Clock {
 	if m.clock == nil {
 		return clock.Real()
@@ -711,7 +716,7 @@ func (m *sessionDelivery) drain(ctx context.Context) {
 	}
 	timeout := sessionConsumerDrain
 	if deadline, ok := ctx.Deadline(); ok {
-		timeout = min(timeout, time.Until(deadline))
+		timeout = min(timeout, deadline.Sub(m.clk().Now()))
 	}
 	if timeout <= 0 {
 		m.consumers.Close()
@@ -1306,10 +1311,14 @@ func (l *sessionLocks) releaser(sessionID string, held *sessionLock) func() {
 // build's subjects capture, which this build stores on the session's row while the two builds
 // run, is in the filter too, and a topic an earlier build's row left that no subject captures
 // enters it and matches nothing stored. A Legion controller's notice lane
-// (notifications.legion.<project>.controller) is one of the row's topics while the session holds
-// that project's controller role, and this filter is the whole of how it reaches the controller,
-// so a notice published while the controller was away is delivered from the stream when it
-// returns. SessionConsumers reduces the list to filters that do not overlap.
+// (notifications.legion.<project>.controller, where a Legion daemon of an earlier release
+// publishes) is one of the row's topics only while the session holds that project's controller
+// role. A session whose role claim was freed while it was away registers again without the lane,
+// and gets the lane back only once it claims the role again, at the consumer's position then, so
+// a notice stored on the lane while it was away is not delivered to it (the loss of 2026-11-23).
+// A current daemon publishes controller notices to the controller's role topic instead, which
+// reaches the role's live holder as a forward on its agent subject. SessionConsumers reduces the
+// list to filters that do not overlap.
 //
 // These kinds of topic are left out, though the row may store them:
 //

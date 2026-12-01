@@ -107,7 +107,7 @@ env:
     --patch-path scripts/go-third-party-notices.sh --patch-path scripts/assemble-third-party-notices.sh
     --patch-path .github/go-release-targets.json
     -- packages/daemon/ packages/daemon/internal/prompts/roles/ packages/daemon/internal/prompts/go/
-    packages/envoy/cipheraddr/ packages/envoy/cipherclient/ packages/envoy/dispatchblocks/
+    packages/envoy/awsbody/ packages/envoy/cipheraddr/ packages/envoy/cipherclient/ packages/envoy/dispatchblocks/
     packages/envoy/dispatchbody/ packages/envoy/fileerr/ packages/envoy/githubrate/ packages/envoy/httpoutage/
     packages/envoy/internal/cipher/oauthwire/ packages/envoy/internal/cipherclient/
     packages/envoy/internal/clock/ packages/envoy/internal/contracts/ packages/envoy/internal/ctxlock/
@@ -116,12 +116,13 @@ env:
     packages/envoy/internal/dispatch/text/ packages/envoy/internal/dpopproof/ packages/envoy/internal/fold/
     packages/envoy/internal/googleidentity/ packages/envoy/internal/id/
     packages/envoy/internal/oauthrefusal/ packages/envoy/internal/oidc/ packages/envoy/internal/redact/
-    packages/envoy/internal/redirects/ packages/envoy/internal/tlsalert/ packages/envoy/listenerwire/
+    packages/envoy/internal/redirects/ packages/envoy/internal/tlsalert/ packages/envoy/internal/weborigin/
+    packages/envoy/listenerwire/
     packages/envoy/listenfd/
-    packages/envoy/migrationid/ packages/envoy/natsconn/ packages/envoy/natsurl/ packages/envoy/natsversion/ packages/envoy/pgdsn/
+    packages/envoy/migrationid/ packages/envoy/natsconn/ packages/envoy/natscred/ packages/envoy/natsurl/ packages/envoy/natsversion/ packages/envoy/pgdsn/ packages/envoy/programfile/
     packages/envoy/roleholder/
     packages/envoy/sessiontiming/ packages/envoy/steprecord/ packages/envoy/subjectforms/
-    packages/envoy/go.mod packages/envoy/go.sum
+    packages/envoy/go.mod packages/envoy/go.sum go.work go.work.sum
     scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh .github/go-release-targets.json
 
   # why: .github/ci-notes/release.md#why-goproxy-falls-through-to-direct
@@ -285,8 +286,6 @@ jobs:
     with:
       artifact: legion-notes
       notes: ${{ needs.legion_build.outputs.notes }}
-    secrets:
-      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
 
   # why: .github/ci-notes/release.md#what-pi_envoy_build-hands-to-publish
   pi_envoy_build:
@@ -409,8 +408,6 @@ jobs:
     with:
       artifact: pi-envoy-notes
       notes: ${{ needs.pi_envoy_build.outputs.notes }}
-    secrets:
-      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
 
   # The Legion Oh My Pi plugin, @sjawhar/pi-legion, built and published as @sjawhar/pi-envoy is.
   pi_legion_build:
@@ -536,8 +533,6 @@ jobs:
     with:
       artifact: pi-legion-notes
       notes: ${{ needs.pi_legion_build.outputs.notes }}
-    secrets:
-      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
 
   # why: .github/ci-notes/release.md#what-claude_envoy_build-packs-and-why-it-builds-the-plugin-first
   claude_envoy_build:
@@ -668,6 +663,10 @@ jobs:
     if: always() && needs.claude_envoy_build.result == 'success' && needs.claude_envoy_build.outputs.skip != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # why: .github/ci-notes/release.md#why-the-jobs-that-read-a-secret-run-on-the-release-environment
+    environment:
+      name: release
+      deployment: false
     # contents: read is for the checkout.
     permissions:
       contents: read
@@ -694,6 +693,10 @@ jobs:
     if: always() && needs.ref.result == 'success' && needs.ref.outputs.main == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # why: .github/ci-notes/release.md#why-the-jobs-that-read-a-secret-run-on-the-release-environment
+    environment:
+      name: release
+      deployment: false
     # why: .github/ci-notes/release.md#why-the-publish-job-holds-each-of-its-scopes
     permissions:
       contents: write
@@ -1111,9 +1114,9 @@ jobs:
           git clean -ffdx
           dir="$RUNNER_TEMP/legion-assets"
           archives=()
-          targets=$(jq -r '.legion[]' .github/go-release-targets.json)
-          [ -n "$targets" ] || { echo "::error::.github/go-release-targets.json lists no legion target"; exit 1; }
-          for target in $targets; do
+          list=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" legion-targets)
+          mapfile -t targets <<<"$list"
+          for target in "${targets[@]}"; do
             os=${target%/*}
             arch=${target#*/}
             archives+=("legion-$os-$arch.tar.gz")

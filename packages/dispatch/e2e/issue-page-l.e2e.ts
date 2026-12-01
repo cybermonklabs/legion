@@ -19,6 +19,7 @@ import {
   createProject,
   getArtifactBlocks,
   getIssueEvents,
+  getMessage,
   getMyState,
   listComments,
 } from "./api";
@@ -80,6 +81,7 @@ import {
   sendWithKeys,
   wordsInField,
 } from "./issue-page-l";
+import { focusedNodeFacts, historyItem, historyPanel } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { runClockUntil, watchWrites } from "./keyed-writes";
 import { commentWithBody } from "./margin-helpers";
@@ -96,8 +98,8 @@ import { asUser } from "./users";
  * marks on one row (`r-current-point` of the spec). Row (11) is R13's half of c-outline-focus that
  * the reader causes, beside the row of `issue-page-i.e2e.ts` for the other half. A reading that a
  * check owes on a part not yet under this part's head is a row of its own beside its check's
- * rows, skipped with an annotation naming that part and tagged `@owed`: four of c-replies, one of
- * c-box, one of c-mark, two of c-statement-reply, (9) among them, and one of the current point.
+ * rows, skipped with an annotation naming that part and tagged `@owed`: two of c-replies, one
+ * of c-mark, two of c-statement-reply, (9) among them, and one of the current point.
  *
  * The rows are on the real stack, each through `phase` (a reset database, alice signed in,
  * the new page turned on with `withIssuePage`): every row but (11), which writes nothing, writes
@@ -183,7 +185,7 @@ async function expectRefusalControlsLeast(
         : route.fallback()
     );
     await refusing.clock.install();
-    await gotoIssue(refusing, `/issues/${key}`);
+    await gotoIssue(refusing, `/issues/${key}/conversation`);
     await expectIssuePageDrawn(refusing);
     const field = composerField(refusing);
     await field.fill(`A comment Dispatch never takes ${at}.`);
@@ -396,7 +398,7 @@ test("a reply is drawn under the entry it answers, and every node takes a reply 
       seeded.first
     );
 
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
     // From 1024 px up the outline draws three levels and a branch deeper than them as one line
     // saying how many nodes it holds, which opens them in place: the reply that answers `second`
@@ -484,7 +486,7 @@ test("a reply is drawn under the entry it answers, and every node takes a reply 
     // thread's head draws what it holds as one line saying how many nodes that is, and pressing
     // the line draws them in its place, under the head.
     await page.setViewportSize({ height: PHONE.height, width: PHONE.width });
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
     await nodeRow(page, seeded.head)
       .first()
@@ -513,7 +515,7 @@ test("a reply is drawn under the entry it answers, and every node takes a reply 
 // Dispatch holds it, and every branch opened press by press to read where it is drawn.
 test("a reply on a resolved ask is drawn under the ask", async ({ browser }) => {
   await phase(browser, seedReplyNesting, async (page, seeded) => {
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
     await expect(nodeRow(page, seeded.resolvedAsk).first()).toHaveAttribute(
       "data-node-state",
@@ -552,7 +554,7 @@ test("a reply typed at once after the mention the box writes for an agent is sto
       { body: "An agent's answer to the first entry.", reply_to: seeded.head },
       { actor: { id: "e2e-nesting-asker", kind: "session" }, as: "agent" }
     );
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
     await unfoldEveryBranch(page);
     await openEveryDeeperBranch(page);
@@ -597,7 +599,7 @@ test("what the reader sends from the box is drawn, in view and focused, wherever
 }) => {
   test.setTimeout(180_000);
   await phase(browser, seedReplyNesting, async (page, seeded) => {
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
     await expect(nodeRow(page, seeded.head).first()).toBeVisible();
     /** The row drawing `words`, which the reader has just sent: drawn, focused, and on screen
@@ -683,7 +685,7 @@ test("a send with the keyboard leaves the focus on the reader's row of the outli
 }) => {
   test.setTimeout(120_000);
   await phase(browser, seedReplyNesting, async (page, seeded) => {
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
     // The answered question is the outline's second row: the thread's head is its first.
     const words = "A reply sent with the keys alone.";
@@ -722,7 +724,7 @@ test.skip("what the reader sends from the box past the first 50 rows is drawn, i
   },
 }, async ({ browser }) => {
   await phase(browser, seedPastFifty, async (page, seeded) => {
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
     await expect(
       branchMoreRows(page),
@@ -747,33 +749,46 @@ test.skip("what the reader sends from the box past the first 50 rows is drawn, i
   });
 });
 
-// c-replies (3), owed on part M (root R15, decision 127): a reply from the panel's history to a
+/** The id of the reply whose words are `words` that Dispatch holds to message `turn` of issue
+ *  `key`, once it holds one: a reply to a message is a message (`send-request.ts`), which the
+ *  root's read lists among its replies with `in_reply_to` naming the turn it answers. */
+async function replyToMessage(key: string, turn: string, words: string): Promise<string> {
+  const read = async () =>
+    ((await getMessage(key, turn)).replies ?? []).find(
+      (one) => one.body === words && one.in_reply_to === turn
+    )?.id;
+  await expect
+    .poll(read, { message: `Dispatch holds no reply "${words}" to message ${turn}` })
+    .toBeDefined();
+  const id = await read();
+  if (id === undefined) throw new Error(`Dispatch holds no reply "${words}" to message ${turn}`);
+  return id;
+}
+
+// c-replies (3), part M's reading (root R15, decision 127): a reply from the panel's history to a
 // turn of a thread the Legion daemon began lands in the history, under that turn, on screen and
-// focused, and the outline draws no row of it. Until part M is under this part's head the panel
-// draws no history with a Reply, so the reading is skipped with an annotation naming M and tagged
-// `@owed`, which the check's run leaves out (decision 135). The round that brings M under the
-// head takes the skip and the tag off.
-test.skip("what the reader sends from the box as a reply to a turn of the daemon's thread is drawn in the panel's history under that turn @owed", {
-  annotation: {
-    description:
-      "Owed on part M (decision 127): the panel's history and its Reply come with part M, so this reading is skipped until M is under this part's head.",
-    type: "owed",
-  },
-}, async ({ browser }) => {
+// focused, and the outline draws no row of it. The daemon writes as the session of its project
+// (`daemonOf`), which is what puts its thread in the history (`agents-only.ts`).
+test("what the reader sends from the box as a reply to a turn of the daemon's thread is drawn in the panel's history under that turn", async ({
+  browser,
+}) => {
   await phase(browser, seedHistoryTurns, async (page, seeded) => {
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
     await openDetails(page);
-    const turn = panelEntry(page, seeded.daemon.words);
+    const turn = historyItem(page, seeded.daemon.id);
     await expect(turn, "the panel's history draws no turn of the daemon's thread").toHaveCount(1);
-    await turn.getByRole("button", { exact: true, name: CONTROL_LABELS.reply }).click();
+    await turn.locator(`[data-history-reply="${seeded.daemon.id}"]`).click();
     await expect(composerTarget(page), "the history's Reply draws no target line").toBeVisible();
     const words = "A reply to the daemon's turn, from the history.";
     await sendFromComposer(page, words);
-    const reply = panelEntry(page, words);
+    const sent = await replyToMessage(seeded.key, seeded.daemon.id, words);
+    const reply = historyItem(page, sent);
     await expect(reply, "the reply is not drawn in the panel's history").toBeVisible();
     await expect(
-      turn.filter({ hasText: words }),
+      historyPanel(page)
+        .locator(`[data-history-entry="thread:${seeded.daemon.id}"]`)
+        .locator(`[data-history-item="${sent}"]`),
       "the reply is not drawn under the daemon's turn in the history"
     ).toHaveCount(1);
     await expect
@@ -789,31 +804,24 @@ test.skip("what the reader sends from the box as a reply to a turn of the daemon
   });
 });
 
-// c-replies (3), owed on parts M and T (root R1 and R15, decision 127): a reply from the panel's
-// history to an agent's comment tied to no text, in a thread no person wrote in, makes that thread
-// a person's, so the outline draws the comment with the reply under it, on screen and focused.
-// Until M's history with its Reply and T's outline are both under this part's head, the reading
-// is skipped with an annotation naming M and T and tagged `@owed`, which the check's run leaves
-// out (decision 135). The round that brings the second of them under the head takes the skip and
-// the tag off.
-test.skip("what the reader sends from the box as a reply to an agent's comment in the panel's history is drawn in the conversation under it @owed", {
-  annotation: {
-    description:
-      "Owed on parts M and T (decision 127): the panel's history and its Reply come with part M, and the outline that then draws the agent's comment with T, so this reading is skipped until both are under this part's head.",
-    type: "owed",
-  },
-}, async ({ browser }) => {
+// c-replies (3), part M's reading (root R1 and R15, decisions 127 and 573): a reply from the
+// panel's history to an agent's comment tied to no text, in a thread no person wrote in, makes
+// that thread a person's, so the outline draws the comment with the reply under it, on screen
+// and focused.
+test("what the reader sends from the box as a reply to an agent's comment in the panel's history is drawn in the conversation under it", async ({
+  browser,
+}) => {
   await phase(browser, seedHistoryTurns, async (page, seeded) => {
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
     await expect(
       nodeRow(page, seeded.agent.id),
       "the outline draws the agent's comment before a person wrote in its thread"
     ).toHaveCount(0);
     await openDetails(page);
-    const turn = panelEntry(page, seeded.agent.words);
+    const turn = historyItem(page, seeded.agent.id);
     await expect(turn, "the panel's history draws no agent's comment").toHaveCount(1);
-    await turn.getByRole("button", { exact: true, name: CONTROL_LABELS.reply }).click();
+    await turn.locator(`[data-history-reply="${seeded.agent.id}"]`).click();
     await expect(composerTarget(page), "the history's Reply draws no target line").toBeVisible();
     const words = "A reply to the agent's comment, from the history.";
     await sendFromComposer(page, words);
@@ -848,7 +856,7 @@ test.skip("what the reader sends from the box as a reply written in Graph is dra
   },
 }, async ({ browser }) => {
   await phase(browser, seedReplyNesting, async (page, seeded) => {
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
     await pickPreset(page, GRAPH);
     await expectActivePreset(page, GRAPH);
@@ -895,7 +903,7 @@ test("the box at the foot is one line at rest, and says where a reply goes @phon
       const at = `${size.width}x${size.height}`;
       const phone = size.width <= PHONE_FORM_MAX;
       await page.setViewportSize({ height: size.height, width: size.width });
-      await gotoIssue(page, `/issues/${seeded.key}`);
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectIssuePageDrawn(page);
       await expect(composerField(page), `the box is not drawn at ${at}`).toBeVisible();
       // At rest: no caret in it. The page opens with the focus on a row of the outline.
@@ -1012,7 +1020,7 @@ test("the box stays at the foot, grows as it is typed and writes both kinds @pho
       const at = `at ${size.width}x${size.height}`;
       const phone = size.width <= PHONE_FORM_MAX;
       await page.setViewportSize({ height: size.height, width: size.width });
-      await gotoIssue(page, `/issues/${seeded.key}`);
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectIssuePageDrawn(page);
       await expect(composerField(page), `the box is not drawn ${at}`).toBeVisible();
       await expect(nodeRow(page, last), `the outline does not draw its last row ${at}`).toHaveCount(
@@ -1242,14 +1250,14 @@ test("the box stays at the foot, grows as it is typed and writes both kinds @pho
     // Decision 72: 760 px is the phone's form - 10 px from each side, the kinds drawn only once
     // the box has the focus - and 761 px the desktop's.
     await page.setViewportSize({ height: 900, width: PHONE_FORM_MAX });
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
     await expect(composerField(page)).toBeVisible();
     await expectFormInset(page, "at 760x900");
     await expect(composerKind(page, "comment"), "a kind is drawn at rest at 760x900").toBeHidden();
     await expect(composerKind(page, "ask"), "a kind is drawn at rest at 760x900").toBeHidden();
     await page.setViewportSize({ height: 900, width: PHONE_FORM_MAX + 1 });
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
     await expect(composerField(page)).toBeVisible();
     await expectFormOnOutline(page, "at 761x900");
@@ -1271,7 +1279,7 @@ test("the box that shrinks at the outline's end stands 8 px above the foot again
   await phase(browser, seedFortyComments, async (page, seeded) => {
     const at = `at ${DESKTOP.width}x${DESKTOP.height}`;
     await page.setViewportSize({ height: DESKTOP.height, width: DESKTOP.width });
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
     await expect(composerField(page), `the box is not drawn ${at}`).toBeVisible();
     const last = (await drawnRows(page)).at(-1)?.id ?? "";
@@ -1327,59 +1335,106 @@ test("the box that shrinks at the outline's end stands 8 px above the foot again
  *  row. */
 const THREADS = "Threads";
 
-// c-box, owed on the part that builds Threads (decision 127): Threads carries a box of its own
-// for a thread opened there, so the box at the foot is never drawn in Threads, and the panel's
-// Reply on a turn of its history and its Edit on the reader's own comment set no target there;
-// Conversation opened after them draws the box at rest, with no target line. Until Threads is
-// under this part's head the page draws no Threads view, so the reading is skipped with an
-// annotation naming that part and tagged `@owed`, which the check's run leaves out (decision
-// 135). The round that brings Threads under the head takes the skip and the tag off.
-test.skip("the box at the foot is never drawn in Threads, and the panel's Reply or Edit there sets no target @phone @owed", {
-  annotation: {
-    description:
-      "Owed on the part that builds Threads (decision 127): the page draws no Threads view until that part builds it, so this reading is skipped until Threads is under this part's head.",
-    type: "owed",
-  },
-}, async ({ browser }) => {
+// c-box, the half owed on the part that builds Threads (decision 127), which is now under this
+// part's head: Threads carries a box of its own for a thread opened there, so the box at the foot
+// is never drawn in Threads, and Conversation opened after Threads draws the box at rest
+// (dispatch://INFRA-5704/spec#b-r-joins, R16). That part's check c-control runs this row.
+// SLOW(>=2s): a reset database and a seeded history, then at 1440 px and at 390 px a cold load
+// of the page and two presses of the view row, each waited on.
+test("the box at the foot is never drawn in Threads, and Conversation draws it at rest after Threads @phone", async ({
+  browser,
+}) => {
   await phase(browser, seedHistoryTurns, async (page, seeded) => {
     for (const size of [DESKTOP, PHONE]) {
       const at = `at ${size.width}x${size.height}`;
       await page.setViewportSize({ height: size.height, width: size.width });
-      await gotoIssue(page, `/issues/${seeded.key}`);
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectIssuePageDrawn(page);
       await pickPreset(page, THREADS);
       await expectActivePreset(page, THREADS);
       await expect(composer(page), `the box at the foot is drawn in Threads ${at}`).toHaveCount(0);
-      await openDetails(page);
-      await panelEntry(page, seeded.daemon.words)
-        .getByRole("button", { exact: true, name: CONTROL_LABELS.reply })
-        .click();
-      // The press's handler and the render it asks for are done within these frames, so a box
-      // the press aimed would be drawn by their end.
-      await nextFrames(page);
-      await expect(
-        composer(page),
-        `the panel's Reply on a turn of the history drew the box in Threads ${at}`
-      ).toHaveCount(0);
-      await panelEntry(page, seeded.own.words)
-        .getByRole("button", { exact: true, name: CONTROL_LABELS.edit })
-        .click();
-      // The same frames, for the Edit's press.
-      await nextFrames(page);
-      await expect(
-        composer(page),
-        `the panel's Edit on the reader's own comment drew the box in Threads ${at}`
-      ).toHaveCount(0);
-      await closeDetails(page);
       await pickPreset(page, PRESET_NAMES.conversation);
       await expectActivePreset(page, PRESET_NAMES.conversation);
       await expect(
         composerField(page),
         `Conversation draws no box after Threads ${at}`
       ).toBeVisible();
+    }
+  });
+});
+
+// c-box, the half that waited on INFRA-3948 (decision 127): Threads mounts no box at the foot, so
+// under Threads Details draws neither control that would aim it - no Reply on a turn of its
+// history and no Edit in its facts of the focused row (`threads-open.ts`) - and Conversation
+// opened after Threads draws the box at rest, with no target line. Each control's absence is
+// read where it would stand, on a turn and in facts the row first finds drawn. The turn is the
+// daemon's, of Details' history. The facts are the reader's own comment's, which a person wrote,
+// so it is a row of the outline and no turn of the history. Threads draws no outline, so the focus
+// is put on that row in Conversation, Threads is opened with the focus still on it, and the facts
+// keep it. INFRA-3948's history and focused node in Details are under this part's head.
+test("the box at the foot is never drawn in Threads, and under Threads Details draws no Reply or Edit, so nothing sets a target @phone", async ({
+  browser,
+}) => {
+  await phase(browser, seedHistoryTurns, async (page, seeded) => {
+    for (const size of [DESKTOP, PHONE]) {
+      const at = `at ${size.width}x${size.height}`;
+      await page.setViewportSize({ height: size.height, width: size.width });
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+      await expectIssuePageDrawn(page);
+      await focusRow(page, seeded.own.id);
+      await expect
+        .poll(() => focusedNodeId(page), {
+          message: `the reader's own comment did not take the focus ${at}`,
+        })
+        .toBe(seeded.own.id);
+      // The facts stay the row's only while the focus leaves the outline for nothing but Details
+      // or the box at the foot (`IssueTree.tsx`'s `useReleaseFocus`). From 1280 px a toggle of the
+      // view row takes no focus on its press; below it the row's one control opens a menu that
+      // takes the focus (`IssuePresets.tsx`), so on a phone Threads is opened by `t t`, which
+      // leaves the focus on the row (`useIssueKeymap.ts`).
+      if (size === PHONE) {
+        await page.keyboard.press("t");
+        await page.keyboard.press("t");
+      } else {
+        await pickPreset(page, THREADS);
+      }
+      await expectActivePreset(page, THREADS);
+      await expect(composer(page), `the box at the foot is drawn in Threads ${at}`).toHaveCount(0);
+      await openDetails(page);
+      await expect(
+        focusedNodeFacts(page),
+        `Details draws no facts in Threads, so the row proves nothing ${at}`
+      ).toBeVisible();
+      await expect(
+        focusedNodeFacts(page),
+        `Details' facts in Threads are not the reader's own comment's, so the row proves nothing ${at}`
+      ).toHaveAttribute("data-focused-node", seeded.own.id);
+      await expect(
+        focusedNodeFacts(page).getByRole("button", { exact: true, name: CONTROL_LABELS.edit }),
+        `Details' facts of the reader's own comment draw Edit in Threads ${at}`
+      ).toHaveCount(0);
+      await expect(
+        panelEntry(page, seeded.daemon.words),
+        `Details' history draws no turn of the daemon's in Threads, so the row proves nothing ${at}`
+      ).toBeVisible();
+      await expect(
+        panelEntry(page, seeded.daemon.words).getByRole("button", {
+          exact: true,
+          name: CONTROL_LABELS.reply,
+        }),
+        `a turn of Details' history draws Reply in Threads ${at}`
+      ).toHaveCount(0);
+      await closeDetails(page);
+      await pickPreset(page, PRESET_NAMES.conversation);
+      await expectActivePreset(page, PRESET_NAMES.conversation);
+      // The target line is read in the box, so the box is read first.
+      await expect(
+        composerField(page),
+        `Conversation draws no box after Threads ${at}`
+      ).toBeVisible();
       await expect(
         composerTarget(page),
-        `the panel's Reply or Edit in Threads set a target the box draws in Conversation ${at}`
+        `Conversation after Threads draws a target line in the box ${at}`
       ).toHaveCount(0);
     }
   });
@@ -1405,7 +1460,7 @@ test("the box's picker keeps the page one screen wide when a row's detail is lon
     // whole in the row's tooltip.
     const detail = `${seeded.key} ${name}-md`;
     await page.setViewportSize({ height: PHONE.height, width: PHONE.width });
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
     await composerField(page).click();
     await page.keyboard.type("#zebrafish");
@@ -1473,7 +1528,7 @@ test("the end of the outline on screen for a second marks the issue read", async
     const last = seeded.forty.comments.at(-1) ?? "";
     const head = await newest(key);
     expect(await mark(key), "the seed left the issue read for the reader").toBeLessThan(head);
-    await gotoIssue(page, `/issues/${key}`);
+    await gotoIssue(page, `/issues/${key}/conversation`);
     await expectIssuePageDrawn(page);
     await expect(composerField(page)).toBeVisible();
     await expect(nodeRow(page, last), "the outline does not draw its last row").toHaveCount(1);
@@ -1530,7 +1585,7 @@ test("the end of the outline on screen for a second marks the issue read", async
     expect(await mark(short), "the seed left the short issue read for the reader").toBeLessThan(
       shortHead
     );
-    await gotoIssue(page, `/issues/${short}`);
+    await gotoIssue(page, `/issues/${short}/conversation`);
     await expectIssuePageDrawn(page);
     await expect
       .poll(() => mark(short), {
@@ -1592,7 +1647,7 @@ test.skip("the end of the outline on screen for a second marks the issue read, a
     const head = (await getIssueEvents(key, { limit: 1, order: "desc" }))[0]?.seq ?? 0;
     const mark = async () => (await getMyState())[key]?.last_read_seq ?? 0;
     expect(await mark(), "the seed left the issue read for the reader").toBeLessThan(head);
-    await gotoIssue(page, `/issues/${key}`);
+    await gotoIssue(page, `/issues/${key}/conversation`);
     await expectIssuePageDrawn(page);
     await expect(composerField(page)).toBeVisible();
     const more = branchMoreRows(page);
@@ -1782,7 +1837,7 @@ async function commentOnStatement(
 test("r on a statement writes a comment on its text", async ({ browser }) => {
   test.setTimeout(180_000);
   await phase(browser, seedStatements, async (page, seeded) => {
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
     const { cites, two } = statementCases(seeded);
     const blocks = await getArtifactBlocks(seeded.specArtifactId);
@@ -1866,7 +1921,7 @@ test.skip("r on a statement writes a comment on its text, and its target line na
   },
 }, async ({ browser }) => {
   await phase(browser, seedStatements, async (page, seeded) => {
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
     const statement = blockNode(seeded.specSlug, STATEMENT_BLOCKS.two);
     await expect(nodeRow(page, statement), "the outline draws no row of the statement").toHaveCount(
@@ -2018,7 +2073,7 @@ test("the outline marks the current point of the conversation on one row, and th
 }) => {
   test.setTimeout(120_000);
   await phase(browser, seedReplyNesting, async (page, seeded) => {
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
     // At load: the one question waiting on the reader, if the server says it waits on alice, and
     // else the newest act on the issue, which is that question too, asked after every other node.
@@ -2208,7 +2263,7 @@ test.skip("the current point stays on the newest act past a result recorded afte
   },
 }, async ({ browser }) => {
   await phase(browser, seedResultAfterAct, async (page, seeded) => {
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
     await expectPointOn(
       page,
@@ -2218,7 +2273,7 @@ test.skip("the current point stays on the newest act past a result recorded afte
     );
   });
   await phase(browser, seedPastFifty, async (page, seeded) => {
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
     const more = branchMoreRows(page);
     await expect(
@@ -2256,7 +2311,7 @@ test("a key of the reader's that drops the focused row from the view hands the f
 }) => {
   test.setTimeout(120_000);
   await phase(browser, seedReplyNesting, async (page, seeded) => {
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
     await focusRow(page, seeded.head);
     // The cycle's last state draws every branch, the thread's fourth level among them.

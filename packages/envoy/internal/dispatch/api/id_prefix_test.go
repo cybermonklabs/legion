@@ -8,14 +8,18 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -793,17 +797,18 @@ func TestAReferenceResolvesAPrefixWithinTheProjectDocumentItNames(t *testing.T) 
 // document is 404.
 func TestTheQuestionMapRouteAnswersEverySourceKind(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	settle := clocktest.Held()
+	handler, database, _ := newTestServer(t, testServerOptions{documentClock: settle})
 	issue := createInteractionIssue(t, handler, "QMP", "A spec with a question", "# Spec\n\nA passage.")
 	// The create path seeds the spec through the document service and queues that document's
 	// settlement once its transaction commits, after the response (issue_create.go,
 	// Docs.ScheduleSettlement); a settlement writes a version of its own wherever the document
-	// reads differently from the newest one. Wait for it here, because without this wait it can
-	// commit after the version seeded below, which the document does not hold: it then writes
-	// the create path's spec over that version, and the newest version is a spec with no
-	// `:::ask{#q1}` block: the question map is empty and every read in this test answers 200
+	// reads differently from the newest one. Run it and wait for it here, because without this
+	// wait it can commit after the version seeded below, which the document does not hold: it
+	// then writes the create path's spec over that version, and the newest version is a spec with
+	// no `:::ask{#q1}` block: the question map is empty and every read in this test answers 200
 	// with no questions.
-	awaitSettled(t, database, issue.PrimaryArtifactID)
+	runCreatedSpecSettlement(t, settle, database, issue.PrimaryArtifactID)
 	seedExec(t, database, "a version declaring a question block", `
 		insert into artifact_versions (artifact_id, number, markdown)
 		values ($1::uuid, (select coalesce(max(number), 0) + 1 from artifact_versions where artifact_id = $1::uuid), $2)
@@ -888,12 +893,13 @@ func TestTheQuestionMapRouteAnswersEverySourceKind(t *testing.T) {
 // one id answers what the canonical id answers, and one nothing carries this route's own 404.
 func TestTheQuestionMapRouteReadsEveryUuidSpellingAsTheCanonicalID(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	settle := clocktest.Held()
+	handler, database, _ := newTestServer(t, testServerOptions{documentClock: settle})
 	issue := createInteractionIssue(t, handler, "QMU", "A spec with a question", "# Spec\n\nA passage.")
-	// Wait for the settlement the create path queues for this spec, as the seed below writes a
-	// version over it; TestTheQuestionMapRouteAnswersEverySourceKind's comment above says why a
-	// settlement that commits later empties the question map this test reads.
-	awaitSettled(t, database, issue.PrimaryArtifactID)
+	// Run and wait for the settlement the create path queues for this spec, as the seed below
+	// writes a version over it; TestTheQuestionMapRouteAnswersEverySourceKind's comment above says
+	// why a settlement that commits later empties the question map this test reads.
+	runCreatedSpecSettlement(t, settle, database, issue.PrimaryArtifactID)
 	seedExec(t, database, "a version declaring a question block", `
 		insert into artifact_versions (artifact_id, number, markdown)
 		values ($1::uuid, (select coalesce(max(number), 0) + 1 from artifact_versions where artifact_id = $1::uuid), $2)
@@ -949,6 +955,22 @@ func TestTheQuestionMapRouteReadsEveryUuidSpellingAsTheCanonicalID(t *testing.T)
 	}
 }
 
+// runCreatedSpecSettlement runs the settlement the create path queued for spec and waits until
+// the spec owes no settlement. The settlement runs on a timer of the document service's clock,
+// the fake settle, and that timer is the one the create arms on it (Docs.ScheduleSettlement,
+// scheduleSettleAfterLocked): the helper waits until it is armed, moves the fake to the deadline
+// that wait answers to run it, and then waits until the document owes no settlement. The move is
+// to the timer's own deadline, not by the settle delay the server was built with; it is never
+// back, since a held fake's Now follows the wall clock, which may already be past that deadline,
+// and Advance refuses a negative span.
+func runCreatedSpecSettlement(t *testing.T, settle *clocktest.Fake, database *store.Store, spec string) {
+	t.Helper()
+	due := settle.AwaitArmed(t, fmt.Sprintf("the settlement timer of spec %s that the create path arms (Docs.ScheduleSettlement), "+
+		"the one timer the create arms on the document service's clock", spec), 1)[0]
+	settle.Advance(max(0, due.Sub(settle.Now())))
+	awaitSettled(t, database, spec)
+}
+
 // `?to=` and `?from=` carry the other query-string id of these two routes, an item id inside a
 // dispatch:// reference. A spelling other than the canonical one is no 500 there: the graph
 // keys an item node by the id as text (loadAskNodes matches on `id::text`), so nothing binds
@@ -984,11 +1006,14 @@ func TestAReferenceWritingAnIDAnotherWayIsNoFiveHundred(t *testing.T) {
 // the id: the body it refuses a request without, and whether the route is an agent's alone, so
 // a person's cookie is turned away before the row is read. The body is written here rather than
 // drawn from routeProbeBody because what this test needs is the opposite of that one's probe: a
-// request complete in everything but the id it names. A body that holds a time is a func the
-// request calls when it is sent: a time computed when the package starts can be past by the
-// time a long, loaded package run reaches this test.
+// request complete in everything but the id it names. A body that holds a time is at's instead,
+// built before each request from the database the handler serves from: a time computed when the
+// package starts can be past by the time a long, loaded package run reaches this test, and a
+// route that judges the time against the database's now() judges it on that clock, not the test
+// process's.
 type unknownIDRouteProbe struct {
 	body   any
+	at     func(t *testing.T, database queryer) any
 	bearer bool
 }
 
@@ -1001,8 +1026,10 @@ var unknownIDRouteProbes = map[string]unknownIDRouteProbe{
 	// second connection under the transaction), so its probe names a person who has signed in.
 	"PUT /api/v1/asks/{id}/asked-of": {body: map[string]any{"asked_of": "alice"}},
 	"POST /api/v1/asks/{id}/resolve": {body: map[string]any{"kind": "resolved", "reason": "Settled elsewhere."}},
-	"PUT /api/v1/me/asks/{id}/snooze": {body: func() any {
-		return map[string]any{"snoozed_until": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}
+	// The route judges a snooze against the database's now() (putAskSnooze), so the snooze is set
+	// past the run on that clock.
+	"PUT /api/v1/me/asks/{id}/snooze": {at: func(t *testing.T, database queryer) any {
+		return map[string]any{"snoozed_until": databaseNow(t, database).Add(pastTheRun).UTC().Format(time.RFC3339)}
 	}},
 	"PATCH /api/v1/comments/{id}":                            {body: map[string]any{"body": "A remark."}},
 	"POST /api/v1/comments/{id}/deliveries":                  {body: map[string]any{"actor": sessionActor(), "delivery": "btw"}},
@@ -1022,9 +1049,6 @@ var unknownIDRouteProbes = map[string]unknownIDRouteProbe{
 // bearer the three routes a person may not call need (routes_table_test's "bearer" credential).
 func unknownIDRouteRequest(t *testing.T, handler http.Handler, method, path string, probe unknownIDRouteProbe, fallback string) *httptest.ResponseRecorder {
 	t.Helper()
-	if at, ok := probe.body.(func() any); ok {
-		probe.body = at()
-	}
 	if !probe.bearer {
 		if probe.body != nil {
 			return dispatchRequest(t, handler, method, path, probe.body, "alice")
@@ -1046,18 +1070,21 @@ func unknownIDRouteRequest(t *testing.T, handler http.Handler, method, path stri
 	return response
 }
 
-// A route's ID names the 404 that route answers for an id of its kind it does not hold,
-// and the prefix layer answers a prefix that names none with that code, copied there by hand
-// (resolvePathValue). This drives every resolving row with a whole uuid nothing carries - which
-// the layer leaves as written (text.IsIDPrefix), so the answer is the handler's own - and holds
-// what the handler writes to what the table claims, the {block_id} of the two block routes with
-// a document that exists and a block id nothing carries. A row whose code is wrong fails by its
-// own name. The one route that answers no 404 for an id it does not hold (notFoundNone) is held
-// to that: its answer is anything but a 404.
+// A route's ID names the 404 that route answers for an id of its kind it does not hold - a route
+// file's declaration states it, and a routeRow its IDs column - and the prefix layer answers a
+// prefix that names none with that code, copied there by hand (resolvePathValue). This drives
+// every resolving route of both versions with a whole uuid nothing carries - which the layer
+// leaves as written (text.IsIDPrefix), so the answer is the handler's own - and holds what the
+// handler writes to what the table claims, the {block_id} of the block routes with a document
+// that exists and a block id nothing carries. A /api/v1 route is sent a probe of its own; a /api/v2
+// route is sent the request of the route tour's step of it that sends that wildcard missing
+// (tourStep.Missing), its first step where none does, which its decoder reads. A route whose code
+// is wrong fails by its own name. The route that answers no 404 for an id it does not hold
+// (NoNotFound) is held to that: its answer is anything but a 404.
 func TestEveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T) {
 	t.Parallel()
 	// Every route the table mounts, the test hooks' one that takes a document id included.
-	handler, _ := newTestHandlerWithTestHooks(t)
+	handler, database := newTestHandlerWithTestHooks(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Unknown ids", "# Spec\n\nA passage.")
 	unknown := chosenID("e0000009", 7)
 	fill := func(pattern, id, blockID string) string {
@@ -1070,28 +1097,33 @@ func TestEveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T) {
 	}
 	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
 		name := route.Method + " " + route.Pattern
-		if route.ID == nil || !route.ID.resolves() {
+		// Each /api/v2 route is driven by the route tour, below.
+		if route.Version != apiV1 || route.IDs == nil || !route.IDs.resolves() {
 			continue
 		}
-		entry := *route.ID
+		entry := *route.IDs
 		t.Run(name, func(t *testing.T) {
 			probe := unknownIDRouteProbes[name]
 			// Each wildcard the row resolves, with every other value naming something that
 			// exists: the {id} against a document that is there for the {block_id}'s probe.
-			probes := []struct{ what, path, want string }{}
+			type idProbe struct {
+				what, path string
+				want       apicode.Code
+				none       bool
+			}
+			probes := []idProbe{}
 			if entry.Kind != "" {
-				probes = append(probes, struct{ what, path, want string }{
-					"an id", fill(route.Pattern, unknown, "b1"), entry.NotFound,
-				})
+				probes = append(probes, idProbe{"an id", fill(route.Pattern, unknown, "b1"), entry.NotFound, entry.NoNotFound})
 			}
 			if entry.Blocks {
-				probes = append(probes, struct{ what, path, want string }{
-					"a block id", fill(route.Pattern, issue.PrimaryArtifactID, unknown), entry.BlockNotFound,
-				})
+				probes = append(probes, idProbe{"a block id", fill(route.Pattern, issue.PrimaryArtifactID, unknown), entry.BlockNotFound, false})
 			}
 			for _, each := range probes {
+				if probe.at != nil {
+					probe.body = probe.at(t, database.Pool)
+				}
 				answer := unknownIDRouteRequest(t, handler, route.Method, each.path, probe, routeProbeBody(route))
-				if each.want == notFoundNone {
+				if each.none {
 					if answer.Code == http.StatusNotFound {
 						t.Fatalf("%s answers 404 %s for %s nothing carries; its ID says it answers none: %s",
 							name, decodeBody[refusedAnswer](t, answer).Code, each.what, answer.Body.String())
@@ -1100,13 +1132,83 @@ func TestEveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T) {
 				}
 				if answer.Code != http.StatusNotFound {
 					t.Fatalf("%s answers %d for %s nothing carries, not the 404 its ID names (%s): %s",
-						name, answer.Code, each.what, each.want, answer.Body.String())
+						name, answer.Code, each.what, each.want.V1Name(), answer.Body.String())
 				}
-				if code := decodeBody[refusedAnswer](t, answer).Code; code != each.want {
+				if code := decodeBody[refusedAnswer](t, answer).Code; code != each.want.V1Name() {
 					t.Fatalf("%s answers 404 %q for %s nothing carries; its ID names %q, which is what a prefix nothing carries gets",
-						name, code, each.what, each.want)
+						name, code, each.what, each.want.V1Name())
 				}
 			}
 		})
 	}
+
+	t.Run("/api/v2", func(t *testing.T) {
+		tour := newRouteTour(t)
+		steps := tourSteps()
+		stepOf := func(name, param string) (tourStep, bool) {
+			var first *tourStep
+			for index, step := range steps {
+				if step.route() != name {
+					continue
+				}
+				if slices.ContainsFunc(step.Missing, func(missing tourMissing) bool { return missing.Param == param }) {
+					return step, true
+				}
+				if first == nil {
+					first = &steps[index]
+				}
+			}
+			if first == nil {
+				return tourStep{}, false
+			}
+			return *first, true
+		}
+		driven := 0
+		for _, name := range slices.Sorted(maps.Keys(tour.routes)) {
+			route := tour.routes[name]
+			if route.IDs == nil || !route.IDs.resolves() {
+				continue
+			}
+			driven++
+			t.Run(name, func(t *testing.T) {
+				type idProbe struct {
+					param string
+					want  apicode.Code
+					none  bool
+				}
+				var probes []idProbe
+				if route.IDs.Kind != "" {
+					probes = append(probes, idProbe{"id", route.IDs.NotFound, route.IDs.NoNotFound})
+				}
+				if route.IDs.Blocks {
+					probes = append(probes, idProbe{"block_id", route.IDs.BlockNotFound, false})
+				}
+				for _, probe := range probes {
+					step, stepped := stepOf(name, probe.param)
+					if !stepped {
+						t.Fatalf("no step of the route tour calls %s, so its {%s} is sent missing nowhere", name, probe.param)
+					}
+					request := step.Setup(t, tour)
+					request.Path = maps.Clone(request.Path)
+					request.Path[probe.param] = unknown
+					answer := tour.send(t, route, request, "")
+					code, _ := refusalOf(t, answer)
+					if probe.none {
+						if answer.Code == http.StatusNotFound {
+							t.Fatalf("%s answers 404 %s for a {%s} nothing carries; its IDs say it answers none: %s",
+								name, code, probe.param, answer.Body.String())
+						}
+						continue
+					}
+					if answer.Code != http.StatusNotFound || code != probe.want.Name() {
+						t.Fatalf("%s answers %d %s for a {%s} nothing carries, not the 404 %s its IDs name: %s",
+							name, answer.Code, code, probe.param, probe.want.Name(), answer.Body.String())
+					}
+				}
+			})
+		}
+		if driven == 0 {
+			t.Fatal("no /api/v2 route the tour walks resolves an id, so none was driven")
+		}
+	})
 }

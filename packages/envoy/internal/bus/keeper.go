@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // defaultKeepInterval is the keeper's period (keep): how long, at most, a stream or bucket a
@@ -29,11 +30,23 @@ const defaultKeepInterval = 30 * time.Second
 const keeperNoGrantBackoff = 10 * time.Minute
 
 // WithKeepInterval sets the keeper's period in place of defaultKeepInterval, so a test sees a
-// period pass without waiting one. It is exported for the tests of the programs that connect
-// through this package, as WithReconnectErrClock is: no deployment sets it, and no caller outside
-// a test may.
+// period pass without waiting one. The period is armed on the keeper's clock (WithKeepClock). It is
+// exported for the tests of the programs that connect through this package, as
+// WithReconnectErrClock is: no deployment sets it, and no caller outside a test may.
 func WithKeepInterval(interval time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.keepInterval = interval })
+}
+
+// WithKeepClock replaces the clock the keeper arms each period on, the process's (clock.Real),
+// with c: each period, defaultKeepInterval or WithKeepInterval's, is one tick of a clock.Ticker on
+// c (keep). A test of a program that connects through this package hands it a clocktest.Fake,
+// which reports the period the keeper arms (AwaitArmedAt), so the test moves the keeper's time
+// past that period and waits for what the pass keeps, without waiting out a period or shortening
+// it. Only the period is on c: the hang guard of a pass's steps runs on the client's own clock
+// (WithClock), and the limit of each read of a pass on the wall clock (keepPass). It is exported for
+// those tests, as WithKeepInterval is: no deployment sets it, and no caller outside a test may.
+func WithKeepClock(c clock.Clock) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.keepClock = c })
 }
 
 // withKeeperStepGuard sets the hang guard of each step of the keeper's passes in place of
@@ -63,27 +76,31 @@ func (c *Client) startKeeper(cfg nats.StreamConfig, buckets []string, interval t
 	go c.keep(c.keeperDone, cfg, buckets, interval)
 }
 
-// keep is the keeper: every interval it puts back what the deployment's settings and this binary
-// ask of the stream (keepStream) and raises each of buckets, the program's own (WithKeptBuckets),
-// back to the deployment's copies (keepBuckets), until the client stops. A start's reconcile can
-// lose to a concurrent start with other settings or subjects, since JetStream's stream update has
-// no compare-and-swap (ensureStreamWithConfig), and an operator can lower either by hand; the
-// keeper ends both within one period. A pass waits for a live connection: a pass while the client
-// is not connected is skipped, and none starts once the client has stopped, though a tick and the
-// stop came together. A pass that fails is logged and the next period tries again: the keeper never
-// stops the client or the process. A failure once the client has stopped is the stop's, and is not
-// logged. Each pass that ran is counted once it has ended (keepPasses); a tick skipped while the
-// client is not connected counts nothing.
+// keep is the keeper: every interval on the keeper's clock (WithKeepClock) it puts back what the
+// deployment's settings and this binary ask of the stream (keepStream) and raises each of buckets,
+// the program's own (WithKeptBuckets), back to the deployment's copies (keepBuckets), until the
+// client stops. A start's reconcile can lose to a concurrent start with other settings or
+// subjects, since JetStream's stream update has no compare-and-swap (ensureStreamWithConfig), and
+// an operator can lower either by hand; the keeper ends both within one period. A pass waits for a
+// live connection: a pass while the client is not connected is skipped, and none starts once the
+// client has stopped, though a tick and the stop came together. A pass that fails is logged and the
+// next period tries again: the keeper never stops the client or the process. A failure once the
+// client has stopped is the stop's, and is not logged. Each pass that ran is counted once it has
+// ended (keepPasses); a tick skipped while the client is not connected counts nothing. The ticks
+// are a clock.Ticker's, which on clock.Real come as a time.Ticker's do, and the tick after each is
+// armed only once that tick's pass has been counted or skipped, so a test that sees the next period
+// armed on a clocktest.Fake knows the pass before it has ended.
 func (c *Client) keep(done chan struct{}, cfg nats.StreamConfig, buckets []string, interval time.Duration) {
 	defer close(done)
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+	ticks := clock.NewTicker(c.keepClock, interval, false)
+	defer ticks.Stop()
 	refused := refusedBuckets{}
 	for {
 		select {
 		case <-c.stopCh:
 			return
-		case <-ticker.C:
+		case <-ticks.C():
+			ticks.Took()
 		}
 		if c.stopped() {
 			return
@@ -92,6 +109,7 @@ func (c *Client) keep(done chan struct{}, cfg nats.StreamConfig, buckets []strin
 			c.keepPass(&cfg, buckets, refused)
 			c.keepPasses.Add(1)
 		}
+		ticks.Next()
 	}
 }
 
@@ -109,7 +127,7 @@ func (c *Client) keep(done chan struct{}, cfg nats.StreamConfig, buckets []strin
 func (c *Client) keepPass(cfg *nats.StreamConfig, buckets []string, refused refusedBuckets) {
 	ctx, cancel := c.untilStopped()
 	defer cancel()
-	defaultsAnUnsetCap, err := connectedDefaultsAnUnsetCap(ctx, c.Connection())
+	defaultsAnUnsetCap, err := c.connectedDefaultsAnUnsetCap(ctx, c.Connection())
 	js := c.JS()
 	var restored []string
 	if err == nil {
@@ -133,15 +151,16 @@ func (c *Client) keepPass(cfg *nats.StreamConfig, buckets []string, refused refu
 // the read after an update that drew no answer, is sent again while the server leaves it
 // unanswered (readAgain, updateStream), and those reads end when the client stops (ctx) or the
 // step's hang guard passes, the one a start's step takes (startHangGuard), or a test's
-// (withKeeperStepGuard). The step's update is one send under the JetStream context's own wait,
-// which the connection's close at a stop ends too (awaitKeeper); the next pass, 30 s later, makes
-// the step again either way.
+// (withKeeperStepGuard), armed on the client's clock (WithClock). Each read's own limit stays on
+// the wall clock (readLimitOf). The step's update is one send under the JetStream context's own
+// wait, which the connection's close at a stop ends too (awaitKeeper). The next pass makes the
+// step again unless a bucket's grant backoff is still active (keepBuckets).
 func (c *Client) keeperStep(ctx context.Context, run func(ctx context.Context) error) error {
 	guard := startHangGuard
 	if c.keeperStepGuard > 0 {
 		guard = c.keeperStepGuard
 	}
-	ctx, cancel := hangGuard(ctx, guard)
+	ctx, cancel := hangGuard(withWaitClock(ctx, c.ownClock()), guard)
 	defer cancel()
 	return run(ctx)
 }
@@ -149,9 +168,8 @@ func (c *Client) keeperStep(ctx context.Context, run func(ctx context.Context) e
 // keepBuckets raises each of buckets back to replicas copies, one keeper step each: the read of
 // the bucket's stream (readBucketStream), then the update that raises it when the read found
 // fewer copies (raiseStream); and logs what each raise came to. One copy needs no read, since every
-// stream has at least one, so a keeper of one copy asks nothing. A bucket that does not exist yet,
-// one the program opens only for a feature it has not configured, is skipped without a line: the
-// program creates it at the deployment's copies when it opens it.
+// stream has at least one, so a keeper of one copy asks nothing. An absent bucket is skipped
+// without a line. The keeper never creates it.
 //
 // A request of a raise the server refuses for want of a grant (grantRefused), the read or the
 // update, holds that bucket's next ask for keeperNoGrantBackoff (refusedBuckets), while every

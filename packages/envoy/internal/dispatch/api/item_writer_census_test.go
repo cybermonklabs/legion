@@ -76,6 +76,11 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // keeps every entry in one of the two. That any of them still takes or holds it is read off no
 // entry here.
 var itemRowWriters = map[string]map[string]string{
+	"cmd/dispatch-seed/write_deliveries.go": {
+		"transitionAsk": "the ask's owner lock, which its one caller holds: the delivery batch " +
+			"takes the owner lock of every ask it answers or declines before any other statement " +
+			"(writeDeliveries, store.LockOwners, through seedRun.askOwner)",
+	},
 	"cmd/dispatch-seed/write_items.go": {
 		"writeAsks":     seedLoaderException,
 		"writeComments": seedLoaderException,
@@ -89,16 +94,12 @@ var itemRowWriters = map[string]map[string]string{
 		"Restore":      holdTableException,
 	},
 	"internal/dispatch/api/ask_asked_of.go": {
-		"putAskAskedOf": "the ask's owner lock, taken with the read of the owner it guards " +
+		"handAskOn": "the ask's owner lock, taken with the read of the owner it guards " +
 			"(requireOpenOwner, store.LockOwnerAndRead)",
 	},
-	"internal/dispatch/api/ask_transitions.go": {
-		"answerTransition": "the ask's owner lock, which transitionAskTx takes before the " +
-			"transition reads the ask (requireOpenOwner)",
-	},
 	"internal/dispatch/api/asks.go": {
-		"createAskFor": "the owner's lock (requireOpenOwnerStatus)",
-		"editAsk":      "the ask's owner lock, taken before the document's (requireOpenOwner)",
+		"openAsk":   "the owner's lock (requireOpenOwnerStatus)",
+		"rewordAsk": "the ask's owner lock, taken before the document's (requireOpenOwner)",
 	},
 	"internal/dispatch/api/broadcasts.go": {
 		"writeBroadcast": "none, and none to take: each copy is a direct message, whose " +
@@ -106,24 +107,24 @@ var itemRowWriters = map[string]map[string]string{
 			"body: only an issue message is edited or deleted",
 	},
 	"internal/dispatch/api/comment_actions.go": {
-		"commentAction": "the comment's owner lock (lockedComment, lockOwnerOfComment)",
-		"editComment":   "the comment's owner lock (lockedCommentForCorrection, lockOwnerOfComment)",
+		"commentActionAs": "the comment's owner lock (lockedComment, lockOwnerOfComment)",
+		"editCommentAs":   "the comment's owner lock (lockedCommentForCorrection, lockOwnerOfComment)",
 		"recordOrphanedCommentAnchor": "the comment's owner lock, which both its callers hold " +
-			"(commentAction's lockedComment, deleteComment's lockedCommentForCorrection)",
-		"reopenComment": "the comment's owner lock (lockedComment, lockOwnerOfComment)",
+			"(commentActionAs's lockedComment, deleteCommentAs's lockedCommentForCorrection)",
+		"reopenCommentAs": "the comment's owner lock (lockedComment, lockOwnerOfComment)",
 	},
 	"internal/dispatch/api/comment_create.go": {
-		"createCommentFor": "the owner's lock, taken inside the comment's transaction " +
+		"writeComment": "the owner's lock, taken inside the comment's transaction " +
 			"(lockCommentOwner)",
 		"queueCommentRow": "the owner's lock, which every caller holds: the comment route's, " +
 			"taken inside its transaction (createCommentFor, lockCommentOwner), and the issue " +
 			"write's that leaves a comment (writeIssue, lockIssueOwners)",
 	},
 	"internal/dispatch/api/comment_delivery.go": {
-		"replyComment": "the comment's owner lock (lockedCommentAllowingClosed, lockOwnerOfComment)",
+		"answerCommentDelivery": "the comment's owner lock (lockedCommentAllowingClosed, lockOwnerOfComment)",
 	},
 	"internal/dispatch/api/message_corrections.go": {
-		"editMessage": "the issue's owner lock (lockedMessageForCorrection's lockIssue); a " +
+		"editMessageAs": "the issue's owner lock (lockedMessageForCorrection's lockIssue); a " +
 			"direct message is refused before anything is written",
 	},
 	"internal/dispatch/api/message_delivery.go": {
@@ -145,6 +146,13 @@ var itemRowWriters = map[string]map[string]string{
 		"handBackApprovalAsk": "the document's owner lock (requireOpenOwner)",
 		"openApprovalAsk":     "the document's owner lock (requireOpenOwner)",
 	},
+	"internal/dispatch/asks/settle.go": {
+		"Queue": "the ask's owner lock, which every caller holds before it plans the change " +
+			"(asks.PlanSettle, docs.Ledger.PlanSettle): the answer route (transitionAskTx, " +
+			"requireOpenOwner), an ask's resolution (docs.WriteAskResolution), the reopen's restore " +
+			"(docs.WriteRestoredAsks, under api's lockIssue), and the approval carry and " +
+			"settlement's restore of a retracted ask (lockArtifactOwner)",
+	},
 	"internal/dispatch/docs/anchor_blocks.go": {
 		"backfillAnchorBlock": "the row's owner lock, taken in the row's own transaction before " +
 			"the row is read (refs.LockItemOwner)",
@@ -158,21 +166,9 @@ var itemRowWriters = map[string]map[string]string{
 			"the request, by the reopen that follows a closed issue's versions or by the route " +
 			"that hands it back (lockArtifactOwner, api's lockIssue, requireOpenOwner)",
 	},
-	"internal/dispatch/docs/approval_carry.go": {
-		"answerApprovalAsk": "the document's owner lock, which the version write holds " +
-			"(lockArtifactOwner), or the issue's, which the reopen that follows a closed issue's " +
-			"versions holds (api's lockIssue)",
-	},
 	"internal/dispatch/docs/ask_blocks.go": {
-		"createAskBlock":      "the document's owner lock, which settlement holds (lockArtifactOwner)",
-		"reconcileAskBlocks":  "the document's owner lock, which settlement holds (lockArtifactOwner)",
-		"restoreRetractedAsk": "the document's owner lock, which settlement holds (lockArtifactOwner)",
-	},
-	"internal/dispatch/docs/ask_row.go": {
-		"queueAskResolution": "the ask's owner lock, which every caller holds: the route that " +
-			"resolves it (WriteAskResolution) and settlement (lockArtifactOwner)",
-		"WriteRestoredAsks": "the issue's owner lock, which the reopen holds " +
-			"(api's prepareRestoration, under lockIssue)",
+		"createAskBlock":     "the document's owner lock, which settlement holds (lockArtifactOwner)",
+		"reconcileAskBlocks": "the document's owner lock, which settlement holds (lockArtifactOwner)",
 	},
 	"internal/dispatch/docs/decided_wording.go": {
 		"restoreWordings": "none at boot, which is the boot restoration's exception: " +
@@ -180,6 +176,10 @@ var itemRowWriters = map[string]map[string]string{
 			"owner lock and no ask's row, and refuses the restoration when the rows moved under " +
 			"it (errDecidedWordingsMoved). Settlement's own call holds the document's owner lock " +
 			"(restoreDocumentDecidedWordings, lockArtifactOwner)",
+	},
+	"internal/dispatch/graphcensus/backfill_asks.go": {
+		"writeAskBatch": "the owner locks of the batch's asks, taken first in the transaction it " +
+			"opens (lockAskOwners, events.LockOwnerRows)",
 	},
 	"internal/dispatch/refs/comment_nodes.go": {
 		"Queue": "the owner lock of every comment it names, which each of its callers takes before it " +
@@ -398,6 +398,15 @@ const itemRowCallersTransaction = "runs inside another writer's transaction, whi
 	"it, or the block-index tick - and then telling the callee's statement from its caller's, " +
 	"which one call on one backend does not tell"
 
+// itemRowSeedDeliveryBatch is why the seed's answer or decline of an ask (transitionAsk) has no row
+// of the lock table: it writes inside the transaction of the delivery batch that calls it
+// (writeDeliveries), which takes the ask's owner lock before any other statement, and the seed's
+// own lock-step test, not the lock table, follows that batch.
+const itemRowSeedDeliveryBatch = "writes inside a transaction its caller opened and locked: the " +
+	"seed's delivery batch takes the owner lock of every ask it answers or declines before any " +
+	"other statement (writeDeliveries, store.LockOwners), and cmd/dispatch-seed's own lock-step " +
+	"test follows that batch (TestTheSeedsDeliveryWriteTakesTheStoreLockOrder)"
+
 // itemRowNoOwnerLock is why a writer that takes no owner lock has no row: there is nothing for it
 // to wait for, and the census entry says why it takes none.
 const itemRowNoOwnerLock = "takes no owner lock at all, which is its census entry's exception: " +
@@ -412,20 +421,20 @@ const itemRowNoOwnerLock = "takes no owner lock at all, which is its census entr
 // it needs - and either way nobody has to read the table to find out which writers it left out.
 var itemRowLockNoRow = map[string]map[string]string{
 	// Writers whose statements run in a transaction some other writer opened and locked.
+	"cmd/dispatch-seed/write_deliveries.go":    {"transitionAsk": itemRowSeedDeliveryBatch},
 	"internal/dispatch/api/comment_actions.go": {"recordOrphanedCommentAnchor": itemRowCallersTransaction},
 	"internal/dispatch/api/comment_create.go":  {"queueCommentRow": itemRowCallersTransaction},
 	"internal/dispatch/api/post_history.go":    {"queueDeletedPostSettlement": itemRowCallersTransaction},
 	"internal/dispatch/docs/anchor_refresh.go": {"refreshAnchors": itemRowCallersTransaction},
 	"internal/dispatch/docs/approval_ask.go":   {"rewriteApprovalAsk": itemRowCallersTransaction},
-	"internal/dispatch/docs/approval_carry.go": {"answerApprovalAsk": itemRowCallersTransaction},
 	"internal/dispatch/docs/ask_blocks.go": {
-		"createAskBlock":      itemRowCallersTransaction,
-		"reconcileAskBlocks":  itemRowCallersTransaction,
-		"restoreRetractedAsk": itemRowCallersTransaction,
+		"createAskBlock":     itemRowCallersTransaction,
+		"reconcileAskBlocks": itemRowCallersTransaction,
 	},
-	"internal/dispatch/docs/ask_row.go": {
-		"queueAskResolution": itemRowCallersTransaction,
-		"WriteRestoredAsks":  itemRowCallersTransaction,
+	"internal/dispatch/graphcensus/backfill_asks.go": {
+		"writeAskBatch": "a boot pass of graphcensus.Backfill, no request's; its lock-step test " +
+			"holds it behind both owners' locks (graphcensus' " +
+			"TestTheAskBatchesTakeEveryOwnerRowBeforeTheirRows)",
 	},
 	"internal/dispatch/refs/comment_nodes.go": {"Queue": itemRowCallersTransaction},
 	"internal/dispatch/refs/item_blocks.go": {

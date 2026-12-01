@@ -2,6 +2,7 @@ import { fileURLToPath } from "node:url";
 import { defineConfig, devices, type Project, type ReporterDescription } from "@playwright/test";
 import { baseUrl } from "./api";
 import {
+  busSpecPattern,
   clockFileOnCommandLine,
   clockProjectNames,
   clockSpecPattern,
@@ -292,18 +293,34 @@ const visualSpecs = /visual\.e2e\.ts$/;
 
 // Every project that runs as wide as the run's own workers.
 const parallelProjects = [
-  // The desktop half of the pair: every row of the suite except the two kinds this project is
-  // not the one for. A `@phone-only` row has no desktop case to make, and the one row of
-  // `delivery-live.e2e.ts` that `webkit-iphone` owns has none either.
+  // The desktop half of the pair: every row of the suite except the three kinds this project is
+  // not the one for. A `@phone-only` row has no desktop case to make, the one row of
+  // `delivery-live.e2e.ts` that `webkit-iphone` owns has none either, and a row whose claim is a
+  // delivery the outbox makes over a bus is in a file of its own that this project's
+  // `testIgnore` holds (`busSpecPattern`, e2e/configurations.ts), which `chromium-bus` runs.
   {
     name: "chromium",
-    testIgnore: [plainHttpSpecs, multiprocessSpecs, clockSpecPattern, visualSpecs, stubSpecs],
+    testIgnore: [
+      plainHttpSpecs,
+      multiprocessSpecs,
+      clockSpecPattern,
+      busSpecPattern,
+      visualSpecs,
+      stubSpecs,
+    ],
     grepInvert: [phoneOnlyTagged, webkitPhoneDeliveryRow],
     use: { ...devices["Desktop Chrome"] },
   },
   {
     name: "iphone",
-    testIgnore: [plainHttpSpecs, multiprocessSpecs, clockSpecPattern, visualSpecs, stubSpecs],
+    testIgnore: [
+      plainHttpSpecs,
+      multiprocessSpecs,
+      clockSpecPattern,
+      busSpecPattern,
+      visualSpecs,
+      stubSpecs,
+    ],
     grep: phoneRowTagged,
     use: { ...devices["iPhone 13"], browserName: "chromium" as const },
   },
@@ -311,10 +328,11 @@ const parallelProjects = [
   // `@webkit` tag, so each row it runs carries that tag and a comment naming the clause below it
   // exercises. Every clause here names one engine behaviour and the rows that exercise it.
   // Where a caret lands beside a collaborator's own caret: `collab-cursor`'s three rows.
-  // A closed select's `change` dispatched inside the key's own task, which the Agents issue
-  // picker's and the live header pickers' keyboard-step rule rests on: the six rows of
-  // `keyboard-agents-picker` that step a select from the keyboard or leave one without Enter,
-  // and all five of `keyboard-session-pickers`.
+  // A closed select's `change` dispatched inside the key's own task, which the live header
+  // pickers' keyboard-step rule rests on: all five rows of `keyboard-session-pickers`.
+  // The keys a text box takes, and how the engine takes the focus out of one on Tab, which the
+  // Agents composer's Issue list is driven by: the five rows of `keyboard-agents-picker` that
+  // drive that list from the keyboard.
   // A send held open across two in-app navigations, with the row's draft, its picker and its
   // Reply held until the server answers: `keyboard-agents-picker`'s row back after the reader
   // left mid-send, which carries `@webkit` alone because each of its six measured failures was
@@ -342,23 +360,76 @@ const parallelProjects = [
   // its measured failures were in WebKit.
   // The reload line a read-only admission names: `doc-reload-line`'s one row, which reads the
   // socket the engine reconnects and the paint after it.
+  // A focused control taken away, itself or with a parent, which the HTML spec's focus fixup
+  // does with no `focusout`: `table-controls`'s row whose focused row a live update takes away,
+  // its row that a date the reader gives the search bar's Updated since is their press, whose box
+  // the date takes away, its row that clear brush window pressed with the Window control scrolled
+  // out of sight scrolls the Delivery page nothing, whose button the cleared brush takes away and
+  // whose landing each engine scrolls into view its own way, its row that a bulk action that takes
+  // the marked rows out of the project List's view hands the focus to the row now at their place,
+  // whose bar and rows the action takes away, its row that Unpin on a pinned agent keeps the
+  // keyboard focus on a control in sight, whose row the unpin moves to its new place, its two rows
+  // that a control held under the reader's press keeps the keyboard focus - a references Retry on
+  // the Artifacts tab and a group card's Rename in the Session groups dialog - which a native
+  // `disabled` takes the focus from, and its row that offline, Take out of epic hands the focus to
+  // the marked row's checkbox in the render the bar goes, whose bar and rows the action takes away
+  // and whose frames each engine paces its own way.
+  // Measured in WebKit as well as Firefox: neither fires a `focusout` for it. And a table scrolled
+  // while one of its rows holds the focus, whose row the virtual list takes away out of sight:
+  // `table-controls`'s scrolling-table row.
   // How the engine names a download from the `filename*` and `filename` of its
   // `Content-Disposition`, and whether it asks the server again for a download address it holds,
   // where an older version's name changes once a newer one exists: `download-names`'s six rows.
   // WebKit writes each space of the name it read from `filename*` as `_`, which the row of a name
   // with spaces reads.
+  // The rows INFRA-3135's round-25 tester pinned, each measured in this engine: `table-controls`'s
+  // rows that the Delivery page's Filter panel draws no count before the read it counts answers,
+  // and that a Move with only closed issues marked keeps no press live.
+  // The rows INFRA-3135's round-26 tester pinned, each measured in this engine: `table-controls`'s
+  // rows that the shared list keeps the option it marks active inside its box when Enter ticks a
+  // value, that the Delivery page's session-groups editor and the project List's Claimed by and
+  // header filters draw no count before the read they count answers, that a double click on a
+  // marked row's held control and the List bar's partly cut landing leave the focus where it
+  // belongs, and that a Board move whose dry run is out leaves the focus where the reader's click
+  // put it.
+  // The rows INFRA-3135's round-27 tester pinned, each measured in this engine: `table-controls`'s
+  // rows that with the agent list refused the project List's header filters draw each count the
+  // list does not decide, that a Tab onto the moving card's link while a Board move's dry run is
+  // out leaves the focus on the moved card, and that the selection bar's return shows its landing
+  // whole by the least scroll: to a row the table has not drawn, and to a row at the place cut by
+  // 70%.
+  // The rows INFRA-3135's round-28 tester pinned, each measured in this engine: `table-controls`'s
+  // rows that with the agent list refused the project List's header filters keep each count the
+  // list does not decide while a later poll of the list is out, and that the selection bar's
+  // return shows its landing whole by the least scroll at 390 on the List after Take out of epic
+  // with the rows marked last far below the view.
+  // The rows INFRA-3135's round-29 tester pinned, each measured in this engine: `table-controls`'s
+  // rows that with the agent list refilling from the start the project List still says the list is
+  // refilling while a poll is out five minutes on; that the project List's box keeps its frame
+  // after Take out of epic lands; and that with Take out of epic's writes held and both marks
+  // unticked the List keeps the focus on the list.
   // HTML drag and drop, which the engine dispatches to the element under the pointer by its own
   // rule and which the target must take with `preventDefault` for a drop to land: `priorities`'
   // one drag row, which drags a row of the priorities table by its grip and reads the order back.
+  // The events the engine fires for a socket the server closes right after the handshake, where
+  // an `error` before the `close` would hide the close code the page stops on: `live-socket`'s
+  // retired-build row, whose socket Dispatch closes with 4002 as it opens.
   // Without a `testMatch` the project would see every spec in this directory, so it names the
-  // same `testIgnore` as `chromium`: no tagged row may sit in a plain-HTTP, multiprocess or
-  // clock-read spec, and `heavy-bodies.e2e.ts` belongs to `webkit-alone` alone. That ignore is
-  // what keeps the three clock-read files to the `-alone` projects at the end of this list and
+  // same `testIgnore` as `chromium`: no tagged row may sit in a plain-HTTP, multiprocess,
+  // clock-read or bus spec, and `heavy-bodies.e2e.ts` belongs to `webkit-alone` alone. That ignore
+  // is what keeps the three clock-read files to the `-alone` projects at the end of this list and
   // out of every project above them (sjawhar/legion#2612), here and in the three other projects
   // that name it.
   {
     name: "webkit",
-    testIgnore: [plainHttpSpecs, multiprocessSpecs, clockSpecPattern, visualSpecs, stubSpecs],
+    testIgnore: [
+      plainHttpSpecs,
+      multiprocessSpecs,
+      clockSpecPattern,
+      busSpecPattern,
+      visualSpecs,
+      stubSpecs,
+    ],
     grep: webkitTagged,
     use: { ...devices["Desktop Safari"] },
   },
@@ -392,10 +463,11 @@ const parallelProjects = [
   // `code-line-replace`'s two rows.
   // The engine's focus rule for a click on a link inside the editor, where Firefox focuses the
   // editing host rather than the link: `picture-link-click`'s one row.
-  // A closed select's `change` dispatched inside the key's own task, which the Agents issue
-  // picker's and the live header pickers' keyboard-step rule rests on: the six rows of
-  // `keyboard-agents-picker` that step a select from the keyboard or leave one without Enter,
-  // and all five of `keyboard-session-pickers`.
+  // A closed select's `change` dispatched inside the key's own task, which the live header
+  // pickers' keyboard-step rule rests on: all five rows of `keyboard-session-pickers`.
+  // The keys a text box takes, and how the engine takes the focus out of one on Tab, which the
+  // Agents composer's Issue list is driven by: the five rows of `keyboard-agents-picker` that
+  // drive that list from the keyboard.
   // The engine's cancellation of a chunk the navigation away from it left downloading, and the
   // margin hold's frame and scroll order: seven `deep-links` rows - the held chunk's, the press
   // raced against the landing's own frames, the two hidden-editor rows that run with the page's
@@ -419,16 +491,54 @@ const parallelProjects = [
   // ask before a tab unloads: eight `keyed-writes` rows and two `keyed-send` rows, whose upload
   // row carries the kept-file question with it.
   // The reload line a read-only admission names: `doc-reload-line`'s one row.
+  // A focused control taken away, itself or with a parent, for which this engine fires no
+  // `focusout`, as measured above `webkit`: every `table-controls` row the `webkit` clause names
+  // for it, from its row whose focused row a live update takes away to its row that offline, Take
+  // out of epic hands the focus to the marked row's checkbox, and its scrolling-table row, whose
+  // focused row a scroll takes away. Each of those rows carries `@firefox` as well as `@webkit`,
+  // and its own comment names this clause.
   // How the engine names a download from the `filename*` and `filename` of its
   // `Content-Disposition`, and whether it asks the server again for a download address it holds,
   // where an older version's name changes once a newer one exists: `download-names`'s six rows.
+  // The rows INFRA-3135's round-25 tester pinned, each measured in this engine: `table-controls`'s
+  // rows that the Delivery page's Filter panel draws no count before the read it counts answers,
+  // and that a Move with only closed issues marked keeps no press live.
+  // The rows INFRA-3135's round-26 tester pinned, each measured in this engine: `table-controls`'s
+  // rows that the shared list keeps the option it marks active inside its box when Enter ticks a
+  // value, that the Delivery page's session-groups editor and the project List's Claimed by and
+  // header filters draw no count before the read they count answers, and that a double click on a
+  // marked row's held control and the List bar's partly cut landing leave the focus where it
+  // belongs.
+  // The rows INFRA-3135's round-27 tester pinned, each measured in this engine: `table-controls`'s
+  // rows that with the agent list refused the project List's header filters draw each count the
+  // list does not decide, that a Tab onto the moving card's link while a Board move's dry run is
+  // out leaves the focus on the moved card, and that the selection bar's return shows its landing
+  // whole by the least scroll: to a row the table has not drawn, and to a row at the place cut by
+  // 70%.
+  // The rows INFRA-3135's round-28 tester pinned, each measured in this engine: `table-controls`'s
+  // rows that with the agent list refused the project List's header filters keep each count the
+  // list does not decide while a later poll of the list is out, and that the selection bar's
+  // return shows its landing whole by the least scroll at 390 on the List after Take out of epic
+  // with the rows marked last far below the view.
+  // The rows INFRA-3135's round-29 tester pinned, each measured in this engine: `table-controls`'s
+  // rows that with the agent list refilling from the start the project List still says the list is
+  // refilling while a poll is out five minutes on; that the project List's box keeps its frame
+  // after Take out of epic lands; and that with Take out of epic's writes held and both marks
+  // unticked the List keeps the focus on the list.
   // HTML drag and drop, where Firefox starts no drag whose `dragstart` carries no data, so the
   // grip writes the id it moves into the drag: `priorities`' one drag row, which drags a row of the
   // priorities table by its grip and reads the order back.
   // The `testIgnore` is `chromium`'s, for the reason given above `webkit`.
   {
     name: "firefox",
-    testIgnore: [plainHttpSpecs, multiprocessSpecs, clockSpecPattern, visualSpecs, stubSpecs],
+    testIgnore: [
+      plainHttpSpecs,
+      multiprocessSpecs,
+      clockSpecPattern,
+      busSpecPattern,
+      visualSpecs,
+      stubSpecs,
+    ],
     grep: firefoxTagged,
     use: { ...devices["Desktop Firefox"] },
   },
@@ -559,6 +669,51 @@ const aloneProjects = [
 ] satisfies Project[];
 
 /**
+ * The project whose stack runs a bus (`busProjectNames`, e2e/configurations.ts): the rows whose
+ * claim is a delivery Dispatch's outbox makes, which runs only where the server has NATS.
+ * `e2e/global-setup.ts` sees it among the run's projects and has the pool start a JetStream
+ * server for each stack before its harness (e2e/harness-bus.ts), and hands the stack its address
+ * as `DISPATCH_E2E_NATS_URLS`, which e2e/run-server.sh gives the server as its `NATS_URLS` and
+ * e2e/fake-envoy.ts reads its frames from. A bus changes the server for every row of the run, so
+ * that hook refuses a run that selects this project beside any other, and every project above
+ * that would otherwise see its files ignores them (`busSpecPattern`).
+ *
+ * `default: false`, so a run that names no project holds no row of it, and `bun run e2e:bus`
+ * names it; Desktop Chrome, the configuration `chromium` runs the rest of the suite in. `workers:
+ * 1`, which is one stack and one bus: each row reads the frames of one fake listener, and two
+ * rows on one stack would empty each other's frames as they empty each other's database.
+ * `retries: 0`, against the one retry the run takes on CI: a delivery these rows read missing
+ * once and present on a second attempt is a copy the outbox lost or sent late, which is the
+ * defect they exist to find, and a retry would report it `flaky` and leave the run green.
+ */
+const busProjects = [
+  {
+    name: "chromium-bus",
+    default: false,
+    testMatch: busSpecPattern,
+    use: { ...devices["Desktop Chrome"] },
+    workers: 1,
+    retries: 0,
+  },
+] satisfies Project[];
+
+/**
+ * `--disable-partial-raster`, on both visual projects: Chromium then draws every tile it redraws
+ * whole, rather than only the part of it a later paint invalidated. A tile drawn once and then
+ * partly redrawn differs at the edges of what was redrawn from the same tile drawn whole, so with
+ * partial raster on, one page at one layout came out in more than one rendering, depending on the
+ * order its paints came in. The Inbox, shot 20 times in the visual image with its own fonts, came
+ * out in two renderings in light, 7 and 13 times, and with the DevTools LayerTree domain on in the
+ * one the committed baseline refused, 20 times of 20. Every difference was at x 832 or right of
+ * it, which is the main column's left edge plus one 512 px tile, and main's build of that page
+ * varied the same way on the other side of that edge. With the flag the same 20 shots gave one
+ * rendering in light and one in dark, and the same two with LayerTree on (dispatch://INFRA-3135).
+ * The flag changes what is captured, not what is compared: the spec's comparison and its
+ * tolerance are as before.
+ */
+const VISUAL_CAPTURE = { args: ["--disable-partial-raster"] };
+
+/**
  * The containerised visual review: one row per page of `e2e/review-routes.ts`'s shot set, each
  * comparing that page against a committed baseline in light and in dark, and the pages a phone
  * width rearranges once more in that viewport (e2e/visual.e2e.ts).
@@ -607,7 +762,11 @@ const visualProjects = [
     // would say the same thing on every file and in the name of each the route and the scheme
     // are what a reader is looking for.
     snapshotPathTemplate: "{testDir}/__screenshots__/{projectName}/{arg}{ext}",
-    use: { ...devices["Desktop Chrome"], viewport: { height: 800, width: 1280 } },
+    use: {
+      ...devices["Desktop Chrome"],
+      launchOptions: VISUAL_CAPTURE,
+      viewport: { height: 800, width: 1280 },
+    },
     workers: 1,
     retries: 0,
   },
@@ -616,7 +775,11 @@ const visualProjects = [
     testMatch: visualSpecs,
     grep: phoneRowTagged,
     snapshotPathTemplate: "{testDir}/__screenshots__/{projectName}/{arg}{ext}",
-    use: { ...devices["iPhone 13"], browserName: "chromium" as const },
+    use: {
+      ...devices["iPhone 13"],
+      browserName: "chromium" as const,
+      launchOptions: VISUAL_CAPTURE,
+    },
     workers: 1,
     retries: 0,
   },
@@ -714,8 +877,9 @@ export default defineConfig({
   // `flaky` rather than failed, which is what the merged report of the dispatch-browser lane
   // publishes its flake rate from. Locally a retry would hide a failure the developer is looking
   // at, and `bun run e2e` is read as pass or fail. This is the value of every project that sets
-  // none of its own: the three `-alone` projects, the two `visual` ones, the two stubbed ones
-  // and the multiprocess one each set `retries: 0`, each for a reason its own comment gives.
+  // none of its own: the three `-alone` projects, `chromium-bus`, the two `visual` ones, the two
+  // stubbed ones and the multiprocess one each set `retries: 0`, each for a reason its own
+  // comment gives.
   retries: process.env.CI ? 1 : 0,
   // `failure-reporter.ts` writes nothing and prints nothing, and is the one way `globalTeardown`
   // learns how this run's rows ended, which is what decides whether its stack logs are kept
@@ -724,7 +888,7 @@ export default defineConfig({
   // which is why a run given one keeps its logs whatever it did, and why
   // .github/scripts/dispatch-browser-shard-suite.sh and dispatch-browser-alone-suite.sh name
   // this file in theirs. `shard-reporter.ts` does nothing in a run without `--shard`, and in one
-  // with it places the files on the legs by measured row time in place of Playwright's split by
+  // with it places the rows on the legs by measured row time in place of Playwright's split by
   // count (e2e/shard-split.ts says why), so a local `--shard` run holds the rows the CI leg of
   // that number holds; the shard job names it in its own list for the same reason as above. With
   // E2E_MEASURE_FILE set, the timing fixture's reporter writes one row per test beside the list
@@ -809,6 +973,7 @@ export default defineConfig({
       : [
           ...parallelProjects,
           ...aloneProjects,
+          ...busProjects,
           // Both are declared in every run, as their comment says.
           ...visualProjects,
           ...(stub.declared ? stubProjects : []),

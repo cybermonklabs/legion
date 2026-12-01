@@ -80,7 +80,9 @@ and refuses it on every other route with `403 READ_ONLY_TOKEN`. The Envoy listen
 NATS auth service refuses a connection that presents it as `not_a_session`
 ([Operate](/legion/broker/operate/#what-to-run)). That token reads every read of Dispatch that
 needs no OAuth scope, for every project: each issue, closed and iceboxed ones included, with its
-documents, comments and asks. No setting holds a read entry to some projects.
+documents, comments and asks. That includes a project's architecture at
+`GET /api/v2/projects/{key}/architecture` or its deprecated `/api/v1` path.
+No setting holds a read entry to some projects.
 
 Any trade but a job entry's may also ask for the OAuth scope `read` (`scope=read`), whatever its
 subject. That includes a pod's token under any other entry, an account entry that names no person
@@ -92,9 +94,11 @@ the narrowed word of the one it would have had: `read-named`, `read-person` or `
 holds `read`, and `person` beside it when it acts for a person, never `approve` and never
 `legion-status`, so a Legion daemon's read token writes no status either. The trade may
 also name a cut (`as_of`), the past time the token reads at: an RFC 3339 time no later than the
-trade. Until Dispatch serves reads at a past time, it refuses a token with a cut on every read but
-`GET /api/v1/whoami`, with `403 AS_OF_TOKEN_NOT_SERVED`. A trade that asks for no scope gets the
-token it always got (`packages/envoy/internal/cipher/oauth/exchange.go`, `decide`).
+trade. Dispatch answers a token with a cut as of its cut on each `/api/v1` route that answers
+`as_of`, and `GET /api/v1/whoami` and `GET /api/v2/me` name the cut. Every other read, each other
+`/api/v2` read among them, refuses the token with `403 AS_OF_TOKEN_NOT_SERVED`: no `/api/v2` route
+answers `as_of`. A trade that asks for no scope gets the token it always got
+(`packages/envoy/internal/cipher/oauth/exchange.go`, `decide`).
 
 A read trade makes, moves and extends no launcher credential, and its answer names none. A
 person's read trade still proves the sign-in with the box key. Its token names the launcher
@@ -128,8 +132,10 @@ of either kind, holds no OAuth scope, and Dispatch records its writes under its 
 service and under no person.
 
 An enrollment is leased for `BROKER_LEASE_SECONDS` and renewed while its session runs: the helper
-renews the sessions it registered, `agent-secrets renew` renews a box, and Legion's pod shim renews
-a pod. A pod's renewal carries the pod's current projected token, and the broker refuses it
+renews the sessions it registered, `agent-secrets renew` renews a box, Legion's pod shim renews
+a pod, and the commands of a person signed in on a machine keep that sign-in's enrollment renewed
+while the machine needs it ([A sign-in's renewal](#a-sign-ins-renewal)). A pod's renewal carries
+the pod's current projected token, and the broker refuses it
 (`POD_IDENTITY_MISMATCH`) unless the token names the pod UID and service account the enrollment was
 made for. The token is not yet required. The broker ratchets each pod UID instead: once any
 enrollment naming a pod UID, live or ended, has renewed with that pod's token, the broker refuses a
@@ -153,9 +159,10 @@ So a box dropped from its fleet's settings, and one that stops being able to pro
 lose their sessions within one `BROKER_LEASE_SECONDS`: the renewal is refused
 `ENROLLMENT_NOT_LIVE`, the broker logs `broker: machine session renewal refused: its machine login
 has ended`, and the sweep ends the enrollment at its lease. A copy of such a session's key and
-enrollment id taken off the box renews nothing once that box's login has ended. Only a machine's
-own session is held this way: a pod's renewal proves the pod's own projected token, and a person's
-session on such a box runs until they revoke the sign-in, which ends it at once.
+enrollment id taken off the box renews nothing once that box's login has ended. A person's sign-in
+session on such a box is held the same way, to its sign-in's credential
+([A sign-in's renewal](#a-sign-ins-renewal)). A pod's is not: its renewal proves the pod's own
+projected token.
 
 An enrollment has **ended** once its launcher revokes it (the helper does
 as soon as a registered session's process exits), whoever may revoke its machine login revokes that
@@ -203,6 +210,91 @@ records no operator when a service's login enrolled it, since the Legion daemon 
 service with its own Kubernetes token rather than as a person. A pod whose account
 `BROKER_POD_OPERATORS` maps to a person records that person as its operator as well
 ([a person's pod](#a-persons-pod)).
+
+### A sign-in's renewal
+
+A person's sign-in on a machine registers one enrollment, which every session of that person on
+the machine signs as, and which names no session. Nothing launches it, so nothing else renews it:
+each `agent-secrets` command that signs as the sign-in keeps it renewed. The command records that
+it used the sign-in, and a request it leaves waiting for a person, in the sign-in's renewal
+directory beside its record (`<hash>.renewal` in the sign-in store), and starts the sign-in's one
+renewer, `agent-secrets renew --sign-in`, where none runs. The renewer runs in a session of its own
+and holds the flock of that directory's `lock` for its whole life, so two commands at once start
+one renewer between them. It renews the enrollment the sign-in's record names when a third of the
+lease has passed, as `agent-secrets renew` renews a box, while the machine needs it:
+
+- a command used the sign-in less than one lease ago;
+- a request one of those commands left waiting for a person is still pending, which the renewer
+  asks the broker once the first no longer holds; or
+- a grant of the enrollment that has an end is still live, which the renewer reads in
+  `GET /v1/enrollments/self`. A grant with no end, one that lasts until its session ends, keeps the
+  enrollment no longer than use does.
+
+So a grant a person approved lasts to its own end, and a request waits for its person until they
+decide it, it is cancelled or it expires, however long the session waits between commands. The
+renewer stops, and the lease then lapses within one more lease, once none of the three holds;
+once the record names no enrollment or is gone from the machine; once the broker refuses the
+enrollment for good, as after the person revokes the sign-in or its credential lapses (below),
+exiting 76; and once for 30 minutes, or two leases where the lease is longer, no renewal got
+through or no answer of the broker said whether anything needs the enrollment, exiting 1, so a
+renewer whose broker went away does not retry forever. A refused enrollment is recorded in the
+`lock` file, and no later renewer sends it again. A new `agent-secrets login` writes a record
+that names a new enrollment, which the running renewer renews from its next renewal on.
+
+The broker renews a sign-in's session only while the launcher credential its sign-in holds on
+that machine is live: not revoked, not past its expiry, and the machine's account still listed for
+its service in `BROKER_VM_SERVICES`, as a machine's own session is held to its machine login. The
+credential expires with the person's last traded Google identity token, about an hour after the
+trade. So the renewer also trades the person's identity again, as the registration does, after
+its first renewal and each time a third of the credential's remaining life has passed; each trade
+moves the expiry of the same credential, so the same enrollment renews on. A trade that fails is
+tried again once the smaller of a third of the lease and a third of the credential's remaining
+life has passed, and not more often than every ten seconds. A trade whose answer names no expiry
+of the credential, or one already past, is not tried again, since the broker names one beside
+every credential it answers and would answer the same again; the renewer says so in its log.
+Where the person can no longer be traded, as when their Google account is suspended or deleted,
+the credential lapses within its hour, the broker refuses the next renewal (`ENROLLMENT_NOT_LIVE`,
+"the sign-in that enrolled this session has ended", logging `broker: sign-in session renewal
+refused: its sign-in credential has ended`), and the enrollment ends one lease later, or later by
+the length of any broker outage in that time, which the broker gives back to every lease: the
+machine loses the person's access with nobody revoking anything. A machine told of no sign-in
+client cannot trade at all, and its sign-in enrollment ends an hour after the trade that
+registered it. Revoking the sign-in still ends its sessions at once.
+
+`agent-secrets-helper` keeps the same credential live for the sessions it holds under a sign-in
+and for the boxes it enrolled under one, while one of them may still stand under it. It asks for
+the sign-in every five minutes and trades again once the access token it holds is five minutes
+from its end, or the credential fifteen minutes from its, whichever comes first, so a trade that
+fails is tried twice more before the credential lapses; it logs each such failure at WARN. A
+helper that holds no such enrollment trades nothing, so the sign-in's **Last used** on Dispatch
+says whether the box is in use, but for the two cases below. A box renews with its own key and
+tells the helper nothing, so the helper keeps a record of each box it enrolled, with the sign-in
+it enrolled it under, beside its session records. A record counts while its sign-in is the one on
+the box, and goes once that sign-in leaves, since nothing there can trade it again. A box that
+ends without being unenrolled keeps its record, and with it the trades and the **Last used** of
+its sign-in: unenrol it through the helper (`agent-secrets unenroll --helper --enrollment <id>`,
+the id in the record), which removes the record also where the broker answers that the
+enrollment is gone. Where the helper finds no record it can read, as at its first start after a
+release that kept none, it cannot tell which boxes stand under the sign-in on the box: it keeps
+that sign-in traded until the sign-in leaves the box, by a sign-out or a new `agent-secrets
+login`, and logs a WARN naming the person; until then that sign-in's **Last used** moves with the
+helper's trades, not with a box's use. A helper on a new machine, whose identity key it made at
+its start, holds nothing, and one that cannot tell which sign-in is on the box saves no record
+until it can. Where the person can no longer be traded, the broker refuses those sessions' next
+renewal
+and the helper enrols each again under the machine's own credential: the person's access through
+them ends, and the sessions go on as the machine's. A box renews with its own `agent-secrets
+renew`, which exits 76 when refused instead, and is enrolled again only by running `agent-secrets
+enroll --helper` again.
+
+A renewer that is killed, with its machine or its process tree, renews nothing until a command
+starts one: the next command of the sign-in, or within a second a use command still waiting for
+a person, which looks each second. A grant is lost, and a request cancelled, if neither runs
+before the lease lapses. A grant with no end lasts while the sign-in is in use. The renewer
+itself registers no enrollment: a command that finds the enrollment ended registers the next
+one, as before, and keeps that one renewed. Each renewer writes to `renewer.log` in the renewal
+directory why it stopped, each renewal that failed and each trade that failed; one stopped by
+SIGTERM or SIGINT writes no line.
 
 ### When no broker is serving
 
@@ -826,6 +918,15 @@ such as `admin-tier` for an agent-tier profile of an `admin` source. A source a 
 name uses is served only through its profiles, and a `github-app` secret no profile names is
 refused by its own name (`github-app-no-profile`), as is a `github-installations` one
 (`github-installations-no-profile`), so every GitHub token the broker hands over is a profile's.
+The profile `DISPATCH_RESULTS_TOKEN`, a name and a proxy block of kind `dpop` and
+nothing else, is served by a CI run's result grant and has no stored secret as its source: the
+policy serves it as nothing, as every dpop profile, with or without a stored secret of its name
+(`profile-minted`, no refusal), and a stored secret of its name is never released, as a value or
+as a placeholder: a session's release of an earlier grant is answered `403 GRANT_NOT_LIVE`, and
+a new request for it `400 UNKNOWN_SECRET`. The release's own check of a dpop binding also refuses
+a stored secret's release, `403 MINTED_ONLY`, behind that policy rule. The profiles file is
+refused when that profile has no proxy block, or when a profile of kind `dpop` sets a `source`,
+`tier`, `requesters`, `maxGrant`, `github`, `google` or `allow` of its own.
 A profile's `requesters` may name a Google group as a `requesters` tag does, and a full load reads
 every group a profile names as it reads the stored secrets' groups. Against a source's list, a
 group entry is matched by that same group alone: a profile that names a person in the source's
@@ -1509,10 +1610,12 @@ follow the session that asked, so a person's other session sees the request but 
 grant, and a session that resumes on another box gets its own grant back even after another
 session of that person enrolled first.
 A claim is the one owner a grant follows.
-A role's next pod comes up under a session of its own, which the carry cannot follow, so the next
-enrollment of a claim also takes the grants and the pending requests a dormant enrollment of that
-claim still holds, after the carry has taken what its own session left; a pod of the claim that is
-still running keeps what it holds (`enroll.go`, `adopt`).
+A role's next pod resumes the claim's session, and the carry follows it there.
+A claim that comes back in a new session is one the carry cannot follow.
+So the next enrollment of a claim also takes the grants and the pending requests that a dormant
+enrollment of that claim still holds.
+It takes them after the carry has taken what its own session left.
+A pod of the claim that is still running keeps what it holds (`enroll.go`, `adopt`).
 The next pod can also come up before the pod before it is ended, when the daemon's revoke lands late
 or never and the old enrollment lives until its lease lapses.
 Then the end of the old enrollment, when it comes, hands what it holds to the running pod of the
@@ -1759,10 +1862,15 @@ binds. A placeholder is the kind's `placeholder_prefix`, else `agent-secrets-pla
 32 letters and digits, minted for that one grant and name. The
 file is the deployment's own, and the broker reads it once at start, so a change to it rolls the
 brokers; `envoy-broker profiles check <file> [--against <old file>] [--secrets-json <file>]
-[--private-upstream '<host>=<url> ...']` says whether a broker would serve a file, and what that
-file adds and removes against the one in force: the kinds, hosts, headers, variables, ways,
-`max_grant` and `allow` rows of the kinds and of the profiles. With `--against` it also lists,
-under `widens`, each served name whose `allow` the change widens, and each host it adds to a name.
+[--private-upstream '<host>=<url> ...' [--cluster-ranges <CIDR prefixes>]]` says whether a broker
+would serve a file, and what that file adds and removes against the one in force: the kinds,
+hosts, headers, variables, ways, `max_grant` and `allow` rows of the kinds and of the profiles.
+Given the broker's values of `BROKER_PROXY_PRIVATE_UPSTREAM` and `BROKER_AIRLOCK_CLUSTER_RANGES`,
+it also holds each dpop block to those destinations and each destination's address to the rule the
+broker holds it to at start; without `--cluster-ranges` it says which address it did not judge
+against the ranges.
+With `--against` it also lists, under `widens`, each served name whose `allow` the change widens,
+and each host it adds to a name.
 With `--secrets-json` (the list `gcloud secrets list --format='json(name,annotations)'` prints for
 the agent secrets) it reads each secret's `proxy` and `proxy-narrowed` tags and refuses what the
 policy load would refuse, in the load's words (`profile "<NAME>": <reason>: <detail>`): a secret
@@ -1804,7 +1912,10 @@ Each grant records a digest of its block and the destination, and a broker whose
 serves none of it. The policy never serves a dpop profile as a secret, whatever the store holds,
 and a stored secret of its name is not served through it, so nothing of it can be requested or
 approved; it is no refusal either, so it writes no refused line and counts in no unservable series. A grant of the capability is made by the broker
-itself, for a kind it names in code. This release names one, the approve capability, below.
+itself, for a kind it names in code. This release names two: the results capability,
+`DISPATCH_RESULTS_TOKEN`, whose grant a CI run of a result entry is answered, and the approve
+capability, below. Both are asked for with the one placeholder type,
+`urn:envoy:params:oauth:token-type:proxy-placeholder`, and answered under `proxy`.
 
 The approve capability is a person's approvals in Dispatch from a box they signed in on. A dpop
 block named `DISPATCH_APPROVE_TOKEN`, binding Dispatch's host, turns it on, and the broker logs it
@@ -1821,8 +1932,9 @@ the token it holds into every later allowed request while the grant lives; it ne
 token. The broker logs each such token's SHA-256 and the thumbprint of the key it is bound to
 (`broker: minted a grant's token`), one line per token it mints, never the token.
 Dispatch holds that token to its approve
-routes, and to the answer of an approval request among the asks, and answers every other route
-`403 APPROVE_ONLY_TOKEN` before it runs, the mint and the change of a personal token among them.
+routes, on `/api/v1` and on `/api/v2`, and to the answer of an approval request among the asks, and
+answers every other route `403 APPROVE_ONLY_TOKEN` before it runs, the mint and the change of a
+personal token among them.
 The block's `allow` list narrows what reaches Dispatch by method and path prefix alone (`POST
 /api/v1/artifacts/`, `POST /api/v1/asks/` and the like), so a request under one of those prefixes
 that is no approve route, a document's comment or an ask's decline among them, reaches Dispatch,
@@ -1833,10 +1945,11 @@ What the command gets is the placeholder and the way to spend it. `agent-secrets
 puts the placeholder in `NAME`, points `HTTPS_PROXY` at the broker's proxy port with that grant's
 proxy password, writes a trust bundle (every trust file the command's own environment named, and
 the system roots where it named none, plus every root the release carries) and a wgetrc naming it,
-and sets `NO_PROXY` so the grant's bound hosts reach the proxy while loopback and the private
-ranges stay direct. The environment it reads is the one the command will have, released values
-included. A trust file or `WGETRC` named by a relative path is resolved from the directory the
-command starts in, and a line on stderr names that variable. Each trust a grant's commands name
+and sets `NO_PROXY` so the grant's bound hosts reach the proxy while loopback, the private
+ranges and, in a Kubernetes pod, the cluster API server's address stay direct. The environment it
+reads is the one the command will have, released values included. A trust file or `WGETRC` named
+by a relative path is resolved from the directory the command starts in, and a line on stderr
+names that variable. Each trust a grant's commands name
 gets a directory of its own, named for the grant and a keyed hash of the bundle and wgetrc it
 holds, so a later command of the same grant never gets an earlier command's bundle; the key is a
 random file in the same private directory, so the name, which the command's variables carry,
@@ -2031,7 +2144,18 @@ What the airlock does not stop is as much of the design as what it does:
   (`KUBERNETES_SERVICE_HOST` set to a non-empty value; empty or unset is outside a cluster), a
   broker whose profiles file declares a kind or a `dpop` block refuses to start without that
   setting, or when no range in it holds that address. A command that needs such a call sets its
-  own `NO_PROXY` entry for that name.
+  own `NO_PROXY` entry for that name. `agent-secrets` sets one itself: in a Kubernetes pod the
+  child's `NO_PROXY` ends with the address in `KUBERNETES_SERVICE_HOST`, the cluster API
+  server's, unless the grant binds it, so `kubectl` under a grant reaches its own cluster directly.
+  The one exception is `BROKER_PROXY_PRIVATE_UPSTREAM` (`<host>=<url>` entries, one per bound
+  host): the allowed requests of the dpop blocks that bind a host, such as the profile
+  `DISPATCH_RESULTS_TOKEN`, go to that host's URL.
+  The proxy dials it only at an address in a range a destination may be in — private,
+  `100.64.0.0/10`, or inside `BROKER_AIRLOCK_CLUSTER_RANGES` — and never at a loopback,
+  link-local, unspecified, multicast or IPv4 broadcast address, one in `0.0.0.0/8`, a cloud
+  metadata server's, or an IPv6 address that carries an IPv4 address (NAT64, 6to4, Teredo,
+  IPv4-compatible, IPv4-translated and ISATAP forms); a tunnel or plain-HTTP request to that
+  address stays refused.
 
 - A value an agent received before its secret went behind the airlock keeps working until its
   owner rotates it.
@@ -2455,6 +2579,19 @@ a machine login made under its own credential, a person's revoke from their mach
 service's token login included, `judge:<model id>` for one the model judge made, or `broker`. No
 record, event or audit row ever holds a secret value.
 [Operating the broker](/legion/broker/operate/#the-audit-record) shows how to read them.
+
+The database holds the table to appends (migration `0054_audit_append_only`): it refuses every
+`UPDATE`, `DELETE` and `TRUNCATE` of `audit` with SQLSTATE `23514`, one that matches no row
+included, from every role that neither owns the table nor is a superuser. The owner is the broker's
+own login, since it runs the migrations, and its statements are refused the same way while the
+trigger stands, but the owner can disable or drop the trigger, and so can a superuser; no code of
+the broker does so. A release writes its `grant.used` row in the same transaction that, holding
+the grant's row, finds the grant still live and still that session's, and the session still live.
+A revoke, an end of the session, a lapsed lease, an adoption or the grant's own expiry that lands
+while the release reads or mints its values releases nothing and writes no `grant.used` row: the
+session, or the airlock's proxy, is answered `GRANT_NOT_LIVE`, and a GitHub token minted for it is
+given back, as for any release that fails. An end of the session that comes during that last
+check waits for it.
 
 A quarterly **access review** reads those rows over `GET /v1/grant-log`, the one route the caller
 name `access-review` reaches (`BROKER_API_ACCOUNTS`; the names `dispatch` and `listener` do not

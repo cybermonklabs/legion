@@ -29,6 +29,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -43,6 +44,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxy"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -50,12 +54,12 @@ import (
 )
 
 // testSecretsPrefix and testSecretsKMSKeyARN are the name prefix every agent secret sits under
-// and the key every one of them is encrypted with, as productionEnv configures every broker
-// these tests start (BROKER_SECRETS_PREFIX, BROKER_SECRETS_KMS_KEY_ARN). A fake secrets file a
-// test writes names its secrets under this prefix and on this key, through these constants and
-// not a literal of its own (multiprocess_test.go's fakeSecretsJSON): the policy loader refuses a
-// secret under another prefix or on another key, which shows up as nothing but a secret never
-// served, and one constant per fact is what leaves no second value to drift from this one.
+// and the key every one of them is encrypted with on the AWS store, as productionEnv configures
+// every broker these tests start (BROKER_SECRETS_PREFIX, BROKER_SECRETS_KMS_KEY_ARN). A memory
+// secrets file a test writes names its secrets under this prefix, through this constant and not a
+// literal of its own (multiprocess_test.go's memorySecretsJSON): the policy loader refuses a secret
+// under another prefix, which shows up as nothing but a secret never served, and one constant per
+// fact is what leaves no second value to drift from this one.
 const (
 	testSecretsPrefix    = "example/agent-secrets/"
 	testSecretsKMSKeyARN = "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
@@ -85,52 +89,58 @@ func signInClientSecretFile(t *testing.T) string {
 const testMachineLoginURL = "https://dispatch.example/credentials/machine"
 
 // productionEnv is the configuration every broker needs besides its addresses and database: the
-// namespace it serves, the key every secret there is on, and the four settings a person signs
-// in to its approval page with, which it refuses to start without. It also empties
-// KUBERNETES_SERVICE_HOST, which Kubernetes sets in every container: a test run in a pod would
-// otherwise hand it to each broker it starts, and every broker with an airlock would refuse to
-// start for want of BROKER_AIRLOCK_CLUSTER_RANGES. A broker these tests start is a local process,
-// outside any cluster, unless its row names KUBERNETES_SERVICE_HOST itself.
-func productionEnv(t *testing.T) []string {
+// namespace it serves, and, unless env names a store of its own (BROKER_SECRETS_STORE, such as the
+// memory store), the AWS store's key every secret there is on, which another store refuses; and
+// the four settings a person signs in to its approval page with, which it refuses to start
+// without. env is the rest of the start's environment. It also empties KUBERNETES_SERVICE_HOST,
+// which Kubernetes sets in every container: a test run in a pod would otherwise hand it to each
+// broker it starts, and every broker with an airlock would refuse to start for want of
+// BROKER_AIRLOCK_CLUSTER_RANGES. A broker these tests start is a local process, outside any
+// cluster, unless its row names KUBERNETES_SERVICE_HOST itself.
+func productionEnv(t *testing.T, env []string) []string {
 	t.Helper()
-	return []string{
-		"BROKER_SECRETS_PREFIX=" + testSecretsPrefix,
-		"BROKER_SECRETS_KMS_KEY_ARN=" + testSecretsKMSKeyARN,
-		"BROKER_SIGNIN_ISSUER=" + testSignInIssuer,
-		"BROKER_SIGNIN_CLIENT_ID=" + ciphertest.SignInClientID,
-		"BROKER_SIGNIN_CLIENT_SECRET_FILE=" + signInClientSecretFile(t),
-		"BROKER_SIGNIN_DOMAIN=" + ciphertest.SignInDomain,
-		"KUBERNETES_SERVICE_HOST=",
+	store := []string{"BROKER_SECRETS_KMS_KEY_ARN=" + testSecretsKMSKeyARN}
+	if slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(e, "BROKER_SECRETS_STORE=") }) {
+		store = nil
 	}
+	return append(store,
+		"BROKER_SECRETS_PREFIX="+testSecretsPrefix,
+		"BROKER_SIGNIN_ISSUER="+testSignInIssuer,
+		"BROKER_SIGNIN_CLIENT_ID="+ciphertest.SignInClientID,
+		"BROKER_SIGNIN_CLIENT_SECRET_FILE="+signInClientSecretFile(t),
+		"BROKER_SIGNIN_DOMAIN="+ciphertest.SignInDomain,
+		"KUBERNETES_SERVICE_HOST=",
+	)
 }
 
 // TestAnHTTPEdgeURLIsRefusedOutsideALocalRun: a BROKER_EDGE_URL or BROKER_EDGE_MACHINE_LOGIN_URL
 // that is not https, however its scheme is written, refuses a start that is not a local run,
 // naming that setting and never the rest of the URL's text but what redact.URL keeps; https ones
-// start, a broker with no edge is refused nothing, and a local run (BROKER_FAKE_SECRETS_FILE set)
-// may use http for either.
+// start, a broker with no edge is refused nothing, and a local run (a development store, the
+// memory store) may use http for either.
 //
 // The named reverts: drop refuseHTTPEdgeURLsInProduction's scheme check, and the http rows start;
 // check BROKER_EDGE_URL alone, as before, and the plain-http machine login page starts.
 func TestAnHTTPEdgeURLIsRefusedOutsideALocalRun(t *testing.T) {
+	t.Parallel()
 	const edgeURL, machineLoginURL = "https://edge.invalid", "https://dispatch.edge.invalid/credentials/machine"
 	for _, plain := range []string{"http://edge.invalid", "HTTP://edge.invalid:8080", "ws://edge.invalid", "edge.invalid"} {
 		for _, row := range []struct{ setting, edgeURL, machineLoginURL string }{
 			{"BROKER_EDGE_URL", plain, machineLoginURL},
 			{"BROKER_EDGE_MACHINE_LOGIN_URL", edgeURL, plain},
 		} {
-			err := refuseHTTPEdgeURLsInProduction(row.edgeURL, row.machineLoginURL, "")
+			err := refuseHTTPEdgeURLsInProduction(row.edgeURL, row.machineLoginURL, productionStore)
 			if err == nil || !strings.HasPrefix(err.Error(), row.setting+" ") || !strings.Contains(err.Error(), "must be https in production") {
-				t.Errorf("%s %s with no BROKER_FAKE_SECRETS_FILE = %v, want the https refusal naming %s", row.setting, plain, err, row.setting)
+				t.Errorf("%s %s on a production store = %v, want the https refusal naming %s", row.setting, plain, err, row.setting)
 			}
-			if err := refuseHTTPEdgeURLsInProduction(row.edgeURL, row.machineLoginURL, "/dev/fake-secrets.json"); err != nil {
+			if err := refuseHTTPEdgeURLsInProduction(row.edgeURL, row.machineLoginURL, localStore); err != nil {
 				t.Errorf("%s %s in a local run = %v, want nil", row.setting, plain, err)
 			}
 		}
 	}
 	for _, row := range [][2]string{{edgeURL, machineLoginURL}, {"HTTPS://edge.invalid:8443", "HTTPS://dispatch.edge.invalid:8443/m"}, {"", ""}} {
-		if err := refuseHTTPEdgeURLsInProduction(row[0], row[1], ""); err != nil {
-			t.Errorf("BROKER_EDGE_URL %q and BROKER_EDGE_MACHINE_LOGIN_URL %q with no BROKER_FAKE_SECRETS_FILE = %v, want nil", row[0], row[1], err)
+		if err := refuseHTTPEdgeURLsInProduction(row[0], row[1], productionStore); err != nil {
+			t.Errorf("BROKER_EDGE_URL %q and BROKER_EDGE_MACHINE_LOGIN_URL %q on a production store = %v, want nil", row[0], row[1], err)
 		}
 	}
 }
@@ -144,13 +154,14 @@ var portZeroPublicURLs = []string{"http://127.0.0.1:0", "http://127.0.0.1:00", "
 //
 // The named revert: compare the port as the text "0", and the ":00" rows load.
 func TestPortZeroPublicURLRefusedInProduction(t *testing.T) {
+	t.Parallel()
 	for _, publicURL := range portZeroPublicURLs {
-		err := refusePortZeroPublicURLInProduction(publicURL, "")
+		err := refusePortZeroPublicURLInProduction(publicURL, productionStore)
 		if err == nil {
-			t.Errorf("BROKER_PUBLIC_URL %s with no BROKER_FAKE_SECRETS_FILE: want an error, got nil", publicURL)
+			t.Errorf("BROKER_PUBLIC_URL %s on a production store: want an error, got nil", publicURL)
 			continue
 		}
-		want := "BROKER_PUBLIC_URL " + strconv.Quote(publicURL) + ": port 0 is never dialable in production (BROKER_FAKE_SECRETS_FILE is unset); only a local run may use it as dev-broker.sh's derive-from-bind convention"
+		want := "BROKER_PUBLIC_URL " + strconv.Quote(publicURL) + ": port 0 is never dialable in production (BROKER_SECRETS_STORE=aws-secrets-manager is no development store); only a local run may use it as dev-broker.sh's derive-from-bind convention"
 		if err.Error() != want {
 			t.Errorf("error = %q, want %q", err.Error(), want)
 		}
@@ -158,16 +169,18 @@ func TestPortZeroPublicURLRefusedInProduction(t *testing.T) {
 }
 
 func TestPortZeroPublicURLIsFineForALocalRun(t *testing.T) {
+	t.Parallel()
 	for _, publicURL := range portZeroPublicURLs {
-		if err := refusePortZeroPublicURLInProduction(publicURL, "/dev/fake-secrets.json"); err != nil {
-			t.Errorf("BROKER_PUBLIC_URL %s with BROKER_FAKE_SECRETS_FILE set: want nil, got %v", publicURL, err)
+		if err := refusePortZeroPublicURLInProduction(publicURL, localStore); err != nil {
+			t.Errorf("BROKER_PUBLIC_URL %s on the memory store: want nil, got %v", publicURL, err)
 		}
 	}
 }
 
 func TestNonZeroPortPublicURLIsFineInProduction(t *testing.T) {
+	t.Parallel()
 	for _, publicURL := range []string{"https://broker.invalid", "https://broker.invalid:443", "http://127.0.0.1:010", "http://127.0.0.1:"} {
-		if err := refusePortZeroPublicURLInProduction(publicURL, ""); err != nil {
+		if err := refusePortZeroPublicURLInProduction(publicURL, productionStore); err != nil {
 			t.Errorf("BROKER_PUBLIC_URL %s: want nil, got %v", publicURL, err)
 		}
 	}
@@ -180,6 +193,7 @@ func TestNonZeroPortPublicURLIsFineInProduction(t *testing.T) {
 //
 // The named revert: compare the port as the text "0", and the ":00" rows read as no port 0.
 func TestThePublicURLsPortIsReadAsTheBindReadsIt(t *testing.T) {
+	t.Parallel()
 	for _, publicURL := range portZeroPublicURLs {
 		if !publicURLPortZero(publicURL) {
 			t.Errorf("publicURLPortZero(%q) = false, want true: the bind reads that port as 0", publicURL)
@@ -200,16 +214,18 @@ func TestThePublicURLsPortIsReadAsTheBindReadsIt(t *testing.T) {
 // its backoff, so R1's second would become up to ten; at the limit exactly the 503 comes after that
 // wait, and agent-secrets reads again at once, but the ERROR line and the failed count remain.
 func TestTheWaitLimitEndsInsideTheRequestDeadline(t *testing.T) {
+	t.Parallel()
 	if limit := time.Duration(record.MaxRequestWaitSeconds) * time.Second; limit >= requestDeadline {
 		t.Fatalf("record.MaxRequestWaitSeconds is %s, want under requestDeadline (%s)", limit, requestDeadline)
 	}
 }
 
-// airlockTestSettings is the fourteen test-only settings of the broker's local stack: the
-// airlock's ten, the proxy chain's three and the judge's one, each as a Config the refusal below
-// reads and as the environment a real broker is started with, with what else that environment
-// needs for the setting to load at all (with). One row per setting: the refusal has to name
-// whichever one it found, since an operator reads from it which setting to take out.
+// airlockTestSettings is the sixteen test-only settings of the broker's local stack: the
+// airlock's ten, the result grant's one, the lease's one, the proxy chain's three and the judge's
+// one, each as a Config the refusal below reads and as the environment a real broker is started
+// with, with what else that environment needs for the setting to load at all (with). One row per
+// setting: the refusal has to name whichever one it found, since an operator reads from it which
+// setting to take out.
 func airlockTestSettings() []struct {
 	name string
 	cfg  func(*config.Config)
@@ -236,6 +252,8 @@ func airlockTestSettings() []struct {
 		{"BROKER_AIRLOCK_TEST_KEEP_VALUES", func(c *config.Config) { c.AirlockTestKeepValues = true }, "true", nil},
 		{"BROKER_AIRLOCK_TEST_NO_KIND", func(c *config.Config) { c.AirlockTestNoKind = true }, "true", nil},
 		{"BROKER_AIRLOCK_TEST_AZURE_AUTHORITY", func(c *config.Config) { c.AirlockTestAzureAuthority = "microsoft.airlock.test" }, "microsoft.airlock.test", nil},
+		{"BROKER_RESULT_GRANT_TEST_SECONDS", func(c *config.Config) { c.ResultGrantTestSeconds = 2 }, "2", nil},
+		{"BROKER_LEASE_TEST_SECONDS", func(c *config.Config) { c.LeaseTestSeconds = 30 }, "30", nil},
 		{"BROKER_PROXY_TEST_CA_URL", func(c *config.Config) { c.ProxyTestCAURL = "http://127.0.0.1:18082" }, "http://127.0.0.1:18082", pool},
 		{"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE", func(c *config.Config) { c.ProxyTestClockOffsetFile = "/run/stack/clock-offset" }, "/run/stack/clock-offset", nil},
 		{"BROKER_PROXY_TEST_RENEWAL_MARGIN", func(c *config.Config) { c.ProxyTestRenewalMargin = &margin }, "0s", pool},
@@ -243,46 +261,68 @@ func airlockTestSettings() []struct {
 	}
 }
 
-// TestEachAirlockTestSettingIsRefusedInProduction: every one of the fourteen points the broker at
-// a stand-in, lets it dial what no production proxy may, moves its clock, or turns a check off,
-// so each on its own refuses a start that is not a local run, naming itself.
+// TestEachAirlockTestSettingIsRefusedInProduction: every one of the sixteen points the broker at
+// a stand-in, lets it dial what no production proxy may, shortens a grant or a lease below what
+// production gives it, moves its clock, or turns a check off, so each on its own refuses a start
+// that is not a local run, naming itself.
 func TestEachAirlockTestSettingIsRefusedInProduction(t *testing.T) {
+	t.Parallel()
 	for _, setting := range airlockTestSettings() {
 		var cfg config.Config
 		setting.cfg(&cfg)
-		err := refuseAirlockTestSettingsInProduction(cfg, "")
+		err := refuseAirlockTestSettingsInProduction(cfg, productionStore)
 		if err == nil {
-			t.Errorf("%s set with no BROKER_FAKE_SECRETS_FILE: want an error, got nil", setting.name)
+			t.Errorf("%s set on a production store: want an error, got nil", setting.name)
 			continue
 		}
-		if !strings.Contains(err.Error(), setting.name) || !strings.Contains(err.Error(), "BROKER_FAKE_SECRETS_FILE is unset") {
-			t.Errorf("%s set: error = %q; want it to name the setting and the local-run file", setting.name, err)
+		if !strings.Contains(err.Error(), setting.name) || !strings.Contains(err.Error(), "BROKER_SECRETS_STORE=aws-secrets-manager is no development store") {
+			t.Errorf("%s set: error = %q; want it to name the setting and that the store is no development store", setting.name, err)
 		}
 	}
 }
 
-// TestEveryAirlockTestSettingIsFineForALocalRun: all fourteen at once, with the fake secrets file
+// TestEveryAirlockTestSettingIsFineForALocalRun: all sixteen at once, on the development store
 // that makes a start a local run, are accepted - and a production start naming none of them is
 // accepted too, since this refusal must not stand in the way of an ordinary boot.
 func TestEveryAirlockTestSettingIsFineForALocalRun(t *testing.T) {
+	t.Parallel()
 	var cfg config.Config
 	for _, setting := range airlockTestSettings() {
 		setting.cfg(&cfg)
 	}
-	if err := refuseAirlockTestSettingsInProduction(cfg, "/dev/fake-secrets.json"); err != nil {
-		t.Fatalf("all fourteen with BROKER_FAKE_SECRETS_FILE set: want nil, got %v", err)
+	if err := refuseAirlockTestSettingsInProduction(cfg, localStore); err != nil {
+		t.Fatalf("all sixteen on the memory store: want nil, got %v", err)
 	}
-	if err := refuseAirlockTestSettingsInProduction(config.Config{}, ""); err != nil {
+	if err := refuseAirlockTestSettingsInProduction(config.Config{}, productionStore); err != nil {
 		t.Fatalf("a production start naming none of them: want nil, got %v", err)
 	}
 }
 
+// productionStore and localStore are the stores the refusal rows above run on: the default store,
+// on which a start is a production one, and the memory store, the development store a local run
+// is on.
+var productionStore, localStore secretstore.Backend = aws.Backend{}, memory.Backend{}
+
+// awsSecretsConfig is the AWS store's configuration for prefix on the test key, as config.Load
+// parses it for a broker on that store.
+func awsSecretsConfig(t *testing.T, prefix string) secretstore.Config {
+	t.Helper()
+	cfg, err := aws.Backend{}.ParseConfig(prefix, func(name string) string {
+		return map[string]string{"BROKER_SECRETS_KMS_KEY_ARN": testSecretsKMSKeyARN}[name]
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
 // TestMainRefusesAnAirlockTestSettingInProduction drives the REAL compiled binary with each of
-// the fourteen, as the port-0 row above drives it: the helper's rows prove it is correct, and this
+// the sixteen, as the port-0 row above drives it: the helper's rows prove it is correct, and this
 // proves the broker runs it at boot, before it migrates the database or binds a socket. The
 // database it is given is unreachable, so a broker that read these settings later would fail on
 // the host instead of on the setting.
 func TestMainRefusesAnAirlockTestSettingInProduction(t *testing.T) {
+	t.Parallel()
 	binary := buildBroker(t)
 	for _, setting := range airlockTestSettings() {
 		t.Run(setting.name, func(t *testing.T) {
@@ -303,6 +343,7 @@ func TestMainRefusesAnAirlockTestSettingInProduction(t *testing.T) {
 // config holds the config's ServicesByAccount, keyed by account so one service may have several,
 // without which no pod is ever a service's.
 func TestTheRequestMachineCarriesTheServicesByAccount(t *testing.T) {
+	t.Parallel()
 	secretFile := signInClientSecretFile(t)
 	cfg, err := config.Load(func(name string) string {
 		return map[string]string{
@@ -346,6 +387,7 @@ func TestTheRequestMachineCarriesTheServicesByAccount(t *testing.T) {
 // anthropic kind reads both stand-ins' records, so a minter that kept Google's and Anthropic's own
 // endpoints would send the stack's mint to the internet and the check would read nothing.
 func TestTheAnthropicMinterMintsAtTheLocalStacksStandIns(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (ciphertokentest.NewMetadataStand, t.Setenv).
 	const (
 		account   = "robot-1@acme-deployment.iam.gserviceaccount.com"
 		standIn   = "sk-ant-oat01-the-stand-ins-token"
@@ -404,7 +446,7 @@ func TestTheAnthropicMinterMintsAtTheLocalStacksStandIns(t *testing.T) {
 // correct, and with this guard's only call site moved to run after st.Migrate, the first Secrets
 // Manager read, and net.Listen, a misconfigured production boot would migrate the production
 // database and bind a socket before ever refusing. This builds cmd/cipherd once, execs it with
-// BROKER_PUBLIC_URL=http://127.0.0.1:0 and no BROKER_FAKE_SECRETS_FILE (plus an unreachable
+// BROKER_PUBLIC_URL=http://127.0.0.1:0 on the default store, no development store (plus an unreachable
 // BROKER_DATABASE_URL and just enough other required BROKER_* variables for config.Load to succeed
 // — the refusal must run before store.Open, so no real Postgres or AWS credential, and no
 // successful bind, is ever needed), and asserts the process exits non-zero naming the port-0
@@ -412,8 +454,9 @@ func TestTheAnthropicMinterMintsAtTheLocalStacksStandIns(t *testing.T) {
 // Listen would still refuse eventually, but only after already printing that line and binding a
 // real socket.
 func TestMainRefusesPortZeroPublicURLInProduction(t *testing.T) {
+	t.Parallel()
 	cmd := exec.Command(buildBroker(t))
-	cmd.Env = append(append(os.Environ(), productionEnv(t)...),
+	cmd.Env = append(append(os.Environ(), productionEnv(t, nil)...),
 		"BROKER_DATABASE_URL=postgres://nonexistent-host-this-test-must-never-reach/db",
 		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
 	)
@@ -433,15 +476,16 @@ func TestMainRefusesPortZeroPublicURLInProduction(t *testing.T) {
 }
 
 // TestMainRefusesAnHTTPEdgeURLInProduction: the binary, with an edge whose BROKER_EDGE_URL is
-// plain http and no BROKER_FAKE_SECRETS_FILE, exits non-zero naming the https refusal before it
+// plain http, on the default store, exits non-zero naming the https refusal before it
 // reaches the database or binds a socket (refuseHTTPEdgeURLsInProduction runs beside the port-0
 // refusal, before store.Open), as TestMainRefusesPortZeroPublicURLInProduction holds for that one.
 //
 // The named revert: drop the call of refuseHTTPEdgeURLsInProduction from main, and the broker goes
 // on to dial the unreachable database instead of naming the refusal.
 func TestMainRefusesAnHTTPEdgeURLInProduction(t *testing.T) {
+	t.Parallel()
 	cmd := exec.Command(buildBroker(t))
-	cmd.Env = append(append(os.Environ(), productionEnv(t)...),
+	cmd.Env = append(append(os.Environ(), productionEnv(t, nil)...),
 		"BROKER_DATABASE_URL=postgres://nonexistent-host-this-test-must-never-reach/db",
 		"BROKER_PUBLIC_URL=https://broker.invalid",
 		"BROKER_MACHINE_LOGIN_URL=https://dispatch.invalid/credentials/machine",
@@ -492,11 +536,16 @@ func buildBroker(t *testing.T) string {
 }
 
 // runRefusedBroker runs the broker binary with env and returns its output, failing t unless it
-// exits non-zero without ever logging "broker listening".
+// exits non-zero without ever logging "broker listening". The run reads no AWS configuration of
+// the machine's (noAWSEnv) and no Postgres password from outside its URL: PGPASSWORD is empty and
+// PGPASSFILE an empty file, since a password from either makes an IAM-form BROKER_DATABASE_URL
+// sign in by password (config.databaseIAM), and the IAM refusals these tests read would not come.
 func runRefusedBroker(t *testing.T, binPath string, env ...string) string {
 	t.Helper()
+	noPassfile := writeTempFile(t, "pgpass", nil)
 	cmd := exec.Command(binPath)
-	cmd.Env = append(append(append(os.Environ(), productionEnv(t)...), noAWSEnv(t)...), env...)
+	cmd.Env = append(append(append(append(os.Environ(), productionEnv(t, env)...), noAWSEnv(t)...),
+		"PGPASSWORD=", "PGPASSFILE="+noPassfile), env...)
 	out, err := cmd.CombinedOutput()
 	exitErr, isExit := err.(*exec.ExitError)
 	if err == nil || !isExit || exitErr.ExitCode() == 0 {
@@ -513,6 +562,7 @@ func runRefusedBroker(t *testing.T, binPath string, env ...string) string {
 // which encrypts and verifies nothing: it refuses at startup naming the host, before it reaches
 // for AWS or the database.
 func TestMainRefusesAnIAMURLThatDoesNotVerifyItsHost(t *testing.T) {
+	t.Parallel()
 	out := runRefusedBroker(t, buildBroker(t),
 		"BROKER_DATABASE_URL=postgres://agent_secrets_broker@"+rdsTestHost+":5432/agent_secrets?sslmode=require",
 		"BROKER_PUBLIC_URL=https://secrets.internal.example",
@@ -536,6 +586,7 @@ func signsInBy(log, method string) bool {
 // would fail on the unresolvable host instead. Before the refusal it logs that it signs in by
 // RDS IAM token, and never by password.
 func TestMainMintsTokensBeforeOpeningTheDatabase(t *testing.T) {
+	t.Parallel()
 	out := runRefusedBroker(t, buildBroker(t),
 		"BROKER_DATABASE_URL=postgres://agent_secrets_broker@"+rdsTestHost+":5432/agent_secrets?sslmode=verify-full&sslrootcert=../../docker/rds-global-bundle.pem",
 		"BROKER_PUBLIC_URL=https://secrets.internal.example",
@@ -554,10 +605,12 @@ func TestMainMintsTokensBeforeOpeningTheDatabase(t *testing.T) {
 // boots. A broker that took it for IAM would refuse for the missing AWS region. Its boot log says
 // it signs in by password, the one a passfile supplies from outside the URL, and never by token.
 func TestMainSignsInToALocalPasswordlessURLAsGiven(t *testing.T) {
+	t.Parallel()
 	databaseURL := storetest.URL(t)
 	parsed, err := url.Parse(databaseURL)
 	if err != nil {
-		t.Fatal(err)
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		t.Fatal("the test database's URL does not parse")
 	}
 	password, _ := parsed.User.Password()
 	parsed.User = url.User(parsed.User.Username())
@@ -565,8 +618,8 @@ func TestMainSignsInToALocalPasswordlessURLAsGiven(t *testing.T) {
 	if err := os.WriteFile(passfile, []byte("*:*:*:"+parsed.User.Username()+":"+password+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	fakeSecretsFile := filepath.Join(t.TempDir(), "fake-secrets.json")
-	if err := os.WriteFile(fakeSecretsFile, []byte(`{"secrets": []}`), 0o600); err != nil {
+	memorySecretsFile := filepath.Join(t.TempDir(), "memory-secrets.json")
+	if err := os.WriteFile(memorySecretsFile, []byte(`{"secrets": []}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	broker := startBroker(t, brokerOptions{Env: append(noAWSEnv(t),
@@ -574,7 +627,8 @@ func TestMainSignsInToALocalPasswordlessURLAsGiven(t *testing.T) {
 		"PGPASSFILE="+passfile,
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
-		"BROKER_FAKE_SECRETS_FILE="+fakeSecretsFile,
+		"BROKER_SECRETS_STORE=memory",
+		"BROKER_MEMORY_SECRETS_FILE="+memorySecretsFile,
 	)})
 	addr, boot := broker.Addr, broker.Boot
 	requireHealthy(t, addr)
@@ -591,6 +645,7 @@ func TestMainSignsInToALocalPasswordlessURLAsGiven(t *testing.T) {
 // sorted order, so a line that sorted either does not match. Started without the setting, the
 // line says off, names no pairs, and names the setting in what being off means.
 func TestTheBrokerLogsTheSessionAccountPairsItRead(t *testing.T) {
+	t.Parallel()
 	const (
 		workerPair   = "system:serviceaccount:example-ns:example-worker=system:serviceaccount:example-next:example-worker"
 		reviewerPair = "system:serviceaccount:example-ns:example-reviewer=system:serviceaccount:example-next:example-reviewer"
@@ -602,7 +657,8 @@ func TestTheBrokerLogsTheSessionAccountPairsItRead(t *testing.T) {
 			"BROKER_DATABASE_URL=" + storetest.URL(t),
 			"BROKER_LISTEN_ADDR=127.0.0.1:0",
 			"BROKER_PUBLIC_URL=http://127.0.0.1:0",
-			"BROKER_FAKE_SECRETS_FILE=" + emptySecretsFile(t),
+			"BROKER_SECRETS_STORE=memory",
+			"BROKER_MEMORY_SECRETS_FILE=" + emptyMemoryFile(t),
 		}, env...)})
 	}
 	// line is the one "session account pairs" line broker logs, failing t unless it logged
@@ -641,6 +697,7 @@ func TestTheBrokerLogsTheSessionAccountPairsItRead(t *testing.T) {
 // which entry to fix. The database it is given is unreachable, so a broker that read the setting
 // after opening the store would fail on the host instead of on the entry.
 func TestTheBrokerRefusesABadSessionAccountPair(t *testing.T) {
+	t.Parallel()
 	const (
 		good = "system:serviceaccount:example-ns:example-worker=system:serviceaccount:example-next:example-worker"
 		bad  = "system:serviceaccount:example-ns:example-reviewer=system:serviceaccount:example-ns:example-reviewer"
@@ -712,7 +769,7 @@ func startBroker(t *testing.T, options brokerOptions) *brokerProcess {
 		binary = buildBroker(t)
 	}
 	cmd := exec.Command(binary)
-	cmd.Env = append(append(append(os.Environ(), productionEnv(t)...), metricsListenEnv), options.Env...)
+	cmd.Env = append(append(append(os.Environ(), productionEnv(t, options.Env)...), metricsListenEnv), options.Env...)
 	p := &brokerProcess{Process: cmdtest.Start(t, "broker", cmd)}
 	// Cleanups run last-registered-first, so this one — registered after cmdtest.Start's own —
 	// asks the broker to stop and waits its whole stop budget out before cmdtest's cleanup kills
@@ -965,27 +1022,27 @@ func requireHealthy(t *testing.T, addr string) {
 }
 
 // refusedSecretEnv is what TestMainLogsRealBoundAddress and TestTheBinaryLogsOneJSONObjectPerLine
-// start a broker with: a database of its own, a port the kernel picks, and a fake Secrets Manager
+// start a broker with: a database of its own, a port the kernel picks, and the memory store
 // holding one secret it serves, one whose owner tag names nobody, which it refuses
 // owner-tag-malformed at boot, and one owned by example-service, which BROKER_SERVICES registers,
 // on the database at databaseURL.
 func refusedSecretEnv(t *testing.T, databaseURL string) []string {
 	t.Helper()
-	fakeSecretsFile := filepath.Join(t.TempDir(), "fake-secrets.json")
-	const key = "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
-	const fakeSecrets = `{"secrets": [
-		{"name": "example/agent-secrets/demo-key", "kms_key_id": "` + key + `", "tags": {"owner": "shared", "tier": "agent"}, "value": "demo"},
-		{"name": "example/agent-secrets/untagged-key", "kms_key_id": "` + key + `", "tags": {"owner": "sjawhar", "tier": "agent"}, "value": "nope"},
-		{"name": "example/agent-secrets/service-key", "kms_key_id": "` + key + `", "tags": {"owner": "example-service", "tier": "agent"}, "value": "service"}
+	memorySecretsFile := filepath.Join(t.TempDir(), "memory-secrets.json")
+	const memorySecrets = `{"secrets": [
+		{"name": "example/agent-secrets/demo-key", "tags": {"owner": "shared", "tier": "agent"}, "value": "demo"},
+		{"name": "example/agent-secrets/untagged-key", "tags": {"owner": "sjawhar", "tier": "agent"}, "value": "nope"},
+		{"name": "example/agent-secrets/service-key", "tags": {"owner": "example-service", "tier": "agent"}, "value": "service"}
 	]}`
-	if err := os.WriteFile(fakeSecretsFile, []byte(fakeSecrets), 0o600); err != nil {
+	if err := os.WriteFile(memorySecretsFile, []byte(memorySecrets), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return []string{
 		"BROKER_DATABASE_URL=" + databaseURL,
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
-		"BROKER_FAKE_SECRETS_FILE=" + fakeSecretsFile,
+		"BROKER_SECRETS_STORE=memory",
+		"BROKER_MEMORY_SECRETS_FILE=" + memorySecretsFile,
 		"BROKER_SERVICES=example-service=system:serviceaccount:example:example-sa",
 	}
 }
@@ -1000,13 +1057,14 @@ func refusedSecretEnv(t *testing.T, databaseURL string) []string {
 // a completely different, already-running instance answered its healthz check; binding
 // synchronously before logging anything means the address this test reads can only ever name this
 // process's own listener.
-// It also holds a fake Secrets Manager with one secret whose owner tag names nobody, and asserts
+// It also holds a memory store with one secret whose owner tag names nobody, and asserts
 // the real binary refuses it at boot with one RefusedMessage line, at ERROR with its name, its
 // reason, an empty owner (the tag is the fault) and first_load, and no second one for the boot's
 // catch-up load, which finds it refused as the first load did, while still booting to serve the
 // rest; and one owned by example-service, which BROKER_SERVICES registers, and asserts the binary
 // serves it: the policy loader main builds carries the configured services.
 func TestMainLogsRealBoundAddress(t *testing.T) {
+	t.Parallel()
 	databaseURL := storetest.URL(t)
 	broker := startBroker(t, brokerOptions{Env: refusedSecretEnv(t, databaseURL)})
 	addr, boot := broker.Addr, broker.Boot
@@ -1046,6 +1104,7 @@ func TestMainLogsRealBoundAddress(t *testing.T) {
 // the address, so a broker writing any other shape fails here, naming the line, rather than in a
 // wait for an address it never reads.
 func TestTheBinaryLogsOneJSONObjectPerLine(t *testing.T) {
+	t.Parallel()
 	broker := startBroker(t, brokerOptions{NoWaitForListening: true, Env: refusedSecretEnv(t, storetest.URL(t))})
 	// line reads the first line of log carrying message as a record, failing t unless it is one
 	// JSON object with time, message and severity as wanted and fields among its fields.
@@ -1103,6 +1162,7 @@ func TestTheBinaryLogsOneJSONObjectPerLine(t *testing.T) {
 // broker that runs no NATS auth service, and nothing else; the API's address answers GET /metrics
 // and GET /livez 404, so no caller of the API reaches either.
 func TestTheBrokerServesItsMetricsOnAPortOfItsOwn(t *testing.T) {
+	t.Parallel()
 	databaseURL := storetest.URL(t)
 	broker := startBroker(t, brokerOptions{Env: refusedSecretEnv(t, databaseURL)})
 	metricsAddr := broker.MetricsAddr(t)
@@ -1154,40 +1214,6 @@ func TestTheBrokerServesItsMetricsOnAPortOfItsOwn(t *testing.T) {
 		if row.status == http.StatusOK && strings.HasSuffix(row.url, "/metrics") && !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/plain; version=0.0.4") {
 			t.Errorf("%s: Content-Type %q; want the Prometheus text format's text/plain; version=0.0.4", row.name, resp.Header.Get("Content-Type"))
 		}
-	}
-}
-
-// TestFakeSecretsFileServesUnderTheGCPStore pins that the local stand-in serves its secrets with the
-// GCP store selected: the file's kms_key_id names the agent-secrets key as that store configures
-// it (BROKER_SECRETS_KMS_KEY_NAME), and its names sit under the GCP prefix.
-func TestFakeSecretsFileServesUnderTheGCPStore(t *testing.T) {
-	const (
-		prefix = "projects/000000000000/secrets/agent-secrets-"
-		key    = "projects/example-project/locations/global/keyRings/agent-secrets/cryptoKeys/agent-secrets"
-	)
-	fakeSecretsFile := filepath.Join(t.TempDir(), "fake-secrets.json")
-	if err := os.WriteFile(fakeSecretsFile, []byte(`{"secrets": [
-		{"name": "`+prefix+`demo-key", "kms_key_id": "`+key+`", "tags": {"owner": "shared", "tier": "agent"}, "value": "demo"}
-	]}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	databaseURL := storetest.URL(t)
-	broker := startBroker(t, brokerOptions{Env: []string{
-		"BROKER_DATABASE_URL=" + databaseURL,
-		"BROKER_LISTEN_ADDR=127.0.0.1:0",
-		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
-		"BROKER_FAKE_SECRETS_FILE=" + fakeSecretsFile,
-		"BROKER_SECRETS_STORE=gcp-secret-manager",
-		"BROKER_SECRETS_PREFIX=" + prefix,
-		"BROKER_SECRETS_KMS_KEY_ARN=",
-		"BROKER_SECRETS_KMS_KEY_NAME=" + key,
-	}})
-	boot := broker.Boot
-	if strings.Contains(boot, "agent secret policy refused") {
-		t.Fatalf("boot log refuses a fake secret on the configured key:\n%s", boot)
-	}
-	if status, _, answer := broker.sessionReread(t, databaseURL, "DEMO_KEY"); status != http.StatusOK || answer["served"] != true {
-		t.Fatalf("a session's reread of DEMO_KEY = status %d, %v; want served under the GCP store's key", status, answer)
 	}
 }
 
@@ -1276,6 +1302,7 @@ func airlockEnv(t *testing.T) []string {
 // database it is given is unreachable, so a broker that read the file after opening the store
 // would fail on the host instead of on the file.
 func TestMainRefusesAProfilesFileItCannotServe(t *testing.T) {
+	t.Parallel()
 	binary := buildBroker(t)
 	missing := filepath.Join(t.TempDir(), "absent.json")
 	refused := func(t *testing.T, path string, want, absent []string) {
@@ -1403,6 +1430,7 @@ func TestMainRefusesAProfilesFileItCannotServe(t *testing.T) {
 // config.Load before anything binds, naming the setting that replaces it, rather than started
 // with no proxy rules and every credential it named released as its value.
 func TestTheBootRefusesTheRemovedRulesSetting(t *testing.T) {
+	t.Parallel()
 	out := runRefusedBroker(t, buildBroker(t), append(airlockEnv(t),
 		"BROKER_DATABASE_URL=postgres://nonexistent-host-this-test-must-never-reach/db",
 		"BROKER_PUBLIC_URL=https://secrets.internal.example",
@@ -1419,15 +1447,17 @@ func TestTheBootRefusesTheRemovedRulesSetting(t *testing.T) {
 // boot, and the broker goes on to serve: a kind with an allow list, and a profile whose own allow
 // narrows its source at the proxy within the kind's.
 func TestMainStartsWithAProfilesFile(t *testing.T) {
-	fakeSecretsFile := filepath.Join(t.TempDir(), "fake-secrets.json")
-	if err := os.WriteFile(fakeSecretsFile, []byte(`{"secrets": []}`), 0o600); err != nil {
+	t.Parallel()
+	memorySecretsFile := filepath.Join(t.TempDir(), "memory-secrets.json")
+	if err := os.WriteFile(memorySecretsFile, []byte(`{"secrets": []}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	broker := startBroker(t, brokerOptions{Env: append(airlockEnv(t),
 		"BROKER_DATABASE_URL="+storetest.URL(t),
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
-		"BROKER_FAKE_SECRETS_FILE="+fakeSecretsFile,
+		"BROKER_SECRETS_STORE=memory",
+		"BROKER_MEMORY_SECRETS_FILE="+memorySecretsFile,
 		"BROKER_PROFILES_FILE="+profilesFile(t, `{"kinds": [
 			{"name": "deel", "hosts": ["api.deel.com"], "ways": ["swap"], "allow": [{"method": "GET", "pathPrefix": "/rest/"}]}
 		], "profiles": [
@@ -1442,8 +1472,9 @@ func TestMainStartsWithAProfilesFile(t *testing.T) {
 // deployment ran before the kinds), and goes on to serve: the file declares no kind, so the
 // broker reads its blocks as the broker before the kinds did (policy.ParseProfiles).
 func TestMainStartsWithAFileOfProxyBlocks(t *testing.T) {
-	fakeSecretsFile := filepath.Join(t.TempDir(), "fake-secrets.json")
-	if err := os.WriteFile(fakeSecretsFile, []byte(`{"secrets": []}`), 0o600); err != nil {
+	t.Parallel()
+	memorySecretsFile := filepath.Join(t.TempDir(), "memory-secrets.json")
+	if err := os.WriteFile(memorySecretsFile, []byte(`{"secrets": []}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	profiles, err := filepath.Abs(proxyBlocksFixture)
@@ -1454,7 +1485,8 @@ func TestMainStartsWithAFileOfProxyBlocks(t *testing.T) {
 		"BROKER_DATABASE_URL="+storetest.URL(t),
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
-		"BROKER_FAKE_SECRETS_FILE="+fakeSecretsFile,
+		"BROKER_SECRETS_STORE=memory",
+		"BROKER_MEMORY_SECRETS_FILE="+memorySecretsFile,
 		"BROKER_SERVICES=legion-daemon=system:serviceaccount:legion:legion-daemon",
 		"BROKER_PROFILES_FILE="+profiles,
 	)})
@@ -1465,15 +1497,17 @@ func TestMainStartsWithAFileOfProxyBlocks(t *testing.T) {
 // hosts the one grammar a rules host is written in serves, in a case a reader of the file could
 // fold (foldedRuleHosts), are no obstacle to the boot, and the broker goes on to serve.
 func TestMainStartsWithAProxyHostWrittenAsTheProxyReadsIt(t *testing.T) {
-	fakeSecretsFile := filepath.Join(t.TempDir(), "fake-secrets.json")
-	if err := os.WriteFile(fakeSecretsFile, []byte(`{"secrets": []}`), 0o600); err != nil {
+	t.Parallel()
+	memorySecretsFile := filepath.Join(t.TempDir(), "memory-secrets.json")
+	if err := os.WriteFile(memorySecretsFile, []byte(`{"secrets": []}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	broker := startBroker(t, brokerOptions{Env: append(airlockEnv(t),
 		"BROKER_DATABASE_URL="+storetest.URL(t),
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
-		"BROKER_FAKE_SECRETS_FILE="+fakeSecretsFile,
+		"BROKER_SECRETS_STORE=memory",
+		"BROKER_MEMORY_SECRETS_FILE="+memorySecretsFile,
 		"BROKER_PROFILES_FILE="+profilesFile(t, profilesWithHosts(t, "DEEL_API_KEY", foldedRuleHosts...)),
 	)})
 	requireHealthy(t, broker.Addr)
@@ -1486,6 +1520,7 @@ func TestMainStartsWithAProxyHostWrittenAsTheProxyReadsIt(t *testing.T) {
 // pair and every release hands the command the certificate of it, so the pod that mounted the
 // wrong file has to find out, not the commands it releases to.
 func TestMainRefusesAnAirlockCertificateItCannotRead(t *testing.T) {
+	t.Parallel()
 	binary := buildBroker(t)
 	missing := filepath.Join(t.TempDir(), "absent.crt")
 	// A key that matches nothing here: what each row is about is the certificate file beside
@@ -1530,6 +1565,7 @@ func TestMainRefusesAnAirlockCertificateItCannotRead(t *testing.T) {
 // reader that answered the file would put the authority's private key in every release, with
 // which a command could sign a certificate for any host that every other airlock command trusts.
 func TestTheReleasesCertificateIsTheAuthoritysOwnAndCarriesNoKey(t *testing.T) {
+	t.Parallel()
 	certFile, keyFile := airlockCAFiles(t)
 	certPEM, err := os.ReadFile(certFile)
 	if err != nil {

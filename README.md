@@ -142,7 +142,8 @@ bun run docs:dev
 You need Bun at the version `.bun-version` pins and Go at the minimum version `go.work`
 names. The default `GOTOOLCHAIN=auto` downloads that toolchain when the installed Go is older;
 `GOTOOLCHAIN=local` refuses instead. `go.work` binds the two Go modules, `packages/daemon` and
-`packages/envoy`; the TypeScript packages and the documentation site are Bun workspaces of the
+`packages/envoy`; `tools/` is a module of its own workspace (`tools/go.work`), whose quality report
+publishes no release; the TypeScript packages and the documentation site are Bun workspaces of the
 root `package.json`.
 
 ```sh
@@ -159,8 +160,30 @@ go -C packages/daemon test ./internal/api -run '^TestName$'  # one test
 go -C packages/daemon vet -tags e2e ./...                    # the live proofs' drivers, which build only with this tag
 gofmt -l packages/daemon packages/envoy
 (cd packages/daemon && go build ./cmd/legion)                # then ./legion <command> --help
+go -C tools run ./quality/cmd/quality report --base "$(git merge-base origin/main HEAD)" --head HEAD  # each linter's new and fixed findings on a change, as the lint job's quality report prints them (needs Docker and Bun)
 bun run dispatch:local                                       # Dispatch, seeded and signed in
 ```
+
+In a Legion issue pod, the issue's roles share one memory limit, and a whole run can fill it for
+every role. `skills/legion-worker/references/tools.md` keeps in the pod the tests and files a role
+added or changed, run by name, such as
+`go -C packages/daemon test ./internal/api -run '^TestName$'`,
+`(cd packages/<package> && bun test <file> -t '<test name>')` and `bun test scripts/<file>`. It
+also lets a role compile what it touched there, as one package's `bun run typecheck` does, and
+run `go -C packages/daemon vet -tags e2e ./...`. It sends a whole module's test run, such as
+`go -C packages/daemon test ./...` and `go -C packages/envoy test ./...`, and a whole
+Postgres-backed package, such as `bun run test` in `packages/dispatch` with `LEGION_TEST_PG_DSN`
+set, to CI. It names no other whole-package
+`(cd packages/<package> && bun run typecheck && bun run test)`, whose test run is a whole-package
+suite, and no `.github/scripts/check-biome-tree.sh`, which checks the whole tree. It leaves the
+place of those heavy runs to the project's deployment instructions. These whole runs leave the
+pod, and CI runs each of them, on the pull request or, for a slow suite the pull request holds
+back, in the merge queue. CI's run of `packages/dispatch`'s `test` script, whose lanes run in two
+jobs, has no Postgres, so its cases that need `LEGION_TEST_PG_DSN` skip there. A role whose change
+touches what they cover runs them by name, as the comment above the step "Test dispatch harness"
+in `.github/workflows/ci-job-dispatch-ui.yaml` says. Where the project's deployment instructions
+name another place for a heavy run, or send a compile out of the pod, which takes the typecheck
+and the vet out too, those instructions win.
 
 The Bun test scripts that run a package's files side by side name their worker count:
 `--parallel=4` in `packages/pi-legion`, and `--parallel=8` in `packages/dispatch`'s `test:web` and
@@ -174,9 +197,21 @@ machine's CPU count, so the harness that starts it (`packages/pi-shared/test/omp
 `ompEnv`) sets each pool to four, the size CI's runners give it: one such omp held 269 threads
 on a 64-CPU machine and holds 40 with the pools set.
 
+pi-legion's `test` script also names `--timings=test-timings.json`, each test file's duration on
+CI's runner, so that its four workers start the slowest files first. Without it Bun hands the
+files out in its own order, and the step lasted as long as the worker that drew a long file last:
+in five runs of 2026-11-27 that gave Bun no durations, the 224 s
+`legion-stall-watchdog-omp.test.ts` started 142 s to 298 s into the step and ended it each time
+(probe run 46049571159). A file the timings do not name still
+runs; the order changes how long the step takes, never what runs. Refresh the file when a file's
+duration changes by minutes, from CI's runner: `bun test --parallel=4 --timings=<a copy>
+--update-timings` writes each file's duration into the copy.
+
 Envoy's Go tests start NATS in Docker, and the tests that need a Postgres read its address from the
-environment (`LEGION_TEST_PG_DSN` for the daemon's). On a host without Docker, the daemon's NATS
-tests use a running nats-server with JetStream instead when `LEGION_TEST_NATS_URL` (its client URL)
+environment (`LEGION_TEST_PG_DSN` for the daemon's). That Postgres is CI's: the pgvector row of
+`.github/ci-images.yaml` (`pgvector-2358fcba`, PostgreSQL 18.6), started as [docs/testing.md](docs/testing.md#the-server-legion_test_pg_dsn-names)
+shows; a plan test can fail on another major. On a host without Docker, the daemon's NATS tests
+use a running nats-server with JetStream instead when `LEGION_TEST_NATS_URL` (its client URL)
 and `LEGION_TEST_NATS_MONITOR_URL` (its monitoring endpoint) are both set, one package at a time
 (`go test -p 1`). That server's JetStream store must be on this host, writable by the user running
 the tests, and named by an absolute path (`nats-server -js -sd /abs/path`): one `testnats` row

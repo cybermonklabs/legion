@@ -68,6 +68,11 @@ const (
 	// It is a jj query that moves none of the work, so the answer is small and crosses on one line.
 	TypeWorkspaceWork       = "workspace-work"
 	TypeWorkspaceWorkResult = "workspace-work-result"
+	// The start of a next change's working copy: the daemon asking a role's shim to start its
+	// workspace's working copy at the issue's branch, and the shim's answer. Its answer is one short
+	// line. The daemon sends it through runtime.Runtime.StartAtBranch.
+	TypeStartAtBranch       = "start-at-branch"
+	TypeStartAtBranchResult = "start-at-branch-result"
 	// The launcher's memory guard reports each process it ended, unasked, so the daemon can tell
 	// that process's role why it is gone (INFRA-3557). The settings the guard runs by travel the
 	// other way, on the launcher_hello_ack (LauncherMemoryGuard).
@@ -135,10 +140,12 @@ type AgentSecretsHello struct {
 
 // Hello2 authenticates a reverse-dialed shim: its first line, carrying the boot token the daemon
 // minted for the pane or pod, and the pod's identity when the shim was started with
-// --agent-secrets-key-dir (a tmux pane never is, and sends none).
+// --agent-secrets-key-dir (a tmux pane never is, and sends none). ModelTotals says that the shim
+// counts its launch's calls by model and answers ModelTotals. An older shim leaves it out.
 type Hello2 struct {
 	BootToken    string             `json:"bootToken"`
 	AgentSecrets *AgentSecretsHello `json:"agentSecrets,omitempty"`
+	ModelTotals  bool               `json:"modelTotals,omitempty"`
 }
 
 // AgentSecretsEnrollment hands the shim the broker's enrollment id for this pod generation; the
@@ -747,12 +754,12 @@ type Prompt struct {
 // Response is OMP's answer to a request, carrying the request's own id. Data is the answer's
 // payload, left raw because its shape belongs to the command (worker-rpc.ts:369-377).
 //
-// Code is Oh My Pi's class of a refusal: a refused request's error response carries it at the
-// top level, right after Error (`RpcResponse` in packages/coding-agent/src/modes/rpc/rpc-types.ts
-// of cybermonklabs/oh-my-pi at the pinned tag). For a `prompt` or `abort_and_prompt` its one value
-// is `session_busy`: the prompt was refused, or failed, because the agent was busy (docs/rpc.md
-// there). Nothing in the daemon reads it; it is modelled so the frame survives this package
-// whole, the way every other frame does.
+// Code is Oh My Pi's class of a refusal, where it gives one, and "" where it gives none: a refused
+// request's error response carries it at the top level, right after Error (`RpcResponse` in
+// packages/coding-agent/src/modes/rpc/rpc-types.ts of cybermonklabs/oh-my-pi at the pinned tag).
+// For a `prompt` or `abort_and_prompt` its one value is `session_busy`: the prompt was refused, or
+// failed, because the agent was busy (docs/rpc.md there). It is what the daemon decides on; Error
+// is words for a person (CodeSessionBusy).
 type Response struct {
 	ID      string          `json:"id"`
 	Command string          `json:"command"`
@@ -761,6 +768,15 @@ type Response struct {
 	Code    string          `json:"code,omitempty"`
 	Data    json.RawMessage `json:"data,omitempty"`
 }
+
+// CodeSessionBusy is the code of a refusal or a failure the agent gives because it is busy: Oh My
+// Pi's word for it on every RPC command that can meet it, and the code the Claude Code bridge
+// gives its own. At the pinned tag one code covers three refusals (rpc-busy-code.ts there): a
+// prompt sent while a turn streams, a session busy with maintenance or user work, and a prompt
+// that waited 30 s while another run held the agent. The daemon reads each as the agent's busy
+// answer, and it is the only way the daemon reads a busy agent; a refusal that says so in words
+// alone is not one (internal/stream's PromptRefusalOutcome).
+const CodeSessionBusy = "session_busy"
 
 // StateData is the get_state answer's payload. IsStreaming is absent rather than false when the
 // worker does not report it, which is the difference between "idle" and "unknown"
@@ -842,13 +858,15 @@ type PromptResult struct {
 // false, and the status it carries is whatever a gateway relayed the refusal under, a 503 among
 // them (`promptError` in packages/coding-agent/src/modes/rpc/rpc-prompt-results.ts there).
 //
-// Message is the reason a failed prompt is recorded with (PromptResult.Reason), and
-// internal/stream carries Retryable, HTTPStatus, Provider, Model and Code onto its own
-// PromptResult event. Supervise's providerErrored decides on HTTPStatus and Code: a
-// `cyber_policy` failure holds the issue whatever its status, and a `cost_cap` one is named as the
-// cause. Every member is modelled, read or not, so the frame survives this package whole, the way
-// every other frame does. A decode that kept only what today's reader wants would quietly drop the
-// provider, the model and the status behind a failure from anything that re-encodes it.
+// Message is the reason a failed prompt is recorded with (PromptResult.Reason), for a person to
+// read, and internal/stream carries Retryable, HTTPStatus, Provider, Model and Code onto its own
+// PromptResult event. The daemon distinguishes failures by Code, not Message:
+// CodeSessionBusy is the agent's busy answer, and supervise's providerErrored decides on
+// HTTPStatus and Code: a `cyber_policy` failure holds the issue whatever its status, and a
+// `cost_cap` one is named as the cause. Every member is modelled, read or not, so the frame
+// survives this package whole, the way every other frame does. A decode that kept only what
+// today's reader wants would quietly drop the class, the provider, the model and the status
+// behind a failure from anything that re-encodes it.
 type PromptError struct {
 	Message    string `json:"message"`
 	Provider   string `json:"provider,omitempty"`
@@ -953,6 +971,39 @@ type WorkspaceWorkResult struct {
 	Count   int      `json:"count"`
 }
 
+// StartAtBranch asks the shim to start the working copy of the workspace it runs in at Bookmark,
+// the issue's branch, for the issue's next change. Base is the branch the issue's last pull request
+// merged into, and MergedHead is the pull request's final head, not the merge or squash commit
+// GitHub writes on the base; it is required, the commit the start subtracts, without which the
+// start cannot tell that pull request's commits from work only the workspace holds (Validate,
+// workspace.StartAtBranch).
+// The daemon names the two branches, the merged head and the budget, never a command or a path: the
+// shim works in the one workspace its environment names, with the jj and the git credential its
+// role already works with.
+type StartAtBranch struct {
+	ID         string `json:"id"`
+	Bookmark   string `json:"bookmark"`
+	Base       string `json:"base"`
+	MergedHead string `json:"mergedHead"`
+	TimeoutMs  int    `json:"timeoutMs"`
+}
+
+// StartAtBranchResult answers StartAtBranch: whether the shim started a new working copy on the
+// bookmark (Moved), the working copy's commit before the request (From), the bookmark's commit the
+// working copy stands on now (At), and whether origin's base holds a commit the bookmark does not
+// (BehindBase). A refusal carries its reason and leaves the working copy where it was, though the
+// start's fetch may have moved the branch's bookmark, and a refusal after the track step leaves a
+// new local bookmark tracked at origin's commit.
+type StartAtBranchResult struct {
+	ID         string `json:"id"`
+	OK         bool   `json:"ok"`
+	Error      string `json:"error,omitempty"`
+	Moved      bool   `json:"moved"`
+	From       string `json:"from,omitempty"`
+	At         string `json:"at,omitempty"`
+	BehindBase bool   `json:"behindBase"`
+}
+
 // LauncherRestored is the report an earlier launcher sends, unasked, once it has restored a
 // released pod's saved work into the pod that replaced it, and again on each later connection
 // until one carries it. Earlier daemons saved a released pod's unpushed work and sent it to the
@@ -1052,11 +1103,17 @@ func (LauncherStop) FrameType() string                 { return TypeLauncherStop
 func (LauncherStopResult) FrameType() string           { return TypeLauncherStopResult }
 func (WorkspaceWork) FrameType() string                { return TypeWorkspaceWork }
 func (WorkspaceWorkResult) FrameType() string          { return TypeWorkspaceWorkResult }
+func (StartAtBranch) FrameType() string                { return TypeStartAtBranch }
+func (StartAtBranchResult) FrameType() string          { return TypeStartAtBranchResult }
 func (LauncherRestored) FrameType() string             { return TypeLauncherRestored }
 func (LauncherMemoryKill) FrameType() string           { return TypeLauncherMemoryKill }
 func (LauncherVolumeReport) FrameType() string         { return TypeLauncherVolumeReport }
 func (LauncherLeakCheck) FrameType() string            { return TypeLauncherLeakCheck }
 func (LauncherLeakCheckResult) FrameType() string      { return TypeLauncherLeakCheckResult }
+func (ModelTotals) FrameType() string                  { return TypeModelTotals }
+func (ModelTotalsResult) FrameType() string            { return TypeModelTotalsResult }
+func (ModelTotalsFinal) FrameType() string             { return TypeModelTotalsFinal }
+func (LegionSetModel) FrameType() string               { return TypeLegionSetModel }
 
 func (f Hello) MarshalJSON() ([]byte, error) {
 	type plain Hello
@@ -1201,6 +1258,16 @@ func (f WorkspaceWorkResult) MarshalJSON() ([]byte, error) {
 	return marshalFrame(TypeWorkspaceWorkResult, plain(f))
 }
 
+func (f StartAtBranch) MarshalJSON() ([]byte, error) {
+	type plain StartAtBranch
+	return marshalFrame(TypeStartAtBranch, plain(f))
+}
+
+func (f StartAtBranchResult) MarshalJSON() ([]byte, error) {
+	type plain StartAtBranchResult
+	return marshalFrame(TypeStartAtBranchResult, plain(f))
+}
+
 func (f LauncherRestored) MarshalJSON() ([]byte, error) {
 	type plain LauncherRestored
 	return marshalFrame(TypeLauncherRestored, plain(f))
@@ -1323,6 +1390,44 @@ func (f WorkspaceWorkResult) Validate() error {
 // commitIDShape is a commit id as jj prints one for a git repository: 40 lowercase hexadecimal
 // digits.
 var commitIDShape = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// Validate refuses a start at the branch the shim would refuse. The daemon is its only sender. An
+// empty MergedHead is malformed: without the merged pull request's final head the start cannot tell
+// that pull request's commits from work only the workspace holds (workspace.StartAtBranch,
+// leftBehindRevset).
+func (f StartAtBranch) Validate() error {
+	switch {
+	case f.ID == "":
+		return fmt.Errorf("%w: start-at-branch carries no id", ErrMalformedFrame)
+	case f.Bookmark == "" || f.Base == "":
+		return fmt.Errorf("%w: start-at-branch names no bookmark or no base", ErrMalformedFrame)
+	case f.MergedHead == "":
+		return fmt.Errorf("%w: start-at-branch names no merged head: without the merged pull request's final head the start cannot tell that pull request's commits from work only the workspace holds", ErrMalformedFrame)
+	case !commitIDShape.MatchString(f.MergedHead):
+		return fmt.Errorf("%w: start-at-branch mergedHead %q is not a commit id", ErrMalformedFrame, cutForError(f.MergedHead))
+	case f.TimeoutMs <= 0:
+		return fmt.Errorf("%w: start-at-branch timeoutMs is %d", ErrMalformedFrame, f.TimeoutMs)
+	}
+	return nil
+}
+
+// Validate refuses a start's answer the daemon could not act on: one answering no request, a
+// refusal with no reason, and a start whose commit before or after is not a commit id. The two
+// commits come from the jj of the role's workspace, and the daemon reads no other shape from it
+// (commitIDShape, runtime.StartedAt).
+func (f StartAtBranchResult) Validate() error {
+	switch {
+	case f.ID == "":
+		return fmt.Errorf("%w: start-at-branch-result carries no id", ErrMalformedFrame)
+	case !f.OK && f.Error == "":
+		return fmt.Errorf("%w: start-at-branch-result refuses without a reason", ErrMalformedFrame)
+	case f.OK && !commitIDShape.MatchString(f.From):
+		return fmt.Errorf("%w: start-at-branch-result from %q is not a commit id", ErrMalformedFrame, cutForError(f.From))
+	case f.OK && !commitIDShape.MatchString(f.At):
+		return fmt.Errorf("%w: start-at-branch-result at %q is not a commit id", ErrMalformedFrame, cutForError(f.At))
+	}
+	return nil
+}
 
 // cutForError is at most the first 64 bytes of a value a refusal names, so a refusal of a long
 // value stays one short line.
@@ -1717,6 +1822,10 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[WorkspaceWork](trimmed)
 	case TypeWorkspaceWorkResult:
 		return decodeInto[WorkspaceWorkResult](trimmed)
+	case TypeStartAtBranch:
+		return decodeInto[StartAtBranch](trimmed)
+	case TypeStartAtBranchResult:
+		return decodeInto[StartAtBranchResult](trimmed)
 	case TypeLauncherRestored:
 		return decodeInto[LauncherRestored](trimmed)
 	case TypeLauncherMemoryKill:
@@ -1727,6 +1836,14 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherLeakCheck](trimmed)
 	case TypeLauncherLeakCheckResult:
 		return decodeInto[LauncherLeakCheckResult](trimmed)
+	case TypeModelTotals:
+		return decodeInto[ModelTotals](trimmed)
+	case TypeModelTotalsResult:
+		return decodeInto[ModelTotalsResult](trimmed)
+	case TypeModelTotalsFinal:
+		return decodeInto[ModelTotalsFinal](trimmed)
+	case TypeLegionSetModel:
+		return decodeInto[LegionSetModel](trimmed)
 	default:
 		return Raw{Type: head.Type, JSON: bytes.Clone(trimmed)}, nil
 	}

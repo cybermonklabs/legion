@@ -39,13 +39,17 @@ export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Om
   /** What the shell's pending-writes indicator names this write, in the reader's words. */
   readonly label: (variables: TVariables) => string;
   /** Whether this surface shows a refusal itself (a form the reader is in front of): the
-   *  indicator then shows the write only while it is out. A function decides it per write. */
-  readonly inline?: boolean | ((variables: TVariables) => boolean);
+   *  indicator then shows the write only while it is out. A function decides it per write, from
+   *  its variables and the refusal, when Dispatch refuses it. */
+  readonly inline?: boolean | ((variables: TVariables, refusal: Error) => boolean);
   /** An upload's file, kept across a reload with the write. */
   readonly file?: (variables: TVariables) => File | undefined;
   /** Whether the write ends the person's session (a sign-out): a lapse of that session lands it
    *  rather than holding it for the next sign-in (`WriteSpec.endsWithSession`). */
   readonly endsWithSession?: boolean;
+  /** The issue the write changes where its request's path does not name it
+   *  (`WriteSpec.issue`). */
+  readonly issue?: string;
   /** The queries this write's optimistic value stands in, whose reads that start from the press
    *  wait while it is out (`holdBackReads`): until its answer or its refusal is in, its own live
    *  event says Dispatch took it (`ReadHold.endsOn`), or `SEND_DEADLINE_MS` has passed. The press's
@@ -336,6 +340,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   file,
   holds,
   inline,
+  issue,
   keyed,
   kind,
   label,
@@ -383,7 +388,9 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         detail: (detail === undefined ? null : detail(variables)) as D,
         endsWithSession,
         file: file?.(variables),
-        inline: typeof inline === "function" ? inline(variables) : inline,
+        inline:
+          typeof inline === "function" ? (refusal: Error) => inline(variables, refusal) : inline,
+        issue,
         key,
         keyed,
         kind: (kind ?? plainWrite) as WriteKind<D, K>,
@@ -512,12 +519,14 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   // A held press the shell's Retry lands (the hook's doc says what follows): it is let go, and
   // where it is the press the hook made last, its error is cleared. That is read from the press as
   // it was made (`newestMade`) and not as React last drew it, so a press made just before the
-  // landing, which React has not drawn yet, keeps its own state.
+  // landing, which React has not drawn yet, keeps its own state. The landing is known by the key
+  // the write was pressed under (`Write.pressedKey`), which the write its kind made in its place
+  // keeps though it went under a key of its own (`WriteKind.fallback`).
   const { reset } = mutation;
   useEffect(
     () =>
       writes.onOutcome((outcome) => {
-        const { key } = outcome.write;
+        const key = outcome.write.pressedKey;
         if (outcome.kind !== "landed" || !held.current.some((press) => press.key === key)) return;
         held.current = held.current.filter((press) => press.key !== key);
         if (key === newestMade.current?.key) reset();

@@ -1,5 +1,5 @@
 {
-  "version": 6,
+  "version": 12,
   "nodes": [
     { "name": "doc" },
     { "name": "paragraph" },
@@ -91,7 +91,8 @@
         },
         "invalid": {
           "kind": "string",
-          "server": true
+          "server": true,
+          "markdown": false
         },
         "copied_from": {
           "kind": "string",
@@ -100,6 +101,11 @@
         "copied_from_document": {
           "kind": "string",
           "server": true
+        },
+        "shaped": {
+          "kind": "block[]",
+          "since": 12,
+          "creatable_since": 13
         }
       }
     },
@@ -129,6 +135,22 @@
           "kind": "string",
           "since": 5,
           "creatable_since": 5
+        },
+        "parent": {
+          "kind": "block[]",
+          "since": 7,
+          "creatable_since": 8
+        },
+        "owner": {
+          "kind": "string",
+          "since": 8,
+          "creatable_since": 9
+        },
+        "merges": {
+          "kind": "enum",
+          "choices": ["true", "false"],
+          "since": 11,
+          "creatable_since": 12
         }
       },
       "since": 3,
@@ -177,6 +199,72 @@
       },
       "since": 3,
       "creatable_since": 3
+    },
+    {
+      "name": "decision",
+      "content": "block+",
+      "render": "host",
+      "attributes": {
+        "uncertainty": {
+          "kind": "enum",
+          "choices": ["low", "medium", "high"],
+          "since": 12,
+          "creatable_since": 13
+        },
+        "uncertainty_reason": {
+          "kind": "string",
+          "since": 12,
+          "creatable_since": 13
+        },
+        "shaped": {
+          "kind": "block[]",
+          "since": 12,
+          "creatable_since": 13
+        },
+        "from_ask": {
+          "kind": "ask",
+          "since": 12,
+          "creatable_since": 13
+        },
+        "replaced": {
+          "kind": "bool",
+          "default": false,
+          "since": 12,
+          "creatable_since": 13
+        },
+        "decided_by": {
+          "kind": "actor",
+          "server": true,
+          "markdown": false,
+          "since": 12,
+          "creatable_since": 13
+        },
+        "kept_by": {
+          "kind": "actor",
+          "server": true,
+          "markdown": false,
+          "since": 12,
+          "creatable_since": 13
+        },
+        "kept_text_sum": {
+          "kind": "string",
+          "server": true,
+          "markdown": false,
+          "since": 12,
+          "creatable_since": 13
+        }
+      },
+      "since": 12,
+      "creatable_since": 13
+    },
+    {
+      "name": "reading",
+      "content": "paragraph+",
+      "render": "host",
+      "attributes": {},
+      "parents": ["decision", "ask"],
+      "since": 12,
+      "creatable_since": 13
     }
   ]
 }

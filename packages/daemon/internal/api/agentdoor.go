@@ -12,7 +12,7 @@ import (
 // ClaimRequest is what every action of the agent door names (agentDoor): the agent on Role of
 // Issue, under the caller's controller grant. Role is a workflow role or `architect`; the
 // project controller is no role here, so the controller's own agent cannot be named at all
-// (claim.IsRole, whose six roles the controller is not one of). The six actions take the same
+// (claim.IsBuiltin, whose six roles the controller is not one of). The six actions take the same
 // three members, so they take one type.
 type ClaimRequest struct {
 	GrantID string `json:"grantId"`
@@ -71,6 +71,10 @@ type ClaimRequest struct {
 // recoveries in the paths they share with the operator's door (freshSession, compact). No agent
 // action undoes the pause, which the project's resume alone lifts. The stop and the suspension
 // start nothing and are let through, as the operator's are.
+//
+// startsTheAgent is whether the action's event starts the agent's session, the resume's alone:
+// its answer is given once the start is under way, never once it ended (agentEventAction,
+// startUnderWay, dispatch://INFRA-5649 R4), as the operator's resume is answered.
 type agentAction struct {
 	name                 string
 	invalidRole          string
@@ -78,6 +82,7 @@ type agentAction struct {
 	did                  string
 	refusesATurn         bool
 	controllerPassesHold bool
+	startsTheAgent       bool
 	cutsTheTurn          string
 	reaches              string
 	liveStates           string
@@ -134,7 +139,7 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 		return claimTarget{}, false
 	}
 	role := claim.Role(req.Role)
-	if !claim.IsRole(role) {
+	if !claim.IsBuiltin(role) {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ROLE", fmt.Sprintf(
 			"role must be one of %s; the project's controller is none of them, and %s",
 			roleList(), op.invalidRole))
@@ -169,7 +174,8 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 	return claimTarget{machine: m, token: token, issue: req.Issue, role: role, by: by}, true
 }
 
-// roleList names the roles a claim can be on, in claim.Roles' order.
+// roleList names Legion's six roles, in claim.Roles' order: the roles this door and the operator's
+// spawn route take (claim.IsBuiltin).
 func roleList() string {
 	names := make([]string, 0, len(claim.Roles))
 	for _, role := range claim.Roles {

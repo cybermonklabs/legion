@@ -11,14 +11,23 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { BrowserRouter, MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { StrictMode } from "react";
+import {
+  BrowserRouter,
+  MemoryRouter,
+  type NavigateFunction,
+  useLocation,
+  useNavigate,
+  useNavigationType,
+} from "react-router-dom";
 import { BeforeEffectsOfRead, stepBeforeEffects } from "../../__tests__/before-effects";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
 import { recordedEditors, writeAtEnd } from "../../__tests__/recorded-editors";
 import {
   answerPriorityPatches,
+  namesStored,
   PRIORITY_DESCRIPTION_CHANGED,
   PRIORITY_TITLE_CHANGED,
 } from "../../__tests__/send-answers";
@@ -26,10 +35,12 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, priorityPatchRequest } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
 import type { DisplayTree, IssueSummary, Priorities, Priority, PriorityRow } from "../../api/types";
+import { CONTROL, controlIn } from "../../components/control-names";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { DocumentRuntime } from "../doc/runtime";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
+import { appKeymap } from "../shell/keymap";
 import { writesOf } from "../writes/write-store";
 import { SAVE_AFTER_MS } from "./InPlaceField";
 import { PrioritiesPage } from "./PrioritiesPage";
@@ -85,6 +96,8 @@ function issue(
     title: `Work ${key}`,
     status: "in_progress",
     priority: null,
+    priority_from: null,
+    resolved_priority: null,
     rank: key,
     labels: [],
     parent: null,
@@ -163,11 +176,19 @@ function Address() {
   );
 }
 
+/** Holds the router's `navigate` as the page's tree last drew it, so a test changes the address
+ *  with no control of the page: as the browser's Back and Forward do. */
+function Steer({ held }: { held: { navigate?: NavigateFunction } }) {
+  held.navigate = useNavigate();
+  return null;
+}
+
 /** The page as a signed-in person sees it, with the reads it makes answered from `answer`; a
  *  reader who is not a person, and so may not write a priority, where `writer` is false; at the
  *  address `at`; each table's box `box` px wide where a test names a width, which the unit DOM
- *  otherwise measures as none, a phone's; and in the window's own history where `history` is
- *  `window`, so a test reads how many entries it holds, rather than in one of the router's own. */
+ *  otherwise measures as none, a phone's; in the window's own history where `history` is
+ *  `window`, so a test reads how many entries it holds, rather than in one of the router's own;
+ *  and under React's StrictMode where `strict` is true, as the app is drawn (`main.tsx`). */
 function page(
   answer: Priorities,
   issues: IssueSummary[] = [],
@@ -176,7 +197,8 @@ function page(
     at = "/priorities",
     box,
     history = "memory",
-  }: { at?: string; box?: number; history?: "memory" | "window" } = {}
+    strict = false,
+  }: { at?: string; box?: number; history?: "memory" | "window"; strict?: boolean } = {}
 ) {
   const priorities = spyOn(api, "listPriorities").mockResolvedValue(answer);
   const listing = spyOn(api, "listIssues").mockImplementation(answerListing(issues));
@@ -218,24 +240,29 @@ function page(
   // What runs in the commit the next read the page takes draws, before the page's effects: after
   // the page's render of it, before the page's effects take it in (`beforeEffects`).
   const { beforeEffects, step } = stepBeforeEffects();
+  const steering: { navigate?: NavigateFunction } = {};
   const tree = (
     <QueryClientProvider client={client}>
       <DocumentRuntime.Provider value={editors.runtime}>
         <KeymapProvider>
           <PrioritiesPage />
           <Address />
+          <Steer held={steering} />
           <BeforeEffectsOfRead read={prioritiesQuery()} step={step} />
         </KeymapProvider>
       </DocumentRuntime.Provider>
     </QueryClientProvider>
   );
   if (history === "window") window.history.replaceState(null, "", at);
-  const routed = () =>
-    history === "window" ? (
-      <BrowserRouter>{tree}</BrowserRouter>
-    ) : (
-      <MemoryRouter initialEntries={[at]}>{tree}</MemoryRouter>
-    );
+  const routed = () => {
+    const router =
+      history === "window" ? (
+        <BrowserRouter>{tree}</BrowserRouter>
+      ) : (
+        <MemoryRouter initialEntries={[at]}>{tree}</MemoryRouter>
+      );
+    return strict ? <StrictMode>{router}</StrictMode> : router;
+  };
   let view = render(routed());
   restores.push(() => {
     view.unmount();
@@ -264,11 +291,25 @@ function page(
     view.unmount();
     view = render(routed());
   };
+  /** Moves the page to address `to` through the router, as the browser's Back and Forward do: no
+   *  click and no key of the reader's on the page. */
+  const go = (to: string) =>
+    act(() => {
+      steering.navigate?.(to);
+    });
+  /** Moves the page one entry back in the router's history, as the browser's Back does: no click
+   *  and no key of the reader's on the page. */
+  const back = () =>
+    act(() => {
+      steering.navigate?.(-1);
+    });
   return {
+    back,
     beforeEffects,
     client,
     create,
     editors,
+    go,
     listing,
     patch,
     priorities,
@@ -680,6 +721,439 @@ test("with no priority the page says so, and offers a writer the way to add the 
   expect(create.mock.calls[0]?.[0]).toEqual({ title: "First" });
 });
 
+const EMPTY_SAID = "No priority has been written yet.";
+const EMPTY = body({ empty: EMPTY_SAID });
+
+/** Dispatch's refusal of a new priority whose id a priority already carries. */
+const refusedAsExisting = () =>
+  new ApiError(409, { code: "PRIORITY_EXISTS", error: "A priority first exists." });
+
+/** The New priority the empty state draws. */
+function emptyNewPriority(): HTMLElement {
+  return within(screen.getByRole("region", { name: "Priorities empty state" })).getByRole(
+    "button",
+    { name: "New priority" }
+  );
+}
+
+/** The New priority the priorities table's control row draws. */
+function tableNewPriority(): HTMLElement {
+  const row = controlIn(screen.getByRole("region", { name: "Priorities" }), CONTROL.controlRow);
+  if (row === null) throw new Error("the priorities table draws no control row");
+  return within(row).getByRole("button", { name: "New priority" });
+}
+
+/** The reader's Add of `title` from the empty page: a click on its New priority, the title
+ *  typed, and Enter in the title box. */
+async function addFromEmptyPage(user: UserEvent, title: string): Promise<void> {
+  await user.click(emptyNewPriority());
+  await user.type(
+    screen.getByRole("textbox", { name: "Title of the new priority" }),
+    `${title}{Enter}`
+  );
+}
+
+/** What of `page()` a step of these cases reads: the app's client, and the stand-in for the read
+ *  of the priorities. */
+interface PageReads {
+  readonly client: QueryClient;
+  readonly priorities: { mockResolvedValue(answer: Priorities): unknown };
+}
+
+/** Another person's first priority, "Theirs", reaching the page: the page reads the priorities
+ *  again, as a live update makes it, and the read answers it. */
+async function firstWrittenElsewhere({ client, priorities }: PageReads): Promise<void> {
+  priorities.mockResolvedValue(body({ priorities: [priority("theirs", { title: "Theirs" })] }));
+  await act(() => client.invalidateQueries({ queryKey: prioritiesQuery().queryKey }));
+  await screen.findByRole("row", { name: "#1 Theirs" });
+}
+
+/** Lands `held`, the held create of the first priority, "First": the server holds it from then,
+ *  so the read after the landing answers it and the table lists it. */
+async function landFirst(
+  { priorities }: Pick<PageReads, "priorities">,
+  held: { resolve(created: Priority): void }
+): Promise<void> {
+  priorities.mockResolvedValue(body({ priorities: [priority("first", { title: "First" })] }));
+  await act(async () => held.resolve(saved("first")));
+  await screen.findByRole("row", { name: "#1 First" });
+}
+
+// Rule case 4. Add priority lands the focus on the empty state's New priority, and the read that
+// brings the first priority takes that state away with the button as the table takes its place.
+// The page then hands the focus to the New priority the table's control row draws, since a share
+// is owed and the empty state held the focus as it went (`owedLandings`, `emptyHeldFocus`); left
+// alone, the focus fell to the page's body with the button.
+test("the first priority added from the empty page leaves the keyboard focus on the table's New priority", async () => {
+  const user = userEvent.setup();
+  const { create, priorities } = page(body({ empty: "No priority has been written yet." }));
+  // The server holds the priority once its create lands, so the read after it answers it.
+  create.mockImplementation(async () => {
+    priorities.mockResolvedValue(body({ priorities: [priority("first", { title: "First" })] }));
+    return saved("first");
+  });
+  await screen.findByText("No priority has been written yet.");
+  await user.click(screen.getByRole("button", { name: "New priority" }));
+  await user.type(
+    screen.getByRole("textbox", { name: "Title of the new priority" }),
+    "First{Enter}"
+  );
+  await screen.findByRole("row", { name: "#1 First" });
+  expect(screen.queryByText("No priority has been written yet.")).toBeNull();
+  const row = controlIn(screen.getByRole("region", { name: "Priorities" }), CONTROL.controlRow);
+  if (row === null) throw new Error("the priorities table draws no control row");
+  expect(document.activeElement).toBe(within(row).getByRole("button", { name: "New priority" }));
+});
+
+// Rule cases 5 and 7. Dispatch's refusal of the first priority keeps the empty state, so the
+// focus stays on its New priority, where Add priority landed it, once the read after the refusal
+// has answered none. The refusal takes that press's share back, so another person's first
+// priority, read then, takes the empty state away with the focus and lands it nowhere: it falls
+// to the body and stays there, though the empty state held it as it went.
+test("a first priority Dispatch refuses leaves the empty page and the keyboard focus on its New priority, and another person's first priority then moves no focus", async () => {
+  const user = userEvent.setup();
+  const view = page(EMPTY);
+  const { client, create } = view;
+  create.mockRejectedValue(refusedAsExisting());
+  await screen.findByText(EMPTY_SAID);
+  const opener = screen.getByRole("button", { name: "New priority" });
+  await user.click(opener);
+  await user.type(
+    screen.getByRole("textbox", { name: "Title of the new priority" }),
+    "First{Enter}"
+  );
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+  await waitFor(() =>
+    expect(client.getQueryState(prioritiesQuery().queryKey)?.dataUpdateCount).toBe(2)
+  );
+  expect(screen.getByText(EMPTY_SAID)).toBeDefined();
+  expect(screen.queryByRole("table", { name: "Priorities table" })).toBeNull();
+  expect(document.activeElement).toBe(opener);
+
+  await firstWrittenElsewhere(view);
+  expect(document.activeElement).toBe(document.body);
+});
+
+// Rule case 6, path 1, with case 9. The empty state's going to another tab ends every share and
+// counts the end (`landingDrops`), so the refusal of the Add that comes after it takes nothing
+// back, though that press's own promise settles whether or not the empty state is drawn. Taken
+// back a second time, the count went below zero, and a first priority another person wrote
+// later, read once the reader was back on the empty state, moved the focus to the table's New
+// priority.
+test("a refused Add's share ends though the empty state went before the refusal came, so another person's first priority then moves no focus", async () => {
+  const user = userEvent.setup();
+  const view = page(EMPTY);
+  const { create, go, priorities } = view;
+  const held = Promise.withResolvers<Priority>();
+  create.mockImplementationOnce(() => held.promise);
+  await screen.findByText(EMPTY_SAID);
+  await addFromEmptyPage(user, "First");
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+  // The reader opens another tab by the address, with no click and no key on the page: the order
+  // tab's panel draws nothing then, so the empty state goes with its New priority.
+  await go("/priorities?tab=none");
+  await screen.findByRole("region", { name: "Active under no priority" });
+  expect(screen.queryByText(EMPTY_SAID)).toBeNull();
+  const reads = priorities.mock.calls.length;
+  await act(async () => held.reject(refusedAsExisting()));
+  // The read after the refusal, which answers no priority still.
+  await waitFor(() => expect(priorities.mock.calls.length).toBeGreaterThan(reads));
+  await go("/priorities");
+  await screen.findByText(EMPTY_SAID);
+  // A Shift+Tab from the body reaches the empty state's New priority, the page's last control,
+  // so the empty state holds the focus as another person's first priority takes it away.
+  await user.tab({ shift: true });
+  expect(document.activeElement).toBe(emptyNewPriority());
+
+  await firstWrittenElsewhere(view);
+  expect(document.activeElement).toBe(document.body);
+});
+
+// Rule case 6, path 2. A second Add from the empty state's New priority while the first is out
+// owes a landing of its own; Dispatch's refusal of it takes back its own share alone, so the
+// first Add's landing still follows the read that brings the first priority.
+test("a refusal of a later Add leaves the landing an earlier Add still owes, so the first priority's read puts the focus on the table's New priority", async () => {
+  const user = userEvent.setup();
+  const view = page(EMPTY);
+  const { client, create } = view;
+  const first = Promise.withResolvers<Priority>();
+  create
+    .mockImplementationOnce(() => first.promise)
+    .mockImplementationOnce(() => Promise.reject(refusedAsExisting()));
+  await screen.findByText(EMPTY_SAID);
+  await addFromEmptyPage(user, "First");
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+  await addFromEmptyPage(user, "Second");
+  await waitFor(() =>
+    expect(writesOf(client).rows()).toContainEqual(
+      expect.objectContaining({ detail: "Second", status: "refused" })
+    )
+  );
+  expect(document.activeElement).toBe(emptyNewPriority());
+
+  await landFirst(view, first);
+  expect(document.activeElement).toBe(tableNewPriority());
+});
+
+// Rule case 6, an earlier Add refused while a later one is out. Each press's own promise settles
+// for that press, the newest or not (`NewPriority`'s `onAdd`), so the first Add's refusal takes
+// back its own share while the second Add is still out, and the second's refusal takes back the
+// other: no share is owed then, and another person's first priority moves no focus. A `mutate`'s
+// own callbacks run for the newest press alone, so the first Add's refusal took nothing back,
+// one share stayed owed, and that priority's read moved the focus to the table's New priority.
+test("a refusal of an earlier Add takes back its own share while a later Add is still out, so a refusal of both leaves nothing owed and another person's first priority moves no focus", async () => {
+  const user = userEvent.setup();
+  const view = page(EMPTY);
+  const { client, create } = view;
+  const first = Promise.withResolvers<Priority>();
+  const second = Promise.withResolvers<Priority>();
+  create.mockImplementationOnce(() => first.promise).mockImplementationOnce(() => second.promise);
+  await screen.findByText(EMPTY_SAID);
+  await addFromEmptyPage(user, "First");
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+  await addFromEmptyPage(user, "Second");
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
+  expect(document.activeElement).toBe(emptyNewPriority());
+  await act(async () => first.reject(refusedAsExisting()));
+  await act(async () => second.reject(refusedAsExisting()));
+  await waitFor(() =>
+    expect(writesOf(client).rows()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ detail: "First", status: "refused" }),
+        expect.objectContaining({ detail: "Second", status: "refused" }),
+      ])
+    )
+  );
+  expect(document.activeElement).toBe(emptyNewPriority());
+
+  await firstWrittenElsewhere(view);
+  expect(document.activeElement).toBe(document.body);
+});
+
+// Rule case 7. With no Add of the reader's owed, the read of a first priority another person
+// wrote takes the empty state away and moves no focus, though the empty state's New priority
+// held it as the state went: the focus falls to the body and stays there.
+test("with no Add of the reader's owed, another person's first priority moves no focus", async () => {
+  const user = userEvent.setup();
+  const view = page(EMPTY);
+  await screen.findByText(EMPTY_SAID);
+  // A Shift+Tab from the body reaches the empty state's New priority, the page's last control.
+  await user.tab({ shift: true });
+  expect(document.activeElement).toBe(emptyNewPriority());
+
+  await firstWrittenElsewhere(view);
+  expect(document.activeElement).toBe(document.body);
+});
+
+// Rule case 8. The reader's own act while an Add is out, a click, a Tab or a Shift+Tab, keeps the
+// reader's place, and no landing follows it, where that place stays on the page. Where the
+// reader's place is inside the empty state that the table takes away, the focus goes to the
+// table's New priority: case 4's rows hold that for the state's New priority, and the case after
+// these for its form. A click on a blank spot puts the focus on the body, and so does a Tab from
+// the empty state's New priority, the page's last control, which takes it off the page: the empty
+// state held no focus as it went (`emptyHeldFocus`). A Shift+Tab puts it on the chosen tab, which
+// stays on the page.
+test.each([
+  ["a click on a blank spot", (user: UserEvent) => user.click(screen.getByText(EMPTY_SAID)), false],
+  [
+    "a Tab off the page from the empty state's New priority",
+    (user: UserEvent) => user.tab(),
+    false,
+  ],
+  ["a Shift+Tab to the chosen tab", (user: UserEvent) => user.tab({ shift: true }), true],
+] as const)(
+  "%s, the reader's own act while an Add is out, keeps the focus where it put it once the priority is read",
+  async (_act, move, onTab) => {
+    const user = userEvent.setup();
+    const view = page(EMPTY);
+    const held = Promise.withResolvers<Priority>();
+    view.create.mockImplementationOnce(() => held.promise);
+    await screen.findByText(EMPTY_SAID);
+    await addFromEmptyPage(user, "First");
+    await waitFor(() => expect(view.create).toHaveBeenCalledTimes(1));
+    expect(document.activeElement).toBe(emptyNewPriority());
+    await move(user);
+    const place = document.activeElement;
+    expect(place).toBe(onTab ? screen.getByRole("tab", { name: "Priorities 0" }) : document.body);
+
+    await landFirst(view, held);
+    expect(document.activeElement).toBe(place);
+  }
+);
+
+// Rule case 8, the reader's place in the empty state's form. While an Add is out, the reader opens
+// the empty state's form again with its New priority and types in its title box, so the form holds
+// the focus as the read that brings the priority takes the state away (`NewPriority`'s `onGone`),
+// and the focus goes to the table's New priority, as in case 4. Read off the button alone, the
+// empty state held no focus as it went, and the focus fell to the body with the form.
+test("a title typed in the empty state's form, opened again while an Add is out, leaves the focus on the table's New priority once the priority is read", async () => {
+  const user = userEvent.setup();
+  const view = page(EMPTY);
+  const held = Promise.withResolvers<Priority>();
+  view.create.mockImplementationOnce(() => held.promise);
+  await screen.findByText(EMPTY_SAID);
+  await addFromEmptyPage(user, "First");
+  await waitFor(() => expect(view.create).toHaveBeenCalledTimes(1));
+  await user.click(emptyNewPriority());
+  const title = screen.getByRole("textbox", { name: "Title of the new priority" });
+  await user.type(title, "Sec");
+  expect(document.activeElement).toBe(title);
+
+  await landFirst(view, held);
+  expect(document.activeElement).toBe(tableNewPriority());
+});
+
+// Rule case 8, the reader's act between the commit that takes the empty state away and the
+// page's effects of it. A browser may run those effects in a task after the commit, so a click
+// or a key of the reader's can come between the two: the empty state held the focus as it went,
+// and the reader's act put it on the chosen tab, a control that stays on the page, where it
+// stays (`focusLost`).
+test("a reader's act between the commit that takes the empty state away and the page's effects keeps the focus where it put it", async () => {
+  const user = userEvent.setup();
+  const view = page(EMPTY);
+  const held = Promise.withResolvers<Priority>();
+  view.create.mockImplementationOnce(() => held.promise);
+  await screen.findByText(EMPTY_SAID);
+  await addFromEmptyPage(user, "First");
+  await waitFor(() => expect(view.create).toHaveBeenCalledTimes(1));
+  expect(document.activeElement).toBe(emptyNewPriority());
+  // In the commit that draws the table, once the empty state went with the focus on its New
+  // priority, the reader's act puts the focus on the chosen tab.
+  view.beforeEffects(() => screen.getByRole("tab", { name: "Priorities 1" }).focus());
+
+  await landFirst(view, held);
+  expect(document.activeElement).toBe(screen.getByRole("tab", { name: "Priorities 1" }));
+});
+
+// Rule case 9. The empty state's going for any reason other than the read that brings a priority
+// ends every share owed: a reload, Back or Forward, a tab of the page, or a Retry on the read's
+// error screen. A reload, or Back off the page, takes the page away with its plan, and the page
+// drawn again owes no landing: the read that brings the priority then moves no focus, though the
+// empty state held it as it went.
+test("a page drawn again while an Add is out owes no landing, so the priority's read moves no focus", async () => {
+  const user = userEvent.setup();
+  const view = page(EMPTY);
+  const held = Promise.withResolvers<Priority>();
+  view.create.mockImplementationOnce(() => held.promise);
+  await screen.findByText(EMPTY_SAID);
+  await addFromEmptyPage(user, "First");
+  await waitFor(() => expect(view.create).toHaveBeenCalledTimes(1));
+  view.redraw();
+  await screen.findByText(EMPTY_SAID);
+  // A Shift+Tab from the body reaches the empty state's New priority, the page's last control.
+  await user.tab({ shift: true });
+  expect(document.activeElement).toBe(emptyNewPriority());
+
+  await landFirst(view, held);
+  expect(document.activeElement).toBe(document.body);
+});
+
+// Rule case 9, by Back between the page's tabs. A tab chosen adds an entry to the history, and
+// Back to the order tab takes it off, while the page stays drawn with its plan: the empty
+// state's going to the other tab ends every share, so the read that brings the priority then
+// moves no focus, though the empty state drawn again by Back held it as it went.
+test("a Back between the page's tabs while an Add is out owes no landing, so the priority's read moves no focus", async () => {
+  const user = userEvent.setup();
+  const view = page(EMPTY);
+  const held = Promise.withResolvers<Priority>();
+  view.create.mockImplementationOnce(() => held.promise);
+  await screen.findByText(EMPTY_SAID);
+  await addFromEmptyPage(user, "First");
+  await waitFor(() => expect(view.create).toHaveBeenCalledTimes(1));
+  await user.click(screen.getByRole("tab", { name: "Active under no priority 0" }));
+  await screen.findByRole("region", { name: "Active under no priority" });
+  await view.back();
+  await screen.findByText(EMPTY_SAID);
+  expect(screen.getByTestId("address").textContent).toBe("POP /priorities");
+  // A click on a blank spot puts the focus on the body, and a Shift+Tab from there reaches the
+  // empty state's New priority, the page's last control.
+  await user.click(screen.getByText(EMPTY_SAID));
+  await user.tab({ shift: true });
+  expect(document.activeElement).toBe(emptyNewPriority());
+
+  await landFirst(view, held);
+  expect(document.activeElement).toBe(document.body);
+});
+
+// Rule case 9, by Retry on the read's error screen. A read of the priorities that fails draws
+// the error screen in the page's place, and the empty state's going then ends every share: the
+// read the reader's Retry makes, which answers the reader's priority before its write has
+// answered, then moves no focus, though the empty state held it as it went, and the focus falls
+// to the body with Retry.
+test("a Retry on the read's error screen while an Add is out owes no landing, so the priority it reads moves no focus", async () => {
+  const user = userEvent.setup();
+  const view = page(EMPTY);
+  const { client, priorities } = view;
+  const held = Promise.withResolvers<Priority>();
+  view.create.mockImplementationOnce(() => held.promise);
+  await screen.findByText(EMPTY_SAID);
+  await addFromEmptyPage(user, "First");
+  await waitFor(() => expect(view.create).toHaveBeenCalledTimes(1));
+  expect(document.activeElement).toBe(emptyNewPriority());
+  priorities.mockRejectedValue(new Error("The priorities could not be read."));
+  await act(() => client.invalidateQueries({ queryKey: prioritiesQuery().queryKey }));
+  await screen.findByText("Could not load the priorities.");
+  expect(screen.queryByText(EMPTY_SAID)).toBeNull();
+  // The server holds the reader's priority, whose write has not answered yet.
+  priorities.mockResolvedValue(body({ priorities: [priority("first", { title: "First" })] }));
+  await user.click(screen.getByRole("button", { name: "Retry" }));
+  await screen.findByRole("row", { name: "#1 First" });
+
+  await landFirst(view, held);
+  expect(document.activeElement).toBe(document.body);
+});
+
+// Rule cases 4 and 6, a share the read that brings a priority ended. Another person's first
+// priority, read while the reader's Add is out, ends that Add's share, and counts the end
+// (`landingDrops`); the Add's refusal after it takes back nothing. Taken back a second time, the
+// count went below zero, so the reader's next first Add from the empty state, once that priority
+// was deleted, owed no landing, and its read left the focus on the body.
+test("an Add refused after another person's first priority ended its share takes nothing from the next first Add, whose read puts the focus on the table's New priority", async () => {
+  const user = userEvent.setup();
+  const view = page(EMPTY);
+  const { client, create, priorities } = view;
+  const held = Promise.withResolvers<Priority>();
+  create
+    .mockImplementationOnce(() => held.promise)
+    .mockImplementationOnce(async () => {
+      priorities.mockResolvedValue(body({ priorities: [priority("second", { title: "Second" })] }));
+      return saved("second");
+    });
+  await screen.findByText(EMPTY_SAID);
+  await addFromEmptyPage(user, "First");
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+  await firstWrittenElsewhere(view);
+  const reads = priorities.mock.calls.length;
+  await act(async () => held.reject(refusedAsExisting()));
+  // The read after the refusal, which answers the other person's priority still.
+  await waitFor(() => expect(priorities.mock.calls.length).toBeGreaterThan(reads));
+  // That priority is deleted, and the empty state is drawn again.
+  priorities.mockResolvedValue(EMPTY);
+  await act(() => client.invalidateQueries({ queryKey: prioritiesQuery().queryKey }));
+  await screen.findByText(EMPTY_SAID);
+
+  await addFromEmptyPage(user, "Second");
+  await screen.findByRole("row", { name: "#1 Second" });
+  expect(document.activeElement).toBe(tableNewPriority());
+});
+
+// Rule case 4 under React's StrictMode, as the app is drawn (`main.tsx`). In development
+// StrictMode runs the empty state's cleanup once more as the state is first drawn, so its New
+// priority reports a going then (`onGone`), which ends every share: none is owed yet, so the
+// first Add's share is still owed as its read takes the state away, and the focus lands.
+test("under StrictMode the first priority added from the empty page leaves the keyboard focus on the table's New priority", async () => {
+  const user = userEvent.setup();
+  const view = page(EMPTY, [], true, { strict: true });
+  const held = Promise.withResolvers<Priority>();
+  view.create.mockImplementationOnce(() => held.promise);
+  await screen.findByText(EMPTY_SAID);
+  await addFromEmptyPage(user, "First");
+  await waitFor(() => expect(view.create).toHaveBeenCalledTimes(1));
+
+  await landFirst(view, held);
+  expect(document.activeElement).toBe(tableNewPriority());
+});
+
 test("with no priority a reader who may not write one is shown only the sentence", async () => {
   page(body({ empty: "No priority has been written yet." }), [], false);
   expect(await screen.findByText("No priority has been written yet.")).toBeDefined();
@@ -992,6 +1466,118 @@ test("the New priority title holds no more than an issue title may, so no longer
   expect(create.mock.calls[0]?.[0]).toEqual({ title: "t".repeat(ISSUE_TITLE_MAX) });
 });
 
+// Rule case 1. Cancel closes the New priority form and puts the focus back on New priority, the
+// button that opened it, in the table's control row at both a desktop's and a phone's width of
+// the table's box, and on the empty page. Left to the control row's hand-off (`ControlRow`), the
+// focus Cancel held went where that rule found a control at the window's width: the page's body,
+// New priority or Columns.
+test.each([
+  ["the table's control row at 1280 px", FIFTEEN, DESKTOP_BOX],
+  ["the table's control row at 390 px", FIFTEEN, PHONE_BOX],
+  ["the empty page", EMPTY, undefined],
+] as const)(
+  "Cancel in %s closes the New priority form and puts the focus back on New priority",
+  async (_where, answer, box) => {
+    const user = userEvent.setup();
+    page(answer, [], true, { box });
+    await screen.findByRole("region", {
+      name: answer === EMPTY ? "Priorities empty state" : "Priorities",
+    });
+    const opener = await screen.findByRole("button", { name: "New priority" });
+    await user.click(opener);
+    const form = screen.getByRole("form", { name: "New priority" });
+    await user.click(within(form).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("form", { name: "New priority" })).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  }
+);
+
+// Rule case 2. Add priority, the form's submit, pressed by Enter in the title box, by a click or
+// by Space, closes the form, sends the title and puts the focus back on New priority, as Cancel
+// does, once the write is taken. Left to the control row's hand-off (`ControlRow`), the focus the
+// title box held fell to the page's body here, and in Chromium it missed New priority at 390 and
+// 600 px.
+test.each([
+  ["Enter in the title box", async (user: UserEvent) => user.keyboard("{Enter}")],
+  [
+    "a click on Add priority",
+    async (user: UserEvent) => user.click(screen.getByRole("button", { name: "Add priority" })),
+  ],
+  [
+    "Space on Add priority",
+    async (user: UserEvent) => {
+      await user.tab();
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Add priority" }));
+      await user.keyboard(" ");
+    },
+  ],
+] as const)(
+  "Add priority by %s closes the New priority form, sends its title and puts the focus back on New priority",
+  async (_way, press) => {
+    const user = userEvent.setup();
+    const { client, create } = page(FIFTEEN);
+    await screen.findByRole("row", { name: "#1 Legion works reliably first" });
+    const opener = screen.getByRole("button", { name: "New priority" });
+    await user.click(opener);
+    const form = screen.getByRole("form", { name: "New priority" });
+    await user.type(
+      within(form).getByRole("textbox", { name: "Title of the new priority" }),
+      "Spend ruthlessly"
+    );
+    await press(user);
+    expect(screen.queryByRole("form", { name: "New priority" })).toBeNull();
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    expect(create.mock.calls[0]?.[0]).toEqual({ title: "Spend ruthlessly" });
+    // The write is taken, and the read after it has answered.
+    await waitFor(() =>
+      expect(client.getQueryState(prioritiesQuery().queryKey)?.dataUpdateCount).toBe(2)
+    );
+    expect(document.activeElement).toBe(opener);
+  }
+);
+
+// Rule case 3. A title of blanks alone sends nothing: Add priority is disabled, and Enter in the
+// title box leaves the form open and the focus in the box.
+test("a blank title keeps the New priority form open and the focus in its title box", async () => {
+  const user = userEvent.setup();
+  const { create } = page(FIFTEEN);
+  await screen.findByRole("row", { name: "#1 Legion works reliably first" });
+  await user.click(screen.getByRole("button", { name: "New priority" }));
+  const form = screen.getByRole("form", { name: "New priority" });
+  const title = within(form).getByRole("textbox", { name: "Title of the new priority" });
+  await user.type(title, "   {Enter}");
+  expect(screen.getByRole("form", { name: "New priority" })).toBe(form);
+  expect(document.activeElement).toBe(title);
+  expect(
+    (within(form).getByRole("button", { name: "Add priority" }) as HTMLButtonElement).disabled
+  ).toBe(true);
+  expect(create).not.toHaveBeenCalled();
+});
+
+// Rule case 5, in the control row. Dispatch's refusal of a priority added there moves the focus
+// no further: it stays on the row's New priority, where Add priority landed it, once the read
+// after the refusal has answered.
+test("an Add Dispatch refuses in the control row keeps the keyboard focus on its New priority", async () => {
+  const user = userEvent.setup();
+  const { client, create } = page(FIFTEEN);
+  create.mockRejectedValue(refusedAsExisting());
+  await screen.findByRole("row", { name: "#1 Legion works reliably first" });
+  const opener = screen.getByRole("button", { name: "New priority" });
+  await user.click(opener);
+  await user.type(
+    screen.getByRole("textbox", { name: "Title of the new priority" }),
+    "Spend ruthlessly{Enter}"
+  );
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+  await waitFor(() =>
+    expect(client.getQueryState(prioritiesQuery().queryKey)?.dataUpdateCount).toBe(2)
+  );
+  expect(writesOf(client).rows()).toContainEqual(
+    expect.objectContaining({ detail: "Spend ruthlessly", status: "refused" })
+  );
+  expect(document.activeElement).toBe(opener);
+});
+
 test("a title is a link to the priority's own page, where it is renamed, and no field", async () => {
   page(FIFTEEN);
   const row = await screen.findByRole("row", { name: "#2 Linkage closure eval" });
@@ -1080,12 +1666,13 @@ test("the reader's description kept beside a row outlives the row leaving the ta
 });
 
 // A row's description written on, each write made on the one before: "A", then "AB" and "ABC".
-// Dispatch answers no attempt of "A", and the reader stops it; the others waited behind it and
-// name a text it never took, so each is refused 409 and kept beside the row. A search then takes
-// the row off the table, so its texts stand above it, where no editor knows the writes they came
-// from. Using the newest is made on what its write was made on, and so on through the texts the
-// click lets go, down to "A", which the page holds for them: its landing lets "A" go, and the
-// Retry of "A" sends nothing.
+// Dispatch answers no attempt of "A", and the reader stops it, as another person's description
+// takes its place: the others waited behind it, and each, naming the texts of hers it may go over,
+// is refused 409 for that description and kept beside the row. A search then takes the row off
+// the table, so its texts stand above it, where no editor knows the writes they came from. Using
+// the newest is made on what its write was made on, and so on through the texts the click lets
+// go, down to "A", which the page holds for them: it goes over the other person's description and
+// over "A", whose end is unknown, its landing lets "A" go, and the Retry of "A" sends nothing.
 test("Use my text of a row's description above the table, the row not drawn, is made on the stopped write its texts were made on, which its landing lets go", async () => {
   const user = userEvent.setup();
   const { client, editors, patch, priorities } = page(FIFTEEN);
@@ -1094,7 +1681,7 @@ test("Use my text of a row's description above the table, the row not drawn, is 
     if (input.description === "A\n") {
       throw new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" });
     }
-    if (input.expected?.description !== stored) throw PRIORITY_DESCRIPTION_CHANGED;
+    if (!namesStored(input.expected?.description, stored)) throw PRIORITY_DESCRIPTION_CHANGED;
     stored = input.description ?? stored;
     return { ...saved(id), description: stored };
   });
@@ -1113,6 +1700,7 @@ test("Use my text of a row's description above the table, the row not drawn, is 
       writeAtEnd(handle, end);
       act(() => handle.view.dom.blur());
     }
+    stored = "Their description.\n";
     await stopTheLateWrite(client);
   });
   const writes = writesOf(client);
@@ -1132,7 +1720,7 @@ test("Use my text of a row's description above the table, the row not drawn, is 
   await waitFor(() =>
     expect(patch.mock.calls.at(-1)?.slice(0, 2)).toEqual([
       "linkage-closure",
-      { description: "ABC\n", expected: { description: "" } },
+      { description: "ABC\n", expected: { description: ["Their description.\n", "A\n"] } },
     ])
   );
   await waitFor(() => expect(sessionStorage.getItem(`dispatch.write:${stopped?.key}`)).toBeNull());
@@ -1326,7 +1914,7 @@ test("the keyboard moves a priority one place, as the drag does", async () => {
   ]);
 });
 
-test("j, k, x and Enter act on the priorities, a row opened or not", async () => {
+test("j, k and Enter act on the priorities and x is no key of theirs, a row opened or not", async () => {
   const user = userEvent.setup();
   const { editors } = page(FIFTEEN, [issue("CORE-1", ["legion-first"])]);
   const first = await screen.findByRole("row", { name: "#1 Legion works reliably first" });
@@ -1341,11 +1929,12 @@ test("j, k, x and Enter act on the priorities, a row opened or not", async () =>
   expect(focused()).toBe("#3 OSS Verify");
   await user.keyboard("k");
   expect(focused()).toBe("#2 Linkage closure eval");
-  // `x` is the priorities table's too: the binding takes the key, and since a priority row has
-  // nothing to select, the focus stays where it is and nothing else moves.
+  // `x` is no key of the priorities table: a priority row has nothing to select, so the table
+  // registers no select key (INFRA-3135's review round 1, R10), the key is not taken, and the
+  // focus stays where it is and nothing else moves.
   const second = screen.getByRole("row", { name: "#2 Linkage closure eval" });
   // user-event cannot say whether a key was taken; the event fireEvent dispatches can.
-  expect(fireEvent.keyDown(second, { code: "KeyX", key: "x" })).toBe(false);
+  expect(fireEvent.keyDown(second, { code: "KeyX", key: "x" })).toBe(true);
   expect(focused()).toBe("#2 Linkage closure eval");
   expect(screen.queryAllByRole("checkbox")).toEqual([]);
   expect(screen.getByTestId("address").textContent).toBe("POP /priorities");
@@ -1427,24 +2016,124 @@ test("a grouped table counts each group in the plural its rows are called by", a
     [issue("CORE-1"), issue("CORE-2")]
   );
   await screen.findByRole("row", { name: "#1 Legion works reliably first" });
-  // The grouping control of each table reads "Group by".
-  const groupBy = (region: string) =>
-    within(screen.getByRole("region", { name: region })).getByRole("combobox", {
-      name: "Group by",
-    });
+  // Group by is a section of each table's own display menu (`components/DisplayMenu.tsx`), the
+  // same one the project List draws.
+  const groupBy = async (region: string, column: string) => {
+    await user.click(
+      within(screen.getByRole("region", { name: region })).getByRole("button", { name: "View" })
+    );
+    await user.click(
+      within(screen.getByRole("dialog", { name: "View" })).getByRole("radio", { name: column })
+    );
+  };
   // No rule makes a plural from a singular: adding "s" to "priority" wrote "2 prioritys", so each
   // table names both words, as its pager does. The priorities table's heading is the one group
   // row every table draws (`DataTableGroupRow`).
-  await user.selectOptions(groupBy("Priorities"), "owner");
+  await groupBy("Priorities", "Owner");
   expect(
     await screen.findByRole("button", { name: "Collapse INFRA controller, 2 priorities" })
   ).toBeDefined();
   await user.click(screen.getByRole("tab", { name: "Active under no priority 2" }));
   await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
-  await user.selectOptions(groupBy("Active under no priority"), "status");
+  await groupBy("Active under no priority", "Status");
   expect(
     await screen.findByRole("button", { name: "Collapse In progress, 2 issues" })
   ).toBeDefined();
+});
+
+// INFRA-3135's review round 1, R10: the priorities table registered `x`, "Select or deselect the
+// priority", though the table selects nothing, so the shortcut help listed a key that did
+// nothing. It registers no select key, as the Delivery list does.
+test("the priorities table registers no select key, so the shortcut help lists no x for it", async () => {
+  page(FIFTEEN);
+  await screen.findByRole("row", { name: "#1 Legion works reliably first" });
+  expect(
+    appKeymap
+      .describe()
+      .filter((entry) => entry.id.startsWith("priorities-"))
+      .map((entry) => [entry.id, entry.keys])
+  ).toEqual([
+    ["priorities-next", ["j"]],
+    ["priorities-previous", ["k"]],
+    ["priorities-open", ["o"]],
+    ["priorities-open-enter", ["Enter"]],
+  ]);
+});
+
+/** The rows `table` draws under `attribute`, in the order it draws them. */
+function rowsOf(table: HTMLElement, attribute: string): HTMLElement[] {
+  return [...table.querySelectorAll<HTMLElement>(`[${attribute}]`)];
+}
+
+// INFRA-3135's review round 1, R10: every table of the page registered `j` and `k` in the
+// `project` scope, a scope this page never pushed: measured before the change, `j` moved the focus
+// nowhere at all. The page pushes the scope its tables register in, and each tab draws one table,
+// so `j` and `k` walk that table's rows from anywhere on the page: the priorities on their tab, and
+// a fault list's issues on its own.
+test("j and k walk the table of the tab chosen from anywhere on the page", async () => {
+  const user = userEvent.setup();
+  page(
+    body({
+      ...FIFTEEN,
+      work_under_no_priority: { by_project: { CORE: 2 }, count: 2, issues: null },
+    }),
+    [issue("CORE-1"), issue("CORE-2")]
+  );
+  const priorities = await screen.findByRole("table", { name: "Priorities table" });
+  await within(priorities).findByRole("row", { name: "#1 Legion works reliably first" });
+  const priorityRows = rowsOf(priorities, "data-priority-row");
+  await user.keyboard("j");
+  expect(priorityRows[0], "j from the page, on the Priorities tab").toHaveFocus();
+  await user.keyboard("j");
+  expect(priorityRows[1], "a second j").toHaveFocus();
+  await user.keyboard("k");
+  expect(priorityRows[0], "k").toHaveFocus();
+
+  await user.click(screen.getByRole("tab", { name: "Active under no priority 2" }));
+  const faults = await screen.findByRole("table", { name: "Active under no priority table" });
+  await within(faults).findByRole("row", { name: "CORE-2 Work CORE-2" });
+  const faultRows = rowsOf(faults, "data-issue-row");
+  await user.keyboard("j");
+  expect(faultRows[0], "j from the fault tab's own tab button").toHaveFocus();
+  await user.keyboard("j");
+  expect(faultRows[1], "a second j on the fault tab").toHaveFocus();
+});
+
+// R1, the architect's chip rule: every narrowing that is on is visible and removable from the
+// control row, whatever set it. This table's narrowings are all its columns', set on their own
+// headers, and the reader may hide a column with the columns menu, which leaves its filter
+// narrowing the table with no header to show it. So the row draws a chip for each.
+test("a column filter of the priorities table is a chip of its row, even while its column is hidden", async () => {
+  const user = userEvent.setup();
+  page(FIFTEEN, [], true, { box: DESKTOP_BOX });
+  // Every control here is read inside the priorities section, the tab's one table.
+  const section = await screen.findByRole("region", { name: "Priorities" });
+  const table = await within(section).findByRole("table", { name: "Priorities table" });
+  /** How many priorities the table lists, its header row left out. */
+  const listed = () => within(table).getAllByRole("row").length - 1;
+  const before = listed();
+
+  await user.click(within(table).getByRole("button", { name: "Filter Owner" }));
+  await user.click(await screen.findByRole("option", { name: /^BET controller/ }));
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(listed()).toBe(1));
+  expect(within(table).getByRole("row", { name: /Linkage closure eval/ })).toBeDefined();
+  const chip = () =>
+    within(section).getByRole("button", { name: "Remove Owner: BET controller filter" });
+  expect(chip()).toBeDefined();
+
+  // Hidden, the column takes its header and its filter control off the page; the chip is then
+  // the one place the narrowing shows, and its press gives every row back.
+  await user.click(within(section).getByRole("button", { name: "Columns" }));
+  await user.click(screen.getByRole("checkbox", { name: "Owner" }));
+  await user.keyboard("{Escape}");
+  await waitFor(() =>
+    expect(within(table).queryByRole("button", { name: "Filter Owner" })).toBeNull()
+  );
+  expect(listed()).toBe(1);
+  await user.click(chip());
+  await waitFor(() => expect(listed()).toBe(before));
+  expect(screen.queryByRole("button", { name: /^Remove Owner: / })).toBeNull();
 });
 
 test("no header of the priorities table is longer than 16 characters, whichever columns show", async () => {

@@ -4,6 +4,8 @@ package graphcensus
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"maps"
 	"os/exec"
 	"regexp"
@@ -22,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // StoredKind is one kind of tuple a writer of the store appends: the kind of the node the tuple is
@@ -214,6 +217,94 @@ func graphstoreDrives(t *testing.T) []StoreDrive {
 	}}
 }
 
+// The drives of the boot step's ask passes (backfillAsks, backfillAskFollowers), each over the
+// rows a build before the store wrote.
+const (
+	askBatchDrive         = "graphcensus/backfill_asks.go#writeAskBatch"
+	askFollowerBatchDrive = "graphcensus/backfill_asks.go#writeAskFollowerBatch"
+)
+
+// askBackfillDrives are the drives of the boot step's two ask passes, over a database of their
+// own: an ask of ASKS-1 that a session asked and the person bob answered, written by a build
+// before the store, whose node the object pass writes first (backfillObjectNodes), as the boot
+// step's first phase runs it (BackfillAsks), and then a follow of it that build recorded. The asks
+// pass states who asked it, its answer and its answerer's node; the follower pass the follower's
+// node and its followed_by.
+func askBackfillDrives(t *testing.T) []StoreDrive {
+	t.Helper()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	var ask string
+	return []StoreDrive{{
+		Name: askBatchDrive, Sites: []string{askBatchDrive, "graphstore/write.go#Write"},
+		Database: database,
+		Ready: func(t *testing.T) {
+			t.Helper()
+			text := "The node store."
+			answer, err := json.Marshal(model.AskAnswer{User: "bob", Selected: []string{}, Text: &text, At: time.Now().UTC()})
+			if err != nil {
+				t.Fatalf("encode bob's answer: %v", err)
+			}
+			if err := database.Pool.QueryRow(ctx, `
+				with project as (
+					insert into projects (key, name, default_assignee) values ('ASKS', 'Asks', 'bob') returning key
+				), issue as (
+					insert into issues (key, project_key, number, title, created_by, rank)
+					select 'ASKS-1', key, 1, 'Asked', '{"kind":"user","id":"bob"}', 'U' from project
+					returning key
+				)
+				insert into asks (issue_key, author, question, state, answer)
+				select key, '{"kind":"session","id":"ses_asked"}', 'Which store?', 'answered', $1::jsonb from issue
+				returning id::text
+			`, answer).Scan(&ask); err != nil {
+				t.Fatalf("write the answered ask a build before the store wrote: %v", err)
+			}
+			if _, err := backfillObjectNodes(ctx, database); err != nil {
+				t.Fatalf("write the nodes of ASKS-1 and its ask: %v", err)
+			}
+		},
+		Drive: func(t *testing.T) {
+			if done, err := backfillAsks(ctx, database); err != nil || done.Rows != 1 {
+				t.Fatalf("backfill the ask (%d rows): %v", done.Rows, err)
+			}
+		},
+		// Who asked the ask, which ask.opened states, the answer bob gave, and the nodes of the
+		// session that asked and of bob, each first recorded by this write.
+		Counts: map[StoredKind][]string{
+			{graphstore.KindAsk, graphstore.TupleAuthoredBy}:         {"ask_opened"},
+			{graphstore.KindAsk, graphstore.TupleAnswerState}:        {"answer"},
+			{graphstore.KindAsk, graphstore.TupleAnswer}:             {"answer"},
+			{graphstore.KindAsk, graphstore.TupleSelected}:           {"answer"},
+			{graphstore.KindAsk, graphstore.TupleAnsweredAt}:         {"answer"},
+			{graphstore.KindAsk, graphstore.TupleAnsweredBy}:         {"answer"},
+			{graphstore.KindAsk, graphstore.TupleDecidedBy}:          {"answer"},
+			{graphstore.KindPerson, graphstore.AttributeVisibility}:  {graphstore.KindPerson},
+			{graphstore.KindPerson, graphstore.AttributeState}:       {graphstore.KindPerson},
+			{graphstore.KindSession, graphstore.AttributeVisibility}: {graphstore.KindSession},
+			{graphstore.KindSession, graphstore.AttributeState}:      {graphstore.KindSession},
+		},
+	}, {
+		Name: askFollowerBatchDrive, Sites: []string{askFollowerBatchDrive, "graphstore/write.go#Write"},
+		Database: database,
+		Ready: func(t *testing.T) {
+			t.Helper()
+			if _, err := database.Pool.Exec(ctx, `insert into ask_followers (ask_id, session_id) values ($1::uuid, 'ses_follows')`, ask); err != nil {
+				t.Fatalf("write the follow a build before the store recorded: %v", err)
+			}
+		},
+		Drive: func(t *testing.T) {
+			if done, err := backfillAskFollowers(ctx, database); err != nil || done.Rows != 1 {
+				t.Fatalf("backfill the follower (%d rows): %v", done.Rows, err)
+			}
+		},
+		Counts: map[StoredKind][]string{
+			{graphstore.KindAsk, graphstore.TupleFollowedBy}:         {"ask_follower"},
+			{graphstore.KindSession, graphstore.AttributeVisibility}: {graphstore.KindSession},
+			{graphstore.KindSession, graphstore.AttributeState}:      {graphstore.KindSession},
+		},
+	}}
+}
+
 // The seed's three sites, each a drive of its own over one run of the seed.
 const (
 	seedDocumentsDrive = "cmd/dispatch-seed/write_docs.go#writeDocument"
@@ -228,10 +319,6 @@ const (
 // at 0.000175, 0.00015 and 0.0001 its report reads a parent with no children and exits 1, and at
 // 0.000001, with one issue, its issue links index past the issues it has.
 const seedScale = "0.0002"
-
-// seedWait bounds the wait for the seed to exit once it is let go; its waits to queue behind a
-// hold end on the queue itself (queuedAt).
-const seedWait = 2 * time.Minute
 
 // seedStatementSpace is a run of whitespace in a statement, which the seed's waits fold.
 var seedStatementSpace = regexp.MustCompile(`\s+`)
@@ -275,7 +362,7 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 	// any statement but one that starts as statement does.
 	queuedAt := func(t *testing.T, holder pgx.Tx, table, statement string) {
 		t.Helper()
-		testwait.UntilPolling(t, 10*time.Millisecond, "the seed to queue behind the hold on "+table+" (the backends queued last read)", func() (int, bool) {
+		testwait.Until(t, "the seed to queue behind the hold on "+table, func() (seedQueue, bool) {
 			select {
 			case <-process.Exited:
 				t.Fatalf("the seed exited before it queued behind the hold on %s; it wrote:\n%s", table, process.Output.String())
@@ -285,11 +372,12 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 			if err != nil {
 				t.Fatalf("count the backends queued behind the hold on %s: %v", table, err)
 			}
-			return waiters, waiters >= 1
+			queue := seedQueue{waiters: waiters, output: process.Output}
+			return queue, queue.waiters >= 1
 		})
 		var waited string
 		if err := database.Pool.QueryRow(ctx, `
-			select query from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'
+			select query from pg_stat_activity where datname = current_database() and `+lockwaittest.Waiting+`
 		`).Scan(&waited); err != nil {
 			t.Fatalf("read the statement the seed waits at behind the hold on %s: %v", table, err)
 		}
@@ -359,11 +447,7 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 			if err := comments.Rollback(ctx); err != nil {
 				t.Fatalf("let go of the hold on comments: %v", err)
 			}
-			select {
-			case <-process.Exited:
-			case <-time.After(seedWait):
-				t.Fatalf("the seed was still running %s after it was let go; it wrote:\n%s", seedWait, process.Output.String())
-			}
+			process.WaitExit(t, "the hold on comments was let go")
 			if code := process.Cmd.ProcessState.ExitCode(); code != 0 {
 				t.Fatalf("the seed exited %d; it wrote:\n%s", code, process.Output.String())
 			}
@@ -384,4 +468,16 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 			{graphstore.KindPerson, graphstore.AttributeState}:       {graphstore.KindPerson},
 		},
 	}}
+}
+
+// seedQueue is one read of the wait for the seed to queue behind a hold (seedRunDrives' queuedAt):
+// how many backends wait behind the hold, and the seed's output, the buffer itself, which only the
+// wait's give-up copies.
+type seedQueue struct {
+	waiters int
+	output  *cmdtest.LockedBuffer
+}
+
+func (q seedQueue) String() string {
+	return fmt.Sprintf("%d backends queued behind the hold; the seed wrote:\n%s", q.waiters, q.output)
 }

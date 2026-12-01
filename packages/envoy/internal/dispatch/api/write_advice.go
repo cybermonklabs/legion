@@ -40,15 +40,6 @@ type adviceDeclinedAsk struct {
 	Note     string `json:"note"`
 }
 
-// The routes of the two writes whose author may be about to put a question to a person: the ask
-// route, and a document edit, whose ops can add the ask blocks that settle into asks. Each names
-// itself in its own writeAdvice call, which is where the log line of an omitted advice query
-// gets its route, and routeEditDocument names the same write to supersededApprovalAdvice.
-const (
-	routeOpenAsk      = "POST /api/v1/issues/{key}/asks"
-	routeEditDocument = "POST /api/v1/artifacts/{id}/edits"
-)
-
 type writeAdvice struct {
 	IssueStatus             string      `json:"issue_status"`
 	SessionWritesSinceHuman int         `json:"session_writes_since_human"`
@@ -179,11 +170,13 @@ func (s *server) computeWriteAdvice(
 	if err := s.runAdviceQueryHook(ctx, tx, "your_open_asks"); err != nil {
 		return nil, &adviceQueryError{query: "your_open_asks", err: err}
 	}
+	// An ask is open as its node holds it (askNodeStateOf), as every read of an answer reads it
+	// (R3): the read takes one issue's asks, so it picks by the node alone.
 	rows, err := tx.Query(ctx, `
-		select id::text, question from asks
+		select id::text, question from asks a
 		where issue_key = $1
 		  and author->>'kind' = 'session' and author->>'id' = $2
-		  and ((state = 'open' and id::text <> all(coalesce($3::text[], '{}')))
+		  and ((`+askNodeStateOf("a")+` = 'open' and id::text <> all(coalesce($3::text[], '{}')))
 		    or id::text = any(coalesce($5::text[], '{}')))
 		order by created_at, id
 		limit $4
@@ -322,9 +315,12 @@ func declinedAskHead(text string) string {
 	return flat
 }
 
-// declinedAsk is the SQL predicate, on asks, that holds for an ask a person declined to answer
-// (model.AskResolutionDeclined), as withdrawnAsk is the one for an ask a close withdrew.
-const declinedAsk = `state = 'resolved' and resolution->>'kind' = '` + model.AskResolutionDeclined + `'`
+// declinedResolution is the SQL predicate, on resolution, an ask's resolution as its node holds it
+// (askNodeResolutionOf), that holds for an ask a person declined to answer
+// (model.AskResolutionDeclined), as withdrawnAsk is the one for an ask a close withdrew. The
+// resolution is read off the node, as every read of an answer reads it (R3); it is none on an ask
+// the node holds other than resolved.
+const declinedResolution = `resolution->>'kind' = '` + model.AskResolutionDeclined + `'`
 
 // readDeclinedAsks is declinedAsksAdvice's read, apart so its rows are closed before the
 // savepoint they were read on is released. Nil, not an empty list, where the issue holds no
@@ -343,9 +339,11 @@ func (s *server) readDeclinedAsks(ctx context.Context, tx pgx.Tx, issueKey strin
 	}
 	// The note is the resolution's reason, which a person who wrote none leaves empty.
 	rows, err := tx.Query(ctx, `
-		select id::text, question, coalesce(resolution->>'reason', '') from asks
-		where issue_key = $1 and `+declinedAsk+`
-		order by created_at, id
+		select a.id::text, a.question, coalesce(r.resolution->>'reason', '')
+		from asks a
+		cross join lateral (select `+askNodeResolutionOf("a")+` as resolution) r
+		where a.issue_key = $1 and r.`+declinedResolution+`
+		order by a.created_at, a.id
 	`, issueKey)
 	if err != nil {
 		return nil, err
@@ -561,7 +559,7 @@ type decisionBlockCheck struct {
 // new approval of the new version restores it. A person's review restores the approval of a
 // document that is not a plan; a plan's comes back through a plan review recorded with
 // `dispatch plan-approve`, since Dispatch refuses a request for a person's approval of any plan
-// (requestArtifactApproval, PLAN_APPROVED_BY_REVIEW), whoever approved it. Every write that
+// (requestApproval, PLAN_APPROVED_BY_REVIEW), whoever approved it. Every write that
 // supersedes an approval is reported, whatever the document is: the approval it made stale is a
 // fact about that document and nothing else. The writer is the only one who can be told in time,
 // and only the write that superseded the approval is told: a write on a document whose approval
@@ -569,11 +567,11 @@ type decisionBlockCheck struct {
 //
 // Whether a Legion design gate was among the things that approval held open is what DesignGates
 // answers. Dispatch keeps, issue by issue, which document each gated step records (design_gates,
-// PUT /api/v1/issues/{key}/design-gates), and the list is that record read for this document,
-// kept to the gates that hold a READY back: the issue is in the workflow there, and the row holds
-// its tree, as the daemon that published it says or, where it said nothing, as the project's own
-// list of gated steps says (supersededApprovalGates). Where nothing is left, this write closed no
-// gate anyone here knows of.
+// PUT /api/v1/issues/{key}/design-gates and PATCH /api/v2/issues/{key}'s design_gates), and the
+// list is that record read for this document, kept to the live gates: the issue is not done, and
+// the row holds its tree, as the daemon that published it says or, where it said nothing, as the
+// project's own list of gated steps says (supersededApprovalGates). Where nothing is left, this
+// write closed no gate anyone here knows of.
 type supersededApproval struct {
 	// ApprovedVersion is the version that approval pinned, the one this write superseded.
 	ApprovedVersion int `json:"approved_version"`
@@ -582,7 +580,7 @@ type supersededApproval struct {
 	// ApprovedBy is who gave that approval, as its review records the actor's id.
 	ApprovedBy string `json:"approved_by"`
 	// DesignGates are the design gates Dispatch's record says this document is: one entry per
-	// issue and step, kept to the issues still in the workflow whose row holds its tree.
+	// issue and step, kept to the issues that are not done whose row holds its tree.
 	// Omitted when empty, and empty is also what a failed gate read leaves
 	// (supersededApprovalAdvice), because an absent list and an empty one say the one thing a
 	// client acts on - Dispatch names no gate here.
@@ -660,24 +658,25 @@ func (s *server) supersededApprovalAdvice(
 }
 
 // supersededApprovalGates reads Dispatch's record of which issues' design gates record this
-// document (design_gates, written by PUT /api/v1/issues/{key}/design-gates), keeping the rows
-// that hold a READY back and no others. Two things decide that.
+// document (design_gates, written by PUT /api/v1/issues/{key}/design-gates and by PATCH
+// /api/v2/issues/{key}'s design_gates), keeping the live rows and no others. Two things decide
+// that.
 //
-// The issue must be in the workflow, which is every status but the four that take it out
-// (model.IssueStatusesOutOfWorkflow): a closed tree, and a tree parked in `backlog` or `icebox`,
-// refuse no READY, and an issue still in `triage` runs nothing either. Nothing clears a parked
+// The issue must not be done, since the approved requirement says "A gate is live for this
+// sentence while the issue holding it is not `done` in Dispatch". Nothing clears a parked
 // issue's gate rows - the daemon suspends its claims and deletes none, and its boot republishes
-// them for as long as it stays parked - so the rows outlive the tree that ran, and only the
-// re-admission that brings it back clears them.
+// them for as long as it stays parked - so its rows stand until the re-admission that brings the
+// tree back clears them, and the clause names them until then.
 //
 // The row must hold its tree, and the daemon that published it says whether it does
 // (design_gates.holds): which steps a tree is gated on is the daemon's rule, and the project's
-// own list (projects.gated_steps, written by PUT /api/v1/projects/{key}/gated-steps) is not the
-// whole of it. A root's architect may register its Verification document as `criteria` beside a
-// deployment whose list names `spec` and not `criteria`, and that row holds the tree although the
-// list does not name its step. A daemon also records a gate row for a step it does not gate - with
-// `gates.design: off` the registration records the spec step, approves it, and no later event ever
-// moves it - and that row holds nothing.
+// own list (projects.gated_steps, written by PUT /api/v1/projects/{key}/gated-steps, the
+// publication of the same boot that writes these rows, or by PATCH /api/v2/projects/{key}'s
+// gated_steps) is not the whole of it. A root's architect may register its Verification document
+// as `criteria` beside a deployment whose list names `spec` and not `criteria`, and that row holds
+// the tree although the list does not name its step. A daemon also records a gate row for a step
+// it does not gate - with `gates.design: off` the registration records the spec step, approves
+// it, and no later event ever moves it - and that row holds nothing.
 //
 // A null holds is a row whose publish did not say whether it holds its tree, and the rule keeps it
 // where the project's list names its step (`coalesce`), which is how every row was read before
@@ -701,10 +700,10 @@ func supersededApprovalGates(ctx context.Context, q docs.Queryer, artifactID str
 		from design_gates g
 		join issues i on i.key = g.issue
 		join projects p on p.key = i.project_key
-		where g.artifact_id = $1 and not (i.status = any($3::text[]))
+		where g.artifact_id = $1 and i.status <> 'done'
 			and coalesce(g.holds, g.step = any(p.gated_steps))
 		order by g.issue, array_position($2::text[], g.step)
-	`, artifactID, model.GatedStepsKnown, model.IssueStatusesOutOfWorkflow)
+	`, artifactID, model.GatedStepsKnown)
 	if err != nil {
 		return nil, fmt.Errorf("read the design gates this document records: %w", err)
 	}
@@ -885,7 +884,7 @@ func movedApprovalArtifacts(
 	// (refs.loadArtifactNodes): an approval's stored id that is not a uuid would fail the cast
 	// and cost the whole report, where this read simply returns no row for it.
 	rows, err := q.Query(ctx, `
-		select `+artifactColumns+`
+		select `+docs.ArtifactColumns+`
 		from artifacts where id::text = any($1::text[])
 	`, ids)
 	if err != nil {

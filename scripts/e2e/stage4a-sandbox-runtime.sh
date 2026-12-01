@@ -5,7 +5,10 @@
 # restricted identity and hosts the worker stream on the devbox; the pods it launches run the
 # worker image under test and dial it. Operator steps (exec, PVC reads, a Secret's hash, the
 # namespace list) use the admin context. Each check prints what it observed, naming the identity,
-# then `CHECK <name>: PASS`; the first that fails ends the run non-zero, naming it.
+# then `CHECK <name>: PASS`; the first that fails ends the run non-zero, naming it. The run passes
+# only when the harness exits 0 and prints TestStage4aSandboxRuntimeLive's own `--- PASS` line,
+# which lib/go-tests-passed.sh reads: a harness that skipped, or whose -test.run matched no test,
+# exits 0 too.
 #
 # Three explicit inputs, never auto-detected from one another:
 #
@@ -27,7 +30,7 @@
 #     running a chisel reverse-tunnel server, and a reverse tunnel from the devbox through
 #     `kubectl port-forward` plus a chisel client built from pinned source; pods dial the Service,
 #     which proxies back to the devbox's loopback. A dropped port-forward is recovered, not fatal
-#     (lib/bridge-tunnel.sh's watchdog restarts it on the same local port, up to 60s); only a
+#     (lib/bridge-tunnel.sh's watchdog restarts it on a new local port, up to 60s); only a
 #     restart that cannot land in time, or the chisel client exhausting its own bounded reconnect
 #     budget, fails the whole run loudly.
 #
@@ -101,8 +104,8 @@
 # issues — one issue for pod-update, two for pod-update-fleet — push their own issue's branch to
 # the run's repository from inside their pod and the run deletes each again, as cache-lost-volume's
 # is);
-# STAGE4A_EVIDENCE_DIR where the transcript and the runtime's log go (default a
-# fresh /tmp directory, kept and printed).
+# STAGE4A_EVIDENCE_DIR where the transcript, the harness's own output (harness.log) and the
+# runtime's log go (default a fresh /tmp directory, kept and printed).
 #
 # The secrets-* checks are optional and print CHECK <name>: SKIPPED-BLOCKED when
 # unconfigured: LEGION_E2E_AGENT_SECRETS_URL, LEGION_E2E_AGENT_SECRETS_AUTO_SHA256, and
@@ -195,6 +198,45 @@ fail() {
 . "$root/scripts/e2e/lib/teardown.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/github-apps.sh
 . "$root/scripts/e2e/lib/github-apps.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
+. "$root/scripts/e2e/lib/go-tests-passed.sh"
+
+# run_harness LOG COMMAND... runs the Go harness, COMMAND with -test.run for its one test
+# appended, so the pattern and the check below read one name. The harness writes LOG itself, not
+# through a pipe, so $! is the test binary's own process (env execs it) and, once `wait` returns,
+# LOG holds every line it wrote; a tail shows LOG on the terminal, and so in the transcript, as it
+# grows. The harness check fails when the harness exits non-zero, and then when LOG holds no
+# `--- PASS` line of the test's own (lib/go-tests-passed.sh), since a harness that skipped, or
+# whose -test.run matched no test, exits 0.
+run_harness() {
+  local log=$1 name=TestStage4aSandboxRuntimeLive harness_ok='' harness_pid tail_pid missing
+  shift
+  # LOG exists, and is empty, before the tail opens it: the harness's own redirect below runs in
+  # the background child, which can open LOG after the tail does, and LOG may hold an earlier
+  # run's lines.
+  : >"$log"
+  "$@" -test.run "^$name\$" >"$log" 2>&1 &
+  # Backgrounded and waited on, not run in the foreground: a foreign command's shell blocks
+  # delivering a trapped signal until that command itself exits, so a bare `if env ... cmd ...;
+  # then` made the watchdog's own 60s give-up bound (lib/bridge-tunnel.sh) meaningless — its
+  # SIGTERM would queue for up to the Go test's own 150-minute timeout before this script ever saw
+  # it. `wait` is interruptible by a trapped signal immediately; harness.pid lets the watchdog and
+  # cleanup kill the harness itself too, not just stop waiting on it.
+  harness_pid=$!
+  echo "$harness_pid" >"$work/harness.pid"
+  tail -n +1 -f --pid="$harness_pid" "$log" &
+  tail_pid=$!
+  if wait "$harness_pid"; then
+    harness_ok=1
+  fi
+  # The tail stops once the harness has exited and it has shown the rest of LOG, so the terminal
+  # holds the whole output before the verdict.
+  wait "$tail_pid" || true
+  check=harness
+  [ -n "$harness_ok" ] || fail "a harness check failed (above)"
+  missing=$(go_tests_passed "$log" "$name") ||
+    fail "the harness printed no --- PASS line for $missing: it skipped, or -test.run matched no test; see $log"
+}
 
 trap cleanup EXIT
 trap 'exit 129' HUP
@@ -359,14 +401,15 @@ fi
 
 begin plugins
 # The stale-plugin-install checkpoint's own pack of this checkout's two plugins, through
-# lib/pack-plugin.sh as every other proof that installs a branch-built plugin packs: it points
-# each manifest at its dist bundle exactly as the release does (scripts/pi-plugin-prepack.sh
-# refuses to pack the committed manifest's own source-path omp.extensions), runs `bun pm pack`
-# with the prepack's build report on stderr, restores the committed manifest on every exit of its
-# own, and prints the tarball's path alone. The checkpoint's negative control names the published
-# pi-legion@9.6.1 by exact version with no pack of its own: the daemon-rendered install script
-# resolves that version to @sjawhar/pi-legion@9.6.1 and bun fetches it from the registry inside
-# the pod. Failing here fails the run before anything is created in the namespace.
+# lib/pack-plugin.sh as every other proof that installs a branch-built plugin packs: it points a
+# staged copy of each manifest at its dist bundle exactly as the release does
+# (scripts/pi-plugin-prepack.sh refuses to pack the committed manifest's own source-path
+# omp.extensions), runs `bun pm pack` in that copy with the prepack's build report on stderr,
+# writes nothing in the checkout, and prints the tarball's path alone. The checkpoint's negative
+# control names the published pi-legion@9.6.1 by exact version with no pack of its own: the
+# daemon-rendered install script resolves that version to @sjawhar/pi-legion@9.6.1 and bun fetches
+# it from the registry inside the pod. Failing here fails the run before anything is created in
+# the namespace.
 plugins_dir="$work/plugins"
 pi_envoy_version=$(jq -r .version "$root/packages/pi-envoy/package.json") || fail "reading packages/pi-envoy/package.json's version failed"
 pi_legion_version=$(jq -r .version "$root/packages/pi-legion/package.json") || fail "reading packages/pi-legion/package.json's version failed"
@@ -503,12 +546,11 @@ go -C "$work/previous/packages/daemon" test -c -tags e2e -o "$work/previous.test
   fail "building the previous release's ($previous_base) harness with the previous-layout fixture failed"
 note "built the previous release's ($previous_base) harness with the previous-layout fixture and the token-command App overlay; its image $previous_image"
 
-harness_ok=
 # -test.timeout 150m must stay under the harness's staleRunBranchAge (4 hours): another run's
 # cache-lost-volume deletes a branch of that shape older than that as a killed run's leftover —
 # cache-b's, pod-update's, and pod-update-fleet's two, which each issue's own workers push from
 # inside their pod.
-env \
+run_harness "$evidence/harness.log" env \
   LEGION_E2E_RUNTIME_KUBECONFIG="$runtime_kubeconfig" \
   LEGION_E2E_RUNTIME_CONTEXT="$runtime_context" \
   LEGION_E2E_OPERATOR_CONTEXT="$operator" \
@@ -546,20 +588,7 @@ env \
   LEGION_E2E_PI_ENVOY_VERSION="$pi_envoy_version" \
   LEGION_E2E_PREVIOUS_HARNESS="$work/previous.test" \
   LEGION_E2E_PREVIOUS_IMAGE="$previous_image" \
-  "$work/stage4a.test" -test.run '^TestStage4aSandboxRuntimeLive$' -test.v -test.timeout 150m &
-# Backgrounded and waited on, not run as env's own foreground child: a foreign command's shell
-# blocks delivering a trapped signal until that command itself exits, so a bare `if env ... cmd
-# ...; then` made the watchdog's own 60s give-up bound (lib/bridge-tunnel.sh) meaningless — its
-# SIGTERM would queue for up to the Go test's own 150-minute timeout before this script ever saw
-# it. `wait` is interruptible by a trapped signal immediately; harness.pid lets the watchdog and
-# cleanup kill the harness itself too, not just stop waiting on it.
-harness_pid=$!
-echo "$harness_pid" >"$work/harness.pid"
-if wait "$harness_pid"; then
-  harness_ok=1
-fi
-check=harness
-[ -n "$harness_ok" ] || fail "a harness check failed (above)"
+  "$work/stage4a.test" -test.v -test.timeout 150m
 
 teardown_sequence
 if [ -n "$from" ]; then

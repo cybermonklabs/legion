@@ -9,7 +9,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 
 import { BOX_PICKER_LINES, CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { REF_PICKER_WORDS } from "../web/src/features/refs/ref-picker";
-import { type FakeSession, getSentMessages, setLiveSessions } from "./agents";
+import { type FakeSession, getBusEvents, getSentMessages, setLiveSessions } from "./agents";
 import {
   createAsk,
   createComment,
@@ -18,10 +18,12 @@ import {
   createMessage,
   createProject,
   getComment,
+  listSessionAnswers,
   putArchitectureSource,
   syncArchitectureSource,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { expectNoneOf } from "./none-of";
 import { openRefPicker, pickerRows, refPicker } from "./ref-picker";
 import { sessionIds } from "./session-ids";
 
@@ -31,15 +33,17 @@ import { sessionIds } from "./session-ids";
  *
  * The claim is about the box, not about the surface that draws it: whichever box a person
  * writes in, the same three doors open over the same rows in the same order, the same words
- * stand where the list has none, a pick lands at the caret and leaves the words around it, and
- * the line under the box says what a pick does on its write (`hintWords`). One `test()` per
- * covered box, driven from `DISPATCH_WRITING_BOXES`, so a box the list gains with no row of its
- * own, and a row for a box the list no longer holds, are both visible.
+ * stand where the list has none, and a pick lands at the caret and leaves the words around it.
+ * One `test()` per covered box, driven from `DISPATCH_WRITING_BOXES`, so a box the list gains
+ * with no row of its own, and a row for a box the list no longer holds, are both visible.
  *
  * A box whose write delivers is held to its delivery as well (the check that delivery is
  * unchanged): the party picked in it reaches the write, and the fake Envoy listener
  * takes one frame for that party, carrying the body the box held, once the box's own send control
- * is pressed (`expectDeliveryClaim`). The driver of each box hands that control in.
+ * is pressed (`expectDeliveryClaim`). The driver of each box hands that control in. An answer's
+ * delivery is the outbox's alone, so a box that answers is held to the copies the fake listener
+ * read off its stack's bus instead (`BUS_WRITES`, `expectBusSend`), and its test runs in the one
+ * project whose stack has a bus (`BUS_BOXES`).
  *
  * The rows the picker finds are the world's own, and the query that finds them (`QUERY`) is a
  * word no party, person or component holds: so every box lists the same three rows whatever it
@@ -105,12 +109,21 @@ export interface BoxWorld {
   readonly ask: string;
 }
 
+/** What a caller may set of the world `seedWritingBoxes` seeds: who asked its open ask. */
+export type BoxWorldOptions = { readonly askedBy?: string };
+
 /**
  * The world: the host every box writes on, the three nodes the one query finds (an issue, its
  * document and the live session), the person the host's people hold, and the comment and
  * message the reply boxes answer.
+ *
+ * `askedBy` is the session whose open ask the world holds, `SESSION` unless a caller names
+ * another: a box whose answer goes by the bus (`BUS_BOXES`) is driven over an ask some other
+ * session asked, so the copy of the answer `SESSION` gets is the one the answer's text names it
+ * for, never the one the ask's follower route sends its asker. That other session is in no
+ * listener's list and holds no word the query finds, so every box lists the same rows.
  */
-export async function seedWritingBoxes(): Promise<BoxWorld> {
+export async function seedWritingBoxes(options: BoxWorldOptions = {}): Promise<BoxWorld> {
   await createProject({ key: "CORE", name: "Core" });
   const host = await createIssue({
     project: "CORE",
@@ -157,7 +170,9 @@ export async function seedWritingBoxes(): Promise<BoxWorld> {
   const ask = await createAsk(
     host.key,
     { options: [{ label: "Ship" }, { label: "Hold" }], question: "Which way does it go?" },
-    AGENT
+    options.askedBy === undefined
+      ? AGENT
+      : { actor: { id: options.askedBy, kind: "session" }, as: "agent" }
   );
   return {
     anchored: anchored.id,
@@ -207,76 +222,29 @@ export function coveredBoxes(): DispatchWritingBox[] {
   return [...new Set(DISPATCH_WRITING_BOXES.filter((row) => row.covered).map((row) => row.box))];
 }
 
-/** The doors line every hint opens with. */
-const HINT_DOORS = "Type @ for an agent, a role or a person, # for an issue, [[ for anything else.";
+/** The writes whose delivery leaves by the outbox and by nothing else, so only a stack with a bus
+ *  delivers them: an answer, which goes to each agent its text names on that agent's own subject
+ *  (`addAnswerParties`, packages/envoy/internal/dispatch/outbox/publisher.go), where a comment's
+ *  mention is a send through the listener that `expectSend` reads. A box that makes one is
+ *  driven where its stack has a bus (`BUS_BOXES`), and its send is held to the frames the fake
+ *  listener read off that bus (`expectBusSend`). */
+const BUS_WRITES: readonly DispatchWriting[] = ["ask-answer"];
 
-/** What a box whose write tells nobody it names says of a pick, before it says what does tell:
- *  every such write but a suggestion's, whose replacement shows no link (`hintWords`). */
-const HINT_QUIET =
-  "A picked agent or role gets a link, and a picked person shows as a name without one. Nobody you pick is told.";
+/** The covered boxes one of whose writes is a `BUS_WRITES` write: the ask card's box, today. Each
+ *  one's test runs in `chromium-bus` (e2e/answer-parties.bus.e2e.ts), with the driver every other
+ *  box's test runs with (e2e/writing-drivers.ts), and `e2e/writing-surfaces.e2e.ts` leaves it out,
+ *  since on a stack with no bus its write's delivery reaches nobody and its row could only fail.
+ *  Read from the list, so a box the list gives such a write moves with it. */
+export const BUS_BOXES: readonly DispatchWritingBox[] = coveredBoxes().filter((box) =>
+  rowsOfBox(box).some((row) => BUS_WRITES.includes(row.write))
+);
 
-/** What does tell, by the write that tells nobody it names: where the write itself goes, or the
- *  comment that would tell a picked agent or role, or that nothing would. */
-const HINT_TOLD: Partial<Record<DispatchWriting, string>> = {
-  "agent-message": "The message goes to this agent.",
-  "approval-reason": "An open approval request sends the reason to whoever asked.",
-  "architecture-reason": "A comment on the issue tells a picked agent or role.",
-  ask: "The ask goes to the assignee's Inbox.",
-  "ask-decline": "The note goes to whoever asked.",
-  broadcast: "The message goes to each agent you selected.",
-  "comment-edit": "A new comment, not an edit, tells a picked agent or role.",
-  "document-text": "A comment on the document tells a picked agent or role.",
-  "issue-spec": "A comment on the new issue tells a picked agent or role.",
-  "message-reply": "Your reply goes to whoever the thread is with.",
-  "priority-description": "Nothing on a priority tells anyone.",
-};
-
-/**
- * The words under a box, written out here rather than read from the list: the box reads its
- * line from its row of `DISPATCH_WRITING_BOXES`, so a row that read its words from there too
- * would pass whatever they said. These are what the reader of the box is owed: a box that
- * delivers says a picked agent or role is told, and a picked person is not
- * told and gets no link; a box that does not says a pick links and tells nobody, and says what
- * does tell, in words of its write's own; and the ask card, whose one box makes both writes,
- * says both. A suggestion's replacement promises no link: until someone accepts the suggestion,
- * its card shows the replacement as the characters written (the reading list's
- * `margin-suggestion-diff`), and only the Reason box beside it tells anyone. Which kind a row is
- * comes from its `delivers`, which `expectDeliveryClaim` drives.
- */
-function hintWords(box: DispatchWritingBox, write: DispatchWriting): string {
-  if (box === "ask-answer") {
-    return `${HINT_DOORS} An answer goes to whoever asked and tells nobody you pick. Ask back to tell a picked agent or role while a session holds it. A role that is not running gets a link and is not told. A picked person shows as a name without a link and is not told.`;
-  }
-  if (dispatchWritingBox(box, write).delivers) {
-    return `${HINT_DOORS} A picked agent or role is told while a session holds it. A role that is not running gets a link and is not told. A picked person shows as a name without a link and is not told.`;
-  }
-  if (write === "suggestion") {
-    return `${HINT_DOORS} Until someone accepts the suggestion, the replacement shows the characters you write. Nobody you pick is told. A pick in the Reason box tells an agent or a role.`;
-  }
-  const told = HINT_TOLD[write];
-  if (told === undefined) {
-    throw new Error(
-      `${box} writing ${write} tells nobody it names, and no words here say what does`
-    );
-  }
-  return `${HINT_DOORS} ${HINT_QUIET} ${told}`;
-}
-
-/** The hosts that draw the picker in an editor of their own, by the test id of the line they
- *  draw under it (`DocumentRefPicker`, which a document's body and a priority's description
- *  mount, and the agent live conversation's composer). */
-const EDITOR_HINTS: Partial<Record<DispatchWritingBox, string>> = {
-  "agent-live-composer": "agent-message-hint",
-  "document-body": "document-body-hint",
-  "priority-description": "priority-description-hint",
-};
-
-/** The words a box says in place of the list's, where its page holds it to words of its own
- *  (decision 527): the issue page's box describes its field by what its keys do
+/** The words a box says in place of the picker's and the field's own, where its page holds it to
+ *  words of its own (decision 527): the issue page's box describes its field by what its keys do
  *  (`description`), reads the list of who its comment is delivered to by the page's name for it
  *  and each party in it by its name, never its address (`targets`), and says the page's own line
  *  where the picker has no rows (`empty`). Each is read from the page's lists. Every other box
- *  says the list's hint, `session:<id>` and `REF_PICKER_WORDS.empty`. */
+ *  says `session:<id>` and `REF_PICKER_WORDS.empty`. */
 interface OwnWords {
   readonly description: string;
   readonly empty: string;
@@ -305,49 +273,25 @@ async function ownWordsOf(field: Locator): Promise<OwnWords | undefined> {
   return undefined;
 }
 
-/** The line under the box, which the box reads from its row of the list at the mount, held to
- *  the words that row must say (`hintWords`): the element the box points `aria-describedby` at.
- *  The hosts that draw the picker in an editor of their own carry their hint on a test id
- *  instead (`EDITOR_HINTS`), since their box is no `<label>` of the shared field's. */
-export async function expectHint(
+/** The description of a box its page holds to words of its own (`OWN_WORDS`): the line the box
+ *  points `aria-describedby` at says what the box's keys do. */
+export async function expectDescription(
   page: Page,
   field: Locator,
   box: DispatchWritingBox,
   write: DispatchWriting
 ): Promise<void> {
-  // A box held to words of its own describes its field in them, in place of its row's hint.
   const own = OWN_WORDS[box];
-  if (own !== undefined) {
-    const ownIds = ((await field.getAttribute("aria-describedby")) ?? "")
-      .split(/\s+/)
-      .filter((id) => id !== "");
-    expect(ownIds, `${box}: the box names no line under it`).not.toEqual([]);
-    const ownLines = page.locator(ownIds.map((id) => `[id="${id}"]`).join(","));
-    await expect(
-      ownLines.filter({ hasText: own.description }),
-      `${box} writing ${write}: its description`
-    ).toHaveText([own.description]);
-    return;
-  }
-  const hint = hintWords(box, write);
-  const testid = EDITOR_HINTS[box];
-  if (testid !== undefined) {
-    await expect(page.getByTestId(testid), `${box} writing ${write}: its hint`).toHaveText(hint);
-    return;
-  }
-  // `aria-describedby` is a list: the field's own hint, and whatever else the host names beside
-  // it (the decline note's count of the characters left). The hint is the one of them holding
-  // the doors line, so the row watches every id at once, narrows to the ones holding it
-  // (`hasText`, which matches a substring) and then holds that one line to the whole of the
-  // words. Both assertions retry, since a hint may render a tick after the box.
-  const described = await field.getAttribute("aria-describedby");
-  expect(described, `${box}: the box names no line under it`).not.toBeNull();
-  const ids = (described ?? "").split(/\s+/).filter((id) => id !== "");
-  const lines = page.locator(ids.map((id) => `[id="${id}"]`).join(","));
+  if (own === undefined) return;
+  const ownIds = ((await field.getAttribute("aria-describedby")) ?? "")
+    .split(/\s+/)
+    .filter((id) => id !== "");
+  expect(ownIds, `${box}: the box names no line under it`).not.toEqual([]);
+  const ownLines = page.locator(ownIds.map((id) => `[id="${id}"]`).join(","));
   await expect(
-    lines.filter({ hasText: HINT_DOORS }),
-    `${box} writing ${write}: its hint`
-  ).toHaveText([hint]);
+    ownLines.filter({ hasText: own.description }),
+    `${box} writing ${write}: its description`
+  ).toHaveText([own.description]);
 }
 
 /** The three doors over the same rows, each in its own order, and the words the box shows when
@@ -452,8 +396,8 @@ async function framesSince(
  *  (`expectDeliveryClaim`) or, for a box that draws no party list, once its driver read what its
  *  write does (`heldRow`). Each box's test compares them with that box's covered rows of the list
  *  once its driver is done, so a row the list gains that no driver holds fails, and so does a
- *  delivering row whose hint alone a driver checks. The set is the worker's, so each test starts
- *  it afresh (`startHolding`). */
+ *  delivering row whose driver never sends it. The set is the worker's, so each test starts it
+ *  afresh (`startHolding`). */
 const held = new Set<string>();
 
 /** Empties the record of held rows, for a test about to drive a box. */
@@ -516,6 +460,91 @@ export async function expectSend(
   held.add(`${box}/${write}`);
 }
 
+/** The copies of the answer carrying `body` that the fake listener read off the bus, for
+ *  `session` alone when one is named: each `ask.answered` frame whose answer's text is that body,
+ *  as the session it reached and whether its envelope names the event it carries. */
+async function answerCopies(
+  body: string,
+  session?: string
+): Promise<{ sameEvent: boolean; session: string }[]> {
+  return (await getBusEvents(session))
+    .filter(
+      (event) =>
+        event.type === "ask.answered" &&
+        (event.payload?.answer as { text?: unknown } | null | undefined)?.text === body
+    )
+    .map((event) => ({
+      sameEvent: event.envelopeEventId === `dispatch-${String(event.id)}`,
+      session: event.session,
+    }));
+}
+
+/** Whether `session`'s record of what people wrote to it (`listSessionAnswers`) holds the answer
+ *  carrying `body`: the outbox's record of having published that answer on the session's own
+ *  subject, written in the one statement that records its batch, once NATS acknowledged every
+ *  publish of it (`recordBatch`, packages/envoy/internal/dispatch/outbox/publisher.go). */
+async function answerRecordedFor(session: string, body: string): Promise<boolean> {
+  return ((await listSessionAnswers(session)).items ?? []).some(
+    (item) => item.kind === "answer" && item.text === body
+  );
+}
+
+/** Sends a box's `BUS_WRITES` write with `send`, its own control, and holds what the list says of
+ *  it (`delivers`) to the bus, as `expectSend` holds a comment to the listener's sends.
+ *
+ *  A write that delivers reaches the session picked in one copy, carrying `body`. The first poll
+ *  waits for that copy; the session's record (`answerRecordedFor`) is then read until the outbox
+ *  has recorded publishing it, and only then are the frames read once more, so a duplicate that
+ *  lands after the first copy fails too.
+ *
+ *  A write the list says tells nobody it names is sent all the same, and held to that: the
+ *  session picked gets no copy. That is read once the answer has reached the bus at all - a copy
+ *  for some session, the asker's, which the world's ask follows - and the outbox has recorded the
+ *  batch that copy went out in, so every copy of that batch was on the bus before the read. A list
+ *  that says "tells nobody" of a write the server delivers to the party fails here, where a box
+ *  that draws no party list would otherwise pass for one that tells nobody. */
+async function expectBusSend(
+  box: DispatchWritingBox,
+  write: DispatchWriting,
+  body: string,
+  send: SendBox,
+  delivers: boolean
+): Promise<void> {
+  const message = `${box} writing ${write}: the copies of its answer the bus carried`;
+  await send();
+  if (delivers) {
+    const one = [{ sameEvent: true, session: SESSION.session_id }];
+    await expect.poll(() => answerCopies(body, SESSION.session_id), { message }).toEqual(one);
+    await expect
+      .poll(() => answerRecordedFor(SESSION.session_id, body), {
+        message: `${box} writing ${write}: the outbox's record of the copy ${SESSION.session_id} got`,
+      })
+      .toBe(true);
+    expect(
+      await answerCopies(body, SESSION.session_id),
+      `${message} to ${SESSION.session_id}, read again once the outbox recorded it`
+    ).toEqual(one);
+  } else {
+    await expect
+      .poll(async () => (await answerCopies(body)).length, { message })
+      .toBeGreaterThan(0);
+    const [first] = await answerCopies(body);
+    const reached = first?.session ?? "";
+    await expect
+      .poll(() => answerRecordedFor(reached, body), {
+        message: `${box} writing ${write}: the outbox's record of the copy ${reached} got`,
+      })
+      .toBe(true);
+    expectNoneOf(await answerCopies(body), {
+      amongAtLeast: 1,
+      are: (copy) => copy.session === SESSION.session_id,
+      matched: `copies for ${SESSION.session_id}, the session picked in a box whose list says it tells nobody`,
+      measured: `copies of the answer ${box} writing ${write} sent`,
+    });
+  }
+  held.add(`${box}/${write}`);
+}
+
 /** What a box does with a picked party, which is its row's own `delivers`. A box that does not
  *  deliver lists nobody under the field. A box that delivers lists the party there, and its own
  *  send then reaches that party: the fake Envoy listener takes one frame, for the session picked,
@@ -527,17 +556,42 @@ export async function expectSend(
  *  needs `send`, and a delivering row the list gains with a driver that hands none fails here
  *  rather than passing unsent. A delivering box's send may close it, so the box is left as the
  *  send leaves it, and its driver goes on from there. A row is held once its claim is checked
- *  (`heldRows`). */
+ *  (`heldRows`).
+ *
+ *  A write that goes by the bus (`BUS_WRITES`) is held to the bus whichever its list says, and
+ *  needs `send` either way (`expectBusSend`): the copies of its answer are what say whether it
+ *  told the party, where a party list drawn or left out says only what the box reads off the
+ *  list. */
 export async function expectDeliveryClaim(
   field: Locator,
   box: DispatchWritingBox,
   write: DispatchWriting,
   send?: SendBox
 ): Promise<void> {
-  const sends = dispatchWritingBox(box, write).delivers ? send : null;
+  const delivers = dispatchWritingBox(box, write).delivers;
+  const sends = delivers ? send : null;
   if (sends === undefined) {
     throw new Error(`${box} writing ${write} delivers, and its driver passes no send to prove it`);
   }
+  const bus = BUS_WRITES.includes(write);
+  if (bus && send === undefined) {
+    throw new Error(
+      `${box} writing ${write} goes by the bus, and its driver passes no send to hold it there`
+    );
+  }
+  // The steps before every send below: `DELIVERED_WORDS` typed after the mention the pick wrote,
+  // and the whole body the box then holds, which is what the send is read against.
+  const typeDeliveredWords = async (): Promise<string> => {
+    await field.press("End");
+    await field.pressSequentially(DELIVERED_WORDS);
+    const body = `${SESSION_MENTION}${DELIVERED_WORDS}`;
+    await expect(field).toHaveValue(body);
+    return body;
+  };
+  // Sends `body` with `sender` and holds it where its write goes: to the bus for a `BUS_WRITES`
+  // write, against what its list says (`delivers`), else to the listener's sends.
+  const sendAndHold = (body: string, sender: SendBox): Promise<void> =>
+    bus ? expectBusSend(box, write, body, sender, delivers) : expectSend(box, write, body, sender);
   const page = field.page();
   await keyboardOnly(field);
   await field.fill("");
@@ -552,35 +606,35 @@ export async function expectDeliveryClaim(
     const named = page.getByRole("list", { name: own.targets });
     if (sends === null) {
       await expect(named).toHaveCount(0);
+      if (bus && send !== undefined) {
+        await sendAndHold(await typeDeliveredWords(), send);
+        return;
+      }
       await field.fill("");
       held.add(`${box}/${write}`);
       return;
     }
     await expect(named).toHaveText(SESSION.title);
-    await field.press("End");
-    await field.pressSequentially(DELIVERED_WORDS);
-    const ownBody = `${SESSION_MENTION}${DELIVERED_WORDS}`;
-    await expect(field).toHaveValue(ownBody);
-    await expectSend(box, write, ownBody, sends);
+    await sendAndHold(await typeDeliveredWords(), sends);
     return;
   }
   const targets = page.getByRole("list", { name: "Mention targets" });
   if (sends === null) {
     await expect(targets).toHaveCount(0);
+    if (bus && send !== undefined) {
+      await sendAndHold(await typeDeliveredWords(), send);
+      return;
+    }
     await field.fill("");
     held.add(`${box}/${write}`);
     return;
   }
   await expect(targets).toHaveText(`session:${SESSION.session_id}`);
-  await field.press("End");
-  await field.pressSequentially(DELIVERED_WORDS);
-  const body = `${SESSION_MENTION}${DELIVERED_WORDS}`;
-  await expect(field).toHaveValue(body);
-  await expectSend(box, write, body, sends);
+  await sendAndHold(await typeDeliveredWords(), sends);
 }
 
-/** Everything the box itself is held to, which is every claim but the hint: the three doors,
- *  their rows and order, the words of the state with no rows, and the pick at the caret. */
+/** Everything the box itself is held to: the three doors, their rows and order, the words of the
+ *  state with no rows, and the pick at the caret. */
 export async function walkBox(field: Locator, world: BoxWorld): Promise<void> {
   await expectDoors(field);
   await expectCaretPick(field, world);

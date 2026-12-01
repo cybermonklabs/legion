@@ -33,13 +33,13 @@ import (
 // `agent-secrets renew` was refused ENROLLMENT_NOT_LIVE and exited 76, and the pod was refused
 // every secret until it was relaunched. It runs the REAL broker binary twice on one database and
 // the REAL agent-secrets binary, with one local OIDC issuer standing in for the cluster's token
-// issuer the whole time, at a sweep of one second, the shortest lease config.Load accepts at that
-// sweep, and no drain. Both brokers are reached at one address a TCP forwarder the test owns
-// holds across the restart, as a Service's is: BROKER_PUBLIC_URL and AGENT_SECRETS_URL both name
-// it, so a proof's htu is as good after the restart as before, and while no broker runs the
-// forwarder refuses every connection at once. The outage runs from the first broker's exit until
-// a lease, the three sweeps the broker tolerates between two records that it serves, and the
-// renewer's longest retry wait have all passed.
+// issuer the whole time, at a sweep of one second, a lease of 30 seconds (the local stack's
+// BROKER_LEASE_TEST_SECONDS), and no drain. Both brokers are reached at one address a TCP
+// forwarder the test owns holds across the restart, as a Service's is: BROKER_PUBLIC_URL and
+// AGENT_SECRETS_URL both name it, so a proof's htu is as good after the restart as before, and
+// while no broker runs the forwarder refuses every connection at once. The outage runs from the
+// first broker's exit until a lease, the three sweeps the broker tolerates between two records
+// that it serves, and the renewer's longest retry wait have all passed.
 //
 // Four pods of one service, enrolled by its launcher and granted its agent-tier secret with no
 // approver, prove one thing each. The survivor is the outage itself: keyed by `agent-secrets
@@ -64,6 +64,7 @@ import (
 // beat (enroll.ServingClock.Beat), and a row that read such a move as a renewal read the renewer
 // as renewing seconds after the renewal before it.
 func TestABrokerOutageLongerThanALease(t *testing.T) {
+	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (`gap >= lease*5/12`).
 	databaseURL := storetest.URL(t)
 	issuer := oidctest.New(t)
 	podKey := issuer.PublishKey(t, "signing-key")
@@ -76,24 +77,27 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 		secretName   = "OUTAGE_TOKEN"
 		secretValue  = "outage-token-value"
 	)
-	// sweep is BROKER_SWEEP_SECONDS and lease is BROKER_LEASE_SECONDS: the shortest lease that
-	// outlives a gap no broker gives back and the retries its renewer then takes, which is what
-	// config.Load refuses below (internal/cipher/leasetime). Both are rendered into the
-	// environment below, so this pair cannot drift from that refusal again. A renewer renews
-	// once a third of the lease has passed, so a pod that renews holds at least two thirds of it.
+	// sweep is BROKER_SWEEP_SECONDS and lease is BROKER_LEASE_TEST_SECONDS, below the floor
+	// config.Load holds BROKER_LEASE_SECONDS to at this sweep (internal/cipher/leasetime): that
+	// floor walks production's two renewers through a gap no broker gives back, each refused
+	// renewal held up to their 30-second client timeout, and this row's renewer meets no such gap,
+	// only an outage the forwarder refuses at once. A renewer renews once a third of the lease has
+	// passed, so a pod that renews holds at least two thirds of it; at three times the renewer's
+	// longest retry wait, that is twice the wait, which the survivor holds again once the second
+	// broker gives the outage back.
 	sweep := time.Second
-	lease := leasetime.Production().Shortest(sweep)
+	lease := 3 * leasetime.RenewBackoffMax
 	// notServing is the longest gap between two records that a broker serves which still
 	// counts as one serving: leasetime.NotServingSweeps sweeps.
 	notServing := leasetime.NotServingSweeps * sweep
 	// renewerLongestWait is agent-secrets renew's longest wait between two failed attempts
 	// (nextBackoff's cap), so a renewer whose broker is back renews within it.
 	renewerLongestWait := leasetime.RenewBackoffMax
-	fakeSecretsFile := filepath.Join(t.TempDir(), "fake-secrets.json")
-	fakeSecrets := `{"secrets": [
-		{"name": "` + testSecretsPrefix + `outage-token", "kms_key_id": "` + testSecretsKMSKeyARN + `", "tags": {"owner": "` + service + `", "tier": "agent"}, "value": "` + secretValue + `"}
+	memorySecretsFile := filepath.Join(t.TempDir(), "memory-secrets.json")
+	memorySecrets := `{"secrets": [
+		{"name": "` + testSecretsPrefix + `outage-token", "tags": {"owner": "` + service + `", "tier": "agent"}, "value": "` + secretValue + `"}
 	]}`
-	if err := os.WriteFile(fakeSecretsFile, []byte(fakeSecrets), 0o600); err != nil {
+	if err := os.WriteFile(memorySecretsFile, []byte(memorySecrets), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	brokerBinary := buildBroker(t)
@@ -105,12 +109,13 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 		"BROKER_DATABASE_URL=" + databaseURL,
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_PUBLIC_URL=" + front.url,
-		"BROKER_FAKE_SECRETS_FILE=" + fakeSecretsFile,
+		"BROKER_SECRETS_STORE=memory",
+		"BROKER_MEMORY_SECRETS_FILE=" + memorySecretsFile,
 		"BROKER_K8S_OIDC_ISSUER=" + issuer.URL(),
 		"BROKER_K8S_OIDC_AUDIENCE=" + podAudience,
 		"BROKER_SERVICE_LOGINS=" + service + "=" + loginAccount,
 		"BROKER_SERVICES=" + service + "=" + podAccount,
-		"BROKER_LEASE_SECONDS=" + strconv.Itoa(int(lease/time.Second)),
+		"BROKER_LEASE_TEST_SECONDS=" + strconv.Itoa(int(lease/time.Second)),
 		"BROKER_SWEEP_SECONDS=" + strconv.Itoa(int(sweep/time.Second)),
 		"BROKER_DRAIN_SECONDS=0",
 	}
@@ -206,16 +211,6 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 	}
 	first.AwaitRecord(t, "broker sweeper: ended an enrollment whose lease lapsed", map[string]any{"enrollment_id": lapsed.enrollmentID})
 
-	t.Log("--- the mismatch pod: enrolled, and served its secret once")
-	mismatch := broker.enroll(launcher, "mismatch-pod", podAccount, "")
-	reply := broker.ask(mismatch, secretName)
-	if reply.State != "granted" || reply.GrantID == nil {
-		t.Fatalf("the mismatch pod's request = %+v, want granted with a grant", reply)
-	}
-	if values := broker.values(mismatch, *reply.GrantID); values[secretName] != secretValue {
-		t.Fatalf("the mismatch pod's grant values = %v, want %s=%s", values, secretName, secretValue)
-	}
-
 	// The renewer's cadence, read from the renewals the broker wrote (renewalsOf): a renewal sets
 	// the lease to run out a whole lease after the broker's moment of renewal
 	// (internal/cipher/enroll), so two renewals one after the other are as far apart as the
@@ -236,11 +231,24 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 	}
 	t.Logf("the survivor's renewer renewed its lease %s after the renewal before it: a third of its %s lease", gap, lease)
 
+	// Enrolled last before the stop, so that its lease too runs out in the outage, and the time
+	// given back to it, nearly a whole lease, outlasts every row after the restart: the survivor's
+	// renewal there comes up to its renewer's longest retry wait after the second broker listens.
+	t.Log("--- the mismatch pod: enrolled, and served its secret once")
+	mismatch := broker.enroll(launcher, "mismatch-pod", podAccount, "")
+	reply := broker.ask(mismatch, secretName)
+	if reply.State != "granted" || reply.GrantID == nil {
+		t.Fatalf("the mismatch pod's request = %+v, want granted with a grant", reply)
+	}
+	if values := broker.values(mismatch, *reply.GrantID); values[secretName] != secretValue {
+		t.Fatalf("the mismatch pod's grant values = %v, want %s=%s", values, secretName, secretValue)
+	}
+
 	// The margin: the broker is stopped while the survivor holds more than two thirds of its
 	// lease, between two of its renewals. The time given back restores the lease the survivor held
 	// at the first broker's last record that it served, no later than the stop, so the restored
-	// survivor holds more than two thirds of a lease, far more than its renewer's longest retry
-	// wait, and it renews well inside that.
+	// survivor holds more than two thirds of a lease, twice its renewer's longest retry wait
+	// (lease, above), and it renews well inside that.
 	t.Log("--- the outage: the broker is stopped between two of the survivor's renewals")
 	atStop := testwait.UntilPolling(t, 250*time.Millisecond, "the survivor to hold more than two thirds of its lease", func() (time.Duration, bool) {
 		renewerRunning("before the outage")

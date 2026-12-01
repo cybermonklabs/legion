@@ -21,15 +21,16 @@ import { bearerCredential } from "../bearer";
 import { runDispatchCli } from "../dispatch-cli";
 import { executeDispatchTool } from "../dispatch-execute";
 
-// `dispatch plans --project <KEY>`: each finished issue of a project, as Dispatch's
+// `dispatch plans --project <KEY>`: the newest finished issues of a project that have a plan or a
+// rating, or with `--since` every finished issue closed since then, as Dispatch's
 // `GET /api/v1/projects/{key}/plans` answers them, one header line and one line per issue: its
-// plan, each rating its retros gave the plan with the reason, its time and its count of failed
-// steps, and, where the records of the issue's newest run name an experiment,
-// `variant <experiment>/<variant>` at its end. The Legion whole-daemon driver parses the line, so
-// each case asserts it whole. The format cases drive `executeDispatchTool` over the shared fake
-// Dispatch (`test/fake-dispatch.ts`) as a fetch, so each reads the text and the details a host is
-// handed; the command-line cases drive the real CLI against that fake on a loopback port, and read
-// its exit code and output.
+// plan, each rating its retros gave the plan with the reason, its time, its count of failed steps,
+// its step records counted on, off or unknown against their set model, and, where the records of
+// the issue's newest run name an experiment, `variant <experiment>/<variant>` at its end. The
+// Legion whole-daemon driver parses the line, so each case asserts it whole. The format cases
+// drive `executeDispatchTool` over the shared fake Dispatch (`test/fake-dispatch.ts`) as a fetch,
+// so each reads the text and the details a host is handed; the command-line cases drive the real
+// CLI against that fake on a loopback port, and read its exit code and output.
 
 /** The Dispatch bearer each command-line case is handed. */
 const TOKEN = fixtureSecret("dsp");
@@ -73,6 +74,7 @@ const ratedOnce: FinishedIssue = {
   ended_at: "2026-11-16T12:00:00Z",
   duration_seconds: 5400,
   failed_steps: 1,
+  set_model_steps: { on: 0, off: 0, unknown: 0 },
   experiment: null,
   variant: null,
 };
@@ -105,6 +107,7 @@ const unrated: FinishedIssue = {
   ended_at: "2026-11-15T07:57:05Z",
   duration_seconds: 3725,
   failed_steps: 0,
+  set_model_steps: { on: 0, off: 0, unknown: 0 },
   experiment: null,
   variant: null,
 };
@@ -155,6 +158,7 @@ const neverRan: FinishedIssue = {
   ended_at: null,
   duration_seconds: null,
   failed_steps: 0,
+  set_model_steps: { on: 0, off: 0, unknown: 0 },
   experiment: null,
   variant: null,
 };
@@ -209,6 +213,7 @@ const otherProject: FinishedIssue = {
   ended_at: "2026-11-13T16:40:00Z",
   duration_seconds: 9300,
   failed_steps: 3,
+  set_model_steps: { on: 0, off: 0, unknown: 0 },
   experiment: null,
   variant: null,
 };
@@ -251,25 +256,180 @@ async function readPlans(args: Record<string, unknown>, answer: ProjectPlans) {
   };
 }
 
+/** The header `dispatch plans` prints with no `since`: how many issues it lists, of the finished
+ *  issues that have a plan or a rating, and how many finished in all. */
+function defaultHeader(project: string, listed: number, planned: number, finished: number): string {
+  return `${project}: ${listed} of ${planned} finished issues with a plan or a rating; ${finished} finished in all; --since <RFC 3339 time> prints every finished issue closed since then`;
+}
+
+/** The query `dispatch plans` sends with no `since`: the issues with a plan or a rating, at most
+ *  the 20 it prints. */
+const DEFAULT_QUERY = "planned_or_rated=true&limit=20";
+
+/** `count` finished issues, newest close first, each a copy of `issue` under a key of its own, the
+ *  first `INFRA-<first>` and each next one a key lower and an hour older. */
+function finishedRun(issue: FinishedIssue, first: number, count: number): FinishedIssue[] {
+  return Array.from({ length: count }, (_, place) => ({
+    ...issue,
+    issue: `INFRA-${first - place}`,
+    closed_at: new Date(Date.parse("2026-11-20T12:00:00Z") - place * 3_600_000)
+      .toISOString()
+      .replace(".000Z", "Z"),
+  }));
+}
+
 describe("dispatch plans", () => {
+  // An owner reads the earlier plans to learn from plans, and a busy project closes hundreds of
+  // issues a day that Legion never ran, each `plan none ratings none`. So with no `since` the
+  // command asks Dispatch for only the newest DISPATCH_PLANS_DEFAULT_COUNT finished issues that
+  // have a plan or a rating, and Dispatch counts the rest: the header's two counts are Dispatch's,
+  // which here differ from every count of the issues answered.
+  test("with no since, it asks for the 20 newest finished issues with a plan or a rating, and prints Dispatch's counts", async () => {
+    const planned = finishedRun(ratedOnce, 125, 20);
+    const answer: ProjectPlans = {
+      project: "INFRA",
+      issues: planned,
+      total: 25,
+      finished_total: 3567,
+    };
+
+    const { result, requests } = await readPlans({ project: "INFRA" }, answer);
+
+    expect(requests).toEqual([`GET /api/v1/projects/INFRA/plans?${DEFAULT_QUERY}`]);
+    const lines = result.text.split("\n");
+    expect(lines[0]).toBe(defaultHeader("INFRA", 20, 25, 3567));
+    expect(lines.slice(1).map((line) => line.split(" ")[0])).toEqual(
+      planned.map((issue) => issue.issue)
+    );
+    expect(result.details).toEqual({ project: "INFRA", issues: planned });
+  });
+
+  // A Dispatch built before planned_or_rated and limit leaves both out and answers every finished
+  // issue with no count, so the command keeps and counts the issues with a plan or a rating itself
+  // and prints what it printed before Dispatch took the two.
+  test("a Dispatch that answers every finished issue and no count still prints the 20 newest with a plan or a rating, and counts them", async () => {
+    const planned = finishedRun(ratedOnce, 125, 25);
+    const unplanned = finishedRun(neverRan, 99, 10);
+    // Newest close first, as Dispatch answers: the issues Legion never ran stand among the others.
+    const issues = [
+      planned[0],
+      ...unplanned.slice(0, 5),
+      ...planned.slice(1),
+      ...unplanned.slice(5),
+    ];
+    const answer: ProjectPlans = { project: "INFRA", issues };
+
+    const { result, requests } = await readPlans({ project: "INFRA" }, answer);
+
+    expect(requests).toEqual([`GET /api/v1/projects/INFRA/plans?${DEFAULT_QUERY}`]);
+    const lines = result.text.split("\n");
+    expect(lines[0]).toBe(defaultHeader("INFRA", 20, 25, 35));
+    expect(lines.slice(1).map((line) => line.split(" ")[0])).toEqual(
+      planned.slice(0, 20).map((issue) => issue.issue)
+    );
+    expect(result.details).toEqual({ project: "INFRA", issues: planned.slice(0, 20) });
+  });
+
+  test("an explicit since prints every finished issue of its window, those with no plan too, under the plain header", async () => {
+    const issues = [...finishedRun(ratedOnce, 125, 25), neverRan];
+    const answer: ProjectPlans = { project: "INFRA", issues };
+
+    const { result, requests } = await readPlans(
+      { project: "INFRA", since: "2026-11-01T00:00:00Z" },
+      answer
+    );
+
+    expect(requests).toEqual(["GET /api/v1/projects/INFRA/plans?since=2026-11-01T00%3A00%3A00Z"]);
+    const lines = result.text.split("\n");
+    expect(lines[0]).toBe("INFRA: 26 finished issues");
+    expect(lines).toHaveLength(27);
+    expect(lines[26]).toBe(
+      "INFRA-9 closed 2026-11-14T08:00:00Z plan none ratings none time - failed steps 0 on set model 0 off 0 unknown 0"
+    );
+    expect(result.details).toEqual({ project: "INFRA", issues });
+  });
+
+  // Dispatch reads `since=` as no bound, so a blank since sent as it stands would print every
+  // finished issue of the project, the unbounded read the default list is there to stop. A blank
+  // since, or one of spaces alone, is no since: the command asks for the default list and prints
+  // its header.
+  test("a blank since, or one of spaces alone, asks for the 20 newest with a plan or a rating, under the default header", async () => {
+    for (const since of ["", "   "]) {
+      const answer: ProjectPlans = {
+        project: "INFRA",
+        issues: [ratedOnce, unrated],
+        total: 2,
+        finished_total: 40,
+      };
+
+      const { result, requests } = await readPlans({ project: "INFRA", since }, answer);
+
+      expect(requests, JSON.stringify(since)).toEqual([
+        `GET /api/v1/projects/INFRA/plans?${DEFAULT_QUERY}`,
+      ]);
+      expect(result.text.split("\n")[0], JSON.stringify(since)).toBe(
+        defaultHeader("INFRA", 2, 2, 40)
+      );
+    }
+  });
+
   test("prints a header, then one line per finished issue, a rated one and an unrated one", async () => {
     const answer: ProjectPlans = { project: "INFRA", issues: [ratedOnce, unrated] };
 
     const { result, requests } = await readPlans({ project: "INFRA" }, answer);
 
-    expect(requests).toEqual(["GET /api/v1/projects/INFRA/plans"]);
+    expect(requests).toEqual([`GET /api/v1/projects/INFRA/plans?${DEFAULT_QUERY}`]);
     expect(result.text).toBe(
       [
-        "INFRA: 2 finished issues",
-        'INFRA-12 closed 2026-11-16T12:00:00Z plan default (1 tasks: planner implementer tester reviewer acceptance:owner) ratings 4/5 "The plan fit the work; the review sent it back once." time 1h30m failed steps 1',
-        "INFRA-11 closed 2026-11-15T08:00:00Z plan owner (3 tasks: implementer reviewer) ratings none time 1h2m failed steps 0",
+        defaultHeader("INFRA", 2, 2, 2),
+        'INFRA-12 closed 2026-11-16T12:00:00Z plan default (1 tasks: planner implementer tester reviewer acceptance:owner) ratings 4/5 "The plan fit the work; the review sent it back once." time 1h30m failed steps 1 on set model 0 off 0 unknown 0',
+        "INFRA-11 closed 2026-11-15T08:00:00Z plan owner (3 tasks: implementer reviewer) ratings none time 1h2m failed steps 0 on set model 0 off 0 unknown 0",
       ].join("\n")
     );
     expect(result.details).toEqual({ project: "INFRA", issues: [ratedOnce, unrated] });
   });
 
+  // The route counts the records of a finished issue that name an agent: on its set model, off
+  // it, and unknown. INFRA-11 has two on, one off and two unknown, which print the same with on
+  // and unknown swapped. INFRA-12 has three on, one off and none unknown, so its line reads
+  // differently if a printer puts any count in another's place.
+  test("an issue prints its three counts after its failed steps", async () => {
+    const answer: ProjectPlans = {
+      project: "INFRA",
+      issues: [
+        { ...ratedOnce, set_model_steps: { on: 3, off: 1, unknown: 0 } },
+        { ...unrated, set_model_steps: { on: 2, off: 1, unknown: 2 } },
+      ],
+    };
+
+    const { result } = await readPlans({ project: "INFRA" }, answer);
+
+    const lines = result.text.split("\n");
+    expect(lines[1]).toEndWith(" time 1h30m failed steps 1 on set model 3 off 1 unknown 0");
+    expect(lines[2]).toEndWith(
+      " ratings none time 1h2m failed steps 0 on set model 2 off 1 unknown 2"
+    );
+    expect(result.details).toEqual({ project: "INFRA", issues: answer.issues });
+  });
+
+  // A Dispatch older than the three counts sends no `set_model_steps`. It counted nothing, which
+  // is not a count of 0, so each count prints `-`.
+  test("an answer with no set_model_steps prints - for each of the three counts", async () => {
+    const { set_model_steps: _counts, ...older } = unrated;
+
+    const { result } = await readPlans(
+      { project: "INFRA" },
+      { project: "INFRA", issues: [older as FinishedIssue] }
+    );
+
+    expect(result.text.split("\n")[1]).toEndWith(
+      " ratings none time 1h2m failed steps 0 on set model - off - unknown -"
+    );
+  });
+
   // An issue a draw put in an experiment names the experiment and the variant its newest run's
-  // records name, at the end of its line; an issue that names none prints nothing more.
+  // records name, at the end of its line, after its three counts; an issue that names none prints
+  // nothing more.
   test("an issue in an experiment prints its variant on its line, and another prints none", async () => {
     const drawn: FinishedIssue = { ...ratedOnce, experiment: "planning", variant: "b" };
     const answer: ProjectPlans = { project: "INFRA", issues: [drawn, unrated] };
@@ -277,9 +437,9 @@ describe("dispatch plans", () => {
     const { result } = await readPlans({ project: "INFRA" }, answer);
 
     expect(result.text.split("\n")).toEqual([
-      "INFRA: 2 finished issues",
-      'INFRA-12 closed 2026-11-16T12:00:00Z plan default (1 tasks: planner implementer tester reviewer acceptance:owner) ratings 4/5 "The plan fit the work; the review sent it back once." time 1h30m failed steps 1 variant planning/b',
-      "INFRA-11 closed 2026-11-15T08:00:00Z plan owner (3 tasks: implementer reviewer) ratings none time 1h2m failed steps 0",
+      defaultHeader("INFRA", 2, 2, 2),
+      'INFRA-12 closed 2026-11-16T12:00:00Z plan default (1 tasks: planner implementer tester reviewer acceptance:owner) ratings 4/5 "The plan fit the work; the review sent it back once." time 1h30m failed steps 1 on set model 0 off 0 unknown 0 variant planning/b',
+      "INFRA-11 closed 2026-11-15T08:00:00Z plan owner (3 tasks: implementer reviewer) ratings none time 1h2m failed steps 0 on set model 0 off 0 unknown 0",
     ]);
   });
 
@@ -289,8 +449,8 @@ describe("dispatch plans", () => {
     const { result } = await readPlans({ project: "INFRA" }, answer);
 
     expect(result.text.split("\n")).toEqual([
-      "INFRA: 1 finished issues",
-      'INFRA-13 closed 2026-11-17T09:00:00Z plan default (1 tasks: planner implementer tester reviewer acceptance:owner) ratings 4/5 "The plan fit the first merge.", 2/5 "The plan had no test step.", 5/5 "It said \\"ship it\\"\\nand it shipped." time 5h8m failed steps 0',
+      defaultHeader("INFRA", 1, 1, 1),
+      'INFRA-13 closed 2026-11-17T09:00:00Z plan default (1 tasks: planner implementer tester reviewer acceptance:owner) ratings 4/5 "The plan fit the first merge.", 2/5 "The plan had no test step.", 5/5 "It said \\"ship it\\"\\nand it shipped." time 5h8m failed steps 0 on set model 0 off 0 unknown 0',
     ]);
   });
 
@@ -331,8 +491,8 @@ describe("dispatch plans", () => {
     const { result } = await readPlans({ project: "INFRA" }, answer);
 
     expect(result.text.split("\n")).toEqual([
-      "INFRA: 1 finished issues",
-      `INFRA-13 closed 2026-11-17T09:00:00Z plan default (1 tasks: planner implementer tester reviewer acceptance:owner) ratings ${most}/${most} "The plan fit the first merge.", ${least}/${most} "The plan sent the second merge back.", ${least + 1}/${most} "The plan had no rollback step." time 5h8m failed steps 0`,
+      defaultHeader("INFRA", 1, 1, 1),
+      `INFRA-13 closed 2026-11-17T09:00:00Z plan default (1 tasks: planner implementer tester reviewer acceptance:owner) ratings ${most}/${most} "The plan fit the first merge.", ${least}/${most} "The plan sent the second merge back.", ${least + 1}/${most} "The plan had no rollback step." time 5h8m failed steps 0 on set model 0 off 0 unknown 0`,
     ]);
   });
 
@@ -396,11 +556,14 @@ describe("dispatch plans", () => {
 
       const lines = result.text.split("\n");
       expect(lines, printed).toEqual([
-        "INFRA: 1 finished issues",
-        `INFRA-9 closed 2026-11-14T08:00:00Z plan none ratings 3/5 ${printed} time - failed steps 0`,
+        defaultHeader("INFRA", 1, 1, 1),
+        `INFRA-9 closed 2026-11-14T08:00:00Z plan none ratings 3/5 ${printed} time - failed steps 0 on set model 0 off 0 unknown 0`,
       ]);
       // The reason as the line prints it reads back as the reason Dispatch answered.
-      const shown = /^.* ratings 3\/5 (".*") time - failed steps 0$/.exec(lines[1] ?? "")?.[1];
+      const shown =
+        /^.* ratings 3\/5 (".*") time - failed steps 0 on set model 0 off 0 unknown 0$/.exec(
+          lines[1] ?? ""
+        )?.[1];
       expect(JSON.parse(shown ?? "null"), printed).toBe(reason);
     }
   });
@@ -417,25 +580,25 @@ describe("dispatch plans", () => {
       ],
     };
 
-    const { result } = await readPlans({ project: "INFRA" }, answer);
+    const { result } = await readPlans({ project: "INFRA", since: "2026-11-01T00:00:00Z" }, answer);
 
     expect(result.text.split("\n")).toEqual([
       "INFRA: 3 finished issues",
-      "INFRA-12 closed 2026-11-17T10:00:00Z plan none ratings none time - failed steps 0",
-      "INFRA-9 closed 2026-11-16T10:00:00Z plan none ratings none time - failed steps 0",
-      "INFRA-11 closed 2026-11-15T10:00:00Z plan none ratings none time - failed steps 0",
+      "INFRA-12 closed 2026-11-17T10:00:00Z plan none ratings none time - failed steps 0 on set model 0 off 0 unknown 0",
+      "INFRA-9 closed 2026-11-16T10:00:00Z plan none ratings none time - failed steps 0 on set model 0 off 0 unknown 0",
+      "INFRA-11 closed 2026-11-15T10:00:00Z plan none ratings none time - failed steps 0 on set model 0 off 0 unknown 0",
     ]);
   });
 
   test("an issue with no time prints time -, and one Legion never ran prints plan none too", async () => {
     const answer: ProjectPlans = { project: "INFRA", issues: [uncountedTime, neverRan] };
 
-    const { result } = await readPlans({ project: "INFRA" }, answer);
+    const { result } = await readPlans({ project: "INFRA", since: "2026-11-01T00:00:00Z" }, answer);
 
     expect(result.text.split("\n")).toEqual([
       "INFRA: 2 finished issues",
-      'INFRA-10 closed 2026-11-14T09:00:00Z plan default (1 tasks: planner implementer tester reviewer acceptance:owner) ratings 3/5 "Enough." time - failed steps 2',
-      "INFRA-9 closed 2026-11-14T08:00:00Z plan none ratings none time - failed steps 0",
+      'INFRA-10 closed 2026-11-14T09:00:00Z plan default (1 tasks: planner implementer tester reviewer acceptance:owner) ratings 3/5 "Enough." time - failed steps 2 on set model 0 off 0 unknown 0',
+      "INFRA-9 closed 2026-11-14T08:00:00Z plan none ratings none time - failed steps 0 on set model 0 off 0 unknown 0",
     ]);
   });
 
@@ -448,7 +611,7 @@ describe("dispatch plans", () => {
     for (const answer of empty) {
       const { result } = await readPlans({ project: "INFRA" }, answer);
 
-      expect(result.text, JSON.stringify(answer)).toBe("INFRA: 0 finished issues");
+      expect(result.text, JSON.stringify(answer)).toBe(defaultHeader("INFRA", 0, 0, 0));
       expect(result.details, JSON.stringify(answer)).toEqual({ project: "INFRA", issues: [] });
     }
     const nulls: ProjectPlans = {
@@ -459,22 +622,30 @@ describe("dispatch plans", () => {
     const { result } = await readPlans({ project: "INFRA" }, nulls);
 
     expect(result.text.split("\n")[1]).toBe(
-      "INFRA-11 closed 2026-11-15T08:00:00Z plan owner (0 tasks: -) ratings none time 1h2m failed steps 0"
+      "INFRA-11 closed 2026-11-15T08:00:00Z plan owner (0 tasks: -) ratings none time 1h2m failed steps 0 on set model 0 off 0 unknown 0"
     );
   });
 
-  test("since and until ride as the read's query, and are left out when not given", async () => {
+  // With no since the read is the default list, so an until alone rides beside planned_or_rated
+  // and the limit; a since asks for every finished issue of its window, so it sends neither.
+  test("since and until ride as the read's query, and the default list's filter and limit ride without since", async () => {
     const answer: ProjectPlans = { project: "INFRA", issues: [] };
 
     const both = await readPlans(
       { project: "INFRA", since: "2026-11-01T00:00:00Z", until: "2026-11-17T00:00:00Z" },
       answer
     );
+    const sinceAlone = await readPlans({ project: "INFRA", since: "2026-11-01T00:00:00Z" }, answer);
     const untilAlone = await readPlans({ project: "INFRA", until: "2026-11-17T00:00:00Z" }, answer);
+    const neither = await readPlans({ project: "INFRA" }, answer);
 
-    expect([both.requests, untilAlone.requests].flat()).toEqual([
+    expect(
+      [both.requests, sinceAlone.requests, untilAlone.requests, neither.requests].flat()
+    ).toEqual([
       "GET /api/v1/projects/INFRA/plans?since=2026-11-01T00%3A00%3A00Z&until=2026-11-17T00%3A00%3A00Z",
-      "GET /api/v1/projects/INFRA/plans?until=2026-11-17T00%3A00%3A00Z",
+      "GET /api/v1/projects/INFRA/plans?since=2026-11-01T00%3A00%3A00Z",
+      `GET /api/v1/projects/INFRA/plans?until=2026-11-17T00%3A00%3A00Z&${DEFAULT_QUERY}`,
+      `GET /api/v1/projects/INFRA/plans?${DEFAULT_QUERY}`,
     ]);
   });
 
@@ -571,16 +742,16 @@ describe("dispatch plans on the command line", () => {
       [
         "INFRA",
         [
-          "INFRA: 2 finished issues",
-          'INFRA-12 closed 2026-11-16T12:00:00Z plan default (1 tasks: planner implementer tester reviewer acceptance:owner) ratings 4/5 "The plan fit the work; the review sent it back once." time 1h30m failed steps 1',
-          "INFRA-11 closed 2026-11-15T08:00:00Z plan owner (3 tasks: implementer reviewer) ratings none time 1h2m failed steps 0",
+          defaultHeader("INFRA", 2, 2, 2),
+          'INFRA-12 closed 2026-11-16T12:00:00Z plan default (1 tasks: planner implementer tester reviewer acceptance:owner) ratings 4/5 "The plan fit the work; the review sent it back once." time 1h30m failed steps 1 on set model 0 off 0 unknown 0',
+          "INFRA-11 closed 2026-11-15T08:00:00Z plan owner (3 tasks: implementer reviewer) ratings none time 1h2m failed steps 0 on set model 0 off 0 unknown 0",
         ],
       ],
       [
         "ACME",
         [
-          "ACME: 1 finished issues",
-          'ACME-3 closed 2026-11-13T17:00:00Z plan owner (1 tasks: implementer tester) ratings 2/5 "The plan left out the rollback." time 2h35m failed steps 3',
+          defaultHeader("ACME", 1, 1, 1),
+          'ACME-3 closed 2026-11-13T17:00:00Z plan owner (1 tasks: implementer tester) ratings 2/5 "The plan left out the rollback." time 2h35m failed steps 3 on set model 0 off 0 unknown 0',
         ],
       ],
     ] as const) {
@@ -590,7 +761,9 @@ describe("dispatch plans on the command line", () => {
 
         const { code, stdout } = await run(server, ["plans", "--project", project], session);
 
-        expect(readsSince(server, before), label).toEqual([`/api/v1/projects/${project}/plans`]);
+        expect(readsSince(server, before), label).toEqual([
+          `/api/v1/projects/${project}/plans?${DEFAULT_QUERY}`,
+        ]);
         expect(code, label).toBe(0);
         expect(stdout, label).toBe(`${printed.join("\n")}\n`);
       }
@@ -598,15 +771,16 @@ describe("dispatch plans on the command line", () => {
   });
 
   // The bounds go through the parser `dispatch plans` runs, each to its own member of the query,
-  // and a bound left out is not sent. The two bounds differ, and neither is a whole minute.
+  // and a bound left out is not sent; with no --since the default list's filter and limit ride
+  // too. The two bounds differ, and neither is a whole minute.
   test("--since and --until ride as the read's query, each alone or both, and neither when not given", async () => {
     const server = dispatchServing();
     const since = "2026-11-01T08:15:30Z";
     const until = "2026-11-17T06:30:45Z";
     const cases: readonly [readonly string[], string][] = [
-      [[], ""],
+      [[], `?${DEFAULT_QUERY}`],
       [["--since", since], "?since=2026-11-01T08%3A15%3A30Z"],
-      [["--until", until], "?until=2026-11-17T06%3A30%3A45Z"],
+      [["--until", until], `?until=2026-11-17T06%3A30%3A45Z&${DEFAULT_QUERY}`],
       [
         ["--since", since, "--until", until],
         "?since=2026-11-01T08%3A15%3A30Z&until=2026-11-17T06%3A30%3A45Z",

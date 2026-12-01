@@ -2,6 +2,7 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import { runDispatchCli } from "../dispatch-cli";
 import { executeDispatchTool, resetAdviceMemory } from "../dispatch-execute";
@@ -71,9 +72,10 @@ let answeredAsk: string | null = null;
 /** Whether the stub answers the versioned review route as a build without it does: no route. */
 let noRoute = false;
 
+// Behind Dispatch's keyed layer: each 2xx to a write names the write's key back.
 const server = Bun.serve({
   port: 0,
-  async fetch(request) {
+  fetch: keyedLayer(async (request: Request) => {
     const { pathname } = new URL(request.url);
     const text = await request.text();
     const body: unknown = text === "" ? undefined : JSON.parse(text);
@@ -123,7 +125,7 @@ const server = Bun.serve({
       );
     }
     return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
-  },
+  }),
 });
 
 afterAll(() => server.stop(true));
@@ -138,7 +140,10 @@ beforeEach(() => {
   resetAdviceMemory();
 });
 
-async function run(argv: readonly string[]): Promise<{
+async function run(
+  argv: readonly string[],
+  sessionId = "ses-1"
+): Promise<{
   code: number;
   stdout: string;
   stderr: string;
@@ -153,7 +158,7 @@ async function run(argv: readonly string[]): Promise<{
       DISPATCH_TOKEN: TOKEN,
       DISPATCH_STATE_DIR: stateDir,
       DISPATCH_HOST: "omp",
-      DISPATCH_SESSION_ID: "ses-1",
+      DISPATCH_SESSION_ID: sessionId,
     },
     {
       stdout: (text) => {
@@ -182,7 +187,7 @@ const REASON_RULE =
   "verdict changes_requested requires reason, a non-empty note saying what must change before the document can be approved.";
 
 describe("dispatch review", () => {
-  test("an approval goes to the versioned route of the issue's spec by default, with the version read in its path and a body of the state alone, and prints the state, version and actor Dispatch answered", async () => {
+  test("an approval sends the existing session actor to the versioned route of the issue's spec, and prints the state, version and actor Dispatch answered", async () => {
     const { code, stdout, stderr } = await run([
       "review",
       "DSP-1",
@@ -194,14 +199,37 @@ describe("dispatch review", () => {
 
     expect(stderr).toBe("");
     expect(code).toBe(0);
-    // The version is in the path and the body carries nothing else; it names no actor either:
-    // Dispatch records the person the token names.
+    // The body names the existing caller session, not the person the credential decides.
     expect(posted()).toEqual([
-      { path: "/api/v1/artifacts/artifact-spec/versions/3/reviews", body: { state: "approved" } },
+      {
+        path: "/api/v1/artifacts/artifact-spec/versions/3/reviews",
+        body: {
+          state: "approved",
+          actor: expect.objectContaining({ kind: "session", id: "ses-1" }),
+        },
+      },
     ]);
     expect(stdout).toBe(
       `Recorded the review of spec.md (document id artifact-spec): approved at version 3, by user ${PERSON}, acting through session ses-1.\n`
     );
+  });
+
+  test("the calling environment supplies its existing session actor", async () => {
+    const result = await run(
+      ["review", "DSP-1", "--version", "3", "--verdict", "approved"],
+      "ses-explicit"
+    );
+    expect(result.code).toBe(0);
+    expect(result.stderr).toBe("");
+    expect(posted()).toEqual([
+      {
+        path: "/api/v1/artifacts/artifact-spec/versions/3/reviews",
+        body: {
+          state: "approved",
+          actor: expect.objectContaining({ kind: "session", id: "ses-explicit" }),
+        },
+      },
+    ]);
   });
 
   test("a request for changes sends its reason, with the version in the path, to the document --artifact names, and prints the reason Dispatch recorded", async () => {
@@ -223,7 +251,11 @@ describe("dispatch review", () => {
     expect(posted()).toEqual([
       {
         path: "/api/v1/artifacts/artifact-design/versions/2/reviews",
-        body: { state: "changes_requested", reason: "Name the rollback path." },
+        body: {
+          state: "changes_requested",
+          reason: "Name the rollback path.",
+          actor: expect.objectContaining({ kind: "session", id: "ses-1" }),
+        },
       },
     ]);
     expect(stdout.split("\n")).toEqual([
@@ -284,7 +316,13 @@ describe("dispatch review", () => {
       // Dispatch's own refusal is final: the review was sent once, to the versioned route, and not
       // again.
       expect(posted()).toEqual([
-        { path: "/api/v1/artifacts/artifact-spec/versions/3/reviews", body: { state: "approved" } },
+        {
+          path: "/api/v1/artifacts/artifact-spec/versions/3/reviews",
+          body: {
+            state: "approved",
+            actor: expect.objectContaining({ kind: "session", id: "ses-1" }),
+          },
+        },
       ]);
     }
   );
@@ -347,6 +385,11 @@ describe("dispatch review", () => {
       "GET /api/v1/issues/DSP-1",
       ...Array(4).fill("POST /api/v1/artifacts/artifact-spec/versions/3/reviews"),
     ]);
-    expect(posted().map(({ body }) => body)).toEqual(Array(4).fill({ state: "approved" }));
+    expect(posted().map(({ body }) => body)).toEqual(
+      Array(4).fill({
+        state: "approved",
+        actor: expect.objectContaining({ kind: "session", id: "ses-1" }),
+      })
+    );
   });
 });
