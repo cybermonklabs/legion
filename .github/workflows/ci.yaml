@@ -373,7 +373,7 @@ jobs:
         with:
           sparse-checkout: .github
           persist-credentials: false
-      # prepush: ci-only: reads the approved and queued pull requests, which exist only after the push
+      # prepush: check
       - name: Check this change against every approved or queued priority pull request
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1084,7 +1084,7 @@ jobs:
           persist-credentials: false
 
       # why: .github/ci-notes/ci.md#what-the-pr-title-check-step-maps-and-how-it-runs-its-scripts
-      # prepush: ci-only: reads the pull request, which exists only after the push
+      # prepush: check
       - name: Check the pull request's title, body, branch name, commits, comments and reviews
         if: github.event_name != 'workflow_dispatch'
         env:

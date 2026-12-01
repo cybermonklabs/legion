@@ -28,6 +28,7 @@ func runOptions(t *testing.T, co checkout, out string) Options {
 	return Options{
 		Repo: co.caller, Target: "main", Out: out, Jobs: 2, repository: "acme/repo",
 		GH: fakeGH(t, map[string]string{
+			"auth token": "person-token",
 			"repos/acme/repo/pulls?head=acme%3Afeat%2Fx&state=open&per_page=100": `[]`,
 			"repos/acme/repo/actions/variables?per_page=100":                     `{"total_count":0,"variables":[]}`,
 		}),
@@ -92,60 +93,44 @@ func TestCallerHeadMovementCannotPass(t *testing.T) {
 	}
 }
 
-// A check that reads GitHub state that exists only after the push is named CI-only in the result
-// and the summary, never passed, and its verdict is CI's.
-func TestGitHubStateChecksAreNamedCIOnly(t *testing.T) {
-	lint := "  lint:\n    needs: changes\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Lint\n        run: echo lint\n" +
-		"  priority:\n    runs-on: x\n    steps:\n      # prepush: ci-only: reads the queue's pull requests\n      - name: Check against the queued pull requests\n        run: exit 1\n"
-	co := runCheckout(t, lint)
-	var stdout, stderr bytes.Buffer
-	res, err := Run(context.Background(), runOptions(t, co, ""), &stdout, &stderr)
-	if err != nil {
+// There is no CI-only class: a step marked ci-only is refused, as any unknown class is.
+func TestThereIsNoCIOnlyClass(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	r := result(t, res, "Check against the queued pull requests")
-	if r.Status != run.StepCIOnly {
-		t.Fatalf("the GitHub-state check is %+v, want CI-only", r)
+	workflow := routerWorkflow + "  lint:\n    needs: changes\n    runs-on: x\n    steps:\n      # prepush: ci-only: reads the queue\n      - name: Reads GitHub\n        run: exit 1\n"
+	if err := os.WriteFile(filepath.Join(dir, ".github", "workflows", "ci.yaml"), []byte(workflow), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(stdout.String(), "CI-only") || !strings.Contains(stdout.String(), "Check against the queued pull requests") {
-		t.Fatalf("the summary names no CI-only check:\n%s", stdout.String())
-	}
-	if res.Verdict != run.StepPassed {
-		t.Fatalf("verdict %s: %v; a CI-only check decides nothing here", res.Verdict, res.Reasons)
-	}
-	if !strings.Contains(r.Reason, "reads the queue's pull requests") {
-		t.Fatalf("the CI-only check's reason %q names not its marker's", r.Reason)
+	if _, err := Load(context.Background(), dir); err == nil || !strings.Contains(err.Error(), `unknown class "ci-only"`) {
+		t.Fatalf("a ci-only marker gives %v, want a refusal of the unknown class", err)
 	}
 }
 
-// CI-only is a class of its own: an out-of-scope step that says the same words is out of scope,
-// and a misspelt class or a CI-only step with no reason is refused.
-func TestCIOnlyIsAMarkerClass(t *testing.T) {
-	step := func(marker string) string {
-		return routerWorkflow + "  lint:\n    needs: changes\n    runs-on: x\n    steps:\n      # " + marker + "\n      - name: Reads GitHub\n        run: exit 1\n"
-	}
-	co := runCheckout(t, "  lint:\n    needs: changes\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Lint\n        run: echo lint\n"+
-		"      # prepush: out-of-scope: reads GitHub state that exists only after the push\n      - name: Reads GitHub\n        run: exit 1\n")
-	var stdout, stderr bytes.Buffer
-	res, err := Run(context.Background(), runOptions(t, co, ""), &stdout, &stderr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, r := range res.Steps {
-		if r.Status == run.StepCIOnly {
-			t.Fatalf("an out-of-scope step is CI-only by its reason's words: %+v", r)
-		}
-	}
-	for _, marker := range []string{"prepush: ci-onyl: reads the queue", "prepush: ci-only"} {
-		dir := t.TempDir()
-		if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o755); err != nil {
+// The pull request's text checks run before the push: the payload carries the title (the head
+// commit's subject while no pull request is open) and marks a local run, and github.token is the
+// person's gh token, for the checks that read GitHub's state.
+func TestGitHubStateChecksRunLocally(t *testing.T) {
+	jobs := "  pr-title:\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Check the title\n        run: |\n          jq -e '.quality_prepush.title_only and (.pull_request.title | test(\"^[a-z]+(\\\\(.+\\\\))?: \"))' \"$GITHUB_EVENT_PATH\"\n" +
+		"  priority:\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Read the queue\n        env:\n          GH_TOKEN: ${{ github.token }}\n        run: test \"$GH_TOKEN\" = person-token\n"
+	for _, tc := range []struct {
+		subject string
+		want    string
+	}{{"fix(prepush): a conventional subject", run.StepPassed}, {"A subject that is not conventional", run.StepFailed}} {
+		co := runCheckout(t, jobs)
+		testgit.Commit(t, co.caller, map[string]string{"x.txt": tc.subject}, nil, tc.subject)
+		opts := runOptions(t, co, "")
+		var stdout, stderr bytes.Buffer
+		res, err := Run(context.Background(), opts, &stdout, &stderr)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, ".github", "workflows", "ci.yaml"), []byte(step(marker)), 0o644); err != nil {
-			t.Fatal(err)
+		if r := result(t, res, "Check the title"); r.Status != tc.want {
+			t.Errorf("%q: the title check is %s, want %s: %s", tc.subject, r.Status, tc.want, r.Reason)
 		}
-		if _, err := Load(context.Background(), dir); err == nil {
-			t.Errorf("%q is accepted", marker)
+		if r := result(t, res, "Read the queue"); r.Status != run.StepPassed {
+			t.Errorf("%q: the queue read had no token: %+v", tc.subject, r)
 		}
 	}
 }

@@ -116,8 +116,12 @@ func TestEventIsAPullRequestOfTheCheckedMerge(t *testing.T) {
 					t.Errorf("Condition(%q) = %v, %v; want %v", expr, got, err, want)
 				}
 			}
-			if _, err := run.Condition("github.event.pull_request.title != ''", sel.Contexts); err == nil {
-				t.Error("the pull request's title, which the command does not read, is known")
+			// The title is the event's (the squash's subject), the body is not read.
+			if got, err := run.Condition("github.event.pull_request.title == ''", sel.Contexts); err != nil || !got {
+				t.Errorf("the title, given none, reads as %v, %v", got, err)
+			}
+			if _, err := run.Condition("github.event.pull_request.body != ''", sel.Contexts); err == nil {
+				t.Error("the pull request's body, which the command does not read, is known")
 			}
 		})
 	}
@@ -300,13 +304,20 @@ jobs:
 }
 
 // fakeGH is a gh that answers `gh api <path>` from answers, by path, and exits 1 for a path it
-// does not hold.
+// does not hold; answers["auth token"], when set, is what `gh auth token` prints.
 func fakeGH(t *testing.T, answers map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
 	var script strings.Builder
-	script.WriteString("#!/bin/sh\n[ \"$1\" = api ] || exit 2\ncase \"$2\" in\n")
+	script.WriteString("#!/bin/sh\n")
+	if token, ok := answers["auth token"]; ok {
+		script.WriteString("if [ \"$1 $2\" = 'auth token' ]; then echo '" + token + "'; exit 0; fi\n")
+	}
+	script.WriteString("[ \"$1\" = api ] || exit 2\ncase \"$2\" in\n")
 	for path, body := range answers {
+		if path == "auth token" {
+			continue
+		}
 		file := filepath.Join(dir, strings.NewReplacer("/", "_", "?", "_", "&", "_", "=", "_", ":", "_").Replace(path))
 		if err := os.WriteFile(file, []byte(body), 0o644); err != nil {
 			t.Fatal(err)

@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/legion/tools/quality/internal/fetch"
 	"github.com/sjawhar/legion/tools/quality/internal/gitx"
+	"github.com/sjawhar/legion/tools/quality/internal/proc"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
@@ -49,6 +50,8 @@ type Options struct {
 	selectOnly   bool
 	mutate       func(*run.CIPlan) error
 	load         func(context.Context, string) (run.CIPlan, error)
+	// serverURL is github.server_url ("" is https://github.com): a test's file:// origin.
+	serverURL string
 }
 
 // runnerPath is the PATH of a GitHub-hosted Ubuntu runner before any step adds to it: no tool of
@@ -192,9 +195,25 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 		}
 	}
 	defaultBranch := strings.TrimPrefix(strings.TrimSpace(gitx.Value(ctx, repo, "symbolic-ref", "-q", "refs/remotes/origin/HEAD")), "refs/remotes/origin/")
+	// The title the squash makes main's commit subject: the open pull request's, else the head
+	// commit's subject.
+	title := strings.TrimSpace(gitx.Value(ctx, tree.Dir, "log", "-1", "--format=%s", checked.Head))
+	if pr != nil {
+		title = pr.Title
+	}
+	// github.token: the person's gh token, which the checks that read GitHub's state (the queue's
+	// priority pull requests) use, read-only.
+	ghToken := ""
+	if o.GH != "" {
+		raw, err := proc.Output(ctx, proc.Command{ID: "gh auth token", Args: []string{o.GH, "auth", "token"}, Timeout: time.Minute})
+		if ghToken = strings.TrimSpace(raw); err != nil || ghToken == "" {
+			unknown = append(unknown, fmt.Sprintf("gh holds no token (%v), so a check that reads GitHub's state cannot run", err))
+		}
+	}
 	sel, err := Event(EventInputs{
 		Checked: checked, Repository: repository, Branch: branch, DefaultBranch: defaultBranch, PullRequest: pr,
 		Vars: vars, VarsRead: varsRead, Workspace: tree.Dir, EventPath: filepath.Join(inv, "event.json"), Changed: len(changed),
+		Title: title, Token: ghToken, ServerURL: o.serverURL,
 	})
 	if err != nil {
 		return run.CIResult{}, err
@@ -294,7 +313,6 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 		return run.CIResult{}, err
 	}
 	res.Notes, res.Logs, res.HostTools = notes, inv, hostVersion
-	res.Steps = append(res.Steps, ciOnly(plan)...)
 	incomplete := func(reasons ...string) {
 		if res.Verdict != run.StepFailed {
 			res.Verdict = run.StepIncomplete
@@ -484,7 +502,7 @@ func summary(w io.Writer, res run.CIResult) {
 	counts := map[string]int{}
 	var lines []string
 	for _, r := range res.Steps {
-		if r.Class != string(run.ClassCheck) && r.Class != string(run.ClassCompletion) && r.Status != run.StepCIOnly {
+		if r.Class != string(run.ClassCheck) && r.Class != string(run.ClassCompletion) {
 			continue
 		}
 		counts[r.Status]++
@@ -509,7 +527,7 @@ func summary(w io.Writer, res run.CIResult) {
 	for _, l := range lines {
 		fmt.Fprintln(w, l)
 	}
-	fmt.Fprintf(w, "prepush: %d passed, %d failed, %d incomplete, %d CI-only, %d not applicable\n", counts[run.StepPassed], counts[run.StepFailed], counts[run.StepIncomplete], counts[run.StepCIOnly], counts[run.StepNotApplicable])
+	fmt.Fprintf(w, "prepush: %d passed, %d failed, %d incomplete, %d not applicable\n", counts[run.StepPassed], counts[run.StepFailed], counts[run.StepIncomplete], counts[run.StepNotApplicable])
 	for _, n := range res.Notes {
 		fmt.Fprintln(w, "note:", n)
 	}
@@ -527,26 +545,6 @@ func short(sha string) string {
 		return sha[:12]
 	}
 	return sha
-}
-
-// ciOnly is a CI-only result for each ci-only step of plan: named, never passed, CI's to judge.
-func ciOnly(plan run.CIPlan) []run.StepResult {
-	var out []run.StepResult
-	for _, s := range plan.Steps {
-		if s.Marker.Class != run.ClassCIOnly {
-			continue
-		}
-		index := s.Index
-		if s.Job == "" {
-			index = -1
-		}
-		out = append(out, run.StepResult{
-			Identity: s.Identity, Index: index, File: s.File, Line: s.Line, Job: s.Job, Name: s.Display(),
-			Class: string(run.ClassCIOnly), Status: run.StepCIOnly,
-			Reason: "it " + s.Marker.Reason + ", so CI alone judges it",
-		})
-	}
-	return out
 }
 
 // runnerTools installs the runner-image programs the worker image pins (Node, yq, gh) and

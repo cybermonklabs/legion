@@ -84,6 +84,71 @@ conventional_title() {
   return 1
 }
 
+cutoff_file=.github/issue-key-cutoff
+# derive_cutoff <marker commit>: the issue-key rule's cutoff, from the commit on $base_ref that
+# added $cutoff_file: the publish time of the earliest legion-v* release whose commit contains it
+# (below), into `cutoff`; empty while no such release exists. A history or a release GitHub does
+# not answer makes key_status 2 (UNKNOWN, refused). Both the pull request's run and a local run
+# before the push derive it this way.
+derive_cutoff() {
+  local skill_commit=$1
+  history="$work/history.git"
+  remote="${GITHUB_SERVER_URL:-https://github.com}/$repository"
+  # unknown <message...>: the cutoff cannot be derived, so the rule refuses rather than passes.
+  unknown() {
+    echo "::error::UNKNOWN: $*, so the issue-key rule's cutoff is unknown; it is refused, not passed" >&2
+    key_status=2
+  }
+  if ! git clone -q --bare --filter=tree:0 --single-branch --no-tags --branch "$base_ref" "$remote" \
+    "$history" 2> "$work/git-error"; then
+    unknown "git could not read $base_ref's history ($(head -n 1 "$work/git-error"))"
+  elif ! git -C "$history" cat-file -e "$skill_commit^{commit}" 2> /dev/null; then
+    unknown "$base_ref's history does not hold the commit that added $cutoff_file"
+  elif ! git -C "$history" ls-remote origin 'refs/tags/legion-v*' > "$work/tag-refs" 2> "$work/git-error"; then
+    unknown "git could not list the legion-v tags ($(head -n 1 "$work/git-error"))"
+  elif [ ! -s "$work/tag-refs" ]; then
+    # The repository has hundreds of legion-v tags, and release-push.sh starts no release line
+    # without one, so an empty listing is a read that went wrong (a renamed prefix, an empty
+    # answer), never a repository with no release yet.
+    unknown "the remote lists no legion-v tag"
+  elif ! awk '$2 !~ /\^\{\}$/ { print "create " $2 " " $1 }' "$work/tag-refs" |
+      git -C "$history" update-ref --stdin 2> /dev/null &&
+    ! git -C "$history" fetch -q --no-tags origin '+refs/tags/legion-v*:refs/tags/legion-v*' 2> "$work/git-error"; then
+    unknown "git could not fetch the legion-v tags ($(head -n 1 "$work/git-error"))"
+  else
+    git -C "$history" tag -l 'legion-v*' --contains "$skill_commit" --sort=v:refname |
+      awk '/^legion-v[0-9]+\.[0-9]+\.[0-9]+$/' > "$work/containing"
+    first_tag='' first_published=''
+    while IFS= read -r tag; do
+      # A tag can exist before its release does, and a draft is no release: either is skipped.
+      if ! gh_wait_reset --stderr "$work/gh-error" \
+        gh api "repos/$repository/releases/tags/$tag" > "$work/release"; then
+        if grep -q -F '(HTTP 404)' "$work/gh-error"; then continue; fi
+        unknown "GitHub did not answer for the release of $tag ($(head -n 1 "$work/gh-error"))"
+        break
+      fi
+      published=$(jq -r 'select(.draft == false) | .published_at // empty' "$work/release")
+      [ -n "$published" ] || continue
+      if [ -z "$first_tag" ]; then
+        first_tag=$tag first_published=$published
+        continue
+      fi
+      if [[ $published < $first_published ]]; then
+        unknown "$tag was published at $published, before $first_tag at $first_published, so the" \
+          "legion-v versions are not in publish order and the lowest one is not the earliest"
+      fi
+      break
+    done < "$work/containing"
+    if [ "$key_status" -eq 0 ] && [ -n "$first_tag" ]; then
+      cutoff=$first_published
+      echo "check-pr-text: the issue-key rule is active since $first_tag, published $first_published"
+    elif [ "$key_status" -eq 0 ]; then
+      echo "check-pr-text: the issue-key rule is inactive: no legion-v* release contains the commit" \
+        "that added $cutoff_file yet"
+    fi
+  fi
+}
+
 # A local run before the push (go -C tools run ./quality/cmd/quality prepush) checks the title
 # alone: the open pull request's, or the head commit's subject, which the squash makes main's
 # commit subject when no pull request is open yet. Its payload, which GitHub never writes, says so
@@ -91,11 +156,37 @@ conventional_title() {
 # (check-private-names.sh's, with PRIVATE_NAME_BARE_HOSTS=yes, and the conventional subject).
 if jq -e '.quality_prepush.title_only == true' "$event" > /dev/null 2>&1; then
   jq -r '.pull_request.title // ""' "$event" | tr -d '\000' > "$text/title"
-  title_status=0
+  status=0 title_status=0
   PRIVATE_NAME_BARE_HOSTS=yes "$script_dir/check-private-names.sh" "$text/title" 2>&1 | sed -e "s|$text/||g" ||
-    title_status=1
+    status=$?
   conventional_title "$text/title" || title_status=1
-  exit "$title_status"
+  # Rule 6 over the title, decided as for a pull request: the marker commit is the oldest commit
+  # of the target's history in the run's workspace that touches $cutoff_file, the first parent of
+  # the run's merge; the cutoff comes from the same release history; a pull request opened before
+  # it is not read, and a title with no pull request yet is new text.
+  base_ref=$(jq -r '.pull_request.base.ref // "main"' "$event")
+  target=HEAD
+  git -C "${GITHUB_WORKSPACE:-.}" rev-parse --verify --quiet HEAD^2 > /dev/null && target=HEAD^1
+  skill_commit=$(git -C "${GITHUB_WORKSPACE:-.}" log --format=%H "$target" -- "$cutoff_file" | tail -n 1)
+  key_status=0 cutoff=''
+  if [ -z "$skill_commit" ]; then
+    echo "check-pr-text: the issue-key rule is inactive: no commit on $base_ref adds $cutoff_file"
+  else
+    derive_cutoff "$skill_commit"
+  fi
+  opened=$(jq -r '.pull_request.created_at // empty' "$event")
+  if [ -n "$cutoff" ] && [ -n "$opened" ] && [[ $opened < $cutoff ]]; then
+    echo "check-pr-text: the pull request was opened at $opened, before the issue-key rule's cutoff, so its title is not read for issue keys"
+  elif [ -n "$cutoff" ]; then
+    run_status=0
+    PRIVATE_NAME_RULES=keys "$script_dir/check-private-names.sh" "$text/title" 2>&1 | sed -e "s|$text/||g" ||
+      run_status=$?
+    if [ "$run_status" -gt "$key_status" ]; then key_status=$run_status; fi
+  fi
+  # The verdict, as the pull request's run composes it (the end of this script).
+  if [ "$key_status" -gt "$status" ]; then status=$key_status; fi
+  if [ "$status" -eq 0 ] && [ "$title_status" -ne 0 ]; then exit 1; fi
+  exit "$status"
 fi
 
 pull="$work/pull.json"
@@ -106,7 +197,6 @@ fi
 number=$(jq -er '.number' "$pull")
 base=$(jq -er '.base.sha' "$pull")
 head=$(jq -er '.head.sha' "$pull")
-cutoff_file=.github/issue-key-cutoff
 
 # THE READ. One GraphQL query, PrText, asks for the pull request's title, body, branch names,
 # creation time and diff totals; the commits of GitHub's comparison of its base branch with the
@@ -559,61 +649,7 @@ else
   # fetched by update-ref itself, that one commit from the partial clone's own remote, and the tags
   # are fetched only when that fails. So each run asks GitHub's API for a release or two, however
   # many releases there are; reading every release since the marker grew with each one.
-  history="$work/history.git"
-  remote="${GITHUB_SERVER_URL:-https://github.com}/$repository"
-  # unknown <message...>: the cutoff cannot be derived, so the rule refuses rather than passes.
-  unknown() {
-    echo "::error::UNKNOWN: $*, so the issue-key rule's cutoff is unknown; it is refused, not passed" >&2
-    key_status=2
-  }
-  if ! git clone -q --bare --filter=tree:0 --single-branch --no-tags --branch "$base_ref" "$remote" \
-    "$history" 2> "$work/git-error"; then
-    unknown "git could not read $base_ref's history ($(head -n 1 "$work/git-error"))"
-  elif ! git -C "$history" cat-file -e "$skill_commit^{commit}" 2> /dev/null; then
-    unknown "$base_ref's history does not hold the commit that added $cutoff_file"
-  elif ! git -C "$history" ls-remote origin 'refs/tags/legion-v*' > "$work/tag-refs" 2> "$work/git-error"; then
-    unknown "git could not list the legion-v tags ($(head -n 1 "$work/git-error"))"
-  elif [ ! -s "$work/tag-refs" ]; then
-    # The repository has hundreds of legion-v tags, and release-push.sh starts no release line
-    # without one, so an empty listing is a read that went wrong (a renamed prefix, an empty
-    # answer), never a repository with no release yet.
-    unknown "the remote lists no legion-v tag"
-  elif ! awk '$2 !~ /\^\{\}$/ { print "create " $2 " " $1 }' "$work/tag-refs" |
-      git -C "$history" update-ref --stdin 2> /dev/null &&
-    ! git -C "$history" fetch -q --no-tags origin '+refs/tags/legion-v*:refs/tags/legion-v*' 2> "$work/git-error"; then
-    unknown "git could not fetch the legion-v tags ($(head -n 1 "$work/git-error"))"
-  else
-    git -C "$history" tag -l 'legion-v*' --contains "$skill_commit" --sort=v:refname |
-      awk '/^legion-v[0-9]+\.[0-9]+\.[0-9]+$/' > "$work/containing"
-    first_tag='' first_published=''
-    while IFS= read -r tag; do
-      # A tag can exist before its release does, and a draft is no release: either is skipped.
-      if ! gh_wait_reset --stderr "$work/gh-error" \
-        gh api "repos/$repository/releases/tags/$tag" > "$work/release"; then
-        if grep -q -F '(HTTP 404)' "$work/gh-error"; then continue; fi
-        unknown "GitHub did not answer for the release of $tag ($(head -n 1 "$work/gh-error"))"
-        break
-      fi
-      published=$(jq -r 'select(.draft == false) | .published_at // empty' "$work/release")
-      [ -n "$published" ] || continue
-      if [ -z "$first_tag" ]; then
-        first_tag=$tag first_published=$published
-        continue
-      fi
-      if [[ $published < $first_published ]]; then
-        unknown "$tag was published at $published, before $first_tag at $first_published, so the" \
-          "legion-v versions are not in publish order and the lowest one is not the earliest"
-      fi
-      break
-    done < "$work/containing"
-    if [ "$key_status" -eq 0 ] && [ -n "$first_tag" ]; then
-      cutoff=$first_published
-      echo "check-pr-text: the issue-key rule is active since $first_tag, published $first_published"
-    elif [ "$key_status" -eq 0 ]; then
-      echo "check-pr-text: the issue-key rule is inactive: no legion-v* release contains the commit" \
-        "that added $cutoff_file yet"
-    fi
-  fi
+  derive_cutoff "$skill_commit"
 fi
 opened=$(jq -r '.createdAt // empty' "$live")
 if [ -n "$cutoff" ] && [ -n "$opened" ] && [[ $opened < $cutoff ]]; then

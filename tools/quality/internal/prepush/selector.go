@@ -28,6 +28,8 @@ type PullRequest struct {
 	Number int
 	Base   string
 	Labels []string
+	// Title is its title, and CreatedAt when it was opened (RFC 3339, UTC).
+	Title, CreatedAt string
 }
 
 // EventInputs is what the pull request event a push of the checked head starts is built from.
@@ -46,13 +48,19 @@ type EventInputs struct {
 	Workspace, EventPath string
 	// Changed is the count of files the change touches, base M to head H.
 	Changed int
+	// Title is the text the squash makes main's commit subject: the open pull request's title, or
+	// the head commit's subject while none is open.
+	Title string
+	// Token is github.token: the person's gh token, for the checks that read GitHub's state, or ""
+	// with no gh. ServerURL is github.server_url; "" is https://github.com.
+	Token, ServerURL string
 }
 
 // Event is the pull request event a push of in.Checked's head starts, as CI's runner holds it:
 // a pull request out of draft, its head H and base T, github.sha the checked merge C, its
 // number and labels as GitHub reports them (number 0 and no label before one exists), and the
-// action `synchronize` for a push to an open one, `opened` otherwise. A local run has no workflow
-// token and no run id, so both read as empty. The payload is written to in.EventPath, which
+// action `synchronize` for a push to an open one, `opened` otherwise. github.token is the
+// person's gh token (in.Token), and github.run_id is empty. The payload is written to in.EventPath, which
 // GITHUB_EVENT_PATH names.
 func Event(in EventInputs) (run.CISelection, error) {
 	owner, name, ok := strings.Cut(in.Repository, "/")
@@ -87,6 +95,18 @@ func Event(in EventInputs) (run.CISelection, error) {
 			"base":          map[string]any{"sha": c.Target, "ref": c.TargetRef, "repo": repo},
 		},
 		"repository": repository,
+		// A local run before the push, which GitHub never writes: check-pr-text.sh reads the title
+		// alone from it.
+		"quality_prepush": map[string]any{"title_only": true},
+	}
+	pull := payload["pull_request"].(map[string]any)
+	pull["title"] = in.Title
+	if in.PullRequest != nil && in.PullRequest.CreatedAt != "" {
+		pull["created_at"] = in.PullRequest.CreatedAt
+	}
+	server := in.ServerURL
+	if server == "" {
+		server = "https://github.com"
 	}
 	raw, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
@@ -109,8 +129,8 @@ func Event(in EventInputs) (run.CISelection, error) {
 				"sha": c.Merge, "ref": ref, "ref_name": strconv.Itoa(number) + "/merge", "ref_type": "branch",
 				"head_ref": in.Branch, "base_ref": c.TargetRef,
 				"repository": in.Repository, "repository_owner": owner,
-				"run_attempt": "1", "run_id": "", "run_number": "", "token": "",
-				"workspace": in.Workspace, "server_url": "https://github.com",
+				"run_attempt": "1", "run_id": "", "run_number": "", "token": in.Token,
+				"workspace": in.Workspace, "server_url": server,
 				"api_url": "https://api.github.com", "graphql_url": "https://api.github.com/graphql",
 			},
 			Absent: map[string]bool{
@@ -310,8 +330,10 @@ var githubRemote = regexp.MustCompile(`^(?:https://|ssh://git@|ssh://|git@)githu
 func ReadPullRequest(ctx context.Context, gh, repo, branch, target string) (*PullRequest, error) {
 	owner, _, _ := strings.Cut(repo, "/")
 	var pulls []struct {
-		Number int `json:"number"`
-		Base   struct {
+		Number    int    `json:"number"`
+		Title     string `json:"title"`
+		CreatedAt string `json:"created_at"`
+		Base      struct {
 			Ref string `json:"ref"`
 		} `json:"base"`
 		Labels []struct {
@@ -325,7 +347,7 @@ func ReadPullRequest(ctx context.Context, gh, repo, branch, target string) (*Pul
 		if target != "" && p.Base.Ref != target {
 			continue
 		}
-		pr := &PullRequest{Number: p.Number, Base: p.Base.Ref}
+		pr := &PullRequest{Number: p.Number, Base: p.Base.Ref, Title: p.Title, CreatedAt: p.CreatedAt}
 		for _, l := range p.Labels {
 			pr.Labels = append(pr.Labels, l.Name)
 		}

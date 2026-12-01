@@ -17,9 +17,6 @@ const (
 	ClassPrepare    Class = "prepare"
 	ClassCompletion Class = "completion"
 	ClassOutOfScope Class = "out-of-scope"
-	// ClassCIOnly is a check that reads GitHub state that exists only after the push (a pull
-	// request's title, the queue's pull requests): a local run does not run it, and names it.
-	ClassCIOnly Class = "ci-only"
 )
 
 // Runs reports whether a local run runs a step of this marker: a check, a preparation or a
@@ -198,9 +195,6 @@ const (
 	StepFailed        = "failed"
 	StepNotApplicable = "not applicable"
 	StepIncomplete    = "incomplete"
-	// StepCIOnly is a check that reads GitHub state that exists only after the push: CI alone
-	// judges it, so the run names it and passes nothing for it.
-	StepCIOnly = "CI-only"
 	// StepSelected is a step a select-only run's conditions select, which it does not run.
 	StepSelected = "selected"
 )

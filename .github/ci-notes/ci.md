@@ -163,16 +163,17 @@ target. Each step tells it what the step is by a marker, the comment line right 
 that starts the step:
 
 * `# prepush: check`: a lint, type, repository-rule, text or document-layout verdict, which it
-  runs. The self-test of a check's own script is a check too.
+  runs. The self-test of a check's own script is a check too, and so are the priority-conflict
+  check and the pull request's title check: a local run gives github.token the person's gh
+  token, which the priority-conflict check reads the queue's priority pull requests with, and
+  checks the title alone, the open pull request's or else the head commit's subject, which the
+  squash makes main's commit subject.
 * `# prepush: prepare`: a tool setup or an input a check needs, which it runs before its job's
   checks. For a remote action (`actions/setup-go`, `oven-sh/setup-bun`, `actions/setup-node`,
   `dorny/paths-filter`, `actions/upload-artifact`, `actions/download-artifact`) it runs its own
   version, with the exact release the step's files name. A setup action is always `prepare`.
 * `# prepush: completion`: a step that joins work earlier steps started in the background and
   reads its verdict, as `harness-pool.sh wait` does.
-* `# prepush: ci-only: <reason>`: a check that reads GitHub state that exists only after the
-  push, which it does not run: the priority-conflict check and the pull request's title check.
-  The result names it CI-only, never passed, and CI alone judges it.
 * `# prepush: out-of-scope: <reason>`: a step it does not run. The reasons in use are `transport`
   (checkouts, caches, uploads and labels for people, the ci-ok report), `behavior` (a product
   test or build, and the tests of CI's own machinery), `reporting`, `merge queue` and `reads a
@@ -181,7 +182,7 @@ that starts the step:
 `TestInventoryClassifiesEveryWorkflowAndCompositeStep` in `tools/quality/internal/prepush` reads
 every workflow a pull request or a merge group starts, the reusable workflows they call and the
 local actions they use. It fails on a step with no marker, with two, with an unknown class, with
-an out-of-scope or ci-only marker that gives no reason, and on a harness started with no
+an out-of-scope marker that gives no reason, and on a harness started with no
 completion after it, and its message gives the marker's form. So a change that adds a step adds
 its marker. When a merge of main conflicts beside a marker, keep both sides' steps, each with its
 own marker line.
@@ -196,7 +197,8 @@ A local run differs from CI's run in these ways:
   preparation runs once.
 * A failed check does not stop its job: the checks after it still run, so one run names every
   failing check. A failed preparation leaves the checks that need it incomplete.
-* `github.token` and `github.run_id` are empty, since a local run has no workflow token or run.
+* `github.token` is the person's gh token (`gh auth token`), where CI's is the job's own with the
+  job's permissions, and `github.run_id` is empty, since a local run has no run.
 * The runner image's Node, which a step runs with no setup step of its own, is the Node the worker
   image pins (`packages/daemon/docker/worker.Dockerfile`); `actions/setup-node` with a major, such
   as `24`, gets that Node too, where CI gets the newest release of the major.

@@ -990,4 +990,34 @@ check "the run's search grep, its pattern from a file, reached the fake grep" \
 check "no grep was handed the project's key in its arguments" "$(is "$(contains "$(< "$argv_log")" "$key_project")" false)"
 
 finish_self_log
+echo "case: a local run's title alone, the rule decided from the same release history"
+# local_title <title> [created at]: check-pr-text.sh over a local run's payload, in a workspace
+# whose history is the remote's (history_remote's source): the rule's marker commit is read there.
+local_title() {
+  jq -n --arg title "$1" --arg at "${2:-}" '{pull_request: ({number: 0, title: $title, base: {ref: "main"}}
+    + (if $at == "" then {} else {created_at: $at} end)), quality_prepush: {title_only: true}}' > "$work/event.json"
+  : > "$work/calls"
+  set +e
+  out=$(PRIVATE_NAME_TERMS=$key_terms GITHUB_EVENT_PATH="$work/event.json" GITHUB_REPOSITORY=example/repo \
+    GITHUB_SERVER_URL="file://$work/remote" GITHUB_WORKSPACE="${local_workspace:-$work/history-src}" \
+    PR_TEXT_TEST_DIR="$work" PATH="$work/bin:$PATH" "$pr_text_script" 2>&1)
+  status=$?
+  set -e
+}
+key_rule_on
+local_title "fix: keep the order for $planted_key"
+check "a title naming an issue key fails once the rule is active" "$(is "$status" 1)"
+check "names the title" "$(contains "$out" "title:1: $key_refused")"
+check "says the rule is active, from the release history" "$(contains "$out" '^check-pr-text: the issue-key rule is active since legion-v9.0.0')"
+local_title "fix: keep the order for $planted_key" 2026-11-19T00:00:00Z
+check "an open pull request opened before the cutoff is not read for issue keys" "$(is "$status" 0)"
+local_title "fix: keep the order"
+check "a clean title passes" "$(is "$status" 0)"
+mkdir -p "$work/no-marker"
+git_fixture "$work/no-marker" init -q -b main
+git_fixture "$work/no-marker" commit -q --allow-empty -m "no marker"
+local_workspace="$work/no-marker" local_title "fix: keep the order for $planted_key"
+check "with no marker commit in the target's history the rule is inactive: the title passes" "$(is "$status" 0)"
+check "says the rule is inactive" "$(contains "$out" '^check-pr-text: the issue-key rule is inactive: no commit on main adds')"
+
 summary "check-private-names.sh's issue-key rule"
