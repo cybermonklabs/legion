@@ -404,7 +404,10 @@ func readProvenance(t *testing.T, database *store.Store, fromKind, fromID string
 	return got
 }
 
-func replaceAndStamp(t *testing.T, database *store.Store, fromKind, fromID, body string, eventID int64) {
+// replaceAndStamp replaces the references of one source with those body writes and stamps them
+// with eventID, in one transaction. Each edge it inserts is created at insertedAt, or at the
+// database's now() when insertedAt is nil, as a request's write does.
+func replaceAndStamp(t *testing.T, database *store.Store, fromKind, fromID, body string, eventID int64, insertedAt *time.Time) {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -412,7 +415,7 @@ func replaceAndStamp(t *testing.T, database *store.Store, fromKind, fromID, body
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := replaceRefs(ctx, tx, fromKind, fromID, text.Extract(body, text.NewOrigins("https://dispatch.example")), nil, true); err != nil {
+	if _, err := replaceRefs(ctx, tx, fromKind, fromID, text.Extract(body, text.NewOrigins("https://dispatch.example")), insertedAt, true); err != nil {
 		t.Fatalf("replace references: %v", err)
 	}
 	if err := Stamp(ctx, tx, fromKind, fromID, eventID); err != nil {
@@ -429,7 +432,7 @@ func replaceAndStamp(t *testing.T, database *store.Store, fromKind, fromID, body
 func TestReplaceReconcilesAndStampPreservesSurvivingProvenance(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	replaceAndStamp(t, database, "comment", "c1", "see dispatch://CORE-1 and dispatch://CORE-1/ask/keep and dispatch://CORE-1/ask/keep", 7)
+	replaceAndStamp(t, database, "comment", "c1", "see dispatch://CORE-1 and dispatch://CORE-1/ask/keep and dispatch://CORE-1/ask/keep", 7, nil)
 	first := readProvenance(t, database, "comment", "c1")
 	if len(first) != 2 {
 		t.Fatalf("first write stored %#v; want two deduplicated edges", first)
@@ -444,8 +447,11 @@ func TestReplaceReconcilesAndStampPreservesSurvivingProvenance(t *testing.T) {
 		t.Fatalf("first rows = %#v; want ask/keep sorted first", first)
 	}
 
-	time.Sleep(5 * time.Millisecond)
-	replaceAndStamp(t, database, "comment", "c1", "now dispatch://CORE-1/ask/keep and dispatch://OPS-2/spec", 9)
+	// The second write inserts its new edge at a moment it is given, a second after the
+	// survivor's, so the edge's created_at is that moment and no other, however long or short the
+	// time between the two writes was.
+	at := survivor.CreatedAt.Add(time.Second)
+	replaceAndStamp(t, database, "comment", "c1", "now dispatch://CORE-1/ask/keep and dispatch://OPS-2/spec", 9, &at)
 	second := readProvenance(t, database, "comment", "c1")
 	if len(second) != 2 {
 		t.Fatalf("second write stored %#v; want the survivor and the new edge", second)
@@ -454,8 +460,58 @@ func TestReplaceReconcilesAndStampPreservesSurvivingProvenance(t *testing.T) {
 	if kept.ToKind != "ask" || kept.ToID != "keep" || !kept.CreatedAt.Equal(survivor.CreatedAt) || kept.SourceSeq == nil || *kept.SourceSeq != 7 {
 		t.Fatalf("surviving edge = %#v; want created_at %v and source_seq 7 preserved", kept, survivor.CreatedAt)
 	}
-	if added.ToKind != "artifact" || added.ToID != "OPS-2/spec" || added.SourceSeq == nil || *added.SourceSeq != 9 || !added.CreatedAt.After(survivor.CreatedAt) {
-		t.Fatalf("new edge = %#v; want artifact OPS-2/spec stamped with event 9 and created after %v", added, survivor.CreatedAt)
+	if added.ToKind != "artifact" || added.ToID != "OPS-2/spec" || added.SourceSeq == nil || *added.SourceSeq != 9 || !added.CreatedAt.Equal(at) {
+		t.Fatalf("new edge = %#v; want artifact OPS-2/spec stamped with event 9 and created at %v, after the survivor's %v", added, at, survivor.CreatedAt)
+	}
+}
+
+// Given no moment (nil), as a request's write passes, replaceRefs creates each new edge at the
+// now() of the transaction that writes it, and an edge that survives a later write keeps the
+// moment it was first created at. now() is one value through a transaction and is read inside
+// the writing transaction, so each edge is held to it exactly and no verdict waits on the
+// database's clock moving between the two writes.
+func TestReplaceCreatesANewEdgeAtItsWritesNowWhenGivenNoMoment(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	write := func(body string, eventID int64) time.Time {
+		t.Helper()
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin: %v", err)
+		}
+		defer tx.Rollback(ctx)
+		var now time.Time
+		if err := tx.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
+			t.Fatalf("read the write's now(): %v", err)
+		}
+		if _, err := replaceRefs(ctx, tx, "comment", "c1", text.Extract(body, text.NewOrigins("https://dispatch.example")), nil, true); err != nil {
+			t.Fatalf("replace references: %v", err)
+		}
+		if err := Stamp(ctx, tx, "comment", "c1", eventID); err != nil {
+			t.Fatalf("stamp references: %v", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("commit: %v", err)
+		}
+		return now
+	}
+	firstNow := write("see dispatch://CORE-1/ask/keep", 7)
+	first := readProvenance(t, database, "comment", "c1")
+	if len(first) != 1 || first[0].ToKind != "ask" || first[0].ToID != "keep" || !first[0].CreatedAt.Equal(firstNow) {
+		t.Fatalf("first write stored %#v; want ask/keep created at the write's now() %v", first, firstNow)
+	}
+	secondNow := write("now dispatch://CORE-1/ask/keep and dispatch://OPS-2/spec", 9)
+	second := readProvenance(t, database, "comment", "c1")
+	if len(second) != 2 {
+		t.Fatalf("second write stored %#v; want the survivor and the new edge", second)
+	}
+	kept, added := second[1], second[0]
+	if kept.ToKind != "ask" || kept.ToID != "keep" || !kept.CreatedAt.Equal(firstNow) {
+		t.Fatalf("surviving edge = %#v; want ask/keep still created at the first write's now() %v", kept, firstNow)
+	}
+	if added.ToKind != "artifact" || added.ToID != "OPS-2/spec" || !added.CreatedAt.Equal(secondNow) {
+		t.Fatalf("new edge = %#v; want artifact OPS-2/spec created at the second write's now() %v", added, secondNow)
 	}
 }
 
@@ -476,7 +532,7 @@ func TestReplaceKeepsAnEdgeOfANodeKindThisBuildDoesNotKnow(t *testing.T) {
 		t.Fatalf("commit fixture: %v", err)
 	}
 
-	replaceAndStamp(t, database, "comment", "c1", "now see dispatch://CORE-1", 3)
+	replaceAndStamp(t, database, "comment", "c1", "now see dispatch://CORE-1", 3, nil)
 	var targets []string
 	for _, row := range readProvenance(t, database, "comment", "c1") {
 		targets = append(targets, row.ToKind+"/"+row.ToID)

@@ -141,8 +141,8 @@ jobs:
       # '@legion/contracts/dispatch-tools' does not provide an export named
       # 'DISPATCH_BLOCK_UNITS'" and passed again once contracts was built
       # (every job of dispatch-browser.yaml that runs the suite needs contracts built for the
-      # same reason, in a `Build contracts for dispatch e2e` step of its own or in the
-      # build:contracts its `bun run e2e` script runs, as that file's shard job's note explains).
+      # same reason and carries a `Build contracts for dispatch e2e` step of its own, which that
+      # file's shard job explains).
       # `build:dispatch` bundles only the contracts entries Dispatch imports, five of them: the
       # package itself, ./dispatch-snippet, ./dispatch-tools and ./http-status
       # (`packages/dispatch/web/vite.config.ts#"@legion/contracts/dispatch-snippet"`,

@@ -379,6 +379,7 @@ happy_page() {
     "16|lint|success" \
     "17|dispatch-multiprocess|success" \
     "18|dispatch-browser / visual|failure" \
+    "21|dispatch-browser / dashboard|failure" \
     "19|dispatch-browser-pr / shard (1)|failure" \
     "20|dispatch-browser-pr / merge|null"
 }
@@ -470,6 +471,7 @@ args() { cat "$work/calls/call.0"; }
 timeout_calls() { find "$work/timeout-calls" -maxdepth 1 -type f | wc -l | tr -d ' '; }
 timeout_args() { cat "$work/timeout-calls/call.0"; }
 entries() { jq -r 'length' "$work/out.json"; }
+job_records() { jq -cS 'sort_by(.id)' "$work/out.json"; }
 field() { jq -r --argjson id "$1" ".[] | select(.id == \$id) | $2" "$work/out.json"; }
 errors() { grep -c '::error::' <<<"$out" || true; }
 error_line() { grep '::error::' <<<"$out" || true; }
@@ -490,7 +492,8 @@ echo "case: this attempt's jobs become the four fields the readings consume"
 fixture 0
 drive jobs "$work/out.json" "$caller"
 check "exits 0" "$(is "$status" 0)"
-check "writes every job of this workflow and none of the caller's" "$(is "$(entries)" 7)"
+check "reports exactly this lane's eight job ids, each once" \
+  "$(is "$(jq -c 'map(.id) | sort' "$work/out.json")" '[10,11,12,13,14,15,18,21]')"
 check "each entry holds the four fields and no other" \
   "$(is "$(jq -r '.[0] | keys | join(",")' "$work/out.json")" "conclusion,id,leg,name")"
 check "a shard job's id, name and conclusion travel unchanged" \
@@ -511,11 +514,14 @@ check "and keeps its conclusion, so reading three can name it when it is red" \
 check "the binaries job is kept, with a null leg" "$(is "$(field 10 .leg)" null)"
 check "and keeps its conclusion, so reading three can name a build that failed" \
   "$(is "$(field 10 .conclusion)" success)"
+check "a failed dashboard producer is reported by name, not as a browser leg" \
+  "$(is "$(field 21 '"\(.name) \(.conclusion) \(.leg)"')" 'dispatch-browser / dashboard failure null')"
 check "the caller's own jobs are dropped" \
   "$(is "$(jq -r '[.[] | select(.id == 16 or .id == 17)] | length' "$work/out.json")" 0)"
 check "and so are the other caller's" \
   "$(is "$(jq -r '[.[] | select(.id == 19 or .id == 20)] | length' "$work/out.json")" 0)"
 check "prints no ::error:: line" "$(is "$(errors)" 0)"
+immediate_jobs=$(job_records)
 
 echo "case: the route is this run's attempt endpoint"
 # The same drive: what the stand-in recorded is what the script asked GitHub for.
@@ -880,7 +886,8 @@ retry_seconds=1
 drive jobs "$work/out.json" "$caller"
 check "exits 0" "$(is "$status" 0)"
 check "tried twice" "$(is "$(calls)" 2)"
-check "writes the attempt that answered" "$(is "$(entries)" 7)"
+check "the retry returns the same job records as an immediate answer" \
+  "$(is "$(job_records)" "$immediate_jobs")"
 check "with its legs" "$(is "$(field 13 .leg)" alone-webkit-alone)"
 check "prints no ::error:: line" "$(is "$(errors)" 0)"
 check "and waited the ladder's first second" "$(is "$(sleeps)" 1)"
@@ -1009,7 +1016,8 @@ wait_asked=$(sleeps)
 check "exits 0" "$(is "$status" 0)"
 check "reads the reset from the rate_limit route once" "$(is "$(rate_calls)" 1)"
 check "calls the jobs route twice: refused, then answered" "$(is "$(calls)" 2)"
-check "writes the attempt that answered" "$(is "$(entries)" 7)"
+check "the read after the rate reset returns the same job records as an immediate answer" \
+  "$(is "$(job_records)" "$immediate_jobs")"
 check "logs the wait, naming the reset and the job's limit" \
   "$(contains "$out" "^::warning::the API budget is spent until $(utc "$reset"); waiting [0-9]* s for it, within this job's limit at ")"
 check "asks sleep once, for the seconds to a second past the reset" \

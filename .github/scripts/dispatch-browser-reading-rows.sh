@@ -105,9 +105,8 @@ how_ended() {
 # dispatch-references beside dispatch-browser-pr when a pull request changes the reference
 # rows' inputs. The script therefore holds the
 # name to `<caller> / `, or `<outer> / <caller> / ` where ci.yaml is itself called (as
-# `.github/workflows/large-pr-lanes.yaml#approval` calls it), and one of this workflow's eight -
-# binaries, shard, alone, multiprocess, embedder, ask-card, visual and merge - with a matrix leg in
-# brackets after it.
+# `.github/workflows/large-pr-lanes.yaml#approval` calls it), and to this lane's jobs. Only shard
+# and alone matrix rows have a leg; a failed producer remains identifiable by its job name.
 #
 # The route is `.../runs/<id>/attempts/<n>/jobs?per_page=30` and not `filter=all`.
 # `filter=all` lists every attempt's jobs, so each re-run made the read heavier:

@@ -67,9 +67,9 @@ The hook does not build it and cannot. Playwright loads
 package, so a run that has not built it is already dead when the hook is
 reached. Whoever starts Playwright builds it instead: `bun run e2e` and the
 package's other e2e scripts run `build:contracts` first, every CI job that runs
-the suite builds it, in a `Build contracts for dispatch e2e` step or in the
-`bun run e2e` its browser step runs (`.github/workflows/dispatch-browser.yaml`),
-and a Playwright command you type yourself needs `bun run build:contracts` once.
+the suite carries a `Build contracts for dispatch e2e` step
+(`.github/workflows/dispatch-browser.yaml`), and a Playwright command you type
+yourself needs `bun run build:contracts` once.
 The hook refuses the run before it starts a
 harness or a Postgres when Playwright has not downloaded a browser the run
 needs, naming `bun run e2e:install` and how large that download is.
