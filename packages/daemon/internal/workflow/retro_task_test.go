@@ -135,12 +135,10 @@ func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesReportDefect(t *tes
 			if root := architectTopic(t, "LEGION-208"); strings.Contains(task, root) {
 				t.Fatalf("the open issue's retro task names %s, the root architect's topic:\n%s", root, task)
 			}
-			clause := openMergedFindingsClause
-			if !tc.merged {
-				clause = pendingSiblingClause
-			}
-			if got := strings.Contains(task, clause); got != tc.merged {
-				t.Fatalf("the retro task contains the selected findings clause: %t, want %t:\n%s", got, tc.merged, task)
+			for _, clause := range []string{openMergedFindingsClause, pendingSiblingClause} {
+				if got := strings.Contains(task, clause); got != tc.merged {
+					t.Fatalf("the retro task contains the selected findings clause: %t, want %t:\n%s", got, tc.merged, task)
+				}
 			}
 		})
 	}

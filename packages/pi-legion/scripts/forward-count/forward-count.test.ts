@@ -1968,22 +1968,20 @@ describe("collect and resolve with local readers", () => {
       }
       async function run(runAt: string) {
         setSystemTime(new Date(runAt));
-        await collect(
-          {
-            dispatchUrl: server.url.origin,
-            token: fixtureSecret("dispatch"),
-            githubApiUrl: server.url.origin,
-            githubToken: fixtureSecret("github"),
-            projects: ["ACME"],
-            ...(options.now === undefined ? {} : { now: new Date(options.now) }),
-            from: "2026-11-09",
-            to: "2026-11-22",
-            transcripts: { kind: options.tq === undefined ? "none" : "tq" },
-            reasons: "all",
-            out,
-          },
-          options.stall === undefined ? undefined : { timeoutMs: 40, sleep: async () => {} }
-        );
+        await collect({
+          dispatchUrl: server.url.origin,
+          token: fixtureSecret("dispatch"),
+          githubApiUrl: server.url.origin,
+          githubToken: fixtureSecret("github"),
+          projects: ["ACME"],
+          ...(options.now === undefined ? {} : { now: new Date(options.now) }),
+          ...(options.stall === undefined ? {} : { timeoutMs: 40, sleep: async () => {} }),
+          from: "2026-11-09",
+          to: "2026-11-22",
+          transcripts: { kind: options.tq === undefined ? "none" : "tq" },
+          reasons: "all",
+          out,
+        });
       }
       await run(options.runAt ?? "2026-11-24T00:00:00Z");
       if (options.nextRun !== undefined) {

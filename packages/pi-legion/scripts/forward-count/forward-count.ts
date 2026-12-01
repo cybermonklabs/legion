@@ -47,11 +47,15 @@ import type {
   StepRecord,
 } from "@legion/contracts";
 import { bearerCredential } from "@legion/envoy-client/bearer";
-import { mapLimit, ProductionDispatch, type Sleep } from "../skill-scenarios/production-dispatch";
+import {
+  mapLimit,
+  ProductionDispatch,
+  REQUEST_TIMEOUT_MS,
+  type Sleep,
+} from "../skill-scenarios/production-dispatch";
 
 const DAY_MS = 86_400_000;
 const STORE_RESULT_BYTES = 40_000;
-const GITHUB_TIMEOUT_MS = 60_000;
 
 type Phase = "retro" | "merge";
 type ReadState = "read" | "unread";
@@ -1059,7 +1063,7 @@ class GitHub {
   constructor(
     private readonly api: string,
     private readonly token: string,
-    private readonly timeoutMs = GITHUB_TIMEOUT_MS
+    private readonly timeoutMs = REQUEST_TIMEOUT_MS
   ) {}
 
   /** Whether the reads run `gh api`: the run named no token. */
@@ -1429,29 +1433,19 @@ interface CollectArgs {
    * gives the end of its window here; every summary then prints the time it was given.
    */
   now?: Date;
+  timeoutMs?: number;
+  sleep?: Sleep;
 }
 
-export async function collect(
-  args: CollectArgs,
-  { timeoutMs, sleep = Bun.sleep }: { timeoutMs?: number; sleep?: Sleep } = {}
-): Promise<void> {
+export async function collect(args: CollectArgs): Promise<void> {
   const started = new Date();
   const clock = args.now ?? started;
-  const production = new ProductionDispatch(
+  const dispatch = new ProductionDispatch(
     { url: args.dispatchUrl, credential: bearerCredential(args.token) },
     fetch,
-    sleep,
-    timeoutMs
+    args.sleep ?? Bun.sleep,
+    args.timeoutMs
   );
-  const dispatch: DispatchReader = {
-    async get<T>(route: string): Promise<T> {
-      try {
-        return await production.get<T>(route);
-      } catch (error) {
-        throw new ReadFailed(messageOf(error));
-      }
-    },
-  };
   const heldReads = new Map<string, Promise<unknown>>();
   const returnDispatch: DispatchReader = {
     get<T>(route: string): Promise<T> {
@@ -1466,7 +1460,7 @@ export async function collect(
       return read as Promise<T>;
     },
   };
-  const github = new GitHub(args.githubApiUrl, args.githubToken, timeoutMs);
+  const github = new GitHub(args.githubApiUrl, args.githubToken, args.timeoutMs);
   mkdirSync(args.out, { recursive: true });
   const unknown: Unknown[] = [];
   const lastStepsPassed: { project: string; count: number }[] = [];

@@ -26,6 +26,7 @@ import { procRootOf } from "../../../../scripts/e2e/lib/proc-root";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { OWNER_WALK_STAGES } from "./owner-walk";
+import { REQUEST_TIMEOUT_MS } from "./production-dispatch";
 import { modelProblem, transcriptModels } from "./scored-runs";
 import { RunRow } from "./scored-runs-contracts";
 
@@ -5232,7 +5233,7 @@ describe("a kept notice", () => {
             source_session: "rig-notice-control",
             keep: true,
           }),
-          signal: AbortSignal.timeout(60_000),
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         });
         publish = { status: answered.status, body: (await answered.text()).slice(0, 300) };
       } else await Bun.sleep(250);

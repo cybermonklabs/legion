@@ -7127,7 +7127,7 @@ Its four controls, each of which bites on its own line and leaves every other li
 | `--control blocked` | DECOY-2's timeline holds a removal from the merge queue at its head, after the transcript time of its `clear` answer | `DECOY-2 pending`, where it reads `against-R23`: reader 1 leaves it out, and the readings hold no reader 2 of it |
 | `--control captured` | DECOY-4's transcript gains the result of a `curl` to the GraphQL route that reads its head `CONFLICTING` | `DECOY-4 mixed`, with `DECOY-5 pending` in the same run |
 
-What the run stands in for lies outside the records: GitHub is the driver's own stand-in (`forwardCountGitHub`, which Dispatch's App, the three daemons and the count all read), the Apps' tokens are placeholders, Envoy's listener is the package's `noticeListener`, and no agent runs: each claim is launched by the package's fake runtime and played by the driver.
+What the run stands in for lies outside the records: GitHub is the driver's own stand-in (`doneByChecksGitHub`, which Dispatch's App, the three daemons and the count all read), the Apps' tokens are placeholders, Envoy's listener is the package's `noticeListener`, and no agent runs: each claim is launched by the package's fake runtime and played by the driver.
 `FORWARD_COUNT_CONTROL_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the transcript, the `nats-server`'s log, the daemons' own, Dispatch's, the driver's output, the DECOY transcripts (`transcripts/`), the count's `returns.jsonl` and each summary (`count/`).
 
 ## forward-count.sh

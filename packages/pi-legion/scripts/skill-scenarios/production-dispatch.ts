@@ -88,30 +88,32 @@ export async function resolveDispatch(
 /** How many times one read is tried before it fails. */
 const READ_TRIES = 6;
 /** The longest one request may take. */
-const REQUEST_TIMEOUT_MS = 60_000;
+export const REQUEST_TIMEOUT_MS = 60_000;
 
 /** The wait before try `n + 1` (n from 1): 1 s, 2 s, 4 s, and so on, at most 30 s. */
 export function backoffMs(n: number): number {
   return Math.min(30_000, 1000 * 2 ** (n - 1));
 }
 
-/** A GET-only client of production Dispatch's API. */
+/** A GET-only client of Dispatch's API. */
 export class ProductionDispatch {
   readonly #base: string;
   readonly #credential: RequestCredential;
   readonly #fetch: Fetch;
   readonly #sleep: Sleep;
+  readonly #timeoutMs: number;
 
   constructor(
     credentials: DispatchCredentials,
     fetchImpl: Fetch,
     sleep: Sleep,
-    private readonly timeoutMs = REQUEST_TIMEOUT_MS
+    timeoutMs = REQUEST_TIMEOUT_MS
   ) {
     this.#base = credentials.url.replace(/\/+$/, "");
     this.#credential = credentials.credential;
     this.#fetch = fetchImpl;
     this.#sleep = sleep;
+    this.#timeoutMs = timeoutMs;
   }
 
   /** Read an encoded path with its query, relative to the configured server. */
@@ -189,7 +191,7 @@ export class ProductionDispatch {
         // another), the credential waiting on all of it but the read's 1 s reserve
         // (`credentialDeadline`): a broker credential waiting on a pod's missing registration
         // stops there, and one that hands over its live token leaves the read that reserve.
-        const deadline = AbortSignal.timeout(this.timeoutMs);
+        const deadline = AbortSignal.timeout(this.#timeoutMs);
         response = await this.#fetch(url.toString(), {
           method: "GET",
           headers: {
@@ -198,7 +200,7 @@ export class ProductionDispatch {
               "GET",
               url.toString(),
               undefined,
-              credentialDeadline(deadline, this.timeoutMs)
+              credentialDeadline(deadline, this.#timeoutMs)
             )),
           },
           signal: deadline,

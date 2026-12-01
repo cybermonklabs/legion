@@ -634,28 +634,19 @@ func mergedIntoOtherBase(issue record.Issue, pr *record.PullRequest, path stacke
 
 // stackedDefaultBranchClause gives the facts that the check clause does not say.
 func stackedDefaultBranchClause(defaultBranch string, path stackedCheckPath, checksProduction bool) string {
-	switch path.kind {
-	case stackedCheckNone:
-		return ""
-	case stackedCheckUnknown:
+	switch {
+	case path.kind == stackedCheckUnknown:
 		return fmt.Sprintf(" Legion cannot confirm that this change reaches the default branch `%s` through the recorded merges.", defaultBranch)
-	case stackedCheckOpen:
-		if !checksProduction {
-			return fmt.Sprintf(" The change reached the default branch `%s` through pull request #%d's merge.", defaultBranch, path.merge.Number)
-		}
-	case stackedCheckWait:
-		switch path.cause {
-		case stackedWaitUnmerged:
-			if !checksProduction {
-				return fmt.Sprintf(" The change reaches the default branch `%s` through a later merge of `%s`, directly or through later base merges.", defaultBranch, path.waitFor)
-			}
-		case stackedWaitOlder:
-			return fmt.Sprintf(" The change will not reach the default branch `%s` through the recorded merge of `%s`: that branch merged before it received the change.",
-				defaultBranch, path.waitFor)
-		case stackedWaitUnordered:
-			return fmt.Sprintf(" Legion does not count the recorded merge of `%s` as carrying the change to the default branch `%s`: Legion cannot tell whether its recorded merge came before or after this merge (both merged in the same second or no merge time was recorded).",
-				path.waitFor, defaultBranch)
-		}
+	case path.kind == stackedCheckOpen && !checksProduction:
+		return fmt.Sprintf(" The change reached the default branch `%s` through pull request #%d's merge.", defaultBranch, path.merge.Number)
+	case path.kind == stackedCheckWait && path.cause == stackedWaitUnmerged && !checksProduction:
+		return fmt.Sprintf(" The change reaches the default branch `%s` through a later merge of `%s`, directly or through later base merges.", defaultBranch, path.waitFor)
+	case path.kind == stackedCheckWait && path.cause == stackedWaitOlder:
+		return fmt.Sprintf(" The change will not reach the default branch `%s` through the recorded merge of `%s`: that branch merged before it received the change.",
+			defaultBranch, path.waitFor)
+	case path.kind == stackedCheckWait && path.cause == stackedWaitUnordered:
+		return fmt.Sprintf(" Legion does not count the recorded merge of `%s` as carrying the change to the default branch `%s`: Legion cannot tell whether its recorded merge came before or after this merge (both merged in the same second or no merge time was recorded).",
+			path.waitFor, defaultBranch)
 	}
 	return ""
 }

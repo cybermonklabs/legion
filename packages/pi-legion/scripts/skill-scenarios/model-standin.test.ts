@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { MODEL_STANDIN_MESSAGE, STANDIN_SCRIPT } from "./model-standin";
+import { REQUEST_TIMEOUT_MS } from "./production-dispatch";
 
 // Every row runs model-standin.ts as rig.sh does, a process of its own, and posts Messages requests
 // to it as Oh My Pi's Anthropic provider does.
@@ -70,7 +71,7 @@ async function standin(mode: string, script?: object) {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ model: "standin-model", stream: true, messages }),
-      signal: AbortSignal.timeout(60_000),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     return { status: response.status, blocks: blocksOf(await response.text()) };
   };

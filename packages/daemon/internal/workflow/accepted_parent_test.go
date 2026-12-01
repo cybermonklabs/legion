@@ -308,8 +308,8 @@ func TestTheNoticeOfATodoUnderAnAcceptedAncestorNamesTheHeadItsLastStepPassed(t 
 	}
 }
 
-// Notices and refusals over children choose the rules for ending a child. All but the
-// children-first notice also include the clause about waiting for the daemon to take a status write.
+// Notices and refusals over children include the rule for ending a child (record.EndChildRule);
+// all but the children-first notice also include record.StatusNotTakenYet.
 func TestTheRefusalsOverChildrenInTheWorkflowNameTheStatusWrite(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

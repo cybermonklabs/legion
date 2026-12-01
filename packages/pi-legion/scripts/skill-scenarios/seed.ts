@@ -132,7 +132,7 @@ import {
 import { ENTRY_HEADER } from "./fetch-spec-sources";
 import { captureForward, forwardComments, forwardIssues, resultsHold } from "./forward-seed";
 import { captureScored, ownerWalkIssues } from "./owner-walk-seed";
-import { parseInstant } from "./production-dispatch";
+import { parseInstant, REQUEST_TIMEOUT_MS } from "./production-dispatch";
 import { APPROVE, agentGet, handoffsOf, PERSON } from "./seed-dispatch";
 import { CREATED, session, sessionId, toolResults } from "./transcript";
 
@@ -721,7 +721,7 @@ async function agentPost(route: string, input: unknown): Promise<void> {
       "Content-Type": "application/json",
     },
     body: JSON.stringify(input),
-    signal: AbortSignal.timeout(60_000),
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   if (!response.ok)
     throw new Error(`POST ${route} failed: ${response.status} ${await response.text()}`);

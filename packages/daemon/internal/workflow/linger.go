@@ -223,16 +223,16 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	}
 	podFree := len(spared) == 0
 	if role := e.checkRole(); role != "" && (path.kind == stackedCheckOpen || path.kind == stackedCheckWait) {
-		if path.kind == stackedCheckWait {
-			podFree = false
-		} else {
+		closed := false
+		if path.kind == stackedCheckOpen {
 			check, err := e.store.ProductionCheck(ctx, tx, issue.Key)
 			if err != nil {
 				return err
 			}
-			if check == nil || check.Open() || !e.checkOfMerge(check, issue.Generation, path.merge) {
-				podFree = false
-			}
+			closed = check != nil && !check.Open() && e.checkOfMerge(check, issue.Generation, path.merge)
+		}
+		if !closed {
+			podFree = false
 		}
 		if !slices.Contains(spared, role) {
 			spared = append(spared, role)

@@ -1354,16 +1354,19 @@ type doneByChecksGitHubOptions struct {
 	base, pullTitle, repositoryID string
 	pullLabels                    []any
 	pullAge                       time.Duration
-	checkRunsAndTimeline          bool
+	// checkRunsAndTimeline serves check runs and the timeline, and turns off request history
+	// and the per-request log.
+	checkRunsAndTimeline bool
 }
 
 // doneByChecksPullRequest is one pull request as GitHub holds it.
 type doneByChecksPullRequest struct {
 	rigGitHubPull
-	removals []rigGitHubRemoval
+	removals []doneByChecksRemoval
 }
 
-type rigGitHubRemoval struct {
+// doneByChecksRemoval is one removal from the merge queue, as GitHub's timeline answers it.
+type doneByChecksRemoval struct {
 	at   time.Time
 	head string
 }
@@ -1383,6 +1386,7 @@ func newDoneByChecksGitHubWith(t *testing.T, options doneByChecksGitHubOptions) 
 		rigGitHubCore: newRigGitHubCore(t, options.base),
 		options:       options,
 		pulls:         map[int]*doneByChecksPullRequest{},
+		runs:          map[string][]map[string]any{},
 	}
 	repo := "/repos/" + liveRepo
 	routes := http.NewServeMux()
@@ -1395,7 +1399,6 @@ func newDoneByChecksGitHubWith(t *testing.T, options doneByChecksGitHubOptions) 
 	routes.HandleFunc("GET "+repo+"/commits/{sha}/pulls", g.commitPulls)
 	handle := routes.ServeHTTP
 	if options.checkRunsAndTimeline {
-		g.runs = map[string][]map[string]any{}
 		routes.HandleFunc("GET "+repo+"/commits/{sha}/check-runs", g.checkRuns)
 		routes.HandleFunc("POST /graphql", g.timeline)
 	} else {
@@ -1427,6 +1430,9 @@ func (a *doneByChecksStatus) WriteHeader(status int) {
 func (g *doneByChecksGitHub) logRequests() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.requests == nil {
+		return
+	}
 	if len(g.requests.unserved) == 0 {
 		g.t.Logf("github stand-in: %d requests, each answered by a route", g.requests.served)
 		return
@@ -1517,6 +1523,9 @@ func (g *doneByChecksGitHub) head(branch string) string {
 func (g *doneByChecksGitHub) refWritesOf(branch string) []doneByChecksRefWrite {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.requests == nil {
+		return nil
+	}
 	var writes []doneByChecksRefWrite
 	for _, write := range g.requests.refWrites {
 		if write.branch == branch {
@@ -1533,6 +1542,10 @@ func (g *doneByChecksGitHub) thePullRequest(r *http.Request) (doneByChecksPullRe
 		return doneByChecksPullRequest{}, false
 	}
 	return g.pullRequest(number)
+}
+
+func (g *doneByChecksGitHub) pullAnswer(pull *doneByChecksPullRequest) map[string]any {
+	return pull.answer(g.options.pullTitle, g.options.pullLabels)
 }
 
 // pullsRoute is GET /repos/{repo}/pulls: the pull requests of the state the query names (open
@@ -1556,7 +1569,7 @@ func (g *doneByChecksGitHub) pullsRoute(w http.ResponseWriter, r *http.Request) 
 		if state == "open" && pull.merged || state == "closed" && !pull.merged || named && pull.branch != branch {
 			continue
 		}
-		listed = append(listed, pull.answer(g.options.pullTitle, g.options.pullLabels))
+		listed = append(listed, g.pullAnswer(pull))
 	}
 	g.mu.Unlock()
 	g.write(w, http.StatusOK, listed)
@@ -1568,7 +1581,7 @@ func (g *doneByChecksGitHub) pullRequestRoute(w http.ResponseWriter, r *http.Req
 		g.write(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
 		return
 	}
-	g.write(w, http.StatusOK, pull.answer(g.options.pullTitle, g.options.pullLabels))
+	g.write(w, http.StatusOK, g.pullAnswer(&pull))
 }
 
 // pullCommits is the pull request's one commit, its head, written when it opened.
@@ -1605,7 +1618,7 @@ func (g *doneByChecksGitHub) commitPulls(w http.ResponseWriter, r *http.Request)
 	listed := []any{}
 	for _, number := range g.opened {
 		if pull := g.pulls[number]; sha == pull.head || pull.merged && sha == pull.merge {
-			listed = append(listed, pull.answer(g.options.pullTitle, g.options.pullLabels))
+			listed = append(listed, g.pullAnswer(pull))
 		}
 	}
 	g.mu.Unlock()
@@ -1644,7 +1657,7 @@ func (g *doneByChecksGitHub) addRemoval(number int, head string, at time.Time) {
 	if !held {
 		g.t.Fatalf("GitHub holds no pull request #%d for the merge queue removal", number)
 	}
-	pull.removals = append(pull.removals, rigGitHubRemoval{at: at, head: head})
+	pull.removals = append(pull.removals, doneByChecksRemoval{at: at, head: head})
 }
 
 // timeline answers the count's timelineItems query with one page of removals.
