@@ -3905,27 +3905,23 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
   test("the runner answers when the script ends, and a helper the script left running goes with it", async () => {
     enterRow();
     const pidFile = path.join(work, "dry-run-helper.pid");
+    childPidFiles.push(pidFile);
     // The helper inherits the script's stdout, so a runner that waited for the pipe to close would
     // wait for the helper until the run's limit, and answer timed out. The limit is the row's time
     // left, so only the command's guard ends the run: the host's speed cannot make a correct runner
-    // time out. The helper sleeps past the command's guard, so only the kill ends it in time.
-    const result = await core.spawnDryRun(`sleep 600 & echo $! > '${pidFile}'; echo out`, {
-      cwd: work,
-      env: { PATH: process.env.PATH ?? "", HOME: work },
-      timeoutMs: Math.floor(timeLeft()),
-    });
+    // time out. The helper sleeps past the command's guard, so only the kill ends it in time; its
+    // pidfile is recorded, so the file's `afterEach` kills a helper the runner missed.
+    const result = await settled(
+      "the runner's answer once the script ends",
+      core.spawnDryRun(`sleep 600 & echo $! > '${pidFile}'; echo out`, {
+        cwd: work,
+        env: { PATH: process.env.PATH ?? "", HOME: work },
+        timeoutMs: Math.floor(timeLeft()),
+      })
+    );
     const helper = Number(fs.readFileSync(pidFile, "utf8").trim());
-    try {
-      expect(result).toMatchObject({ exitCode: 0, stdout: "out\n", timedOut: false });
-      // Killed as the script ends, so its end is the event: the per-test timeout is the only bound.
-      await processEnded(helper);
-    } finally {
-      try {
-        process.kill(helper, "SIGKILL");
-      } catch {
-        // Gone, as the test expects.
-      }
-    }
+    expect(result).toMatchObject({ exitCode: 0, stdout: "out\n", timedOut: false });
+    await settled("the helper the script left running to end with it", processEnded(helper));
   });
   // The gate's process can end while a dry run is under way, by a signal or a crash that runs
   // nothing as it goes: the script's group, its own process group, must end with it.
