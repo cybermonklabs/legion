@@ -623,5 +623,9 @@ func newOperatorRigSigned(t *testing.T, read func(context.Context) (natshold.Rea
 	deps := Deps{Introspect: introspector(sessions...), ServiceToken: readUnsignedToken, Metrics: metrics,
 		Hold: NewHoldView(read, signer.HoldKeys, nil, metrics)}
 	r.service = startReplica(t, r.cluster.URLs(), keys, holdServices, deps, r.decisions.wrap(Decide))
+	// The replica's Ready flushes on the one member it is connected to; the rows connect sessions
+	// to any member, and a member that has not heard the replica's subscription over its routes
+	// sends their authorization requests to no one and refuses them at its authorization timeout.
+	r.cluster.AwaitInterest(t, authSubject)
 	return r
 }
