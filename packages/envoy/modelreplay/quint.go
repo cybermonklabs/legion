@@ -29,8 +29,10 @@ const installHint = "Install with `bash .github/actions/install-model-tools/inst
 // QuintRunner runs the pinned Quint in the repository containing the test package.
 type QuintRunner struct {
 	root, binary, home, version, evaluator string
+	evaluatorPath                          string
 	env                                    []string
-	binaryDigest, evaluatorDigest          string
+	// binaryDigest and evaluatorDigest key the trace cache; only a cached call takes them.
+	binaryDigest, evaluatorDigest string
 }
 
 // Quint finds and checks the pinned CLI and evaluator. Missing tools are test failures.
@@ -76,23 +78,30 @@ func findQuint(ctx context.Context) (QuintRunner, error) {
 	if _, err := exec.LookPath(path); err != nil {
 		return QuintRunner{}, fmt.Errorf("QUINT_HOME lacks the executable pinned evaluator %s: %w", path, err)
 	}
-	binaryDigest, err := executableDigest(binary)
-	if err != nil {
-		return QuintRunner{}, err
-	}
-	evaluatorDigest, err := executableDigest(path)
-	if err != nil {
-		return QuintRunner{}, err
-	}
 	return QuintRunner{
-		root: root, binary: binary, home: home, version: version, evaluator: evaluator,
-		binaryDigest: binaryDigest, evaluatorDigest: evaluatorDigest,
+		root: root, binary: binary, home: home, version: version, evaluator: evaluator, evaluatorPath: path,
 	}, nil
 }
 
+// withToolDigests is q with the digests of both executables, which only the cache key reads, so a
+// run without the cache reads neither file. A digest already set is kept.
+func (q QuintRunner) withToolDigests() (QuintRunner, error) {
+	var err error
+	if q.binaryDigest == "" {
+		if q.binaryDigest, err = executableDigest(q.binary); err != nil {
+			return q, err
+		}
+	}
+	if q.evaluatorDigest == "" && q.evaluatorPath != "" {
+		if q.evaluatorDigest, err = executableDigest(q.evaluatorPath); err != nil {
+			return q, err
+		}
+	}
+	return q, nil
+}
+
 // executableDigests holds every digest this test binary has taken, by the identity of the file
-// it read, so an executable no process of the run has written is read once: Quint(t) read
-// 135 MB of Quint and 2.2 MB of its evaluator at each call before.
+// it read, so an executable no process of the run has written is read once.
 var executableDigests sync.Map
 
 // executableIdentity is the file a digest was taken from: the same bytes at the same place,
@@ -103,8 +112,8 @@ type executableIdentity struct {
 	size, changed int64
 }
 
-// Executables are hashed when the runner is made and must remain unchanged while it is in use:
-// a tool replaced after that is not seen (packages/envoy/README.md).
+// A digest is taken the first time a cached call needs it, and again only once the file's size or
+// modification time changes; a tool rewritten with both kept is not seen (packages/envoy/README.md).
 func executableDigest(path string) (string, error) {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -242,6 +251,9 @@ func (q QuintRunner) generate(t testing.TB, opts RunOptions, dir string) []Trace
 	}
 	if err != nil {
 		t.Fatalf("model replay unavailable: quint run %s: %v\n%s", opts.Main, err, out)
+	}
+	if files, err := filepath.Glob(filepath.Join(dir, "trace_*.itf.json")); err != nil || len(files) == 0 {
+		t.Fatalf("model replay unavailable: quint run %s wrote no ITF traces (%v)\n%s", opts.Main, err, out)
 	}
 	return loadTraces(t, opts.Main, dir)
 }
