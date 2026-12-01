@@ -3798,9 +3798,9 @@ test("a Move with only closed issues marked keeps no press live: a live update t
       throw new Error("the seed holds four projects");
 
     // The control: a Move every write of which is refused. The action is answered and lets its
-    // controls go, and Move stays held with no epic staged. The refusal is routed before the
-    // List loads, so the page is intercepted from its first request on: a route first added to a
-    // page already loaded missed the writes Enter sent straight after it, which Dispatch then made.
+    // controls go, and Move stays held with no epic staged. Routed before the List loads: a route
+    // first added to a page already loaded can miss the writes Enter sends straight after it
+    // (README, "The rules a row follows").
     await page.route(/\/api\/v1\/issues\/[^/?]+$/, refuseUpdates);
     await openIssuesTab(page, refused.key, "List");
     await markAndPick(refused);

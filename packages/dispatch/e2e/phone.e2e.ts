@@ -347,7 +347,10 @@ test("a phone sheet trap wraps Shift+Tab from its first control past a held comp
 });
 
 /** The selection bar's bottom edge and the expanded sheet's top edge, in viewport px. */
-async function barAndSheetEdges(page: Page): Promise<{ barBottom: number; sheetTop: number }> {
+type BarAndSheetEdges = { barBottom: number; sheetTop: number };
+
+/** The selection bar's bottom edge and the expanded sheet's top edge, read once each. */
+async function barAndSheetEdges(page: Page): Promise<BarAndSheetEdges> {
   // Each caller has seen the bar and the sheet drawn first, so one reading of each box is enough.
   const bar = await actionBar(page).boundingBox();
   // The sheet, which each caller has seen expanded, is read once by the same rule as the bar.
@@ -365,13 +368,10 @@ async function barAndSheetEdges(page: Page): Promise<{ barBottom: number; sheetT
  * the reading is of the bar where the newly published height puts it, as the painted frame
  * shows it.
  */
-function growTheSheetAndReadTheEdges(
-  page: Page,
-  height: number
-): Promise<{ barBottom: number; sheetTop: number }> {
+function growTheSheetAndReadTheEdges(page: Page, height: number): Promise<BarAndSheetEdges> {
   return page.getByTestId("margin-sheet").evaluate(
     (sheet, grow) =>
-      new Promise<{ barBottom: number; sheetTop: number }>((resolve, reject) => {
+      new Promise<BarAndSheetEdges>((resolve, reject) => {
         const reading = new ResizeObserver(() => {
           reading.disconnect();
           const bar = document.querySelector(".dispatch-action-bar");

@@ -187,9 +187,8 @@ test("a priority the server refuses shows the header's own failure, whether the 
   try {
     const page = await context.newPage();
     await page.setViewportSize({ width: 1280, height: 900 });
-    // The refusal is routed before the load, so the page is intercepted from its first request
-    // on: a route first added to a page already loaded missed the PATCH the digit key sent
-    // straight after it, which then reached Dispatch and was made.
+    // Routed before the load: a route first added to a page already loaded can miss the PATCH the
+    // digit key sends straight after it (README, "The rules a row follows").
     await page.route(`**/api/v1/issues/${issue.key}`, async (route) => {
       if (route.request().method() !== "PATCH") {
         await route.continue();
