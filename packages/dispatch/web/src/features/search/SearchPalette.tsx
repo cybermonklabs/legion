@@ -1,3 +1,4 @@
+import { SEARCH_DEGRADED_MEANING_TIMEOUT } from "@legion/contracts";
 import { snippetSegments } from "@legion/contracts/dispatch-snippet";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
 import { type UseQueryResult, useQuery } from "@tanstack/react-query";
@@ -642,7 +643,7 @@ function PaletteDialog({
   // here, and whether meaning search ran at all. A Dispatch that predates either field answers
   // neither, so the bar marks no operator and says nothing about meaning search.
   const operators = searchOperators(search.data?.query?.operators);
-  const degraded = search.data?.degraded !== undefined;
+  const degraded = search.data?.degraded;
   const groups = groupResults(results);
   // An action whose label the query starts (every action, while the query is empty) is the one
   // the reader is typing, and it heads the list. One that holds the query further in (`issue` in
@@ -1104,8 +1105,9 @@ function PaletteDialog({
               data-testid="search-degraded"
               role="status"
             >
-              Searching words only: meaning search is not running, so a hit that uses other words
-              may be missing.
+              Searching words only: meaning search{" "}
+              {degraded === SEARCH_DEGRADED_MEANING_TIMEOUT ? "timed out" : "is not running"}, so a
+              hit that uses other words may be missing.
             </p>
           ) : null}
           {/* The palette is a keyboard surface and never said so: the keys that drive it sit

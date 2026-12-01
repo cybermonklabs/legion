@@ -11,6 +11,7 @@ import {
   linkText,
   newDividerLine,
   secondaryButtonBorder,
+  secondaryButtonDisabledText,
   secondaryButtonHoverBorder,
   secondaryButtonText,
   textMutedOnCanvas,
@@ -161,7 +162,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
       {log.hasNextPage ? (
         <div className="flex items-center justify-center">
           <button
-            className={`min-h-11 rounded-lg px-3 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
+            className={`min-h-11 rounded-lg px-3 text-sm font-medium refused:cursor-not-allowed ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
             {...heldPress(log.isFetchingNextPage, () => void log.fetchNextPage())}
             type="button"
           >

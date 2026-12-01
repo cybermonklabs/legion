@@ -46,7 +46,7 @@ import { PostBody, PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
-import { buildIssuePath, buildProjectPath, itemRoute } from "../refs/routes";
+import { buildProjectPath, issueArtifactItemPath, itemRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { threadLayout } from "../threads/thread-layout";
@@ -220,10 +220,12 @@ function CommentBody({
   const reference = itemRoute("comment", comment, owner.kind === "document" ? owner : undefined);
   let orphanNotice: ReactNode = null;
   if (showOrphan && anchor?.orphaned) {
+    const item = { id: comment.id, kind: "comment" } as const;
     const originalPath =
       comment.issue_key === null
         ? owner.kind === "document"
           ? buildProjectPath({
+              item,
               kind: "document",
               project: owner.project,
               slug: owner.slug,
@@ -232,17 +234,12 @@ function CommentBody({
           : undefined
         : artifactSlug === undefined
           ? undefined
-          : buildIssuePath({
-              key: comment.issue_key,
-              kind: "artifact",
-              slug: artifactSlug,
-              version: anchor.version,
-            });
+          : issueArtifactItemPath(comment.issue_key, artifactSlug, anchor.version, item);
     orphanNotice =
       originalPath === undefined ? null : (
         <p className={`mb-2 text-xs font-medium ${inlineWarningText}`}>
           Text changed.{" "}
-          <Link className="underline" to={`${originalPath}&comment=${comment.id}`}>
+          <Link className="underline" to={originalPath}>
             View original text
           </Link>
         </p>

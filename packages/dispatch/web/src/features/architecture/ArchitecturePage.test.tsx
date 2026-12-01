@@ -227,6 +227,19 @@ test("the header reads the source and scope, and root rows carry bars, counts, a
   }
 });
 
+test("?view=toString opens the default view, as an unknown view does", async () => {
+  for (const search of ["?view=nonsense", "?view=toString"]) {
+    const pane = renderPane(fixture(), search);
+    try {
+      await screen.findByTestId("architecture-scope");
+      expect(screen.queryByText("Pointing at retired components"), search).not.toBeInTheDocument();
+      expect(screen.getByRole("list", { name: "Components" })).toBeInTheDocument();
+    } finally {
+      pane.restore();
+    }
+  }
+});
+
 test("a chevron descends into a component's children with a breadcrumb back; external rows have no bar and no-work rows a dashed track", async () => {
   const user = userEvent.setup();
   const pane = renderPane(fixture());

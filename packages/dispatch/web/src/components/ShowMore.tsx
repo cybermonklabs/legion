@@ -20,7 +20,7 @@ export function ShowMore({
   }
   return (
     <button
-      className={`mt-4 min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${borderDefault} ${linkText} ${linkHoverText}`}
+      className={`mt-4 min-h-11 rounded-lg border px-3 py-2 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 ${borderDefault} ${linkText} ${linkHoverText}`}
       {...heldPress(fetching, onFetch)}
       type="button"
     >

@@ -753,6 +753,7 @@ func TestTheChangeSetAnswersAMissingVersionNotFound(t *testing.T) {
 // INVALID_QUERY, a version the document does not have the 404 NOT_FOUND /api/v1 answers, and an id
 // that names no artifact 404 ARTIFACT_NOT_FOUND.
 func TestTheV2ChangeSetIsTheV1ChangeSetUnderItsOwnKeys(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	artifactID := uploadDocumentVersions(t, handler, "plan.md",
 		"# Plan\n\n## Goal\n\nShip the service behind a flag.\n\n## Scope\n\nTwo regions.\n\n## Risks\n\nNone known.\n",

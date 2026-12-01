@@ -290,6 +290,7 @@ func searchedIssues(results []model.SearchResult) []string {
 // those two, echoing both; one of a window that ends before the issues were written answers none;
 // and one project alone answers that project's issue, as /api/v1's one-project search does.
 func TestTheV2SearchNarrowsToTheProjectsAndTheWindowItNames(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	var keys []string
 	for _, project := range []string{"SEVA", "SEVB", "SEVC"} {
@@ -332,6 +333,7 @@ func TestTheV2SearchNarrowsToTheProjectsAndTheWindowItNames(t *testing.T) {
 // joins, answers the issues of the two projects named out of three whose vectors all stand near
 // the query.
 func TestTheSeveralProjectMeaningStatementsKeepTheProjectsNamed(t *testing.T) {
+	t.Parallel()
 	const spec = "Body text."
 	titles := map[string]string{"MSVA": "Astrolabe calibration", "MSVB": "Sextant calibration", "MSVC": "Quadrant calibration"}
 	vectors := map[string][]float32{}
@@ -371,9 +373,12 @@ func TestTheSeveralProjectMeaningStatementsKeepTheProjectsNamed(t *testing.T) {
 // pass with no end as running only while it is the newest pass of all, inside the window or not:
 // an open pass a newer one has overtaken reads ended_without_completing in a window that ends
 // before the newer began, though its process is live and the lease is held. With neither bound it
-// reads the last 24 hours, as /api/v1 does.
+// reads the last 24 hours, as /api/v1 does. The server's live window is pastTheRun, as in
+// TestCIReconcilePassesShowsARunningPass, so the newest pass still reads running however long a
+// loaded machine takes between the heartbeat and the read.
 func TestTheV2CIReconcilePassesReadTheirWindowAndTheTablesNewestPass(t *testing.T) {
-	handler, database := newTestHandlerWithStore(t)
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{processLiveWindow: pastTheRun})
 	instance := seedServerProcess(t, database, 0)
 	overtaken := openCIPass(t, database, instance, 26*time.Hour)
 	newest := openCIPass(t, database, instance, time.Minute)

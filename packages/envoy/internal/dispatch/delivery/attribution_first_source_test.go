@@ -548,9 +548,9 @@ func TestATruncatedEnvelopeBodyLeavesTheAttributionToTheReconcile(t *testing.T) 
 
 // TestTheReconcileTakesAStoredPullRequestFromAnIssueOnlyItsMergeCommitMentions: a row rule 8
 // credited to the issue a merge commit mentions is credited to nobody by the next reconcile pass,
-// and the move is recorded on the issue it left. An open row is read again at every pass once
-// PullRequestHeadStaleAfter has gone by, whatever rule judged it; a merged row is read again only
-// because the rule that judged it is older than AttributionRuleVersion (ListStalePullRequestHeads).
+// and the move is recorded on the issue it left. A row a read stamped, open or merged, is read
+// again only because the rule that judged it is older than AttributionRuleVersion
+// (ListStalePullRequestHeads): no pass reads an open row a read has stamped on a timer.
 func TestTheReconcileTakesAStoredPullRequestFromAnIssueOnlyItsMergeCommitMentions(t *testing.T) {
 	for _, state := range []string{"open", "merged"} {
 		t.Run(state, func(t *testing.T) {
