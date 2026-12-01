@@ -18,6 +18,7 @@
 import { rename, writeFile } from "node:fs/promises";
 import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import {
+  type CapabilityBudgets,
   type CapabilityHost,
   measureCapabilities,
   ompCapabilityHost,
@@ -90,6 +91,15 @@ function probeHost(): CapabilityHost {
   };
 }
 
+/** The budgets the probe measures under, far above the production ones
+ *  (`CAPABILITY_CHECK_TIMEOUT_MS`, 8 s, and `CAPABILITY_REPORT_TIMEOUT_MS`, 10 s). The probe runs
+ *  on the host's event loop while the host is still starting, and under load that start can hold
+ *  a check past 8 s: the row would then read "did not finish within 8 s", a measure of the host's
+ *  start and not of what the row reads. They stay below each case's guard of 300 s
+ *  (`COLD_START_GUARD_MS` in `extensions/capability-host-omp.test.ts`), so a check that never
+ *  finishes still ends as a row that says so before the case gives up. */
+const PROBE_BUDGETS: CapabilityBudgets = { checkMs: 120_000, reportMs: 150_000 };
+
 async function measured<T>(measure: () => Promise<T>): Promise<T | ProbeFailure> {
   try {
     return await measure();
@@ -103,14 +113,18 @@ async function probe(context: SessionContext, out: string): Promise<void> {
     capabilities: await measured(async () => {
       const host = probeHost();
       const extensionPaths = await host.discoverExtensionPaths(context.cwd);
-      const capabilities = await measureCapabilities(host, {
-        cwd: context.cwd,
-        sessionId: context.sessionManager.getSessionId(),
-        issue: "PROBE-1",
-        promptAgents: [],
-        activeTools: [],
-        agentsExposed: false,
-      });
+      const capabilities = await measureCapabilities(
+        host,
+        {
+          cwd: context.cwd,
+          sessionId: context.sessionManager.getSessionId(),
+          issue: "PROBE-1",
+          promptAgents: [],
+          activeTools: [],
+          agentsExposed: false,
+        },
+        PROBE_BUDGETS
+      );
       return {
         extensionPaths,
         rows: {

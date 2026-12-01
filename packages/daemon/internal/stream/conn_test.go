@@ -915,27 +915,39 @@ func TestAdoptWorkingCopyAsksTheShimAndReadsItsResult(t *testing.T) {
 	conn := h.conn()
 	identity := runtime.GitIdentity{Name: "legion-bot", Email: "bot@legion.dev"}
 
+	// The shim names the commits in which its update of a stale working copy left the edits no jj
+	// command had recorded, on a refusal as on a success, and the adoption answers them beside the
+	// error either way.
+	var adoption runtime.Adoption
 	adopt := func() error {
-		_, err := conn.AdoptWorkingCopy(context.Background(), identity, 3*time.Second)
+		var err error
+		adoption, err = conn.AdoptWorkingCopy(context.Background(), identity, 3*time.Second)
 		return err
 	}
+	okCommits, refusedCommits := []string{strings.Repeat("c", 40)}, []string{strings.Repeat("d", 40), strings.Repeat("e", 40)}
 	result := async(adopt)
 	request := p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)
 	if request.JJUser != "legion-bot" || request.JJEmail != "bot@legion.dev" || request.TimeoutMs != 3000 || request.ID == "" {
 		t.Fatalf("adopt-working-copy frame = %#v", request)
 	}
-	p.send(shimwire.AdoptWorkingCopyResult{ID: request.ID, OK: true})
+	p.send(shimwire.AdoptWorkingCopyResult{ID: request.ID, OK: true, EditsCommits: okCommits})
 	if err := awaitResult(t, result); err != nil {
 		t.Fatalf("AdoptWorkingCopy: %v", err)
+	}
+	if !slices.Equal(adoption.EditsCommits, okCommits) {
+		t.Fatalf("the adoption the shim answered OK names the commits %q, want the shim's %q", adoption.EditsCommits, okCommits)
 	}
 
 	result = async(adopt)
 	request = p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)
-	p.send(shimwire.AdoptWorkingCopyResult{ID: request.ID, OK: false, Error: "jj metaedit exited 1"})
+	p.send(shimwire.AdoptWorkingCopyResult{ID: request.ID, OK: false, Error: "jj metaedit exited 1", EditsCommits: refusedCommits})
 	err := awaitResult(t, result)
 	var refused *RefusedError
 	if !errors.As(err, &refused) || refused.Reason != "jj metaedit exited 1" {
 		t.Fatalf("AdoptWorkingCopy = %v, want a RefusedError carrying the shim's error", err)
+	}
+	if !slices.Equal(adoption.EditsCommits, refusedCommits) {
+		t.Fatalf("the adoption the shim refused names the commits %q, want the shim's %q", adoption.EditsCommits, refusedCommits)
 	}
 
 	if _, err := conn.AdoptWorkingCopy(context.Background(), runtime.GitIdentity{}, time.Second); err == nil {

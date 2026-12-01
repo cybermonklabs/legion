@@ -21,6 +21,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -675,9 +676,14 @@ func TestTheRealShimNamesTheCommitThatHoldsAStaleWorkspacesEdits(t *testing.T) {
 			t.Errorf("%s is still on disk as the role wrote it: want the edit only in %s", name, commit)
 		}
 	}
-	if output := shim.output.String(); !strings.Contains(output, commit) || !strings.Contains(output, "no longer on disk") {
-		t.Errorf("the shim's log does not name %s and say the edits are no longer on disk:\n%s", commit, output)
-	}
+	// exec copies the shim's output into the buffer on a goroutine of its own, so the line the shim
+	// logs before it answers can reach the buffer after the answer has.
+	testwait.Until(t, "the shim's log to name "+commit+" in a line that says the edits are no longer on disk", func() (string, bool) {
+		output := shim.output.String()
+		return output, slices.ContainsFunc(strings.Split(output, "\n"), func(line string) bool {
+			return strings.Contains(line, commit) && strings.Contains(line, "no longer on disk")
+		})
+	})
 	if status, err := fixture.Try(ws, jj, "status"); err != nil || strings.Contains(strings.ToLower(status), "stale") {
 		t.Errorf("jj status after the adoption ended %v and printed:\n%s\nwant exit 0 and no stale working copy", err, status)
 	}
