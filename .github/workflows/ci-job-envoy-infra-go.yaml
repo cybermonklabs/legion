@@ -103,17 +103,17 @@ jobs:
         run: scripts/natslive.sh ./core ./seed ./gcp
         working-directory: packages/envoy/infra
       # The writer hold's forced-order tests (packages/envoy/scripts/forced-order.sh, run against
-      # this module with -C): every TestForcedOrderHold test of writerhold, built with -tags
-      # odatrace and -race against a nats-server whose own code carries the hold points
-      # internal/testnats/hooks.go drives. The first step hooks the nats-server the module links,
-      # the second v2.10.29; the script fails a package that declares no such test. Neither step
-      # sets an environment variable: check-ci-filters.sh reduces no go command of a job one of
-      # whose steps sets a GO* name.
+      # this module with -C): every TestForcedOrderHold test of writerhold and streams'
+      # TestForcedOrderCensusBarrier, built with -tags odatrace and -race against a nats-server
+      # whose own code carries the hold points internal/testnats/hooks.go drives. The first step
+      # hooks the nats-server the module links, the second v2.10.29; the script fails a package that
+      # declares no such test. Neither step sets an environment variable: check-ci-filters.sh
+      # reduces no go command of a job one of whose steps sets a GO* name.
       - name: Writer hold forced-order tests on the hooked nats-server the module links
-        run: ../scripts/forced-order.sh -C . ./writerhold/
+        run: ../scripts/forced-order.sh -C . ./writerhold/ ./streams/
         working-directory: packages/envoy/infra
       - name: Writer hold forced-order tests on the hooked nats-server v2.10.29
-        run: ../scripts/forced-order.sh -C . -server 2.10.29 ./writerhold/
+        run: ../scripts/forced-order.sh -C . -server 2.10.29 ./writerhold/ ./streams/
         working-directory: packages/envoy/infra
       # Keep each Go run's test2json events, including on failure.
       # why: docs/testing.md#which-tests-a-ci-job-ran

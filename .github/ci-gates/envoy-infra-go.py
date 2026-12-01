@@ -1,14 +1,15 @@
 # The envoy-infra module's live tests against nats-server and Postgres, and the writer hold's
 # forced-order tests, the merge-queue half of the old envoy-infra-go job; envoy_infra_build
 # (envoy-infra-build.py) is the half a pull request runs. The forced-order steps run writerhold's
-# TestForcedOrderHold tests through forced-order.sh, once on the nats-server the module links and
-# once on v2.10.29, each under -tags odatrace and -race.
+# TestForcedOrderHold tests and streams' TestForcedOrderCensusBarrier through forced-order.sh,
+# once on the nats-server the module links and once on v2.10.29, each under -tags odatrace and
+# -race.
 INFRA_FORCED_ORDER_STEPS = [
     "Writer hold forced-order tests on the hooked nats-server the module links",
     "Writer hold forced-order tests on the hooked nats-server v2.10.29",
 ]
 GATE = gate("envoy_infra_go", "envoy-infra-go", runs=[
-    forced_order_run("envoy-infra-go", step, INFRA, ["./writerhold/"]) for step in INFRA_FORCED_ORDER_STEPS
+    forced_order_run("envoy-infra-go", step, INFRA, ["./writerhold/", "./streams/"]) for step in INFRA_FORCED_ORDER_STEPS
 ], exact=[
     # One go test per package, each running only what the natslive tag adds to it: the
     # untagged tests of the three are envoy-infra-build's unit step's (TAG_RUNS).
