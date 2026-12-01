@@ -23,8 +23,9 @@
 #     package's TestMain: the run of an HTTP/1.1 client and the run of an h2-only one. It is
 #     caught only when every named test ran and failed in each of the two runs: a failure of any
 #     other test is not counted, a named test that passed in either run is a hole, a named test
-#     that did not run (a misspelt or removed name) or that ended with no verdict (its deadline
-#     or a kill ended it) is refused, and a patch that names no test is refused. These are the
+#     that skips, does not run (a misspelt or removed name), or ends with no verdict is refused.
+#     For a run with no verdict, the line reports a deadline or kill, or says the binary ended
+#     before the test gave a verdict. A patch that names no test is refused. These are the
 #     defects of what the model does not cover: how a request on the wire, an HTTP/2 stream
 #     among them, reaches the decision, and what the proxy carries after it.
 #     If the defect affects only one protocol, add `# fails in: http/1.1` or `# fails in: h2`
@@ -328,13 +329,16 @@ build_tests() {
 # run_named_test runs <test> alone in <bin>, from its package's own directory as go test runs a
 # test binary, under the run's deadline and a kill a minute past it, with
 # AIRLOCK_PROXY_TEST_PROTOCOL set to <protocol>, or unset for none. It sets RESULT to what the
-# test reported - failed, passed, no verdict (it began, and its deadline or a kill ended it) or
-# did not run - and REASON to words that say why, where there are any. The exit code alone
-# cannot tell a test that failed from a binary that timed out, crashed or never ran the test. A
-# proxy run whose one banner does not name <protocol> did not run as asked, so a TestMain that
-# ignores the variable cannot pass for a catch.
+# test reported - failed, passed, skipped, no verdict (it began and gave none) or did not run -
+# and REASON to words that say why, where there are any: for no verdict, whether go test's alarm
+# or the guard's kill ended the run (the alarm's line in the log, or timeout's status 124 or 137),
+# or the binary ended on its own, with its exit status. The exit code alone cannot tell a test that
+# failed from a binary that timed out, crashed or never ran the test. A proxy run whose one banner
+# does not name <protocol> did not run as asked, so a TestMain that ignores the variable cannot
+# pass for a catch.
 run_named_test() {
 	local copy="$1" package="$2" bin="$3" log="$4" test="$5" protocol="$6"
+	local status=0
 	(
 		if [[ -n "$protocol" ]]; then
 			export AIRLOCK_PROXY_TEST_PROTOCOL="$protocol"
@@ -343,7 +347,7 @@ run_named_test() {
 		fi
 		cd "$copy/packages/envoy/${package#./}" &&
 			timeout -k 10s "$KILL_TIMEOUT" "$bin" -test.v -test.run "^$test\$" -test.timeout "$RUN_TIMEOUT" </dev/null
-	) >"$log" 2>&1 || true
+	) >"$log" 2>&1 || status=$?
 	REASON=""
 	if [[ -n "$protocol" ]] &&
 		[[ "$(grep -a "^proxy: every rig's client speaks .* to a bound host in the run below$" "$log" || true)" != "proxy: every rig's client speaks $protocol to a bound host in the run below" ]]; then
@@ -355,9 +359,16 @@ run_named_test() {
 		RESULT=failed
 	elif grep -q "^--- PASS: $test " "$log"; then
 		RESULT=passed
+	elif grep -q "^--- SKIP: $test " "$log"; then
+		RESULT=skipped
 	elif grep -Fxq "=== RUN   $test" "$log"; then
 		RESULT="no verdict"
-		REASON=": its deadline or a kill ended it"
+		# GNU timeout returns 124 when its deadline expires or 137 after SIGKILL.
+		if grep -q '^panic: test timed out after' "$log" || [[ "$status" == 124 || "$status" == 137 ]]; then
+			REASON=": its deadline or a kill ended it"
+		else
+			REASON=": the test binary ended before the test gave a verdict (exit status $status)"
+		fi
 	else
 		RESULT="did not run"
 	fi
