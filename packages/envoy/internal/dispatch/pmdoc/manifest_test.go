@@ -451,13 +451,13 @@ func TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 	}
 }
 
-// The plan_role block (a role its plan defines) is readable from 13 and creatable from 15.
-// Versions 13 and 14 read its attributes and Markdown prompt, but only write it into a
+// The plan_role block (a role its plan defines) is readable from 13 and creatable from 16.
+// Versions 13 through 15 read its attributes and Markdown prompt, but only write it into a
 // document that already holds it. A build at 12 does not know plan_role (ErrUnknownElement,
 // answered 409 DOC_NEWER_CONTENT) but still reads a plan task carrying parent.
 // Keep the original test name so checks that select it still run it.
 func TestThePlanRoleIsReadAtNAndWrittenFromNPlusOne(t *testing.T) {
-	const reads, creates = 13, 15
+	const reads, creates = 13, 16
 	const markdown = ":::plan_role{#prober type=\"testing\" model=\"listed-model\"}\n# Prober\n\nProbe the change.\n\n- one\n- two\n:::\n"
 	stored := requireReadBeforeWrite(t, Element{Kind: TypedBlockElement, Name: "plan_role"}, reads, creates, markdown, "More.\n")
 	if len(stored.Children) != 1 || stored.Children[0].Type != "plan_role" {

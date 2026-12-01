@@ -2541,8 +2541,8 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				t.Error("unset: CreateStaged true")
 			}
 			refusedWith(t, map[string]string{"DISPATCH_TEST_CREATE_STAGED": "1"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_CREATE_STAGED")
-			// The shipped manifest reads decision, plan_role and check.branches but creates
-			// them only with the hook. It creates plan_task.merges with or without the hook.
+			// The shipped manifest reads decision and plan_role but creates them only
+			// with the hook. It creates check.branches and plan_task.merges with or without it.
 			// TestATestProcessCreatesAStagedElementOnlyWhenTold tests the hook on a
 			// made-up element.
 			t.Run("process", func(t *testing.T) {
@@ -2594,7 +2594,7 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 							t.Errorf("%v: the post of a document holding a %s block answered %s, want %d %q", run.env, document.element, answer, run.status, refusal)
 						}
 					}
-					process.call(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(verification), run.status)
+					process.call(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(verification), http.StatusCreated)
 					planned := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(merges), asUser(dispatchTestLogin))
 					if planned.status != http.StatusCreated {
 						t.Errorf("%v: the post of a plan that puts merges into a document that holds none answered %s, want %d: this build creates merges", run.env, planned, http.StatusCreated)

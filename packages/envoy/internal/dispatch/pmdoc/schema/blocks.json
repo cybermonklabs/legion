@@ -1,5 +1,5 @@
 {
-  "version": 14,
+  "version": 15,
   "nodes": [
     { "name": "doc" },
     { "name": "paragraph" },
@@ -105,7 +105,7 @@
         "shaped": {
           "kind": "block[]",
           "since": 12,
-          "creatable_since": 15
+          "creatable_since": 16
         }
       }
     },
@@ -214,53 +214,53 @@
           "kind": "enum",
           "choices": ["low", "medium", "high"],
           "since": 12,
-          "creatable_since": 15
+          "creatable_since": 16
         },
         "uncertainty_reason": {
           "kind": "string",
           "since": 12,
-          "creatable_since": 15
+          "creatable_since": 16
         },
         "shaped": {
           "kind": "block[]",
           "since": 12,
-          "creatable_since": 15
+          "creatable_since": 16
         },
         "from_ask": {
           "kind": "ask",
           "since": 12,
-          "creatable_since": 15
+          "creatable_since": 16
         },
         "replaced": {
           "kind": "bool",
           "default": false,
           "since": 12,
-          "creatable_since": 15
+          "creatable_since": 16
         },
         "decided_by": {
           "kind": "actor",
           "server": true,
           "markdown": false,
           "since": 12,
-          "creatable_since": 15
+          "creatable_since": 16
         },
         "kept_by": {
           "kind": "actor",
           "server": true,
           "markdown": false,
           "since": 12,
-          "creatable_since": 15
+          "creatable_since": 16
         },
         "kept_text_sum": {
           "kind": "string",
           "server": true,
           "markdown": false,
           "since": 12,
-          "creatable_since": 15
+          "creatable_since": 16
         }
       },
       "since": 12,
-      "creatable_since": 15
+      "creatable_since": 16
     },
     {
       "name": "reading",
@@ -269,7 +269,7 @@
       "attributes": {},
       "parents": ["decision", "ask"],
       "since": 12,
-      "creatable_since": 15
+      "creatable_since": 16
     },
     {
       "name": "plan_role",
@@ -286,7 +286,7 @@
         }
       },
       "since": 13,
-      "creatable_since": 15
+      "creatable_since": 16
     }
   ]
 }

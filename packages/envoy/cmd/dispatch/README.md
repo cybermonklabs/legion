@@ -1840,11 +1840,12 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Every write path refuses an element this build reads but may not create yet (`pmdoc`, `refuseUncreatable`), unless the document already holds it, and the editor offers only the elements it may create.
   This build reads and creates `check`'s `subject` and `program`, which manifest version 6 reads and version 7 creates.
   This build reads and creates `plan_task`'s `parent` (read from version 7, created from 8), `owner` (read from 8, created from 9) and `merges` (read from 11, created from 12).
-  This build serves manifest version 14 and reads `check.branches` from that version.
+  This build serves manifest version 15.
+  It reads `check.branches` from version 14 and creates it from version 15.
   It reads the `plan_role` block from version 13.
   It reads `decision`, `reading`, the `decision` attributes, and `ask.shaped` from version 12.
-  All these elements stay staged until version 15.
-  Version 14 refuses a write that adds one to a document that does not already hold it.
+  The elements other than `check.branches` stay staged until version 16.
+  Version 15 refuses a write that adds one of those staged elements to a document that does not already hold it.
   An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
   A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (Document errors, below).
   No route repairs, replaces or rebuilds such a document, since each of those would delete the element;
@@ -4752,6 +4753,9 @@ It adds `check/branches`, read from version 14 and created from 15.
 It moves all eight block types to version 14 and appends a version-14 tuple to each.
 It moves `creatable_since` to 15 on `plan_role`, `decision`, `reading`, `decision`'s eight attribute nodes and `ask/shaped`.
 A raise by a change that is not an element's writer sets the element's `creatable_since` to the new version plus one.
+Migration `20261201171000` moves all eight block types to version 15 and appends a version-15 tuple to each.
+This makes `check/branches` creatable without changing its node.
+It moves `creatable_since` to 16 on `plan_role`, `decision`, `reading`, `decision`'s eight attribute nodes and `ask/shaped`, and appends their new value tuples.
 
 ### The view over the store
 

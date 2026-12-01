@@ -1,8 +1,8 @@
 kind: Added
 body: |-
   Dispatch block schema version 14 reads `check.branches`. Version 15 can create it.
-  Version 14 keeps `plan_role`, `decision`, `reading`, the `decision` attributes, and
-  `ask.shaped` uncreatable until version 15 because their writers are not on `main`.
+  Version 15 keeps `plan_role`, `decision`, `reading`, the `decision` attributes, and
+  `ask.shaped` uncreatable until version 16 because their writers are not on `main`.
   A `before_merge` check that names branches compares only with pull request heads on
   those branches. A `before_merge` check with no `branches` is not yet due while any
   pull request on a named branch is open.
