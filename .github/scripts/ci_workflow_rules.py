@@ -2,9 +2,8 @@
 `if:` must say, what the cache fill workflows (CACHE_WORKFLOWS) must save
 for the entries ci.yaml restores, which packages the daemon fill job's race build must compile
 and what ci-caches.yaml's browser-binaries fill must run, which workspaces
-ci_job_reads.py's WORKSPACES must name, and
-that no other workflow of this repository runs on a merge group.
-None of them
+ci_job_reads.py's WORKSPACES must name,
+and that no other workflow of this repository runs on a merge group. None of them
 reads a filter, a gate or the closure of a go command, so none belongs in the filter-coverage
 engine beside them; check-ci-filters.sh's header numbers them 10, 12, 11, 13, 14, 16 and 25, and
 ci_filter_coverage.main()
@@ -19,7 +18,8 @@ root manifest and the WORKSPACES table main() hands it, the race-fill rules over
 and the RACE_FILLS and RACE_FILL_SCRIPTS entries main() hands them the same way, and the
 binaries-fill rule over ci-caches.yaml, the workflow each BINARIES_FILLS entry names and that
 table, since what this module imports is the engine's names, never the data's, and the
-merge-group rule over the workflow directory, which it reads itself.
+merge-group rule over the workflow directory, which it reads itself. Rule 26, the report rule,
+is ci_report_rule.py's.
 
 It sits beside that engine (and workflow_paths.py, the path model) in the repository it checks,
 and imports the engine's names for ci.yaml, ci-caches.yaml and the fill workflows rule 11 reads,
@@ -61,7 +61,7 @@ from ci_filter_coverage import (
     step_workdir,
     where_if,
 )
-from workflow_paths import REQUIRED_CHECKS, events
+from workflow_paths import MERGE_GROUP_CHECKS, REQUIRED_CHECKS, events
 
 
 # ---------------------------------------------------------------- the conditions ci.yaml cannot hold
@@ -94,9 +94,12 @@ WORKFLOW_SUFFIXES = (".yaml", ".yml")
 @cache
 def directory_workflows() -> dict:
     """Every workflow of this repository, as {its repository-relative path: the parsed document},
-    in path order. The three rules that walk the directory - the push-condition rule (through
-    ci_only_documents), the cache rule and the merge-group rule - read this one answer: parsing
-    each file for each of them is a second read of every workflow in the repository."""
+    in path order. The five rules that walk the directory - the push-condition rule (through
+    ci_only_documents), the cache rule, the filter-input rule (check_filter_inputs of
+    ci_filter_coverage, rule 21), the merge-group rule and the report rule (check_report_steps of
+    ci_report_rule, rule 26) - read this one answer, the filter-input rule and the report rule as
+    main() hands it to them: parsing each file for each of them is a second read of every workflow
+    in the repository."""
     try:
         paths = sorted(p for p in (REPO / WORKFLOW_DIR).iterdir() if p.suffix in WORKFLOW_SUFFIXES)
     except Exception as exc:
@@ -172,6 +175,9 @@ def check_push_conditions(documents: dict, problems: list) -> None:
 # runs on every attempt and refuses an attempt above the first in a step, which fails and makes
 # the check a failure; .github/ci-notes/ci.md#why-pr-title-refuses-a-re-run-attempt-in-a-step-of-its-own
 # and .github/ci-notes/ci.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step say so.
+# A MERGE_GROUP_CHECKS job is the exception, held as a merge-group-only job is: its name is an
+# expression whose condition is its `if:`, so a skip posts that expression's text and no check of
+# the required name, and a re-run attempt leaves the first attempt's check standing.
 RERUN_GUARD = ("(github.event_name != 'merge_group' || github.run_attempt == '1')",
                re.compile(r"\(\s*github\.event_name\s*!=\s*'merge_group'\s*\|\|"
                           r"\s*github\.run_attempt\s*==\s*'1'\s*\)"))
@@ -194,7 +200,7 @@ def check_rerun_guard(document: dict, problems: list) -> None:
     wanted, found = RERUN_GUARD
     for job_id, job in (document.get("jobs") or {}).items():
         condition = str((job or {}).get("if", ""))
-        if job_id in REQUIRED_CHECKS:
+        if job_id in REQUIRED_CHECKS and job_id not in MERGE_GROUP_CHECKS:
             if found.search(condition) or ATTEMPT_ONE.search(condition):
                 problems.append(error(WORKFLOW, f"job {job_id} is named for a check main's ruleset "
                                                 f"requires and its if: holds a term that skips it on a re-run attempt of a "

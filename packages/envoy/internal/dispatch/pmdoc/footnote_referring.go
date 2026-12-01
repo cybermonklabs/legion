@@ -77,31 +77,32 @@ func referredLabels(markdown string, labels []string) []string {
 	return slices.DeleteFunc(referred, func(label string) bool { return slices.Contains(own, label) })
 }
 
-// ParseFragmentReferring is ParseFragment of markdown in which a reference to one of labels, the
-// footnote labels the document or its batch defines outside markdown, is read as a reference. The
-// definitions written after markdown for them are dropped from the tree it answers. Where they do
-// not come back as definitions of their own at its end - markdown that leaves a fence or a
-// container open takes them in - the markdown is parsed alone, as ParseFragment parses it.
-func ParseFragmentReferring(markdown string, opensDocument bool, labels []string, budget *WriteBudget) (*Node, error) {
+// ParseFragmentReferring is ParseFragmentHolding of markdown written into live in which a reference
+// to one of labels, the footnote labels the document or its batch defines outside markdown, is read
+// as a reference. The definitions written after markdown for them are dropped from the tree it
+// answers. Where they do not come back as definitions of their own at its end - markdown that
+// leaves a fence or a container open takes them in - the markdown is parsed alone, as
+// ParseFragmentHolding parses it.
+func ParseFragmentReferring(markdown string, opensDocument bool, labels []string, budget *WriteBudget, live *Node) (*Node, error) {
 	referred := referredLabels(markdown, labels)
 	if len(referred) == 0 {
-		return ParseFragment(markdown, opensDocument, budget)
+		return ParseFragmentHolding(markdown, opensDocument, budget, live)
 	}
 	var full strings.Builder
 	full.WriteString(markdown)
 	for _, label := range referred {
 		full.WriteString("\n\n[^" + escapeFootnoteLabel(label) + "]: " + referringDefinition)
 	}
-	doc, err := ParseFragment(full.String(), opensDocument, budget)
+	doc, err := ParseFragmentHolding(full.String(), opensDocument, budget, live)
 	if err != nil {
-		return ParseFragment(markdown, opensDocument, budget)
+		return ParseFragmentHolding(markdown, opensDocument, budget, live)
 	}
 	kept := slices.DeleteFunc(slices.Clone(doc.Children), func(node *Node) bool {
 		label, _ := node.Attrs["label"].(string)
 		return node.Type == "footnote_definition" && slices.Contains(referred, label) && TextContent(node) == referringDefinition
 	})
 	if len(doc.Children)-len(kept) != len(referred) || len(kept) == 0 {
-		return ParseFragment(markdown, opensDocument, budget)
+		return ParseFragmentHolding(markdown, opensDocument, budget, live)
 	}
 	doc.Children = kept
 	return doc, nil

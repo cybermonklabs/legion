@@ -218,8 +218,11 @@ func withoutUnchanged(current askBlock, edit AskBlockEdit) AskBlockEdit {
 // inline code included, matches it by its rendering alone, as an option sent back as its stored
 // line matches its item by that line (heldOptionLines).
 func (block askBlock) asksQuestion(question string) bool {
-	return question == block.question ||
-		slices.EqualFunc(questionParagraphs(question), askBlockParagraphs(block.node), rendersTheSame)
+	if question == block.question {
+		return true
+	}
+	content, _ := pmdoc.TypedContent(block.node)
+	return slices.EqualFunc(questionParagraphs(question), askBlockParagraphs(content), rendersTheSame)
 }
 
 // askBlockChildren is the block's children after edit: the parts it names rebuilt, the parts it
@@ -244,9 +247,11 @@ func (block askBlock) asksQuestion(question string) bool {
 // of it is refused on its empty question (refuseEmptyQuestionEdit). An options edit of such a
 // block is refused, since the merge pairs each sent option with the item of one list
 // (mergeAskOptions) and such a block gives it no way to say which, so rebuilding across them
-// would move a person's words from one list into another.
+// would move a person's words from one list into another. The readings the block closes with
+// (pmdoc.TypedContent) are no part of the question or the options, and close it as they stand.
 func askBlockChildren(current askBlock, edit AskBlockEdit, budget *pmdoc.WriteBudget) ([]*pmdoc.Node, error) {
-	paragraphs := askBlockParagraphs(current.node)
+	content, readings := pmdoc.TypedContent(current.node)
+	paragraphs := askBlockParagraphs(content)
 	lists := askBlockLists(current.node)
 
 	edit = withoutUnchanged(current, edit)
@@ -276,14 +281,16 @@ func askBlockChildren(current askBlock, edit AskBlockEdit, budget *pmdoc.WriteBu
 	}
 
 	children := append([]*pmdoc.Node{}, paragraphs...)
-	return append(children, lists...), nil
+	children = append(children, lists...)
+	return append(children, readings...), nil
 }
 
-// askBlockParagraphs is every child of block but its bullet lists, in document order: the
-// paragraphs its question is read from (parseAskBlockLeniently).
-func askBlockParagraphs(block *pmdoc.Node) []*pmdoc.Node {
+// askBlockParagraphs is every one of content, an ask block's children less the readings it closes
+// with (pmdoc.TypedContent), but its bullet lists, in document order: the paragraphs its question
+// is read from (parseAskBlockLeniently).
+func askBlockParagraphs(content []*pmdoc.Node) []*pmdoc.Node {
 	paragraphs := []*pmdoc.Node{}
-	for _, child := range block.Children {
+	for _, child := range content {
 		if child.Type != "bullet_list" {
 			paragraphs = append(paragraphs, child)
 		}
@@ -730,9 +737,11 @@ func normalizeAskOptions(options []model.AskOption) []model.AskOption {
 // has been told to change a document with a document edit rather than to upload its name again
 // (the dispatch_artifact tool's own description), and only the reason above lets it do otherwise
 // here. The block and the paragraph are quoted as data (quotedAskChild), never written into the
-// reason raw.
+// reason raw. The readings the block closes with stay as they are (askBlockChildren), so none is
+// weighed.
 func refuseEmptyQuestionEdit(block askBlock, edit AskBlockEdit) error {
-	for _, child := range block.node.Children {
+	content, _ := pmdoc.TypedContent(block.node)
+	for _, child := range content {
 		if child.Type == "bullet_list" || writesNothingButItsText(child) {
 			continue
 		}

@@ -2,6 +2,7 @@ package docs
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -73,7 +74,7 @@ func TestApplyOperationListContentJoinsTheAnchorsList(t *testing.T) {
 					After:    "block:" + blockIDOfText(t, tree, "Which transport?"),
 				}
 			},
-			want: "- a\n  - x\n  - y\n- b\n\n:::ask{#decision urgency=\"high\" multiple=\"false\" state=\"open\"}\nWhich transport?\n\nPlain.\n:::\n",
+			want: "- a\n  - x\n  - y\n- b\n\n" + strings.TrimSuffix(askFixture, ":::\n") + "\nPlain.\n:::\n",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
