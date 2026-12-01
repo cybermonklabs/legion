@@ -70,7 +70,6 @@ import (
 
 	"github.com/sjawhar/envoy/infra/internal/flagerr"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/natsurl"
 )
 
 // Runner runs a program with args and returns its standard output; an error carries what it wrote
@@ -515,9 +514,9 @@ const (
 // tries a second apart.
 //
 // A connect that fails prints one line. bus.Connect refuses, before any dial, a URL nats.go would
-// not read as written (natsurl.Refusal): one that does not parse, such as a port that is no number,
-// and one whose user info a parse does not read where it is written - a `/`, `?` or `#` in its user
-// or password ends the authority there, and nats.go would dial the credential's head as the host.
+// not read as written (bus.ErrUnreadableNATSURL): one that does not parse, such as a port that is
+// no number, and one whose user info a parse does not read where it is written. A `/`, `?` or `#`
+// in its user or password ends the authority there, and nats.go would dial the credential's head.
 // That prints unreadableURL, since the server line below would name what the parse read as the
 // host. Any other failure names the server without the URL's user info
 // (bus.NATSURLWithoutUserinfo) and the error, which then quotes no URL.
@@ -528,7 +527,7 @@ func connect(stderr io.Writer, natsURL string, options ...bus.ConnectOption) *bu
 	}
 	nc, err := bus.Connect([]string{natsURL}, options...)
 	switch {
-	case err != nil && natsurl.Refusal(natsURL) != "":
+	case errors.Is(err, bus.ErrUnreadableNATSURL):
 		fmt.Fprintln(stderr, unreadableURL)
 		return nil
 	case err != nil:
