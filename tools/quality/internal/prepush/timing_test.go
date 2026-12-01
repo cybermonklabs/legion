@@ -9,29 +9,32 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
 // timingRow is one row of c-local-time: the parity driver's time.json for one push.
 type timingRow struct {
-	Run       int64    `json:"run"`
-	Head      string   `json:"head"`
-	Merge     string   `json:"merge"`
-	Seconds   float64  `json:"seconds"`
-	Verdict   string   `json:"verdict"`
-	Bootstrap bool     `json:"bootstrap"`
-	WarmRun   int64    `json:"warm_run"`
-	WarmHead  string   `json:"warm_head"`
-	Findings  []string `json:"findings"`
-	// Misses are the reads of GitHub the records did not hold, which the run's steps then failed on.
-	Misses int `json:"misses"`
+	Run       int64   `json:"run"`
+	Head      string  `json:"head"`
+	Branch    string  `json:"branch"`
+	Seconds   float64 `json:"seconds"`
+	Verdict   string  `json:"verdict"`
+	Bootstrap bool    `json:"bootstrap"`
+	// WarmHead and WarmBranch are the head and branch of the run the driver warmed the tree from.
+	WarmHead   string `json:"warm_head"`
+	WarmBranch string `json:"warm_branch"`
+	// Findings are the run's comparison with CI, each read the records did not hold among them.
+	Findings []string `json:"findings"`
 	// Reads is the seconds the same push's reads of GitHub took live on the devbox, in the same
 	// order; the pod's run read them from records.
 	Reads float64 `json:"reads_seconds"`
 }
 
-// expectedRow is one push c-local-time measures, in its change's order: its run, its head, and
-// the head of the preceding pushed version of the same change, which is its warm state; a
-// change's first push has none and is a bootstrap row.
+// expectedRow is one push c-local-time measures, in its change's order: its run, its head, its
+// branch, and the head of the preceding pushed version of the same change (the newest CI run of
+// the branch created before this one, of another head), which is its warm state; a change's
+// first push has none and is a bootstrap row.
 type expectedRow struct {
 	Run      int64  `json:"run"`
 	Head     string `json:"head"`
@@ -43,23 +46,26 @@ type expectedRow struct {
 }
 
 // timingSummary is c-local-time over the rows: the warm rows' p50 and p95 of the command's time
-// with its live reads, the bootstrap rows apart, and every reason the check does not pass.
+// with its live reads, the bootstrap rows' p50 and maximum apart, and every reason the check
+// does not pass.
 type timingSummary struct {
-	Warm, Bootstrap, TimedOut int
-	P50, P95                  float64
-	Problems                  []string
+	Warm, Bootstrap, TimedOut  int
+	P50, P95                   float64
+	BootstrapP50, BootstrapMax float64
+	Problems                   []string
 }
 
 // summarizeTiming judges c-local-time over every expected row: a row with no time.json fails it
 // (so dropping a slow row cannot improve it) unless the pod's deadline ended it, when it is kept
-// at that time and fails completeness; a change's first push is bootstrap, apart, and any other
-// row's warm state must be the preceding pushed version of its change (its warm head that
-// version's head, never its own); every row must have complete CI parity (no finding, no read the
-// records missed, a verdict that is not incomplete); and over the warm rows, each the pod's run
-// plus its live reads, p50 <= 300 s and p95 <= 600 s.
+// at that time and fails completeness; a row's head and branch must be its push's; a change's
+// first push is bootstrap, reported apart, and any other row's warm state must be the preceding
+// pushed version of the same change (its warm head that version's head, never its own, and its
+// warm run of the same branch); every row must have complete CI parity (no finding, and a verdict
+// that is not incomplete); and over the warm rows, each the pod's run plus its live reads,
+// p50 <= 300 s and p95 <= 600 s.
 func summarizeTiming(expected []expectedRow, rows map[int64]timingRow) timingSummary {
 	var s timingSummary
-	var warm []float64
+	var warm, bootstrap []float64
 	problem := func(format string, args ...any) { s.Problems = append(s.Problems, fmt.Sprintf(format, args...)) }
 	for _, e := range expected {
 		r, ok := rows[e.Run]
@@ -74,31 +80,36 @@ func summarizeTiming(expected []expectedRow, rows map[int64]timingRow) timingSum
 		case !ok:
 			problem("run %d: no row: a push that was not measured fails the check, never leaves it", e.Run)
 			continue
-		case r.Head != e.Head:
-			problem("run %d: measured head %s, not the push's head %s", e.Run, r.Head, e.Head)
+		}
+		if r.Head != e.Head || r.Branch != e.Branch {
+			problem("run %d: measured head %s of %s, not the push's head %s of %s", e.Run, r.Head, r.Branch, e.Head, e.Branch)
 		}
 		if len(r.Findings) > 0 {
 			problem("run %d: not complete CI parity: %d findings, the first %s", e.Run, len(r.Findings), r.Findings[0])
-		}
-		if r.Misses > 0 {
-			problem("run %d: %d reads of GitHub the records did not hold", e.Run, r.Misses)
-		}
-		if r.Verdict == "incomplete" && len(r.Findings) == 0 {
+		} else if r.Verdict == run.StepIncomplete {
 			problem("run %d: the run is incomplete, and no finding names why", e.Run)
 		}
+		time := r.Seconds + r.Reads
 		switch {
 		case e.WarmHead == "" && r.Bootstrap:
 			s.Bootstrap++
+			bootstrap = append(bootstrap, time)
 		case e.WarmHead == "":
 			problem("run %d: a change's first push is a bootstrap, and this one was warmed from %s", e.Run, r.WarmHead)
 		case r.Bootstrap:
 			problem("run %d: a bootstrap row, though its change has a preceding pushed version %s", e.Run, e.WarmHead)
-		case r.WarmHead != e.WarmHead || r.WarmHead == r.Head:
+		case r.WarmHead != e.WarmHead || e.WarmHead == e.Head:
 			problem("run %d: its warm state is %s, not the preceding pushed version %s", e.Run, r.WarmHead, e.WarmHead)
+		case r.WarmBranch != e.Branch:
+			problem("run %d: its warm run is of %s, not of the change's branch %s", e.Run, r.WarmBranch, e.Branch)
 		default:
 			s.Warm++
-			warm = append(warm, r.Seconds+r.Reads)
+			warm = append(warm, time)
 		}
+	}
+	if len(bootstrap) > 0 {
+		slices.Sort(bootstrap)
+		s.BootstrapP50, s.BootstrapMax = percentile(bootstrap, 50), bootstrap[len(bootstrap)-1]
 	}
 	if len(warm) == 0 {
 		problem("UNKNOWN: no warm row was measured")
@@ -115,6 +126,45 @@ func summarizeTiming(expected []expectedRow, rows map[int64]timingRow) timingSum
 	return s
 }
 
+// loadTimingRows reads every row under dir (one directory per run, holding the driver's time.json
+// and the devbox's reads.json), each run's once: a second row of a run, or a row whose live reads
+// were not timed, is a problem, never a silent choice.
+func loadTimingRows(dir string) (map[int64]timingRow, []string, error) {
+	paths, err := filepath.Glob(filepath.Join(dir, "*", "time.json"))
+	if err != nil {
+		return nil, nil, err
+	}
+	rows, from := map[int64]timingRow{}, map[int64]string{}
+	var problems []string
+	for _, p := range paths {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			return nil, nil, err
+		}
+		var r timingRow
+		if err := json.Unmarshal(raw, &r); err != nil {
+			return nil, nil, fmt.Errorf("%s: %w", p, err)
+		}
+		if first, ok := from[r.Run]; ok {
+			problems = append(problems, fmt.Sprintf("run %d: two rows, %s and %s: a run is measured once", r.Run, first, p))
+			continue
+		}
+		if raw, err := os.ReadFile(filepath.Join(filepath.Dir(p), "reads.json")); err == nil {
+			var reads struct {
+				Seconds float64 `json:"seconds"`
+			}
+			if err := json.Unmarshal(raw, &reads); err != nil {
+				return nil, nil, fmt.Errorf("%s: %w", p, err)
+			}
+			r.Reads = reads.Seconds
+		} else {
+			problems = append(problems, fmt.Sprintf("run %d: UNKNOWN: its live reads were not timed", r.Run))
+		}
+		rows[r.Run], from[r.Run] = r, p
+	}
+	return rows, problems, nil
+}
+
 // percentile is the nearest-rank p-th percentile of the sorted values.
 func percentile(sorted []float64, p float64) float64 {
 	rank := int(math.Ceil(p / 100 * float64(len(sorted))))
@@ -128,9 +178,9 @@ func healthy(n int, seconds float64) ([]expectedRow, map[int64]timingRow) {
 	rows := map[int64]timingRow{}
 	for i := range n {
 		e := expectedRow{Run: int64(i + 1), Head: fmt.Sprintf("h%d", i), Branch: "feat/x"}
-		r := timingRow{Run: e.Run, Head: e.Head, Seconds: seconds, Verdict: "passed", Bootstrap: i == 0}
+		r := timingRow{Run: e.Run, Head: e.Head, Branch: e.Branch, Seconds: seconds, Verdict: run.StepPassed, Bootstrap: i == 0}
 		if i > 0 {
-			e.WarmHead, r.WarmHead = fmt.Sprintf("h%d", i-1), fmt.Sprintf("h%d", i-1)
+			e.WarmHead, r.WarmHead, r.WarmBranch = fmt.Sprintf("h%d", i-1), fmt.Sprintf("h%d", i-1), e.Branch
 		}
 		expected, rows[e.Run] = append(expected, e), r
 	}
@@ -170,10 +220,29 @@ func TestSummarizeTimingFailsEachNegativeControl(t *testing.T) {
 			r[4] = row
 			return e
 		}},
-		{"a read the records missed", "the records did not hold", func(e []expectedRow, r map[int64]timingRow) []expectedRow {
+		{"an incomplete run that names no reason", "the run is incomplete", func(e []expectedRow, r map[int64]timingRow) []expectedRow {
 			row := r[5]
-			row.Misses = 1
+			row.Verdict = run.StepIncomplete
 			r[5] = row
+			return e
+		}},
+		{"an expected list that warms a push from its own head", "not the preceding pushed version", func(e []expectedRow, r map[int64]timingRow) []expectedRow {
+			e[13].WarmHead = e[13].Head
+			row := r[14]
+			row.WarmHead = row.Head
+			r[14] = row
+			return e
+		}},
+		{"a warm run of another change", "not of the change's branch", func(e []expectedRow, r map[int64]timingRow) []expectedRow {
+			row := r[15]
+			row.WarmBranch = "feat/other"
+			r[15] = row
+			return e
+		}},
+		{"a row of another branch", "not the push's head", func(e []expectedRow, r map[int64]timingRow) []expectedRow {
+			row := r[16]
+			row.Branch = "feat/other"
+			r[16] = row
 			return e
 		}},
 		{"the slow rows dropped", "no row", func(e []expectedRow, r map[int64]timingRow) []expectedRow {
@@ -234,6 +303,51 @@ func TestSummarizeTimingFailsEachNegativeControl(t *testing.T) {
 	if s := summarizeTiming(nil, nil); len(s.Problems) == 0 {
 		t.Error("no rows passed")
 	}
+	// Bootstrap rows are reported apart, with their own p50 and maximum.
+	e, r = healthy(101, 200)
+	row := r[1]
+	row.Seconds = 900
+	r[1] = row
+	if s := summarizeTiming(e, r); s.BootstrapP50 != 900 || s.BootstrapMax != 900 || s.P95 != 200 {
+		t.Errorf("the bootstrap row: %+v", s)
+	}
+}
+
+// A second row of a run is a problem naming both files, and a row whose live reads were not timed
+// is UNKNOWN: neither is a silent choice.
+func TestLoadTimingRowsRefusesASecondRowOfARun(t *testing.T) {
+	dir := t.TempDir()
+	write := func(sub string, r timingRow, reads bool) {
+		raw, _ := json.Marshal(r)
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, sub, "time.json"), raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if reads {
+			if err := os.WriteFile(filepath.Join(dir, sub, "reads.json"), []byte(`{"seconds":3}`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	write("a", timingRow{Run: 7, Seconds: 900}, true)
+	write("b", timingRow{Run: 7, Seconds: 100}, true)
+	write("c", timingRow{Run: 8, Seconds: 100}, false)
+	rows, problems, err := loadTimingRows(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || rows[7].Reads != 3 {
+		t.Errorf("rows %+v", rows)
+	}
+	joined := strings.Join(problems, "\n")
+	if !strings.Contains(joined, "run 7: two rows") || !strings.Contains(joined, filepath.Join(dir, "a", "time.json")) || !strings.Contains(joined, filepath.Join(dir, "b", "time.json")) {
+		t.Errorf("the second row of run 7 is not named with both files: %v", problems)
+	}
+	if !strings.Contains(joined, "run 8: UNKNOWN: its live reads were not timed") {
+		t.Errorf("the untimed reads of run 8 are not named: %v", problems)
+	}
 }
 
 // TestLocalTimeSummary judges the rows under QUALITY_PARITY_TIME_ROWS (one directory per row,
@@ -252,32 +366,12 @@ func TestLocalTimeSummary(t *testing.T) {
 	if err := json.Unmarshal(raw, &expected); err != nil || len(expected) == 0 {
 		t.Fatalf("UNKNOWN: %s lists no push (%v)", list, err)
 	}
-	rows := map[int64]timingRow{}
-	paths, err := filepath.Glob(filepath.Join(dir, "*", "time.json"))
+	rows, problems, err := loadTimingRows(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range paths {
-		raw, err := os.ReadFile(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var r timingRow
-		if err := json.Unmarshal(raw, &r); err != nil {
-			t.Fatalf("%s: %v", p, err)
-		}
-		if raw, err := os.ReadFile(filepath.Join(filepath.Dir(p), "reads.json")); err == nil {
-			var reads struct {
-				Seconds float64 `json:"seconds"`
-			}
-			if err := json.Unmarshal(raw, &reads); err != nil {
-				t.Fatalf("%s: %v", p, err)
-			}
-			r.Reads = reads.Seconds
-		} else {
-			t.Errorf("run %d: UNKNOWN: its live reads were not timed", r.Run)
-		}
-		rows[r.Run] = r
+	for _, p := range problems {
+		t.Errorf("c-local-time: %s", p)
 	}
 	s := summarizeTiming(expected, rows)
 	out, _ := json.MarshalIndent(s, "", "  ")

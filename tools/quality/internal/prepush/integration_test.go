@@ -179,10 +179,15 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 				t.Fatalf("QUALITY_PARITY_WARM_RUN: %v", err)
 			}
 			var wmeta struct {
-				CreatedAt string `json:"created_at"`
+				CreatedAt  string `json:"created_at"`
+				HeadBranch string `json:"head_branch"`
 			}
 			if err := ghRetry(ctx, gh, "repos/"+repo+"/actions/runs/"+raw, &wmeta); err != nil {
 				t.Fatal(err)
+			}
+			// The warm state is a version of the same change: a run of the same branch.
+			if wmeta.HeadBranch != meta.HeadBranch {
+				t.Fatalf("the warm run %d is of %s, not of the measured run's branch %s", wid, wmeta.HeadBranch, meta.HeadBranch)
 			}
 			wjobs, err := ReadRunJobs(ctx, gh, repo, wid)
 			if err != nil {
@@ -206,7 +211,7 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the warm run: %v\n%s", err, stderr.String())
 			}
-			timing["warm_run"], timing["warm_head"], timing["warm_merge"] = wid, wHead, wres.Selection.Merge
+			timing["warm_run"], timing["warm_head"], timing["warm_branch"], timing["warm_merge"] = wid, wHead, wmeta.HeadBranch, wres.Selection.Merge
 			timing["warm_seconds"], timing["warm_verdict"] = time.Since(start).Seconds(), wres.Verdict
 			testgit.Git(t, dir, "checkout", "-q", "-B", meta.HeadBranch, head)
 		} else {
@@ -228,7 +233,6 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 		// The window the command's own reads of GitHub fall in, in the records gh's calls log.
 		timing["started"], timing["ended"] = start.UTC().Format(time.RFC3339Nano), time.Now().UTC().Format(time.RFC3339Nano)
 		timing["branch"] = meta.HeadBranch
-		timing["misses"] = len(misses)
 	}
 	// QUALITY_PARITY_LIVE=1: the run is today's pull request's latest, and only the checks that
 	// read GitHub's state now are held to it (CompareLive).
