@@ -323,7 +323,7 @@ func outcomeOf(started bool) freshOutcome {
 // keeper alone is told when it must (supervise's askedRetry refuses the controller's retry
 // for the same reason), and the controller's own door cannot name it at all, since that door
 // names a claim by an issue and a role of it, or by the token of an agent of that issue, and the
-// controller's claim belongs to no issue (agentDoor). A controller held for OpenAI's
+// controller's claim belongs to no issue (agentDoor, claimFreshSession). A controller held for OpenAI's
 // cyber-policy refusal is the exception, by the one rule the keeper and the machine read too
 // (supervise.Claim.KeeperRetries): its keeper retries it no more, so the operator's `legion
 // claims retry`, with or without --fresh-session, is how it comes back, in a new session either

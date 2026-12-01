@@ -245,10 +245,15 @@ func TestUnnamedAgentsNamesEachAgentWithNoNameAndTheNameItWouldTake(t *testing.T
 	}
 }
 
-// A step's token is the tree's architect's for a step of the key owner, whose agent has no name on
-// the issue, and the token of its agent's name on the issue otherwise, so the steps of one key are
-// one claim. A name outside the agent grammar has no token.
-func TestStepTokenIsTheTreeArchitectsForTheOwnerAndItsAgentsOtherwise(t *testing.T) {
+// A step's token is the issue's own architect's for a step of the key owner, the owner of its
+// acceptance (OwnerClaim), never the tree's architect above a child, and the token of its agent's
+// name on the issue otherwise, so the steps of one key are one claim. A name outside the agent
+// grammar has no token.
+func TestStepTokenIsTheIssuesOwnArchitectsForTheOwnerAndItsAgentsOtherwise(t *testing.T) {
+	owner, err := OwnerClaim(Issue{Key: "LEGION-209", Project: "legion"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		step PlanStep
 		want claim.Token
@@ -256,14 +261,17 @@ func TestStepTokenIsTheTreeArchitectsForTheOwnerAndItsAgentsOtherwise(t *testing
 		{PlanStep{Task: "t", Position: 1, Role: "implementer", AgentKey: "a", Agent: "implementer"}, "legion-legion-legion-209-implementer"},
 		{PlanStep{Task: "t", Position: 2, Role: "tester", AgentKey: "a", Agent: "implementer"}, "legion-legion-legion-209-implementer"},
 		{PlanStep{Task: "t", Position: 3, Role: "reviewer", Agent: "reviewer"}, "legion-legion-legion-209-reviewer"},
-		{PlanStep{Task: "t", Position: 4, Role: "acceptance", AgentKey: "owner"}, "legion-legion-legion-208-architect"},
+		{PlanStep{Task: "t", Position: 4, Role: "acceptance", AgentKey: "owner"}, owner},
 	} {
-		got, err := StepToken("legion", "LEGION-209", "LEGION-208", tc.step)
+		got, err := StepToken("legion", "LEGION-209", tc.step)
 		if err != nil || got != tc.want {
 			t.Errorf("StepToken(step %d) = %q, %v; want %q", tc.step.Position, got, err, tc.want)
 		}
 	}
-	if got, err := StepToken("legion", "LEGION-209", "LEGION-208", PlanStep{Task: "t", Position: 1, Role: "implementer", Agent: "Implementer"}); err == nil {
+	if owner != "legion-legion-legion-209-architect" {
+		t.Errorf("the owner of LEGION-209's acceptance = %q, want its own architect legion-legion-legion-209-architect", owner)
+	}
+	if got, err := StepToken("legion", "LEGION-209", PlanStep{Task: "t", Position: 1, Role: "implementer", Agent: "Implementer"}); err == nil {
 		t.Errorf("StepToken of a step named outside the agent grammar = %q, want a refusal", got)
 	}
 }

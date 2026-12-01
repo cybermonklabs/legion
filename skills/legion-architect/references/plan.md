@@ -26,6 +26,7 @@ writes it for them. For each step, a fresh agent or the agent of an earlier step
   Legion runs the steps of one key as one agent, in one claim and one session, whatever their roles; a step with no key is its own agent.
   A tester or reviewer step gets a key that no implementation step of its task holds: an agent passes no work it wrote.
   Any key but `owner` may stand on any role but `acceptance`, and `owner` on `acceptance` alone.
+  Each agent keeps its session after the issue leaves the workflow too.
 
 ## The roles and their order
 

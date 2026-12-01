@@ -87,6 +87,7 @@ const StepRecordsRollForward = 20261117064152
 //   - 20261128145836_release_suspends_claims.up.sql
 //   - 20261128145837_claim_role_change.up.sql
 //   - 20261128145838_idle_decline_claim.up.sql
+//   - 20261128211638_step_owner_told.up.sql
 //   - 20261129041016_drop_merge_holds.up.sql
 //   - 20261129140936_pull_request_conflict_notice.up.sql
 //

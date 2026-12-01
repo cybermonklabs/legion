@@ -11,14 +11,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// A Sandbox is named for its issue: the agent's name each claim token ends in is stripped before
-// the token becomes a DNS-1123 label. The locator golden pins the short case, whose claim token
-// carries an upper-case issue key.
+// A Sandbox is named for its issue: the agent's name each claim token ends in is cut off
+// (claim.Token.Cut), a name with a "-" of its own included, before the token becomes a DNS-1123
+// label, and a string that is no claim's token is named whole. The locator golden pins the short
+// case.
 func TestSandboxNameIsTheIssueAsALabel(t *testing.T) {
 	t.Parallel()
 	for token, want := range map[claim.Token]string{
-		"legion-omp-LEGION-208-tester":       "legion-omp-legion-208",
+		"legion-omp-legion-208-tester":       "legion-omp-legion-208",
 		"legion-legion-legion-208-architect": "legion-legion-legion-208",
+		"legion-acme-acme-1-code-checker":    "legion-acme-acme-1",
 		"-legion_x..LEGION--9-merger-":       "legion-x-legion-9-merger",
 	} {
 		if got := SandboxName(token); got != want {

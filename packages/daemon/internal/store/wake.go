@@ -364,6 +364,38 @@ func duePodBackstops(ctx context.Context, tx pgx.Tx, project string, now time.Ti
 	return out, rows.Err()
 }
 
+// ReleasedOwnersWithNoBackstop is the backstop to arm, with no arm or due time yet, of each issue
+// of project that stands in accepting whose own architect's claim, the owner of its acceptance,
+// an idle release released and that holds no open backstop of that claim, in key order: an owner
+// the release before this one released with no backstop, since that release armed none for an
+// architect. Each names the owner's claim, which a backstop wakes (PodWakeBackstop.Claim). The
+// first wake tick after the boot arms one for each (internal/daemon's armMissedOwnerBackstops), so
+// its fire tells the owner its acceptance where it is silent (workflow's ownerBackstopFired).
+func (s *Store) ReleasedOwnersWithNoBackstop(ctx context.Context, project string) ([]PodWakeBackstop, error) {
+	return ReadOnly(ctx, s.pool, "read the released owners with no backstop of "+project, func(ctx context.Context, tx pgx.Tx) ([]PodWakeBackstop, error) {
+		rows, err := tx.Query(ctx, `select c.issue, c.token from claims c join issues i on i.key = c.issue
+			where c.project = $1 and c.role = $2 and c.state = $3 and c.suspended_by = $4 and i.phase = $5
+			and not exists (select 1 from pod_wake_backstops b where b.project = $1 and b.issue = c.issue and b.claim = c.token and not b.fired)
+			order by c.issue, c.token`, project, string(claim.RoleArchitect), string(supervise.StateSuspended), string(supervise.SuspendedByReleased),
+			string(phase.Accepting))
+		if err != nil {
+			return nil, fmt.Errorf("read the released owners with no backstop of %s: %w", project, err)
+		}
+		defer rows.Close()
+		var owners []PodWakeBackstop
+		for rows.Next() {
+			owner := PodWakeBackstop{Project: project, Role: claim.RoleArchitect}
+			var token string
+			if err := rows.Scan(&owner.Issue, &token); err != nil {
+				return nil, fmt.Errorf("read the released owners with no backstop of %s: %w", project, err)
+			}
+			owner.Claim = claim.Token(token)
+			owners = append(owners, owner)
+		}
+		return owners, rows.Err()
+	})
+}
+
 // IssuesReleasedForWait is the set of those of keys whose issue the daemon records as waiting on
 // another issue: the mark admission writes when it takes a started issue's admission slot back
 // for that wait, and clears when it gives the issue a slot again (issues.released_for_wait_at,
@@ -800,6 +832,15 @@ func (p *PodRecords) PodBackstopArmedAt(ctx context.Context, tx pgx.Tx, id int64
 // dispatch://INFRA-3320 R11).
 func (p *PodRecords) CancelPodBackstops(ctx context.Context, tx pgx.Tx, issue string) error {
 	return CancelPodBackstops(ctx, tx, p.project, issue, "")
+}
+
+// ArmPodBackstop arms the backstop of issue's claim token, which works role, inside the caller's
+// transaction, to come due at due, armed at armed (armPodBackstop): the fire of an owner's
+// backstop that told nothing, because the owner was not silent yet, arms it again where that
+// silence would begin (workflow's ownerBackstopFired). A claim with an open backstop keeps the one
+// it has.
+func (p *PodRecords) ArmPodBackstop(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, role claim.Role, armed, due time.Time) error {
+	return armPodBackstop(ctx, tx, PodWakeBackstop{Project: p.project, Issue: issue, Claim: token, Role: role, ArmedAt: armed, DueAt: due})
 }
 
 // OpenPodBackstop is whether issue's claim token has a backstop armed and not yet fired

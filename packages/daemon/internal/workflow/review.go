@@ -729,15 +729,17 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
 	}
-	// The architect told is the one that owns the issue now (owningArchitect): the issue's own
-	// while its claim holds its role, else the nearest one above it that does, else the tree
-	// root's. A phase the architect itself holds (accepting) is that same architect's acceptance,
-	// so it is told once, as the owner; and an architect this settlement woke is that owner, which
-	// the same walk named in this transaction (settlementWaker), so it is the woken claim left out
-	// below, and its wake task tells it.
-	owner, err := e.owningArchitect(ctx, tx, *issue)
-	if err != nil {
-		return err
+	// Acceptance stays with the issue's own architect, the owner of its acceptance, even with no
+	// claim. In other phases the architect told is the one that owns the issue now
+	// (owningArchitect): the issue's own while its claim holds its role, else the nearest one above
+	// it that does, else the tree root's. An architect this settlement woke is the issue's own in
+	// accepting (settlementWakeRole), so it is the woken claim left out below, and its wake task
+	// tells it.
+	owner := issue.Key
+	if issue.Phase != phase.Accepting {
+		if owner, err = e.owningArchitect(ctx, tx, *issue); err != nil {
+			return err
+		}
 	}
 	recipients := []roleRecipient{{issue: owner, role: claim.RoleArchitect, row: issue.Key}}
 	roles := []claim.Role{issue.RoleAt(record.StandsAt(*issue))}

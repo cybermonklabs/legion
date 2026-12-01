@@ -21,7 +21,7 @@ func TestTheOperatorTextsSayWhereARoleWritesWhatTheImageCarriesAndWhereARoleRela
 		{
 			path: "docs/kubernetes.md",
 			want: []string{
-				"A role's Secret therefore holds tokens to push to, open a pull request in and review a pull request of every repository its App reaches.",
+				"A role's Secret therefore holds tokens to push to, open a pull request in and review a pull request of every repository its App reaches on an owner whose directory the bundle holds, as far as that owner's installation grants",
 				"In an issue pod a role sees only the directories every role of the pod holds, as the projection below says.",
 			},
 			gone: []string{
@@ -34,8 +34,8 @@ func TestTheOperatorTextsSayWhereARoleWritesWhatTheImageCarriesAndWhereARoleRela
 		},
 		{
 			path: "docs/site/src/content/docs/legion/concepts.md",
-			want: []string{"No directory holds a read-only token, so the role's whole bundle can write in every repository its App reaches, whichever owner holds it."},
-			gone: []string{"so a role writes in every repository its App reaches"},
+			want: []string{"The role's whole bundle reaches every repository its App reaches, whichever owner holds it"},
+			gone: []string{"so a role writes in every repository its App reaches", "No directory holds a read-only token"},
 		},
 		{
 			path: "deploy/kubernetes/daemon/legion.yaml.example",

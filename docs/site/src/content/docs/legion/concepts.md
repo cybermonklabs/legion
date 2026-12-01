@@ -39,7 +39,15 @@ section can use the words without stopping to explain them.
   child's when the child starts its first step in its tree, so no agent's push is the one that
   creates a branch: GitHub can refuse that push on a large repository. An issue's workspace with
   no branch to start from starts at that default branch too. A pull request or push names its
-  repository, and counts for an issue only in the issue's own.
+  repository, and counts for an issue only in the issue's own, which under `repository_renames`
+  is either name of a configured pair. A pull request's head branch must live in the repository
+  its event names, as GitHub names both at the time. So a fork's pull request on a branch named as
+  the issue's counts for no issue, a fork the organization owns included, and neither does a
+  pull-request event that names no head repository. After a transfer under `repository_renames`,
+  a pull request of the repository it moved to whose head is a repository at the name it moved
+  from counts for no issue either. A repository at a configured pair's old name is still one of
+  the issue's own names, though: a pull request whose base and head are both that repository
+  counts for the issue.
 
 ## Several repositories
 
@@ -48,17 +56,17 @@ with exactly one repository per issue — never two.
 A change that spans repositories uses child issues, each in one repository.
 Several children may share a repository, and each child's record follows the repository Dispatch resolves for it.
 An issue may name any `owner/name`, and the account that installs a role's GitHub App decides what that role reaches.
-Every worker holds a gh bundle of its role's GitHub App, with one token for each owner that App
-is installed on.
-Each token is minted on that owner's installation with the role's own permissions: the implement
-App's write set for the implementer, the merger and each role of `roles` whose `github_app` is
-`implement`, the review App's review set for every other role.
-The bundle holds one directory per owner the App is installed on, one more per owner a
-configured rename moved a repository away from while the project serves the name it moved to, and
-one for the issue's recorded owner.
+Every worker holds a gh bundle of its role's GitHub App, with at most one token for each owner that App is installed on.
+Each token is minted on that owner's installation with the role's own permissions cut to what the
+installation is granted: the implement App's write set for the implementer, the merger and each
+role of `roles` whose `github_app` is `implement`, the review App's review set for every other role.
+The bundle holds one directory per owner the App is installed on, one more per owner a configured
+rename moved a repository away from while the project serves the name it moved to, and one for the
+issue's recorded owner, less each, save `GH_CONFIG_DIR`'s, whose lease GitHub definitively refuses.
 An issue pod shows its roles the directories that both Apps' bundles hold.
-No directory holds a read-only token, so the role's whole bundle can write in every repository
-its App reaches, whichever owner holds it.
+The role's whole bundle reaches every repository its App reaches, whichever owner holds it, but none
+of an owner whose directory is left out once any token it held has expired, and writes in each as
+far as that owner's installation grants: a token is read-only where it grants reads alone.
 A role writes in such a repository only where it is shown its owner's directory.
 The repository an issue names decides only which directory `GH_CONFIG_DIR` names: its owner's,
 or, for a repository a configured rename moved, the directory of the owner it moved to.
@@ -101,7 +109,7 @@ slot is never a reason for the controller to take an issue: it takes only what a
 and the clear defects Legion's agents report.
 
 No Legion agent files an issue for a problem it finds outside its own issue. The agent fixes a
-defect with a clear fix itself, in its own pull request or a separate pull request of its tree, in
+defect with a clear fix itself, in a separate pull request of its tree, from `main`, in
 whichever repository the defect is. When its token does not reach the repository, the controller
 files the issue with the `legion` label, so Legion works it without
 asking you; the controller passes no message from one agent to another. A problem that needs a
@@ -195,7 +203,7 @@ working copy and no bookmark reaches, such as a side head, is not kept.
 | `testing` | tester | Runs the changed surface for real, tries to break it, judges whether the tests would catch what breaks, and reads CI for everything static; reports `pass` or `fail`. | review App |
 | `reviewing` | reviewer | Reviews the pull request and submits an approval of the head, or changes requested. | review App |
 | `step` | the role of the deployment the step names | Runs each step of a role the deployment defines (`roles` in `legion.yaml`, below). Its agent does what its `prompt_file` asks, writes no handoff, and reports `pass` or `fail` with the commit its workspace stands on. The issue's Dispatch status is `in_progress`. | the App its `github_app` names, the review App by default |
-| `accepting` | the architect | Where the issue's plan has the step `acceptance:owner`: reads each check of the issue's Verification document with its latest result, the tester's handoff and the reviewer's approval of the head where those steps come before the acceptance, and accepts the issue (on to the task's next step, or to retro where the acceptance is its last step) or sends it back to an earlier step of its task. The daemon refuses the acceptance while an issue beneath it is still in the workflow (`SIGNOFF_CHILD_IN_WORKFLOW`), and an open child moves it to `awaiting_children`. No worker holds this phase; the issue's Dispatch status stays `needs_review`. | review App |
+| `accepting` | the architect | Where the issue's plan has the step `acceptance:owner`: reads each check of the issue's Verification document with its latest result, the tester's handoff and the reviewer's approval of the head where those steps come before the acceptance, and accepts the issue (on to the task's next step, or to retro where the acceptance is its last step) or sends it back to an earlier step of its task. The acceptance is the step of the issue's own architect, never of an architect above it: the daemon tells that architect the acceptance as an `owner-step` notice at the move into `accepting`, and tells it again when no turn of it heard the step (see [An acceptance waits and its architect says nothing](/legion/legion/troubleshooting/#an-acceptance-waits-and-its-architect-says-nothing)). The daemon refuses the acceptance while an issue beneath it is still in the workflow (`SIGNOFF_CHILD_IN_WORKFLOW`), and an open child moves it to `awaiting_children`. No worker holds this phase; the issue's Dispatch status stays `needs_review`. | review App |
 | `retro` | implementer | Writes down what the work taught, as one comment on the issue, and brings up to date whatever the repository's instructions require the pull request description to say about the paths it changes. It commits nothing. | implement App |
 | `merging` | merger | Reads the pull request and merges it itself, at the head it read and under a message it writes, which GitHub completes under the base branch's own rules. The merge closes the issue; a root whose tree still runs records the merge and stays here until the last other issue of its tree is done or parked. | implement App |
 
@@ -632,7 +640,7 @@ Legion uses GitHub's own review mechanisms rather than labels:
   When the merge lands, the phase's worker is told both heads and goes on at the new one, and a
   completion of the phase the issue stands in that names the replaced head, or that names no head,
   is refused (`HANDOFF_HEAD_MERGED_FORWARD`) and is made again at the new head; a completion of a
-  phase the issue has already left is recorded as before. A merge forward after the reviewer's
+  phase the issue has already left is recorded or refused as the next item says. A merge forward after the reviewer's
   approval asks no new review: in `accepting` the architect reads the head the merge left and signs
   it off, and in `merging` the merger merges that head once the checks the repository requires
   pass. A reviewer step still to come reviews the new head when it runs.
@@ -640,8 +648,13 @@ Legion uses GitHub's own review mechanisms rather than labels:
   reviewer's own request for changes, which ends the round before the reviewer completes — keeps that role's
   turn, its background jobs, its process and its session. Only the entry of the phase the issue
   moves to is raised, so a completion the role sends for the phase it lost still names the entry
-  that phase gave it: the first completion of the run the move ended is recorded and moves nothing,
-  and any later one is refused `HANDOFF_NOT_CURRENT_PHASE`;
+  that phase gave it. Where another role works the phase the issue stands at, the daemon records
+  the first such completion, which moves nothing, unless that entry was raised before the issue's
+  last wait for its children, and refuses a later one with `HANDOFF_NOT_CURRENT_PHASE`. An issue
+  on the backlog, closed, at `admitted`, in `awaiting_children` or under any other hold refuses
+  even the first. Two holds are the exception: a parent held for its children and a stopped task
+  are read at the phase they stand at (`record.StandsAt`), and a stopped task with plan rows
+  refuses the report of the step its stop ended (`TASK_STOPPED`).
   `HANDOFF_STALE_ENTRY` comes once the issue has handed that role the phase again, and only
   while the issue stands in that phase. A completion of another entry than the role's phases row
   names, from a role whose phase the issue is no longer in, is answered

@@ -502,9 +502,9 @@ func (w Walk) placeOfRole(role claim.Role) (record.TaskPlace, bool) {
 // agent of a key, whose later steps run in its claim and its session. It reads the plan alone: a
 // step of the task whose agent has that name (record.PlanStep.AgentName) carries a key, on any
 // step of that agent, the first among them included, whose role is the agent's name
-// (record.NameAgents). The key owner's steps are the tree's architect's and name no agent of the
-// issue. A run with no plan rows walks todaysSteps, whose one key is the owner's, so no claim of
-// it is a keyed agent's.
+// (record.NameAgents). The key owner's steps are the issue's own architect's (record.OwnerClaim)
+// and name no agent of the plan. A run with no plan rows walks todaysSteps, whose one key is the
+// owner's, so no claim of it is a keyed agent's.
 func (w Walk) keyedAgent(agent claim.Agent) bool {
 	return slices.ContainsFunc(w.Steps, func(step record.PlanStep) bool {
 		return step.AgentKey != "" && step.AgentName() == agent

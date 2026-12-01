@@ -51,12 +51,12 @@ func podWaitHeldNotices(t *testing.T, r *idleRig) []string {
 }
 
 // A suspension the operator or the controller holds over a pod a role's start waits for is a
-// wait nothing ends until the one who suspended the claim acts: main's rule keeps the pod for the
-// suspension. The controller is told once for each streak of that hold, with what holds the pod
-// and who suspended the claim, and told again only when a later streak begins. The notice says
-// the pod cannot run the waiting starts and names no cause of their waits: a start waits for a
-// slot or a role the pod lacks, for its slot's credential, or after the pod refused its launch,
-// and the view lists their roles alone.
+// wait nothing ends until the one who suspended the claim acts: the idle release of a pod no
+// claim holds (releaseUnownedPod) keeps the pod for the suspension. The controller is told once
+// for each streak of that hold, with what holds the pod and who suspended the claim, and told
+// again only when a later streak begins. The notice says the pod cannot run the waiting starts
+// and names no cause of their waits: a start waits for a slot or a role the pod lacks, for its
+// slot's credential, or after the pod refused its launch, and the view lists their roles alone.
 func TestAnOperatorsSuspensionThatHoldsAWaitingPodIsToldOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

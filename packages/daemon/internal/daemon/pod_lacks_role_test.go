@@ -3,10 +3,10 @@ package daemon
 // The whole-daemon test of v-pod-lacks-role (dispatch://INFRA-4333/artifact/verification-md@v8):
 // one daemon booted through run on the pause rig (pause_rig_test.go), whose settings define the
 // role checker (deploymentRoles), over an issue whose pod was built before the deployment defined
-// it (lacksRoleRuntime). A start of the checker comes into that pod by each path of the table of
-// dispatch://INFRA-4333/artifact/paths-table-md: a start row, an operator's spawn, a resume and a
-// retry, each through the daemon's own routes or its outbox; across a pause and its end; after an
-// idle release; and into a pod whose workspace holds work that origin does not hold.
+// it (lacksRoleRuntime). A start of the checker comes into that pod by each path: a start row, an
+// operator's spawn, a resume and a retry, each through the daemon's own routes or its outbox;
+// across a pause and its end; after an idle release; and into a pod whose workspace holds work
+// that origin does not hold.
 
 import (
 	"context"
@@ -374,13 +374,44 @@ func (r *lacksRoleRig) startsTheChecker(method, path string, body any) {
 	}
 }
 
+// lacksRoleBound is how long each wait of this test waits for what it waits for, as awaitTold
+// waits: a minute of the rig's sweeps, each 200 ms after the last. The cases run in parallel, so a
+// wait bounded by the binary's deadline alone (testwait.Eventually) that never sees its state
+// would fail every case beside it at that deadline, not for a reason of its own.
+const lacksRoleBound = time.Minute
+
+// await waits for holds at most lacksRoleBound, asking it every 100 ms, and otherwise fails the
+// test with what it waited for and where the checker's and the implementer's claims stand
+// (standing).
+func (r *lacksRoleRig) await(what string, holds func() bool) {
+	r.t.Helper()
+	if testwait.Holds(lacksRoleBound, 100*time.Millisecond, holds) {
+		return
+	}
+	r.t.Fatalf("%s: not within %s; %s; %s", what, lacksRoleBound, r.standing(r.checker()), r.standing(r.implementer()))
+}
+
+// standing is where token's claim stands, for a wait that gave up: its state, its launch
+// failures, its process and the pod its launch waits on, and the pods the runtime refused its
+// launches for.
+func (r *lacksRoleRig) standing(token claim.Token) string {
+	r.t.Helper()
+	refused := r.pods.refusalsOf(token)
+	if _, found := r.supervisor().Machine(token); !found {
+		return fmt.Sprintf("%s has no claim, and the runtime refused its launches naming %v", token, refused)
+	}
+	c := r.claim(token)
+	return fmt.Sprintf("%s is %s with %d launch failures, process %+v and a wait on %+v, and the runtime refused its launches naming %v",
+		token, c.State, c.Budgets.LaunchFailures, c.Locator, c.AwaitsPod, refused)
+}
+
 // wantCheckerWaits waits until the checker's claim waits for its pod's round on the rig's pod,
 // moving the test clock to the turn the wake pacing gives its launch, and holds it to no charge
 // and no process: the claim's wait names the pod.
 func (r *lacksRoleRig) wantCheckerWaits(what string) {
 	r.t.Helper()
 	token := r.checker()
-	testwait.Eventually(r.t, what+": the checker's claim to wait on the pod", func() bool {
+	r.await(what+": the checker's claim to wait on the pod", func() bool {
 		if c := r.claim(token); podOf(c.AwaitsPod) == r.pod {
 			return true
 		}
@@ -406,7 +437,7 @@ func (r *lacksRoleRig) wantCheckerWaits(what string) {
 func (r *lacksRoleRig) wantStartWaits(row int64) {
 	r.t.Helper()
 	var last string
-	testwait.Eventually(r.t, "the checker's start to wait on the pod", func() bool {
+	r.await("the checker's start to wait on the pod", func() bool {
 		if err := r.pool.QueryRow(r.ctx, `select coalesce(last_error, '') from outbox where id = $1`, row).Scan(&last); err != nil {
 			r.t.Fatalf("read the checker's start: %v", err)
 		}
@@ -490,7 +521,7 @@ func (r *lacksRoleRig) awaitRound(why string) {
 	r.t.Helper()
 	round := supervise.PodRound(r.pod)
 	var c supervise.Claim
-	testwait.Eventually(r.t, why+": the round over the pod to open", func() bool {
+	r.await(why+": the round over the pod to open", func() bool {
 		c = r.claim(r.implementer())
 		return c.UpdateRound == round
 	})
@@ -504,7 +535,7 @@ func (r *lacksRoleRig) awaitRound(why string) {
 func (r *lacksRoleRig) replacedAtTheBound(why string) {
 	r.t.Helper()
 	r.clock.advance(pauseRigPodUpdateGrace + time.Minute)
-	testwait.Eventually(r.t, why+": the round to replace the pod at its bound", func() bool {
+	r.await(why+": the round to replace the pod at its bound", func() bool {
 		_, gone := r.pods.podOf(r.issue)
 		return gone
 	})
@@ -554,14 +585,14 @@ func (r *lacksRoleRig) wantNoChargedLaunch() {
 }
 
 // v-pod-lacks-role, whole. The settings define the checker; the issue's pod was built before it,
-// with the implementer idle in it. A start of the checker comes into that pod by each path the
-// table names, and each waits, charged nothing, its wait naming the pod: the start row at its
-// fence, a claim (an operator's spawn, a resume, a retry) on the pod its launch was refused for.
+// with the implementer idle in it. A start of the checker comes into that pod by each path, and
+// each waits, charged nothing, its wait naming the pod: the start row at its fence, a claim (an
+// operator's spawn, a resume, a retry) on the pod its launch was refused for.
 // Each wait is ended by the update round over the pod, which opens at once over the checker's
 // wait, replaces the pod at its bound after a clean read, and the checker then starts in the pod
 // built in its place, which runs every role, with the task its start carried; nobody is told,
 // since the round ends the wait. The operator's spawn is answered 201, not 500, and its task goes
-// to the waiting claim, which its agent is sent at its ready (Medium 3 of review 6103913383).
+// to the waiting claim, which its agent is sent at its ready.
 //
 // Across a pause and its end: the pause stops the implementer, which holds a task its agent never
 // took, so the pause owes it a launch in the pod, and the checker's start is queued while the
@@ -617,7 +648,7 @@ func TestAStartOfARoleThePodWasBuiltWithoutWaitsAndIsEndedOrToldOnEveryPath(t *t
 		// The agent of the claim the spawn made is sent the spawn's task at its ready.
 		token := r.checker()
 		sh := r.dialShim(lastLaunch(t, r.rt.Runtime, token).BootToken)
-		testwait.Eventually(t, "the checker's shim to say hello", func() bool { return r.claim(token).State == supervise.StateShimConnected })
+		r.await("the checker's shim to say hello", func() bool { return r.claim(token).State == supervise.StateShimConnected })
 		const session = "ses-checker"
 		r.handle(token, supervise.RequestRegister{Claim: token, Generation: started.Generation, Session: session,
 			SessionFile: "/sessions/" + session + ".jsonl", PluginContract: api.DaemonAPIVersion()})
@@ -674,9 +705,9 @@ func TestAStartOfARoleThePodWasBuiltWithoutWaitsAndIsEndedOrToldOnEveryPath(t *t
 		// The implementer's owed launch comes up in the pod and is ready: the hold ends, and the
 		// round over the checker's wait opens and replaces the pod.
 		r.awaitLaunch(r.implementer(), 1)
-		testwait.Eventually(t, "the implementer's launch to record its process", func() bool { return r.claim(r.implementer()).Locator != nil })
+		r.await("the implementer's launch to record its process", func() bool { return r.claim(r.implementer()).Locator != nil })
 		r.ready(r.implementer())
-		testwait.Eventually(t, "the hold of the pod to end at the implementer's ready", func() bool { return !r.openPodHold(r.issue) })
+		r.await("the hold of the pod to end at the implementer's ready", func() bool { return !r.openPodHold(r.issue) })
 		r.awaitRound("the start's wait after the pause")
 		r.replacedAtTheBound("the start's wait after the pause")
 		r.wantCheckerStarted("the start's wait after the pause")
@@ -710,7 +741,7 @@ func TestAStartOfARoleThePodWasBuiltWithoutWaitsAndIsEndedOrToldOnEveryPath(t *t
 		r.wantStartWaits(row)
 		r.awaitRound("the start's wait")
 		r.clock.advance(pauseRigPodUpdateGrace + time.Minute)
-		testwait.Eventually(t, "the round to read the work and keep the pod", func() bool {
+		r.await("the round to read the work and keep the pod", func() bool {
 			return r.count(`select count(*) from idle_release_declines where issue = $1`, r.issue) > 0
 		})
 		r.awaitTold("the decline holds back the round")

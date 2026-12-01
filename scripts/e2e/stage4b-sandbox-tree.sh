@@ -2861,13 +2861,15 @@ delete_consumers() {
 # stops before the proof human's merge would otherwise leave behind. Then it closes the cleanup pull
 # request done opened, and deletes its branch, when the run stopped between making the branch and the
 # merge (close_smoke_cleanup, lib/workflow.sh): a run's own is proof/clean-main-$run_label, so it acts
-# only on the one this run made, and a note names by URL any it could not close. It makes no gh call
-# unless require_proof_human passed: a refused run's gh acts as someone else.
+# only on the one this run made, and a note names by URL any it could not close. A fork's pull request
+# on a branch of a tree's name is not the run's (isCrossRepository), and stays open. It makes no gh
+# call unless require_proof_human passed: a refused run's gh acts as someone else.
 remove_run_branches() {
   local issue number out line
   [ -n "$proof_human" ] || return 0
   for issue in $tree1 $tree2 $tree3 $tree4; do
-    number=$(timeout 60 gh -R "$repo" pr list --head "legion/$issue" --state open --json number --jq '.[0].number // empty' 2>/dev/null)
+    number=$(timeout 60 gh -R "$repo" pr list --head "legion/$issue" --state open --json number,isCrossRepository \
+      --jq 'map(select(.isCrossRepository == false)) | .[0].number // empty' 2>/dev/null)
     if [ -n "$number" ]; then
       timeout 60 gh -R "$repo" pr close "$number" --comment "Closed by the Stage 4b run that opened it, at its teardown." >/dev/null 2>&1 &&
         note "closed the run's open pull request $repo#$number (legion/$issue)"
@@ -3220,10 +3222,11 @@ start_interests_sampler() {
 # pull request this run closed during the run still counts as its own): the only pull requests
 # interests_outside accepts a GitHub subject for, since two lanes share one smoke repository and
 # GitHub subjects end in the pull request number (notifications.github.<owner>.<repo>.pr.<n>,
-# packages/daemon/internal/intake/intake_test.go), not the project that opened it.
+# packages/daemon/internal/intake/intake_test.go), not the project that opened it. A fork's pull
+# request on a branch of such a name is not the run's (isCrossRepository), and is left out.
 run_pull_request_numbers() {
-  gh -R "$repo" pr list --state all --limit 1000 --json number,headRefName \
-    --jq "[.[] | select(.headRefName | startswith(\"legion/$project-\")) | .number]"
+  gh -R "$repo" pr list --state all --limit 1000 --json number,headRefName,isCrossRepository \
+    --jq "[.[] | select(.isCrossRepository == false and (.headRefName | startswith(\"legion/$project-\"))) | .number]"
 }
 # interests_outside FILE PRS prints, as one JSON array, every sampled topic in FILE outside the
 # run: a topic of the run names LEGSMOKE, the project's own subject space
@@ -4524,9 +4527,11 @@ held_generation=$(jq -r .generation <<<"$held")
 note "the operator suspended $tree1's architect $held_architect at generation $held_generation; its session held $held_before phase-finished notices"
 send_agent "$tree1" implementer "Stage 4b proof implementation operation: make the smallest one-file change described by this issue in your $repo workspace, commit it on legion/$tree1, open its pull request, record the required implementation proof and handoff, then call the legion tool's handoff_complete. Do not merge."
 # The implementer runs sleep 300 on the daemon's task line before it reads the operation, so the budget carries that turn.
+# A fork's pull request on a branch of the tree's name is not the tree's (isCrossRepository).
 on_tree "$tree1" until_true 1500 "implementer pull request on legion/$tree1" sh -c \
-  "timeout 60 gh -R '$repo' pr list --head 'legion/$tree1' --state open --json number | jq -e 'length == 1' >/dev/null"
-pr_number=$(gh -R "$repo" pr list --head "legion/$tree1" --state open --json number --jq '.[0].number')
+  "timeout 60 gh -R '$repo' pr list --head 'legion/$tree1' --state open --json number,isCrossRepository | jq -e 'map(select(.isCrossRepository == false)) | length == 1' >/dev/null"
+pr_number=$(gh -R "$repo" pr list --head "legion/$tree1" --state open --json number,isCrossRepository \
+  --jq 'map(select(.isCrossRepository == false)) | .[0].number')
 on_tree "$tree1" wait_for_phase "$tree1" testing 1200
 assert_handoff_record "$tree1" implementer implementing 0
 smoke_file=$(pull_request_product_files)

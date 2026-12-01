@@ -531,18 +531,35 @@ func (r *podUpdateRig) awaitRound(role claim.Role, round string) supervise.Claim
 	})
 }
 
-// awaitAsked sweeps until role's claim records round and the mark of an ask of it that reached a
-// session (supervise.Claim.UpdateTaskedAt), running the role-message lane after each sweep: the
-// sweep enqueues the ask and the lane's row publishes it and marks the claim (runLane). A role
-// whose topic has no holder is never marked; awaitAskQueued waits for its row instead.
+// awaitAsked is awaitAskedOf on role's claim.
 func (r *podUpdateRig) awaitAsked(role claim.Role, round string) supervise.Claim {
 	r.t.Helper()
-	marked := func(c supervise.Claim) bool { return c.UpdateRound == round && c.UpdateTaskedAt != nil }
+	token, ok := r.tokens[role]
+	if !ok {
+		r.t.Fatalf("the rig has no %s", role)
+	}
+	return r.awaitAskedOf(token, round)
+}
+
+// awaitAskedOf sweeps until the claim of token records round and the mark of an ask of it that
+// reached a session (supervise.Claim.UpdateTaskedAt), running the role-message lane after each
+// sweep: the sweep enqueues the ask, and the lane's row publishes it and marks the claim (runLane,
+// supervise's Machine.PublishUpdateAsk), which nothing else does. A sweep can queue the ask after
+// the lane last ran, as it does for a claim whose machine records its round late, so a wait that
+// swept alone would wait for good for a mark only the lane writes. The token may name a claim
+// of an issue the rig's roles do not name (secondIssue). A role whose topic has no holder is
+// never marked; awaitAskQueued waits for its row instead.
+func (r *podUpdateRig) awaitAskedOf(token claim.Token, round string) supervise.Claim {
+	r.t.Helper()
+	marked := func() bool {
+		c := r.machineClaim(token)
+		return c.UpdateRound == round && c.UpdateTaskedAt != nil
+	}
 	// landing is the first poll, which leaves a decision the last sweep posted the time to land
 	// (awaitSwept).
 	landing := true
-	testwait.Eventually(r.t, fmt.Sprintf("%s: the ask of the update round %s to reach its session", role, round), func() bool {
-		if marked(r.claimOf(role)) {
+	testwait.Eventually(r.t, fmt.Sprintf("%s: the ask of the update round %s to reach its session", token, round), func() bool {
+		if marked() {
 			return true
 		}
 		if landing {
@@ -551,9 +568,9 @@ func (r *podUpdateRig) awaitAsked(role claim.Role, round string) supervise.Claim
 		}
 		r.tick()
 		r.runLane()
-		return marked(r.claimOf(role))
+		return marked()
 	})
-	return r.claimOf(role)
+	return r.machineClaim(token)
 }
 
 // awaitAskQueued sweeps until the outbox holds an update-ask row of round for role, and returns
@@ -596,10 +613,11 @@ func (r *podUpdateRig) roleTopic(role claim.Role) string {
 
 // runLane runs every update-ask row the outbox holds through the rig's lane, oldest first, as
 // the role-message lane runs them, and deletes each row it finishes, as the outbox does
-// (FinishOutbox). Each run starts with every machine settled, as the lane's rows meet them
-// between sweeps; a row that still meets a machine's lock held (a post of the sweep's landing)
-// answers a wait and is run again, as the lane runs a waiting row again. Every row here is
-// delivered or finds no holder, which both finish the row, so any other error fails the test.
+// (FinishOutbox). Each run starts with every machine of the rig's roles settled (settleAll), as
+// the lane's rows meet them between sweeps; a row that still meets a machine's lock held (a post of
+// the sweep's landing, or a decision of a claim secondIssue seeded) answers a wait and is run
+// again, as the lane runs a waiting row again. Every row here is delivered or finds no holder,
+// which both finish the row, so any other error fails the test.
 func (r *podUpdateRig) runLane() {
 	r.t.Helper()
 	for _, row := range r.rows(record.OutboxKindUpdateAsk) {

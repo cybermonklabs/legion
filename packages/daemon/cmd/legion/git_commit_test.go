@@ -491,8 +491,8 @@ func TestGitWrapperTrailerKnowsAPathThatNamesADescriptor(t *testing.T) {
 
 // Each environment of c-git-trailers step 6 gives the lines the session that the dispatch command
 // acts as and the role decide: the role line only for a Legion role (one of the role grammar, so
-// a role a deployment defines too), and the session line only for the id of the host's variable,
-// and only where it is a valid id.
+// a role a deployment defines too) or the controller, as the jj overlay writes it, and the session
+// line only for the id of the host's variable, and only where it is a valid id.
 func TestGitWrapperTrailerTakesTheSessionDispatchActsAs(t *testing.T) {
 	t.Parallel()
 	git := fixturegit.CompiledGit(t)

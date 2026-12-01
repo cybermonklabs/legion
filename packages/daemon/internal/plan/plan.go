@@ -117,15 +117,11 @@ type Task struct {
 // NamesSteps says whether t's block names a step at all.
 func (t Task) NamesSteps() bool { return len(t.Steps) > 0 }
 
-// Sinks is the ids of the tasks of tasks that no task needs, in id order: the tasks whose work
-// ends the plan, where it merges. A need is a task id (FromBlocks).
+// Sinks returns the sorted IDs of tasks that no task needs. A need is a task ID (FromBlocks).
+// Use Merging to find which tasks merge. A needed task that says it merges is in Merging but not
+// in Sinks. A part that no task needs is in Sinks but not in Merging unless it says it merges.
 func Sinks(tasks []Task) []string {
-	needed := map[string]bool{}
-	for _, task := range tasks {
-		for _, id := range task.Needs {
-			needed[id] = true
-		}
-	}
+	needed := neededIDs(tasks)
 	var sinks []string
 	for _, task := range tasks {
 		if !needed[task.ID] {
@@ -136,24 +132,24 @@ func Sinks(tasks []Task) []string {
 	return sinks
 }
 
-// firstNeeders maps each needed task's id to the first task in plan order that needs it.
-func firstNeeders(tasks []Task) map[string]string {
-	needed := map[string]string{}
+// neededIDs returns the set of task IDs that any task needs.
+func neededIDs(tasks []Task) map[string]bool {
+	needed := map[string]bool{}
 	for _, task := range tasks {
 		for _, id := range task.Needs {
-			if _, seen := needed[id]; !seen {
-				needed[id] = task.ID
-			}
+			needed[id] = true
 		}
 	}
 	return needed
 }
 
-// RoleDef is a role a step can name: its name and the type of the work it does. How a step of the
-// role runs is decided by its name alone (RunsAs).
+// RoleDef is a role a step can name: its name, its type, and, for Legion's own roles of a step,
+// the phase it runs as (RunsAs). How a step runs is decided by its role's name alone, so a role
+// of the deployment leaves Phase empty and runs as phase.Step.
 type RoleDef struct {
-	Name string
-	Type Type
+	Name  string
+	Type  Type
+	Phase phase.Phase
 }
 
 // Plan is one version of an owner's plan document as Legion reads it.
@@ -220,29 +216,23 @@ func BuiltinRoles() map[string]RoleDef {
 // builtinRoles is BuiltinRoles, listed in the order of today's line. No check reads the order: a
 // task names its steps in any order (Supported).
 var builtinRoles = []RoleDef{
-	{Name: "planner", Type: TypePlanning},
-	{Name: "implementer", Type: TypeImplementation},
-	{Name: "tester", Type: TypeTesting},
-	{Name: "reviewer", Type: TypeReview},
-	{Name: "acceptance", Type: TypeReview},
+	{Name: "planner", Type: TypePlanning, Phase: phase.Planning},
+	{Name: "implementer", Type: TypeImplementation, Phase: phase.Implementing},
+	{Name: "tester", Type: TypeTesting, Phase: phase.Testing},
+	{Name: "reviewer", Type: TypeReview, Phase: phase.Reviewing},
+	{Name: "acceptance", Type: TypeReview, Phase: phase.Accepting},
 }
 
-// RunsAs is the phase a step of role runs as: each of Legion's five roles of a step its own phase,
-// and every other role, one the deployment defines, the phase step, where the role that works the
-// step is the one the plan names for it. It reads the role's name and nothing else, never its
-// type: a role of the deployment whose type is review still runs as step.
+// RunsAs is the phase a step of role runs as: each of Legion's five roles of a step the phase
+// builtinRoles gives it, and any other name the phase step, as a step of a role the deployment
+// defines runs, where the role that works the step is the one the plan names for it. It reads the
+// role's name and nothing else, never its type or whether a deployment defines it (Defines): a
+// role of the deployment whose type is review still runs as step.
 func RunsAs(role string) phase.Phase {
-	switch role {
-	case "planner":
-		return phase.Planning
-	case "implementer":
-		return phase.Implementing
-	case "tester":
-		return phase.Testing
-	case "reviewer":
-		return phase.Reviewing
-	case "acceptance":
-		return phase.Accepting
+	for _, builtin := range builtinRoles {
+		if builtin.Name == role {
+			return builtin.Phase
+		}
 	}
 	return phase.Step
 }

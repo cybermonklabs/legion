@@ -56,6 +56,8 @@ A run whose output you did not capture can be neither confirmed nor cleared.
 
 ## Never waiting on CI
 
+- Read CI as `skill://legion-worker/references/github-reads.md` says: once, when you need it, and never in a watch or a loop.
+
 - The implementer re-runs once a red check whose failure is not in this pull request's code, with `gh run rerun <run-id> --failed`, and is woken by its settlement as `skill://envoy` says, never by sleeping.
   A merge-group run is never re-run.
 

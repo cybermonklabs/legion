@@ -109,13 +109,19 @@ type outbox struct {
 	dispatchProject string
 	stateDir        string
 	// gatedSteps are the design-gate steps the project gates (gates.design), which a root
-	// architect's catch-up this runner writes or delivers states (workflow.QueueCatchUp,
-	// workflow.TreeCatchUp; a child's catch-up states none) and whose kept approval pair a root
-	// architect's start task names. A test that builds the runner by hand and leaves it nil holds
-	// the list of a deployment that gates no step: the single step spec, which no person approves
-	// (record.RequiredSteps).
+	// architect's catch-up this runner delivers states (readNoticeTree, workflow.TreeCatchUp; a
+	// child's catch-up states none), whose standing gate a root's facts read
+	// (classify.StandingGate), and whose kept approval pair a root architect's start task names. A
+	// hand-over writes its catch-up through the engine, with the engine's own steps. A test that
+	// builds the runner by hand and leaves it nil holds the list of a deployment that gates no
+	// step: the single step spec, which no person approves (record.RequiredSteps).
 	gatedSteps []record.DesignStep
-	log        *slog.Logger
+	// engine is the workflow engine, which attach sets: a hand-over of what a tree keeps writes its
+	// catch-up through it and tells the owner its owed acceptance after it (workflow's
+	// Engine.HandOverKept, Engine.CatchUpTheTreesOwed), in the settlement's own transaction. A runner
+	// a test builds by hand that reaches a hand-over sets it too; a hand-over with none fails.
+	engine *workflow.Engine
+	log    *slog.Logger
 	// backstop is how long after a release its one open phase's worker is woken whatever else
 	// happens (config.IdleReleaseConfig.Backstop, `backstop_minutes`); zero where the deployment
 	// releases no pod, and then a release arms none.
@@ -655,8 +661,14 @@ func (r *outbox) noteLimit(row record.OutboxRow, err error) {
 	}
 }
 
+// finish deletes row under its lease. An owner-step row's finish also ends its notice, in the same
+// transaction and only where the delete removed the row (finishOwnerStep).
 func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
+	step := ownerStepOfRow(row)
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if step != nil {
+			return r.finishOwnerStep(ctx, tx, row, *step)
+		}
 		return r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken)
 	}); err != nil {
 		return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
@@ -2158,6 +2170,10 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // A row the wake pacing held to its turn (record.Notice.PacedAt) writes the line a wake writes,
 // once, on the attempt that publishes it (noticeAnswered's wakeRan, notice_exceptions.go):
 // running the row is the wake only if the architect is given the catch-up to read.
+//
+// An owner-step row ends its notice when its row finishes, told or not, in the finish's own
+// transaction (finish, finishOwnerStep), so no end of the row here can leave the end of its notice
+// out. A told one has its mark written at the publish (ownerStepTold), before that end.
 func (r *outbox) notice(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
 	if err := r.deliverNotice(ctx, row, payload); err != nil {
 		return err
@@ -2285,11 +2301,14 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		held := r.supervisedClaim(architect).Claim
 		if catchUpSuperseded(*payload.CatchUp, held, &issue) {
 			// A row that published before told what it named and settles after this run
-			// (settleTold); one that never published hands its decisions to a fresh catch-up, since
-			// the newer catch-up was composed from what nobody claimed and left them out.
-			_, told := payload.Published(row.ID)
-			if err := r.supersededKept(ctx, tree.root.Key, row.ID, told); err != nil {
-				return err
+			// (settleTold); one that never published hands the decisions it names to a fresh
+			// catch-up, since the newer catch-up was composed from what nobody claimed and left
+			// them out. A catch-up that names none hands nothing over.
+			if payload.CatchUp.Kept != nil {
+				_, told := payload.Published(row.ID)
+				if err := r.supersededKept(ctx, tree.root.Key, row.ID, told); err != nil {
+					return err
+				}
 			}
 			r.log.Info("outbox catch-up finished without publishing: a newer catch-up supersedes it", "row", row.ID, "issue", row.Issue,
 				"generation", payload.CatchUp.Generation, "launch", payload.CatchUp.Launch)
@@ -2322,6 +2341,20 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		r.log.Info("outbox notice finished without publishing: its architect stopped the task itself",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect)
 		return nil
+	}
+	// An owner-step names the run of the acceptance it tells (record.Notice.OwnerStep), and a run
+	// that ended, or an issue that a hold or a move took off its acceptance, makes it stale: it
+	// finishes undelivered with one line, before it wakes anyone (ownerStepRuns).
+	if payload.OwnerStep != nil {
+		runs, err := r.ownerStepRuns(ctx, row.Issue, *payload.OwnerStep)
+		if err != nil {
+			return err
+		}
+		if !runs {
+			r.log.Info(ownerStepStaleLine, "row", row.ID, "issue", row.Issue, "architect", architect, "phase", payload.Phase,
+				"task", payload.OwnerStep.Task, "place", payload.OwnerStep.Place, "starts", payload.OwnerStep.Starts)
+			return nil
+		}
 	}
 	notice, key := payload.Published(row.ID)
 	if held := r.supervisedClaim(architect); stoppedWithTree(tree.root.Lingers(), held) {
@@ -2382,7 +2415,19 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			return err
 		}
 	}
-	published := r.publish(ctx, notify.RoleTopicPrefix+string(architect), noticeSummary(payload.Kind, row.Issue), notice, key)
+	// The owner's claim is read before the publish of an owner-step, and the publish answers the
+	// session the listener forwarded it to; which of the two the step's run records is
+	// ownerStepTold's.
+	var told supervise.Claim
+	if payload.OwnerStep != nil {
+		told = r.supervisedClaim(architect).Claim
+	}
+	recipient, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(architect), noticeSummary(payload.Kind, row.Issue), notice, key)
+	if published == nil && payload.OwnerStep != nil {
+		if err := r.ownerStepTold(ctx, row.Issue, *payload.OwnerStep, told, recipient); err != nil {
+			return err
+		}
+	}
 	return r.noticeAnswered(ctx, row, payload, tree, architect, published)
 }
 
@@ -5925,27 +5970,32 @@ func (r *outbox) designGateStandsInDispatch(ctx context.Context, issue record.Is
 // until a start that needs it waits here, and the sweep then opens the round over the pod at once
 // (waitingStartDrift, which reads the slot of the claim the start reaches, runtime.DriftRoles).
 //
-// A claim of the issue that records a pod — a process in it, or a launch that waits on it
-// (podLocator, groupPod, read through the walk's own grouping, podUpdateGroups) — puts the pod in
-// the walk's hands: the walk decides whether the round opens, by its own clock and rules, and it
-// alone tells the controller what holds that round back (reconcileIssuePodUpdate: a decline, a
-// pause's hold, the project's round limits). The fence then tells nothing, so no notice of it can
-// say what the walk does not do. A later try that finds no claim recording a pod tells what holds
-// the wait then.
+// Whether the walk owns the issue's pod is one predicate, walkOwnsPod, which the walk reads as
+// well: a claim of the issue records the pod — a process in it, or a launch that waits on it
+// (podLocator, groupPod, read through the walk's own grouping, podUpdateGroups) — or the claims
+// record two pods, or a round is open over a pod no claim records (openPodRound), or a project's
+// pause holds the pod (store.Store.PausePodHoldOf). Where it owns the pod, the walk decides the
+// round by its own clock and rules, and it tells the controller what holds that round back where
+// anything is told (reconcileIssuePodUpdate: a decline, a pause's hold, the project's round
+// limits, a late round over a pod no claim records); where the claims record two pods it logs
+// and returns, and nobody is told until the claims' next try records one pod again. The fence
+// then tells nothing, so no wait is told twice and no notice of the fence can say what the walk
+// does not do. A later try that finds the walk no longer owns the pod tells what holds the wait
+// then.
 //
-// Where no claim of the issue records a pod, the walk decides nothing of it and no update round
-// can open (podlessWaitNotice). Under a deployment with no idle release (idleReleases false)
-// main's rule never ends the wait either: nothing ends it until an operator acts. With the release
-// on, a decline of the pod on record that stands holds the pod against that release too. Each
-// such wait is told to the controller once, as one pod-wait-held notice in a transaction of its
-// own, and the wait's text then begins with startWaitToldPrefix, so the row's last error is the
-// one record that the notice was written and its next try writes none. A try that fails for
-// another cause between two waits replaces the last error, and the next wait tells it again, as a
-// start of another role or claim written over the row does (record's EnqueueStart writes no wait
-// of another role or claim over its row). Where the release is on and no decline stands, main's
-// rule ends the wait, and its pass tells an operator's suspension that holds the pod
-// (releaseUnownedPod). podWaitPrefix makes this telling, for this wait as for every other wait of
-// a start on its pod.
+// Where the walk does not own the pod, no update round can open over it (podlessWaitNotice).
+// Under a deployment with no idle release (idleReleases false) the idle release of a pod no claim
+// holds (releaseUnownedPod) never ends the wait either: nothing ends it until an operator acts.
+// With the release on, a decline of the pod on record that stands holds the pod against that
+// release too. Each such wait is told to the controller once, as one pod-wait-held notice in a
+// transaction of its own, and the wait's text then begins with startWaitToldPrefix, so the row's
+// last error is the one record that the notice was written and its next try writes none. A try
+// that fails for another cause between two waits replaces the last error, and the next wait tells
+// it again, as a start of another role or claim written over the row does (record's EnqueueStart
+// writes no wait of another role or claim over its row). Where the release is on and no decline
+// stands, the idle release of a pod no claim holds ends the wait, and its pass tells an operator's
+// suspension that holds the pod (releaseUnownedPod). podWaitPrefix makes this telling, for this
+// wait as for every other wait of a start on its pod.
 func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, issue record.Issue, slot claim.Agent, role claim.Role) error {
 	podRoles, ok := r.supervisor.deps.Runtime.(runtime.IssuePodRoles)
 	if !ok {
@@ -5971,10 +6021,10 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 // the role the start needs (roleWaitsForItsPod, runtime.DriftRoles), the start's claim runs in a
 // slot whose launcher was built before the credential wait (reroleWaitsForCredential,
 // runtime.DriftCredentialWait), or the pod refused the launch of the start's claim
-// (runtime.ErrAwaitsPodUpdate). A try tells it only where no claim of the issue records a pod, so
-// the walk decides nothing of it (podlessWaitNotice). Where a claim records one, the waiting start
-// opens the round itself (waitingStartDrift), and the walk alone tells what holds that round back
-// (tellWaitHeld, tellPauseHeldWait, tellLimitHeldWait), for each of those waits alike. The notice
+// (runtime.ErrAwaitsPodUpdate). A try tells it only where the walk does not own the pod
+// (walkOwnsPod), so the walk decides nothing of it (podlessWaitNotice). Where the walk owns it,
+// the walk decides the round and alone tells what holds that round back (tellWaitHeld,
+// tellPauseHeldWait, tellLimitHeldWait), for each of those waits alike. The notice
 // is one pod-wait-held notice in a transaction of its own, which says how the pod was made (made:
 // podMade's words, before its launchers waited for a new role's credential, or before this start
 // could run in it), and the row's last error is then the one record that it was written, so the
@@ -5998,17 +6048,18 @@ func (r *outbox) podWaitPrefix(ctx context.Context, row record.OutboxRow, issue,
 
 // podlessWaitNotice is what the controller is told of the wait of a start of role on pod, issue's
 // pod made as made says, by the start's own fence (podWaitPrefix), and nil where the fence tells
-// nothing. The issue's claims are read as the walk groups them (podUpdateGroups), and where one
-// records a pod (groupPod, which reads a claim's pod through podLocator: its process, or the pod its
-// launch waits on), or two, the walk decides the round and tells what holds it back, so the fence
-// tells nothing. Where none does, no round can open: under no idle release the wait is told as one
-// nothing ends until an operator acts (podWaitWithNoReleaseWords); with the release on, a decline
-// of the pod that stands (pods.IdleDecline.Stands, read over the same claims, declineView) holds
-// the pod against that release too (workflow's noRoleDiskHold, LeftPodClose), and the wait is told
-// with what the decline found and what ends it (podWaitDeclinedWords); otherwise main's rule ends
-// the wait, and nothing is told. The rule is one for each wait a start makes on its pod
-// (podWaitPrefix): a slot or role the pod lacks, a launcher before the credential wait, and a
-// launch the pod refused.
+// nothing. The issue's claims are read as the walk groups them (podUpdateGroups), with the hold a
+// project's pause has on the pod (store.Store.PausePodHoldOf), and where the walk owns the pod
+// (walkOwnsPod: a claim records it, the claims record two, a round is open over it, or the hold
+// stands) the fence tells nothing, since the walk decides the wait and tells of it where anything
+// is told. Where the walk does not own the pod, no round can open: under no idle release the wait
+// is told as one nothing ends until an operator acts (podWaitWithNoReleaseWords); with the release
+// on, a decline of the pod that stands (pods.IdleDecline.Stands, read over the same claims,
+// declineView) holds the pod against that release too (workflow's noRoleDiskHold, LeftPodClose),
+// and the wait is told with what the decline found and what ends it (podWaitDeclinedWords);
+// otherwise the idle release of a pod no claim holds (releaseUnownedPod) ends the wait, and
+// nothing is told. The rule is one for each wait a start makes on its pod (podWaitPrefix): a slot
+// or role the pod lacks, a launcher before the credential wait, and a launch the pod refused.
 func (r *outbox) podlessWaitNotice(ctx context.Context, issue string, role claim.Role, pod, made string) (*record.ControllerNotice, error) {
 	claims, err := r.supervisor.Claims(ctx)
 	if err != nil {
@@ -6016,7 +6067,11 @@ func (r *outbox) podlessWaitNotice(ctx context.Context, issue string, role claim
 	}
 	_, byIssue := r.supervisor.podUpdateGroups(claims)
 	group := byIssue[issue]
-	if recorded, split := groupPod(group); recorded != "" || split {
+	_, held, err := r.supervisor.store.PausePodHoldOf(ctx, r.dispatchProject, issue)
+	if err != nil {
+		return nil, fmt.Errorf("read the pause's hold of the pod of %s for the wait of its %s: %w", issue, role, err)
+	}
+	if walkOwnsPod(group, held) {
 		return nil, nil
 	}
 	if !r.idleReleases {

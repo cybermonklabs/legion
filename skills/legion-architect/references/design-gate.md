@@ -21,17 +21,6 @@ Read this before you write a root spec, before any edit to an approved one, and 
 - Cut each requirement carried over from an earlier issue that no source of this issue states:
   the words a person wrote in it, and what its `Filed for` line cites.
 
-## Requirements, checks and surfaces
-
-These hold for every spec, a root's or a child's.
-
-- Mark each requirement as a `requirement` block and write `verification.md` beside the spec:
-  one `check` block per thing to prove, with `serves`, `surface` (`browser`, `cli` or `api`), `run`, `when` (`before_merge`, `after_merge` or `default_branch`) and `negative_control`.
-  A check carrying `ci_check` is CI's and takes no `run` (`skill://legion-architect/references/design-gate.md#a-check-ci-proves`).
-
-- Where this tree builds or changes a page, screen or dashboard a person opens, that person sees it and answers before you request approval (`skill://legion-architect/references/surface-round.md`).
-  A child's own architect sends such a surface up to the root's architect.
-
 ## A check CI proves
 
 A check carrying `ci_check` is CI's (`skill://legion-worker/references/ci-checks.md`): it names
@@ -50,6 +39,10 @@ whole suite is the CI job that runs it.
    the queue's own selection, against the queue's base, picks it, and on cybermonklabs/legion
    ci-ok's `not run at this head:` line names a held-back job that a pull request's paths select and
    that it did not run.
+   On cybermonklabs/legion, a `dispatch-browser-pr / <job>` check reads `absent` only while the
+   pull request's run selects the full browser lane, which runs the `@pr` rows instead. Name
+   `dispatch-browser / <job>` for the `@pr` rows only when another check of the issue already
+   needs the full browser lane. Name only one browser lane's checks per issue.
 4. Write in `negative_control` the case inside that job that fails when the property breaks: a
    step with `continue-on-error` keeps its job green.
 

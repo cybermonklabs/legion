@@ -25,8 +25,8 @@ import (
 // key the version no longer names keeps its name for its return; the agent that would have taken
 // it is left with no name.
 //
-//  1. A step of the key owner has no name: its agent is the tree's architect, whose token names the
-//     tree and no name on the issue.
+//  1. A step of the key owner has no name: its agent is the issue's own architect, the owner of its
+//     acceptance (OwnerClaim), whose token ends in the architect's role and no name of the plan.
 //  2. Each other key that an earlier row names takes the name of its newest such row, where it is
 //     the key that holds that name (keyNamesHeld answers both) and no agent named
 //     before it in this pass took it; otherwise it keeps no name. Every such key is named before

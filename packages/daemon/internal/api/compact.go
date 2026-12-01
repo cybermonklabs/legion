@@ -226,7 +226,7 @@ func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
 // stops nothing — the session, its process and everything the controller holds stay, and only
 // the transcript gets shorter. The controller's own door still cannot name it, since that door
 // names a claim by an issue and a role of it, or by the token of an agent of that issue, and the
-// controller's claim belongs to no issue (agentDoor).
+// controller's claim belongs to no issue (agentDoor, claimCompact).
 //
 // So what the refusals of this door name as starting a controller claim again is never the fresh
 // session: it is that keeper for a controller suspended, failed or retired, the operator's retry

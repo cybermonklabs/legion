@@ -44,3 +44,9 @@ where kind = 'state_change' and exists (
       or (moved.change->>'field' = 'claim'
         and moved.change->>'role' not in ('architect', 'planner', 'implementer', 'tester', 'reviewer', 'merger')))
   and split_part(issue, '-', 1) = '<PROJECT>';
+-- The conflict notices one project still has queued to the claim of a role of the deployment.
+delete from outbox
+where kind = 'role_message' and payload ? 'conflict'
+  and substring(payload->>'role' from '^legion-[a-z0-9]+-[a-z0-9]+-[0-9]+-(.+)$')
+    not in ('architect', 'planner', 'implementer', 'tester', 'reviewer', 'merger')
+  and split_part(issue, '-', 1) = '<PROJECT>';

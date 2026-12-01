@@ -208,13 +208,13 @@ func outboxPodWaitHeld(t *testing.T, runner *outbox, issue string) []string {
 	return reasons
 }
 
-// Under a deployment with no idle release (idle_minutes: 0), main's rule never ends a wait for a
-// pod built before a role, and where no claim records a process in that pod no update round opens
-// over it either: nothing ends the wait until an operator acts, so the controller is told, once
-// for each wait that finds no process in the pod.
+// Under a deployment with no idle release (idle_minutes: 0), the idle release of a pod no claim
+// holds (releaseUnownedPod) never ends a wait for a pod built before a role, and where no claim
+// records a process in that pod no update round opens over it either: nothing ends the wait until
+// an operator acts, so the controller is told, once for each wait that finds no process in the pod.
 // Where a claim records a process there, the round the wait opens asks each role to push and
 // replaces the pod once its read of the workspace is clean (TestARoundForAWaitingStartKeepsAPodThatHoldsWorkUntilAClaimTurns),
-// and the controller is told nothing; where the idle release is on, main's rule ends the wait.
+// and the controller is told nothing; where the idle release is on, it ends the wait.
 func TestAWaitUnderADeploymentWithNoIdleReleaseIsToldOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -310,9 +310,55 @@ func TestAWaitUnderADeploymentWithNoIdleReleaseIsToldOnce(t *testing.T) {
 		_ = try()
 		_ = try()
 		if notices := outboxPodWaitHeld(t, runner, "LEGION-208"); len(notices) != 0 {
-			t.Errorf("the tries queued %d pod-wait-held notices, want none: main's rule ends that wait", len(notices))
+			t.Errorf("the tries queued %d pod-wait-held notices, want none: the idle release of a pod no claim holds ends that wait", len(notices))
 		}
 	})
+}
+
+// A round open over the issue's pod where no claim records that pod, no process in it and no
+// launch that waits on it (the case podlessRound handles: the walk ends the round, replaces the
+// pod by issue, or tells of the late round or of the pause's hold), makes the pod the walk's
+// (walkOwnsPod). So the fence of a start of the checker, a role the pod was built without, tells
+// the controller nothing of its wait under a deployment with no idle release, over two tries, and
+// marks no notice on the row, where with no round open it tells that the start waits until an
+// operator acts (TestAWaitUnderADeploymentWithNoIdleReleaseIsToldOnce). The control is the
+// walk's ownership without the open round, which told the wait as one nothing but an operator
+// ends while the walk's round decided the pod.
+func TestAStartsFenceTellsNothingWhileARoundIsOpenOverAPodNoClaimRecords(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	runner, sup, _, issue := podWaitRunner(t, map[claim.Role]string{"checker": "pod-1"})
+	implementer, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened := time.Now().UTC()
+	if err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
+		TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByOperator,
+		UpdateRound: supervise.PodRound("pod-1"), UpdateReasons: "roles implementer, without checker", UpdateOpenedAt: &opened}); err != nil {
+		t.Fatal(err)
+	}
+	claims, err := sup.Claims(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, byIssue := sup.podUpdateGroups(claims)
+	if pod, split := groupPod(byIssue[issue.Key]); openPodRound(byIssue[issue.Key]) != supervise.PodRound("pod-1") || pod != "" || split {
+		t.Fatalf("the issue's claims read round %q and pod %q (split %t), want the round open over pod-1 and no pod a claim records",
+			openPodRound(byIssue[issue.Key]), pod, split)
+	}
+	row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: "checker", Task: "Check it.", Generation: issue.Generation}, time.Now())
+	row.ID = 96
+	for _, attempt := range []string{"first", "second"} {
+		err := runner.execute(ctx, row)
+		if notices := outboxPodWaitHeld(t, runner, issue.Key); len(notices) != 0 {
+			t.Fatalf("the %s try queued the pod-wait-held notices %q, want none: the round open over the pod is the walk's to end or to tell of", attempt, notices)
+		}
+		if err == nil || !strings.HasPrefix(err.Error(), pods.StartWaitsForPodPrefix) || strings.HasPrefix(err.Error(), startWaitToldPrefix) {
+			t.Fatalf("the %s try = %v, want a wait that begins %q and not %q", attempt, err, pods.StartWaitsForPodPrefix, startWaitToldPrefix)
+		}
+		row.LastError = err.Error()
+	}
 }
 
 // A start of the checker that waits on the pod while a decline of that pod stands, where no claim
@@ -321,11 +367,11 @@ func TestAWaitUnderADeploymentWithNoIdleReleaseIsToldOnce(t *testing.T) {
 // decline. The notice names the checker, the pod, what the read found, what ends the wait and how
 // to start a role in the pod, and offers no update round on request, which the request refuses
 // where no claim records the pod (requestPodUpdate); the row's next try tells nobody. Where a
-// claim records a process in the pod, the walk decides the round and alone tells what holds it
-// back (TestADeclineHoldsBackOnlyTheRoundOfAWaitThatBeganBeforeItsRead), so the fence tells
-// nobody, whenever the decline was read. The controls are the fence as it stood, which told only
-// a wait under no idle release with no process in the pod, and the notice as it stood, which
-// offered the refused request.
+// claim records a process in the pod, the walk owns the pod (walkOwnsPod), decides the round and
+// tells what holds it back (TestADeclineHoldsBackOnlyTheRoundOfAWaitThatBeganBeforeItsRead), so
+// the fence tells nobody, whenever the decline was read. The controls are the fence as it stood,
+// which told only a wait under no idle release with no process in the pod, and the notice as it
+// stood, which offered the refused request.
 func TestAStartThatWaitsBehindAStandingDeclineIsToldOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

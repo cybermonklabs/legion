@@ -70,10 +70,10 @@ func (s *Store) queuesState(c supervise.Claim) *statePublication {
 }
 
 // statesClaim is whether the state route shows claim c as the claim of a role of an issue, in the
-// shape a state event names one: an issue key, and one of a claim's six roles (stateevent's check
-// of a change). That holds of every claim the daemon makes (claim.NewToken), and of no claim that
-// holds no role of an issue (holdsIssueRole): the controller's, which the route shows on no issue,
-// writes none.
+// shape a state event names one: an issue key, and a role a claim of an issue can be on
+// (claim.IsRole, stateevent's check of a change). That holds of every claim the daemon makes
+// (claim.NewToken), and of no claim that holds no role of an issue (holdsIssueRole): the
+// controller's, which the route shows on no issue, writes none.
 func statesClaim(c supervise.Claim) bool {
 	return holdsIssueRole(c) && claim.IsIssueKey(c.Issue) && claim.IsRole(c.Role)
 }

@@ -99,14 +99,15 @@ func TestLineOfTheDefaultStepsIsTodaysOrder(t *testing.T) {
 	}
 }
 
-// Each of Legion's own roles of a step is one of five, with the type of work it does.
+// Each of Legion's own roles of a step is one of five, with the type of work it does and the phase
+// it runs as.
 func TestBuiltinRolesAreLegionsFiveStepRoles(t *testing.T) {
 	want := map[string]RoleDef{
-		"planner":     {Name: "planner", Type: TypePlanning},
-		"implementer": {Name: "implementer", Type: TypeImplementation},
-		"tester":      {Name: "tester", Type: TypeTesting},
-		"reviewer":    {Name: "reviewer", Type: TypeReview},
-		"acceptance":  {Name: "acceptance", Type: TypeReview},
+		"planner":     {Name: "planner", Type: TypePlanning, Phase: phase.Planning},
+		"implementer": {Name: "implementer", Type: TypeImplementation, Phase: phase.Implementing},
+		"tester":      {Name: "tester", Type: TypeTesting, Phase: phase.Testing},
+		"reviewer":    {Name: "reviewer", Type: TypeReview, Phase: phase.Reviewing},
+		"acceptance":  {Name: "acceptance", Type: TypeReview, Phase: phase.Accepting},
 	}
 	roles := BuiltinRoles()
 	if !reflect.DeepEqual(roles, want) {
@@ -135,6 +136,35 @@ func TestHowAStepRunsIsItsRolesAndNeverItsType(t *testing.T) {
 	want := []phase.Phase{phase.Implementing, phase.Step, phase.Step, phase.Retro, phase.Merging}
 	if got := Line(steps); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Line(implementer checker linter) = %v, want %v", got, want)
+	}
+}
+
+// A deployment defines the roles its table holds and no other: Legion's own step roles, and a
+// role its settings add beside them. A name the table does not hold is defined by none, and
+// neither is a role of Legion's that no step names.
+func TestADeploymentDefinesTheRolesOfItsTable(t *testing.T) {
+	builtin := Deployment{Roles: BuiltinRoles()}
+	checker := Deployment{Roles: BuiltinRoles()}
+	checker.Roles["checker"] = RoleDef{Name: "checker", Type: TypeTesting}
+	for _, tc := range []struct {
+		name string
+		d    Deployment
+		role string
+		want bool
+	}{
+		{"Legion's implementer", builtin, "implementer", true},
+		{"Legion's acceptance", builtin, "acceptance", true},
+		{"a checker no setting defines", builtin, "checker", false},
+		{"the architect, no step's role", builtin, "architect", false},
+		{"no name", builtin, "", false},
+		{"a checker the settings define", checker, "checker", true},
+		{"Legion's tester beside the checker", checker, "tester", true},
+		{"a linter beside the checker", checker, "linter", false},
+		{"a tester of no table", Deployment{}, "tester", false},
+	} {
+		if got := tc.d.Defines(tc.role); got != tc.want {
+			t.Errorf("%s: Defines(%q) = %t, want %t", tc.name, tc.role, got, tc.want)
+		}
 	}
 }
 

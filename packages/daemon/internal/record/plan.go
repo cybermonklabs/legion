@@ -244,8 +244,9 @@ func (s PlanStep) PlanAgent() plan.Agent {
 }
 
 // AgentName is the name of the step's agent: the last part of its claim token, and the one reader
-// of Agent. A step of the key owner has none, since its agent is the tree's architect, whose token
-// names the tree and no name on the issue.
+// of Agent. A step of the key owner has none, since its agent is the owner of the issue's
+// acceptance, the issue's own architect (OwnerClaim), whose token ends in the architect's role and
+// no name of the plan.
 func (s PlanStep) AgentName() claim.Agent {
 	if s.PlanAgent().Owner() {
 		return ""
@@ -253,14 +254,15 @@ func (s PlanStep) AgentName() claim.Agent {
 	return s.Agent
 }
 
-// StepToken is the claim token of the agent of step, a step of issue, whose tree is tree, in
-// project (already a claim.ProjectToken): the one rule of a step's token, which the workflow writes
-// when the step starts and a launch's addressing names. A step of the key owner is the tree's
-// architect's, whose token names the tree and no name on the issue; every other step's is the token
-// of its agent's name (AgentName), so the steps of one key are one claim.
-func StepToken(project, issue, tree string, step PlanStep) (claim.Token, error) {
+// StepToken is the claim token of the agent of step, a step of issue, in project (already a
+// claim.ProjectToken): the one rule of a step's token, which the workflow writes when the step
+// starts and a launch's addressing names. A step of the key owner is the issue's own architect's,
+// the owner of its acceptance, the token OwnerClaim builds, never an architect's above the issue;
+// every other step's is the token of its agent's name (AgentName), so the steps of one key are one
+// claim.
+func StepToken(project, issue string, step PlanStep) (claim.Token, error) {
 	if step.PlanAgent().Owner() {
-		return claim.NewToken(project, tree, claim.RoleArchitect)
+		return claim.NewToken(project, issue, claim.RoleArchitect)
 	}
 	return claim.AgentToken(project, issue, step.AgentName())
 }
@@ -307,6 +309,19 @@ func NamedSteps(steps []PlanStep) []plan.Step {
 		named[i] = plan.Step{Role: step.Role, Key: step.AgentKey}
 	}
 	return named
+}
+
+// Block returns the task attributes stored on this row. NamedSteps reads the steps from separate rows.
+func (t *PlanTask) Block() plan.Task {
+	return plan.Task{
+		ID:        t.Task,
+		Needs:     t.Needs,
+		PartOf:    t.PartOf,
+		ParentRef: t.ParentRef,
+		Owner:     t.OwnerRole,
+		Merges:    t.Merges,
+		Text:      t.BlockText,
+	}
 }
 
 // Line is the line of phases a task on steps walks (plan.Line): the phase each step's role runs
