@@ -485,6 +485,10 @@ Only then does the approval state give way: its words end in an ellipsis after a
 first letter, and a version it names stays whole, as in "Verifi… v12" or "Appro… v3".
 Where the words have no room for their first letter and an ellipsis, they are hidden and the
 version stands alone, as in "v2". A chip of one document, which names no version, keeps at
-least "A…". A screen reader still reads every word in full.
+least "A…".
+Last, where the line still has no room, as on a 320 px screen beside a wide key such as
+"WWWWWWWW-3", the key gives way below three characters, down to its first character and an
+ellipsis, as in "W…". No part of the strip covers another part or a control.
+A screen reader still reads every word in full.
 
 The [keyboard shortcuts](/legion/dispatch/keyboard/#inbox) page lists the Inbox's keys.
