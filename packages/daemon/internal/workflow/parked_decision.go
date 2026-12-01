@@ -63,10 +63,9 @@ func (e *Engine) relayParkedDecision(ctx context.Context, tx pgx.Tx, key, ask st
 // other half is the ask's kind: dispatchAskClosed relays an answer or resolution only on an ask of a
 // kind record.RelaysAskAnswer names, and dispatchAskReply relays a reply whatever its ask's kind.
 //
-// The answer loop asks it of the ask's own issue — the issue the relay reads, which is not the
-// stopped agent's conversation issue when the agent opened its ask elsewhere — and passes on
-// exactly the decisions it answers false for, so a person's decision reaches one of the two and
-// never nobody.
+// The answer loop is to ask it of the ask's own issue — the issue the relay reads, which is not the
+// stopped agent's conversation issue when the agent opened its ask elsewhere — and to pass on the
+// decisions it answers false for.
 func RelaysDecision(ctx context.Context, tx pgx.Tx, store record.Store, key, actor string, steps []record.DesignStep) (bool, error) {
 	root, err := treeRootOf(ctx, tx, store, key)
 	if err != nil || root == nil {
