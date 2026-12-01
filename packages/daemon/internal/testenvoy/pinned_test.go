@@ -3,11 +3,11 @@ package testenvoy_test
 //ci:builds packages/envoy ./cmd/listener TestAListenerOfAnotherTreeIsRefusedAsThePinnedOne takes the listener from testbuild.EnvoyBinary, which runs go build ./cmd/listener in packages/envoy (`packages/daemon/internal/testbuild/testbuild.go#buildEnvoy`)
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testenvoy"
 )
@@ -33,7 +33,7 @@ func TestAListenerOfAnotherTreeIsRefusedAsThePinnedOne(t *testing.T) {
 func TestAFileWithNoBuildInformationIsRefusedAsThePinnedListener(t *testing.T) {
 	t.Parallel()
 	script := filepath.Join(t.TempDir(), "envoy-listener")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+	if err := testexec.WriteFile(script, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := testenvoy.CheckPinned(script); err == nil {
