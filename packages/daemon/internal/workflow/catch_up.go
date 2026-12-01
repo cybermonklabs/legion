@@ -356,16 +356,19 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	}
 	row := workers.row(role)
 	// The owed entry's work is sent from row, the ready's read of the rows, which names the
-	// reviewer's round too where the row stores no task (sendOwedEntry).
+	// reviewer's round too where the row stores no task and writes the resume task's reports of
+	// the steps before from that read (sendOwedEntry).
 	if OwedEntry(run, *root, row.Entry) {
-		if err := e.sendOwedEntry(ctx, tx, issue, role, row, startMarks{}); err != nil {
+		if err := e.sendOwedEntry(ctx, tx, issue, role, row, &workers, startMarks{}); err != nil {
 			return err
 		}
 		e.logOnCommit(ctx, "workflow: a ready worker behind the entry its phases row names is sent that entry's work",
 			"issue", issue.Key, "role", role, "phase", issue.Phase, "entry", row.Entry, "launch", fact.Launch)
 		return nil
 	}
-	resume, err := e.ResumeTask(ctx, tx, issue)
+	// The resume task writes the reports of the steps before from the ready's read of the rows
+	// (standingPart), so the composition reads them no second time.
+	resume, err := e.resumeTaskFrom(ctx, tx, issue, &workers)
 	if err != nil {
 		return err
 	}

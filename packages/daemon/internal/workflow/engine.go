@@ -2590,7 +2590,7 @@ func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		if err != nil {
 			return "", err
 		}
-		at, err := e.standingPart(ctx, tx, issue, w)
+		at, err := e.standingPart(ctx, tx, issue, w, nil)
 		if err != nil {
 			return "", err
 		}

@@ -320,7 +320,7 @@ func (e *Engine) restartTask(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	issue.Hold, issue.Status = nil, status
 	told := func(at Standing) string { return task(issue, at, record.PhaseRow{}, pr, reason) }
 	if len(open) > 0 {
-		at, err := e.standingPart(ctx, tx, issue, w)
+		at, err := e.standingPart(ctx, tx, issue, w, nil)
 		if err != nil {
 			return err
 		}

@@ -231,7 +231,7 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 	if !plan.handsTask() {
 		return nil
 	}
-	at, err := e.standingPart(ctx, tx, stood, w)
+	at, err := e.standingPart(ctx, tx, stood, w, nil)
 	if err != nil {
 		return err
 	}
