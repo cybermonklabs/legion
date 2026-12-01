@@ -224,7 +224,7 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 	var holds, witnesses []manifest.Property
 	for _, p := range props {
 		switch {
-		case selection.FamilyHold(p):
+		case p.Kind == "hold" && !p.Temporal:
 			holds = append(holds, p)
 		case searchKind(p) == "witness":
 			witnesses = append(witnesses, p)

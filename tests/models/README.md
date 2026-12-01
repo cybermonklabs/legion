@@ -77,7 +77,7 @@ For a Quint model, it adds the per-kind bounds for all TLC runs needed when the 
 This counts the combined hold run, if needed, and one run for each temporal property, fault on a temporal property, and fault on a witness.
 If simulation is absent or a property's effective main file or module differs, the count also includes every non-temporal `violate` property, witness, and fault on a non-temporal `hold` property.
 The count excludes properties not selected at `deep`, their faults, and properties and faults checked by Go.
-The count adds the `timeout` of each family once, because one shard runs per family.
+When at least one selected non-temporal hold can run in `exhaustive`, the count adds each family's `timeout` once, because one shard runs per family.
 
 ## Commands
 
@@ -175,8 +175,8 @@ TLC checks each temporal property, remaining expected violation and remaining wi
 
 Each family runs shard `N mod shards`, with zero-based shard numbers.
 Set `N` with `--run-number N` or `GITHUB_RUN_NUMBER`. The flag takes precedence.
-A `deep` run needs a run number only if it selects `exhaustive` and at least one non-temporal Quint `hold` on a model with a family.
-A family runs its selected shard once in TLC, checking only the selected non-temporal Quint `hold` invariants that are not checked by Go.
+A `deep` run needs a run number only if it selects `exhaustive` and at least one non-temporal Quint `hold` that can run in that stage on a model with a family.
+A family runs its selected shard once in TLC, checking only the selected non-temporal Quint `hold` invariants that can run in `exhaustive` and are not checked by Go.
 It uses the workers and heap from `depths.deep.exhaustive`. Without those settings, it uses one worker and `1G` of heap.
 The module has the same name as the shard file without its extension.
 A failed generator, a missing shard file, or a shard module that lacks a selected hold gives the family `NORESULT`.

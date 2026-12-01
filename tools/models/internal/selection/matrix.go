@@ -61,16 +61,16 @@ func HasFamilyAt(m manifest.Model, depth string) bool {
 
 func (m Model) NeedsJava(depth string) bool {
 	return m.RunsFamilies(depth) || (m.Kind == "quint" && m.Depths[depth].Exhaustive != nil && slices.Contains(m.Stages, "exhaustive") &&
-		slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.GoTest == "" }))
+		slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.ChecksAt(depth) && p.ChecksStage("exhaustive") }))
 }
 
 func (m Model) RunsFamilies(depth string) bool {
 	return m.Kind == "quint" && depth == "deep" && slices.Contains(m.Stages, "exhaustive") &&
 		HasFamilyAt(m.Model, depth) &&
-		slices.ContainsFunc(m.Properties, FamilyHold)
+		slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.ChecksAt(depth) && FamilyHold(p) })
 }
 
 // FamilyHold reports whether a TLC family can check this property.
 func FamilyHold(p manifest.Property) bool {
-	return p.GoTest == "" && p.Kind == "hold" && !p.Temporal
+	return p.ChecksStage("exhaustive") && p.Kind == "hold" && !p.Temporal
 }

@@ -154,7 +154,11 @@ func (v validator) budget(depth object, facts *modelFacts) error {
 	} else {
 		props := slices.DeleteFunc(slices.Clone(facts.props), func(p property) bool { return !p.routing().ChecksAt("deep") })
 		total = tlcBudget(facts.config, depth, props, facts.faults, searchStages)
-		total.Add(total, &facts.familyTimeout)
+		if slices.ContainsFunc(props, func(p property) bool {
+			return p.routing().ChecksStage("exhaustive") && p.kind == "hold" && !p.temporal
+		}) {
+			total.Add(total, &facts.familyTimeout)
+		}
 	}
 	if total.Cmp(big.NewInt(int64(deepMinutes*time.Minute))) <= 0 {
 		return nil
