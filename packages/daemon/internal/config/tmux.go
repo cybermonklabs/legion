@@ -221,11 +221,12 @@ func readPaneEnv(value *yaml.Node, key string) (map[string]string, error) {
 // once, and the sessions database's DSN file kept as absolute paths (absoluteUnderConfig), an
 // absolute one as written and a relative one resolved against the file's directory, and against
 // the working directory too where the file was named by a relative path (a refusal naming the key
-// where the working directory cannot be read). An overlay whose settled path holds the list
-// separator `:` is refused by its entry's number in the file, never as written, since
-// PI_CONFIG_FILES could not name it and it need not be a path at all. The settled path is the one
-// checked: a relative entry gains `:` from either directory as well as from its own text, and
-// tmux.New refuses such an overlay at boot, so the load refuses it, `legion config check` too.
+// where the working directory cannot be read). PI_CONFIG_FILES separates its overlays with `:`, so
+// an overlay is refused by its entry's number in the file: with one refusal where the entry as
+// written holds `:`, and with another, which says the entry was resolved against the directories,
+// where only the settled path holds it. Neither prints the entry, which need not be a path at all,
+// or the settled path, which ends in the entry. tmux.New refuses a settled path holding `:` at
+// boot, so the load refuses it, `legion config check` too.
 func resolveTmux(block *Tmux, configDir string) (*Tmux, error) {
 	if block == nil {
 		return nil, nil
@@ -239,12 +240,15 @@ func resolveTmux(block *Tmux, configDir string) (*Tmux, error) {
 		settled.SessionDSNFile = dsnFile
 	}
 	for index, path := range block.PiConfigFiles {
+		if strings.Contains(path, ":") {
+			return nil, fmt.Errorf(tmuxKey+".pi_config_files entry %d holds `:`, which separates the overlays PI_CONFIG_FILES names", index+1)
+		}
 		resolved, err := absoluteUnderConfig(path, configDir, tmuxKey+".pi_config_files")
 		if err != nil {
 			return nil, err
 		}
 		if strings.Contains(resolved, ":") {
-			return nil, fmt.Errorf(tmuxKey+".pi_config_files entry %d holds `:`, which separates the overlays PI_CONFIG_FILES names", index+1)
+			return nil, fmt.Errorf(tmuxKey+".pi_config_files entry %d, resolved against the directory of legion.yaml (and the working directory where legion.yaml is named by a relative path), holds `:`, which separates the overlays PI_CONFIG_FILES names", index+1)
 		}
 		if !slices.Contains(settled.PiConfigFiles, resolved) {
 			settled.PiConfigFiles = append(settled.PiConfigFiles, resolved)

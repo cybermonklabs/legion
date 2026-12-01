@@ -148,11 +148,12 @@ func TestTmuxOverlaysAreAbsoluteWhenLegionYamlIsNamedRelatively(t *testing.T) {
 	}
 }
 
-// runtime.tmux.pi_config_files refuses an overlay whose settled path holds `:` by its entry's
-// number, never as written: a relative one gains the working directory's `:` where legion.yaml is
-// named by a relative path, and PI_CONFIG_FILES, which separates its overlays with `:`, could not
-// name it. tmux.New refuses such an overlay at boot, so the load refuses it too. Load and
-// LoadForValidation alike.
+// runtime.tmux.pi_config_files refuses an overlay whose settled path holds `:` though its entry
+// does not: a relative one gains the working directory's `:` where legion.yaml is named by a
+// relative path, and PI_CONFIG_FILES, which separates its overlays with `:`, could not name it.
+// The refusal gives the entry's number and says it was resolved against the directories, printing
+// neither the entry nor the settled path. tmux.New refuses such an overlay at boot, so the load
+// refuses it too. Load and LoadForValidation alike.
 //
 // Not parallel: it changes the whole process's working directory (t.Chdir).
 func TestTmuxOverlayRefusedWhereTheWorkingDirectoryHoldsAColon(t *testing.T) {
@@ -168,7 +169,7 @@ func TestTmuxOverlayRefusedWhereTheWorkingDirectoryHoldsAColon(t *testing.T) {
 	if err := os.WriteFile("legion.yaml", []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	const want = "runtime.tmux.pi_config_files entry 1 holds `:`, which separates the overlays PI_CONFIG_FILES names"
+	const want = "runtime.tmux.pi_config_files entry 1, resolved against the directory of legion.yaml (and the working directory where legion.yaml is named by a relative path), holds `:`, which separates the overlays PI_CONFIG_FILES names"
 	for name, load := range map[string]func(string, func(string) string) (Config, error){"Load": Load, "LoadForValidation": LoadForValidation} {
 		if _, err := load("legion.yaml", noEnv); err == nil || err.Error() != want {
 			t.Errorf("%s = %v, want %q", name, err, want)
