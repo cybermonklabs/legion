@@ -316,6 +316,23 @@ func TestGeneratedWorkspaceKeepsAMembersModuleReplacement(t *testing.T) {
 	}
 }
 
+// A used directory without a go.mod inside another module is refused, as Go
+// refuses it ("cannot load module sub listed in go.work file"), rather than
+// read as the enclosing module.
+func TestWorkspaceReadsEachPinByItsPath(t *testing.T) {
+	root := t.TempDir()
+	put(t, root, "go.work", "go 1.23\n\nuse (\n\t./app\n\t./app/sub\n)\n")
+	put(t, root, "app/go.mod", "module example.com/app\ngo 1.23\n")
+	put(t, root, "app/sub/sub.go", "package sub\n")
+	put(t, root, "app/app_test.go", "package app\nimport \"testing\"\nfunc TestLib(t *testing.T) { t.Log(\"value\", \"app\") }\n")
+	if got := goTestValue(t, root, ""); !strings.Contains(got, "cannot load module") {
+		t.Fatalf("control: go builds the workspace with %q, want it refused", got)
+	}
+	if w, err := Workspace(t.Context(), root, "app"); err == nil || !strings.Contains(err.Error(), filepath.Join("sub", "go.mod")) {
+		t.Fatalf("a used directory without a go.mod gives %v (%v), want it refused for sub/go.mod", w.Directories, err)
+	}
+}
+
 func TestWorkspaceCopiesImmediateLinkTargets(t *testing.T) {
 	f := newFixture(t)
 	f.write("app/go.mod", "module example.com/app\ngo 1.23\nreplace example.com/lib => ../linkedlib\n")

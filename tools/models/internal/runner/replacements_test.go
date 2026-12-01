@@ -176,6 +176,35 @@ func TestFaultFillsAModuleWhosePinThePatchAlsoChanges(t *testing.T) {
 	}
 }
 
+// A fault that adds a use line to go.work and edits a file of the module it
+// names gets that file copied before the patch, but not the module's go.mod.
+// The patched workspace reads each used module's pin before it follows any
+// replacement, so the new member is filled before that read, and its pin is
+// read by its exact path: under another module, a read from the directory
+// would find the enclosing module's go.mod instead. The member stands over
+// mod's replacement of example.com/lib, so the fault is caught.
+func TestFaultFillsAModuleItsPatchAddsAsAMember(t *testing.T) {
+	for _, dir := range []string{"lib-two", "mod/lib-two"} {
+		t.Run(dir, func(t *testing.T) {
+			s, m := replacementFixture(t)
+			file(t, s.Root, "mod/go.mod", "module example.com/checks\ngo 1.23\nrequire example.com/lib v0.0.0\nreplace example.com/lib => ../lib\n")
+			file(t, s.Root, dir+"/go.mod", "module example.com/lib\ngo 1.23\n")
+			file(t, s.Root, dir+"/lib.go", "package lib\nfunc Value() int { return 1 }\n")
+			baseline, err := s.checkGo(t.Context(), m, m.GoTests[0], "", manifest.Depth{}, false)
+			if err != nil || baseline.Verdict.Status != verdict.Pass {
+				t.Fatalf("baseline: %+v %v", baseline, err)
+			}
+			f := manifest.Fault{Name: "new-member", Patch: "patches/new-member.patch", Violates: "agrees"}
+			file(t, s.Root, f.Patch, "--- a/go.work\n+++ b/go.work\n@@ -1,2 +1,3 @@\n go 1.27.3\n use ./mod\n+use ./"+dir+"\n"+
+				"--- a/"+dir+"/lib.go\n+++ b/"+dir+"/lib.go\n@@ -1,2 +1,2 @@\n package lib\n-func Value() int { return 1 }\n+func Value() int { return 2 }\n")
+			rows := s.goFault(t.Context(), m, f, m.GoTests[0], "", "", manifest.Depth{}, baseline)
+			if len(rows) != 1 || rows[0].Verdict.Status != verdict.Pass {
+				t.Fatalf("a fault that adds %s as a member gives %+v, want it caught", dir, rows)
+			}
+		})
+	}
+}
+
 func TestPatchedWorkspaceVersion(t *testing.T) {
 	s, m := replacementFixture(t)
 	file(t, s.Root, "go.work", "go 1.23\n")

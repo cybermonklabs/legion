@@ -315,20 +315,34 @@ func workspace(ctx context.Context, root, original string, reached []string, fil
 		Replace []struct{ Old, New modVersion }
 	}
 	mods := map[string]goMod{}
+	// readMod reads the go.mod in resolved by its exact path: from the
+	// directory alone, go mod edit would read an enclosing module's go.mod
+	// where resolved holds none.
 	readMod := func(resolved string) (goMod, error) {
 		if mod, ok := mods[resolved]; ok {
 			return mod, nil
 		}
 		var mod goMod
-		if err := goJSON(ctx, resolved, []string{"mod", "edit", "-json"}, &mod); err != nil {
+		if err := goJSON(ctx, resolved, []string{"mod", "edit", "-json", filepath.Join(resolved, "go.mod")}, &mod); err != nil {
 			return mod, err
 		}
 		mods[resolved] = mod
 		return mod, nil
 	}
+	// fillModule copies, once, a module the walk before the patch did not
+	// reach. The tree holds at most part of it, copied for another reason,
+	// but not the module the patch now names; it may hold no go.mod there.
+	filled := map[string]bool{}
+	fillModule := func(local string) error {
+		if fill == nil || filled[local] || slices.Contains(reached, local) {
+			return nil
+		}
+		filled[local] = true
+		return result.fillFrom(local)
+	}
 	// A module the workspace uses stands over every go.mod replacement of its
 	// path, which Go then leaves unread, so the used paths are read before the
-	// walk follows a replacement.
+	// walk follows a replacement, each one filled first if the patch added it.
 	used := map[string]bool{}
 	for _, use := range work.Use {
 		full := use.DiskPath
@@ -337,6 +351,13 @@ func workspace(ctx context.Context, root, original string, reached []string, fil
 		}
 		resolved, err := resolve(full)
 		if err != nil {
+			return result, err
+		}
+		local, err := filepath.Rel(root, resolved)
+		if err != nil {
+			return result, err
+		}
+		if err := fillModule(local); err != nil {
 			return result, err
 		}
 		mod, err := readMod(resolved)
@@ -381,12 +402,8 @@ func workspace(ctx context.Context, root, original string, reached []string, fil
 		}
 		if !seen[local] {
 			seen[local] = true
-			if fill != nil && !slices.Contains(reached, local) {
-				// The tree holds at most part of this directory, copied for
-				// another reason, but not the module the patch now names.
-				if err := result.fillFrom(local); err != nil {
-					return "", err
-				}
+			if err := fillModule(local); err != nil {
+				return "", err
 			}
 			mod, err := readMod(resolved)
 			if err != nil {
