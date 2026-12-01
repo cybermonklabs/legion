@@ -216,6 +216,9 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 		if why, ok := routerUnreplayable(res); ok {
 			return []string{why}
 		}
+		if why, ok := ciRouterCancelled(jobs); ok {
+			return []string{why}
+		}
 		files := map[string]bool{}
 		for _, f := range res.TargetWorkflows {
 			files[f] = true

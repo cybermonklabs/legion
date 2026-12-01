@@ -1086,3 +1086,12 @@ func routerUnreplayable(res run.CIResult) (string, bool) {
 	}
 	return "", false
 }
+
+// ciRouterCancelled names a CI record whose router job (changes) was cancelled in its latest
+// attempt: CI's selection never happened, so no check of the run is judged.
+func ciRouterCancelled(jobs []CIJob) (string, bool) {
+	if router, ok := latest(jobs)["changes"]; ok && router.Conclusion == "cancelled" {
+		return "UNKNOWN: CI's run was cancelled before its router (changes) decided, so it judged no check the router selects", true
+	}
+	return "", false
+}

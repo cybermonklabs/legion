@@ -668,3 +668,17 @@ func TestALiveCheckIsKnownByItsScript(t *testing.T) {
 		t.Fatal("a formatting check is live")
 	}
 }
+
+// A CI run cancelled before its router decided (a later push superseded it) judged no check: the
+// jobs its router would have started never ran, so nothing of the local run is held to it.
+func TestACIRunCancelledBeforeItsRouterIsTheRunsOneUnknown(t *testing.T) {
+	jobs := []CIJob{ciJob("changes", 1), ciJob("lint", 1)}
+	jobs[0].Conclusion, jobs[1].Conclusion = "cancelled", "skipped"
+	if got, ok := ciRouterCancelled(jobs); !ok || !strings.Contains(got, "cancelled") {
+		t.Fatalf("ciRouterCancelled = %q, %v", got, ok)
+	}
+	jobs[0].Conclusion = "success"
+	if got, ok := ciRouterCancelled(jobs); ok {
+		t.Fatalf("a router that succeeded gives %q", got)
+	}
+}
