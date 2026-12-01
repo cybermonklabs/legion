@@ -170,7 +170,8 @@ func TestATaskStartedBeforeThisReleaseKeepsTheIssuesBranch(t *testing.T) {
 // holds no branch on its row, and it worked on the issue's branch and its pull request; the
 // migration gives that branch to its generation as to the one task of a plan of one. So once a later
 // version removes it, a later version of two tasks gives neither of them the issue's branch, and a
-// later version of one task gives that task the issue's branch, as on main.
+// later version of one task gives that task the issue's branch, since a plan of one task works on
+// the issue's branch.
 //
 // The control: the migration without its insert into plan_branches, where task b of the later
 // version of b and c takes legion/LEGION-208, with the commits and the open pull request of the
@@ -217,7 +218,7 @@ func TestATaskThatStartsAfterTheFirstWasRemovedTakesNotTheIssuesBranch(t *testin
 			name: "a task of the release before, then a version of one task",
 			plan: releaseBeforeTheTaskCopies,
 			after: []later{{gives: []string{"b"}, starts: []start{
-				{"b", "legion/LEGION-208", "the one task of a later version of a plan of one goes on on the issue's branch and its pull request, as on main"},
+				{"b", "legion/LEGION-208", "the one task of a later version of a plan of one goes on on the issue's branch and its pull request"},
 			}}},
 		},
 	} {
@@ -340,7 +341,7 @@ func TestTwoTasksThatStartAtOnceNeverShareTheIssuesBranch(t *testing.T) {
 	}
 }
 
-// A plan of one task goes on on the issue's own branch, as on main, when a later version replaces
+// A plan of one task goes on on the issue's own branch when a later version replaces
 // its stopped task with one task of another id: the version deletes the stopped task and writes the
 // one it gives (the workflow's writeVersion), and that task takes legion/<KEY> though the
 // generation gave it to the stopped task, so it works on the branch and the pull request the issue
@@ -362,7 +363,7 @@ func TestTheTaskThatReplacesThePlansOneStoppedTaskTakesTheIssuesBranch(t *testin
 		removeTask(t, tx, planIssue, 1, "a")
 		putTasks(t, tx, planIssue, 1, 2, "b")
 		if b := assign(t, tx, planIssue, 1, "b"); b != "legion/LEGION-208" {
-			t.Fatalf("task b, which a later version of the plan of one task gave in place of the stopped task a, took %q, want legion/LEGION-208, as on main", b)
+			t.Fatalf("task b, which a later version of the plan of one task gave in place of the stopped task a, took %q, want legion/LEGION-208: a plan of one task goes on on the issue's branch", b)
 		}
 		if got := taskOf(t, tx, planIssue, 1, "b").Branch; got != "legion/LEGION-208" {
 			t.Fatalf("task b's row holds branch %q, want legion/LEGION-208", got)
