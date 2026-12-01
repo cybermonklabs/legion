@@ -53,13 +53,22 @@ type storedReader interface {
 // requestSender is who a send or a publish speaks for, which decides how much of a stored copy
 // its answer may carry (answer): the event_id, source and source_session of the envelope the
 // route built from the request, where the request presented a secrets-broker token the session
-// that token proves (brokerCaller), and whether the request names the key-taken answer as one it
-// reads (listenerwire.ReadsKeyTaken).
+// that token proves and the projects and person it lists (brokerCaller), whether the request names
+// the key-taken answer as one it reads (listenerwire.ReadsKeyTaken), and, for a message of a
+// project the view answers closing, private or unknown, that answer (ofProject).
 type requestSender struct {
 	eventID, source, session string
 	proven                   bool
 	tokenSession             string
+	tokenProjects            []string
+	tokenPerson              string
 	readsKeyTaken            bool
+	// private is the view's answer for the project of the request's message where it is not
+	// public, and nil for a message of no project or of a public one. Every copy the stream holds
+	// under the request's message id is a message of that project: a message id names the subject
+	// in that project's form (bus.ForwardMsgID, bus.KeptMsgID, the hand-off's), so no copy of
+	// another form answers it.
+	private *projectAnswer
 }
 
 // senderOf is the sender of r, whose route built item from it.
@@ -67,8 +76,20 @@ func senderOf(r *http.Request, item contracts.Envelope) requestSender {
 	sender := requestSender{eventID: item.EventID, source: item.Source, session: item.SourceSession, readsKeyTaken: readsKeyTaken(r)}
 	if caller, ok := brokerCaller(r); ok {
 		sender.proven, sender.tokenSession = true, caller.Session
+		sender.tokenProjects, sender.tokenPerson = caller.Projects, caller.Person
 	}
 	return sender
+}
+
+// ofProject is s as the sender of a message of the project answer is the view's one answer for,
+// the answer the route stores the message in the form of: a closing, private or unknown project's
+// copies are whole only to a token that sees the project (mayRead), and a public one's, or a
+// message of no project's, as before.
+func (s requestSender) ofProject(answer projectAnswer) requestSender {
+	if !answer.public() {
+		s.private = &answer
+	}
+	return s
 }
 
 // readsKeyTaken is whether r names the key-taken answer among those it reads, in any of its
@@ -122,10 +143,18 @@ func (s requestSender) answer(held, asked contracts.Envelope) contracts.Envelope
 // proved a session with a broker token, that is held's. A copy that names no session has no owner
 // a caller can prove, so it is whole only for its own request: a caller that names no session,
 // with or without a token, may be anyone that names none, the Legion daemon's role messages
-// (no source and no session) and Dispatch's sends among them.
+// (no source and no session) and Dispatch's sends among them. A copy of a closing, private or
+// unknown project (ofProject) is whole, beside its own request, only to a broker token that lists
+// the project and whose person the project's value names (projectAnswer.seenBy), so a caller with
+// no broker token, one on a platform identity token, and a token that does not see the project
+// each get none of its words by naming its source and source_session; no session sees an unknown
+// project.
 func (s requestSender) mayRead(held contracts.Envelope) bool {
 	if held.EventID == s.eventID {
 		return true
+	}
+	if s.private != nil && !s.private.seenBy(s.tokenProjects, s.tokenPerson) {
+		return false
 	}
 	return held.SourceSession != "" && held.Source == s.source && held.SourceSession == s.session &&
 		(!s.proven || held.SourceSession == s.tokenSession)
@@ -145,7 +174,8 @@ func (s requestSender) mayRead(held contracts.Envelope) bool {
 // A publish the stream stored as a new copy leaves *item as it was, and duplicate false. A
 // duplicate verdict names the copy the stream holds under the same message id, at its sequence
 // (bus.StoredAck), and *item becomes the answer of that copy as storedCopy reads it: whole for its
-// own sender, and for anyone else the key-taken answer or the envelope the route built
+// own sender (for a copy of a closing, private or unknown project, on a broker token that sees
+// the project), and for anyone else the key-taken answer or the envelope the route built
 // (requestSender.answer). duplicate is whether that copy is another request's, which is when its
 // event_id is not *item's: a caller's repeat under the same idempotency_key built a new envelope,
 // with a new event_id, that no stored message carries. A verdict that answers the bus's own resend

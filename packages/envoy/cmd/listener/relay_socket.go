@@ -328,7 +328,7 @@ func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
-	if refusal := sessionNotBound(r, s.logger, session); refusal != "" {
+	if refusal := brokerSessionNotBound(r, s.logger, session); refusal != "" {
 		writeJSONError(w, http.StatusForbidden, refusal)
 		return
 	}

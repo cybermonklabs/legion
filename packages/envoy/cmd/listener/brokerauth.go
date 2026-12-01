@@ -8,10 +8,12 @@ package main
 //
 // It is the one credential that says who is calling. The shared token and the OIDC pair say only
 // that the caller holds a credential this listener trusts, so a request under either names its
-// own session in its body and is believed; a broker token names the session the broker issued it
-// to, so a write that acts as a session is held to that one (sessionNotBound), and the Legion agent
-// registry's writes, which the daemon makes under a bearer, are refused to it
-// (registryWriteBySession). A session that presents the daemon's bearer instead is not refused.
+// own session in its body and is believed, except for a session whose registration lists a
+// closing, private or unknown project, which only that session's own broker token acts as; a
+// broker token names the session the broker issued it to, so a write that acts as a session is
+// held to that one (sessionNotBound), and the Legion agent registry's writes, which the daemon
+// makes under a bearer, are refused to it (registryWriteBySession). A session that presents the
+// daemon's bearer instead is not refused.
 
 import (
 	"bufio"
@@ -33,6 +35,8 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // The variables a listener takes broker access tokens on, beside ENVOY_API_TOKEN and the
@@ -487,11 +491,69 @@ func brokerCaller(r *http.Request) (ciphertoken.Caller, bool) {
 	return caller, ok
 }
 
+// sessionRefusal is what sessionNotBound refuses a request that acts as a session: a 403 whose
+// error is message and whose reason is reason, "" for a broker token that acts as another session,
+// or, where unread is set, the bus-unavailable 503 of a read of the session's registration that
+// did not answer.
+type sessionRefusal struct {
+	reason, message string
+	unread          error
+}
+
+// body is the 403's body about the request field expected names: the error alone for a broker
+// token that acts as another session, as it always was, and the error with its reason for a
+// request with no broker token (listenerwire.EdgeRefusal), as the other 403s of a closing or
+// private project are.
+func (s *sessionRefusal) body(expected ...string) any {
+	if s.reason == "" {
+		return listenerwire.APIError{Error: s.message, Expected: expected}
+	}
+	return listenerwire.EdgeRefusal{Error: s.message, Reason: s.reason, Expected: expected}
+}
+
+// write answers the refusal on a route that keeps no request record, about the request field
+// expected names.
+func (s *sessionRefusal) write(w http.ResponseWriter, expected ...string) {
+	if s.unread != nil {
+		writeBusUnavailable(w, s.unread)
+		return
+	}
+	writeJSON(w, http.StatusForbidden, s.body(expected...))
+}
+
+// refuse answers the refusal through record, the send's or the publish's, about the request field
+// expected names: the 403 recorded as capability_refused, and the 503 as the bus's.
+func (s *sessionRefusal) refuse(w http.ResponseWriter, record *requestRecord, expected ...string) {
+	if s.unread != nil {
+		record.refuseBusUnavailable(w, s.unread)
+		return
+	}
+	record.refuseWith(w, http.StatusForbidden, outcomeCapabilityRefused, s.body(expected...))
+}
+
 // sessionNotBound is the refusal a write that acts as session gets from the credential the
-// request presented: empty when the request presented no broker token, or when the token names
-// this very session, and otherwise the message the route answers 403 with. It logs that refusal
-// where it decides it, one line naming both sessions and the path and never the token, as
-// apiAuth's own refusals do.
+// request presented, and nil where it acts as that session. A broker token acts only as the
+// session it names (brokerSessionNotBound). A request with no broker token - the shared token, a
+// platform identity token, or none where /v1 is open - acts as any session, except one whose
+// registration lists a project that view answers closing, private or unknown: that session's own
+// broker token is the one credential that acts as it, so such a request is refused 403
+// session_token_required, with an error that names the session and no project, since the caller
+// may see none of them. Each refusal is logged where it is decided, one line naming the session
+// and the path and never the token, as apiAuth's own refusals are.
+//
+// view is asked first. While it answers every project public (privateProjects.answers), no
+// registration lists a project it refuses, so no registration is read and the request is answered
+// as an all-public listener always answered it. Otherwise the registration is the record the
+// listener's copy of the session bucket holds (sessions). A session the copy holds no record of
+// may be one registered a moment ago on another listener, which the copy has not read yet, so a
+// miss is read through to the bucket (session.SessionRegistry.Refresh): only the bucket's own word
+// that it holds none makes a session with no registration, which lists no project and is answered
+// as before, and a read that does not answer within sendSessionReadTimeout is the bus-unavailable
+// 503, so a session whose record cannot be read is not acted as. A registration made with no
+// broker token lists no project, so its session is acted as by any request, as before. A nil
+// view is what deps a route test builds with no delivery configuration give
+// (listenerDeps.sessionView), which main never builds: it is the all-public listener such a test
+// stands for, so it answers as one.
 //
 // It is called by each of the seven routes that act as a session, after that route has read the
 // session it names, rather than being a wrapper around them: the routes name the session in five
@@ -514,7 +576,78 @@ func brokerCaller(r *http.Request) (ciphertoken.Caller, bool) {
 // An empty session is no refusal: the body names no session, so the request acts as none, and
 // nothing is recorded under another session's name. The two message routes alone allow that, and
 // what they produce is an envelope with no source session.
-func sessionNotBound(r *http.Request, logger *logging.Logger, session string) string {
+func sessionNotBound(r *http.Request, logger *logging.Logger, sessions *session.SessionRegistry, view func() *privateProjects, sessionID string) *sessionRefusal {
+	if _, proven := brokerCaller(r); proven {
+		if refusal := brokerSessionNotBound(r, logger, sessionID); refusal != "" {
+			return &sessionRefusal{message: refusal}
+		}
+		return nil
+	}
+	if sessionID == "" {
+		return nil
+	}
+	// While the view answers every project public, no registration lists a project this refuses,
+	// so the registration is not read at all: an all-public listener answers as it always did.
+	answers := view()
+	if !closesAny(answers) {
+		return nil
+	}
+	entry, err := sessions.Get(sessionID)
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		ctx, cancel := context.WithTimeout(r.Context(), sendSessionReadTimeout)
+		defer cancel()
+		entry, err = sessions.Refresh(ctx, sessionID)
+	}
+	switch {
+	case errors.Is(err, nats.ErrKeyNotFound):
+		return nil
+	case err != nil:
+		logger.Warn("listener: a request with no broker token acts as a session whose registration could not be read",
+			slog.String("request_session", sessionID),
+			slog.String("path", r.URL.Path),
+			slog.String("error", err.Error()))
+		return &sessionRefusal{unread: fmt.Errorf("read the registration of session %s: %w", sessionID, err)}
+	}
+	for _, project := range entry.Projects {
+		if answers.project(project).public() {
+			continue
+		}
+		logger.Warn("listener: a request with no broker token acts as a session of a closing or private project",
+			slog.String("request_session", sessionID),
+			slog.String("project", project),
+			slog.String("path", r.URL.Path))
+		return &sessionRefusal{reason: sessionTokenRequired,
+			message: fmt.Sprintf("session %s registered with a token of a closing or private project, so a request that acts as it must present that session's own secrets-broker access token", sessionID)}
+	}
+	return nil
+}
+
+// closesAny reports whether view answers any project closing, private or unknown, and false for a
+// nil view, the all-public listener of a route test (listenerDeps.sessionView).
+func closesAny(view *privateProjects) bool {
+	if view == nil {
+		return false
+	}
+	anyPrivate, anyUnknown := view.answers()
+	return anyPrivate || anyUnknown
+}
+
+// sessionView is d's view of envoy_private_projects as sessionNotBound asks it (listenerDeps.view),
+// and nil for deps with no delivery configuration, which main never builds and a route test does.
+func (d *listenerDeps) sessionView() *privateProjects {
+	if d.delivery == nil {
+		return nil
+	}
+	return d.view()
+}
+
+// brokerSessionNotBound is the refusal a request presenting a broker token gets when it acts as a
+// session that token does not name: empty when the request presented no broker token, or when the
+// token names this very session, and otherwise the message the route answers 403 with. It logs
+// that refusal where it decides it, one line naming both sessions and the path and never the
+// token, as apiAuth's own refusals do. sessionNotBound asks it of every broker token, and the
+// relay socket, which serves only a broker token, asks it alone.
+func brokerSessionNotBound(r *http.Request, logger *logging.Logger, session string) string {
 	caller, ok := brokerCaller(r)
 	if !ok || session == "" || caller.Session == session {
 		return ""
@@ -529,7 +662,7 @@ func sessionNotBound(r *http.Request, logger *logging.Logger, session string) st
 // registryWriteBySession is the refusal a write to the Legion agent registry gets from a
 // credential that names a session: empty when the request presented no broker token, and
 // otherwise the message the route answers 403 with. It logs that refusal where it decides it, one
-// line naming the session and the path and never the token, as sessionNotBound does.
+// line naming the session and the path and never the token, as brokerSessionNotBound does.
 //
 // The registry's writes - an entry (PUT /v1/legion/agents, PUT /v1/legion/agents/sessions/
 // <session_id>) and a project's answering record (PUT /v1/legion/projects/<legion_project>) -

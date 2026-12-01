@@ -302,7 +302,7 @@ func TestAnOpenSocketClosesByTheBrokersAnswer(t *testing.T) {
 // with no token through: the second offers no subprotocol either, so it is refused 401 before the
 // subprotocol's 400, which only serve's own check of the caller does; a token naming another
 // session is refused 403 before the upgrade, with
-// sessionNotBound's line (control: the token's own session opens); a client that offers no
+// brokerSessionNotBound's line (control: the token's own session opens); a client that offers no
 // envoy-relay.v1 is refused 400; an upgrade whose Origin is another host's is refused 403, as a
 // page of another origin would send (control: an Origin of the listener's own host opens); a fifth
 // socket of one session is refused 429 (control: the fourth opens); and a socket the listener
@@ -332,7 +332,7 @@ func TestARelaySocketUpgradeIsRefusedAsTheWireSays(t *testing.T) {
 		t.Fatalf("an upgrade of %s with %s's token = %v (%s), want 403", other, session, err, describeUpgrade(response))
 	}
 	if logged := rig.logs.String(); !strings.Contains(logged, "listener: broker token acts as another session") || !strings.Contains(logged, other) {
-		t.Fatalf("the refusal wrote no sessionNotBound line naming %s:\n%s", other, logged)
+		t.Fatalf("the refusal wrote no brokerSessionNotBound line naming %s:\n%s", other, logged)
 	}
 
 	if _, response, err := rig.dialAs(t, session, rig.upgradeHeader(t, session, token)); err == nil || response == nil || response.StatusCode != http.StatusBadRequest {

@@ -950,8 +950,8 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		body = request.MessageBody
 		targetSession = strings.TrimSpace(request.TargetSession)
 		record.lane = targetSession
-		if refusal := sessionNotBound(r, logger, strings.TrimSpace(body.SourceSession)); refusal != "" {
-			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, "source_session")
+		if refusal := sessionNotBound(r, logger, d.sessions, d.sessionView, strings.TrimSpace(body.SourceSession)); refusal != nil {
+			refusal.refuse(w, record, "source_session")
 			return
 		}
 		if refuseRoleMark(w, r, d, record, request.Role) {
@@ -1014,7 +1014,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		}
 		defer charge.settle()
-		if answerRoleSend(ctx, w, d, record, charge, &item, senderOf(r, item), request, targetSession, project) {
+		if answerRoleSend(ctx, w, d, record, charge, &item, senderOf(r, item).ofProject(answer), request, targetSession, project) {
 			return
 		}
 		// The cache alone cannot say a session is gone: it trails the bucket it follows, and is
@@ -1068,7 +1068,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			handed, duplicate, handoffErr := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
 				session: targetSession, project: project, stampSender: true,
 				optedOut: optedOutOfHandoff(body) || request.ConnectedOnly,
-			}, record, senderOf(r, item), &item)
+			}, record, senderOf(r, item).ofProject(answer), &item)
 			if handoffErr != nil {
 				record.refuseBusUnavailable(w, handoffErr)
 				return
@@ -1154,7 +1154,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusConflict, outcomeSessionStopped, "the session is stopped")
 			return
 		}
-		duplicate, err := publishHeld(ctx, d.client, publishOnClient(d.client), subject, record, senderOf(r, item), &item)
+		duplicate, err := publishHeld(ctx, d.client, publishOnClient(d.client), subject, record, senderOf(r, item).ofProject(answer), &item)
 		if err != nil {
 			record.refuseBusUnavailable(w, err)
 			return
@@ -1271,8 +1271,8 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 			writeJSONError(w, http.StatusBadRequest, "session_id is required", "session_id")
 			return
 		}
-		if refusal := sessionNotBound(r, logger, sessionID); refusal != "" {
-			writeJSONError(w, http.StatusForbidden, refusal, "session_id")
+		if refusal := sessionNotBound(r, logger, d.sessions, d.sessionView, sessionID); refusal != nil {
+			refusal.write(w, "session_id")
 			return
 		}
 		conditions := session.DeleteConditions{ClientInstanceID: strings.TrimSpace(r.URL.Query().Get("client_instance_id"))}
@@ -1495,8 +1495,8 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// The topic is recorded as the envelope will carry it, untrimmed, so a request refused for
 		// the spelling of its topic records the spelling that was refused.
 		record.lane = request.Topic
-		if refusal := sessionNotBound(r, logger, strings.TrimSpace(request.SourceSession)); refusal != "" {
-			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, "source_session")
+		if refusal := sessionNotBound(r, logger, d.sessions, d.sessionView, strings.TrimSpace(request.SourceSession)); refusal != nil {
+			refusal.refuse(w, record, "source_session")
 			return
 		}
 		if refuseDispatchPost(w, r, d, record, request) {
@@ -1657,7 +1657,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			// route's give-up (roleSend.noHolder) rather than to the envelope, which travels on to
 			// the holder and back in this route's own answer. No flag at all means keep, so every
 			// publisher that sets none is unchanged.
-			sendToRole(ctx, w, edgeScopeOf(r, nil), record, d, item, senderOf(r, item), request, role, arrived, warnings)
+			sendToRole(ctx, w, edgeScopeOf(r, nil), record, d, item, senderOf(r, item).ofProject(answer), request, role, arrived, warnings)
 			return
 		}
 		// The counts are of the moment the message is published, and are read from memory alone
@@ -1673,7 +1673,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		defer cancel()
 		item.Sender = senderStamp(ctx, d.registry, d.sessions, item.SourceSession)
 		subject := answer.form(item.Topic)
-		duplicate, err := publishHeld(ctx, d.client, publishOnClient(d.client), subject, record, senderOf(r, item), &item)
+		duplicate, err := publishHeld(ctx, d.client, publishOnClient(d.client), subject, record, senderOf(r, item).ofProject(answer), &item)
 		if err != nil {
 			record.refuseBusUnavailable(w, err)
 			return
@@ -2215,7 +2215,7 @@ func interestRowFor(sessions *session.SessionRegistry, item store.Interest) list
 // exception (edgeInterestReadRefusal): a session there reads its own record alone, with the topics
 // of its token's projects alone (edgeShownTopics, through repositories, the edge's repository
 // reader, nil on every other listener).
-func adminInterestsHandler(registry *store.Registry, sessions *session.SessionRegistry, repositories *edgeRepositories, removed func(ctx context.Context, sessionID string) error, logger *logging.Logger) http.HandlerFunc {
+func adminInterestsHandler(registry *store.Registry, sessions *session.SessionRegistry, view func() *privateProjects, repositories *edgeRepositories, removed func(ctx context.Context, sessionID string) error, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sessionID := strings.TrimPrefix(r.URL.Path, "/v1/interests/")
 
@@ -2276,13 +2276,13 @@ func adminInterestsHandler(registry *store.Registry, sessions *session.SessionRe
 			//
 			// The limit this leaves open, decided and left as it stands: a second process
 			// that resumed the session's id reaches this route and frees the live holder's
-			// claim, because sessionNotBound refuses only a token acting as another
+			// claim, because sessionNotBound refuses a token only where it acts as another
 			// session, and such a process acts as this very one. POST
 			// /v1/interests/unsubscribe, the route every client hands a role back through,
 			// is scoped to the process that asks and cannot; closing this one needs a
 			// credential naming the process rather than the session.
-			if refusal := sessionNotBound(r, logger, sessionID); refusal != "" {
-				writeJSONError(w, http.StatusForbidden, refusal, "session_id")
+			if refusal := sessionNotBound(r, logger, sessions, view, sessionID); refusal != nil {
+				refusal.write(w, "session_id")
 				return
 			}
 			ctx, cancel := context.WithTimeout(r.Context(), sendRequestBudget)
@@ -2504,8 +2504,8 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			writeJSONError(w, http.StatusBadRequest, "session_id is required", "session_id")
 			return
 		}
-		if refusal := sessionNotBound(r, logger, body.SessionID); refusal != "" {
-			writeJSONError(w, http.StatusForbidden, refusal, "session_id")
+		if refusal := sessionNotBound(r, logger, d.sessions, d.sessionView, body.SessionID); refusal != nil {
+			refusal.write(w, "session_id")
 			return
 		}
 		if body.Role == "" {
@@ -3729,8 +3729,8 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			writeJSONError(w, http.StatusBadRequest, "session_id is required", "session_id")
 			return
 		}
-		if refusal := sessionNotBound(r, logger, body.SessionID); refusal != "" {
-			writeJSONError(w, http.StatusForbidden, refusal, "session_id")
+		if refusal := sessionNotBound(r, logger, d.sessions, d.sessionView, body.SessionID); refusal != nil {
+			refusal.write(w, "session_id")
 			return
 		}
 		logger.Info("listener subscribe", slog.String("session_id", body.SessionID), slog.Any("topics", body.Topics), slog.Int("port", body.Port), slog.Bool("self_subscribed", body.SelfSubscribed), slog.String("dir", body.Dir), slog.String("plugin", body.Plugin), slog.String("plugin_version", body.PluginVersion))
@@ -4217,8 +4217,8 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 			writeJSONError(w, http.StatusBadRequest, "session_id is required", "session_id")
 			return
 		}
-		if refusal := sessionNotBound(r, logger, body.SessionID); refusal != "" {
-			writeJSONError(w, http.StatusForbidden, refusal, "session_id")
+		if refusal := sessionNotBound(r, logger, d.sessions, d.sessionView, body.SessionID); refusal != nil {
+			refusal.write(w, "session_id")
 			return
 		}
 		logger.Info("listener unsubscribe", slog.String("session_id", body.SessionID), slog.Any("topics", body.Topics))
@@ -4284,7 +4284,7 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 	// unsubscribe route's are. Both run on the context adminInterestsHandler bounds by
 	// sendRequestBudget, and a refollow that failed because NATS is reconnecting is that route's
 	// 503.
-	v1.Handle("/v1/interests/", adminInterestsHandler(d.registry, d.sessions, d.repositories, func(ctx context.Context, sessionID string) error {
+	v1.Handle("/v1/interests/", adminInterestsHandler(d.registry, d.sessions, d.sessionView, d.repositories, func(ctx context.Context, sessionID string) error {
 		recordFollowedTopics(ctx, d, sessionID, logger)
 		return d.consumers.refollow(ctx, d, sessionID)
 	}, logger))

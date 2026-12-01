@@ -52,6 +52,10 @@ const privateRigMachine = "test-machine"
 // privateRigSlackTeam is the Slack team every Slack event the rig signs names.
 const privateRigSlackTeam = "T0RIG"
 
+// privateRigSharedToken is the shared token (ENVOY_API_TOKEN) /v1 takes on a rig built with
+// bearers.
+const privateRigSharedToken = "private-rig-shared-token"
+
 // privateRigGrant is the grant the hub holds the listener's NATS user to.
 type privateRigGrant int
 
@@ -117,6 +121,11 @@ type privateRigOptions struct {
 	// listener's configuration, as main always opens one: a claim that names the session it
 	// replaces hands that session's messages over only on its record (handoverRefusal).
 	knownSessions bool
+	// bearers has /v1 take the shared token (privateRigSharedToken) and the projected
+	// service-account tokens of the rig's cluster issuer (privateRig.cluster) beside broker
+	// tokens, as a listener with ENVOY_API_TOKEN and the ENVOY_OIDC_* pair does, so /v1 is closed to
+	// a request that presents no credential (callOpen).
+	bearers bool
 }
 
 // privateRig is the listener of a test of closing and private projects: the relay rig's /v1
@@ -140,6 +149,8 @@ type privateRig struct {
 	v1Gate      *startingGate
 	webhookGate *startingGate
 	viewStarted bool
+	// cluster is the issuer of the platform identity tokens /v1 takes on a rig built with bearers.
+	cluster clusterIssuer
 }
 
 // newPrivateRig starts a hub whose listener user holds options.grant and whose own user, admin,
@@ -217,7 +228,12 @@ func newPrivateRig(t *testing.T, options privateRigOptions) *privateRig {
 		metrics.New().NewCounter(webhookBodyRefusedMetric, "test"), rig.view)
 	openWebhooks(rig.webhookGate, hooks, rig.harness.client, nil)
 	handler := http.NewServeMux()
-	v1 := v1API(listenerAPIAuth{brokers: listenerBrokerTokens(t, rig.broker), privateProjects: rig.view, logger: logger, route: rig.v1Gate.route}, rig.v1Gate)
+	auth := listenerAPIAuth{brokers: listenerBrokerTokens(t, rig.broker), privateProjects: rig.view, logger: logger, route: rig.v1Gate.route}
+	if options.bearers {
+		rig.cluster = newClusterIssuer(t)
+		auth.token, auth.verifier = privateRigSharedToken, rig.cluster.verifier
+	}
+	v1 := v1API(auth, rig.v1Gate)
 	handler.Handle("/v1", v1)
 	handler.Handle("/v1/", v1)
 	for _, hook := range hooks {
@@ -437,6 +453,12 @@ func (r *privateRig) deleteKey(t *testing.T, key string) uint64 {
 
 // token is session's access token listing projects, for person, or, with person "", for a service.
 func (r *privateRig) token(session, person string, projects ...string) string {
+	return r.tokenAs("access-token-of-"+session, session, person, projects...)
+}
+
+// tokenAs is token under the token string token, so one session holds tokens that list different
+// projects or name different persons.
+func (r *privateRig) tokenAs(token, session, person string, projects ...string) string {
 	answer := sessionAnswer(session, person, r.caller.JKT())
 	switch {
 	case person == "" && len(projects) > 0:
@@ -445,7 +467,6 @@ func (r *privateRig) token(session, person string, projects ...string) string {
 		answer = serviceAnswer(session, "example-service", r.caller.JKT())
 	}
 	answer.Projects = slices.Sorted(slices.Values(projects))
-	token := "access-token-of-" + session
 	r.broker.Says(token, answer)
 	return token
 }
@@ -475,6 +496,20 @@ func (r *privateRig) callOpen(t *testing.T, method, path, body string) *httptest
 	request := httptest.NewRequest(method, path, strings.NewReader(body))
 	request.Host = "127.0.0.1:9020"
 	request.Header.Set("Content-Type", "application/json")
+	recorder := httptest.NewRecorder()
+	r.handler.ServeHTTP(recorder, request)
+	return recorder
+}
+
+// callBearer sends a request that presents bearer as its Authorization: Bearer credential through
+// the listener's gates, credential and routes: the shared token or a platform identity token, on a
+// rig built with bearers, neither of which is a broker token.
+func (r *privateRig) callBearer(t *testing.T, method, bearer, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	request := httptest.NewRequest(method, path, strings.NewReader(body))
+	request.Host = "127.0.0.1:9020"
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer "+bearer)
 	recorder := httptest.NewRecorder()
 	r.handler.ServeHTTP(recorder, request)
 	return recorder

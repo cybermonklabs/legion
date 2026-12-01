@@ -129,6 +129,10 @@ const (
 	// (sendHandler): every listener refuses it, since such a token's every send is a message of
 	// its own project.
 	sendProjectNotHeld = "send_project_not_held"
+	// sessionTokenRequired is a request with no broker token that acts as a session whose
+	// registration lists a closing, private or unknown project (sessionNotBound): every listener
+	// refuses it, since only that session's own broker token acts as it.
+	sessionTokenRequired = "session_token_required"
 )
 
 // edgeRefusal is one answer an edge rule gives a request it refuses.

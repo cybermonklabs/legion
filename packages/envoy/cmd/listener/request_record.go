@@ -74,10 +74,12 @@ const (
 	outcomeLateFrameUnsettled requestOutcome = "forward_unsettled"
 	outcomeForwardKeyConflict requestOutcome = "forward_key_conflict"
 	// outcomeSenderRateLimited is a send or publish of an agent session whose count under the
-	// operator's sender limit was empty (sender_limit.go), answered 429 before the route read a
-	// session, resolved a role, reported a wake or stored anything, so no other record holds the
-	// message. It is not the 429 apiauth.go answers a broker token's check with, whose reason is
-	// rate_limited: this one is about how fast a session sends, not about its credential.
+	// operator's sender limit was empty (sender_limit.go), answered 429 before the route read the
+	// session it sends to, resolved a role, reported a wake or stored anything (a request with no
+	// broker token may have had the registration of the session it acts as read, sessionNotBound),
+	// so no other record holds the message. It is not the 429 apiauth.go answers a broker token's
+	// check with, whose reason is rate_limited: this one is about how fast a session sends, not
+	// about its credential.
 	outcomeSenderRateLimited requestOutcome = "sender_rate_limited"
 	// outcomeNotInProject is the publish route's of an edge listener: a topic that is no role
 	// subject of the token's projects, refused 403 topic_not_published (project_scope.go,

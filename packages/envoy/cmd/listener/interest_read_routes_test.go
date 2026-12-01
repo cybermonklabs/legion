@@ -108,7 +108,7 @@ func TestTheInterestReadRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *t
 		return get(sessionEntryHandler(state), "/v1/registry/"+id)
 	}
 	interests := func(id string) (*httptest.ResponseRecorder, time.Duration) {
-		return get(adminInterestsHandler(registry, sessions, nil, nil, logging.New("test")), "/v1/interests/"+id)
+		return get(adminInterestsHandler(registry, sessions, allPublicView, nil, nil, logging.New("test")), "/v1/interests/"+id)
 	}
 	wantTopics := func(t *testing.T, info listenerwire.SessionInfo, want []string) {
 		t.Helper()

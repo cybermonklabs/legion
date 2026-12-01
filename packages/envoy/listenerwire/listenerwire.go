@@ -171,7 +171,9 @@ const (
 // cover (ENVOY_EDGE_PROJECTS). Reason names the rule: token_not_admitted, topic_not_in_project,
 // repository_not_in_project, repositories_unknown, topic_not_published, role_not_in_project,
 // session_not_in_project, legion_registry_not_written or sender_not_session (a send or a publish
-// whose source is not agent or whose source_session is not the token's session). Refused is set
+// whose source is not agent or whose source_session is not the token's session). Every listener
+// also answers this body with session_token_required to a request with no broker token that acts
+// as a session whose registration lists a closing, private or unknown project. Refused is set
 // on a registration's 403 alone: every topic of the request the edge refused, each once, as the
 // request carried it and in its order, which a client drops before it registers the rest again;
 // nothing of such a registration is stored. Reason is repository_not_in_project when every
