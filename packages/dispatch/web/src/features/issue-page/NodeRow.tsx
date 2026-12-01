@@ -625,6 +625,7 @@ function toneOf(node: Pick<TreeNode, "statement" | "type">, author: AuthorKind):
     // question or the decision it reads, so it never reads as the person's decision itself (R9).
     case "reading":
       return "agent";
+    case "plan_role":
     case "plan_task":
       return "step";
     case "requirement":
