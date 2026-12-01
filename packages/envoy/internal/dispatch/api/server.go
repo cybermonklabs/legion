@@ -647,6 +647,13 @@ type server struct {
 	// just before the try's bound begins, so a test may block in it to hold the start of a lookup
 	// (TestAListenerThatAnswersNoLookupDelaysARoutedCommentByOneTimeoutAtMost does).
 	mentionLookupBound func(target string) time.Duration
+	// processLiveWindow overrides the live window the CI reconcile passes routes judge a pass's
+	// process by (ciPassLiveWindow); zero, which every server the deployment builds leaves it,
+	// means processes.LiveWindow. Only a test sets it (testServerOptions' processLiveWindow): a
+	// case that reads a pass as running gives it a window past any run, and a case that reads a
+	// killed process's pass a window shorter than that process's heartbeat's age. A test that
+	// wrote processes.LiveWindow instead would change the window under every test beside it.
+	processLiveWindow time.Duration
 	// rosters is how this process reads and refreshes the stored listener answer every process's
 	// issue reads judge routes against and agents lists list (issue_route_status.go). Only
 	// register gives it non-zero TTLs.
