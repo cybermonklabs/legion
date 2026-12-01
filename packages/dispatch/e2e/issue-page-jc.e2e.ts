@@ -239,17 +239,21 @@ async function pressAt(page: Page, at: Point, phone: boolean): Promise<void> {
 /** Brings `row`'s words to the middle of the screen, clear of what stays at its top and foot, and
  *  answers where a press `pressed.at` characters into its word `pressed.word` lands, once the
  *  page has stopped moving: on the row's words and on no link or control in them, at that very
- *  place of that word, which the row asserts first. `what` names the row in a failure. */
+ *  place of that word, which the row asserts first. `what` names the row in a failure. With
+ *  `placed`, the row stays where the case put it. */
 async function wordPoint(
   page: Page,
   row: Locator,
   pressed: { readonly at: number; readonly word: string },
-  what: string
+  what: string,
+  placed = false
 ): Promise<Point> {
-  await row
-    .locator("[data-node-words]")
-    .first()
-    .evaluate((words) => words.scrollIntoView({ block: "center" }));
+  if (!placed) {
+    await row
+      .locator("[data-node-words]")
+      .first()
+      .evaluate((words) => words.scrollIntoView({ block: "center" }));
+  }
   const point = await settledPoint(row, pressed);
   expect(point, `the ${what}'s words draw no word "${pressed.word}"`).not.toBeNull();
   const at = point ?? { x: 0, y: 0 };
@@ -1087,5 +1091,229 @@ test("a press on a row's code block or table keeps its editing through an act be
         .poll(() => caretInNode(page), { message: `Escape left the caret in the ${what}` })
         .toBe(false);
     }
+  });
+});
+
+/** One frame read from a press or Enter on a row until its editor holds the caret: how long after
+ *  the reading started, the top of the pressed word where the row draws it in sight (null where it
+ *  draws it nowhere), the tops of the row and of the row after it, the page's scroll offset, and
+ *  whether the caret stands in the row's block of its editor. */
+interface EditFrame {
+  readonly caret: boolean;
+  readonly next: number | null;
+  readonly row: number;
+  readonly scroll: number;
+  readonly t: number;
+  readonly word: number | null;
+}
+
+/** Reads every animation frame from `act` - a press or Enter on `row` - until the caret stands in
+ *  `pressed.block` of the row's editor, or for 5 s: the frame before the act, and each frame
+ *  after it to the first that holds the caret. A word drawn where nothing can see it - the
+ *  editor's text while what holds it is hidden - is drawn nowhere. Read in the page. */
+async function framesOfEdit(
+  page: Page,
+  row: Locator,
+  pressed: PressedWords,
+  act: () => Promise<void>
+): Promise<{ readonly before: EditFrame; readonly frames: readonly EditFrame[] }> {
+  await row.evaluate(
+    (element, { block, word }) => {
+      const next = [...document.querySelectorAll("[data-node-row]")].find(
+        (other) =>
+          !element.contains(other) &&
+          !other.contains(element) &&
+          (element.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+      );
+      const wordTop = (): number | null => {
+        const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+        for (let text = walker.nextNode(); text !== null; text = walker.nextNode()) {
+          const found = ` ${text.textContent ?? ""} `.indexOf(` ${word} `);
+          const parent = text.parentElement;
+          if (found < 0 || parent === null || getComputedStyle(parent).visibility !== "visible") {
+            continue;
+          }
+          const range = document.createRange();
+          range.setStart(text, found);
+          range.setEnd(text, found + word.length);
+          const box = range.getBoundingClientRect();
+          if (box.width > 0 && box.height > 0) return box.top;
+        }
+        return null;
+      };
+      const start = performance.now();
+      const read = () => {
+        const anchor = window.getSelection()?.anchorNode ?? null;
+        const editable = document.activeElement?.closest('[contenteditable="true"]') ?? null;
+        return {
+          caret:
+            editable !== null &&
+            element.contains(editable) &&
+            editable.querySelector(`[data-block-id="${block}"]`)?.contains(anchor) === true,
+          next: next === undefined ? null : next.getBoundingClientRect().top,
+          row: element.getBoundingClientRect().top,
+          scroll: document.scrollingElement?.scrollTop ?? 0,
+          t: Math.round(performance.now() - start),
+          word: wordTop(),
+        };
+      };
+      const frames = [read()];
+      Reflect.set(window, "editFrames", frames);
+      const step = () => {
+        const frame = read();
+        frames.push(frame);
+        if (!frame.caret && performance.now() - start < 5000) requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    },
+    { block: pressed.block, word: pressed.word }
+  );
+  const read = () =>
+    page.evaluate(() => {
+      const frames: unknown = Reflect.get(window, "editFrames");
+      return Array.isArray(frames) ? (frames as EditFrame[]) : [];
+    });
+  const before = (await read())[0];
+  if (before === undefined) throw new Error("no frame was read before the act");
+  await act();
+  await expect
+    .poll(async () => {
+      const last = (await read()).at(-1);
+      return last !== undefined && (last.caret || last.t >= 5000);
+    })
+    .toBe(true);
+  return { before, frames: (await read()).filter((frame) => frame.t > before.t) };
+}
+
+/** What moved in `frames` before the first that holds the caret, against `before`: each frame in
+ *  which the pressed words are drawn nowhere or off where they stood, the row or the row after it
+ *  moved, or the page scrolled, by more than 1 px. Empty where nothing moved and the editor put
+ *  the caret in. */
+function movedBeforeTheDraw(before: EditFrame, frames: readonly EditFrame[]): readonly string[] {
+  const drawn = frames.findIndex((frame) => frame.caret);
+  const moved: string[] =
+    drawn < 0 ? ["the editor put no caret in the row's block within 5 s"] : [];
+  const off = (now: number | null, then: number | null) =>
+    now === null || then === null ? now !== then : Math.abs(now - then) > 1;
+  for (const frame of frames.slice(0, drawn < 0 ? undefined : drawn)) {
+    const at = `${frame.t - before.t} ms after the act`;
+    if (frame.word === null) moved.push(`${at}: the pressed words are drawn nowhere`);
+    else if (off(frame.word, before.word)) {
+      moved.push(`${at}: the pressed words stand at ${frame.word} px, not ${before.word} px`);
+    }
+    if (off(frame.row, before.row)) moved.push(`${at}: the row moved to ${frame.row} px`);
+    if (off(frame.next, before.next)) {
+      moved.push(`${at}: the row after it moved from ${before.next} px to ${frame.next} px`);
+    }
+    if (off(frame.scroll, before.scroll)) {
+      moved.push(`${at}: the page scrolled from ${before.scroll} to ${frame.scroll}`);
+    }
+  }
+  return moved;
+}
+
+// R10: from a press on a row's words until its editor has drawn, the pressed words stay drawn
+// where they stand, and neither the row, nor the row after it, nor the page moves, in any frame;
+// after the draw, the caret's line stands at the height of the press. The editor a press opens
+// is mounted afresh for each press, and reads its document from the room before it draws (the
+// stage, `document-stage.tsx`), so every press has those frames. Read in each animation frame,
+// on six presses each in the Spec view and in the Conversation outline, at 1440 px with the mouse
+// and at 390 px with a finger. At 390 px, one press and one Enter are made on the outline row
+// whose top stands just under what stays at the top of the page, where a row that drew its words
+// nowhere for those frames let the page scroll by itself (the tester's finding).
+// SLOW(>=2s): an issue seeded with a spec, a plan and a comment, two loads of the page read once
+// each has gone quiet, fourteen presses and one Enter, each read in every frame and once the page
+// has stopped moving.
+test("a press keeps the pressed words and the page still until the editor draws, and the caret's line at the press @phone", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(300_000);
+  const phone = testInfo.project.name === "iphone";
+  await phase(browser, seedPresses, async (page, seeded) => {
+    await page.setViewportSize(phone ? PHONE : DESKTOP);
+    const press = async (row: Locator, what: string, placed = false) => {
+      const at = await wordPoint(page, row, PRESSED.statement, what, placed);
+      const scrolled = await settledScrollTop(page);
+      await page.evaluate(() => {
+        window.addEventListener("click", (event) => Reflect.set(window, "pressY", event.clientY), {
+          capture: true,
+          once: true,
+        });
+      });
+      const { before, frames } = await framesOfEdit(page, row, PRESSED.statement, () =>
+        pressAt(page, at, phone)
+      );
+      expect(movedBeforeTheDraw(before, frames), `a press on the ${what} moved`).toEqual([]);
+      const pressY = await page.evaluate(() => {
+        const heard: unknown = Reflect.get(window, "pressY");
+        return typeof heard === "number" ? heard : Number.NaN;
+      });
+      const line = await settledCaretLine(page);
+      const { bottom = 0, top = 0 } = line ?? {};
+      expect(
+        Math.abs((top + bottom) / 2 - pressY),
+        `a press on the ${what} heard at ${pressY} px leaves the caret's line from ${top} to ${bottom} px`
+      ).toBeLessThanOrEqual(1);
+      const moved = (await settledScrollTop(page)) - scrolled;
+      expect(
+        Math.abs(moved),
+        `a press on the ${what} moves the page ${moved} px`
+      ).toBeLessThanOrEqual(1);
+      await page.keyboard.press("Escape");
+      await expect
+        .poll(() => caretInNode(page), { message: `Escape left the caret in the ${what}` })
+        .toBe(false);
+    };
+    for (const [view, path] of [
+      ["Spec view", presetPath(seeded.key, "spec")],
+      ["outline", `/issues/${seeded.key}/conversation`],
+    ] as const) {
+      const load = watchApiRequests(page);
+      await gotoIssue(page, path);
+      await expectIssuePageDrawn(page);
+      await expectOpeningLanded(page);
+      await expectLoadSettled(load);
+      const row =
+        view === "Spec view"
+          ? page.locator(`[data-spec-statement][data-node-id="${seeded.pressed.statement}"]`)
+          : nodeRow(page, seeded.pressed.statement).first();
+      for (let count = 1; count <= 6; count++) {
+        await focusThePage(page);
+        await press(row, `statement in the ${view}, press ${count} of 6`);
+      }
+    }
+    if (!phone) return;
+    // The outline row's top just under what stays at the top of the page: the height the page
+    // keeps clear of it (`scroll-padding-top`) and 10 px more.
+    const row = nodeRow(page, seeded.pressed.statement).first();
+    const underHead = async () => {
+      await row.evaluate((element) => {
+        const stays = Number.parseFloat(
+          getComputedStyle(document.documentElement).scrollPaddingTop
+        );
+        window.scrollBy({ top: element.getBoundingClientRect().top - (stays + 10) });
+      });
+      await settledScrollTop(page);
+    };
+    await focusThePage(page);
+    await underHead();
+    await press(row, "outline row under the head", true);
+    await row.focus();
+    await expect(row, "the statement's row takes no focus").toBeFocused();
+    await underHead();
+    const scrolled = await settledScrollTop(page);
+    const { before, frames } = await framesOfEdit(page, row, PRESSED.statement, () =>
+      page.keyboard.press("Enter")
+    );
+    expect(
+      movedBeforeTheDraw(before, frames),
+      "Enter on the outline row under the head moved"
+    ).toEqual([]);
+    const moved = (await settledScrollTop(page)) - scrolled;
+    expect(
+      Math.abs(moved),
+      `Enter on the outline row under the head moves the page ${moved} px`
+    ).toBeLessThanOrEqual(1);
+    await page.keyboard.press("Escape");
   });
 });
