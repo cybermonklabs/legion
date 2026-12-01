@@ -57,21 +57,20 @@ func pushOf(t *testing.T, held, added map[string]string, edit func(t *testing.T,
 	return repo, base, head, destinationAt(t, fixture, repo, base+":refs/heads/main")
 }
 
-// A file is binary by its own content, a zero byte in its first 8000 bytes, unless its diff
-// attribute makes it text; -diff, binary and the rest of .gitattributes change nothing: a file
-// .gitattributes marks -diff or binary is read as text, the .gitattributes the pushed commit adds
-// itself included, where git's own diff would write "Binary files ... differ" for it and no line
-// of it would reach the rules. The files of a commit of one parent are read as blobs, which no
-// attribute touches. A file that holds a zero byte in its first 8000 bytes adds no line, and a
-// commit that adds a line to such a file adds none, although the zero byte is in no line it adds.
-// A diff attribute set on a file's path, or one that names a driver whose diff.<name>.binary the
-// repository's config sets to false, makes a file with a zero byte text, as git's own diff reads
-// it (gitattributes(5)); one whose diff.<name>.binary is true leaves it binary. Where that key has
-// no setting or is auto, git's fallback driver default decides for no attribute and for a driver
-// git does not define, so diff.default.binary false makes such a file text, and else it stays
-// binary. The guard does not tell a driver git defines from one it does not, so it reads a file
-// under a driver whose diff.<name>.binary is auto as text where diff.default.binary is false,
-// where git's diff reads it by its content: more than git.
+// A file is binary by its own content, a zero byte in its first 8000 bytes, and by git's own diff,
+// which then decides from its attributes and drivers (diff_filespec_is_binary); -diff, binary and
+// the rest of .gitattributes change nothing for a file with no zero byte: a file .gitattributes
+// marks -diff or binary is read as text, the .gitattributes the pushed commit adds itself
+// included, where git's own diff would write "Binary files ... differ" for it and no line of it
+// would reach the rules. The files of a commit of one parent are read as blobs, which no
+// attribute touches. A file that holds a zero byte in its first 8000 bytes adds no line where
+// git's diff calls it binary, and a commit that adds a line to such a file adds none, although
+// the zero byte is in no line it adds. Each row with a zero byte is read where main's patch of
+// the same commit shows its line, and passes where that patch shows "Binary files ... differ":
+// the diff attribute set, a driver whose diff.<name>.binary is false, and git's fallback driver
+// default with diff.default.binary false, for no attribute or a driver no diff.<name> key
+// defines, make it text; a driver the config defines (diff.<name>.binary true or auto, or any
+// other key of it), a built-in driver, and -diff leave it binary.
 func TestAFileIsBinaryByItsOwnContentAlone(t *testing.T) {
 	const named = "the runner answers at " + leakguardtest.RulesHost + "\n"
 	refused := []string{"notes.lock: " + leakguardtest.RulesHostClass}
@@ -171,7 +170,21 @@ func TestAFileIsBinaryByItsOwnContentAlone(t *testing.T) {
 			name:   "a file whose first zero byte is at 300, whose path .gitattributes names a diff driver on whose diff.foo.binary is auto, where diff.default.binary is false",
 			added:  map[string]string{".gitattributes": "notes.lock diff=foo\n", "notes.lock": named + strings.Repeat("a", 300-len(named)) + "\x00\n"},
 			config: map[string]string{"diff.foo.binary": "auto", "diff.default.binary": "false"},
-			want:   refused,
+		},
+		{
+			name:   "a file whose first zero byte is at 300, whose path .gitattributes names a diff driver on with only a funcname key, where diff.default.binary is false",
+			added:  map[string]string{".gitattributes": "notes.lock diff=foo\n", "notes.lock": named + strings.Repeat("a", 300-len(named)) + "\x00\n"},
+			config: map[string]string{"diff.foo.funcname": "^x", "diff.default.binary": "false"},
+		},
+		{
+			name:   "a file whose first zero byte is at 300, whose path .gitattributes names the built-in driver python on, where diff.default.binary is false",
+			added:  map[string]string{".gitattributes": "notes.lock diff=python\n", "notes.lock": named + strings.Repeat("a", 300-len(named)) + "\x00\n"},
+			config: map[string]string{"diff.default.binary": "false"},
+		},
+		{
+			name:   "a file whose first zero byte is at 300, which .gitattributes marks -diff, where diff.unset.binary is false",
+			added:  map[string]string{".gitattributes": "notes.lock -diff\n", "notes.lock": named + strings.Repeat("a", 300-len(named)) + "\x00\n"},
+			config: map[string]string{"diff.unset.binary": "false"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
