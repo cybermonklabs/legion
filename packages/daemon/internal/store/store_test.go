@@ -1133,8 +1133,12 @@ var thisRelease = map[int]bool{
 	20261117023932: true, 20261117034837: true, 20261117064152: true, 20261119003157: true,
 	20261119203047: true, 20261122154643: true, 20261123212127: true, 20261124022547: true,
 	20261124033010: true, 20261125171320: true, 20261126110259: true, 20261126163320: true, 20261126164240: true,
-	20261127174946: true, 20261128211638: true,
+	20261127174946: true, 20261128145833: true, 20261128211638: true,
 	20261129041016: true,
+	// The observed step role (20261130141611) fills issues.observed_step_role from 20261117034837's
+	// plan_tasks and plan_steps: applied as main's, before those tables exist, it fails on the
+	// missing table.
+	20261130141611: true,
 }
 
 const idleRelease = 20261101222956

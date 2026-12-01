@@ -338,6 +338,7 @@ func TestEventWaitListed(t *testing.T) {
 		{"E14 a child architect's first start waits for the child's branch", eventWaitBranch},
 		{"E15 a start waits for its tree's next epoch", eventWaitEpoch},
 		{"E15b a start after its tree's cleanup confirmed waits for the next epoch", eventWaitEpochAfterTheCleanup},
+		{"E15c a suspended claim's resume that meets its tree's reserved cleanup waits for the next epoch", eventWaitEpochAtTheResume},
 		{"E16 a retirement waits for the task on its way to the agent", eventWaitTaskSending},
 		{"E17 a start waits for the operator's hold to lift", eventWaitRuleHold},
 		{"E17b a start whose claim the operator holds by the time it records the start waits for the hold to lift", eventWaitRuleHoldAtTheStart},
@@ -585,10 +586,18 @@ type reservedTreeRig struct {
 	promote func()
 }
 
-func newReservedTreeRig(t *testing.T) *reservedTreeRig {
+func newReservedTreeRig(t *testing.T) *reservedTreeRig { return reserveTree(t, nil) }
+
+// reserveTree is newReservedTreeRig, with before, where set, run on the lingering root before its
+// tree's cleanup is reserved: a claim it makes there was admitted before the reservation, so its
+// next admission (supervise's revive, record.Store.AdmitClaim) is the one that meets it.
+func reserveTree(t *testing.T, before func(h *eventWaitHarness, root record.Issue)) *reservedTreeRig {
 	t.Helper()
 	h := newEventWaitHarness(t, "LEGION-208")
 	root := h.lingering("LEGION-208")
+	if before != nil {
+		before(h, root)
+	}
 	lifecycle, reserved, err := h.trees.ReserveWorkflowTreeCleanup(h.ctx, "legion", root.Key, root.Generation)
 	if err != nil || !reserved {
 		t.Fatalf("reserve the cleanup of the lingering tree = %t, %v; want it reserved", reserved, err)
@@ -666,6 +675,31 @@ func eventWaitEpochAfterTheCleanup(t *testing.T) {
 
 	start.waitsOnToTheCap(record.WaitForEpoch(r.root.Key))
 	start.dueAtItsEvent(r.promote)
+	r.opened(t)
+}
+
+// E15c: a start of a claim that was admitted before its tree's cleanup was reserved, and that the
+// daemon suspended, resumes it (supervise.RequestRuleResume), whose admission meets the reserved
+// cleanup (treelifecycle.ErrCleanupReserved). The start executor folds that refusal into its
+// answer to the start (outbox's supervise, brought), and the answer is the same wait for the tree's
+// next epoch (claimWait) as E15's, not the plain backoff: the tree's close retires the claim, which
+// the cleanup's confirmation waits for, and the promotion of the re-admitted root makes it due.
+func eventWaitEpochAtTheResume(t *testing.T) {
+	var architect claim.Token
+	var machine *supervise.Machine
+	r := reserveTree(t, func(h *eventWaitHarness, root record.Issue) {
+		architect, machine = h.suspended(root.Key, claim.RoleArchitect, supervise.SuspendedByDaemon)
+	})
+	start := r.start()
+
+	start.waitsOnToTheCap(record.WaitForEpoch(r.root.Key))
+	start.dueAtItsEvent(func() {
+		if err := machine.Handle(r.h.ctx, supervise.RequestTreeClose{Claim: architect}); err != nil {
+			t.Fatalf("the tree's close of %s: %v", architect, err)
+		}
+		r.confirm()
+		r.promote()
+	})
 	r.opened(t)
 }
 
