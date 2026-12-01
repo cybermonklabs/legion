@@ -386,8 +386,11 @@ func (w *workflowRuntime) reviewHead(ctx context.Context, issue string) (string,
 
 func (w *workflowRuntime) reviewCommits(ctx context.Context, issue string) (head, base string, err error) {
 	pr, err := w.recordedReviewPR(ctx, issue)
-	if err != nil || pr == nil {
+	if err != nil {
 		return "", "", err
+	}
+	if pr == nil {
+		return "", "", fmt.Errorf("no pull request is recorded for %s", issue)
 	}
 	base, err = w.readReviewBase(ctx, *pr)
 	return pr.HeadSHA, base, err

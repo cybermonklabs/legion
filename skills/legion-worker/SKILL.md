@@ -14,19 +14,17 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
    Read no list for your work, even one naming you.
    A record beats your memory.
 
-2. Commit only your phase's paths: `jj -R "$LEGION_WORKSPACE" split -m "<message>" <paths…>`.
+2. Outside review, commit only your phase's paths: `jj -R "$LEGION_WORKSPACE" split -m "<message>" <paths…>`.
+   Before handoff, run `jj -R "$LEGION_WORKSPACE" status` and remove or restore only your unneeded copies.
 
-3. Before you write the handoff, run `jj -R "$LEGION_WORKSPACE" status` and remove or restore every file you copied in that is not your phase's work:
-   another role that commits next sets aside whatever the working copy holds.
+3. For review evidence, use `legion review-read file <path>` and `legion review-read diff`.
+   Use the working copy only for context; do not run `jj status`, commit, or clean it.
+   If a read fails, report why to the architect and end without a verdict.
 
-4. In review, use `legion review-read file <path>` and `legion review-read diff` for evidence from the recorded head.
-   The issue workspace provides context only.
-   If a verified read fails, report the refusal to the architect and end the round without a verdict.
-   Other roles share the working copy.
-   Run their checks from a copy of the head unless a check needs the workspace itself.
-   Before recording a result, those roles run `git diff --quiet <head> -- <files the check reads>`.
-   A script that fails in the workspace is a finding only when it fails again with `sha256sum <script>` unchanged before and after.
-   A run whose output you did not capture can be neither confirmed nor cleared.
+4. Outside review, check a copy of the head unless the check needs the workspace.
+   Before recording a result, run `git diff --quiet <head> -- <files the check reads>`.
+   Report a script failure only if it repeats with `sha256sum <script>` unchanged.
+   Keep the output, or report the result as unverified.
 
 5. A codebase-wide rename or deletion leaves historical records (transcripts, test snapshots, changelog entries) unchanged.
 

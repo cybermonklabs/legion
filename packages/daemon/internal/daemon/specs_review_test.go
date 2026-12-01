@@ -146,15 +146,17 @@ func TestHostReviewerPreparesObjectsInTheExistingWorkspace(t *testing.T) {
 	}
 }
 
-// A reviewer's head is the head of its issue's pull request as the store records it at the
-// launch (record.PullRequest's HeadSHA), and none for an issue the store records no pull request
-// of, whose reviewer stands on the branch its shared clone records.
+// Delivery can read an empty head before an issue has a pull request.
+// A repository reviewer cannot launch without that record.
 func TestAReviewersHeadIsThePullRequestHeadTheStoreRecords(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	w := readRuntime(pool, "", quietLogger())
 	if head, err := w.reviewHead(context.Background(), "CAPTURE-1"); err != nil || head != "" {
 		t.Fatalf("the head of an issue with no pull request recorded = %q, %v; want none", head, err)
+	}
+	if head, base, err := w.reviewCommits(t.Context(), "CAPTURE-1"); err == nil || head != "" || base != "" {
+		t.Fatalf("review launch without a pull request = %q..%q, %v; want refusal", base, head, err)
 	}
 	seedCapture(t, pool, phase.Reviewing, "in_progress")
 	if head, err := w.reviewHead(context.Background(), "CAPTURE-1"); err != nil || head != "code" {
