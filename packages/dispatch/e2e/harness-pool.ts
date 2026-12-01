@@ -322,7 +322,12 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
         ? stackBus({ dir: runDir, env })
         : undefined;
     const startStack = async (index: number): Promise<void> => {
-      const logDir = count === 1 ? undefined : join(runDir, `worker-${index}`, "log");
+      // One stack's processes write to this process's stderr, or under DISPATCH_E2E_LOG_DIR where
+      // the run names one (packages/dispatch/README.md); each of more stacks under the run's own.
+      const logDir =
+        count === 1
+          ? (env.DISPATCH_E2E_LOG_DIR ?? "") || undefined
+          : join(runDir, `worker-${index}`, "log");
       const database =
         postgres === undefined ? undefined : await postgres.start(index, stopping.signal);
       // Everything from here on runs with a server of this stack's own up, so each of them - the

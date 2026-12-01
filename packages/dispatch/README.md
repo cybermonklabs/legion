@@ -105,6 +105,14 @@ publisher on for a driver that proves what a delivery writes. It is the rig's
 own variable because a shell's `NATS_URLS` is the Envoy listener's, and a server
 that took it would publish test notifications where real sessions receive them.
 
+A one-stack run writes its servers' output to its own stderr. With
+`DISPATCH_E2E_LOG_DIR` set, it writes each process's output under that
+directory as `<id>.log` instead (`dispatch.log`, or `dispatch-a.log` and
+`dispatch-b.log` in two-process mode), which the `@corpus` cases read their
+servers' lines from (`e2e/backlink-count-pages.e2e.ts`,
+`e2e/backlink-count.multiprocess.e2e.ts`). A run of more stacks keeps each
+stack's logs under the run's own directory.
+
 `DATABASE_URL` is a one-stack run's input unless it names a Postgres of its own
 (stacks, below), and must name an isolated
 loopback database: `e2e/seed.ts` empties it before every row and never selects a shared
