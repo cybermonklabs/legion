@@ -9,8 +9,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -86,20 +88,30 @@ var readEventPage = `
 // markVersionedDocuments marks owed a block index, with this build's own mark of its marking rule
 // $2 (refs.BlockIndexMarkingRule, the rule the Service carries), every document of $1, the
 // documents the events after the cursor name (readEventPage), that holds no such mark of $2 or a
-// higher rule yet and whose blocks this build's store last stated at a version other than the one
-// the document stands at, and answers how many it marked.
+// higher rule yet and that this build's pass at the version it stands at would state more of:
+// whose blocks this build's store last stated at a version other than the one the document stands
+// at, or whose blocks at that version lack typed facts this build's pass states
+// (typedFactsOwed). It answers how many it marked.
 //
-// A document is marked where store_version, the version whose blocks this build's index pass last
+// A document is marked where store_version, the version whose blocks a build's index pass last
 // stated in the store (refs' BlockIndexing.queueStand, its one writer), is not the document's
-// version, a null on either side included. The release before this one moves version and never
+// version, a null on either side included. A build before the node store moves version and never
 // store_version, so a document it indexed after this build's store stated it is marked, and so is
 // one it created, whose store_version is null, and one whose version a write owes an index still
 // (null): whatever that version drops, moves or rewords, which may leave no row naming no node,
-// this build's pass over it states. A document this build wrote and indexed stands at the
-// store_version that pass wrote, and is not marked again.
+// this build's pass over it states.
+//
+// A build of the node store without the typed-node pass moves store_version as this build's pass
+// does, so a version it writes and indexes stands at its store_version. Such a build accepts a
+// decision, a reading or an ask's shaped in a document that already holds one (pmdoc's
+// refuseUncreatable) and states none of the typed facts this build's pass states of it, so a
+// document is also marked where its blocks at the version the store stands at lack one of them
+// (typedFactsOwed). Under the mark, this build's pass at that same version wins the fence (refs'
+// queueStand) and states them. A document this build wrote and indexed holds every fact
+// typedFactsOwed reads, and its store stands at its version, so it is not marked again.
 //
 // The mark is the one the backfill sets (graphcensus's markStaleBatch) and oweDocumentIndex keeps:
-// store_owed_at, which the release before this one neither reads nor clears, with the rule that
+// store_owed_at, which a build before the node store neither reads nor clears, with the rule that
 // set it in store_owed_rule. A mark of a lower rule is read as no mark, in the selection and in
 // the update alike, so the statement raises it to $2 and keeps its time: the pass of rule $2 owes
 // the document what its rule owes, and a pass of the lower rule would clear a mark of its own
@@ -110,14 +122,16 @@ var readEventPage = `
 // re-locks them, which is the order graphcensus's lockBlockDocuments takes several of them in: a
 // writer holding several such rows and this statement can never each hold one the other waits
 // for. It decides on the rows as it locks them, in the write phase, so a row a version's index
-// stated meanwhile is not marked. Its selection and its update read one condition of no mark
-// (refs.OwedMarkAbsent).
+// stated meanwhile is not marked. It reads the typed facts in its own snapshot and locks none of
+// their rows: a mark that a pass of this build committing meanwhile made needless costs one more
+// pass at that version, which clears it. Its selection and its update read one condition of no
+// mark (refs.OwedMarkAbsent).
 var markVersionedDocuments = `
 	with held as (
 		select b.artifact_id from document_block_versions b
 		where b.artifact_id = any($1::uuid[])
 		  and ` + refs.OwedMarkAbsent("b", "$2::integer") + `
-		  and not coalesce(b.store_version = b.version, false)
+		  and (not coalesce(b.store_version = b.version, false) or ` + typedFactsOwed("b") + `)
 		order by b.artifact_id
 		for no key update of b
 	),
@@ -129,27 +143,99 @@ var markVersionedDocuments = `
 	)
 	select count(*) from marked`
 
+// typedFactsOwed is the condition under which the document whose document_block_versions row is
+// row holds a block whose typed facts this build's pass over the version would state and the store
+// does not hold, read off the document's rows as they stand: its document_blocks rows, which are
+// the blocks of the version the store stands at, the nodes and tuples they name, its block_refs
+// rows and its asks rows. A build without the typed-node pass leaves each of these, and this
+// build's pass over the version clears each, so a document is not marked again for one once that
+// pass has run:
+//
+//   - A decision block whose node's supertag is not decision: that build writes every block's
+//     node with the supertag block (TypedFacts.supertag).
+//   - A decision block whose node's newest decided_by tuple is a retraction: that build's index of
+//     a version deletes every block_refs row its pairs lack, a decision's decided_by and from_ask
+//     among them, and retracts each one's tuple, while the decision's node keeps its supertag
+//     where its text did not move. This build's pass names the author the newest decided_by
+//     names, whether or not it asserts (TypedFacts.readHeld), and states it again, with the
+//     from_ask its block holds.
+//   - A reading block whose node's supertag is not reading, standing in a decision or in an ask
+//     block whose own asks row holds an answer (asks.NodeStateOf). A reading in an ask no person
+//     has answered is a node of the supertag block in this build too (TypedFacts.supertags, docs'
+//     flagReadingsWithoutAnswers), so it is no debt.
+//   - A reading in such an answered ask whose asks row names the ask's node, and whose current
+//     part_of runs to the ask block's node: this build places it under the ask's node
+//     (TypedFacts.askParents, refs' planBlockParents), and that build under the block holding it.
+//   - An ask block's shaped whose block_refs row names the block's own node while the block's asks
+//     row names the ask's node: this build hangs that tie on the ask's node (TypedFacts.pairs) and
+//     its pass moves the row and the tuple there (refs' BlockIndexing.rehome).
+//
+// A decided_by or an authored_by that is missing is no debt alone: a decision or a reading
+// several writers introduced takes no author from this build either (docs' blockAuthors), so such
+// a document would be marked again at every event that names it. An ask block no asks row of its
+// own document holds, such as a copy of another document's ask, and an ask whose row stands
+// resolved, as a settlement's retraction leaves it, are read as holding no answer: this build's
+// pass may read such an ask otherwise (docs' readingAnswers), and a reading in it is left as it
+// stands rather than marked for a pass that may change nothing.
+func typedFactsOwed(row string) string {
+	answered := `k.block_artifact_id = d.artifact_id and k.block_id = p.block_id and k.state <> '` + asks.StateResolved +
+		`' and ` + asks.NodeStateOf("k") + ` = '` + asks.StateAnswered + `'`
+	underTheAskBlock := graphstore.CurrentTupleRead(`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id`, `t.asserted`,
+		`t.from_kind = d.node_kind and t.from_id = d.node_address and t.kind = '`+graphstore.TuplePartOf+
+			`' and t.to_kind = p.node_kind and t.to_id = p.node_address`)
+	return `(exists (
+			select 1 from document_blocks d
+			join graph_nodes n on n.kind = d.node_kind and n.id = d.node_address
+			left join document_blocks p on p.artifact_id = d.artifact_id and p.block_id = d.parent_block_id
+			where d.artifact_id = ` + row + `.artifact_id and d.type in ('decision', 'reading')
+			  and d.node_kind = '` + refs.BlockNodeKind + `'
+			  and (d.type = 'decision' and (n.supertag <> '` + refs.DecisionSupertag + `'
+			         or (select t.asserted from graph_tuples t
+			             where t.from_kind = d.node_kind and t.from_id = d.node_address and t.kind = '` + graphstore.TupleDecidedBy + `'
+			             order by t.seq desc limit 1) is false)
+			    or d.type = 'reading' and (
+			         p.type = 'decision' and n.supertag <> '` + refs.ReadingSupertag + `'
+			         or p.type = 'ask' and exists (
+			              select 1 from asks k where ` + answered + `
+			                and (n.supertag <> '` + refs.ReadingSupertag + `'
+			                     or k.node_kind is not null and k.node_address is not null
+			                        and exists (select 1 from (` + underTheAskBlock + `) c where c.asserted)))))
+		)
+		or exists (
+			select 1 from block_refs r
+			join document_blocks a on a.artifact_id = r.artifact_id and a.block_id = r.block_id and a.type = 'ask'
+			where r.artifact_id = ` + row + `.artifact_id and r.kind = '` + refs.TupleShaped + `'
+			  and r.node_kind = '` + refs.BlockNodeKind + `' and r.node_address = a.node_address
+			  and exists (
+			      select 1 from asks k
+			      where k.block_artifact_id = r.artifact_id and k.block_id = r.block_id
+			        and k.node_kind is not null and k.node_address is not null)
+		))`
+}
+
 // readEventsAfterCursor is the first step of every block-index tick: it reads the events after its
 // build's cursor, marks owed a block index, with this build's own mark, every document they name
-// that this build's store has not stated at its version (markVersionedDocuments), gives every
-// comment they name whose row names no node its node and its tuples (refs.CommentWrite), records
-// in the cursor's row whether this build owes the object pass, and counts in tick what it read,
-// marked and wrote, and whether another build serves.
+// that this build's store has not stated at its version, or whose blocks at that version lack typed
+// facts this build's pass states (markVersionedDocuments), gives every comment they name whose row
+// names no node its node and its tuples (refs.CommentWrite), records in the cursor's row whether
+// this build owes the object pass, and counts in tick what it read, marked and wrote, and whether
+// another build serves.
 //
-// The release before this one indexes a version it writes, and a document it creates, the spec of
-// an issue it creates included, with no node, writes a comment's row with no node, states nothing
-// in the node and tuple store, and neither reads nor sets store_owed_at. A document whose mark this
-// build's drain has cleared and which that release then edits, one it creates after the drain,
-// and a comment it writes after the backfill therefore hold no mark, and nothing would bring this
-// build to them to name their rows' nodes and state what they project. So every tick reads the
-// events after its build's cursor, whether or not another build serves: which build's ticks come
-// first in each period of the shared block-index lease (BlockIndexLease), and so whether this
-// build ticks while that release serves at all, decides nothing, and no roll, rollback or roll
-// forward, with two builds serving at once or none of this code serving for a while, leaves a
-// write of that release unread. tick.AnotherBuild says whether a live server process of another
-// build serves (processes.Live: a process whose Commit is not this build's own); the tick reports
-// it, and the `dispatch: block index` line prints it. It decides nothing of which events the tick
-// reads; it makes the tick owe the object pass, as below.
+// A build before the node store indexes a version it writes, and a document it creates, the spec
+// of an issue it creates included, with no node, writes a comment's row with no node, states
+// nothing in the node and tuple store, and neither reads nor sets store_owed_at; a build of the
+// node store without the typed-node pass states a version's blocks with none of their typed facts
+// and moves store_version all the same. A document whose mark this build's drain has cleared and
+// which such a build then edits, one it creates after the drain, and a comment it writes after the
+// backfill therefore hold no mark, and nothing would bring this build to them to state what they
+// project. So every tick reads the events after its build's cursor, whether or not another build
+// serves: which build's ticks come first in each period of the shared block-index lease
+// (BlockIndexLease), and so whether this build ticks while such a build serves at all, decides
+// nothing, and no roll, rollback or roll forward, with two builds serving at once or none of this
+// code serving for a while, leaves a write of such a build unread. tick.AnotherBuild says whether
+// a live server process of another build serves (processes.Live: a process whose Commit is not
+// this build's own); the tick reports it, and the `dispatch: block index` line prints it. It
+// decides nothing of which events the tick reads; it makes the tick owe the object pass, as below.
 //
 // The cursor is this build's row of block_index_event_cursors (migration 20261118115645), which
 // records the marking rule the build applies (marking_rule, migration 20261120122600;

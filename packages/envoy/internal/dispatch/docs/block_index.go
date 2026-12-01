@@ -256,8 +256,9 @@ type owedDocument struct {
 type liveAheadDocuments map[string]owedDocument
 
 // ReconcileBlockIndex runs one tick: first the read of the events after its build's cursor, which
-// marks owed every document they name that this build's store has not stated at its version and
-// gives every comment they name whose row names no node its node (readEventsAfterCursor), then,
+// marks owed every document they name that this build's store has not stated at its version, or
+// whose blocks at that version lack typed facts this build's pass states, and gives every comment
+// they name whose row names no node its node (readEventsAfterCursor), then,
 // while this build owes it, the object pass: the nodes of the issues, documents, asks and messages
 // whose rows another build wrote with none, and the gone statement of each document node another
 // build left behind no row (writeObjectNodesAnotherBuildWrote), which reads those four tables whole
@@ -866,11 +867,13 @@ func (liveAhead liveAheadDocuments) forgetUnlisted(after string, owed []owedDocu
 // (document_block_versions_store_owed, migration 20261116221539), which the backfill sets and every
 // debt this build owes beside the null version (oweDocumentIndex, refs.RebuildAll), and which each
 // tick sets on a document an event after its build's cursor names whose blocks this build's store
-// has not stated at its version (readEventsAfterCursor).
-// The second is the one the release before this one cannot clear: it neither reads nor writes that
-// column, so a document it indexes after either was set stays listed here until a pass of this
-// release states its blocks and clears the mark (refs.IndexBlocks). A document holding both is
-// listed by the first alone.
+// has not stated at its version, or whose blocks at that version lack typed facts this build's
+// pass states (readEventsAfterCursor, markVersionedDocuments).
+// The second is the one a build before the node store cannot clear: it neither reads nor writes
+// that column, so a document it indexes after either was set stays listed here until a pass of
+// this build states its blocks and clears the mark (refs.IndexBlocks). A build of a lower marking
+// rule clears it only where the mark is of its own rule or a lower one (refs' queueStand). A
+// document holding both is listed by the first alone.
 //
 // The second arm lists a mark by the marking rule that set it (store_owed_rule,
 // refs.OwedMarkListed): a mark of this build's rule or a lower one as owed, and a mark of a higher

@@ -75,7 +75,8 @@ func (s blockStand) indexedAt(version, rule int) blockStand {
 // of them writes a revision: docs' oweDocumentIndex, the re-index of a scope that calls it (docs'
 // reindexScope) and RebuildAll set version to null beside this build's mark, store_owed_at with
 // its rule in store_owed_rule; and the tick's marking of the documents its events name (docs'
-// markVersionedDocuments) sets that mark alone, on a row whose store_version is not its version.
+// markVersionedDocuments) sets that mark alone, on a row whose store_version is not its version
+// or whose blocks at that version lack typed facts this build's pass states.
 // So the plan may decide the fence on this read (PlanBlocks): a null version admits every pass,
 // and a mark bears only on a pass at the version the row already stands at (admits). The fence's
 // statement decides even that against the row as it stands when it runs (queueStand), so a pass
@@ -117,19 +118,20 @@ func readBlockStand(ctx context.Context, q Queryer, artifactID string) (blockSta
 // every pass a writer runs today, and the four writers that take none write nothing that turns
 // it (readBlockStand), so the error is for a writer between the two that ever does.
 //
-// The row also carries two columns no other release names (migration 20261116221539), which the
-// winning pass writes beside version: store_version, the version whose blocks the store now
-// states, which it sets to this version; and store_owed_at, this build's own mark that the
-// document is owed such a pass, which it clears where the mark's rule (store_owed_rule, migration
-// 20261120122600) is the pass's own or a lower one, since this pass states every block's node,
-// part_of and parent_block_id (PlanBlocks, planBlockParents). The backfill sets that mark, and so
-// does every place this build leaves a version's blocks to a later pass, beside the null version
-// every release reads (docs' oweDocumentIndex, refs.RebuildAll). A pass at the version the row
-// already stands at wins only where the document holds that mark: the release before this one
-// may have indexed that version since and stated nothing in the store, so this pass is the one
-// that states its blocks there. That is the re-index the reconciliation owes a marked document
-// (docs' owedDocuments), and the first pass at that version that clears the mark makes a second
-// one lose as before.
+// The row also carries two columns a build before the node store does not name (migration
+// 20261116221539), which the winning pass writes beside version: store_version, the version whose
+// blocks the store now states, which it sets to this version; and store_owed_at, this build's own
+// mark that the document is owed such a pass, which it clears where the mark's rule
+// (store_owed_rule, migration 20261120122600) is the pass's own or a lower one, since this pass
+// states every block's node, part_of and parent_block_id (PlanBlocks, planBlockParents). The
+// backfill sets that mark, and so does every place this build leaves a version's blocks to a later
+// pass, beside the null version every release reads (docs' oweDocumentIndex, refs.RebuildAll). A
+// pass at the version the row already stands at wins only where the document holds that mark: a
+// build before the node store may have indexed that version since and stated nothing in the
+// store, and a build without the typed-node pass may have stated it with none of the typed facts
+// this pass states (docs' markVersionedDocuments), so this pass is the one that states its blocks
+// there. That is the re-index the reconciliation owes a marked document (docs' owedDocuments), and
+// the first pass at that version that clears the mark makes a second one lose as before.
 //
 // A mark of a higher marking rule than the pass's (BlockIndexMarkingRule) is that rule's to drain:
 // a build of that rule owes the document more than this pass states. At the version the row
@@ -209,10 +211,12 @@ var RevisionFenceStatement = `
 // starts reading the event log where a build or a backfill of its own rule left off and never
 // where one of another rule did, since that build marked what its own rule owes and not what this
 // one owes, and a pass of one rule clears no mark of a higher rule. Rule 1 is the first rule this
-// code ships, so a build of rule 1 already honours the marks of every later rule. It is declared
+// code shipped, so a build of rule 1 already honours the marks of every later rule. Rule 2 adds
+// the tick's marking of a version whose blocks lack the typed facts this build's pass states
+// (docs' markVersionedDocuments), which a build of rule 1 writes and never marks. It is declared
 // here, where docs and graphcensus both read it: docs' own tests import graphcensus, so graphcensus
 // cannot import docs.
-const BlockIndexMarkingRule = 1
+const BlockIndexMarkingRule = 2
 
 // OwedMarkListed is the condition under which a pass of the marking rule rule, a SQL expression,
 // lists as owed the document whose document_block_versions row row holds a mark of this build's

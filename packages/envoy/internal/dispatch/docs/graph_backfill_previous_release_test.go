@@ -393,8 +393,14 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 // walks a seed with the word and without it, under both plan-cache modes, and holds the two to the
 // same rows). The documents a pass of rule 1 marks are the same, so a build of either text beside
 // the other reads rule 1's cursors, horizons and marks as its own rightly.
+//
+// Rule 2 marks more documents than rule 1: the tick's marking (markVersionedDocuments) also marks
+// a document whose blocks at the version its store stands at lack typed facts this build's pass
+// states (typedFactsOwed), which a build without the typed-node pass, of rule 1, writes and never
+// marks.
 var markingStatementDigests = map[int]string{
 	1: "c5a0294efa51da0e1fa6da286c3ec33c8020b2a7e807acd39bdb064022f72af3",
+	2: "2a848967df723b4b6e3998669a7251c4341394ef9c7c1badc6ac74ba03f7b06f",
 }
 
 // The marking rule is held to the statements whose results decide which documents a build marks
