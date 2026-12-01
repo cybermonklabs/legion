@@ -44,6 +44,46 @@ func jjHistory(t *testing.T, colocate bool) history {
 	return history{dir: root, base: base, head: head, upstream: upstream}
 }
 
+// dirRenameHistory is a jj workspace whose target U renames old/ to new/ while the branch H adds
+// old/c.txt, as jjHistory stands. With content, both sides also edit line 2 of f.txt.
+func dirRenameHistory(t *testing.T, colocate, content bool) history {
+	t.Helper()
+	dir := t.TempDir()
+	mode := "--no-colocate"
+	if colocate {
+		mode = "--colocate"
+	}
+	testrepo.JJ(t, dir, "git", "init", mode, ".")
+	id := func() string { return testrepo.JJ(t, dir, "log", "--no-graph", "-r", "@", "-T", "commit_id") }
+	testrepo.Write(t, dir, map[string]string{"f.txt": "l1\nl2\nl3\n", "old/a.txt": "a\n", "old/b.txt": "b\n"})
+	testrepo.JJ(t, dir, "describe", "-m", "base")
+	base := id()
+	testrepo.JJ(t, dir, "new")
+	testrepo.Write(t, dir, map[string]string{"new/a.txt": "a\n", "new/b.txt": "b\n"})
+	if err := os.RemoveAll(filepath.Join(dir, "old")); err != nil {
+		t.Fatal(err)
+	}
+	if content {
+		testrepo.Write(t, dir, map[string]string{"f.txt": "l1\nU\nl3\n"})
+	}
+	testrepo.JJ(t, dir, "describe", "-m", "the target renames old/ to new/")
+	upstream := id()
+	testrepo.JJ(t, dir, "bookmark", "create", "main", "-r", "@")
+	testrepo.JJ(t, dir, "new", base)
+	testrepo.Write(t, dir, map[string]string{"old/c.txt": "c by the branch\n"})
+	if content {
+		testrepo.Write(t, dir, map[string]string{"f.txt": "l1\nH\nl3\n"})
+	}
+	testrepo.JJ(t, dir, "describe", "-m", "the branch adds old/c.txt")
+	head := id()
+	testrepo.JJ(t, dir, "new")
+	root, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return history{dir: root, base: base, head: head, upstream: upstream}
+}
+
 // noCarryLeftovers fails the test where a ref or bookmark the carry names is left behind.
 func noCarryLeftovers(t *testing.T, dir string) {
 	t.Helper()
@@ -140,8 +180,12 @@ func TestJJAdapter(t *testing.T) {
 				if _, _, err := co.Heads(ctx, "main"); err != nil {
 					t.Fatal(err)
 				}
-				if err := co.WriteConflict(ctx, conflictOf(t, co, h)); err != nil {
+				left, err := co.WriteConflict(ctx, conflictOf(t, co, h))
+				if err != nil {
 					t.Fatal(err)
+				}
+				if !slices.Equal(left, []string{"f.txt"}) {
+					t.Fatalf("WriteConflict left %v conflicted, want [f.txt]", left)
 				}
 				if conflict := testrepo.JJ(t, h.dir, "log", "--no-graph", "-r", "@", "-T", "conflict"); conflict != "true" {
 					t.Fatal("@ holds no jj conflict")
@@ -188,7 +232,7 @@ func TestJJAdapter(t *testing.T) {
 				if !slices.ContainsFunc(c.Stages, func(s gitx.Stage) bool { return s.Path == "renamed.txt" }) {
 					t.Fatalf("merge-tree did not conflict at renamed.txt, so this case shows nothing: %+v", c.Stages)
 				}
-				if err := co.WriteConflict(ctx, c); err != nil {
+				if _, err := co.WriteConflict(ctx, c); err != nil {
 					t.Fatal(err)
 				}
 				if got := testrepo.JJ(t, h.dir, "file", "list", "-r", "@", "-T", `if(conflict, path ++ "\n")`); got != "renamed.txt" {
@@ -196,6 +240,80 @@ func TestJJAdapter(t *testing.T) {
 				}
 				if got := parentsOf(t, h.dir, "@"); got != h.head+" "+h.upstream {
 					t.Fatalf("@ has parents %s, want %s %s", got, h.head, h.upstream)
+				}
+				noCarryLeftovers(t, h.dir)
+			})
+
+			// The target renames old/ to new/ and the branch adds old/c.txt: git's merge-tree, with
+			// merge.directoryRenames=conflict, conflicts at new/c.txt with the branch's version
+			// alone, and jj's merge of git's three versions there is a clean add.
+			t.Run("WriteConflict takes jj's merge where no move writes the path", func(t *testing.T) {
+				h := dirRenameHistory(t, colocate, true)
+				co, _ := vcs.Detect(ctx, h.dir)
+				if _, _, err := co.Heads(ctx, "main"); err != nil {
+					t.Fatal(err)
+				}
+				c := conflictOf(t, co, h)
+				if !slices.ContainsFunc(c.Stages, func(s gitx.Stage) bool { return s.Path == "new/c.txt" }) {
+					t.Fatalf("merge-tree did not conflict at new/c.txt, so this case shows nothing: %+v", c.Stages)
+				}
+				c.Moved = func(p string) bool { return p == "f.txt" }
+				left, err := co.WriteConflict(ctx, c)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Equal(left, []string{"f.txt"}) {
+					t.Fatalf("WriteConflict left %v conflicted, want [f.txt]", left)
+				}
+				if got := testrepo.JJ(t, h.dir, "file", "list", "-r", "@", "-T", `if(conflict, path ++ "\n")`); got != "f.txt" {
+					t.Fatalf("@'s conflicted paths are %q, want f.txt", got)
+				}
+				if content := testrepo.Read(t, h.dir, "new/c.txt"); content != "c by the branch\n" {
+					t.Fatalf("new/c.txt is %q, want jj's merge, the branch's file", content)
+				}
+				if got := parentsOf(t, h.dir, "@"); got != h.head+" "+h.upstream {
+					t.Fatalf("@ has parents %s, want %s %s", got, h.head, h.upstream)
+				}
+				noCarryLeftovers(t, h.dir)
+			})
+
+			t.Run("WriteConflict writes the merge clean where jj's merge settles every path", func(t *testing.T) {
+				h := dirRenameHistory(t, colocate, false)
+				co, _ := vcs.Detect(ctx, h.dir)
+				if _, _, err := co.Heads(ctx, "main"); err != nil {
+					t.Fatal(err)
+				}
+				left, err := co.WriteConflict(ctx, conflictOf(t, co, h))
+				if err != nil || len(left) != 0 {
+					t.Fatalf("WriteConflict = %v, %v; want no path left", left, err)
+				}
+				if got := parentsOf(t, h.dir, "@-"); got != h.head+" "+h.upstream {
+					t.Fatalf("@- has parents %s, want %s %s", got, h.head, h.upstream)
+				}
+				if state := testrepo.JJ(t, h.dir, "log", "--no-graph", "-r", "@", "-T", `empty ++ " " ++ conflict`); state != "true false" {
+					t.Fatalf("@ reads %q, want an empty commit with no conflict on the merge", state)
+				}
+				if got := testrepo.JJ(t, h.dir, "file", "show", "-r", "@-", "root-file:\"new/c.txt\""); got != "c by the branch" {
+					t.Fatalf("the merge's new/c.txt is %q", got)
+				}
+				noCarryLeftovers(t, h.dir)
+			})
+
+			t.Run("WriteConflict refuses a path a move writes that jj merges clean", func(t *testing.T) {
+				h := dirRenameHistory(t, colocate, true)
+				co, _ := vcs.Detect(ctx, h.dir)
+				if _, _, err := co.Heads(ctx, "main"); err != nil {
+					t.Fatal(err)
+				}
+				c := conflictOf(t, co, h)
+				c.Moved = func(p string) bool { return strings.HasPrefix(p, "new/") }
+				_, err := co.WriteConflict(ctx, c)
+				refusal := refusalOf(t, err, "jj-merges-clean")
+				if refusal.Subject != "new/c.txt" {
+					t.Fatalf("the refusal names %q, want new/c.txt", refusal.Subject)
+				}
+				if state := testrepo.JJ(t, h.dir, "log", "--no-graph", "-r", "@", "-T", `empty ++ " " ++ parents.map(|c| c.commit_id()).join(" ")`); state != "true "+h.head {
+					t.Fatalf("@ moved: it reads %q, want an empty commit on %s", state, h.head)
 				}
 				noCarryLeftovers(t, h.dir)
 			})

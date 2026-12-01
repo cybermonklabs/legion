@@ -51,8 +51,11 @@ type Checkout interface {
 	// upstream]: committed, or with noCommit left for the author to commit.
 	WriteClean(ctx context.Context, tree, head, upstream string, noCommit bool) error
 	// WriteConflict leaves c's merge in the checkout with its conflicts for the author to
-	// resolve: nothing commits or pushes until they do.
-	WriteConflict(ctx context.Context, c Conflict) error
+	// resolve: nothing commits or pushes until they do. It returns the paths it left conflicted:
+	// under git every path merge-tree conflicted on; under jj those its own merge of git's three
+	// versions conflicts on too, the others taking jj's merge where c.Moved says no move reads or writes
+	// them. Where it returns none, the merge is written as WriteClean writes it, with c.NoCommit.
+	WriteConflict(ctx context.Context, c Conflict) ([]string, error)
 	// Next is the command line that tells the author what to do after outcome o; paths are the
 	// conflicted paths for Conflicted.
 	Next(o Outcome, paths []string) string
@@ -69,6 +72,13 @@ type Conflict struct {
 	// Stages is every unmerged entry merge-tree reported, in its numbering: 1 the base, 2 U,
 	// 3 the branch.
 	Stages []gitx.Stage
+	// Moved reports whether a path is inside the reads or writes of a map the carry applied. A
+	// path no move reads or writes is the ordinary merge there, so a jj workspace takes jj's own
+	// merge of it; a path a move reads or writes keeps git's conflict, or is refused where jj
+	// cannot hold it. Nil is a carry with no map.
+	Moved func(path string) bool
+	// NoCommit leaves the merge for the author to commit where no conflict is left.
+	NoCommit bool
 }
 
 // Detect finds the checkout that holds dir: the jj workspace when `jj root` answers for dir,

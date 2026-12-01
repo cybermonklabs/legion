@@ -283,22 +283,26 @@ func filesetPath(p string) string {
 	return `root-file:"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(p) + `"`
 }
 
-// WriteConflict makes jj hold each path merge-tree left conflicted as jj's own conflict. Helper
-// commits b, h (parent b) and u (parent b) hold merge-tree's tree with each conflicted path at its
-// stage-1, stage-3 and stage-2 version (absent where merge-tree reported none): git's own three
-// versions at the path git put the conflict, which a rename can make a path the base or a side
-// never held. `jj new h u` records each as a jj conflict. The carry's merge, parents [H, U], is
-// merge-tree's tree with each conflicted path at the branch's version, so no commit holding marker
-// text exists at any point; @ moves onto it, and each conflicted path is restored from jj's merge,
-// which carries the conflict into @. A path jj merges clean from git's three versions is refused
-// before @ moves.
-func (j *jjCheckout) WriteConflict(ctx context.Context, c Conflict) error {
+// WriteConflict makes jj hold each path merge-tree left conflicted. Helper commits b, h (parent
+// b) and u (parent b) hold merge-tree's tree with each conflicted path at its stage-1, stage-3 and
+// stage-2 version (absent where merge-tree reported none): git's own three versions at the path
+// git put the conflict, which a rename can make a path the base or a side never held. `jj new h u`
+// merges them. The carry's merge, parents [H, U], is merge-tree's tree with each conflicted path
+// at the branch's version, so no commit holding marker text exists at any point; @ moves onto it,
+// and each conflicted path is restored from jj's merge: a jj conflict where jj conflicts too, and
+// jj's merged content where it does not.
+//
+// A path jj merges clean that no move reads or writes is the ordinary merge there, and takes jj's
+// merge, as `jj new H U` would. One that a move reads or writes is refused before @ moves: jj cannot hold the
+// conflict git found inside a move. Where jj merges every path clean, the merge is written as
+// WriteClean writes it: a new empty @ on it, or with c.NoCommit the merge itself as @.
+func (j *jjCheckout) WriteConflict(ctx context.Context, c Conflict) ([]string, error) {
 	if err := j.sameHead(ctx, c.Head); err != nil {
-		return err
+		return nil, err
 	}
 	env, err := j.identity(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var paths []string
 	versions := map[string]*[3]*gitx.Stage{}
@@ -322,84 +326,90 @@ func (j *jjCheckout) WriteConflict(ctx context.Context, c Conflict) error {
 		}
 		return j.repo.EditTree(ctx, c.Tree, edits)
 	}
-	baseTree, err := treeAt(1)
-	if err != nil {
-		return err
+	var trees [3]string
+	for n := 1; n <= 3; n++ {
+		if trees[n-1], err = treeAt(n); err != nil {
+			return nil, err
+		}
 	}
-	upstreamTree, err := treeAt(2)
+	b, err := j.repo.CommitTree(ctx, env, trees[0], nil, "legion-carry: the conflicts' base versions\n")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	branchTree, err := treeAt(3)
+	h, err := j.repo.CommitTree(ctx, env, trees[2], []string{b}, "legion-carry: the conflicts' branch versions\n")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	b, err := j.repo.CommitTree(ctx, env, baseTree, nil, "legion-carry: the conflicts' base versions\n")
+	u, err := j.repo.CommitTree(ctx, env, trees[1], []string{b}, "legion-carry: the conflicts' target versions\n")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	h, err := j.repo.CommitTree(ctx, env, branchTree, []string{b}, "legion-carry: the conflicts' branch versions\n")
+	merge, err := j.repo.CommitTree(ctx, env, trees[2], []string{c.Head, c.Upstream}, j.message(c.Upstream))
 	if err != nil {
-		return err
-	}
-	u, err := j.repo.CommitTree(ctx, env, upstreamTree, []string{b}, "legion-carry: the conflicts' target versions\n")
-	if err != nil {
-		return err
-	}
-	merge, err := j.repo.CommitTree(ctx, env, branchTree, []string{c.Head, c.Upstream}, j.message(c.Upstream))
-	if err != nil {
-		return err
+		return nil, err
 	}
 	helpers := []string{b, h, u}
 	if err := j.visible(ctx, b, h, u, merge); err != nil {
-		return errors.Join(err, j.cleanup(ctx, append(helpers, merge)))
+		return nil, errors.Join(err, j.cleanup(ctx, append(helpers, merge)))
 	}
 	if _, err := j.jj(ctx, "new", "--no-edit", h, u); err != nil {
-		return errors.Join(err, j.cleanup(ctx, append(helpers, merge)))
+		return nil, errors.Join(err, j.cleanup(ctx, append(helpers, merge)))
 	}
 	jjMerge, err := j.one(ctx, "children("+h+") & children("+u+")", "commit_id")
 	if err != nil {
-		return errors.Join(err, j.cleanup(ctx, append(helpers, merge)))
+		return nil, errors.Join(err, j.cleanup(ctx, append(helpers, merge)))
 	}
 	helpers = append(helpers, jjMerge)
 	listed, err := j.jj(ctx, "file", "list", "-r", jjMerge, "-T", `if(conflict, path ++ "\n")`)
 	if err != nil {
-		return errors.Join(err, j.cleanup(ctx, append(helpers, merge)))
+		return nil, errors.Join(err, j.cleanup(ctx, append(helpers, merge)))
 	}
 	jjConflicts := strings.Split(strings.TrimRight(listed, "\n"), "\n")
-	var clean []string
+	var remaining, refused []string
 	for _, p := range paths {
-		if !slices.Contains(jjConflicts, p) {
-			clean = append(clean, p)
+		switch {
+		case slices.Contains(jjConflicts, p):
+			remaining = append(remaining, p)
+		case c.Moved != nil && c.Moved(p):
+			refused = append(refused, p)
 		}
 	}
-	if len(clean) > 0 {
+	if len(refused) > 0 {
 		if err := j.cleanup(ctx, append(helpers, merge)); err != nil {
-			return err
+			return nil, err
 		}
-		return &refuse.Refusal{Kind: "jj-merges-clean", Subject: strings.Join(clean, ", "),
-			Reason: "git's merge-tree left these paths conflicted and jj's merge of the same three sides merges them clean, so jj cannot hold the conflict git found",
-			Next: fmt.Sprintf("carry this branch in a git worktree of the same store (`git --git-dir=%s worktree add <dir> %s`, then legion-carry there), resolve and commit there, and take that merge here with `jj -R %s new <merge commit>`",
-				shellQuoted(j.repo.GitDir), short(c.Head), j.quotedRoot())}
+		return nil, &refuse.Refusal{Kind: "jj-merges-clean", Subject: strings.Join(refused, ", "),
+			Reason: "a move reads or writes these paths, git's merge-tree left them conflicted and jj's merge of the same three versions merges them clean, so jj cannot hold the conflict git found inside the move",
+			Next: fmt.Sprintf("carry this branch in a git worktree outside this workspace: "+
+				"`git --git-dir=%[1]s worktree add -b legion-carry-merge <dir> %[2]s`, then `legion-carry -C <dir> %[3]s`; "+
+				"resolve the conflicts it leaves, `git -C <dir> add` each path and `git -C <dir> commit --no-edit`; "+
+				"then `git --git-dir=%[1]s worktree remove <dir>`, `jj -R %[4]s git import`, `jj -R %[4]s new legion-carry-merge`, "+
+				"`jj -R %[4]s bookmark delete legion-carry-merge` and `jj -R %[4]s git export`",
+				shellQuoted(j.repo.GitDir), c.Head, c.Upstream, j.quotedRoot())}
 	}
 	if _, err := j.jj(ctx, "edit", merge); err != nil {
-		return &refuse.Failure{What: "move the workspace onto the merge", Err: errors.Join(err, j.cleanup(ctx, helpers)), Next: j.leave(merge)}
+		return nil, &refuse.Failure{What: "move the workspace onto the merge", Err: errors.Join(err, j.cleanup(ctx, helpers)), Next: j.leave(merge)}
 	}
 	restore := []string{"restore", "--from", jjMerge, "--into", "@"}
 	for _, p := range paths {
 		restore = append(restore, filesetPath(p))
 	}
 	if _, err := j.jj(ctx, restore...); err != nil {
-		return &refuse.Failure{What: "carry jj's conflicts into @", Err: errors.Join(err, j.cleanup(ctx, helpers)), Next: j.leave(merge)}
+		return nil, &refuse.Failure{What: "carry jj's merge of the conflicted paths into @", Err: errors.Join(err, j.cleanup(ctx, helpers)), Next: j.leave(merge)}
 	}
 	if err := j.cleanup(ctx, helpers); err != nil {
-		return &refuse.Failure{What: "remove the carry's helper commits and refs", Err: err, Next: "the conflicted merge is @; remove what the error names"}
+		return nil, &refuse.Failure{What: "remove the carry's helper commits and refs", Err: err, Next: "the merge is @; remove what the error names"}
 	}
 	conflicted, err := j.one(ctx, "@", "conflict")
-	if err != nil || conflicted != "true" {
-		return &refuse.Failure{What: "check that @ holds the conflict", Err: fmt.Errorf("jj reads @'s conflict as %q: %v", conflicted, err), Next: j.leave(merge)}
+	if want := strconv.FormatBool(len(remaining) > 0); err != nil || conflicted != want {
+		return nil, &refuse.Failure{What: "check @'s conflict state", Err: fmt.Errorf("jj reads @'s conflict as %q (%v), and %d path(s) were left conflicted", conflicted, err, len(remaining)), Next: j.leave(merge)}
 	}
-	return nil
+	if len(remaining) == 0 && !c.NoCommit {
+		if _, err := j.jj(ctx, "new"); err != nil {
+			return nil, &refuse.Failure{What: "start a new empty @ on the merge", Err: err, Next: fmt.Sprintf("the merge is @: run `jj -R %s new`", j.quotedRoot())}
+		}
+	}
+	return remaining, nil
 }
 
 func (j *jjCheckout) Next(o Outcome, paths []string) string {
