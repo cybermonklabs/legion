@@ -767,8 +767,9 @@ describe("the new page's palette (R9, root R42)", () => {
 
   // The Escape that ends an input method's composition in the Decline dialog's note is the input
   // method's: it takes the caret from no field and closes nothing, so the dialog stays open with
-  // its note. Safari sends it unmarked, at keyCode 229: the record took the caret out of the note
-  // on it, and the record marks it handled, or the page's keymap would close the dialog on it.
+  // its note. Safari sends it unmarked, at keyCode 229; the record's Escape and the page's keymap
+  // each pass over both marks (`inputMethodKey`), so the note keeps the caret and the dialog's
+  // Escape binding never closes it.
   test.each(COMPOSITION_MARKS)(
     "an Escape that ends an IME composition in a Decline reason, marked by %s, leaves the Decline dialog open with its note",
     async (_mark, composing) => {

@@ -1,14 +1,13 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { hashKey, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: user-event has no form for a key pressed during an IME composition or, as Safari sends it, just after one.
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
 import { settle } from "../../__tests__/fake-clock";
-import { pressAsInputMethod } from "../../__tests__/input-method-keys";
+import { pressAsInputMethod, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssuePatches } from "../../__tests__/send-answers";
@@ -282,7 +281,7 @@ const editors: Record<"parent" | "route", (user: UserEvent) => Promise<HTMLEleme
 // parent's editor each stay open with the reader's draft. Chromium and Firefox mark such a key
 // `isComposing`; Safari sends it after the composition's end, unmarked, with keyCode 229. A plain
 // Escape after it is the reader's, and drops the draft and closes the editor. The title's editor
-// takes both keys under both marks in the row below.
+// takes both keys under both marks in its own row, below the next one.
 test.each(
   (["route", "parent"] as const).flatMap((editor) =>
     COMPOSITION_MARKS.map(([mark, marked]) => [editor, mark, marked] as const)
@@ -299,9 +298,7 @@ test.each(
       await waitFor(() => expect(field).toHaveFocus());
       await view.user.clear(field);
       await view.user.type(field, "CORE-7");
-      // fireEvent: user-event types no key an input method marks (`isComposing`, or Safari's keyCode
-      // 229), so the composition's Escape is sent as the event itself.
-      fireEvent.keyDown(field, { ...marked, key: "Escape" });
+      pressInputMethodKey(field, "Escape", marked);
       expect(field).toBeInTheDocument();
       expect(field).toHaveValue("CORE-7");
       expect(field).toHaveFocus();
@@ -349,7 +346,6 @@ test("an input method's Escape in the route's or the parent's box keeps the edit
     }
   } finally {
     view.unmount();
-    window.localStorage.removeItem(ALICE_DETAILS_KEY);
   }
 });
 
@@ -378,8 +374,7 @@ test.each(
       const title = view.q.getByRole("textbox", { name: "Issue title" });
       await view.user.clear(title);
       await view.user.paste("Pin it from the header");
-      // user-event has no form for this: it cannot mark a key as an IME composition.
-      fireEvent.keyDown(title, { ...marked, key });
+      pressInputMethodKey(title, key, marked);
       expect(title).toBeInTheDocument();
       expect(title).toHaveValue("Pin it from the header");
       expect(title).toHaveFocus();

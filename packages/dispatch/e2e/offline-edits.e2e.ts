@@ -85,6 +85,8 @@ test("an edit typed while the document transport is down survives a reload @webk
     const transport = await documentTransport(page);
     await page.goto(`/issues/${issue.key}/spec`);
     await expect(connectedDot(page)).toHaveText("connected");
+    // The editor is drawn only once the socket has synced: severed before that, it never is.
+    await expect(documentEditor(page)).toBeVisible();
 
     transport.hold();
     await transport.sever();
@@ -117,6 +119,8 @@ test("unsent edits are named, then cleared after acknowledgement and a connected
     await page.clock.install();
     await page.goto(`/issues/${issue.key}/spec`);
     await expect(connectedDot(page)).toHaveText("connected");
+    // The editor is drawn only once the socket has synced: severed before that, it never is.
+    await expect(documentEditor(page)).toBeVisible();
 
     transport.hold();
     await transport.sever();
@@ -207,6 +211,8 @@ test("read-only admission preserves edits until a later read-write reload @pr", 
     const transport = await documentTransport(page);
     await page.goto(`/issues/${issue.key}/spec`);
     await expect(connectedDot(page)).toHaveText("connected");
+    // The editor is drawn only once the socket has synced: severed before that, it never is.
+    await expect(documentEditor(page)).toBeVisible();
 
     transport.hold();
     await transport.sever();

@@ -1465,10 +1465,10 @@ test("Agents sends without an issue through the agent message route", async () =
 // One Escape in an agent's composer does one thing. Two rules read Escape there: the composer's
 // own on its form (`MentionComposer`), and the `agents` scope's `back` (`keyboard.ts`), which the
 // composer keeps the key from. The Escape that cancels an IME composition is the input method's,
-// and neither rule acts on it: the draft and the focus stay. The keymap passes over a key marked
-// `isComposing`, but Safari sends that key after the composition's end, unmarked, with keyCode
-// 229, so the composer keeps it from the keymap too. A plain Escape after it is the composer's
-// alone: over a draft it asks first, and the focus does not go back to the row as well.
+// and neither rule acts on it: the draft and the focus stay. The keymap passes over both marks
+// itself (`inputMethodKey`, `features/shell/keymap.ts`), Safari's unmarked keyCode 229 among them,
+// and so does the composer's own rule. A plain Escape after it is the composer's alone: over a
+// draft it asks first, and the focus does not go back to the row as well.
 test.each(COMPOSITION_MARKS)(
   "an Escape that ends an IME composition in an agent's composer, marked by %s, leaves the draft and the focus there",
   async (_mark, composing) => {
