@@ -10,7 +10,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -89,7 +89,11 @@ func TestTheInterestReaperKeepsTheInterestOfASessionACopyBehindAnswersAbsent(t *
 			})
 			behindForSession(t, observer, sessionID)
 
-			reaped, err := observer.registry.Reap(func(id string) (bool, error) { return sessionMayBeLive(clock.Real(), observer.sessions, id) }, 10*time.Minute)
+			// The reaper's read of the session from the stream's leader keeps its bound
+			// (roleHolderReadTimeout) on a clock the row never moves, so the read is answered by the
+			// leader, never ended by that bound: in the control row an ended read keeps the interest.
+			bounds := clocktest.New(time.Now())
+			reaped, err := observer.registry.Reap(func(id string) (bool, error) { return sessionMayBeLive(bounds, observer.sessions, id) }, 10*time.Minute)
 			want := map[bool]int{true: 0, false: 1}[tc.registered]
 			if err != nil || reaped != want {
 				t.Errorf("reap interests = %d, %v; want %d", reaped, err, want)
@@ -136,8 +140,12 @@ func TestTheRoleReaperKeepsTheClaimOfAHolderACopyBehindAnswersAbsent(t *testing.
 			ageRoleClaim(t, claimant, role, 2*observer.sessions.TTL())
 			behindForSession(t, observer, holder)
 
+			// The reaper's read of the holder's session from the stream's leader keeps its bound
+			// (roleHolderReadTimeout) on a clock the row never moves, so the read is answered by the
+			// leader, never ended by that bound: in the control row an ended read keeps the claim.
+			bounds := clocktest.New(time.Now())
 			live := func(sessionID string) bool {
-				return roleHolderMayBeLive(logging.New("test"), clock.Real(), observer.sessions, sessionID)
+				return roleHolderMayBeLive(logging.New("test"), bounds, observer.sessions, sessionID)
 			}
 			sweep, err := observer.registry.ReapRoleClaims(context.Background(), live, observer.sessions.TTL(), observer.sessions.TTL())
 			want := map[bool]int{true: 0, false: 1}[tc.registered]
