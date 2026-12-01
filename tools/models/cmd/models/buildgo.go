@@ -13,8 +13,8 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/selection"
 )
 
-// build-go fills a Go build cache with what run's Go tests compile: CI's cache fill runs it on main,
-// and each formal-models leg restores what it saved before it runs the models.
+// build-go fills a Go build cache with what run's Go tests compile, so a leg that restores the
+// cache compiles only what changed since the fill. No workflow at this head runs it.
 func newBuildGo(dir string, stdout, stderr io.Writer) *cobra.Command {
 	return &cobra.Command{Use: "build-go [model...]", Short: "Build the models' Go test binaries as run builds them, running no test", RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := cmd.Context()
