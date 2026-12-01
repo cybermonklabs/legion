@@ -47,9 +47,10 @@ type Store struct {
 	clock clock.Clock
 	// lockTimeout is the Timeout of the store's lock discipline (locking): the lock_timeout each
 	// lock wait of the runner and of the store's census runs under. Zero, which every Store Open
-	// makes leaves it, is pgmigrate.LockTimeout, production's five seconds. Only a test sets it, on
-	// the one store it runs, to a Timeout pgmigrate.Locking takes, and only where no verdict of the
-	// test depends on how short it is: the test waits for the lock timeout the server reports.
+	// makes leaves it, is pgmigrate.LockTimeout, production's five seconds. A test sets it on the one
+	// store it runs, to a Timeout pgmigrate.Locking takes, only where no verdict of the test depends
+	// on how short it is: the test waits for the lock timeout the server reports. MigrateOn sets it
+	// on a copy for storetest's template build.
 	lockTimeout time.Duration
 }
 
@@ -258,13 +259,17 @@ func (s *Store) Migrate(ctx context.Context) error {
 	return s.migrate(ctx, migrationFiles)
 }
 
-// MigrateOn runs Migrate with the store's lock discipline on c, without changing s: each bound and
-// pause the runner arms on the store's clock (locking, lockMigrations) runs on c. Only storetest's
-// template build calls it, with a clock whose bounds end where the test binary gives up rather than
-// at durations that load on the machine can outlast. Deployments call Migrate, on the real clock.
-func (s *Store) MigrateOn(ctx context.Context, c clock.Clock) error {
+// MigrateOn runs Migrate with the store's lock discipline on c and lockTimeout, without changing s:
+// each bound and pause the runner arms on the store's clock (locking, lockMigrations) runs on c,
+// and each of its lock waits, with the close of a connection it ends (closeBounded), is bounded by
+// lockTimeout, a Timeout pgmigrate.Locking takes. Only storetest's template build calls it, with a
+// clock whose bounds end where the test binary gives up rather than at durations that load on the
+// machine can outlast, and with the span to that give-up as lockTimeout. Deployments call Migrate,
+// on the real clock and pgmigrate.LockTimeout.
+func (s *Store) MigrateOn(ctx context.Context, c clock.Clock, lockTimeout time.Duration) error {
 	on := *s
 	on.clock = c
+	on.lockTimeout = lockTimeout
 	return on.Migrate(ctx)
 }
 

@@ -42,9 +42,10 @@ func TestATemplateBuildOutlastsTheRunnersOneSecondRestoreBound(t *testing.T) {
 	defer release()
 
 	result := make(chan error, 1)
-	c := templateClock(testwait.GiveUpAt(t))
+	end, bounded := testwait.GiveUpAt(t)
+	c, lockTimeout := templateClock(end, bounded), templateLockTimeout(end, bounded)
 	go func() {
-		result <- migrateTemplate(ctx, database, c)
+		result <- migrateTemplate(ctx, database, c, lockTimeout)
 		reachFirst()
 	}()
 	testwait.Receive(t, "the first session restore after a non-transactional migration to start, or the template migration to return before it", first)

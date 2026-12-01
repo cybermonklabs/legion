@@ -3,6 +3,7 @@ package storetest
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -13,8 +14,9 @@ import (
 )
 
 // TestTheTemplateClockEndsItsBoundsAtTheGiveUpAndKeepsItsPausesReal holds templateClock to its two
-// halves: every bound it arms ends at the give-up it was made with, and its pauses and timers run
-// on the wall clock, so a lock-timeout retry still runs.
+// halves, and templateLockTimeout to the first: every bound it arms, and the lock_timeout, ends at
+// the give-up it was made with, and its timers and each pause that ends before that give-up run on
+// the wall clock, so a lock-timeout retry still runs there, while a pause past it ends at once.
 func TestTheTemplateClockEndsItsBoundsAtTheGiveUpAndKeepsItsPausesReal(t *testing.T) {
 	t.Parallel()
 	t.Run("bounds use the give-up", func(t *testing.T) {
@@ -47,6 +49,26 @@ func TestTheTemplateClockEndsItsBoundsAtTheGiveUpAndKeepsItsPausesReal(t *testin
 				check("WithDeadline", func(c clock.Clock) (context.Context, context.CancelFunc) {
 					return c.WithDeadline(ctx, now)
 				})
+			}
+		})
+	})
+	t.Run("lock timeout uses the give-up", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			const span = 7*time.Second + 250*time.Microsecond
+			const capTimeout = math.MaxInt32 * time.Millisecond
+			now := time.Now()
+			if got := templateLockTimeout(now.Add(span), true); got%time.Millisecond != 0 || got < span || got > span+time.Millisecond {
+				t.Errorf("bounded lock timeout = %v; want %v rounded up to whole milliseconds", got, span)
+			}
+			if got := templateLockTimeout(now.Add(-time.Second), true); got != time.Millisecond {
+				t.Errorf("past lock timeout = %v; want 1ms", got)
+			}
+			if got := templateLockTimeout(time.Time{}, false); got != capTimeout {
+				t.Errorf("unbounded lock timeout = %v; want %v", got, capTimeout)
+			}
+			if got := templateLockTimeout(now.AddDate(300, 0, 0), true); got != capTimeout {
+				t.Errorf("lock timeout past the cap = %v; want %v", got, capTimeout)
 			}
 		})
 	})
@@ -84,6 +106,23 @@ func TestTheTemplateClockEndsItsBoundsAtTheGiveUpAndKeepsItsPausesReal(t *testin
 		})
 		if err != nil || attempts != 2 {
 			t.Fatalf("retry: %v after %d attempts; want success after two", err, attempts)
+		}
+	})
+	t.Run("a pause past the give-up ends at once", func(t *testing.T) {
+		t.Parallel()
+		locking := pgmigrate.Locking{Clock: templateClock(time.Now().Add(pgmigrate.LockTimeoutRetryPause/2), true)}
+		timedOut := &pgmigrate.LockTimeoutError{Migration: "m", Timeout: pgmigrate.LockTimeout, Err: errors.New("lock timeout")}
+		attempts := 0
+		started := time.Now()
+		err := locking.RetryLockTimeouts(testwait.Context(t), "m", func(context.Context) error {
+			attempts++
+			return timedOut
+		})
+		if elapsed := time.Since(started); elapsed >= pgmigrate.LockTimeoutRetryPause {
+			t.Errorf("the runner returned after %v; want at once, not after its %v pause", elapsed, pgmigrate.LockTimeoutRetryPause)
+		}
+		if !errors.Is(err, timedOut) || attempts != 1 {
+			t.Fatalf("retry past the give-up: %v after %d attempts; want the lock timeout after one", err, attempts)
 		}
 	})
 }
