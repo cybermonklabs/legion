@@ -1,17 +1,25 @@
-// A word typed into a block the reader has just made, read back from the document the server
-// stores. This file holds one row.
+// Keys pressed in a document as its editor is built, read back from the document the server
+// stores. This file holds two rows.
 //
 // The editor is built a batch of blocks at a time and the binding adopts what the batches made
-// (`packages/proof-editor/src/progressive-build.ts`). The row opens a document long enough to
-// take more than one batch, waits for the editor that build leaves, and has the reader make a
+// (`packages/proof-editor/src/progressive-build.ts`). The first row opens a document long enough
+// to take more than one batch, waits for the editor that build leaves, and has the reader make a
 // block of their own: the Enter that makes it and the word typed straight on into it from
 // there, which is where the browser itself can leave their caret in front of the first
 // character (`packages/proof-editor/src/caret-after-typing.ts`). Every character after the first
 // would then go in ahead of it, and the server would store the word with its first character
 // moved to its end. The row holds the editor to storing the word as typed.
 //
-// The row reads the markdown the server holds and nothing else: the store is what the reader
-// loses.
+// The second row has the reader press keys while the build of a long document still runs, the
+// document long enough and the renderer slowed so that it runs on through them: characters
+// typed key by key, and End, Home and the arrow keys moving the caret between them. Each key
+// moves the caret or puts a character in on the page before ProseMirror has read it, and a
+// write of the build made over the editor's older reading of the page would put the caret back
+// where the key found it (`readThePage` in progressive-build.ts). The row holds the build to
+// leaving the stored text and the caret where the same keys leave them with no build running.
+//
+// The rows read the text from the markdown the server holds and from nothing else: the store is
+// what the reader loses.
 import { expect, type Page, test } from "@playwright/test";
 
 import { createIssue, createProject, getArtifactText } from "./api";
@@ -19,18 +27,18 @@ import { documentEditor } from "./editor";
 import { resetDatabase } from "./seed";
 import { asUser } from "./users";
 
-/** Every fact this row polls for lands in milliseconds once the write is on its way. */
+/** Every fact these rows poll for lands in milliseconds once the write is on its way. */
 const PROBE = { intervals: [50, 50, 100, 200, 500] };
 
-/** How long a wait on this document's build may run before it reads as a hang. Sized for a
+/** How long a wait on the first row's build may run before it reads as a hang. Sized for a
  *  build with nothing throttling the renderer: 120 short paragraphs (`BLOCKS`), built a batch
  *  at a time after the page's own load and draw. 30 s is half a row's own budget
  *  (`testTimeout`, e2e/playwright.config.ts), so a wait that runs it out fails by its own name
  *  inside the row rather than at the row's timeout. */
 const BUILD_TIMEOUT_MS = 30_000;
 
-/** The paragraph at `index` of the seeded document, each with words of its own so the row can
- *  name one and the markdown it is in can be compared whole. */
+/** The paragraph at `index` of a seeded document, each with words of its own so a row can name
+ *  one and the markdown it is in can be compared whole. */
 function paragraph(index: number): string {
   return `Paragraph ${index} of the ledger.`;
 }
@@ -44,8 +52,8 @@ const BLOCKS = 120;
 
 const SPEC = `${Array.from({ length: BLOCKS }, (_, index) => paragraph(index)).join("\n\n")}\n`;
 
-/** The document the server holds, once the word is in it. A read of the store, never of the
- *  editor: the store is what the reader loses. */
+/** The document the server holds, once the reader's keys are in it. A read of the store, never
+ *  of the editor: the store is what the reader loses. */
 async function theServerHolds(artifactId: string, markdown: string): Promise<void> {
   await expect
     .poll(async () => (await getArtifactText(artifactId)).markdown, {
@@ -151,6 +159,285 @@ test("a word typed into a block the reader has just made is stored as typed", as
       .poll(() => documentEditor(page).textContent(), { ...PROBE, timeout: BUILD_TIMEOUT_MS })
       .toContain(WORD.slice(1));
     await theServerHolds(issue.primary_artifact_id, withABlockAfter(0, WORD));
+  } finally {
+    await alice.close();
+  }
+});
+
+/** Blocks enough that the build runs on through every key the second row presses: at least
+ *  2,000, which is what the row holds the build to, and as many more as the keys take. Each key
+ *  waits for the build twice - measured, a batch lands between its keydown and its keyup and
+ *  another before the next key's keydown, since `endOfTask` (progressive-build.ts) hands the page
+ *  back between batches - so the ten keys take some twenty batches, and a batch takes up to 512
+ *  blocks (`MAX_BATCH_BLOCKS`). A slower renderer slows the keys as much as the build: in a 2-CPU
+ *  pod, the build of 2,400 blocks ended five keys in at `THROTTLE` and at 16x alike, and of
+ *  8,000 the last key went in with 5,850 to 6,800 built. Each is a short paragraph on one line of
+ *  its own at the row's viewport, so End and Home take the caret to the paragraph's own end and
+ *  start. */
+const LEDGER_BLOCKS = 8_000;
+
+/** How many times slower than the machine the renderer runs from the second row's page load until
+ *  its last key is in (`Emulation.setCPUThrottlingRate`): Lighthouse's mobile rate, which
+ *  `issue-page-i.e2e.ts` and `issue-page-n-header.e2e.ts` use for a busy page too. */
+const THROTTLE = 4;
+
+/** How long a wait on the second row's build may run before it reads as a hang: for its first
+ *  batch, under the throttle, or for its end once the throttle is off. */
+const LEDGER_BUILD_TIMEOUT_MS = 45_000;
+
+/** The paragraph the reader types into while the build runs, and the one of the same shape they
+ *  type into once it has ended. Both are in the build's first batch, so the caret can be put in
+ *  the first while the rest of the document is still to come. */
+const DURING_THE_BUILD = 1;
+const WITH_NO_BUILD = 2;
+
+/** The keys the second row presses, one at a time, from the caret at the start of a paragraph:
+ *  characters typed, and End, Home and the arrow keys moving the caret between them. */
+const KEYS = ["a", "b", "End", "x", "Home", "ArrowRight", "ArrowRight", "y", "ArrowLeft", "z"];
+
+/** A one-line paragraph that held `text`, once `KEYS` are pressed from its start: `ab` goes in
+ *  ahead of its text, End takes the caret past its end for the `x`, Home and two ArrowRights
+ *  bring it back between `ab` and the text for the `y`, and ArrowLeft takes it back in front of
+ *  the `y` for the `z`. */
+function afterTheKeys(text: string): string {
+  return `abzy${text}x`;
+}
+
+/** The reader's caret in one paragraph, read from the page's selection: whether it is a caret
+ *  rather than a selected range, and how many of the paragraph's characters stand before it, or
+ *  null where it stands outside the paragraph. */
+interface Caret {
+  collapsed: boolean;
+  offset: number | null;
+}
+
+/** Where `KEYS` leave the caret: after the `z`, three characters into the paragraph. */
+const CARET_AFTER_THE_KEYS: Caret = { collapsed: true, offset: 3 };
+
+/** The second row's document with `KEYS` pressed in each paragraph of `typedIn`, and every other
+ *  paragraph as seeded. */
+function ledger(...typedIn: number[]): string {
+  const blocks = Array.from({ length: LEDGER_BLOCKS }, (_, index) =>
+    typedIn.includes(index) ? afterTheKeys(paragraph(index)) : paragraph(index)
+  );
+  return `${blocks.join("\n\n")}\n`;
+}
+
+/** The mark the page's document carries once its editor has built every block and the build has
+ *  ended (`DOCUMENT_DRAWN_ATTRIBUTE` in web/src/features/doc/ProofDocument.tsx). */
+const DOCUMENT_DRAWN = "data-document-drawn";
+
+/** A key the reader pressed in a document's editor, read in the page at its keydown: whether the
+ *  document stood drawn then, and how many blocks its editor held. */
+interface KeyAtTheBuild {
+  built: number;
+  drawn: boolean;
+  key: string;
+}
+
+// What this file's init script keeps on the page's window.
+declare global {
+  interface Window {
+    /** Every key pressed in a document's editor since the page loaded (`recordTheKeys`). */
+    __keysThroughTheBuild?: KeyAtTheBuild[];
+  }
+}
+
+/** Has the page record each key pressed in a document's editor at its keydown, before the editor
+ *  or the browser acts on it: whether the build had ended by then and how many blocks it had
+ *  built. A read made from the row before the press is a round trip early, and one after it a
+ *  round trip late. */
+async function recordTheKeys(page: Page): Promise<void> {
+  await page.addInitScript((drawnMark: string) => {
+    const keys: KeyAtTheBuild[] = [];
+    window.__keysThroughTheBuild = keys;
+    document.addEventListener(
+      "keydown",
+      (event) => {
+        const editor =
+          event.target instanceof Element ? event.target.closest('[role="textbox"]') : null;
+        if (editor === null) return;
+        keys.push({
+          built: editor.childElementCount,
+          drawn: editor.closest("article")?.hasAttribute(drawnMark) === true,
+          key: event.key,
+        });
+      },
+      { capture: true }
+    );
+  }, DOCUMENT_DRAWN);
+}
+
+/** The editor of the page's document once it takes edits - its first batch in, and its root
+ *  marked `data-write-path="live"` (`@legion/proof-editor`'s lib.ts) - as a selector the page
+ *  itself queries. The role lookup `documentEditor` makes walks every element of the page, which
+ *  under the throttle and over a growing document costs seconds of the build. */
+const EDITOR = 'article[aria-label="Document"] [data-write-path="live"] [role="textbox"]';
+
+/** Puts the reader's caret at the start of the paragraph `quote` as the first row puts its own,
+ *  with a DOM range and the `selectionchange` ProseMirror reads, and answers the paragraph's
+ *  block id, which the caret is read against once the keys are in.
+ *
+ *  It waits in the page for the editor to take edits (`EDITOR`), and puts the caret in a task of
+ *  its own straight after, where a reader's click on the first lines shown would land. A wait
+ *  polled from the row would put it there a round trip late at the soonest, with the build
+ *  running on in the meantime. */
+function theCaretAtTheStartOf(page: Page, quote: string): Promise<string> {
+  return page.evaluate(
+    async ({ editorSelector, quote, timeoutMs }) => {
+      const live = () => document.querySelector(editorSelector);
+      if (live() === null) {
+        const taken = Promise.withResolvers<void>();
+        const observer = new MutationObserver(() => {
+          if (live() !== null) taken.resolve();
+        });
+        const timer = setTimeout(
+          () => taken.reject(new Error(`the document's editor took no edits in ${timeoutMs} ms`)),
+          timeoutMs
+        );
+        observer.observe(document, {
+          attributeFilter: ["data-write-path"],
+          attributes: true,
+          subtree: true,
+        });
+        try {
+          await taken.promise;
+        } finally {
+          observer.disconnect();
+          clearTimeout(timer);
+        }
+      }
+      const ownTask = Promise.withResolvers<void>();
+      setTimeout(ownTask.resolve, 0);
+      await ownTask.promise;
+      const editor = live();
+      const block = [...(editor?.querySelectorAll<HTMLElement>("p") ?? [])].find(
+        (each) => each.textContent === quote
+      );
+      const text = block?.firstChild ?? null;
+      const id = block?.dataset.blockId;
+      if (!(editor instanceof HTMLElement) || text === null || id === undefined) {
+        throw new Error(`the editor holds no block ${JSON.stringify(quote)}`);
+      }
+      editor.focus();
+      const range = document.createRange();
+      range.setStart(text, 0);
+      range.collapse(true);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      document.dispatchEvent(new Event("selectionchange"));
+      return id;
+    },
+    { editorSelector: EDITOR, quote, timeoutMs: LEDGER_BUILD_TIMEOUT_MS }
+  );
+}
+
+/** Presses `KEYS` as the reader does, a real key at a time, each one handled by the page before
+ *  the next goes in. */
+async function theReaderPressesTheKeys(page: Page): Promise<void> {
+  for (const key of KEYS) await page.keyboard.press(key);
+}
+
+/** Where the reader's caret stands in the block `id`, read from the page's selection. */
+function theCaretIn(page: Page, id: string): Promise<Caret> {
+  return page.evaluate(
+    ({ editorSelector, id }) => {
+      const block = document.querySelector(`${editorSelector} [data-block-id="${CSS.escape(id)}"]`);
+      if (block === null) throw new Error(`the editor holds no block ${id}`);
+      const selection = window.getSelection();
+      const focus = selection?.focusNode ?? null;
+      if (selection === null || focus === null || !block.contains(focus)) {
+        return { collapsed: selection?.isCollapsed ?? false, offset: null };
+      }
+      const before = document.createRange();
+      before.setStart(block, 0);
+      before.setEnd(focus, selection.focusOffset);
+      return { collapsed: selection.isCollapsed, offset: before.toString().length };
+    },
+    { editorSelector: EDITOR, id }
+  );
+}
+
+// The reader's keys through the build of a long document. Between two keys the build may write
+// into the editor - a batch of blocks, the binding's adoption of them, the peer cursors' install -
+// and each key has moved the caret or put a character in on the page before ProseMirror has read
+// it. The row presses the same keys in two paragraphs of the same shape: in one while the build
+// runs, the document long enough and the renderer slowed so that it runs on through every key,
+// and in the other once the build has ended. The server must store both paragraphs changed
+// alike, and the caret must stand at the same place in each.
+//
+// The throttle is Chromium's (`Emulation.setCPUThrottlingRate`), and no other engine the suite
+// runs has one.
+// SLOW(>=2s): an 8,000-block document loaded with the renderer slowed 4x and typed into key by
+// key through its build, then again once the build has ended.
+test("keys pressed through the build of a long document leave its text and caret where they leave them with no build running", async ({
+  browser,
+  browserName,
+}) => {
+  test.skip(
+    browserName !== "chromium",
+    "the CPU throttle that keeps the build running is Chromium's"
+  );
+  test.setTimeout(180_000);
+  await createProject({ key: "LEDGER", name: "Ledger" });
+  const issue = await createIssue({
+    project: "LEDGER",
+    spec: ledger(),
+    title: "Keys through a build",
+  });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await recordTheKeys(page);
+    const cpu = await alice.newCDPSession(page);
+    await cpu.send("Emulation.setCPUThrottlingRate", { rate: THROTTLE });
+    let during: string;
+    let pressed: KeyAtTheBuild[];
+    try {
+      // `commit`: the row waits for the editor in the page itself (`theCaretAtTheStartOf`), which
+      // it can only do from before the editor's first batch.
+      await page.goto(`/issues/${issue.key}/spec`, { waitUntil: "commit" });
+      during = await theCaretAtTheStartOf(page, paragraph(DURING_THE_BUILD));
+      await theReaderPressesTheKeys(page);
+      pressed = await page.evaluate(() => window.__keysThroughTheBuild ?? []);
+    } finally {
+      // The throttle is what keeps the build running through the keys. Once they are in, the
+      // rest of the build runs at the machine's own pace.
+      await cpu.send("Emulation.setCPUThrottlingRate", { rate: 1 });
+      await cpu.detach();
+    }
+    const last = pressed.at(-1);
+    if (last === undefined || pressed.length !== KEYS.length) {
+      throw new Error(`the editor took ${pressed.length} of the ${KEYS.length} keys pressed`);
+    }
+    test.info().annotations.push({
+      description: `${last.built} of ${LEDGER_BLOCKS}`,
+      type: "blocks the editor held when the last key went in",
+    });
+    expect(
+      last.drawn,
+      "the build had ended before the last key went in, so the keys did not go in through it: " +
+        "raise LEDGER_BLOCKS"
+    ).toBe(false);
+    await expect(page.locator('article[aria-label="Document"]')).toHaveAttribute(
+      DOCUMENT_DRAWN,
+      "true",
+      { timeout: LEDGER_BUILD_TIMEOUT_MS }
+    );
+    const throughTheBuild = await theCaretIn(page, during);
+
+    const after = await theCaretAtTheStartOf(page, paragraph(WITH_NO_BUILD));
+    await theReaderPressesTheKeys(page);
+    const withNoBuild = await theCaretIn(page, after);
+    expect(
+      withNoBuild,
+      "with no build running the keys left the caret other than where this row expects"
+    ).toEqual(CARET_AFTER_THE_KEYS);
+    expect(
+      throughTheBuild,
+      "the keys left the caret through the build other than where they leave it with no build"
+    ).toEqual(withNoBuild);
   } finally {
     await alice.close();
   }
