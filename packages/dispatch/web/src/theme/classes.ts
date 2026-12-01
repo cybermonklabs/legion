@@ -165,6 +165,10 @@ export const cardHoverBorder = "hover:border-sky-400 dark:hover:border-sky-300";
 export const enabledCardHoverBorder =
   "not-refused:hover:border-sky-400 dark:not-refused:hover:border-sky-300";
 export const controlHoverBorder = "hover:border-sky-500 dark:hover:border-sky-400";
+/** The pressed chip's mark under forced colours, where the system draws every chip's fill and
+ * border alike. The system's text colour gives the selected chip a visible outline. */
+export const forcedColorsPressedOutline =
+  "forced-colors:aria-pressed:outline-2 forced-colors:aria-pressed:outline-offset-2 forced-colors:aria-pressed:outline-[CanvasText]";
 
 registerText("focus ring on canvas", FOCUS_ACCENT, CANVAS, 3);
 registerText("focus ring on surface", FOCUS_ACCENT, SURFACE, 3);
@@ -1186,6 +1190,8 @@ export const backdrop40 = "bg-slate-950/40";
 export const backdrop50 = "bg-slate-950/50";
 /** The darker backdrop a picture opened at full size sits on (`picture-lightbox.ts`). */
 export const backdrop80 = "bg-slate-950/80";
+/** The Details drawer's scrim uses the prototype's translucent ink in both schemes. */
+export const detailsBackdrop25 = "bg-[rgba(28,25,23,0.25)]";
 
 /** A layout-preserving invisible border: reserves the border's width so a hover/focus state
  * that adds a real border doesn't shift the element, or so a loading skeleton matches its live

@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"regexp"
 	"slices"
 	"strconv"
 	"testing"
@@ -215,11 +214,13 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 // 20261120055717 among them, is one main's run applied. One rewrites claims_suspended_by_check,
 // one deletes the controller notices of two kinds the daemon no longer writes, and 20261126110259
 // rewrites outbox_kind_check over the rows main's daemon left, and so do dispatch://INFRA-3931's
-// state events (20261126163320) and, last, dispatch://INFRA-5602's run retros (20261126164240),
-// neither of which main has recorded either. The upgrade applies all five whatever main's newest
-// version is: Store.apply asks each migration whether its own version is recorded.
+// state events (20261126163320), dispatch://INFRA-5602's run retros (20261126164240) and, last,
+// the removal of the merge holds (20261129041016), none of which main has
+// recorded either. The upgrade applies all six whatever main's newest version is: Store.apply asks
+// each migration whether its own version is recorded.
 var thisBranchsMigrationsMainLacks = map[int]bool{
 	20261115060739: true, 20261115121838: true, 20261126110259: true, stateEventsVersion: true, runRetrosVersion: true,
+	dropMergeHoldsVersion: true,
 }
 
 // A daemon of this release is also deployed over a database main migrated once main recorded each
@@ -233,15 +234,15 @@ var thisBranchsMigrationsMainLacks = map[int]bool{
 // admission pass moves into awaiting_children in the middle of its worker's phase, and a
 // pending_basis_seed and a reparent_seed for each read of a root's design-gate basis and of a
 // re-parented root (20261122154643). The upgrade applies this branch's kind lists with the merge
-// holds change (20261126110259), the state events (20261126163320) and then the run retros
-// (20261126164240) over those rows, and `ADD CONSTRAINT … CHECK` validates the rows the table
-// holds, so a list that left any of the eight kinds out would fail Migrate (SQLSTATE 23514) and
-// leave the daemon unable to boot. After the upgrade the outbox takes a merge_holds_changed row,
-// the kind 20261126110259 adds: the three lists stand above 20261122154643's, which does not name
-// the kind, and the run retros' list, which names it too, is the last word of the check. The
-// negative controls are each of the eight kinds taken out of any of the three lists, where the
-// Migrate below then fails on that pending row, and merge_holds_changed taken out of the last one,
-// where the row queued after the upgrade is refused.
+// holds change (20261126110259), the state events (20261126163320), the run retros
+// (20261126164240) and then the removal of the merge holds (20261129041016) over those rows, and
+// `ADD CONSTRAINT … CHECK` validates the rows the table holds, so a list that left any of the eight
+// kinds out would fail Migrate (SQLSTATE 23514) and leave the daemon unable to boot. After the
+// upgrade the outbox refuses a merge_holds_changed row, the kind 20261126110259 adds: the removal's
+// list, which leaves it out, is the last word of the check. The negative controls are each of the
+// eight kinds taken out of any of the four lists, where the Migrate below then fails on that
+// pending row, and merge_holds_changed put back in the last one, where the row queued after the
+// upgrade is taken.
 func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -279,8 +280,8 @@ func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 		}
 	}
 	if _, err := store.pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		values ('merge_holds_changed', 'LEGION-208', '{}', 0, now(), '')`); err != nil {
-		t.Fatalf("queue a merge_holds_changed row after the upgrade: %v", err)
+		values ('merge_holds_changed', 'LEGION-208', '{}', 0, now(), '')`); err == nil {
+		t.Fatal("the upgraded constraint took a merge_holds_changed row, want it refused: 20261129041016 removes the merge holds")
 	}
 }
 
@@ -433,18 +434,22 @@ const mainsAppliedSequence = 20261121170714
 // main's daemon can queue that the list leaves out fails the upgrade. After it the outbox takes the
 // two basis seeds as well. Main's database at dc18a1fed31c holds a row of each of the thirty-six
 // kinds its check admits, the three state kinds among them, which its daemon queues on each
-// project's state lane, and the upgrade rewrites the check over them with the run retros' list
-// alone: each state row stands through it, and after it the outbox takes a row of each state kind
-// and of retro_bound. This branch's database at 10e98a85ef53 holds a row of the copy of
-// Dispatch's issues as the release before 20261121170714 writes one, and the upgrade gives it
-// applied_seq at 0. Its database at 03ac783258da holds a phases row as the release before
-// 20261117034837 writes one, and the upgrade leaves the row as it was, running no step
-// (migration_20261117034837_test.go). Its database at dc73ab2f7f06 holds an experiment's draw as
-// the release before 20261123165139 writes one, and the upgrade leaves the row of no group, its
-// plan the empty word (migration_20261123165139_test.go). Its database at 8af2e555670f holds a
-// ready claim and a failed one, each with a start failure, as the release before 20261123212127
-// writes them, and the upgrade empties the ready claim's and keeps the failed one's
-// (migration_20261123212127_test.go).
+// project's state lane, and the upgrade rewrites the check over them with the run retros' list and
+// then the list of the removal of the merge holds: each state row stands through both, and after
+// them the outbox takes a row of each state kind and of retro_bound. Main's database at
+// e0d5db543e06 holds a row of each of the thirty-seven kinds its check admits and two architect's
+// notices, one of the merge holds and one of another kind, and the upgrade applies the removal of
+// the merge holds (20261129041016) alone: it deletes the merger's merge_holds_changed row and the
+// notice of the merge holds, keeps every other row, and refuses the kind after it. This branch's
+// database at 10e98a85ef53 holds a row of the copy of Dispatch's issues as the release before
+// 20261121170714 writes one, and the upgrade gives it applied_seq at 0. Its database at
+// 03ac783258da holds a phases row as the release before 20261117034837 writes one, and the upgrade
+// leaves the row as it was, running no step (migration_20261117034837_test.go). Its database at
+// dc73ab2f7f06 holds an experiment's draw as the release before 20261123165139 writes one, and the
+// upgrade leaves the row of no group, its plan the empty word (migration_20261123165139_test.go).
+// Its database at 8af2e555670f holds a ready claim and a failed one, each with a start failure, as
+// the release before 20261123212127 writes them, and the upgrade empties the ready claim's and
+// keeps the failed one's (migration_20261123212127_test.go).
 //
 // Each database is built from the migrations numbered up to its own newest alone, less those it
 // lacks, so a migration added after this test still finds the database that release left, and the
@@ -455,18 +460,10 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 	// queueMainsKinds writes a row of each kind main's kind check admits, and queueBasisSeeds a row
 	// of each basis seed after the upgrade: the seed and the check of a database main migrated.
 	queueMainsKinds := func(t *testing.T, store *Store) {
-		var check string
-		if err := store.pool.QueryRow(ctx, `select pg_get_constraintdef(oid) from pg_constraint
-			where conrelid = 'outbox'::regclass and conname = 'outbox_kind_check'`).Scan(&check); err != nil {
-			t.Fatalf("read the kind check main's database stands on: %v", err)
-		}
-		kinds := regexp.MustCompile(`'([a-z_]+)'::`).FindAllStringSubmatch(check, -1)
-		if len(kinds) == 0 {
-			t.Fatalf("the kind check main's database stands on names no kind: %s", check)
-		}
+		kinds := admittedOutboxKinds(t, store)
 		for _, kind := range kinds {
-			if err := queueRowOfKind(store, kind[1]); err != nil {
-				t.Fatalf("queue the %s row main's kind check admits: %v", kind[1], err)
+			if err := queueRowOfKind(store, kind); err != nil {
+				t.Fatalf("queue the %s row main's kind check admits: %v", kind, err)
 			}
 		}
 		t.Logf("main's database holds a row of each of the %d kinds its kind check admits", len(kinds))
@@ -543,6 +540,31 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 					if err := queueRowOfKind(store, kind); err != nil {
 						t.Errorf("queue a %s row after the upgrade: %v", kind, err)
 					}
+				}
+			},
+		},
+		{
+			name:   "main at e0d5db543e06",
+			newest: claimLeftVersion,
+			// Main numbered the look id's migration below its newest after that commit.
+			lacks: []int{lookIDVersion},
+			seed: func(t *testing.T, store *Store) {
+				queueMainsKinds(t, store)
+				for _, kind := range []string{"merge-holds-changed", "child-closed"} {
+					if _, err := store.pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+						values ('notice', 'LEGION-208', jsonb_build_object('kind', $1::text, 'role', 'architect'), 0, now(), '')`, kind); err != nil {
+						t.Fatalf("queue the architect's %s notice main's daemon writes: %v", kind, err)
+					}
+				}
+			},
+			check: func(t *testing.T, store *Store) {
+				const left = `select kind || ' ' || coalesce(payload->>'kind', '-') from outbox
+					where kind in ('merge_holds_changed', 'notice', 'merge_queue_removal') order by id`
+				if got, want := rowsAsText(t, store, left), []string{"notice -", "merge_queue_removal -", "notice child-closed"}; !slices.Equal(got, want) {
+					t.Errorf("the notices and merger's messages after the upgrade = %v, want %v: the merge holds' row and notice gone, every other row kept", got, want)
+				}
+				if err := queueRowOfKind(store, "merge_holds_changed"); err == nil {
+					t.Error("the upgraded constraint took a merge_holds_changed row, want it refused: 20261129041016 removes the merge holds")
 				}
 			},
 		},

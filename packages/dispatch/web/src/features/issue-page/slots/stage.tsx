@@ -432,9 +432,9 @@ export function ViewStage({
  * (`display: contents`), a place to look for the slot's tree, which draws its own measure. A
  * failed read's line drawn in it that leaves the page with the focus in it says so
  * (`FailedLineLeaves`), and the focus goes to the next failed read's Retry, to the tree's
- * tab-stop row, or to the tree itself, in that order, unless something else took it in the
- * render the line left in: once the line is off the page the browser has moved the focus to the
- * page's body, where nothing says where the reader was.
+ * tab-stop row, or to the tree itself, in that order, without scrolling. If something else
+ * took the focus in the render the line left in, it stays there. Otherwise the browser has moved
+ * the focus to the page's body, where nothing says where the reader was.
  */
 function StageBox({
   box: given,
@@ -457,7 +457,7 @@ function StageBox({
         stage.querySelector<HTMLElement>(FAILED_READ_RETRY) ??
         stage.querySelector<HTMLElement>(TAB_STOP_ROW) ??
         stage.querySelector<HTMLElement>(SLOT_TREE);
-      if (to !== null) focusOn(to);
+      to?.focus({ preventScroll: true });
     });
   }, [box]);
   return (

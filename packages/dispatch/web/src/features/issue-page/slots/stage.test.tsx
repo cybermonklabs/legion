@@ -194,6 +194,49 @@ test("a view's opening row does not place itself on screen, and a row the reader
   }
 });
 
+test("a failed read line that leaves the page gives the focus to the next Retry with no scroll", async () => {
+  const drawn = (firstFailed: boolean) => (
+    <ViewStage>
+      {firstFailed ? (
+        <FailedReadLine
+          message="Couldn't read the statements."
+          onRetry={() => {}}
+          retrying={false}
+        />
+      ) : null}
+      <FailedReadLine message="Couldn't read the results." onRetry={() => {}} retrying={false} />
+    </ViewStage>
+  );
+  const view = render(drawn(true));
+  const [first, next] = view.getAllByRole("button", { name: CONTROL_LABELS.retry });
+  // The remaining Retry is above the viewport, where bringing it on screen would scroll.
+  const box = spyOn(next, "getBoundingClientRect").mockReturnValue(new DOMRect(0, -100, 80, 24));
+  const focus = spyOn(next, "focus");
+  const scrollBy = spyOn(window, "scrollBy").mockImplementation(() => {});
+  const scrollTo = spyOn(window, "scrollTo").mockImplementation(() => {});
+  const scrollIntoView = spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+  try {
+    act(() => first.focus({ preventScroll: true }));
+    expect(document.activeElement).toBe(first);
+    await act(async () => view.rerender(drawn(false)));
+    expect(view.getByRole("button", { name: CONTROL_LABELS.retry })).toBe(next);
+    await act(nextFrame);
+
+    expect(document.activeElement).toBe(next);
+    expect(scrollBy).not.toHaveBeenCalled();
+    expect(scrollIntoView).not.toHaveBeenCalled();
+    expect(scrollTo).not.toHaveBeenCalled();
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+  } finally {
+    view.unmount();
+    box.mockRestore();
+    focus.mockRestore();
+    scrollBy.mockRestore();
+    scrollIntoView.mockRestore();
+    scrollTo.mockRestore();
+  }
+});
+
 /** What the stand-in view says of the address's node on each render (`drawn`), and the call the
  *  stage last handed it (`tell`), which the case calls itself as a later word of the view. */
 const saying: { drawn: boolean; tell?: (drawn: boolean) => void } = { drawn: false };

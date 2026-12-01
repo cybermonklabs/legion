@@ -82,6 +82,8 @@ interface UseAskAnswerFormOptions {
   onAnswered?: (id: string) => void;
   /** Opens the form for an answer the viewer may change, instead of its completion record. */
   initiallyChanging?: boolean;
+  /** Whether the press that opened this card still gives its focus to the initial change. */
+  takeInitialChangeFocus?: () => boolean;
   /** Whether the form reads the ask's thread (`GET /api/v1/asks/{id}`), which the card's thread,
    *  its recipients and its edit history draw, and which tells the form the ask changed or
    *  closed under the reader. Default `true`, as every card reads it; a caller that draws no
@@ -206,6 +208,8 @@ export interface AskAnswerForm {
   readonly submit: (event: FormEvent<HTMLFormElement>) => void;
   readonly submitGuard: SubmitGuard;
   readonly submitHint: string | undefined;
+  /** Whether the press that opened the change gives its focus to the newly drawn form. */
+  readonly takeChangeFocus: () => boolean;
   /** Whether the press that the kept refusal answers gives its focus to this form, whose root is
    *  the one given: true once, and only for this form or a form drawn in its place. */
   readonly takeFormRefusalFocus: (root: Element | null) => boolean;
@@ -293,6 +297,7 @@ export function useAskAnswerForm({
   initiallyChanging = false,
   onAnswered,
   readThread = true,
+  takeInitialChangeFocus,
 }: UseAskAnswerFormOptions): AskAnswerForm {
   const queryClient = useQueryClient();
   const viewer = useQuery({ ...whoAmIQuery(), ...freshness }).data?.login;
@@ -305,6 +310,14 @@ export function useAskAnswerForm({
   const [justAnswered, setJustAnswered] = useState<Ask | null>(null);
   const [askChanged, setAskChanged] = useState(false);
   const [changing, setChanging] = useState(false);
+  // The form lives across the record being replaced by a new body, so it keeps the press's
+  // focus until the new body has its controls.
+  const changeFocus = useRef<(() => boolean) | undefined>(undefined);
+  const takeChangeFocus = useCallback(() => {
+    const take = changeFocus.current;
+    changeFocus.current = undefined;
+    return take?.() ?? false;
+  }, []);
   // The reader's unsent answer, which outlives this form: the ask's own Inbox row can leave
   // under it (withdrawn, resolved, or answered by somebody else), and the reading column then
   // keeps the question with this text under it rather than taking both off the screen.
@@ -548,8 +561,9 @@ export function useAskAnswerForm({
     recordedAsk.state === "answered" &&
     recordedAsk.answer !== null &&
     isViewer({ id: recordedAsk.answer.user, kind: "user" }, viewer);
-  const startChanging = () => {
+  const startChanging = (takeFocus?: () => boolean) => {
     if (!canChangeAnswer || recordedAsk?.answer === null || recordedAsk === null) return;
+    changeFocus.current = takeFocus;
     const current = recordedAsk.answer;
     const realSelected = (current.selected ?? []).filter((label) =>
       (recordedAsk.options ?? []).some((option) => option.label === label)
@@ -578,7 +592,7 @@ export function useAskAnswerForm({
     if (!initiallyChanging || initialChangeConsumed.current) return;
     if (viewer === undefined || recordedAsk === null) return;
     initialChangeConsumed.current = true;
-    if (canChangeAnswer) startChanging();
+    if (canChangeAnswer) startChanging(takeInitialChangeFocus);
   });
   const hasOptions = (displayedAsk.options ?? []).length > 0;
   const isApproval = displayedAsk.kind === "approval";
@@ -801,10 +815,11 @@ export function useAskAnswerForm({
     sendClarification,
     setAnswerText,
     setQuestionChoice,
-    startChanging,
+    startChanging: () => startChanging(() => true),
     submitGuard,
     submit,
     submitHint,
+    takeChangeFocus,
     takeFormRefusalFocus: takeRefusalFocus,
     toggleOther,
     threadQuery,
