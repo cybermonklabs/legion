@@ -69,6 +69,52 @@ func TestChangedEmbeddedFileSelectsModel(t *testing.T) {
 	}
 }
 
+func TestChangedShardTemplateContainment(t *testing.T) {
+	models := []Model{{Model: manifest.Model{Dir: "models/fixture", Inputs: []manifest.Input{
+		{Family: "approved", Path: "./data/{shard}.json/input.qnt", Shards: 16},
+	}}}}
+	for _, tc := range []struct {
+		path string
+		want int
+	}{
+		{"data", 1},
+		{"data/3.json", 1},
+		{"data/3.json/input.qnt", 1},
+		{"data/3.json/input.qnt/child", 1},
+		{"data/3.json/other.qnt", 0},
+		{"data/03.json/input.qnt", 0},
+		{"data/+3.json/input.qnt", 0},
+		{"data/-1.json/input.qnt", 0},
+		{"data/16.json/input.qnt", 0},
+	} {
+		if got := Changed(t.Context(), models, []string{tc.path}, nil, io.Discard); len(got) != tc.want {
+			t.Errorf("change to %s selected %d model(s), want %d", tc.path, len(got), tc.want)
+		}
+	}
+}
+
+func TestChangedShardTemplateDoesNotAllocatePerShard(t *testing.T) {
+	inputs := []manifest.Input{{Family: "approved", Path: "approved_{shard}.qnt", Shards: 16}}
+	models := []Model{{Model: manifest.Model{Dir: "models/fixture", Inputs: inputs}}}
+	changed := []string{"unrelated.qnt", "approved_3.qnt"}
+	allocs := func() float64 {
+		return testing.AllocsPerRun(1, func() {
+			if got := Changed(t.Context(), models, changed, nil, io.Discard); len(got) != 1 {
+				t.Fatalf("selected %d model(s), want 1", len(got))
+			}
+		})
+	}
+	small := allocs()
+	inputs[0].Shards = 1_000_000
+	if large := allocs(); large > small {
+		t.Errorf("one million shards allocated %g times, 16 shards allocated %g times", large, small)
+	}
+	changed[1] = "approved_999999.qnt"
+	if got := Changed(t.Context(), models, changed, nil, io.Discard); len(got) != 1 {
+		t.Errorf("change to %s selected %d model(s), want 1", changed[1], len(got))
+	}
+}
+
 func TestNoGoListOutsideTheModule(t *testing.T) {
 	list := func(context.Context, manifest.GoTest) (map[string][]string, error) {
 		t.Fatal("listed Go packages outside their module")

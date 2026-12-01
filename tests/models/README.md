@@ -226,9 +226,12 @@ Otherwise it exits `0`.
 `--changed-since <rev>` compares the named commit with `HEAD`, not with uncommitted changes.
 Changes to the runner or shared tool pins select every model that matches the stage and property filters.
 Other changes select models whose model, code, fault, input or axioms script paths match.
-If a family's template has a directory before `{shard}`, changes under that directory select its model.
-Otherwise, changes to the shard paths for `0` through `shards-1` select its model. An unrelated root file does not match the template.
-Changes to the family's repository generator program or files named in the generator arguments also select its model.
+For a family's `path` or generator argument with `{shard}`, take the text before `{shard}` and remove any trailing slash.
+If that prefix has a directory other than `.`, any change under that directory selects the model.
+Otherwise, the template matches a decimal shard number from `0` through `shards-1`, without a sign or leading zeroes.
+The text on either side of the shard number must match the template.
+For example, with 16 shards, `data/{shard}.json` matches `data/3.json` but not `data/16.json`.
+Changes to the family's repository generator program or files named by arguments without `{shard}` also select its model.
 Changes to a Go test's module pins, package, compiled same-module dependencies or embedded files also select its model.
 The runner uses `go list` only if a changed path is in the test's module.
 If `go list` cannot find the packages, the runner selects the model and prints why.

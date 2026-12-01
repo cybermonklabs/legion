@@ -65,15 +65,11 @@ func Changed(ctx context.Context, models []Model, changed []string, list ListPac
 			if input.Family == "" {
 				keys = append(keys, input.Path)
 			} else {
-				prefix, suffix, _ := strings.Cut(input.Path, manifest.ShardToken)
-				if dir := filepath.Dir(prefix); dir != "." {
-					keys = append(keys, dir)
-				} else {
-					for shard := range input.Shards {
-						keys = append(keys, prefix+strconv.Itoa(shard)+suffix)
+				for _, path := range input.GeneratorFiles {
+					if !strings.Contains(path, manifest.ShardToken) {
+						keys = append(keys, path)
 					}
 				}
-				keys = append(keys, input.GeneratorFiles...)
 			}
 		}
 		if model.Kind == "lean" {
@@ -83,8 +79,13 @@ func Changed(ctx context.Context, models []Model, changed []string, list ListPac
 			keys = append(keys, filepath.Join(test.Module, "go.mod"), filepath.Join(test.Module, "go.sum"), filepath.Join(test.Module, test.Package))
 		}
 		matched := slices.ContainsFunc(changed, func(p string) bool {
-			return slices.ContainsFunc(keys, func(key string) bool { return manifest.Within(key, p) || manifest.Within(p, key) })
+			return slices.ContainsFunc(keys, func(key string) bool { return pathsOverlap(key, p) })
 		})
+		if !matched {
+			matched = slices.ContainsFunc(model.Inputs, func(input manifest.Input) bool {
+				return input.Family != "" && familyChanged(input, changed)
+			})
+		}
 		if !matched {
 			matched = slices.ContainsFunc(model.GoTests, func(test manifest.GoTest) bool {
 				if !slices.ContainsFunc(changed, func(p string) bool { return manifest.Within(test.Module, p) }) {
@@ -111,6 +112,54 @@ func Changed(ctx context.Context, models []Model, changed []string, list ListPac
 		}
 	}
 	return selected
+}
+
+func pathsOverlap(a, b string) bool {
+	return manifest.Within(a, b) || manifest.Within(b, a)
+}
+
+func familyChanged(input manifest.Input, changed []string) bool {
+	if shardTemplateChanged(input.Path, input.Shards, changed) {
+		return true
+	}
+	for i := 1; i < len(input.Generate); i++ {
+		if shardTemplateChanged(input.Generate[i], input.Shards, changed) {
+			return true
+		}
+	}
+	return false
+}
+
+func shardTemplateChanged(template string, shards int, changed []string) bool {
+	if !strings.Contains(template, manifest.ShardToken) || !manifest.RelativePath(template) {
+		return false
+	}
+	prefix, suffix, _ := strings.Cut(filepath.Clean(template), manifest.ShardToken)
+	const sep = string(filepath.Separator)
+	// This directory already covers every expansion when it is not the root.
+	if dir := filepath.Dir(strings.TrimSuffix(prefix, sep)); dir != "." {
+		return slices.ContainsFunc(changed, func(path string) bool { return pathsOverlap(dir, path) })
+	}
+
+	ending, tail, _ := strings.Cut(suffix, sep)
+	return slices.ContainsFunc(changed, func(path string) bool {
+		path = filepath.Clean(path)
+		if path == "." || strings.HasPrefix(prefix, path+sep) {
+			return true // An ancestor of the component containing {shard}.
+		}
+		rest, ok := strings.CutPrefix(path, prefix)
+		if !ok {
+			return false
+		}
+		// The shard number can only be in the component that holds the token.
+		component, pathTail, _ := strings.Cut(rest, sep)
+		digits, ok := strings.CutSuffix(component, ending)
+		if !ok || digits == "" || digits[0] < '0' || digits[0] > '9' || (len(digits) > 1 && digits[0] == '0') {
+			return false
+		}
+		n, err := strconv.Atoi(digits)
+		return err == nil && n < shards && pathsOverlap(tail, pathTail)
+	})
 }
 
 type Packages struct {
