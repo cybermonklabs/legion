@@ -2412,3 +2412,175 @@ export function readDrawnRowActs(row: Locator): Promise<DrawnRowActButton[]> {
     });
   }, selectors);
 }
+// ---------------------------------------------------------------------------------------------
+// R12 / INV-13: every place Details draws a stored text as HTML follows its links in the page.
+// ---------------------------------------------------------------------------------------------
+
+/** Identifier of one place in the new page's Details drawer (`[data-details]`) that draws a stored
+ *  text as HTML (`DETAILS_TEXT_PLACES`). */
+export type DetailsTextPlaceId =
+  | "approval_reason"
+  | "components"
+  | "document_ask_card"
+  | "document_decision_card"
+  | "document_pinned_tab"
+  | "document_thread_card"
+  | "focused_ask_facts"
+  | "history_event_line"
+  | "history_handoff"
+  | "history_turn"
+  | "pins_event_line"
+  | "referenced_by";
+
+/** One place of the new page's Details drawer that draws a stored text as HTML (INV-13). */
+export interface DetailsTextPlace {
+  readonly id: DetailsTextPlaceId;
+  /** Locator for the drawn stored-text container, rooted inside `[data-details]`. */
+  readonly locate: (page: Page) => Locator;
+  /** The renderer mount(s) that draw stored text as HTML at this place. */
+  readonly source: string;
+  /** Whether Details draws this place on Conversation or while a document is open. */
+  readonly surface: "conversation" | "document";
+  /** Why no seed can place an author's link here, or undefined where a seed can. */
+  readonly unseedableReason?: string;
+  /** Plain name of this place, used in assertion messages. */
+  readonly what: string;
+}
+
+/**
+ * Every place of the new page's Details drawer (`aside[data-details]`, `Margin.tsx:393-400`) that
+ * draws a stored text as HTML (`MarkdownBody`, `PostBody`, `PostPreview`, `SentenceParts`,
+ * `EventBody`), verified at the head:
+ *
+ * Places inside Details that draw NO stored text as HTML (plain text or router `<Link>`s alone)
+ * and therefore hold no entry here:
+ * - people (`DetailsPeople`: opened by, assignee, subscribers, collaborators);
+ * - `LegionBlock` (`features/issue-page/LegionBlock.tsx`);
+ * - the run fields (`features/issue-page/history-entries.tsx`'s `StepRun` / `RunFields`);
+ * - uploads (`features/issue-page/history-entries.tsx`'s `[data-history-uploads]`);
+ * - Files (`features/issue-page/IssueMargin.tsx`'s `[data-testid="issue-files"]`);
+ * - Parent (`features/issue-page/IssueMargin.tsx`'s parent `<Link>`);
+ * - `NodeReferences` (`features/issue-page/node-references/NodeReferences.tsx`, plain-text lines
+ *   inside router `<Link>`s);
+ * - `GitHubLink` (`features/issue-page/IssueMargin.tsx`'s repository, PR and external links).
+ *
+ * Modal dialogs excluded from this list because they render as separate modal dialogs over the
+ * page or sheet rather than as Details' own body (under `?issue_page=new` a link inside a modal
+ * dialog loads the kept address so the dialog goes with the document, `new-page-parameter.tsx`):
+ * - the Reviews dialog (`features/doc/ApprovalChip.tsx:176-181`);
+ * - the phone thread dialog (`features/margin/MarginSheet.tsx:510-528`).
+ */
+export const DETAILS_TEXT_PLACES: readonly DetailsTextPlace[] = [
+  {
+    id: "components",
+    locate: (page) => page.locator(`${SELECTORS.detailsDrawer} [data-testid="issue-components"]`),
+    source: "features/issue/IssueComponentsLine.tsx:196",
+    surface: "conversation",
+    what: "Development's Components reason",
+  },
+  {
+    id: "approval_reason",
+    locate: (page) => page.locator(`${SELECTORS.detailsDrawer} [data-approval-step-reason]`),
+    source: "features/issue/ApprovalSteps.tsx:195",
+    surface: "conversation",
+    what: "References' approval reason",
+  },
+  {
+    id: "referenced_by",
+    locate: (page) =>
+      page.locator(
+        `${SELECTORS.detailsDrawer} section[aria-label="Referenced by"] [data-node-words]`
+      ),
+    source: "features/refs/ReferencedBy.tsx:296 (IssueMargin.tsx:917-919)",
+    surface: "conversation",
+    what: "References' Referenced by excerpt",
+  },
+  {
+    id: "focused_ask_facts",
+    locate: (page) =>
+      page.locator(`${SELECTORS.detailsDrawer} [data-testid="focused-node-facts"] details`),
+    source:
+      "features/issue-page/FocusedNodeFacts.tsx:278 (AskCompletionCard.tsx:126, AskOptionRow.tsx:77,87)",
+    surface: "conversation",
+    what: "the focused row's facts (question edit history and options)",
+  },
+  {
+    id: "pins_event_line",
+    locate: (page) =>
+      page.locator(`${SELECTORS.detailsDrawer} [data-testid="issue-pins"] [data-node-words]`),
+    source: "features/issue-page/IssuePins.tsx:230 (activity/SentenceParts.tsx:92)",
+    surface: "conversation",
+    what: "the Pins' event line",
+  },
+  {
+    id: "history_event_line",
+    locate: (page) =>
+      page.locator(
+        `${SELECTORS.detailsDrawer} [data-testid="issue-history"] li[data-event-seq] [data-node-words]`
+      ),
+    source:
+      "features/issue-page/history-entries.tsx:229-233,530,565 (ActivityLine.tsx, SentenceParts.tsx:92)",
+    surface: "conversation",
+    what: "the history's event line",
+  },
+  {
+    id: "history_turn",
+    locate: (page) =>
+      page.locator(
+        `${SELECTORS.detailsDrawer} [data-testid="issue-history"] [data-history-item] [data-node-words]`
+      ),
+    source: "features/issue-page/history-entries.tsx:647",
+    surface: "conversation",
+    what: "the history's thread turn",
+  },
+  {
+    id: "history_handoff",
+    locate: (page) =>
+      page.locator(
+        `${SELECTORS.detailsDrawer} [data-testid="issue-history"] [data-handoff-field] [data-node-words]`
+      ),
+    source: "features/issue-page/HistoryHandoff.tsx:264,300",
+    surface: "conversation",
+    what: "the history's handoff",
+  },
+  {
+    id: "document_ask_card",
+    locate: (page) =>
+      page.locator(
+        `${SELECTORS.detailsDrawer} section[aria-label="Margin review items"] [data-margin-section]`
+      ),
+    source: "features/ask-body/AskBody.tsx:672, features/inbox/AskThread.tsx:70 (PostBody.tsx:22)",
+    surface: "document",
+    what: "the document margin's ask card",
+  },
+  {
+    id: "document_thread_card",
+    locate: (page) =>
+      page.locator(
+        `${SELECTORS.detailsDrawer} section[aria-label="Margin review items"] [data-testid^="margin-comment-"]`
+      ),
+    source: "features/margin/ThreadCard.tsx:257,270,765",
+    surface: "document",
+    what: "the document margin's thread card",
+  },
+  {
+    id: "document_decision_card",
+    locate: (page) =>
+      page.locator(
+        `${SELECTORS.detailsDrawer} section[aria-label="Margin review items"] article[data-margin-item^="decision:"]`
+      ),
+    source: "features/margin/DecisionCard.tsx:62,122",
+    surface: "document",
+    what: "the document margin's decision card",
+  },
+  {
+    id: "document_pinned_tab",
+    locate: (page) =>
+      page.locator(
+        `${SELECTORS.detailsDrawer} [data-testid="margin-sheet"] article:not([data-history-item]):not([data-margin-item])`
+      ),
+    source: "features/margin/PinnedTab.tsx:41,71 (activity/EventBody.tsx)",
+    surface: "document",
+    what: "the document margin's Pinned tab",
+  },
+] as const;

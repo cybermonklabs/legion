@@ -15,6 +15,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { ISSUE_LABEL_MAX } from "@legion/contracts";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import type { ArtifactUploadResponse } from "../web/src/api/types";
+import { conversationItemId, eventItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
 import { FOOT_HEIGHT_PROPERTY } from "../web/src/features/issue-page/identity-block";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
@@ -34,6 +35,7 @@ import {
   answerAsk,
   createAsk,
   createComment,
+  createHandoff,
   createIssue,
   createIssueArtifact,
   createMessage,
@@ -50,12 +52,14 @@ import {
   getIssue,
   getIssueEvents,
   getMessage,
+  getMyState,
   listComments,
   listIssueArtifacts,
   patchIssue,
   putIssueState,
   requestApproval,
   resolveAsk,
+  reviewArtifact,
   rotateLiveSockets,
   setGatedSteps,
 } from "./api";
@@ -75,7 +79,7 @@ import {
   type WholeIssueSeed,
 } from "./issue-layout-seed";
 import { asPlanner } from "./issue-layout-seed-support";
-import { requirementBlockId } from "./issue-layout-seed-text";
+import { requirementBlockId, requirementText } from "./issue-layout-seed-text";
 import {
   closeDetails,
   filterRow,
@@ -128,6 +132,8 @@ import {
 } from "./issue-page-l";
 import {
   daemonOf,
+  focusedNodeFacts,
+  handoffLineOf,
   historyEntries,
   historyItem,
   historyPanel,
@@ -140,6 +146,8 @@ import {
   ACT_WIDTHS,
   COLOUR_STATES,
   COUNT_AFTER_FIRST_CHIP,
+  DETAILS_TEXT_PLACES,
+  type DetailsTextPlaceId,
   describeActiveElement,
   expectDocumentConnected,
   type FirstLabelReading,
@@ -4199,6 +4207,12 @@ interface SheetLink extends SheetPlace {
 /** One press of the row below: what the row calls the link, its name, and how a fresh open of the
  *  sheet finds it. */
 interface SheetPress {
+  /** Optional step run after opening Details and before finding the link (e.g. expanding a list,
+   *  switching to Pinned, or scrolling a lazy handoff into view). */
+  readonly afterOpen?: (page: Page) => Promise<void>;
+  /** Optional step run after `gotoIssue` and before opening Details (e.g. focusing a row or
+   *  waiting for an opened document's editor). */
+  readonly beforeOpen?: (page: Page) => Promise<void>;
   readonly find: (page: Page) => Locator;
   readonly name: string;
   /** The place a link of the INV-12 walk was read at, which must again be a place
@@ -4282,7 +4296,9 @@ async function followSheetLink(
   await gotoIssue(page, address);
   // Noted for the messages below: a document's load opens its entry with the key `default`.
   const keyBefore = await routerKey(page);
+  if (press.beforeOpen !== undefined) await press.beforeOpen(page);
   await openDetails(page);
+  if (press.afterOpen !== undefined) await press.afterOpen(page);
   const link = press.find(page);
   await expect(link, `${press.what} "${press.name}" is not drawn in the open sheet`).toBeVisible();
   const place = press.place;
@@ -4465,6 +4481,278 @@ test("a link in the words of a history's turn in phone Details is followed in th
         name: words,
         what: "the link in the words of a history's turn",
       });
+    }
+  );
+});
+
+// Part N's R12 (spec v130) and INV-13 (plan v150's g38 (2)): every place in the new page's Details
+// sheet that draws a stored text as HTML (`DETAILS_TEXT_PLACES`, `e2e/issue-page-n.ts`) follows a
+// link to a document of this issue inside the page, at phone width (390 by 844 px) on both
+// projects, with no main-frame navigation and a non-`default` router key (`followSheetLink`).
+// Each place gets its own link words and a fresh load and sheet open; any place listed with
+// `unseedableReason` is noted and skipped rather than pressed.
+// SLOW(>=2s): the whole issue seeded with one link in every Details text place, plus one fresh
+// load, sheet open and press per seeded place.
+test("every place Details draws a stored text follows its links in the page @phone", async ({
+  browser,
+}) => {
+  test.setTimeout(DETAILS_LINK_SEED_MS + (DETAILS_TEXT_PLACES.length + 1) * DETAILS_LINK_PRESS_MS);
+  const placeLinks: Record<DetailsTextPlaceId, string> = {
+    approval_reason: "the approval note",
+    components: "the components note",
+    document_ask_card: "the document ask note",
+    document_decision_card: "the document decision note",
+    document_pinned_tab: "the pinned tab note",
+    document_thread_card: "the document thread note",
+    focused_ask_facts: "the prior question note",
+    history_event_line: "the approval request note",
+    history_handoff: "the handoff note",
+    history_turn: "the history turn note",
+    pins_event_line: "the pinned event note",
+    referenced_by: "the referencing note",
+  };
+  await phase(
+    browser,
+    async () => {
+      const seeded = await seedWholeIssue();
+      const targetHref = `/issues/${seeded.key}/artifacts/${seeded.documents.cited}`;
+      const link = (id: DetailsTextPlaceId) => `[${placeLinks[id]}](${targetHref})`;
+
+      // 1. Development's Components reason (`IssueComponentsLine.tsx:196`).
+      await patchIssue(seeded.key, {
+        components: { mode: "none", reason: `Components cite ${link("components")}.` },
+      });
+
+      // 6. History's event line (`history-entries.tsx:231` -> `ActivityLine` -> `SentenceParts`):
+      //    seeded before `reviewArtifact` so the approval request's `ask.opened` event stays in
+      //    History while `reviewArtifact` below sets the spec's approval state to
+      //    `changes_requested` for place 2.
+      await requestApproval(
+        seeded.specArtifactId,
+        { summary: `Approval request cites ${link("history_event_line")}.` },
+        asPlanner
+      );
+
+      // 2. References' approval reason (`ApprovalSteps.tsx:195`).
+      await reviewArtifact(
+        seeded.specArtifactId,
+        { reason: `Approval cites ${link("approval_reason")}.`, state: "changes_requested" },
+        { login: "bob" }
+      );
+
+      // 3. References' Referenced by excerpt (`ReferencedBy.tsx:296`).
+      await createComment(seeded.parentKey, {
+        body: `Cites dispatch://${seeded.key} and ${link("referenced_by")}.`,
+      });
+
+      // 4. Focused row's facts: edited question's previous wording and options
+      //    (`FocusedNodeFacts.tsx:278` -> `AskCompletionCard.tsx:126`, `AskOptionRow.tsx:77,87`).
+      const editedAsk = await createAsk(
+        seeded.key,
+        {
+          options: [
+            {
+              description: `Option detail cites ${link("focused_ask_facts")}.`,
+              label: `Keep ${link("focused_ask_facts")}`,
+            },
+          ],
+          question: `Original wording cites ${link("focused_ask_facts")}?`,
+        },
+        asPlanner
+      );
+      await editAsk(
+        editedAsk.id,
+        {
+          options: [{ label: "Updated choice" }],
+          question: "Reworded question for Details facts?",
+        },
+        asPlanner
+      );
+
+      // 7. History's thread turn (`history-entries.tsx:647`): agents-only comment.
+      await createComment(
+        seeded.key,
+        { body: `History turn cites ${link("history_turn")}.` },
+        asPlanner
+      );
+
+      // 8. History's handoff (`HistoryHandoff.tsx:264,300`).
+      const handoff = await createHandoff(seeded.key, "implement", {
+        summary: `Handoff cites ${link("history_handoff")}.`,
+      });
+
+      // 9. Document margin's ask card (`AskBody.tsx:672`, `AskThread.tsx:70`).
+      await createAsk(
+        seeded.key,
+        {
+          anchor: { artifact: "spec", quote: requirementText(1) },
+          question: `Document ask cites ${link("document_ask_card")}?`,
+        },
+        asPlanner
+      );
+
+      // 10. Document margin's thread card (`ThreadCard.tsx:257,270,765`).
+      await createComment(seeded.key, {
+        anchor: { artifact: "spec", quote: requirementText(3) },
+        body: `Document thread cites ${link("document_thread_card")}.`,
+      });
+
+      // 11. Document margin's decision card (`DecisionCard.tsx:62,122`).
+      await editArtifact(seeded.decisionsArtifactId, {
+        ops: [
+          {
+            after: `block:${seeded.decisions[0]}`,
+            markdown: `Decision passage cites ${link("document_decision_card")}.`,
+            op: "insert",
+          },
+        ],
+      });
+
+      // 5 & 12. Pins' event line (`IssuePins.tsx:230` -> `SentenceParts.tsx:92`) and the document
+      //         margin's Pinned tab (`PinnedTab.tsx:41,71` -> `PostBody` / `EventBody`).
+      const pinnedEventComment = await createComment(seeded.key, {
+        body: `Pinned event cites ${link("pins_event_line")}.`,
+      });
+      const pinnedTabComment = await createComment(seeded.key, {
+        body: `Pinned tab cites ${link("document_pinned_tab")}.`,
+      });
+      const recentEvents = await getIssueEvents(seeded.key, { limit: 50, order: "desc" });
+      const pinnedEvent = recentEvents.find(
+        (event) => event.type === "comment.created" && event.payload.id === pinnedEventComment.id
+      );
+      if (pinnedEvent === undefined) {
+        throw new Error(
+          `${seeded.key} recorded no comment.created event for ${pinnedEventComment.id}`
+        );
+      }
+      const state = (await getMyState("alice"))[seeded.key];
+      await putIssueState(
+        seeded.key,
+        {
+          dismissed: [
+            pinnedItemMarker(eventItemId(pinnedEvent)),
+            pinnedItemMarker(conversationItemId("comment", pinnedTabComment.id)),
+          ],
+          pinned: true,
+          seq: (state?.seq ?? 0) + 1,
+        },
+        { login: "alice" }
+      );
+
+      const specPath = await specAddress(seeded.key);
+      return {
+        ...seeded,
+        editedAskId: editedAsk.id,
+        handoffId: handoff.id,
+        specPath,
+      };
+    },
+    async (page, seeded) => {
+      await page.setViewportSize({ height: 844, width: 390 });
+      const navigations: string[] = [];
+      page.on("request", (request) => {
+        if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+          navigations.push(request.url());
+        }
+      });
+      const conversationPath = `/issues/${seeded.key}/conversation`;
+      // Every place is pressed, so one run names each place whose link loads the page again, not
+      // only the first: a failed press is kept with its message, and the row fails on the list.
+      const failed: string[] = [];
+
+      for (const place of DETAILS_TEXT_PLACES) {
+        if (place.unseedableReason !== undefined) continue;
+        const name = placeLinks[place.id];
+        const address = place.surface === "document" ? seeded.specPath : conversationPath;
+        const beforeOpen =
+          place.id === "focused_ask_facts"
+            ? async (on: Page) => {
+                await expect
+                  .poll(
+                    async () => {
+                      await unfoldEveryBranch(on);
+                      await openEveryDeeperBranch(on);
+                      return nodeRow(on, seeded.editedAskId).count();
+                    },
+                    {
+                      message: `${place.what}: edited ask ${seeded.editedAskId} is never drawn in the outline`,
+                    }
+                  )
+                  .toBeGreaterThan(0);
+                await focusRow(on, seeded.editedAskId);
+                await expect
+                  .poll(() => focusedNodeId(on), {
+                    message: `${place.what}: edited ask ${seeded.editedAskId} did not take the focus`,
+                  })
+                  .toBe(seeded.editedAskId);
+              }
+            : place.surface === "document"
+              ? async (on: Page) => {
+                  await expect(
+                    openedEditor(on),
+                    `${place.what}: the spec's address drew no editor`
+                  ).toBeVisible();
+                }
+              : undefined;
+        const afterOpen =
+          place.id === "referenced_by"
+            ? async (on: Page) => {
+                await marginSection(on, "references")
+                  .getByRole("button", {
+                    name: new RegExp(`^${PROPERTY_LABELS.referenced_by}`, "u"),
+                  })
+                  .click();
+              }
+            : place.id === "focused_ask_facts"
+              ? async (on: Page) => {
+                  const facts = focusedNodeFacts(on);
+                  await expect(
+                    facts,
+                    `${place.what}: focused node facts did not bind to ${seeded.editedAskId}`
+                  ).toHaveAttribute("data-focused-node", seeded.editedAskId);
+                  const summary = facts.locator("details > summary");
+                  await expect(
+                    summary,
+                    `${place.what}: the previous version disclosure is not drawn`
+                  ).toBeVisible();
+                  await summary.click();
+                }
+              : place.id === "history_handoff"
+                ? async (on: Page) => {
+                    const line = handoffLineOf(on, seeded.handoffId);
+                    await expect(
+                      line,
+                      `${place.what}: handoff ${seeded.handoffId} is not drawn in History`
+                    ).toBeVisible();
+                    await line.scrollIntoViewIfNeeded();
+                  }
+                : place.id === "document_pinned_tab"
+                  ? async (on: Page) => {
+                      await marginShell(on)
+                        .getByRole("tab", { exact: true, name: "Pinned" })
+                        .click();
+                    }
+                  : undefined;
+        await test
+          .step(place.what, () =>
+            followSheetLink(page, navigations, address, {
+              afterOpen,
+              beforeOpen,
+              // A collapsed thread card draws its preview inside `<button aria-expanded="false">`,
+              // whose children are presentational in ARIA, so match the anchor element directly there.
+              find: (on) =>
+                place.id === "document_thread_card"
+                  ? place.locate(on).locator("a[href]").filter({ hasText: name }).first()
+                  : place.locate(on).getByRole("link", { exact: true, name }).first(),
+              name,
+              what: `${place.what} (${place.id})`,
+            })
+          )
+          .catch((error: unknown) => {
+            failed.push(error instanceof Error ? error.message.split("\n")[0] : String(error));
+          });
+      }
+      expect(failed, `${failed.length} places of Details loaded the page again`).toEqual([]);
     }
   );
 });
