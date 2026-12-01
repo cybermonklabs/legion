@@ -66,6 +66,10 @@ type Manifest struct {
 	// which its own map test holds the move's diff to.
 	Reads  []string `json:"reads,omitempty"`
 	Writes []string `json:"writes"`
+	// Registry is the tree of the map's registry directory in the revision Read read the map
+	// from (the target, for a carry; the move's head, for apply and its map test): a file_split
+	// runs its splitter from it. No JSON sets it.
+	Registry string `json:"-"`
 }
 
 var idPattern = regexp.MustCompile(`^([0-9]{14})-[a-z0-9]+(?:-[a-z0-9]+)*$`)
@@ -170,6 +174,9 @@ func Read(ctx context.Context, r *gitx.Repo, rev, id string) (Manifest, error) {
 	if m.ID != id {
 		return Manifest{}, &refuse.Refusal{Kind: "bad-move-map", Subject: file, Reason: fmt.Sprintf("its id is %q, and its directory names %q", m.ID, id),
 			Next: "make the map's id and its directory's name one value"}
+	}
+	if m.Registry, err = r.Line(ctx, "rev-parse", "--verify", "--end-of-options", rev+":"+RegistryDir+"/"+id); err != nil {
+		return Manifest{}, err
 	}
 	return m, nil
 }

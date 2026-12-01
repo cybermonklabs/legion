@@ -10,11 +10,18 @@ import (
 	"io"
 	"strings"
 
+	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
 	"github.com/sjawhar/legion/tools/moves/internal/vcs"
 )
+
+// afterMerge are the steps a kind's own file of this package registers from its init, run in
+// order on the one merge-tree result before anything is written (file_split's settle rules).
+// Each returns the result to write and may print what it changed; a step that settles every
+// conflicted path returns Clean true and no Stages.
+var afterMerge []func(ctx context.Context, r *gitx.Repo, moves []manifest.Loaded, merged gitx.MergeResult, stdout io.Writer) (gitx.MergeResult, error)
 
 // Options is one carry: the checkout (Dir, default the working directory), the target U (default
 // main as the remote has it), an explicit merge base for a branch whose parent squash-merged
@@ -100,6 +107,11 @@ func run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
 	merged, err := r.MergeTree(ctx, baseSide, upstream, headSide)
 	if err != nil {
 		return result, err
+	}
+	for _, step := range afterMerge {
+		if merged, err = step(ctx, r, moves, merged, stdout); err != nil {
+			return result, err
+		}
 	}
 
 	if merged.Clean {

@@ -140,6 +140,9 @@ func TestManifestEnumerationFromTargetHistory(t *testing.T) {
 	if loaded[1].Commit != target {
 		t.Fatalf("map a: commit %s, want the merge that brought it to the target's first-parent history, %s", loaded[1].Commit, target)
 	}
+	if want := testrepo.Git(t, dir, "rev-parse", target+":"+manifest.RegistryDir+"/20261201130000-b"); loaded[0].Registry != want {
+		t.Fatalf("map b's Registry is %q, want the target's registry directory tree %s", loaded[0].Registry, want)
+	}
 	none, err := manifest.Enumerate(ctx, r, target, target)
 	if err != nil || len(none) != 0 {
 		t.Fatalf("Enumerate(target, target) = %v, %v; want nothing", none, err)
