@@ -147,21 +147,3 @@ func TestAReturnOfAWaitingParentRaisesItsEntryAndKeepsItsHeldStart(t *testing.T)
 		})
 	}
 }
-
-// The return of an issue standing in accepting, which starts no worker, raises the entry on the
-// implementer's row the same way, and leaves the architect's row, which the entry sweep reads as
-// the work a root's architect is owed, as it stands.
-func TestAReturnInAcceptingRaisesTheEntryOnTheImplementersRow(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := testEngine(config.DesignGateRootIssues, nil)
-	cwSeedParent(t, pool, cwParent, phase.Accepting, 42)
-	rwSeedRows(t, pool)
-
-	before, stops := rwStopAndReturn(t, pool, engine)
-
-	if at := issueAt(t, pool, cwParent); at != phase.Accepting {
-		t.Fatalf("the returned issue stands in %s, want accepting", at)
-	}
-	rwAssertRaised(t, pool, before, stops, claim.RoleImplementer, rwImplementerEntry, phase.Accepting)
-}

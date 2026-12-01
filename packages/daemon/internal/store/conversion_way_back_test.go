@@ -149,7 +149,12 @@ func decodedBeforeTheConversion(kind record.OutboxKind, payload []byte) string {
 // shows at another status, at the last held write's sequence, no row is queued for any other,
 // and every held list of LEGION is empty; the crossing times of LEGION's claims (published_since,
 // unpublished_since) are cleared, so a later upgrade reads none stamped before the rollback; and
-// OTHER's rows, record, held writes and claim crossings stand as they were.
+// OTHER's rows, record, held writes and claim crossings stand as they were. LEGION-1 came back
+// into Legion's work once under this release, so each row of it carries that count of returns
+// (outbox.returns, the part of the fence a return raises): the step leaves the count on each row
+// it leaves, this release reads each such row as current at the count LEGION-1 stands at on the
+// roll forward, and a row the release before queues after the step, naming no count, takes that
+// count from the insert trigger.
 //
 // What this cannot show is the earlier daemon running, whose binary is not here (its decode is
 // the copy above), and the relabel of a Sandbox, which the block's last statement prints the
@@ -184,6 +189,10 @@ func TestTheTreeConversionWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 			carried_generation, carried_gate) values ($1, $2, $5, $1, $3, $4, 'todo', 'B', 1, $6, coalesce(nullif($7, '')::boolean, false))`,
 			issue.key, issue.tree, string(issue.at), issue.generation, issue.project, issue.carried, issue.gate)
 	}
+	// LEGION-1 came back into Legion's work once under this release (record.Issue.Returns), so each
+	// row of it below carries that count of returns (outbox.returns, which the insert trigger
+	// outbox_returns gives every row), the new part of the fence a return raises.
+	exec("return LEGION-1 once", `update issues set returns = 1 where key = $1`, root)
 	exec("open LEGION-1's tree lifecycle", `insert into tree_lifecycles (project, tree, epoch, authority) values ('legion', $1, 1, 'workflow')`, root)
 	for _, c := range []struct {
 		issue string
@@ -365,7 +374,8 @@ func TestTheTreeConversionWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	for i, q := range queued {
 		var kind, issue string
 		var payload []byte
-		err := store.Pool().QueryRow(ctx, `select kind, issue, payload from outbox where id = $1`, ids[i]).Scan(&kind, &issue, &payload)
+		var returns int64
+		err := store.Pool().QueryRow(ctx, `select kind, issue, payload, returns from outbox where id = $1`, ids[i]).Scan(&kind, &issue, &payload, &returns)
 		if q.deleted {
 			if err == nil {
 				t.Errorf("the way back left %s (row %d), which the release before refuses at every attempt: %s", q.name, ids[i], payload)
@@ -388,9 +398,29 @@ func TestTheTreeConversionWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 		if q.after != "" && !jsonEqual(t, payload, []byte(q.after)) {
 			t.Errorf("%s reads %s after the way back, want %s", q.name, payload, q.after)
 		}
-		if _, err := record.DecodeOutboxPayload(record.OutboxRow{ID: ids[i], Kind: record.OutboxKind(kind), Issue: issue, Payload: payload}); err != nil {
+		decoded, err := record.DecodeOutboxPayload(record.OutboxRow{ID: ids[i], Kind: record.OutboxKind(kind), Issue: issue, Payload: payload, Returns: returns})
+		if err != nil {
 			t.Errorf("this release's decode of %s after the way back, which the roll forward reads: %v", q.name, err)
+			continue
 		}
+		// The step leaves the count of returns each row was queued at, a column the release before
+		// names nowhere, and the roll forward reads the row at the count its issue still stands at:
+		// at the run and the entry the row names, the count alone makes it no late effect.
+		now, _ := record.FenceOf(decoded)
+		if now.Returns = map[bool]int64{true: 1, false: 0}[issue == root]; returns != now.Returns {
+			t.Errorf("%s carries %d returns after the way back, want %d, the count of %s it was queued at", q.name, returns, now.Returns, issue)
+		} else if record.LateAt(now, decoded) {
+			t.Errorf("%s is late at the count of returns %s still stands at after the way back, want it current: the step leaves no row below its issue's count", q.name, issue)
+		}
+	}
+	// A row the release before queues after the step names no count, and the trigger gives it the
+	// count its issue stands at, which that release never raises: the roll forward reads it as
+	// current, not as an effect of before a return.
+	var beforesRow, beforesReturns int64
+	if err := store.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		values ('supervise', $1, '{"op":"suspend","tree":"LEGION-1","role":"implementer","reason":"LEGION-1 is backlog"}'::jsonb, 0, now(), '')
+		returning id, returns`, root).Scan(&beforesRow, &beforesReturns); err != nil || beforesReturns != 1 {
+		t.Errorf("a stop of %s the release before queues after the way back carries %d returns (%v), want 1, the count %s stands at", root, beforesReturns, err, root)
 	}
 
 	issues := rowsAsText(t, store, `select key || ' ' || tree || ' ' || handed_over_from from issues where key in ('LEGION-1', 'LEGION-2', 'LEGION-3', 'OTHER-7') order by key`)

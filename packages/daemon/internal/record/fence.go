@@ -28,12 +28,23 @@ import (
 // work — and never falls, since no phase entry is ever reset. PodUID is the pod the issue's claims
 // run in (Store.IssuePodUID), "" where they record none: a tmux claim's, or one with no locator.
 //
+// Returns is the count of the issue's returns to Legion's work (Issue.Returns), 0 before any, which
+// every return raises and nothing lowers. Each row carries the count it was queued at in a column
+// of its own (OutboxRow.Returns), beside the run and the phase entry its payload names, and each
+// kind that names a phase entry carries it in its payload as read from that column (FenceOf): a
+// return that raises no phase entry — one of a root still in the line, of an issue waiting on a
+// person, of a merged issue in merging, of a held issue at a status other than todo, of a member
+// the first boot holds in awaiting_children, or of an issue in accepting — still leaves each effect
+// of the entry before the stop below its issue's count, so it does nothing (LateAt). It changes
+// nothing of the phase entry, which the entry sweep reads alone.
+//
 // An issue the daemon records nothing of stands at FirstFence, the fence its first record will
 // give it.
 type Fence struct {
 	Generation uint64
 	Entry      int64
 	PodUID     string
+	Returns    int64
 }
 
 // FirstFence is the fence of an issue the daemon records nothing of: the first run, before any
@@ -43,7 +54,7 @@ var FirstFence = Fence{Generation: 1, Entry: 1}
 // IssueFence is the fence issue stands at, with rows its phases rows (Store.Phases); the pod is
 // not read here (Store.IssuePodUID).
 func IssueFence(issue Issue, rows []PhaseRow) Fence {
-	fence := Fence{Generation: max(issue.Generation, 1), Entry: 1}
+	fence := Fence{Generation: max(issue.Generation, 1), Entry: 1, Returns: issue.Returns}
 	for _, row := range rows {
 		fence.Entry += row.Entry
 	}
@@ -85,7 +96,9 @@ func readFence(ctx context.Context, tx pgx.Tx, store Store, key string, withPod 
 // effect names an earlier or another run, or another phase entry. A part the effect names none
 // of (zero: a row a release before this one queued, which the first boot's conversion has not
 // fenced, or a kind that carries no entry) fences nothing. The pod is the executor's to compare
-// (OutlivesPod), against the pod it acts on.
+// (OutlivesPod), against the pod it acts on, and the count of returns LateAt's, which knows the
+// kinds that carry it: a fence built from a mark that names its run and its entry alone
+// (PendingClose, which a stop clears) compares those two.
 func (f Fence) Outlives(queued Fence) bool {
 	return queued.Generation != 0 && queued.Generation != f.Generation || queued.Entry != 0 && queued.Entry != f.Entry
 }
@@ -121,18 +134,21 @@ func reportOnly(payload OutboxPayload) bool {
 }
 
 // LateAt says whether payload, an effect queued at the fence it names (FenceOf), does nothing to an
-// issue standing at now when its executor runs: the one statement of what delivery checks. A
-// report (reportOnly) is late in a later run alone; every other fenced kind in a later run or at
-// another phase entry (Fence.Outlives). A kind that carries no fence is late at nothing.
+// issue standing at now when its executor runs: the one statement of what delivery checks, where
+// the effect is read and again where it commits. A report (reportOnly) is late in a later run
+// alone; every other fenced kind in a later run or at another phase entry (Fence.Outlives), and a
+// kind that names its phase entry also once its count of returns is below the issue's
+// (Fence.Returns): it was queued before a return, whatever that return did to the entry. A kind
+// that carries no fence is late at nothing.
 func LateAt(now Fence, payload OutboxPayload) bool {
 	queued, carries := FenceOf(payload)
 	if !carries {
 		return false
 	}
 	if reportOnly(payload) {
-		queued.Entry = 0
+		return now.Outlives(Fence{Generation: queued.Generation})
 	}
-	return now.Outlives(queued)
+	return now.Outlives(queued) || entryFenced(payload) && queued.Returns < now.Returns
 }
 
 // Stops says whether the request stops a claim of its issue's run: a suspend (a stop or an
@@ -151,34 +167,36 @@ func (r SuperviseRequest) Stops() bool {
 // releaseClaim), so a row that runs after a return, a second stop or a new run harms nothing of
 // that run, and a fence would drop the record of why a claim it leaves stands (Issue.ClaimLeft).
 // Which parts a kind carries is fenceShapes' word; each payload type holds the fields of those
-// parts, and this reads them.
+// parts, and this reads them. The count of returns goes with the phase entry: each kind that names
+// its entry holds the count its row was queued at (Fence.Returns), which no payload's JSON carries
+// and DecodeOutboxPayload reads from the row (withReturns).
 func FenceOf(payload OutboxPayload) (Fence, bool) {
 	if _, carries := FenceKeysOf(payload); !carries {
 		return Fence{}, false
 	}
 	switch value := payload.(type) {
 	case StatusWrite:
-		return Fence{Generation: value.Generation, Entry: value.Entry}, true
+		return Fence{Generation: value.Generation, Entry: value.Entry, Returns: value.Returns}, true
 	case MessagePost:
-		return Fence{Generation: value.Generation, Entry: value.Entry}, true
+		return Fence{Generation: value.Generation, Entry: value.Entry, Returns: value.Returns}, true
 	case Notice:
-		return Fence{Generation: value.Generation, Entry: value.Entry}, true
+		return Fence{Generation: value.Generation, Entry: value.Entry, Returns: value.Returns}, true
 	case ControllerNotice:
-		return Fence{Generation: value.Generation, Entry: value.Entry}, true
+		return Fence{Generation: value.Generation, Entry: value.Entry, Returns: value.Returns}, true
 	case SuperviseRequest:
-		return Fence{Generation: value.Generation, Entry: value.Entry, PodUID: value.PodUID}, true
+		return Fence{Generation: value.Generation, Entry: value.Entry, PodUID: value.PodUID, Returns: value.Returns}, true
 	case GateSeed:
 		return Fence{Generation: value.Generation}, true
 	case PendingBasisSeed:
 		return Fence{Generation: value.Generation}, true
 	case RetentionEnd:
-		return Fence{Generation: value.Generation, Entry: value.Entry}, true
+		return Fence{Generation: value.Generation, Entry: value.Entry, Returns: value.Returns}, true
 	case IssueSuspend:
-		return Fence{Generation: value.Generation, Entry: value.Entry, PodUID: value.PodUID}, true
+		return Fence{Generation: value.Generation, Entry: value.Entry, PodUID: value.PodUID, Returns: value.Returns}, true
 	case IssueWorkspaceCheck:
-		return Fence{Generation: value.Generation, Entry: value.Entry, PodUID: value.PodUID}, true
+		return Fence{Generation: value.Generation, Entry: value.Entry, PodUID: value.PodUID, Returns: value.Returns}, true
 	case IssueRelease:
-		return Fence{Generation: value.Generation, Entry: value.Entry, PodUID: value.PodUID}, true
+		return Fence{Generation: value.Generation, Entry: value.Entry, PodUID: value.PodUID, Returns: value.Returns}, true
 	case IssueBranch:
 		return Fence{Generation: value.Generation}, true
 	case CheckWakeDue:
@@ -188,19 +206,76 @@ func FenceOf(payload OutboxPayload) (Fence, bool) {
 	case CheckBound:
 		return Fence{Generation: value.Generation}, true
 	case RoleMessage:
-		return Fence{Generation: value.Generation, Entry: value.Entry}, true
+		return Fence{Generation: value.Generation, Entry: value.Entry, Returns: value.Returns}, true
 	case PhaseEnded:
-		return Fence{Generation: value.Generation, Entry: value.Entry}, true
+		return Fence{Generation: value.Generation, Entry: value.Entry, Returns: value.Returns}, true
 	case HookPrompt:
-		return Fence{Generation: value.Generation, Entry: value.Entry}, true
+		return Fence{Generation: value.Generation, Entry: value.Entry, Returns: value.Returns}, true
 	case UpdateAsk:
-		return Fence{Generation: value.Generation, Entry: value.Entry}, true
+		return Fence{Generation: value.Generation, Entry: value.Entry, Returns: value.Returns}, true
 	case MergeForwardMessage:
-		return Fence{Generation: value.Generation, Entry: value.Entry}, true
+		return Fence{Generation: value.Generation, Entry: value.Entry, Returns: value.Returns}, true
 	case MergeQueueRemoval:
-		return Fence{Generation: value.Generation, Entry: value.Entry}, true
+		return Fence{Generation: value.Generation, Entry: value.Entry, Returns: value.Returns}, true
 	}
 	return Fence{}, false
+}
+
+// withReturns is payload holding returns, the count of returns its row was queued at
+// (OutboxRow.Returns), where its kind names its phase entry (FenceOf), and payload as it is for
+// every other kind: what DecodeOutboxPayload hands each payload it decodes from a row.
+func withReturns(payload OutboxPayload, returns int64) OutboxPayload {
+	if !entryFenced(payload) {
+		return payload
+	}
+	switch value := payload.(type) {
+	case StatusWrite:
+		value.Returns = returns
+		return value
+	case MessagePost:
+		value.Returns = returns
+		return value
+	case Notice:
+		value.Returns = returns
+		return value
+	case ControllerNotice:
+		value.Returns = returns
+		return value
+	case SuperviseRequest:
+		value.Returns = returns
+		return value
+	case RetentionEnd:
+		value.Returns = returns
+		return value
+	case IssueSuspend:
+		value.Returns = returns
+		return value
+	case IssueWorkspaceCheck:
+		value.Returns = returns
+		return value
+	case IssueRelease:
+		value.Returns = returns
+		return value
+	case RoleMessage:
+		value.Returns = returns
+		return value
+	case PhaseEnded:
+		value.Returns = returns
+		return value
+	case HookPrompt:
+		value.Returns = returns
+		return value
+	case UpdateAsk:
+		value.Returns = returns
+		return value
+	case MergeForwardMessage:
+		value.Returns = returns
+		return value
+	case MergeQueueRemoval:
+		value.Returns = returns
+		return value
+	}
+	return payload
 }
 
 // actsOnPod says whether payload's kind names the pod it acts on (FenceKeys.PodUID).

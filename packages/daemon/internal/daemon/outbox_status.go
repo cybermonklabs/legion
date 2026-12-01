@@ -891,7 +891,7 @@ func statusMoved(rule statusRowRule, payload record.StatusWrite, issue dispatch.
 // echo (intake.StatusRefused, decision 12 of dispatch://INFRA-4730), naming named, on the row's
 // issue and on each of undo, the issues its option moves that Dispatch shows unmoved.
 func statusRefusedFact(row record.OutboxRow, payload record.StatusWrite, named []string, undo []record.MovedStatus) intake.Fact {
-	return intake.StatusRefused{Issue: row.Issue, Generation: payload.Generation, Entry: payload.Entry,
+	return intake.StatusRefused{Issue: row.Issue, Generation: payload.Generation, Entry: payload.Entry, Returns: payload.Returns,
 		Status: payload.Status, Issues: named, Controller: payload.Controller, Undo: undo}
 }
 

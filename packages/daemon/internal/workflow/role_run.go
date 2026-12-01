@@ -18,16 +18,17 @@ import (
 // close — an issue's close as done — act unless a newer start has already run: that start replaced
 // the run the stop was written for, so acting would stop the run it began and retire the task with
 // it, whatever the retry timing was. A row with no id is not older than anything: the store gives
-// every row one, and an unknown id must not silently drop a stop. Nor does a stop act whose run or
-// phase entry the issue has left (record.Fence.Outlives): a return raises the entry, so a stop of
-// the entry before it stops nothing of the run the return opened, even before the return's own
-// starts have run (R20 of dispatch://INFRA-3320). A caller that holds no fence weighs the row ids
-// alone. Any other operation is not a stop (record.SuperviseRequest.Stops).
+// every row one, and an unknown id must not silently drop a stop. Nor does a stop act that is late
+// at the fence (record.LateAt): one of a run or a phase entry the issue has left, or one queued
+// before a return, which raises the issue's count of returns whatever it does to the entry, so a
+// stop of the entry before it stops nothing of the run the return brought back, even before the
+// return's own starts have run (R20 of dispatch://INFRA-3320). A caller that holds no fence weighs
+// the row ids alone. Any other operation is not a stop (record.SuperviseRequest.Stops).
 func StopActs(id int64, stop record.SuperviseRequest, lastStart int64, at *record.Fence) bool {
 	if !stop.Stops() {
 		return false
 	}
-	if queued, _ := record.FenceOf(stop); at != nil && at.Outlives(queued) {
+	if at != nil && record.LateAt(*at, stop) {
 		return false
 	}
 	return id <= 0 || id >= lastStart

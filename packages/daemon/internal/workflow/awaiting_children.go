@@ -25,10 +25,11 @@ import (
 // return the admission pass makes once no open child is left (ReturnFromChildren).
 //
 // A stop leaves a parent in awaiting_children with the start it holds, and its return to Legion's
-// work (ReturnToWork) raises its phase entry as a move back raises one, on the row of the worker
-// of the held start (the implementer's for a held acceptance), and keeps that start and its task
-// (raiseReturnEntry): each effect of the entry before the stop is refused where it commits, no
-// role is handed the entry, and the return from its children still starts the start it held.
+// work (ReturnToWork) raises the count of its returns as every return does (raiseReturns) and its
+// phase entry as a move back raises one, on the row of the worker of the held start (the
+// implementer's for a held acceptance), and keeps that start and its task (raiseReturnEntry): each
+// effect of the entry before the stop is refused where it commits, no role is handed the entry,
+// and the return from its children still starts the start it held.
 
 // AwaitingChildrenNoticeKind is the kind of the notice a parent's architect is told when the
 // parent enters awaiting_children (awaitingChildrenNotice). It replaces the phase-finished notice

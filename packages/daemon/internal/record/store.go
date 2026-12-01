@@ -148,11 +148,12 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 // awaiting_answered_document_at = awaiting_answered_at: a daemon of an earlier release writes a
 // later answer and leaves the four columns as they were, and that answer then reads as one with
 // no document (PutIssue). It reads claim_left, the entry of the newest claim release that left the
-// issue's claim (RecordClaimLeft), as the JSON it stores, null for none. The four issues.memory_*
+// issue's claim (RecordClaimLeft), as the JSON it stores, null for none, and returns, the count of
+// the issue's returns (RaiseReturns). The four issues.memory_*
 // columns are no part of it: what a unit was drawn is an assignment row of its own (AssignmentsOf,
 // AssignmentsFor), and nothing this release's daemon runs reads the columns but the back-fill of
 // 20261111045636_experiment_assignments.
-const issueColumns = `key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, holds_gate, retained_until, carried_generation, carried_gate, pending_close, seen_seq, held_session_writes, priority, resolved_known, resolved_priority, priority_from, claim_left`
+const issueColumns = `key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, holds_gate, retained_until, carried_generation, carried_gate, pending_close, seen_seq, held_session_writes, priority, resolved_known, resolved_priority, priority_from, claim_left, returns`
 
 func (s *Postgres) Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, error) {
 	issue, err := scanIssue(tx.QueryRow(ctx, "select "+issueColumns+" from issues where key = $1", key))
@@ -370,7 +371,8 @@ func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
 	// so a root recorded again carries the stall it was already told about with it. claim_left is
 	// named in neither half either: a claim release runs on a lane of its own, so a copy read
 	// before it wrote its entry would write the entry away, and a copy that carries an older
-	// entry would write that one back. The four
+	// entry would write that one back. returns is named in neither half for the same reason: it is
+	// RaiseReturns' alone, and a copy read before a return raised it would lower it. The four
 	// memory_* columns are named here no more than they are on Issue, which no longer carries
 	// them: nothing writes those columns from this release on, since what a unit was drawn is an
 	// assignment row of its own now (PutAssignments), and nothing this release's daemon runs reads
@@ -888,7 +890,7 @@ func scanIssue(row scanner) (*Issue, error) {
 		&issue.ViewOf, &childrenWaitStart, &childrenWaitTask, &childrenWaitReason, &childrenWaitSince, &childrenWaitChildren,
 		&childrenWaitedAt, &issue.HoldsGate, &retainedUntil, &carriedGeneration, &issue.CarriedGate,
 		&pendingClose, &issue.SeenSeq, &heldWrites, &priority, &issue.Resolved.Known, &resolvedPriority, &issue.Resolved.From,
-		&claimLeft); err != nil {
+		&claimLeft, &issue.Returns); err != nil {
 		return nil, err
 	}
 	if carriedGeneration < 0 {
@@ -3115,6 +3117,20 @@ func (s *Postgres) RecordClaimLeft(ctx context.Context, tx pgx.Tx, key string, l
 	return nil
 }
 
+// RaiseReturns is the one writer of returns (Issue.Returns): PutIssue names the column nowhere, so
+// a copy of the issue read before the raise never lowers it. A key with no record matches no row
+// and writes nothing. The column is no observed column (observedIssueColumns), so the write queues
+// no state change. It keeps the record mark as every writer of an issues row does where its
+// statement matches a row.
+func (s *Postgres) RaiseReturns(ctx context.Context, tx pgx.Tx, key string) error {
+	tag, err := tx.Exec(ctx, "update issues set returns = returns + 1 where key = $1", key)
+	if err != nil {
+		return fmt.Errorf("raise the returns of %s: %w", key, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
 func (s *Postgres) ControllerSession(ctx context.Context, tx pgx.Tx, project string) (string, error) {
 	token, err := claim.ProjectToken(project)
 	if err != nil {
@@ -3575,10 +3591,11 @@ func (s *Postgres) QueuedConflictNotice(ctx context.Context, tx pgx.Tx, issue st
 }
 
 // outboxColumns is an outbox row as scanOutbox reads it. held_by_pause is read as 0 for the null
-// of a row no pause held (OutboxRow.HeldByPause), and the three state columns are null on every
-// row but a committed state row's (OutboxRow.StateSeq).
+// of a row no pause held (OutboxRow.HeldByPause), the three state columns are null on every row
+// but a committed state row's (OutboxRow.StateSeq), and returns is the count of returns its issue
+// stood at when it was queued (OutboxRow.Returns).
 const outboxColumns = `id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until,
-	coalesce(held_by_pause, 0) as held_by_pause, state_seq, state_at, state_tx`
+	coalesce(held_by_pause, 0) as held_by_pause, state_seq, state_at, state_tx, outbox.returns`
 
 func (s *Postgres) Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
 	if !json.Valid(row.Payload) {
@@ -3617,9 +3634,10 @@ func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int
 }
 
 // RefenceFactRows sets the fence of each row of the fact of ctx that NewFencedRow filled to the
-// fence its issue stands at in tx (ReadFence), the parts the stamp filled alone: the entry, and
-// the generation where the writer named none. It reads each issue once and writes one update for
-// it, which changes only the rows whose fence moved since they were queued.
+// fence its issue stands at in tx (ReadFence), the parts the stamp filled alone: the entry, with
+// the count of returns beside it (Fence.Returns), and the generation where the writer named none.
+// It reads each issue once and writes one update for it, which changes only the rows whose fence
+// moved since they were queued.
 func (s *Postgres) RefenceFactRows(ctx context.Context, tx pgx.Tx) error {
 	rows := fencedRowsOf(ctx)
 	byIssue := map[string][]fencedRow{}
@@ -3637,7 +3655,7 @@ func (s *Postgres) RefenceFactRows(ctx context.Context, tx pgx.Tx) error {
 		}
 		// Each part is set again only where the stamp filled it: a gate's seed, the branch and
 		// the production check's rows name the run alone (entryFenced), so a settle gives them no
-		// entry.
+		// entry, and the count of returns goes with the entry, as LateAt reads it.
 		entries, generations := []int64{}, []int64{}
 		for _, row := range byIssue[issue] {
 			if row.stamp.entry {
@@ -3649,10 +3667,11 @@ func (s *Postgres) RefenceFactRows(ctx context.Context, tx pgx.Tx) error {
 		}
 		if _, err := tx.Exec(ctx, `update outbox set payload = payload
 				|| case when id = any($2::bigint[]) then jsonb_build_object('generation', $3::bigint) else '{}'::jsonb end
-				|| case when id = any($1::bigint[]) then jsonb_build_object('entry', $4::bigint) else '{}'::jsonb end
-			where (id = any($1::bigint[]) and (payload->>'entry')::bigint is distinct from $4)
+				|| case when id = any($1::bigint[]) then jsonb_build_object('entry', $4::bigint) else '{}'::jsonb end,
+				returns = case when id = any($1::bigint[]) then $5::bigint else returns end
+			where (id = any($1::bigint[]) and ((payload->>'entry')::bigint is distinct from $4 or returns <> $5))
 				or (id = any($2::bigint[]) and (payload->>'generation')::bigint is distinct from $3)`,
-			entries, generations, int64(fence.Generation), fence.Entry); err != nil {
+			entries, generations, int64(fence.Generation), fence.Entry, fence.Returns); err != nil {
 			return fmt.Errorf("set the fence of %s's rows to the one its fact leaves it at: %w", issue, err)
 		}
 	}
@@ -5202,7 +5221,7 @@ func scanOutbox(row scanner, extra ...any) (OutboxRow, error) {
 	var stateSeq, stateTx *int64
 	var stateAt *time.Time
 	if err := row.Scan(append([]any{&out.ID, &kind, &out.Issue, &payload, &out.Attempts, &out.NextAt, &out.LastError,
-		&out.CreatedAt, &out.LeaseToken, &out.LeaseUntil, &out.HeldByPause, &stateSeq, &stateAt, &stateTx}, extra...)...); err != nil {
+		&out.CreatedAt, &out.LeaseToken, &out.LeaseUntil, &out.HeldByPause, &stateSeq, &stateAt, &stateTx, &out.Returns}, extra...)...); err != nil {
 		return OutboxRow{}, err
 	}
 	out.Kind = OutboxKind(kind)

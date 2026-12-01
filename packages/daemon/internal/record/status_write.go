@@ -84,6 +84,10 @@ type StatusWrite struct {
 	// of a close, which it requires and this release keeps writing.
 	Generation uint64 `json:"generation,omitempty"`
 	Entry      int64  `json:"entry,omitempty"`
+	// Returns is the count of returns the row was queued at (Fence.Returns): its column's, which
+	// DecodeOutboxPayload reads, and no key of the payload, so a write queued before a return is
+	// not written either.
+	Returns int64 `json:"-"`
 	// IncludeChildren, UnlinkChildren and IncludeParent are the options of Dispatch's
 	// status-change route the write carries (dispatch.StatusChange, R24 of dispatch://INFRA-3320):
 	// the same status on each open issue under the issue, each open child unlinked, each ancestor

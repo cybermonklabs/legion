@@ -356,6 +356,9 @@ type MessagePost struct {
 	// which reports and is not posted only in a later run (reportOnly).
 	Generation uint64 `json:"generation,omitempty"`
 	Entry      int64  `json:"entry,omitempty"`
+	// Returns is the count of returns the row was queued at (Fence.Returns): its column's, which
+	// DecodeOutboxPayload reads, and no key of the payload.
+	Returns int64 `json:"-"`
 }
 
 // UndeliveredHookPrompts is what the message on an issue that names its undelivered hook prompts
@@ -631,6 +634,9 @@ type Notice struct {
 	// reholdNotice).
 	Generation uint64 `json:"generation,omitempty"`
 	Entry      int64  `json:"entry,omitempty"`
+	// Returns is the count of returns the row was queued at (Fence.Returns): its column's, which
+	// DecodeOutboxPayload reads, and no key of the payload.
+	Returns int64 `json:"-"`
 	// Count is how many messages the intake gave up that an intake-gave-up notice counts, and
 	// GiveUps names the first of them, at most giveUpNoticeNames (Postgres.countIntakeGiveUp). Only
 	// that kind carries either: the controller reads the rest in the state.
@@ -1472,6 +1478,9 @@ type SuperviseRequest struct {
 	// never zero, beside its Generation and PodUID: a stop of an earlier run or phase entry stops
 	// nothing of the run a return opened (R17 and R20 of dispatch://INFRA-3320).
 	Entry int64 `json:"entry,omitempty"`
+	// Returns is the count of returns a stop's row was queued at (Fence.Returns): its column's,
+	// which DecodeOutboxPayload reads, and no key of the payload. A request of another op holds 0.
+	Returns int64 `json:"-"`
 	// News marks a start queued for news of the approved design alone: the reconcile of a tree's
 	// news (the daemon's design_changes executor) queues it as a row of its own (Store.Enqueue),
 	// never through workflow.StartOrOwe, which would take the issue's owed phase start out in its
@@ -1915,13 +1924,16 @@ func (LingerClose) OutboxKind() OutboxKind { return OutboxKindLingerClose }
 // rollback waits for such rows to run too (docs/kubernetes.md, "Rolling back the release that
 // keeps no saved workspace").
 type IssueSuspend struct {
-	Tree           string     `json:"tree"`
-	Generation     uint64     `json:"generation"`
-	TreeGeneration uint64     `json:"treeGeneration"`
-	Entry          int64      `json:"entry,omitempty"`
-	PodUID         string     `json:"podUid,omitempty"`
-	TurnStart      *time.Time `json:"turnStart,omitempty"`
-	ReadPodUID     string     `json:"readPodUid,omitempty"`
+	Tree           string `json:"tree"`
+	Generation     uint64 `json:"generation"`
+	TreeGeneration uint64 `json:"treeGeneration"`
+	Entry          int64  `json:"entry,omitempty"`
+	// Returns is the count of returns the row was queued at (Fence.Returns): its column's, which
+	// DecodeOutboxPayload reads, and no key of the payload.
+	Returns    int64      `json:"-"`
+	PodUID     string     `json:"podUid,omitempty"`
+	TurnStart  *time.Time `json:"turnStart,omitempty"`
+	ReadPodUID string     `json:"readPodUid,omitempty"`
 }
 
 func (IssueSuspend) OutboxKind() OutboxKind { return OutboxKindIssueSuspend }
@@ -1973,16 +1985,19 @@ func (IssueSuspend) OutboxKind() OutboxKind { return OutboxKindIssueSuspend }
 // checkLeftPodWorkspace), and the teardown and the suspension that a clean read lets through take
 // that pod or nothing (IssueRelease.ReadPodUID, IssueSuspend.ReadPodUID).
 type IssueWorkspaceCheck struct {
-	Tree           string       `json:"tree"`
-	Generation     uint64       `json:"generation"`
-	TreeGeneration uint64       `json:"treeGeneration"`
-	Role           claim.Role   `json:"role"`
-	Entry          int64        `json:"entry,omitempty"`
-	PodUID         string       `json:"podUid,omitempty"`
-	CloseRoles     []claim.Role `json:"closeRoles,omitempty"`
-	TurnStart      time.Time    `json:"turnStart,omitzero"`
-	Launcher       bool         `json:"launcher,omitempty"`
-	Close          bool         `json:"close,omitempty"`
+	Tree           string     `json:"tree"`
+	Generation     uint64     `json:"generation"`
+	TreeGeneration uint64     `json:"treeGeneration"`
+	Role           claim.Role `json:"role"`
+	Entry          int64      `json:"entry,omitempty"`
+	// Returns is the count of returns the row was queued at (Fence.Returns): its column's, which
+	// DecodeOutboxPayload reads, and no key of the payload.
+	Returns    int64        `json:"-"`
+	PodUID     string       `json:"podUid,omitempty"`
+	CloseRoles []claim.Role `json:"closeRoles,omitempty"`
+	TurnStart  time.Time    `json:"turnStart,omitzero"`
+	Launcher   bool         `json:"launcher,omitempty"`
+	Close      bool         `json:"close,omitempty"`
 }
 
 // LeftPodClose is whether the check is the first act of a left pod's close (CloseRoles, or Close
@@ -2022,8 +2037,11 @@ type IssueRelease struct {
 	Generation     uint64 `json:"generation"`
 	TreeGeneration uint64 `json:"treeGeneration"`
 	Entry          int64  `json:"entry,omitempty"`
-	PodUID         string `json:"podUid,omitempty"`
-	ReadPodUID     string `json:"readPodUid,omitempty"`
+	// Returns is the count of returns the row was queued at (Fence.Returns): its column's, which
+	// DecodeOutboxPayload reads, and no key of the payload.
+	Returns    int64  `json:"-"`
+	PodUID     string `json:"podUid,omitempty"`
+	ReadPodUID string `json:"readPodUid,omitempty"`
 }
 
 func (IssueRelease) OutboxKind() OutboxKind { return OutboxKindIssueRelease }
@@ -2053,6 +2071,9 @@ func (WorkspaceRemove) OutboxKind() OutboxKind { return OutboxKindWorkspaceRemov
 type RetentionEnd struct {
 	Generation uint64 `json:"generation"`
 	Entry      int64  `json:"entry"`
+	// Returns is the count of returns the row was queued at (Fence.Returns): its column's, which
+	// DecodeOutboxPayload reads, and no key of the payload.
+	Returns int64 `json:"-"`
 }
 
 func (RetentionEnd) OutboxKind() OutboxKind { return OutboxKindRetentionEnd }
@@ -2088,6 +2109,9 @@ type RoleMessage struct {
 	// a message of an earlier one is not published.
 	Generation uint64 `json:"generation,omitempty"`
 	Entry      int64  `json:"entry,omitempty"`
+	// Returns is the count of returns the row was queued at (Fence.Returns): its column's, which
+	// DecodeOutboxPayload reads, and no key of the payload.
+	Returns int64 `json:"-"`
 }
 
 func (RoleMessage) OutboxKind() OutboxKind { return OutboxKindRoleMessage }
@@ -2454,6 +2478,9 @@ type PhaseEnded struct {
 	// a message of an earlier one is not published. So are each role message's below.
 	Generation uint64 `json:"generation,omitempty"`
 	Entry      int64  `json:"entry,omitempty"`
+	// Returns is the count of returns the row was queued at (Fence.Returns): its column's, which
+	// DecodeOutboxPayload reads, and no key of the payload.
+	Returns int64 `json:"-"`
 }
 
 // DroppedMergeForward is a merge forward a move into awaiting_children dropped while it was open
@@ -2570,6 +2597,9 @@ type HookPrompt struct {
 	Prompt      string         `json:"prompt"`
 	Generation  uint64         `json:"generation,omitempty"`
 	Entry       int64          `json:"entry,omitempty"`
+	// Returns is the count of returns the row was queued at (Fence.Returns): its column's, which
+	// DecodeOutboxPayload reads, and no key of the payload.
+	Returns int64 `json:"-"`
 }
 
 func (HookPrompt) OutboxKind() OutboxKind { return OutboxKindHookPrompt }
@@ -2659,6 +2689,9 @@ type UpdateAsk struct {
 	Text       string     `json:"text"`
 	Generation uint64     `json:"generation,omitempty"`
 	Entry      int64      `json:"entry,omitempty"`
+	// Returns is the count of returns the row was queued at (Fence.Returns): its column's, which
+	// DecodeOutboxPayload reads, and no key of the payload.
+	Returns int64 `json:"-"`
 }
 
 func (UpdateAsk) OutboxKind() OutboxKind { return OutboxKindUpdateAsk }
@@ -2712,6 +2745,9 @@ type MergeQueueRemoval struct {
 	Unread     bool   `json:"unread,omitempty"`
 	Generation uint64 `json:"generation,omitempty"`
 	Entry      int64  `json:"entry,omitempty"`
+	// Returns is the count of returns the row was queued at (Fence.Returns): its column's, which
+	// DecodeOutboxPayload reads, and no key of the payload.
+	Returns int64 `json:"-"`
 }
 
 func (MergeQueueRemoval) OutboxKind() OutboxKind { return OutboxKindMergeQueueRemoval }
@@ -2971,6 +3007,9 @@ type MergeForwardMessage struct {
 	SentLaunch  uint64           `json:"sentLaunch,omitempty"`
 	Generation  uint64           `json:"generation,omitempty"`
 	Entry       int64            `json:"entry,omitempty"`
+	// Returns is the count of returns the row was queued at (Fence.Returns): its column's, which
+	// DecodeOutboxPayload reads, and no key of the payload.
+	Returns int64 `json:"-"`
 }
 
 func (MergeForwardMessage) OutboxKind() OutboxKind { return OutboxKindMergeForward }
@@ -3183,7 +3222,8 @@ func newPayloadRefusal(payload OutboxPayload) error {
 	return nil
 }
 
-// DecodeOutboxPayload strictly decodes a row's typed payload.
+// DecodeOutboxPayload strictly decodes a row's typed payload, which holds the count of returns its
+// row was queued at where its kind names its phase entry (OutboxRow.Returns, withReturns).
 func DecodeOutboxPayload(row OutboxRow) (OutboxPayload, error) {
 	payload, err := decodeOutboxJSON(row)
 	if err != nil {
@@ -3195,7 +3235,7 @@ func DecodeOutboxPayload(row OutboxRow) (OutboxPayload, error) {
 	if payload.OutboxKind() != row.Kind {
 		return nil, fmt.Errorf("decode outbox row %d: kind %q does not match payload kind %q", row.ID, row.Kind, payload.OutboxKind())
 	}
-	return payload, nil
+	return withReturns(payload, row.Returns), nil
 }
 
 func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {

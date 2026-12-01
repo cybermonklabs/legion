@@ -18,8 +18,9 @@ import (
 // counted the write before its echo (R16 of dispatch://INFRA-3320), so the write is undone
 // (undoRefusedStatus), and whoever asked for the write is told the code and the issues Dispatch
 // named: the issue's architect, or the project's controller for its set_status. A refusal of a
-// write of an earlier run or phase entry changes and tells nothing of its issue, since the issue
-// no longer stands where the write was asked for.
+// write of an earlier run or phase entry, or of one queued before a return of its issue (its count
+// of returns below the issue's, record.LateAt's rule), changes and tells nothing of its issue,
+// since the issue no longer stands where the write was asked for.
 //
 // The outbox read the issues the write's option moves before it applied the refusal, and names
 // each Dispatch shows unmoved (intake.StatusRefused.Undo); each is undone after the row's issue,
@@ -34,7 +35,7 @@ func (e *Engine) statusRefused(ctx context.Context, tx pgx.Tx, fact intake.Statu
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if fence.Outlives(record.Fence{Generation: fact.Generation, Entry: fact.Entry}) {
+	if fence.Outlives(record.Fence{Generation: fact.Generation, Entry: fact.Entry}) || fact.Returns < fence.Returns {
 		undone, err := e.undoMoved(ctx, tx, fact.Undo)
 		if err != nil {
 			return intake.Result{}, err
@@ -161,9 +162,10 @@ func (e *Engine) movedSettled(ctx context.Context, tx pgx.Tx, fact intake.MovedS
 // it was queued at, which the outbox reads before it finishes the row, so the fact reads them
 // from the row. A row the outbox no longer holds, one a move out of the workflow dropped while it
 // ran (dropStatusWrites), changes nothing of the issue, which stands where that move put it; nor
-// does a row of an earlier run or phase entry, since the issue no longer stands where the write
-// was asked for. It answers the issue as "KEY (status)" with the status Dispatch shows of it where
-// the record took that status again, and "" where it took none.
+// does a row late at its issue's fence (record.LateAt: of an earlier run or phase entry, or queued
+// before a return), since the issue no longer stands where the write was asked for. It answers
+// the issue as "KEY (status)" with the status Dispatch shows of it where the record took that
+// status again, and "" where it took none.
 func (e *Engine) undoRefusedRow(ctx context.Context, tx pgx.Tx, key string, id int64) (string, error) {
 	write, queued, err := e.store.QueuedStatusWrite(ctx, tx, id, key)
 	if err != nil || !queued {
@@ -173,7 +175,7 @@ func (e *Engine) undoRefusedRow(ctx context.Context, tx pgx.Tx, key string, id i
 	if err != nil {
 		return "", err
 	}
-	if fence.Outlives(record.Fence{Generation: write.Generation, Entry: write.Entry}) {
+	if record.LateAt(fence, write) {
 		return "", nil
 	}
 	issue, err := e.store.Issue(ctx, tx, key)

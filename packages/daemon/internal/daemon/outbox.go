@@ -3655,7 +3655,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 
 // stopActs is whether payload, a suspend or an issue close the outbox runs as row, still acts on
 // held, the claim it stops: workflow.StopActs's rule over the row ids, weighed with the fence its
-// issue stands at now (a stop of an earlier run or phase entry stops nothing of a later one), and
+// issue stands at now (a stop of an earlier run or phase entry, or one queued before a return of
+// its issue, stops nothing of a later one), and
 // the pod held runs in, which must be the pod the stop was queued for where both name one
 // (record.OutlivesPod). It logs why a stop does not act.
 func (r *outbox) stopActs(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, held supervise.Claim) (bool, error) {
@@ -3666,7 +3667,8 @@ func (r *outbox) stopActs(ctx context.Context, row record.OutboxRow, payload rec
 	if !workflow.StopActs(row.ID, payload, held.LastStartRow, &fence) {
 		r.log.Info("outbox stop superseded by a newer start, or of an earlier run or phase entry; finished without acting",
 			"row", row.ID, "op", payload.Op, "issue", row.Issue, "role", payload.Role, "start-row", held.LastStartRow,
-			"generation", payload.Generation, "entry", payload.Entry, "current_generation", fence.Generation, "current_entry", fence.Entry)
+			"generation", payload.Generation, "entry", payload.Entry, "returns", payload.Returns,
+			"current_generation", fence.Generation, "current_entry", fence.Entry, "current_returns", fence.Returns)
 		return false, nil
 	}
 	if pod := podOf(held.Locator); record.OutlivesPod(payload.PodUID, pod) {
@@ -3955,10 +3957,11 @@ func (r *outbox) endPods(ctx context.Context, issues ...string) {
 }
 
 // podStands says whether payload, row's effect on its issue's pod (a suspension, a workspace check
-// or a release), still acts on the pod its issue stands at now: it is of the run and the phase
-// entry the issue stands at (record.Fence.Outlives), and the pod it was queued for is the one the
-// issue's Sandbox holds now, where both name one (record.OutlivesPod). That pod is the runtime's
-// own answer where it gives one (runtime.IssuePodReader), the pod a deletion would take, and
+// or a release), still acts on the pod its issue stands at now: it is not late at the fence its
+// issue stands at (record.LateAt: of the run, the phase entry and the count of returns the issue
+// stands at, record.Fence), and the pod it was queued for is the one the issue's Sandbox holds
+// now, where both name one (record.OutlivesPod). That pod is the runtime's own answer where it
+// gives one (runtime.IssuePodReader), the pod a deletion would take, and
 // otherwise the one the issue's claims record (record.Store.IssuePodUID). An outbox with no store
 // reads no fence, as outlived says. It logs why it does not act.
 func (r *outbox) podStands(ctx context.Context, row record.OutboxRow, payload record.OutboxPayload) (bool, error) {
@@ -3978,10 +3981,10 @@ func (r *outbox) podStands(ctx context.Context, row record.OutboxRow, payload re
 		}
 	}
 	switch {
-	case now.Outlives(queued):
+	case record.LateAt(now, payload):
 		r.log.Info("outbox pod effect of an earlier run or phase entry of its issue; acts on no pod", "row", row.ID,
-			"kind", row.Kind, "issue", row.Issue, "generation", queued.Generation, "entry", queued.Entry,
-			"current_generation", now.Generation, "current_entry", now.Entry)
+			"kind", row.Kind, "issue", row.Issue, "generation", queued.Generation, "entry", queued.Entry, "returns", queued.Returns,
+			"current_generation", now.Generation, "current_entry", now.Entry, "current_returns", now.Returns)
 		return false, nil
 	case record.OutlivesPod(queued.PodUID, now.PodUID):
 		r.log.Info("outbox pod effect of a pod its issue no longer runs; acts on no pod", "row", row.ID,
@@ -5805,16 +5808,16 @@ func (r *outbox) lateAt(ctx context.Context, row record.OutboxRow, payload recor
 
 // outlived says whether payload, row's effect, queued at the fence it names, does nothing to its
 // issue as the record holds it now (lateAt), which finishes without acting (R17 and R20 of
-// dispatch://INFRA-3320): an effect that acts, of an earlier run or phase entry, and a notice of an
-// earlier run, since a notice's delivery reads its run alone (the architect's ruling of 2026-11-21
-// on dispatch://INFRA-3320). It logs the finish.
+// dispatch://INFRA-3320): an effect that acts, of an earlier run or phase entry or queued before a
+// return of its issue, and a notice of an earlier run, since a notice's delivery reads its run
+// alone (the architect's ruling of 2026-11-21 on dispatch://INFRA-3320). It logs the finish.
 func (r *outbox) outlived(ctx context.Context, row record.OutboxRow, payload record.OutboxPayload) (bool, error) {
 	queued, now, late, err := r.lateAt(ctx, row, payload)
 	if err != nil || !late {
 		return false, err
 	}
 	r.log.Info("outbox row of an earlier run or phase entry of its issue; finished without acting", "row", row.ID,
-		"kind", row.Kind, "issue", row.Issue, "generation", queued.Generation, "entry", queued.Entry,
-		"current_generation", now.Generation, "current_entry", now.Entry)
+		"kind", row.Kind, "issue", row.Issue, "generation", queued.Generation, "entry", queued.Entry, "returns", queued.Returns,
+		"current_generation", now.Generation, "current_entry", now.Entry, "current_returns", now.Returns)
 	return true, nil
 }

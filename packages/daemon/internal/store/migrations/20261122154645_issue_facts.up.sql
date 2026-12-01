@@ -86,6 +86,19 @@
 -- pending_basis_seed or reparent_seed would fail the upgrade of a database that holds one pending
 -- in the same way.
 --
+-- The count of returns. issues.returns is how many times the issue has come back into Legion's
+-- work after a stop (record.Issue.Returns): every return raises it by one, before it queues
+-- anything, and nothing lowers it (record.Store.RaiseReturns is its one writer). outbox.returns is
+-- the count the row's issue stood at when the row was queued, which the trigger outbox_returns
+-- gives each row at its insert, whoever inserts it, so no writer queues a row without it; a fact's
+-- settle sets it again on the rows the fact queued whose phase entry it sets again
+-- (record.Postgres.RefenceFactRows). It is a part of the fence beside the run and the phase entry
+-- (record.Fence.Returns, R20 of dispatch://INFRA-3320): an effect that acts at the phase entry it
+-- was queued at, and whose count is below its issue's, was queued before a return, a stop's
+-- suspends and cleanup among them, and does nothing where it commits (record.LateAt). It is a
+-- column rather than a payload key because the release before decodes each payload strictly. Every
+-- row and every issue the upgrade finds reads 0, so none of them is late by it.
+--
 -- The design news's reads over the Dispatch chain. 20261119203047_design_news reads what each
 -- audience of a tree took (design_news_told_in) and whether a delivery's news still counts
 -- (design_news_current) over issues.tree, the tree the record stored, which no decision of this
@@ -107,8 +120,10 @@
 -- A daemon of the release before names none of these columns and tables in any statement — it
 -- neither selects the new columns nor inserts them, and an insert of its takes each one's default —
 -- and refuses no retention_end row at the database, since this list admits the kind, and runs
--- none: none of its outbox lanes lists it (record.LaneKinds). There is no down file: migrations
--- here are forward-only.
+-- none: none of its outbox lanes lists it (record.LaneKinds). The trigger outbox_returns gives each
+-- row such a daemon inserts the count its issue stands at, which that release never raises, so a
+-- roll forward reads each row it queued at its issue's count, and each row this release queued
+-- before a return still below it. There is no down file: migrations here are forward-only.
 --
 -- A rollback of one project to the release before first runs, with its daemon stopped, the way
 -- back below (R22 of dispatch://INFRA-3320, decision 15 of dispatch://INFRA-4730), and only then
@@ -241,7 +256,8 @@ alter table issues
     add column carried_gate boolean not null default false,
     add column pending_close jsonb,
     add column seen_seq bigint not null default 0 check (seen_seq >= 0),
-    add column held_session_writes jsonb not null default '[]'::jsonb;
+    add column held_session_writes jsonb not null default '[]'::jsonb,
+    add column returns bigint not null default 0 check (returns >= 0);
 
 -- held_session_writes is empty on nearly every row, and every admission pass asks which issues of
 -- its project hold any (record.Store.HeldSessionWriteIssues): this partial index answers that from
@@ -294,7 +310,20 @@ create table tree_conversions (
 
 alter table outbox
     add column attempt_number integer,
-    add column attempt_body jsonb;
+    add column attempt_body jsonb,
+    add column returns bigint not null default 0 check (returns >= 0);
+
+-- outbox_returns gives each outbox row the count of returns its issue stands at (issues.returns) as
+-- the inserting transaction holds it, whatever the insert names, and 0 to a row keyed by a project
+-- or by an issue the daemon records nothing of. It fires on insert alone: the settle of a fact sets
+-- the count again by an update (record.Postgres.RefenceFactRows).
+create function outbox_returns() returns trigger language plpgsql as $$
+begin
+  new.returns := coalesce((select issues.returns from issues where issues.key = new.issue), 0);
+  return new;
+end $$;
+
+create trigger outbox_returns before insert on outbox for each row execute function outbox_returns();
 
 alter table outbox drop constraint if exists outbox_kind_check;
 alter table outbox add constraint outbox_kind_check check (kind in (

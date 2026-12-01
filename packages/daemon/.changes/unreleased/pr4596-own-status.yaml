@@ -5,7 +5,9 @@ body: |-
   close retired after any production check it owes. Its pods go, and its phase, sessions, branch
   and pull request stay. When Dispatch shows it in work again, it waits among the work that came
   back and resumes its phase at a new phase entry. Each queued effect and each completion names
-  the issue's run and phase entry, and one from before a stop is refused where it commits.
+  the issue's run and phase entry, and each queued effect the count of the issue's returns too,
+  which every return raises: one from before a stop is refused where it commits, after a return
+  that starts no worker as after one that does.
   `rerun_child` on a child in `backlog` or `icebox`, the reopen of an issue its merge closed, and a
   person's `todo` on an issue the release before left at phase `done` open a new run from the first
   phase; an issue that held its own design gate starts its architect again on that new run. No

@@ -818,10 +818,14 @@ func suspendedItsClaim(t *testing.T, rig oneStartRig, err error) bool {
 // run does nothing to it (R17 and R20 of dispatch://INFRA-3320). One case for each fenced kind of
 // record's fence inventory (TestEveryOutboxKindNamesItsRunOrSaysWhyNot): queued at the issue's
 // generation G and entry N, it acts when it runs there; delivered after the issue's entry was
-// raised to N+1 (as a return to work raises it) and after its generation was raised to G+1 (a new
-// run), it does nothing. A notice, an architect's or the controller's, only tells, and its
-// delivery reads the run alone (the architect's ruling of 2026-11-21 on dispatch://INFRA-3320): it
-// is delivered at N+1 and does nothing in G+1. The pod's suspension is
+// raised to N+1 (as a return to work raises it), after its generation was raised to G+1 (a new
+// run), and after a return that raised the issue's count of returns and no entry
+// (record.Fence.Returns: the return of a root still in the line, of an issue waiting on a person,
+// of a merged issue in merging, of a held issue at a status other than todo, of a member held for
+// its children, or of an issue in accepting), it does nothing. A notice, an architect's or the
+// controller's, only tells, and its delivery reads the run alone (the architect's ruling of
+// 2026-11-21 on dispatch://INFRA-3320): it is delivered at N+1 and after the return, and does
+// nothing in G+1; a kind of the run alone acts at N+1 and after the return too. The pod's suspension is
 // TestACleanupDeletesOnlyItsOwnIssuesPod's, which reads the pod it acts on beside the fence; an
 // idle release's save, role stop and teardown cancel the release they belong to rather than acting
 // (the outbox's podStands and release arms). A claim release is no fenced kind: its executor judges
@@ -873,6 +877,14 @@ func TestALateEffectOfAnEarlierRunOrPhaseEntryDoesNothing(t *testing.T) {
 			issue := readIssue(t, rig.pool, rig.issue.Key)
 			issue.Generation++
 			putOutboxIssue(t, rig.pool, record.NewStore(), *issue)
+		}},
+		{"delivered after a return that raised no entry", func(t *testing.T, rig oneStartRig) {
+			t.Helper()
+			if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+				return record.NewStore().RaiseReturns(ctx, tx, rig.issue.Key)
+			}); err != nil {
+				t.Fatalf("raise the count of returns of %s: %v", rig.issue.Key, err)
+			}
 		}},
 	}
 	// GitHub refuses every write, so a branch's run errs once it reaches its create; the fake keeps
@@ -927,10 +939,10 @@ func TestALateEffectOfAnEarlierRunOrPhaseEntryDoesNothing(t *testing.T) {
 				when.move(t, rig)
 				err := runner.execute(ctx, queued)
 				// A kind that is the run's alone (the gate's seeds, the branch, the production
-				// check's rows) acts at any phase entry of its run (R17), and so is a notice
-				// delivered at any (reports).
+				// check's rows) acts at any phase entry of its run and after any return (R17), and
+				// so is a notice delivered at any (reports).
 				reports := map[string]bool{"notice": true, "controller_notice": true}
-				want := when.name == later[0].name || (effect.runOnly || reports[effect.name]) && when.name == later[1].name
+				want := when.name == later[0].name || (effect.runOnly || reports[effect.name]) && (when.name == later[1].name || when.name == later[3].name)
 				if acted := effect.acted(t, rig, err); acted != want {
 					t.Fatalf("the %s row %s acted = %t (run error %v), want %t: an effect does nothing to a later phase entry or run than its own",
 						effect.name, when.name, acted, err, want)
@@ -944,8 +956,8 @@ func TestALateEffectOfAnEarlierRunOrPhaseEntryDoesNothing(t *testing.T) {
 func claimDueOutboxRowOf(t *testing.T, pool *store.Pool, kind record.OutboxKind) record.OutboxRow {
 	t.Helper()
 	var row record.OutboxRow
-	if err := pool.QueryRow(context.Background(), `select id, kind, issue, payload, created_at from outbox where kind = $1 order by id desc limit 1`,
-		string(kind)).Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload, &row.CreatedAt); err != nil {
+	if err := pool.QueryRow(context.Background(), `select id, kind, issue, payload, created_at, returns from outbox where kind = $1 order by id desc limit 1`,
+		string(kind)).Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload, &row.CreatedAt, &row.Returns); err != nil {
 		t.Fatalf("read the queued %s row: %v", kind, err)
 	}
 	row.NextAt = time.Now()

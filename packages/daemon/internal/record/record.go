@@ -367,6 +367,14 @@ type Issue struct {
 	// lane of its own, and every write site that records the issue holds a copy read before its own
 	// fact, which would otherwise write the entry away or write an older one back.
 	ClaimLeft *ClaimLeft
+	// Returns is how many times the issue has come back into Legion's work after a stop
+	// (workflow's ReturnToWork and ReturnMemberToWork, R20 of dispatch://INFRA-3320), 0 for one
+	// that never has: the part of its fence (Fence.Returns) that every queued effect carries beside
+	// the run and the phase entry (OutboxRow.Returns), so an effect queued before a return does
+	// nothing after it (LateAt). Every return raises it before it queues anything, and nothing
+	// lowers it. Only Store.RaiseReturns writes it, and PutIssue keeps the stored value, as it does
+	// for ClaimLeft: a copy of the issue read before the raise would write it away.
+	Returns int64
 }
 
 // HeldSessionWrite is one status write of a session the repair holds (Issue.HeldSessionWrites):
@@ -2549,6 +2557,13 @@ type OutboxRow struct {
 	// a row that runs after the resume carries it, so the wake the row takes of a released role
 	// is that pause's held wake (internal/daemon's wakeForDelivery, store.Store.TakePodWake).
 	HeldByPause int64
+	// Returns is the count of returns of the row's issue (Issue.Returns) the row was queued at: the
+	// row's returns column, which the insert trigger of migration 20261122154645_issue_facts
+	// (outbox_returns) gives it from the inserting transaction's record of the issue, whoever
+	// inserts it, and a fact's settle sets again (Postgres.RefenceFactRows). Every insert leaves it
+	// to that trigger, so a row about to be queued carries 0 here; DecodeOutboxPayload hands it to
+	// the payload of each kind that carries it (FenceOf).
+	Returns int64
 	// refence is what NewFencedRow filled of the row's fence from its issue as the queueing
 	// transaction held it, which the settle of a fact that queues the row sets again to the fence
 	// the issue stands at when the fact commits (Postgres.RefenceFactRows). A row read back from
@@ -3429,6 +3444,11 @@ type Store interface {
 	// it left the issue's claim, and its only writer. A key with no record writes nothing and is
 	// no error, since the release runs for an issue the daemon may not record.
 	RecordClaimLeft(ctx context.Context, tx pgx.Tx, key string, left *ClaimLeft) error
+	// RaiseReturns raises Issue.Returns of key by one, its only writer: a return to Legion's work
+	// raises it before it queues anything (workflow's ReturnToWork), so every row the return
+	// queues carries the raised count and each queued before it is late (LateAt). A key with no
+	// record writes nothing and is no error.
+	RaiseReturns(ctx context.Context, tx pgx.Tx, key string) error
 	// OpenTreeLifecycle binds an admission fact's root start rows to one durable tree epoch before
 	// the fact commits. A reserved cleanup returns treelifecycle.ErrCleanupReserved without
 	// admitting work.

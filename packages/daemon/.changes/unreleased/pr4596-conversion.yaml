@@ -7,12 +7,14 @@ body: |-
   whose issue holds its own gate, so an operator's claim on a root is its tree's root, and tells
   each root that stands under a parent at work once. Migration `20261122154645_issue_facts` adds
   `issue_lifecycles`, `tree_conversions`, the issue's `retained_until`, `carried_generation`,
-  `carried_gate`, `pending_close`, `seen_seq` and `held_session_writes`, the claim's
+  `carried_gate`, `pending_close`, `seen_seq`, `held_session_writes` and `returns` (the count of its
+  returns to Legion's work, a part of each queued effect's fence), the claim's
   `launch_tree`, `issue_epoch`, `holds_gate` (set on each claim whose issue is its stored tree),
   `launch_owner` (the architect the claim's last launch was addressed to, its own where that
   launch had a root architect's prompt), `published_since` and `unpublished_since`, the outbox's
-  `attempt_number` and `attempt_body`, the outbox kind `retention_end`, and the design-news reads
-  keyed by an issue's gate root on the Dispatch chain.
+  `attempt_number`, `attempt_body` and `returns` (the count its issue stood at when the row was
+  queued, which the insert trigger `outbox_returns` writes), the outbox kind `retention_end`, and
+  the design-news reads keyed by an issue's gate root on the Dispatch chain.
   `20261130080806_outbox_kinds_after_the_merge_holds` writes the outbox's kind check last, with
   every kind.
   `20261122154644_issue_holds_gate` adds `issues.holds_gate`. The old tree columns stay written,

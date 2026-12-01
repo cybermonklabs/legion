@@ -102,10 +102,17 @@ func (e *Engine) opensNewRun(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // the stop ended (R20). The start waits for a slot among the issues whose work came back, oldest
 // first, from the moment the return wrote it (record.Waiting, LineReturning), unless the phase
 // keeps none. A phase whose terminating fact is already met starts no worker (PhaseFinished): a
-// merged issue stands in merging only for its close. A parent in awaiting_children and an issue in
-// accepting start no worker, and their entry is raised all the same, with no start and no task
-// (raiseReturnEntry), so each effect of the entry before the stop is refused there too: a parent
-// that waits keeps the start its wait holds.
+// merged issue stands in merging only for its close. A parent in awaiting_children starts no
+// worker, and its entry is raised all the same, with no start and no task (raiseReturnEntry): a
+// parent that waits keeps the start its wait holds.
+//
+// Before it writes or queues anything, the return raises the count of the issue's returns
+// (raiseReturns), whatever it starts and whatever it does to the phase entry: every effect queued
+// before it, the stop's suspends and its pod's cleanup among them, is below the count and does
+// nothing where it commits (record.LateAt), and every row the return queues carries the count it
+// raised. So a return that raises no entry refuses them too: that of a root still in the line, of
+// an issue waiting on a person, of a merged issue in merging, of an issue in accepting, and of a
+// held issue back at a status other than todo.
 //
 // Every other claim of the issue that has run is started again in its own session (decision 9:
 // a stop suspended it, a person's done retired it), and the outbox's start brings each back
@@ -130,14 +137,24 @@ func (e *Engine) opensNewRun(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // came from is started at a new phase entry, as every return's worker is, and any other status
 // leaves the hold to what ends it: the architect's retry of a failed claim, a later version of the
 // plan for a stopped task (record.HoldTaskStopped), and the last issue beneath a parent held
-// before its retro leaving the workflow (record.HoldForChildren). The architect above the issue is
-// told the issue is back in work (tellAbove).
+// before its retro leaving the workflow (record.HoldForChildren), and suspends that phase's role
+// again at the count of returns it raised, since the stop's own suspend of it is late there. The
+// architect above the issue is told the issue is back in work (tellAbove).
 //
 // The return ends the task of any open production check's look (RetireOpenLook) and the issue's
 // open retro after its close as stopped, with no rating (EndOpenRetro): the issue is in work
 // again, which the look and the retro's task say it is not, and the claims and the pod the retro
 // kept are the returned work's.
 func (e *Engine) ReturnToWork(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
+	back, err := e.raiseReturns(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	return e.returnToWork(ctx, tx, back, fact)
+}
+
+// returnToWork is ReturnToWork once the count of issue's returns is raised (raiseReturns).
+func (e *Engine) returnToWork(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
 	if err := e.RetireOpenLook(ctx, tx, issue.Key); err != nil {
 		return err
 	}
@@ -153,19 +170,40 @@ func (e *Engine) ReturnToWork(ctx context.Context, tx pgx.Tx, issue record.Issue
 		// The role of the phase the hold is from starts only when the hold ends: its claim
 		// failed, its task was stopped, or the parent waits for the issues beneath it before its
 		// retro. Every other claim comes back, and a todo releases the hold.
-		if err := e.reviveClaims(ctx, tx, back, RoleFor(back.Hold.From)); err != nil {
+		held := RoleFor(back.Hold.From)
+		if err := e.reviveClaims(ctx, tx, back, held); err != nil {
 			return err
 		}
-		if fact.Status != "todo" {
+		if fact.Status == "todo" {
+			return e.releaseHeldRoot(ctx, tx, back, fact, retryAtNewEntry)
+		}
+		// The stop's suspend of that role was queued before the count of returns this return
+		// raised, so it does nothing now (record.LateAt), and nothing of the return starts the
+		// role: it is suspended again at the count raised, so it stays stopped while the hold
+		// stands, as the stop left it.
+		if held == "" {
 			return nil
 		}
-		return e.releaseHeldRoot(ctx, tx, back, fact, retryAtNewEntry)
+		return e.suspend(ctx, tx, back, held, fmt.Sprintf("%s came back into Legion's work held; its %s stays stopped until the hold ends", back.Key, held))
 	}
 	queued, err := e.queuedRoot(ctx, tx, back)
 	if err != nil || queued {
 		return err
 	}
 	return e.resumeRun(ctx, tx, back)
+}
+
+// raiseReturns raises the count of issue's returns to Legion's work (record.Store.RaiseReturns),
+// the first write of every return (ReturnToWork, ReturnMemberToWork), and answers issue with the
+// count raised (record.Issue.Returns, record.Fence.Returns). The count is no phase entry: the
+// entry sweep, the sends of a role's work and the merger's owed start read the entry alone, so
+// the raise hands no role anything and owes no start.
+func (e *Engine) raiseReturns(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.Issue, error) {
+	if err := e.store.RaiseReturns(ctx, tx, issue.Key); err != nil {
+		return record.Issue{}, err
+	}
+	issue.Returns++
+	return issue, nil
 }
 
 // ReturnMemberToWork takes back into Legion's work a member that the first boot's conversion
@@ -183,7 +221,14 @@ func (e *Engine) ReturnToWork(ctx context.Context, tx pgx.Tx, issue record.Issue
 // (ReturnFromChildren). It holds the start whatever entry the phase's role stands on, as the
 // promotion does: the return raises a new entry of no move, so the admission pass after it would
 // stop that worker as any started parent's (StopForChildren). It says whether it held the start.
+// Either way it first raises the count of the member's returns, as every return does
+// (raiseReturns): the held start raises no entry, and each effect queued before the return does
+// nothing where it commits all the same (record.LateAt).
 func (e *Engine) ReturnMemberToWork(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
+	issue, err := e.raiseReturns(ctx, tx, issue)
+	if err != nil {
+		return false, err
+	}
 	pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
 	if err != nil {
 		return false, err
@@ -193,7 +238,7 @@ func (e *Engine) ReturnMemberToWork(ctx context.Context, tx pgx.Tx, issue record
 		return false, err
 	}
 	if len(open) == 0 {
-		return false, e.ReturnToWork(ctx, tx, issue, fact)
+		return false, e.returnToWork(ctx, tx, issue, fact)
 	}
 	back, err := e.takeBack(ctx, tx, issue, fact, PhaseStatus(phase.AwaitingChildren),
 		fmt.Sprintf("%s is %s again; it waits on its open children before %s resumes", issue.Key, fact.Status, issue.Phase))
@@ -282,8 +327,10 @@ func (e *Engine) leaveTaskOfRun(ctx context.Context, tx pgx.Tx, issue record.Iss
 // A phase no worker of it works starts no worker (runOwner), its step starting again where it
 // stands (StartStepRecord), and a merge that landed while the issue was out of work closes it once
 // nothing beneath it is in the workflow (closeAwaitingMerge). The return of a parent in
-// awaiting_children and of an issue in accepting raises the entry all the same, with no start
-// (raiseReturnEntry): the parent keeps the start its wait holds.
+// awaiting_children raises the entry all the same, with no start (raiseReturnEntry): the parent
+// keeps the start its wait holds. Every other such return raises no entry, and the count of
+// returns its return raised first (raiseReturns) is what refuses each effect of the entry before
+// the stop.
 func (e *Engine) resumeRun(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	owner, err := e.runOwner(ctx, tx, issue)
 	if err != nil {
@@ -311,8 +358,8 @@ func (e *Engine) resumeRun(ctx context.Context, tx pgx.Tx, issue record.Issue) e
 // runOwner is the role whose worker carries on the phase issue stands in, "" where none does: a
 // phase no worker owns — admitted, awaiting_children, awaiting_person and accepting — and a phase
 // whose terminating fact is already met (PhaseFinished): a merged issue stands in merging only for
-// its close. The return of an issue in awaiting_children or accepting, which starts no worker,
-// raises the entry all the same (raiseReturnEntry).
+// its close. The return of an issue in awaiting_children, which starts no worker, raises the entry
+// all the same (raiseReturnEntry).
 func (e *Engine) runOwner(ctx context.Context, tx pgx.Tx, issue record.Issue) (claim.Role, error) {
 	switch issue.Phase {
 	case phase.Admitted, phase.AwaitingChildren, phase.AwaitingPerson, phase.Accepting:
@@ -329,22 +376,24 @@ func (e *Engine) runOwner(ctx context.Context, tx pgx.Tx, issue record.Issue) (c
 	return owner, nil
 }
 
-// raiseReturnEntry raises the phase entry of issue, which comes back into Legion's work in a phase
-// whose worker the return starts none of (resumeRun), as a move back raises one (R20 of
-// dispatch://INFRA-3320: "The return raises the entry as a move back raises one"): on the row of
+// raiseReturnEntry raises the phase entry of issue, a parent that comes back into Legion's work in
+// awaiting_children, whose worker the return starts none of (resumeRun), as a move back raises one
+// (R20 of dispatch://INFRA-3320: "The return raises the entry as a move back raises one", ruling
+// (n) of dispatch://INFRA-4730/comment/efdda221-2d06-4e83-8a3a-9288833d3024): on the row of
 // returnEntryRole, from the phase issue stands in, raised by a move back. So each effect queued at
 // the entry before the stop, a stop, a pod's suspension, a release and a retention end among them,
-// is late where it commits (record.LateAt), and a completion of that role's entry before it is
-// refused whatever head it names (record.PhaseRow.EntryMovedBack).
+// is late where it commits (record.LateAt), as the count of returns the return raised first makes
+// it (raiseReturns), and a completion of that role's entry before it is refused whatever head it
+// names (record.PhaseRow.EntryMovedBack).
 //
 // It raises the number alone and hands the entry to no role: the row holds no task for it
 // (record.PhaseRow.EntryTask), and no step starts and nothing is sent. No rule sends a role the
 // work of its entry while the issue stands there: each sends only the worker of the phase the
 // issue stands in (OpenPhaseRole, phase.RoleFor: admit's owedEntryRoles, readyWorkerTask, the
-// silence repair and the boot's resume by rule), and awaiting_children and accepting have none. A
-// parent in awaiting_children keeps the start and the task its wait holds
-// (record.Issue.ChildrenWait, R13), and no role of it works (R11): the return from its children
-// starts that start at an entry of its own (ReturnFromChildren).
+// silence repair and the boot's resume by rule), and awaiting_children has none. A parent in
+// awaiting_children keeps the start and the task its wait holds (record.Issue.ChildrenWait, R13),
+// and no role of it works (R11): the return from its children starts that start at an entry of its
+// own (ReturnFromChildren).
 func (e *Engine) raiseReturnEntry(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	role := returnEntryRole(issue)
 	if role == "" {
@@ -364,26 +413,27 @@ func (e *Engine) raiseReturnEntry(ctx context.Context, tx pgx.Tx, issue record.I
 // worker of the start the wait holds (record.ChildrenWait.Start), planning through reviewing. The
 // role of an acceptance is the architect, and the architect's row is the one the entry sweep
 // reads as the work a root's architect is owed (admit's owedOf, ArchitectAtWork): a raise there
-// would send the architect a second task for the work it holds. So an acceptance, held in
-// awaiting_children or standing in accepting, raises the implementer's row instead, which no rule
-// sends while the issue stands in either phase.
+// would send the architect a second task for the work it holds. So a held acceptance raises the
+// implementer's row instead, which no rule sends while the issue stands in awaiting_children.
 //
-// The return raises nothing in the other phases where it starts no worker. Admitted and
-// awaiting_person are the architect's alone, for the reason above: their next entry is the one the
-// start that ends the wait raises, the promotion's first phase or architect start and the resume
-// of a person's answer (ResumeAwaitedRoot). Merging once its merge landed is the merger's, a
-// worker's phase the entry sweep weighs (record.AtWork, admit's owedOf), so a raise there would
-// owe the merger the entry raised.
+// The return raises no entry in the other phases where it starts no worker, and the count of
+// returns (raiseReturns) refuses each effect of the entry before the stop there instead. Admitted,
+// awaiting_person and accepting are the architect's alone, for the reason above: the next entry of
+// the first two is the one the start that ends the wait raises, the promotion's first phase or
+// architect start and the resume of a person's answer (ResumeAwaitedRoot), and a raise of any
+// other role's row would move the entry of a phase that role never entered. Merging once its merge
+// landed is the merger's, a worker's phase the entry sweep weighs (record.AtWork, admit's owedOf),
+// so a raise there would owe the merger the entry raised.
 func returnEntryRole(issue record.Issue) claim.Role {
+	if issue.Phase != phase.AwaitingChildren {
+		return ""
+	}
 	at := issue.Phase
-	if at == phase.AwaitingChildren && issue.ChildrenWait != nil {
+	if issue.ChildrenWait != nil {
 		at = issue.ChildrenWait.Start
 	}
 	if at == phase.Accepting {
 		return claim.RoleImplementer
-	}
-	if issue.Phase != phase.AwaitingChildren {
-		return ""
 	}
 	return OpenPhaseRole(at)
 }

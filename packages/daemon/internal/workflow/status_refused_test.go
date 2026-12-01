@@ -34,17 +34,18 @@ func setStatus(key, status string) intake.StatusCall {
 }
 
 // refusalOf is the outbox's fact of Dispatch's PARENT_STATUS_CONFLICT on the last status row of
-// issue that writes status, the controller's: the run and the phase entry the row is fenced at, as
-// the outbox reads them from the row (parentRuleRefused).
+// issue that writes status, the controller's: the run, the phase entry and the count of returns
+// the row is fenced at, as the outbox reads them from the row (parentRuleRefused,
+// statusRefusedFact).
 func refusalOf(t *testing.T, pool *pgxpool.Pool, issue, status string) intake.StatusRefused {
 	t.Helper()
-	var generation, entry int64
-	if err := pool.QueryRow(t.Context(), `select coalesce((payload->>'generation')::bigint, 0), coalesce((payload->>'entry')::bigint, 0)
+	var generation, entry, returns int64
+	if err := pool.QueryRow(t.Context(), `select coalesce((payload->>'generation')::bigint, 0), coalesce((payload->>'entry')::bigint, 0), returns
 		from outbox where kind = 'dispatch_status' and issue = $1 and payload->>'status' = $2 order by id desc limit 1`,
-		issue, status).Scan(&generation, &entry); err != nil {
+		issue, status).Scan(&generation, &entry, &returns); err != nil {
 		t.Fatalf("read the queued write of %s on %s: %v", status, issue, err)
 	}
-	return intake.StatusRefused{Issue: issue, Generation: uint64(generation), Entry: entry, Status: status,
+	return intake.StatusRefused{Issue: issue, Generation: uint64(generation), Entry: entry, Returns: returns, Status: status,
 		Issues: []string{"LEGION-209 (in_progress)"}, Controller: true}
 }
 

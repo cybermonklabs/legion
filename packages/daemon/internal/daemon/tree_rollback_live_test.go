@@ -580,6 +580,15 @@ func TestTheTreeRollbackLive(t *testing.T) {
 		if err := r.pool.QueryRow(t.Context(), `select generation from issues where key = $1`, w).Scan(&generation); err != nil {
 			t.Fatalf("read the run of %s: %v", w, err)
 		}
+		// W came back into Legion's work once under this release, as each return raises the count
+		// of its issue's returns (record.Store.RaiseReturns): every effect queued on W below
+		// carries that count (outbox.returns, which the insert trigger gives each row), the part
+		// of the fence a return raises, which the step leaves and the release before names nowhere.
+		if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return record.NewStore().RaiseReturns(ctx, tx, w)
+		}); err != nil {
+			t.Fatalf("raise the count of returns of %s: %v", w, err)
+		}
 		effects := treeEffects(t, world.Project, w, r.world.token(t, w, claim.RoleArchitect), dispatchPrimaryArtifact(t, world.DispatchURL, w), generation)
 		var moved uint64
 		if err := r.pool.QueryRow(t.Context(), `select generation from issues where key = $1`, a2).Scan(&moved); err != nil {
@@ -596,6 +605,9 @@ func TestTheTreeRollbackLive(t *testing.T) {
 				t.Fatalf("the release before's outbox runs %s, and the proof queues no effect of it: add one to treeEffects", kind)
 			}
 			world.Queued[kind] = r.queue(effect)
+		}
+		if rows, at := treeQueuedReturns(t, pool, world, w, 1); rows == 0 || at != rows {
+			t.Fatalf("%d of the %d effects queued on %s carry the count of returns %s stands at, 1, want each", at, rows, w, w)
 		}
 		r.queue(effects["dispatch_status with an option"])
 		// R18's seed of a parent taken away names no parent, which the release before refuses at every
@@ -636,6 +648,9 @@ func TestTheTreeRollbackLive(t *testing.T) {
 				t.Fatalf("after the step the database holds %d of %s", n, what)
 			}
 		}
+		if rows, at := treeQueuedReturns(t, pool, world, w, 1); rows == 0 || at != rows {
+			t.Fatalf("after the step %d of the %d effects queued on %s carry the count of returns %s stands at, 1, want each: the step leaves the count each row carries", at, rows, w, w)
+		}
 		if n := treeCount(t, pool, `select count(*) from outbox where kind = 'dispatch_status' and issue = $1 and payload->>'kind' = 'reassert'`, k); n != 1 {
 			t.Fatalf("the step queued %d reasserts of %s, want one", n, k)
 		}
@@ -645,4 +660,18 @@ func TestTheTreeRollbackLive(t *testing.T) {
 
 	step("the release before after the step", func() { rig.runBefore("TestTreeRollbackReleaseBeforeAfterTheStep") })
 	fmt.Println("tree rollback: PASS")
+}
+
+// treeQueuedReturns is how many of the effects the proof queued (treeWorld.Queued) are rows of
+// issue still in the outbox, and how many of those carry the count of returns want
+// (outbox.returns).
+func treeQueuedReturns(t *testing.T, pool *store.Pool, world *treeWorld, issue string, want int64) (rows, at int) {
+	t.Helper()
+	ids := make([]int64, 0, len(world.Queued))
+	for _, id := range world.Queued {
+		ids = append(ids, id)
+	}
+	rows = treeCount(t, pool, `select count(*) from outbox where id = any($1) and issue = $2`, ids, issue)
+	at = treeCount(t, pool, `select count(*) from outbox where id = any($1) and issue = $2 and returns = $3`, ids, issue, want)
+	return rows, at
 }

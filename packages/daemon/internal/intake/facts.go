@@ -1740,7 +1740,8 @@ func (f CloseRefused) namedIssue() (string, bool) { return f.Issue, true }
 
 // StatusRefused is Dispatch's refusal, with PARENT_STATUS_CONFLICT, of a status write the daemon
 // queued that is no close (decision 12 of dispatch://INFRA-4730; a refused close is CloseRefused):
-// the run (Generation) and the phase entry (Entry) the row was queued at, the status it wrote
+// the run (Generation), the phase entry (Entry) and the count of its issue's returns (Returns,
+// record.Fence.Returns) the row was queued at, the status it wrote
 // (Status), the issues Dispatch's refusal named, each as "KEY (status)", whether the controller
 // asked for the write (Controller, its set_status), whom the refusal is told to rather than the
 // issue's architect, and each issue the write's option moves that the outbox read unmoved in
@@ -1752,6 +1753,7 @@ type StatusRefused struct {
 	Issue      string
 	Generation uint64
 	Entry      int64
+	Returns    int64
 	Status     string
 	Issues     []string
 	Controller bool

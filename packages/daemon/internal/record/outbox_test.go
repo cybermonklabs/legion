@@ -778,6 +778,15 @@ func TestEveryOutboxKindNamesItsRunOrSaysWhyNot(t *testing.T) {
 				t.Errorf("%s: a row of entry %d still acts at entry %d of the same run, want it late: a kind that acts is fenced by its run and its entry", kind, queued.Entry, queued.Entry+1)
 			}
 		}
+		// A return raises its issue's count of returns whatever it does to the entry
+		// (Fence.Returns): every kind that names its entry, but the reports, is late at the count
+		// above the one its row was queued at, and a kind that names its run alone is not.
+		_, report := reportOnly[kind]
+		returned := LateAt(Fence{Generation: queued.Generation, Entry: queued.Entry, Returns: queued.Returns + 1}, whole.Interface().(OutboxPayload))
+		if want := fencedAtDelivery && fence.entry.field != "" && !report; returned != want {
+			t.Errorf("%s: a row queued at %d returns of its issue is late at %d = %t, want %t: an effect that acts at its phase entry does nothing after a return, and a report or a kind of the run alone is still delivered",
+				kind, queued.Returns, queued.Returns+1, returned, want)
+		}
 		// Each part the kind carries is taken away in turn: the generation and the entry must be
 		// refused, the pod UID taken empty. A claim the payload names by its role is the row's own
 		// issue's, and an empty role is refused by the kind's own rule already.
