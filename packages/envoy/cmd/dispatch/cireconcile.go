@@ -106,7 +106,8 @@ func (r *registeredInstance) get() string {
 //
 // renames is the rename pairs the boot read. After its heads, each pass reads the CI-results runs
 // an event missed with a reader of CI-results runs (delivery.NewCIResults) built here on the
-// pass's own App client, which reads each project's default repository under those pairs.
+// pass's own App client, which reads each project's default repository under those pairs; the
+// pass lists the runs under the same pairs, which it reads from that reader.
 func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, reviewer, verdict string,
 	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, requests *cistore.VerifyWatch, renames refs.Renames) (*cireconcile.Reconciler, error) {
 	if natsClient == nil {
@@ -147,7 +148,6 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		PassTimeout:   interval,
 		Instance:      instance.get,
 		CIResults:     delivery.NewCIResults(database.Pool, github, renames),
-		Renames:       renames,
 	}, nil
 }
 

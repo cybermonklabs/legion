@@ -68,13 +68,14 @@ type ciRunsListing struct {
 }
 
 // readCIResultsRuns reads each CI-results run an event missed, once the pass has taken up its heads.
-// For each repository a project defaults to (projectDefaults), under the name it has now
-// (Renames), it lists the runs of each of the two CI-results workflows created at or after that
-// listing's watermark, or from CIResultsRetention ago once each CIResultsSweepInterval, and never
-// before (readRunsOf), and reads each completed run whose latest attempt no read is recorded of
-// (specresults.ReadOf) with the reader of CI-results runs (delivery.CIResults.Read), for the first
-// project by key that defaults to the repository (specresults.DefaultRepositoryProjects): the read
-// refuses a run of a repository two projects default to, naming them. It reads at most
+// For each repository a project defaults to (projectDefaults), under the name it has now, by the
+// rename pairs the reader of CI-results runs was built with (delivery.CIResults.Renames), it lists
+// the runs of each of the two CI-results workflows created at or after that listing's watermark,
+// or from CIResultsRetention ago once each CIResultsSweepInterval, and never before (readRunsOf),
+// and reads each completed run whose latest attempt no read is recorded of (specresults.ReadOf)
+// with that reader (delivery.CIResults.Read), for the first project by key that defaults to the
+// repository (specresults.DefaultRepositoryProjects), asked under the same pairs: the read refuses
+// a run of a repository two projects default to, naming them. It reads at most
 // CIResultsReadsPerPass runs, and lists nothing more once it has.
 //
 // Each page of a listing and each read is held as a head's read is: the pass's bound ends it where
@@ -94,10 +95,11 @@ func (r *Reconciler) readCIResultsRuns(ctx context.Context, c *counts) (*stop, s
 		}
 		return nil, ""
 	}
+	renames := r.CIResults.Renames()
 	until := r.clock()
 	floor := until.Add(-CIResultsRetention)
-	for _, repository := range r.namesNow(defaults) {
-		projects, err := specresults.DefaultRepositoryProjects(ctx, r.Pool, r.Renames, repository)
+	for _, repository := range namesNow(renames, defaults) {
+		projects, err := specresults.DefaultRepositoryProjects(ctx, r.Pool, renames, repository)
 		if err != nil {
 			if !r.cutShort(ctx, c) {
 				r.Logger.Warn("ci reconcile read no projects to read the CI-results runs of a repository for", "repository", repository, "error", err)
@@ -125,13 +127,13 @@ func (r *Reconciler) readCIResultsRuns(ctx context.Context, c *counts) (*stop, s
 }
 
 // namesNow is each of defaults, the repositories projects default to as their rows store them,
-// under the name its repository has now (Renames), lowercased, each once, in order: a row a build
+// under the name its repository has now (renames), lowercased, each once, in order: a row a build
 // before the rename pass stored under an old name lists the repository's runs under its new one,
 // once.
-func (r *Reconciler) namesNow(defaults []string) []string {
+func namesNow(renames refs.Renames, defaults []string) []string {
 	names := make([]string, 0, len(defaults))
 	for _, repository := range defaults {
-		names = append(names, strings.ToLower(r.Renames.Canonical(repository)))
+		names = append(names, strings.ToLower(renames.Canonical(repository)))
 	}
 	slices.Sort(names)
 	return slices.Compact(names)

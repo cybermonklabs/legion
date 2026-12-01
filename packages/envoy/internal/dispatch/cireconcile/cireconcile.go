@@ -84,7 +84,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -179,13 +178,12 @@ type Reconciler struct {
 	// Reconciler.
 	VerifyLeases duty.Leases
 	// CIResults is the reader of CI-results runs a pass reads each run an event missed with
-	// (readCIResultsRuns), on GitHub, this Reconciler's own client. Nil reads no run, which is a
-	// test's Reconciler that is not about those runs.
+	// (readCIResultsRuns), on GitHub, this Reconciler's own client. The pass lists the runs of a
+	// project's default repository under the name the repository has now, and asks which projects
+	// default to it, under the rename pairs the reader was built with (delivery.CIResults.Renames),
+	// the pairs it reads each run under. Nil reads no run, which is a test's Reconciler that is not
+	// about those runs.
 	CIResults *delivery.CIResults
-	// Renames is the rename pairs the process read at boot: a pass lists the runs of a project's
-	// default repository under the name the repository has now, and asks which projects default to
-	// it under the same pairs (specresults.DefaultRepositoryProjects).
-	Renames refs.Renames
 	// now is the clock the verify loop's backoffs are timed by, and time.Now when it is nil, which
 	// is every Reconciler but a test's.
 	now func() time.Time

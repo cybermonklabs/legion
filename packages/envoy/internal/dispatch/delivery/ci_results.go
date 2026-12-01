@@ -93,6 +93,12 @@ func NewCIResults(pool *store.Pool, github *githubapp.Client, renames refs.Renam
 	return &CIResults{pool: pool, github: github, renames: renames}
 }
 
+// Renames is the rename pairs c was built with (NewCIResults), which it reads each project's
+// default repository under.
+func (c *CIResults) Renames() refs.Renames {
+	return c.renames
+}
+
 // ciRunRefusal is the first condition of the read a run fails: its code and its words, which name
 // what GitHub's record of the run showed.
 type ciRunRefusal struct {
