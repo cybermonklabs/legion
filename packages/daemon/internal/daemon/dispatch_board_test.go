@@ -85,6 +85,17 @@ type liveDispatch struct {
 	// answer: GET /api/v1/issues/{key}/events?after=<seq> answers the events it stores of the
 	// issue, and every other issue's log stays empty.
 	fed map[string]int64
+	// reviewLists is the review list of each document a test shows one of (showReviews), as GET
+	// /api/v1/artifacts/{id}/reviews answers it; every other document's list is Dispatch's 404.
+	reviewLists map[string]string
+	// markdown, where a test sets it, is every document version's text (GET
+	// /api/v1/artifacts/{id}/versions/{n}) but those texts names, as the read of a basis's
+	// requirement blocks and of a root's own checks takes it; "" leaves that route unmodelled.
+	// documents, where a test sets it, is the document listing every issue answers (GET
+	// /api/v1/issues/{key}/artifacts).
+	markdown  string
+	texts     map[string]string
+	documents string
 }
 
 // approve shows Dispatch's approval of version approved of artifact at its latest version latest.
@@ -302,6 +313,19 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// two versions and says why it lists no change. The same reconcile reads a document's reviews
 	// to find the version a holder worked from (dispatch.Client's ApprovedVersionBefore), which a
 	// whole-daemon proof reaches once its design_changes rows run, and is answered the same way.
+	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/artifacts/") && strings.Contains(path, "/versions/") && b.markdown != "":
+		number, _ := strconv.Atoi(path[strings.LastIndex(path, "/")+1:])
+		document, _, _ := strings.Cut(strings.TrimPrefix(path, "/api/v1/artifacts/"), "/")
+		text := cmp.Or(b.texts[document], b.markdown)
+		if err := json.NewEncoder(w).Encode(map[string]any{"markdown": text, "number": number}); err != nil && !clientGone(req, err) {
+			b.t.Errorf("write the version %s: %v", path, err)
+		}
+	case req.Method == http.MethodGet && key != "" && path == "/api/v1/issues/"+key+"/artifacts" && b.documents != "":
+		_, _ = io.WriteString(w, b.documents)
+	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/artifacts/") && strings.HasSuffix(path, "/reviews") &&
+		b.reviewsOf(strings.TrimSuffix(strings.TrimPrefix(path, "/api/v1/artifacts/"), "/reviews")) != "":
+		// A review list a test shows (showReviews).
+		_, _ = io.WriteString(w, b.reviewsOf(strings.TrimSuffix(strings.TrimPrefix(path, "/api/v1/artifacts/"), "/reviews")))
 	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/artifacts/") &&
 		(strings.HasSuffix(path, "/changes") || strings.HasSuffix(path, "/reviews")):
 		w.WriteHeader(http.StatusNotFound)
@@ -732,6 +756,24 @@ func (b *liveDispatch) feed(key string, lastSeq int64) {
 		b.fed = map[string]int64{}
 	}
 	b.fed[key] = lastSeq
+}
+
+// showReviews has the board answer body, a JSON list of reviews newest first, to the review list
+// read of artifact (GET /api/v1/artifacts/<artifact>/reviews).
+func (b *liveDispatch) showReviews(artifact, body string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.reviewLists == nil {
+		b.reviewLists = map[string]string{}
+	}
+	b.reviewLists[artifact] = body
+}
+
+// reviewsOf is the review list the board shows of artifact, "" for none.
+func (b *liveDispatch) reviewsOf(artifact string) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.reviewLists[artifact]
 }
 
 // feeds says whether the board serves key's event log.

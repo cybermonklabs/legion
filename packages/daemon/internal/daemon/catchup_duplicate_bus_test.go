@@ -67,28 +67,41 @@ func (r *busRig) caughtUpRoot(key string, at phase.Phase, generation uint64, wai
 	r.board.feed(key, lastSeq)
 }
 
+// sessionReply is a new comment.created of a session at seq in the thread of key's ask, leaving
+// the ask with the person: an act the catch-up applies and that answers no wait.
+func (r *busRig) sessionReply(key, ask string, seq int64) busEvent {
+	return r.event(key, "comment.created", seq, busSession, map[string]any{"id": fmt.Sprintf("comment-%s-%d", key, seq), "issue_key": key,
+		"ask_id": ask, "ask_waiting_on": "human", "body": "Still reading the thread."})
+}
+
 // A live delivery of an event that the boot's catch-up already applied is a duplicate, with no
 // read of Dispatch (dispatch://INFRA-6845 D-19): the catch-up marks the event's Dispatch id beside
 // its own mark, for a fact the live path applies with no preparation. On the test bus, against the
 // fake Dispatch's event log: the catch-up applies a person's answer of the ask a root waits on and
 // marks both `awaiting-catch-up:event:<key>:<generation>:<seq>` and `dispatch-<id>`; the answer's
 // envelope then makes no read, writes the duplicate line, records the stream position, and leaves
-// the root as the catch-up left it. A catch-up that meets `dispatch-<id>` marked already, by the
-// live delivery that came first or by an earlier generation of the same root, applies the event
-// under its own row and commits. The deploy edge: a store holding the old release's mark alone,
-// the root's cursor past it, reads the envelope back once, changes nothing and records the
-// position. And the race of a person's handover: a labelled root waits at boot while Dispatch
-// shows a person parked it and then approved its spec; the catch-up applies the approval with no
-// `dispatch-<id>` mark, since the live path prepares an approval; the park's envelope and then
-// the approval's come on the bus while the fake holds every status write, the approval takes one
-// read, and once the writes are released one `todo` write for the root reaches the fake.
+// the root as the catch-up left it. A catch-up that meets `dispatch-<id>` marked already applies
+// the event under its own row and commits: a root waiting on its question takes a session's reply
+// in the question's thread live, with its one read, and the next boot's catch-up applies the same
+// event; and a root of a finished run, set back to todo on the bus and admitted again in a second
+// generation, takes a session's reply live in that generation, and the next boot's catch-up of
+// the second generation applies it under that generation's row. The deploy edge: a store holding
+// the old release's mark alone, the root's cursor past it, reads the envelope back once, changes
+// nothing and records the position. And the race of a person's handover: a labelled root waits at
+// boot while Dispatch shows a person parked it and then approved its spec; the catch-up applies
+// the approval with no `dispatch-<id>` mark, since the live path prepares an approval; the park's
+// envelope and then the approval's come on the bus while the fake holds every status write, the
+// approval takes one read, and once the writes are released one `todo` write for the root reaches
+// the fake.
 //
-// The live delivery that comes first in the second row, and the earlier generation of the third,
-// are stood for by the processed_events rows they leave, written before the boot.
+// The second generation's architect asks its question while the daemon is down between the two
+// boots, which the store records as the workflow would.
 func TestALiveEventTheCatchUpAppliedIsADuplicateWithNoRead(t *testing.T) {
 	t.Parallel()
 	r := newBusRig(t)
 	caught, live, later, deployed, raced := r.key(1), r.key(2), r.key(3), r.key(4), r.key(5)
+	// The second generation of a root set back to todo takes an admission slot.
+	r.cfg.AdmissionCap = 16
 
 	// 1. A root waiting on its question, whose person's answer at 9 the catch-up applies.
 	r.caughtUpRoot(caught, phase.AwaitingPerson, 1, &record.Awaiting{Ask: "ask-" + caught, Since: record.EventMark{Seq: 6}}, 9)
@@ -99,23 +112,26 @@ func TestALiveEventTheCatchUpAppliedIsADuplicateWithNoRead(t *testing.T) {
 	answer := r.askAnswered(caught, "ask-"+caught, 9, busPerson)
 	r.store(answer)
 
-	// 2 and 3. Roots whose gates opened, so the catch-up reads them, each with an answer at 9 in
-	// its window whose dispatch-<id> is marked already: by the live delivery, and by the catch-up
-	// of the root's first generation.
-	opened := func(key string) record.DesignGate {
-		r.showApproved("spec-"+key, 1)
-		return record.DesignGate{Step: record.DesignStepSpec, ArtifactID: "spec-" + key, LatestVersion: 1, ApprovedVersion: new(1),
-			ApprovedMark: record.EventMark{Seq: 5}, EverOpened: true}
+	// 2. A root waiting on its question, whose thread a session's reply joins at 9 once the daemon
+	// runs, which answers no wait.
+	waitingOn := func(key string, since int64) {
+		r.seed("the ask of "+key, func(ctx context.Context, tx pgx.Tx) error {
+			return r.records.PutRootAsk(ctx, tx, record.RootAsk{Issue: key, Ask: "ask-" + key, Kind: record.AskQuestion, Open: true, Seq: since,
+				WaitingOn: "human", WaitingOnSeq: since, ByTree: true})
+		})
 	}
-	r.caughtUpRoot(live, phase.Admitted, 1, nil, 9, opened(live))
-	liveAnswer := r.askAnswered(live, "ask-"+live, 9, busPerson)
-	r.store(liveAnswer)
-	r.mark("dispatch", fmt.Sprintf("dispatch-%d", liveAnswer.ID))
-	r.caughtUpRoot(later, phase.Admitted, 2, nil, 9, opened(later))
-	laterAnswer := r.askAnswered(later, "ask-"+later, 9, busPerson)
-	r.store(laterAnswer)
-	r.mark("daemon", catchUpMark(later, 1, 9))
-	r.mark("dispatch", fmt.Sprintf("dispatch-%d", laterAnswer.ID))
+	r.caughtUpRoot(live, phase.AwaitingPerson, 1, &record.Awaiting{Ask: "ask-" + live, Since: record.EventMark{Seq: 6}}, 6)
+	waitingOn(live, 6)
+	liveReply := r.sessionReply(live, "ask-"+live, 9)
+
+	// 3. A root whose run finished: done in Dispatch, its record lingering, and its log served.
+	lingers := time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
+	finished := r.rootAt(later, phase.Done)
+	finished.Status, finished.DispatchStatus, finished.LingerUntil, finished.LastDispatchSeq = "done", "done", &lingers, 6
+	r.seedRoot(finished)
+	r.board.feed(later, 6)
+	readmitted := r.issueUpdated(later, "todo", 10)
+	laterReply := r.sessionReply(later, "ask-"+later, 11)
 
 	// 4. The old release's mark alone, and the root's cursor past it.
 	r.caughtUpRoot(deployed, phase.Admitted, 1, nil, 9)
@@ -160,14 +176,29 @@ func TestALiveEventTheCatchUpAppliedIsADuplicateWithNoRead(t *testing.T) {
 		}
 	})
 
-	t.Run("a catch-up after the live delivery applies under its own row", func(t *testing.T) {
-		testwait.Eventually(t, "the catch-up's mark of "+live+"'s answer", func() bool { return r.processedAs("daemon", catchUpMark(live, 1, 9)) })
+	t.Run("the live delivery, first, takes its one read", func(t *testing.T) {
+		r.store(liveReply)
+		r.board.feed(live, 9)
+		r.applied(liveReply)
+		if reads := r.board.idReadsOf(liveReply.ID); len(reads) != 1 {
+			t.Fatalf("the fake's reads of event %d = %v, want one: the live delivery comes before any catch-up of it", liveReply.ID, reads)
+		}
 	})
 
-	t.Run("a later generation's catch-up applies under its own row", func(t *testing.T) {
-		testwait.Eventually(t, "the second generation's catch-up mark of "+later+"'s answer", func() bool {
-			return r.processedAs("daemon", catchUpMark(later, 2, 9))
-		})
+	t.Run("a later generation's live delivery takes its one read", func(t *testing.T) {
+		r.store(readmitted)
+		r.board.feed(later, 10)
+		r.board.place(later, "todo", "", true)
+		r.applied(readmitted)
+		if root := r.recorded(later); root.Generation != 2 || root.Phase != phase.Admitted {
+			t.Fatalf("%s after it was set back to todo = generation %d in %s, want generation 2 admitted", later, root.Generation, root.Phase)
+		}
+		r.store(laterReply)
+		r.board.feed(later, 11)
+		r.applied(laterReply)
+		if reads := r.board.idReadsOf(laterReply.ID); len(reads) != 1 {
+			t.Fatalf("the fake's reads of event %d = %v, want one", laterReply.ID, reads)
+		}
 	})
 
 	t.Run("the deploy edge: the old release's mark alone", func(t *testing.T) {
@@ -201,6 +232,34 @@ func TestALiveEventTheCatchUpAppliedIsADuplicateWithNoRead(t *testing.T) {
 		r.waitDelivered(raced)
 		if got := r.todoWrites(raced); got != 1 {
 			t.Fatalf("todo writes of %s = %d, want one: the person's handover", raced, got)
+		}
+	})
+
+	// The second boot. The second generation's architect asked its question while the daemon was
+	// down, so its root waits on it, and the boot's catch-up reads that generation from its
+	// re-admission.
+	r.restart(func() {
+		root := r.recorded(later)
+		root.Phase, root.Awaiting = phase.AwaitingPerson, &record.Awaiting{Ask: "ask-" + later, Since: record.EventMark{Seq: 10}}
+		r.seed("the second generation's wait of "+later, func(ctx context.Context, tx pgx.Tx) error { return r.records.PutIssue(ctx, tx, root) })
+		waitingOn(later, 10)
+	})
+
+	t.Run("a catch-up after the live delivery applies under its own row", func(t *testing.T) {
+		if !r.processedAs("dispatch", fmt.Sprintf("dispatch-%d", liveReply.ID)) {
+			t.Fatalf("processed_events holds no (dispatch, dispatch-%d), want the live delivery's mark", liveReply.ID)
+		}
+		if mark := catchUpMark(live, 1, 9); !r.processedAs("daemon", mark) {
+			t.Fatalf("processed_events holds no (daemon, %s) after the second boot, want the catch-up's own row of the event the live delivery applied", mark)
+		}
+	})
+
+	t.Run("a later generation's catch-up applies under its own row", func(t *testing.T) {
+		if !r.processedAs("dispatch", fmt.Sprintf("dispatch-%d", laterReply.ID)) {
+			t.Fatalf("processed_events holds no (dispatch, dispatch-%d), want the live delivery's mark", laterReply.ID)
+		}
+		if mark := catchUpMark(later, 2, 11); !r.processedAs("daemon", mark) {
+			t.Fatalf("processed_events holds no (daemon, %s) after the second boot, want the second generation's catch-up row of the event", mark)
 		}
 	})
 }

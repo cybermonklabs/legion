@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,11 +15,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -73,6 +77,109 @@ func (r *busRig) boot() {
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = admissionIssuesGitHub(r.t)
 	r.d = startDaemonLogging(r.t, r.cfg, o, slog.New(slog.NewJSONHandler(r.logs, nil)))
+}
+
+// restart stops the daemon and boots it again on the same configuration and store, with a fresh
+// runtime, as the package's other second boots do (personHandoverRig.restart): the durable
+// consumer hands the new daemon every event published while none ran, and the boot's catch-up
+// reads each root it holds again.
+func (r *busRig) restart(between func()) {
+	r.t.Helper()
+	r.d.stop()
+	if between != nil {
+		between()
+	}
+	rebindHeldPorts(r.t, &r.cfg)
+	r.rt, r.built = fake.NewRuntime(), &built{}
+	r.rt.InPod = true
+	r.boot()
+}
+
+// busArchitect is a root's architect as its agent holds it: the root, the session its
+// registration named and the capability secret the registration returned.
+type busArchitect struct {
+	root, session, secret string
+}
+
+// architectClaim records the claim of key's architect as a launch a previous daemon began and
+// never recorded, which the boot relaunches (registerArchitect then brings it to ready). It is
+// seeded before the boot, as admission_issues_live_test.go seeds its architects.
+func (r *busRig) architectClaim(key string) {
+	r.t.Helper()
+	token, err := claim.NewToken(r.project, key, claim.RoleArchitect)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if _, err := r.st.AdmitClaim(context.Background(), supervise.Claim{
+		Token: token, Project: r.project, Tree: key, Issue: key, Role: claim.RoleArchitect,
+		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(r.t)),
+	}); err != nil {
+		r.t.Fatalf("record the architect's unfinished launch on %s: %v", key, err)
+	}
+	writePrompt(r.t, r.cfg, token)
+}
+
+// registerArchitect brings key's relaunched architect claim to ready, as its pane's shim and its
+// agent do: it waits for the launch, dials the worker stream with the launch's boot token,
+// registers the session and reports it ready.
+func (r *busRig) registerArchitect(key string) busArchitect {
+	t := r.t
+	t.Helper()
+	token, err := claim.NewToken(r.project, key, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the launch of "+string(token), func() bool {
+		return slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
+			return (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token
+		})
+	})
+	launch := lastLaunch(t, r.rt, token)
+	dialShim(t, r.built.address, launch.BootToken)
+	session := "ses_" + strings.ToLower(strings.ReplaceAll(key, "-", "_"))
+	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
+		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
+		AgentID: session, PluginContract: api.DaemonAPIVersion(),
+	}, false)
+	if status != http.StatusOK {
+		t.Fatalf("register %s = %d %s, want 200", token, status, body)
+	}
+	var registered claim.RegisterResponse
+	if err := json.Unmarshal(body, &registered); err != nil {
+		t.Fatalf("decode the registration of %s: %v", token, err)
+	}
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
+		ClaimToken: token, SessionID: session, Secret: registered.Secret, Generation: launch.Generation,
+	}, false); status != http.StatusNoContent {
+		t.Fatalf("ready %s = %d %s, want 204", token, status, body)
+	}
+	return busArchitect{root: key, session: session, secret: registered.Secret}
+}
+
+// registerGate is the architect's register_gate call with body, under a grant minted for it now,
+// as its `legion` tool mints one per operation: the status, and the refusal's code ("" for a 200).
+func (r *busRig) registerGate(t *testing.T, architect busArchitect, body map[string]any) (int, string) {
+	t.Helper()
+	status, answer := r.d.request(http.MethodPost, "/legion/v1/grants",
+		api.GrantRequest{SessionID: architect.session, Secret: architect.secret, Tree: architect.root, Issue: architect.root}, false)
+	if status != http.StatusOK {
+		t.Fatalf("the architect's grant on %s = %d %s, want 200", architect.root, status, answer)
+	}
+	var granted api.GrantResponse
+	if err := json.Unmarshal(answer, &granted); err != nil {
+		t.Fatalf("decode the grant: %v", err)
+	}
+	call := maps.Clone(body)
+	call["grantId"], call["issue"] = granted.GrantID, architect.root
+	status, answer = r.d.request(http.MethodPost, "/legion/v1/gates/register", call, false)
+	if status == http.StatusOK {
+		return status, ""
+	}
+	var failure api.Failure
+	if err := json.Unmarshal(answer, &failure); err != nil {
+		t.Fatalf("decode register_gate's refusal %s: %v", answer, err)
+	}
+	return status, failure.Code
 }
 
 // seed runs body in one transaction against the daemon's own database.

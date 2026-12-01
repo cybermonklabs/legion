@@ -3,19 +3,24 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -149,14 +154,17 @@ type whoSite struct {
 // listing for a person's own approval alone) and applied (personHandover), whose one line is the
 // live fact's; the pending-basis seed's read of the ancestor's approval of the basis version
 // (judgeBasisRead), the ancestor at work; the re-parent seed's read of the new parent's approval of
-// its latest version, which names R1's path only for a person's; and the pending-basis seed's
-// reviews read of a person's carry, where the maker's approval of the basis version is a review the
-// scan passes over, by another person for the person's columns.
-//
-// register_gate's reads (documentOfIssue and registrationBasis's four) and the design news's
-// baseline (ApprovedVersionBefore) are held by api's TestRegisterGateTakesOnlyAPersonsApprovalFromTheRead
-// and TestBasisGateRefusals, by dispatch's TestApprovedVersionBeforeReadsTheHighestApprovalBelowTheVersion,
-// and by TestAnUnknownBaselineIsReadFromTheReviewHistoryIntoTheToldRow.
+// its latest version, which names R1's path only for a person's; the pending-basis seed's reviews
+// read of a person's carry, where the maker's approval of the basis version is a review the scan
+// passes over, by another person for the person's columns; the same seed's check that the reviews'
+// newest is the approval read's carry (D-24), where that newest review agrees with the carry in
+// everything but its maker and kind, so it is the carry for a person's columns alone and the seed
+// reads again for every other; the design news's baseline (ApprovedVersionBefore through
+// resolveBaselines, over the real client), whose history holds the maker's approval of 4 above a
+// person's approval of 3; and register_gate's reads, through the daemon's own API as the root's
+// architect calls it (registerGateRows): its read of the root's document (documentOfIssue) and
+// registrationBasis's four reads, each with the refusal or the basis its cell names, and the D-23
+// rows of a review two reads show.
 func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T) {
 	t.Parallel()
 	opensFor := func(open, closed string) func(whoMaker) string {
@@ -266,6 +274,60 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 				}
 				return "open", lines
 			}},
+		{name: "the pending-basis seed's check that its reviews' newest is the read's carry", version: 6,
+			want: func(m whoMaker) string {
+				if headAgrees(m) {
+					return "open"
+				}
+				return "read again"
+			},
+			run: func(t *testing.T, m whoMaker, _ *syncBuffer, _ *slog.Logger) (string, []string) {
+				carry6of4 := seedReview(6, "approved", basisSeedPerson, "person", 4, basisAt(9))
+				// The newest review agrees with the read's carry in its version, state,
+				// carries_version and time; its maker and kind are the column's, the person's own
+				// actor standing for a person's columns.
+				head := carry6of4
+				head.Actor, head.Kind = m.actor, m.kind
+				if head.Actor.Kind == "user" && head.Actor.ID != "" {
+					head.Actor.ID = basisSeedPerson.ID
+				}
+				row := basisSeedRow{waits: 5, approval: basisRead(carry6of4, 6), reads: 1, outcome: "open", reviews: []dispatch.Review{head,
+					seedReview(5, "approved", basisSeedPerson, "person", 4, basisAt(5)), seedReview(4, "approved", basisSeedPerson, "person", 0, basisAt(3))}}
+				outcome := "open"
+				if !headAgrees(m) {
+					row.fails, row.outcome, outcome = true, "pending", "read again"
+				}
+				lines := runBasisSeedRow(t, row)
+				for i, line := range lines {
+					lines[i] = strings.Replace(line, ":"+basisSeedPerson.ID+" ", ":smoke ", 1)
+				}
+				return outcome, lines
+			}},
+		{name: "the design news's baseline", version: 4, want: opensFor("took 4", "took 3"),
+			run: func(t *testing.T, m whoMaker, logs *syncBuffer, log *slog.Logger) (string, []string) {
+				rig := newNewsReconcileRig(t)
+				rig.runner.log = log
+				rig.member(reconcileRoot, "", phase.Reviewing)
+				rig.told(reconcileRoot, record.AudienceHolder, -1)
+				rig.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 1)
+				history := reviewList(m.listed("approved", 4, basisAt(6)), whoMakers()[0].listed("approved", 3, basisAt(5)))
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+					if req.Method != http.MethodGet || req.URL.Path != "/api/v1/artifacts/"+reconcileDoc+"/reviews" {
+						t.Errorf("Dispatch request = %s %s, want the review history of %s", req.Method, req.URL.Path, reconcileDoc)
+						http.NotFound(w, req)
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, history)
+				}))
+				t.Cleanup(server.Close)
+				rig.runner.dispatch = &historyDispatch{changeSetDispatch: rig.client, history: dispatch.New(server.URL, dispatch.BearerTransport("dispatch-token", nil))}
+				if err := rig.reconcile(0); err != nil {
+					t.Fatalf("reconcile the tree's news: %v", err)
+				}
+				took, _ := rig.toldOf(reconcileRoot, record.AudienceHolder).Took(record.DesignStepSpec)
+				return fmt.Sprintf("took %d", took), whoLines(t, logs)
+			}},
 	}
 	for _, site := range sites {
 		t.Run(site.name, func(t *testing.T) {
@@ -289,4 +351,26 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 			}
 		})
 	}
+	t.Run("register_gate's reads", func(t *testing.T) {
+		t.Parallel()
+		registerGateRows(t, whoMakers())
+	})
+}
+
+// headAgrees says whether the head the D-24 row builds for maker is the approval read's carry:
+// the person's own actor of kind person.
+func headAgrees(m whoMaker) bool {
+	return m.actor.Kind == "user" && m.actor.ID != "" && m.kind != nil && *m.kind == "person"
+}
+
+// historyDispatch is changeSetDispatch with its review history read by the real client
+// (dispatch.HTTPClient.ApprovedVersionBefore) from a server of the test's own, so the rule of who
+// approved that the baseline takes is the client's.
+type historyDispatch struct {
+	*changeSetDispatch
+	history *dispatch.HTTPClient
+}
+
+func (d *historyDispatch) ApprovedVersionBefore(ctx context.Context, artifact string, version int) (int, []dispatch.Review, error) {
+	return d.history.ApprovedVersionBefore(ctx, artifact, version)
 }
