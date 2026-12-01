@@ -2895,10 +2895,13 @@ test("IssuePage closes an issue and reopens it into Backlog", async () => {
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "done" }, keyedAttempt)
     );
-    // While the write is in flight the control is disabled: no second close can be queued.
-    expect(
-      (screen.getByRole("button", { name: "Close issue" }) as HTMLButtonElement).disabled
-    ).toBe(true);
+    // While the write is in flight the control is held, not disabled (`heldPress`): it keeps the
+    // focus the press left on it, so the rule's question can give that focus back as it closes,
+    // and a press of it queues no second close.
+    const closing = screen.getByRole("button", { name: "Close issue" });
+    expect(closing).not.toBeDisabled();
+    expect(closing).toHaveAttribute("aria-disabled", "true");
+    expect(closing).toHaveFocus();
     await act(async () => {
       closeSave.resolve({ ...issue, closed_at: "2026-09-12T10:00:00Z", status: "done" });
       await closeSave.promise;
@@ -2913,9 +2916,10 @@ test("IssuePage closes an issue and reopens it into Backlog", async () => {
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { status: "backlog" }, keyedAttempt)
     );
-    expect(
-      (screen.getByRole("button", { name: "Reopen issue" }) as HTMLButtonElement).disabled
-    ).toBe(true);
+    const reopening = screen.getByRole("button", { name: "Reopen issue" });
+    expect(reopening).not.toBeDisabled();
+    expect(reopening).toHaveAttribute("aria-disabled", "true");
+    expect(reopening).toHaveFocus();
     await act(async () => {
       reopenSave.resolve({ ...issue, status: "backlog" });
       await reopenSave.promise;
