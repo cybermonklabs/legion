@@ -212,7 +212,7 @@ func copyPath(ctx context.Context, root *os.Root, source, target string, info fs
 				return err
 			}
 			name := entry.Name()
-			if !verbatim && (name == ".git" || name == ".jj" || name == "__pycache__" || name == ".lake") {
+			if !verbatim && manifest.SkippedInCopy(name) {
 				continue
 			}
 			p := filepath.Join(source, name)

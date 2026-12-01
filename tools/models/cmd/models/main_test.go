@@ -488,3 +488,46 @@ func TestChangedSinceSelectsTheTargetOfASymlinkedPath(t *testing.T) {
 		}
 	}
 }
+
+// A symlink inside a directory the manifest names is followed by the scratch copy, through linked
+// directories too, so a change to its target selects the model. A link that forms a cycle ends the walk.
+func TestChangedSinceSelectsTheTargetOfASymlinkInsideANamedDirectory(t *testing.T) {
+	root := runRepo(t, lockCatalog)
+	for _, path := range []string{"shared/data.txt", "lib/README.md", "deep/file.txt", ".git/linked/x"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, path)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, path), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, target := range map[string]string{
+		"model/data.txt": "../shared/data.txt", "model/lib": "../lib", "lib/more.txt": "../deep/file.txt", "model/loop": ".",
+		"model/.git": "../.git", // The copy leaves out .git, so nothing under it selects the model.
+	} {
+		if err := os.Symlink(target, filepath.Join(root, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, err := manifest.Load(t.Context(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	models := []selection.Model{{Model: m.Models()[0]}}
+	for _, tc := range []struct {
+		path string
+		want int
+	}{
+		{"model/lock.qnt", 1},
+		{"shared/data.txt", 1},
+		{"lib/README.md", 1},
+		{"deep/file.txt", 1},
+		{"shared/other.txt", 0},
+		{"deep/other.txt", 0},
+		{".git/linked/x", 0},
+	} {
+		if got := selection.Changed(t.Context(), models, []string{tc.path}, nil, &bytes.Buffer{}); len(got) != tc.want {
+			t.Errorf("change to %s selected %v, want %d model(s)", tc.path, got, tc.want)
+		}
+	}
+}

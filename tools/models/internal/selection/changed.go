@@ -93,6 +93,7 @@ func Changed(ctx context.Context, models []Model, changed []string, list ListPac
 			}
 		}
 		keys = append(keys, model.LinkTargets(keys)...)
+		keys = append(keys, model.NestedLinkTargets()...)
 		matched := slices.ContainsFunc(changed, func(p string) bool {
 			return slices.ContainsFunc(keys, func(key string) bool { return pathsOverlap(key, p) })
 		})

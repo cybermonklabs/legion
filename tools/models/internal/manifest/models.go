@@ -2,7 +2,11 @@ package manifest
 
 import (
 	"encoding/json"
+	"io/fs"
+	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 )
 
@@ -18,7 +22,7 @@ type Model struct {
 	Faults        []Fault
 	Inputs        []Input
 	Depths        map[string]Depth
-	root          string // The repository root with its symlinks resolved, for LinkTargets.
+	root          string // The repository root with its symlinks resolved, for the link targets.
 }
 
 // LinkTargets returns the repository path each of paths resolves to through symlinks, where that
@@ -30,15 +34,87 @@ func (m Model) LinkTargets(paths []string) []string {
 	}
 	var targets []string
 	for _, p := range paths {
-		resolved, err := resolve(filepath.Join(m.root, p), 0)
-		if err != nil {
-			continue
-		}
-		if rel, err := filepath.Rel(m.root, resolved); err == nil && filepath.IsLocal(rel) && rel != filepath.Clean(p) {
-			targets = append(targets, rel)
+		if target := m.linkTarget(p); target != "" {
+			targets = append(targets, target)
 		}
 	}
 	return targets
+}
+
+// NestedLinkTargets returns the repository path each symlink inside the model's directories resolves
+// to: its dir, and each directory among its code, inputs, fault patches and generator files. It walks
+// them as the scratch copy reads them: through linked directories that stay in the repository, leaving
+// out what the copy leaves out, and stopping at a directory link that forms a cycle.
+func (m Model) NestedLinkTargets() []string {
+	if m.root == "" {
+		return nil
+	}
+	root, err := os.OpenRoot(m.root)
+	if err != nil {
+		return nil
+	}
+	defer root.Close()
+	paths := append([]string{m.Dir}, m.Code...)
+	for _, in := range m.Inputs {
+		if in.Family == "" {
+			paths = append(paths, in.Path)
+		}
+		paths = append(paths, in.GeneratorFiles...)
+	}
+	for _, f := range m.Faults {
+		paths = append(paths, f.Patch)
+	}
+	var targets []string
+	var walk func(dir string, info fs.FileInfo, parents []fs.FileInfo)
+	walk = func(dir string, info fs.FileInfo, parents []fs.FileInfo) {
+		if slices.ContainsFunc(parents, func(parent fs.FileInfo) bool { return os.SameFile(parent, info) }) {
+			return // The copy refuses this cycle.
+		}
+		parents = append(parents, info)
+		entries, err := fs.ReadDir(root.FS(), dir)
+		if err != nil {
+			return
+		}
+		for _, entry := range entries {
+			if SkippedInCopy(entry.Name()) {
+				continue
+			}
+			p := path.Join(dir, entry.Name())
+			if entry.Type()&fs.ModeSymlink != 0 {
+				if target := m.linkTarget(p); target != "" {
+					targets = append(targets, target)
+				}
+			}
+			if child, err := root.Stat(p); err == nil && child.IsDir() {
+				walk(p, child, parents)
+			}
+		}
+	}
+	for _, p := range paths {
+		if info, err := root.Stat(p); err == nil && info.IsDir() {
+			walk(filepath.Clean(p), info, nil)
+		}
+	}
+	return targets
+}
+
+// linkTarget returns the repository path that p resolves to through symlinks, or "" where that is p
+// itself or leaves the repository.
+func (m Model) linkTarget(p string) string {
+	resolved, err := resolve(filepath.Join(m.root, p), 0)
+	if err != nil {
+		return ""
+	}
+	if rel, err := filepath.Rel(m.root, resolved); err == nil && filepath.IsLocal(rel) && rel != filepath.Clean(p) {
+		return rel
+	}
+	return ""
+}
+
+// SkippedInCopy reports a directory entry that the scratch copy leaves out: version control and build
+// state, which no check reads.
+func SkippedInCopy(name string) bool {
+	return name == ".git" || name == ".jj" || name == "__pycache__" || name == ".lake"
 }
 
 type Quint struct {
