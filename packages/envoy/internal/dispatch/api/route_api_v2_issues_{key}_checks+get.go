@@ -55,10 +55,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"the head it was read at. at=<commit> compares the " +
 			"checks with that one commit, 40 lowercase hex characters (400 INVALID_QUERY " +
 			"otherwise), and a check CI proves is then read at that commit too, in each repository where it heads " +
-			"an open or a merged pull request of the issue, and carries as ci the read at the head that commit is, " +
+			"an open or a merged pull request of the issue, and carries as ci the read at the first head that commit is " +
+			"(pass_stands, not ci, is the verdict at that commit), " +
 			"or where the commit heads no open or merged pull request of the issue no_result for the case " +
-			"not_derived_at, whose commit is that commit and whose detail names each head the check is derived at: " +
-			"Dispatch reads no check run at that commit. limit 1 to 200 (default 50) and offset; " +
+			"not_derived_at, whose commit is that commit and whose detail names each head the check is derived at, " +
+			"and where the issue holds no open or merged pull request head at all no_result for the case no_head: " +
+			"either way Dispatch reads no check run at that commit. limit 1 to 200 (default 50) and offset; " +
 			"an issue with no Verification document answers no checks. A caller that sent " +
 			"Dispatch-Trees: 1 is also given each check's text_tree, its whole content as the tree a reader is shown, " +
 			"links and references kept, and each result's observed_tree, the tree its observed text is shown as. " +

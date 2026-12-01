@@ -1944,10 +1944,12 @@ type BasisLearnedAt struct {
 // subject at that commit does: PassStandsReasonFail where only a fail stands there,
 // PassStandsReasonNoResult where nothing does and PassStandsReasonPassAndFail where both count
 // there, with Results and Commit as below; a check CI proves is read there only where the named
-// commit is the head of an open or a merged pull request of the issue (ciHeadsOf): it answers
-// from that read, PassStandsReasonReadFailed where it could not be read, and where the commit
-// heads no pull request Dispatch reads no run there (not_derived_at) and it answers from the
-// results recorded at that commit alone.
+// commit is the head of an open or a merged pull request of the issue (ciHeadsOf), in each
+// repository whose pull request it heads: PassStandsReasonReadFailed where any of those reads
+// did not answer, whatever the others read, and otherwise it answers from the read at the first
+// head that commit is. Where the commit heads no pull request (not_derived_at), or the issue holds
+// no open or merged pull request head at all (no_head), Dispatch reads no run there and it
+// answers from the results recorded at that commit alone.
 //
 // An `after_merge` or a `default_branch` check is decided by its newest result that counts
 // (R19): Reason is PassStandsReasonFail where that result is a fail, PassStandsReasonNoResult
@@ -2269,8 +2271,8 @@ const (
 // open, at the final head of the newest merged one, and in a read at a commit (?at=) at that
 // commit too, in each repository where it heads an open or a merged pull request of the issue. A
 // check's own `ci` is the read of the open pull request of the highest number, or in a read at a
-// commit the read at the head that commit is; each subject of the check carries the read at its
-// head.
+// commit the read at the first head that commit is, and the check's pass_stands, not its `ci`, is
+// the verdict there; each subject of the check carries the read at its head.
 //
 // Commit and Repo name the head the read is of: its commit, and the repository of the pull
 // request whose head it is, where the check runs were read. Two repositories may hold one commit,

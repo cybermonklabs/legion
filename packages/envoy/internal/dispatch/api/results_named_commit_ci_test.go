@@ -7,6 +7,7 @@
 package api
 
 import (
+	"maps"
 	"net/http"
 	"slices"
 	"testing"
@@ -114,17 +115,33 @@ func TestACheckCIProvesReadAtANamedCommitAnswersFromTheRunsThere(t *testing.T) {
 const namedCISharedHead = "d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7"
 
 // TestEachRepositoryWhosePullRequestHeadsANamedCommitIsReadThere: R8 at a named commit. S heads #70
-// of acme/widgets, whose go-checks passed there, and #9 of acme/infra, which merged and whose
-// go-checks failed there. A read at S reads S's runs once in each repository, so the fail derives a
-// result beside the pass and the commit holds both (R4): c1 at S is unknown for pass_and_fail,
-// naming the two, never yes from acme/widgets' pass alone. It holds where #70 is open, a head
-// every read selects, and where #70 merged too beside #71, open at B, so that neither head at S is
-// one a read naming no commit selects.
+// of acme/widgets, whose go-checks passed there, and #9 of acme/infra, which merged. A read at S
+// reads S's runs once in each repository. Where acme/infra's go-checks failed there, the fail
+// derives a result beside the pass and the commit holds both (R4): c1 at S is unknown for
+// pass_and_fail, naming the two, never yes from acme/widgets' pass alone. It holds where #70 is
+// open, a head every read selects, and where #70 merged too beside #71, open at B, so that neither
+// head at S is one a read naming no commit selects. Where GitHub could not be read for acme/infra's
+// runs at S, c1 at S is unknown for read_failed and names no result, though acme/widgets' pass is
+// its `ci`: #70 is open, so acme/widgets' head comes first, and a read that took the verdict from
+// `ci` alone would answer yes.
 func TestEachRepositoryWhosePullRequestHeadsANamedCommitIsReadThere(t *testing.T) {
 	t.Parallel()
-	for _, each := range []struct{ name, project, widgets string }{
-		{name: "an open head beside a merged one", project: "RESNB", widgets: "open"},
-		{name: "two merged heads beside an open one at another commit", project: "RESNC", widgets: "merged"},
+	passAndFail := model.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonPassAndFail,
+		Results: []string{"ci-run:81", "ci-run:82"}, Commit: namedCISharedHead}
+	// infra is the conclusion of acme/infra's go-checks at S, and "" where GitHub lists no runs
+	// there, so the read of them fails (ciEachHeadGitHub.set).
+	for _, each := range []struct {
+		name, project, widgets, infra string
+		verdicts                      map[string]string
+		want                          model.CheckPassStands
+	}{
+		{name: "an open head beside a merged one", project: "RESNB", widgets: "open", infra: "failure",
+			verdicts: map[string]string{"ci-run:81": "pass", "ci-run:82": "fail"}, want: passAndFail},
+		{name: "two merged heads beside an open one at another commit", project: "RESNC", widgets: "merged", infra: "failure",
+			verdicts: map[string]string{"ci-run:81": "pass", "ci-run:82": "fail"}, want: passAndFail},
+		{name: "a pass beside a read GitHub refused", project: "RESNE", widgets: "open",
+			verdicts: map[string]string{"ci-run:81": "pass"},
+			want:     model.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed}},
 	} {
 		t.Run(each.name, func(t *testing.T) {
 			t.Parallel()
@@ -140,11 +157,18 @@ func TestEachRepositoryWhosePullRequestHeadsANamedCommitIsReadThere(t *testing.T
 				github.set("acme/widgets", namedCIOpenHead, completedRun(83, "go-checks", "success"))
 			}
 			github.set("acme/widgets", namedCISharedHead, completedRun(81, "go-checks", "success"))
-			github.set("acme/infra", namedCISharedHead, completedRun(82, "go-checks", "failure"))
+			if each.infra != "" {
+				github.set("acme/infra", namedCISharedHead, completedRun(82, "go-checks", each.infra))
+			}
 
 			c1 := checkOf(t, readResultsAt(t, handler, issue.Key, namedCISharedHead), "c1")
 			if widgets, infra := github.requests("acme/widgets", namedCISharedHead), github.requests("acme/infra", namedCISharedHead); widgets != 1 || infra != 1 {
 				t.Fatalf("the read at S asked GitHub for S's runs %d times in acme/widgets and %d in acme/infra, want once in each", widgets, infra)
+			}
+			// With #70 open, acme/widgets' head is the first at S, so c1's `ci` is its pass
+			// whatever acme/infra read there.
+			if ci := c1.CI; each.widgets == "open" && (ci == nil || ci.State != model.CIStatePass || ci.Repo != "acme/widgets" || ci.Result != "ci-run:81") {
+				t.Fatalf("c1's ci at S is %+v, want the pass of ci-run:81 read in acme/widgets, the first head at S", ci)
 			}
 			verdicts := map[string]string{}
 			for _, result := range c1.Results {
@@ -152,12 +176,12 @@ func TestEachRepositoryWhosePullRequestHeadsANamedCommitIsReadThere(t *testing.T
 					verdicts[result.ID] = result.Verdict
 				}
 			}
-			if len(verdicts) != 2 || verdicts["ci-run:81"] != "pass" || verdicts["ci-run:82"] != "fail" {
-				t.Fatalf("c1 holds the results %v at S, want the pass ci-run:81 of acme/widgets and the fail ci-run:82 of acme/infra", verdicts)
+			if !maps.Equal(verdicts, each.verdicts) {
+				t.Fatalf("c1 holds the results %v at S, want %v", verdicts, each.verdicts)
 			}
-			if stands := c1.PassStands; stands.Answer != model.PassStandsUnknown || stands.Reason != model.PassStandsReasonPassAndFail ||
-				!slices.Equal(stands.Results, []string{"ci-run:81", "ci-run:82"}) || stands.Commit != namedCISharedHead {
-				t.Fatalf("c1 at S reads %+v, want unknown for pass_and_fail, naming ci-run:81 and ci-run:82 at %s", stands, namedCISharedHead)
+			if stands := c1.PassStands; stands.Answer != each.want.Answer || stands.Reason != each.want.Reason ||
+				!slices.Equal(stands.Results, each.want.Results) || stands.Commit != each.want.Commit {
+				t.Fatalf("c1 at S reads %+v, want %s for %s, naming %v at %q", stands, each.want.Answer, each.want.Reason, each.want.Results, each.want.Commit)
 			}
 		})
 	}

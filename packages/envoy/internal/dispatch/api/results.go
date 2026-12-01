@@ -698,13 +698,21 @@ type issueCheckResults struct {
 // (ci-run:<check run id>).
 //
 // ?at=<commit> replaces what every check is compared with by the one commit the reader names.
-// The only read of GitHub it leaves is the check runs of a check CI proves, read at each head a
-// read naming no commit selects, and at the named commit too in each repository where it heads an
+// The only reads of GitHub it leaves are for a check CI proves: its check runs, and, where the
+// issue has no open pull request, the read of a merged one Dispatch holds no time of merge for
+// (fillMergeTimes), which orders the merged heads. The check runs are read at each head a read
+// naming no commit selects, and at the named commit too in each repository where it heads an
 // open or a merged pull request of the issue (ciHeadsOf): the derived result of each is that
-// head's, and stands at the named commit only where that commit is the head. The check's `ci` is
-// the read at the head the named commit is, and where the commit heads no open or merged pull
-// request of the issue, no result there for the case not_derived_at, which names each head the
-// check is derived at (ciAt): Dispatch reads no check run at that commit.
+// head's, and stands at the named commit only where that commit is the head. Where no pull
+// request is open and Dispatch cannot order the merged ones, ciHeadsOf returns before it joins
+// the named commit's heads, so Dispatch reads no check run at any head or at the named commit,
+// and every check CI proves answers unread for the case read_failed. The check's `ci` is the
+// read at the first head the named commit is, and its pass_stands, not its `ci`, is the verdict
+// at that commit, read from every head the commit is (namedCommitStands). Where the commit heads
+// no open or merged pull request of the issue, `ci` holds no result there for the case
+// not_derived_at, which names each head the check is derived at (ciAt), and where the issue holds
+// no open or merged pull request head at all, no result for the case no_head (deriveCIResults):
+// either way Dispatch reads no check run at that commit.
 //
 // At a cut the read reads the checks of the Verification document's version then, makes no read
 // of GitHub and writes nothing (results_as_of.go), and refuses ?at=.
