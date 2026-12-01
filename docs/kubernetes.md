@@ -4642,7 +4642,7 @@ Before you start an older image without the answer loop, stop the listener from 
 2. Stop every daemon that uses the database, for every project.
    Run the following transaction before you start the older image.
    Use the connection procedure in [Reaching the daemon's database by hand](#reaching-the-daemons-database-by-hand).
-   This is the rollback transaction in the header of `20261130084008_outbox_kinds_with_the_agent_message.up.sql`.
+   This is the rollback transaction in the header of `20261201150008_outbox_kinds_with_the_agent_message.up.sql`.
 
    ```sql
    begin;
@@ -4656,7 +4656,7 @@ Before you start an older image without the answer loop, stop the listener from 
      'merge_queue_read', 'merge_queue_removal', 'role_holders_publish', 'step_record', 'plan_record',
      'conflict_confirm', 'merge_forward', 'design_changes', 'pending_basis_seed', 'reparent_seed',
      'state_change', 'state_admission', 'state_boot', 'retro_bound'));
-   delete from schema_version where version = 20261130084008;
+   delete from schema_version where version = 20261201150008;
    commit;
    ```
 
@@ -4679,8 +4679,8 @@ Before you start an older image without the answer loop, stop the listener from 
    Before that rollback, finish or stop work whose next launch must resume one of those sessions.
 
 Leave the answer tables and the other answer migration records in place.
-Migrations `20261130084000` through `20261130084007` create the answer records and add their fields, including `claims.cyber_policy_sessions`.
-Only `20261130084008` changes the outbox kind list.
+Migrations `20261201150000` through `20261201150007` create the answer records and add their fields, including `claims.cyber_policy_sessions`.
+Only `20261201150008` changes the outbox kind list.
 
 ### Pinning a release that drops what a running pod still uses
 
