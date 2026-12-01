@@ -526,7 +526,7 @@ html:has([data-issue-page]) {
 
 /* The native input is the target, but its wrapper paints the field. Inputs cannot
    extend their own hit areas with a pseudo-element. */
-.bar-control > .bar-search-input {
+.bar-control > input.bar-search-input {
   position: absolute;
   inset-inline: -1px;
   top: 50%;

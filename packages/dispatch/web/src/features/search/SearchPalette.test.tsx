@@ -1993,8 +1993,7 @@ function bar(): HTMLElement {
   return controlBar("the search bar");
 }
 
-// The dialog's own strip of controls is the control row itself, so the bar's box, the panel the
-// narrowings are added from and the chips of what is on are one row and not two.
+// The dialog's strip holds one control row and one search box, which is inside that row.
 test("the bar's controls are one control row, and nothing above the hits draws a second box", async () => {
   const user = userOnFakeClock();
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));

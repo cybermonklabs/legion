@@ -1316,6 +1316,11 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await page.keyboard.press("e");
   await expect(thread, "the e key").toHaveCount(0);
   await page.locator("body").focus();
+  await page.keyboard.press("n");
+  const compose = page.getByRole("dialog", { name: "New message" });
+  await expect(compose, "the n key").toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(compose).toHaveCount(0);
   await ask.focus();
   await page.keyboard.press("o");
   await expect(page, "the o key").toHaveURL(new RegExp(`/issues/${ledger.issueKey ?? ""}`));
@@ -2925,6 +2930,12 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   // `Shift+J` carries the range from the row marked last to the next row, `Shift+K` back again,
   // and `Shift+X` takes every row from the row marked last to the row in hand.
   await walkRowRange(page, rowOf, order, bar);
+  // `n` opens the compose dialog over the drawer, and its Escape shuts it and no more.
+  await page.keyboard.press("n");
+  const compose = page.getByRole("dialog", { name: "New message" });
+  await expect(compose, "the n key").toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(compose).toHaveCount(0);
   await expect(peek).toBeVisible();
 
   // Mark all read, from the bar's More, while threads are unread. The drawer's bar is narrow, so
