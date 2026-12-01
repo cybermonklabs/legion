@@ -47,7 +47,6 @@ type KindBackfill struct {
 	Remaining int64
 }
 
-// BackfillReport is what one run of the backfill did.
 type BackfillReport struct {
 	Kinds []KindBackfill
 }
@@ -301,8 +300,6 @@ func analyzeWalkedColumns(ctx context.Context, database *store.Store) error {
 	return nil
 }
 
-// BackfillIndex is one index the backfill's reads stand on, and the version of the migration that
-// builds it.
 type BackfillIndex struct {
 	Name    string
 	Version int
@@ -322,10 +319,6 @@ var BackfillIndexes = []BackfillIndex{
 	{Name: "block_refs_naming_no_node", Version: 20261119021000},
 }
 
-// backfillIndexesNotUsable is the read requireBackfillIndexes makes: the place in $1, counted from
-// 1, of each of the indexes $1 names that the schema the runner made the tables in does not hold as
-// a valid index, one the planner may read, in their order; whether an index of that name stands
-// there invalid, as a concurrent build that failed leaves it; and that schema.
 const backfillIndexesNotUsable = `
 	select wanted.place::int, i.indexrelid is not null, current_schema()
 	from unnest($1::text[]) with ordinality as wanted (name, place)
