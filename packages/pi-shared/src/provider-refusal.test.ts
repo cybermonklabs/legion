@@ -215,8 +215,12 @@ describe("an error text on its own", () => {
  * (see `GOOGLE_FINISH_REASON` in `provider-refusal.ts`). */
 const REPETITIONS = 250;
 
-/** Time enough calls on each text to get a reading without a host interruption. */
-const CALLS = 50;
+/** How many groups of calls the row times, and how many pairs of calls each group holds. A pair
+ * calls the classifier on the two texts back to back, the shorter text first in one pair and
+ * second in the next. A group gives the ratio of the two texts' least times within it. The count
+ * of groups is odd, so the median is one group's ratio. */
+const GROUPS = 21;
+const PAIRS_PER_GROUP = 5;
 
 /** Doubling the text takes about twice the work for a linear scan and about four times the
  * work when each prefix starts a scan to the end. The bound falls between them. */
@@ -229,6 +233,36 @@ function workOf(text: string): number {
   return performance.now() - started;
 }
 
+/** The median, over `GROUPS` groups of `PAIRS_PER_GROUP` pairs of calls timed back to back, of
+ * the classifier's least time on `twice` in the group divided by its least time on `once` in the
+ * group, with the lowest and highest of those ratios. */
+function groupedGrowth(
+  once: string,
+  twice: string
+): { median: number; lowest: number; highest: number } {
+  const ratios: number[] = [];
+  for (let group = 0; group < GROUPS; group++) {
+    let leastOnce = Infinity;
+    let leastTwice = Infinity;
+    for (let pair = 0; pair < PAIRS_PER_GROUP; pair++) {
+      if ((group + pair) % 2 === 0) {
+        leastOnce = Math.min(leastOnce, workOf(once));
+        leastTwice = Math.min(leastTwice, workOf(twice));
+      } else {
+        leastTwice = Math.min(leastTwice, workOf(twice));
+        leastOnce = Math.min(leastOnce, workOf(once));
+      }
+    }
+    ratios.push(leastTwice / leastOnce);
+  }
+  ratios.sort((a, b) => a - b);
+  return {
+    median: ratios[(GROUPS - 1) / 2],
+    lowest: ratios[0],
+    highest: ratios[GROUPS - 1],
+  };
+}
+
 describe("an error text a provider chose the length of", () => {
   /** The text a provider error carries is the provider's own, and nothing bounds its length: the
    * host hands `message.errorMessage` through as it arrived, and the fallback reason is that text
@@ -238,14 +272,21 @@ describe("an error text a provider chose the length of", () => {
    * patterns were bounded, and reports neither since.
    *
    * The row compares the classifier's own work on a text and one twice as long, not its time
-   * against a deadline. It takes the least time from many calls that alternate between the two
-   * texts: a host that stops a call to run another process or the collector makes it take longer,
-   * never shorter. The least time estimates the call's own work, and a slower or busier host
-   * slows both texts alike.
+   * against a deadline. It times the two texts in groups of pairs of calls, back to back, and
+   * reads the median, over the groups, of the ratio of each text's least time in its group. The
+   * host runs a call at one of two speeds, the slower about twice as slow, and moves between them
+   * while the row runs, so the two texts' least times over the whole row can come from different
+   * speeds: under load, the least of 50 calls on each text read up to 3.52 times with the bounded
+   * patterns, past the bound. A group is short, so its calls share one speed. Within it, the
+   * least time leaves out a call the host stopped to run another process or the collector, and a
+   * broken classifier's long calls are stopped often. The median then leaves out a group whose
+   * calls did not share a speed.
    *
-   * Measured idle on Bun 1.4.4 in a Legion issue pod (two CPUs, gVisor), going from 250 to 500
-   * repetitions took 1.96 to 2.06 times the work with the bounded patterns and 3.85 to 5.09
-   * times with both Google patterns unbounded (`[^)]*`). */
+   * Measured under the calibrated load on Bun 1.4.4, in Jobs of the cluster's builds namespace (two
+   * CPUs and 8 GiB, gVisor), going from 250 to 500 repetitions: with the bounded patterns the
+   * median read 2.00 to 2.05 in 300 fresh processes of one pod (infra-6555-gpgood2), where the
+   * least of 50 calls read past 3 three times; with both Google patterns unbounded (`[^)]*`) it
+   * read at least 4.35 in 124 (infra-6555-gpbroken1 to -gpbroken6). */
 
   test("classifies a long text that almost matches a Google filter in linear time", () => {
     for (const prefix of [
@@ -258,17 +299,10 @@ describe("an error text a provider chose the length of", () => {
       expect(classifyProviderError(once)).toEqual({ kind: "provider-error" });
       expect(classifyProviderError(twice)).toEqual({ kind: "provider-error" });
 
-      let leastOnce = Infinity;
-      let leastTwice = Infinity;
-      for (let i = 0; i < CALLS; i++) {
-        leastOnce = Math.min(leastOnce, workOf(once));
-        leastTwice = Math.min(leastTwice, workOf(twice));
-      }
-
-      const growth = leastTwice / leastOnce;
+      const growth = groupedGrowth(once, twice);
       expect(
-        { prefix, linear: growth < LINEAR_GROWTH_BOUND },
-        `the classifier's work on ${2 * REPETITIONS} repetitions is ${growth.toFixed(2)} times its work on ${REPETITIONS} (least ${leastTwice.toFixed(3)} ms against ${leastOnce.toFixed(3)} ms)`
+        { prefix, linear: growth.median < LINEAR_GROWTH_BOUND },
+        `the classifier's work on ${2 * REPETITIONS} repetitions is a median ${growth.median.toFixed(2)} times its work on ${REPETITIONS} over ${GROUPS} groups of ${PAIRS_PER_GROUP} pairs of calls (from ${growth.lowest.toFixed(2)} to ${growth.highest.toFixed(2)})`
       ).toEqual({ prefix, linear: true });
     }
   });
