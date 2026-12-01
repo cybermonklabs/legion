@@ -122,6 +122,7 @@ func TestReferenceTargetsResolveABatchInOneRequest(t *testing.T) {
 // read beside its title, and every other member carries none and no key status at all: a block,
 // a comment, a document, and an issue nothing holds, which is gone.
 func TestTheReferenceTargetsReadAnswersAnIssuesStatusAlone(t *testing.T) {
+	t.Parallel()
 	handler, _ := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createSpecIssue(t, handler, "CORE", "First paragraph.\n")
@@ -244,6 +245,7 @@ func TestTheReferenceTargetsETagAnswers304UntilAMemberChanges(t *testing.T) {
 // The tag hashes each member's status: two answers that differ in an issue's status alone are
 // answered under two tags.
 func TestTheReferenceTargetsETagHashesAMembersStatus(t *testing.T) {
+	t.Parallel()
 	triaged := model.ReferenceTarget{Ref: "dispatch://CORE-1", Kind: "issue", Name: "An issue", Status: "triage"}
 	started := triaged
 	started.Status = "in_progress"

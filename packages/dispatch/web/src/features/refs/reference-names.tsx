@@ -213,20 +213,25 @@ function union(parts: readonly ReadonlySet<string>[], kept: ReadonlySet<string>)
   return joined.size === kept.size && holdsEvery(kept, joined) ? kept : joined;
 }
 
-/** The readings of every value still published, `kept` where it holds the same readings. Where
- *  two publishers name one reference, the one that published last stands: a publisher publishes
- *  again each time its read answers anew, so the last to publish holds the newest answer. */
-function readingsOf(
-  published: readonly PublishedReferences[],
-  kept: ReadonlyMap<string, ReferenceNameReading>
-): ReadonlyMap<string, ReferenceNameReading> {
-  const held = published.map((value) => value.readings).filter((map) => map.size > 0);
-  const joined =
-    held.length > 1 ? new Map(held.flatMap((map) => [...map])) : (held[0] ?? NO_READINGS);
+/** The join of one map of every value still published, `kept` where the join holds the same
+ *  entries, so a reader is handed the map it already holds. A publisher's own map is the join
+ *  where it alone holds any entry, so no copy is made, and `none` is the join where none holds
+ *  one. Where two publishers name one reference, the one that published last stands: a publisher
+ *  publishes again each time its read answers anew, so the last to publish holds the newest
+ *  answer. The store joins the readings and the issues' statuses by this rule (`merged`). */
+function lastStanding<V>(
+  maps: readonly (ReadonlyMap<string, V> | undefined)[],
+  kept: ReadonlyMap<string, V>,
+  none: ReadonlyMap<string, V>
+): ReadonlyMap<string, V> {
+  const held = maps.filter(
+    (map): map is ReadonlyMap<string, V> => map !== undefined && map.size > 0
+  );
+  const joined = held.length > 1 ? new Map(held.flatMap((map) => [...map])) : (held[0] ?? none);
   const same =
     joined === kept ||
     (joined.size === kept.size &&
-      [...joined].every(([reference, reading]) => kept.get(reference) === reading));
+      [...joined].every(([reference, value]) => kept.get(reference) === value));
   return same ? kept : joined;
 }
 
@@ -280,24 +285,6 @@ function deletedOfLast(
   return same ? kept : deleted;
 }
 
-/** The issues' statuses of every value still published, by the rule `readingsOf` joins the
- *  readings by: the last publisher stands, and `kept` is handed on where it holds the same. */
-function statusesOf(
-  published: readonly PublishedReferences[],
-  kept: ReadonlyMap<string, string>
-): ReadonlyMap<string, string> {
-  const held = published.flatMap((value) =>
-    value.statuses === undefined || value.statuses.size === 0 ? [] : [value.statuses]
-  );
-  const joined =
-    held.length > 1 ? new Map(held.flatMap((map) => [...map])) : (held[0] ?? NO_STATUSES);
-  const same =
-    joined === kept ||
-    (joined.size === kept.size &&
-      [...joined].every(([reference, status]) => kept.get(reference) === status));
-  return same ? kept : joined;
-}
-
 /** Every value still published as the one value readers see, each part the one `previous`
  *  holds where it holds the same, so a part readers are handed changes only where what it holds
  *  does (`ReferenceNamesProvider`). */
@@ -322,8 +309,16 @@ function merged(
       published.map((value) => value.gone),
       previous.gone
     ),
-    readings: readingsOf(published, previous.readings),
-    statuses: statusesOf(published, previous.statuses ?? NO_STATUSES),
+    readings: lastStanding(
+      published.map((value) => value.readings),
+      previous.readings,
+      NO_READINGS
+    ),
+    statuses: lastStanding(
+      published.map((value) => value.statuses),
+      previous.statuses ?? NO_STATUSES,
+      NO_STATUSES
+    ),
     unnamed: union(
       published.map((value) => value.unnamed),
       previous.unnamed

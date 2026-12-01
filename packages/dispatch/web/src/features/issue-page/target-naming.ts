@@ -253,10 +253,14 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
  * rule a chip naming the target is named by (`treeContext`), so a link and a chip naming one
  * target never disagree, save that a chip draws the page's word for a whole document in place
  * of its name (`ReferenceNameReading.chipWord`): the chip of each answered target, and the
- * status the read answered for it, named by `chipNaming`.
+ * status the read answered for it, named by `chipNaming`. A caller that holds the context of the
+ * same reads already (`treeContext(reads)`) passes it as `context`, and the chips are read from
+ * it: Dashboard reads its excerpts from that one context too (`useDashboardNames`).
  */
-export function targetNaming(reads: IssueTreeReads): Omit<PublishedReferences, "asked"> {
-  const context = treeContext(reads);
+export function targetNaming(
+  reads: IssueTreeReads,
+  context: TreeContext = treeContext(reads)
+): Omit<PublishedReferences, "asked"> {
   const statuses = new Map<string, string>();
   for (const target of reads.targets ?? []) {
     if (target.status !== undefined) statuses.set(target.ref, target.status);

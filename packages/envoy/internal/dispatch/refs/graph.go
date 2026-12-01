@@ -567,7 +567,8 @@ func Node(ctx context.Context, q Queryer, who model.Actor, kind, id string, byRe
 // nil on a post that stands as first written and on a target of any other kind. Gone is true on
 // the one entry for a target nothing addresses now: a block of a deleted post. Status is the
 // issue's status as its issues.status column stores it ("in_progress", "done"), for a target of
-// kind issue alone; every other target carries no status.
+// kind issue alone, since only an issue's node carries one (resolvedNode); every other target
+// carries no status.
 type TargetName struct {
 	Name      string
 	Gone      bool
@@ -612,13 +613,10 @@ func TargetNames(ctx context.Context, q Queryer, who model.Actor, targets []Targ
 	}
 	names := make(map[Target]TargetName, len(nodes))
 	for key, node := range nodes {
-		name := TargetName{
+		names[Target{Kind: key[0], ID: key[1]}] = TargetName{
 			Name: node.name(origins), EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy,
+			Status: node.status,
 		}
-		if key[0] == "issue" {
-			name.Status = node.status
-		}
-		names[Target{Kind: key[0], ID: key[1]}] = name
 	}
 	if err := deletedPostBlocks(ctx, q, who, targets, names); err != nil {
 		return nil, err
@@ -680,7 +678,7 @@ func deletedPostBlocks(ctx context.Context, q Queryer, who model.Actor, targets 
 
 // resolvedNode is a graph node with the text an excerpt is cut from: a block's is its stored
 // excerpt, already cut. An issue's carries its status too, as its issues.status column stores
-// it.
+// it. Only loadIssueNodes reads a status, so every other node's is "".
 type resolvedNode struct {
 	model.GraphNode
 	text   string

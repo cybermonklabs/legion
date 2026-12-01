@@ -241,13 +241,12 @@ function useRowNames(words: string, issue: string | undefined): RowNames {
   // Each issue's status, as the same names answer it beside the name (`ReferenceName.status`).
   const statuses = useMemo(() => {
     const byStatus = new Map<string, string>();
-    for (const one of found) {
-      const status =
-        documentWord(one.route, issue) === undefined ? named.get(one.reference)?.status : undefined;
-      if (status !== undefined) byStatus.set(one.reference, status);
+    for (const reference of addresses) {
+      const status = named.get(reference)?.status;
+      if (status !== undefined) byStatus.set(reference, status);
     }
     return byStatus;
-  }, [found, issue, named]);
+  }, [addresses, named]);
   const deleted = useMemo(
     () => new Set(found.map((one) => one.reference).filter((one) => deletions.has(one))),
     [deletions, found]

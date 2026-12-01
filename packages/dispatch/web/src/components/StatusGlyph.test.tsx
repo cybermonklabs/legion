@@ -73,6 +73,7 @@ test("each status draws its group's shape and colour, named by its words, in Rea
       tone: [tone],
     };
     expect([status, statusGlyph(status), statusTone(status)]).toEqual([status, glyph, tone]);
+    const built = statusGlyphElement(document, status);
     const view = render(<StatusGlyph status={status} />);
     try {
       expect(view.container.children).toHaveLength(1);
@@ -83,18 +84,12 @@ test("each status draws its group's shape and colour, named by its words, in Rea
       expect(view.getByRole("img", { name: statusText(status) })).toBe(
         view.container.firstElementChild as HTMLElement
       );
+      expect(built.namespaceURI).toBe("http://www.w3.org/2000/svg");
+      expect({ status, ...markOf(built) }).toEqual({ status, ...expected });
+      // One markup for both, so the editor's titles and the rows draw exactly what React draws.
+      expect(built.outerHTML).toBe(view.container.innerHTML);
     } finally {
       view.unmount();
-    }
-    const built = statusGlyphElement(document, status);
-    expect(built.namespaceURI).toBe("http://www.w3.org/2000/svg");
-    expect({ status, ...markOf(built) }).toEqual({ status, ...expected });
-    // One markup for both, so the editor's titles and the rows draw exactly what React draws.
-    const drawn = render(<StatusGlyph status={status} />);
-    try {
-      expect(built.outerHTML).toBe(drawn.container.innerHTML);
-    } finally {
-      drawn.unmount();
     }
   }
 });
