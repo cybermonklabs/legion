@@ -198,7 +198,7 @@ type Call struct {
 	Placeholders     map[string]string // the grant's placeholder of each slot of the name
 	Host             string            // the CONNECT host, ASCII lower-cased
 	Authority        string            // the CONNECT target as a Host header writes it (no ":443")
-	Hosts            []string          // the hosts the name is bound to (Rules.HostsOf)
+	LiveHosts        func() []string   // the name's hosts in the rules in force now, not the request's copy
 	Sent             http.Header       // the request's headers as the decision read them
 	Secret           Secret            // zero until the grant's values are read
 	Swapped          http.Header       // the decision's swap; nil until it allowed

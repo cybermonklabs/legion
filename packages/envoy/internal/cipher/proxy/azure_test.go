@@ -9,6 +9,7 @@
 package proxy
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -16,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -274,6 +276,78 @@ func secondPodWith(t *testing.T, r *rig, noKind bool) string {
 		second.Shutdown(testwait.Context(t))
 	})
 	return listener.Addr().String()
+}
+
+// rulesChangedAfterValues is the rig's grant source with one change of the rules made the moment a
+// read of a grant's values has succeeded, as a policy reload that lands between that read and the
+// exchange does. The change runs once; none is set at first.
+type rulesChangedAfterValues struct {
+	GrantSource
+	mu     sync.Mutex
+	change func()
+}
+
+func (s *rulesChangedAfterValues) AirlockValues(ctx context.Context, grantID string) (map[string]requests.AirlockSecret, string, error) {
+	values, version, err := s.GrantSource.AirlockValues(ctx, grantID)
+	s.mu.Lock()
+	change := s.change
+	s.change = nil
+	s.mu.Unlock()
+	if err == nil && change != nil {
+		change()
+	}
+	return values, version, err
+}
+
+// TestAnAccessSlotIsExchangedOnlyAtAHostTheRulesInForceBind: a pod fills an access slot by an
+// exchange with the real federated token, and the token endpoint the slot names is held to the
+// hosts the name is bound to at that moment, read again then, not to the copy of the rules the
+// request was decided with. A policy change that takes the endpoint off the name's kind, landing
+// once the request's read of the grant's values has succeeded, leaves the pod refusing the call 403
+// ACCESS_TOKEN_UNAVAILABLE with nothing sent, to the endpoint or the service. The control is the
+// same call before the change: the reread of the name drops what the pod held, so it exchanges
+// again and is carried.
+func TestAnAccessSlotIsExchangedOnlyAtAHostTheRulesInForceBind(t *testing.T) {
+	source := &rulesChangedAfterValues{}
+	r, stand := newAzureRig(t, Options{Grants: source})
+	source.GrantSource = r.grants
+	_, body := tokenRequest(t, r, r.client(azureFederatedPlaceholder), azureFederatedPlaceholder)
+	access := placeholderTokenOf(t, body)
+	call := func() (*http.Response, string) {
+		t.Helper()
+		r.proxy.DropName(azureName)
+		return r.get(r.client(azureFederatedPlaceholder), "https://"+boundHost+"/v1/subscriptions", "Authorization", "Bearer "+access)
+	}
+
+	if answer, body := call(); answer.StatusCode != http.StatusOK {
+		t.Fatalf("the control: the call after a reread answered %d %q; want 200", answer.StatusCode, body)
+	}
+	if sent := stand.Exchanges(); len(sent) != 2 {
+		t.Fatalf("the endpoint was sent %d exchanges; want two, the token request's and the control's after the reread", len(sent))
+	}
+	seenBefore := len(r.requests())
+
+	source.mu.Lock()
+	source.change = func() {
+		next := azureRules()
+		next.Kinds[0].Hosts = []string{"new-authority.example.net"}
+		r.grants.setRules(next)
+		r.grants.setPolicyVersion("a policy without the token endpoint")
+	}
+	source.mu.Unlock()
+	answer, body := call()
+	if answer.StatusCode != http.StatusForbidden {
+		t.Fatalf("the call after the endpoint left the name's hosts answered %d %q; want 403", answer.StatusCode, body)
+	}
+	if records := r.logs.refusals(); len(records) != 1 || records[0].fields["code"] != "ACCESS_TOKEN_UNAVAILABLE" {
+		t.Errorf("the refusal recorded %v; want one record coded ACCESS_TOKEN_UNAVAILABLE", records)
+	}
+	if sent := stand.Exchanges(); len(sent) != 2 {
+		t.Errorf("the endpoint was sent %d exchanges; want still two, none at the endpoint the rules no longer bind", len(sent))
+	}
+	if seen := len(r.requests()); seen != seenBefore {
+		t.Errorf("the bound host saw %d requests after the change; want none", seen-seenBefore)
+	}
 }
 
 // TestATokenRequestWithoutThisGrantsPlaceholderIsRefused: an assertion that is not the

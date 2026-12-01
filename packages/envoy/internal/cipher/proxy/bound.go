@@ -404,9 +404,13 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		Placeholders:     info.grant.Names[chosen.name].Slots,
 		Host:             info.host,
 		Authority:        hostHeaderOf(info.target),
-		Hosts:            rules.HostsOf(chosen.name),
-		Sent:             headerOf(request.Headers),
-		Now:              s.clock.Now,
+		// The hosts the name is bound to, read from the rules in force at the moment a row asks,
+		// not from rules above: the exchange row's fill holds the token endpoint to them just
+		// before it sends the real federated token, and a policy change can land after the read
+		// of the grant's values that comes between.
+		LiveHosts: func() []string { return s.grants.AirlockRules().HostsOf(chosen.name) },
+		Sent:      headerOf(request.Headers),
+		Now:       s.clock.Now,
 		Fresh: func(expires time.Time) bool {
 			return expires.IsZero() || expires.Sub(s.clock.Now()) >= mintAgainBefore
 		},

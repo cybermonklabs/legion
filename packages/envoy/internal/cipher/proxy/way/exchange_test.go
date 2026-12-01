@@ -206,7 +206,7 @@ func azureCall(name, slot string, upstream http.RoundTripper) *Call {
 		GrantID:   "grant-1",
 		Slot:      slot,
 		Authority: boundHost,
-		Hosts:     []string{boundHost},
+		LiveHosts: func() []string { return []string{boundHost} },
 		Placeholders: map[string]string{
 			airlockslot.AzureFederated: azureFederatedPlaceholder,
 		},

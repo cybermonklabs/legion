@@ -416,9 +416,12 @@ func (e *exchange) Fill(ctx context.Context, c *Call) (string, error) {
 	if err != nil || endpoint.Scheme != "https" {
 		return "", errors.New("the slot of this placeholder names no https token endpoint")
 	}
-	if !proxyrules.HostBound(c.Hosts, fold.ASCII(endpoint.Hostname())) {
+	if !proxyrules.HostBound(c.LiveHosts(), fold.ASCII(endpoint.Hostname())) {
 		// The exchange is a call the broker makes with the real federated token, so where it
-		// is made is held to the same hosts as every other call of this name: its kind's.
+		// is made is held to the same hosts as every other call of this name: its kind's, as
+		// the rules in force now say, read again here and not taken from the copy the request
+		// was decided with, so a policy change that lands after the request's read of the
+		// grant's values takes the endpoint away before the token is sent there.
 		return "", errors.New("the token endpoint this slot names is no host " + name + " is bound to")
 	}
 	if err := azureBound(name, e.authority, appOf(c.Secret), fold.ASCII(endpoint.Host), []string{x.ClientID}, endpoint.Path); err != nil {

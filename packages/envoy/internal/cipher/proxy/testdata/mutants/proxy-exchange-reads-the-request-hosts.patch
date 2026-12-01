@@ -1,0 +1,20 @@
+# proxy-exchange-reads-the-request-hosts: the hosts a pod holds an access slot's token endpoint to,
+# just before it exchanges the real federated token there, come from the copy of the rules the
+# request was decided with and not from the rules in force, so a policy change that takes the
+# endpoint off the name's kind after the request's read of the grant's values still sends the
+# federated token there.
+# must fail: TestAnAccessSlotIsExchangedOnlyAtAHostTheRulesInForceBind
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/bound.go
++++ b/packages/envoy/internal/cipher/proxy/bound.go
+@@ -408,7 +408,8 @@
+ 		// not from rules above: the exchange row's fill holds the token endpoint to them just
+ 		// before it sends the real federated token, and a policy change can land after the read
+ 		// of the grant's values that comes between.
+-		LiveHosts: func() []string { return s.grants.AirlockRules().HostsOf(chosen.name) },
++		// MUTANT: the hosts come from the copy of the rules the request was decided with.
++		LiveHosts: func() []string { return rules.HostsOf(chosen.name) },
+ 		Sent:      headerOf(request.Headers),
+ 		Now:       s.clock.Now,
+ 		Fresh: func(expires time.Time) bool {
