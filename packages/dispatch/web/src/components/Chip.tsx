@@ -37,18 +37,25 @@ const selectedChip: Record<ChipTone, string> = {
   med: `${borderTransparent} ${askBlockPill.med.bg} ${askBlockPill.med.text}`,
 };
 
+/** Inside `NoTooltips`: the page's own chip (the prototype's pill), its shape and type, and its
+ *  colours at rest and selected. */
+const pageChipShape = "max-w-full rounded-full border px-3 py-0.5 text-sm leading-5 font-semibold";
+const pageRestingChip = `${pageHairBorder} ${pagePaperBg} ${pageMutedText}`;
+const pageSelectedChip = `${pageInkFill} ${pageInkBorder}`;
+
 /**
  * The one interactive chip: a single element carrying the border, the fill and the 44 px hit
  * area, so the outline is always the shaded shape (a border on a tall button wrapped around a
  * small `Pill` draws a bigger ring than the fill). `selected` renders `aria-pressed` and the
  * selected fill; `removable` appends a `×` glyph and the whole chip is the remove control, so the
  * host names the action in `aria-label` (`Remove Label: docs filter`). The chip is never wider
- * than its row. Inside `NoTooltips`, the words wrap and the chip uses the page's colours.
- * Elsewhere, the words end in an ellipsis if they do not fit, and the host can pass the
- * whole text as `title`. `size` buys room back in a crowded row, and gives the touch target
- * up only where a mouse is the pointer. A chip that opens a panel - the control row's
- * `+N more` - says so (`aria-expanded`, `aria-haspopup`) and hands the panel its button as the
- * anchor (`ref`).
+ * than its row. Inside `NoTooltips` it is the page's own chip, one shape of this one component
+ * chosen by the page's context as `SearchBox` chooses `pageField`: the page's padding, type and
+ * colours, its words wrapping, and no title. Elsewhere the words end in an ellipsis if they do
+ * not fit, and the host can pass the whole text as `title`; there `size` buys room back in a
+ * crowded row, and gives the touch target up only where a mouse is the pointer. A chip that
+ * opens a panel - the control row's `+N more` - says so (`aria-expanded`, `aria-haspopup`) and
+ * hands the panel its button as the anchor (`ref`).
  */
 export function Chip({
   "aria-expanded": ariaExpanded,
@@ -78,14 +85,12 @@ export function Chip({
   tone?: ChipTone;
 }): ReactNode {
   const tooltips = useTooltips();
-  const surface = tooltips
-    ? `whitespace-nowrap ${controlPadding[size]} ${controlHoverBorder} ${
+  const className = tooltips
+    ? `inline-flex max-w-full shrink-0 items-center gap-1 rounded-full border text-xs font-medium whitespace-nowrap ${controlPadding[size]} ${controlHoverBorder} ${
         selected === true ? selectedChip[tone] : restingChip
       }`
-    : `${controlPadding[size]} ${focusVisibleRing} ${forcedColorsPressedOutline} ${
-        selected === true
-          ? `${pageInkFill} ${pageInkBorder}`
-          : `${pageHairBorder} ${pagePaperBg} ${pageMutedText}`
+    : `${pageChipShape} ${focusVisibleRing} ${forcedColorsPressedOutline} ${
+        selected === true ? pageSelectedChip : pageRestingChip
       }`;
   return (
     <button
@@ -93,7 +98,7 @@ export function Chip({
       aria-haspopup={ariaHasPopup}
       aria-label={ariaLabel}
       aria-pressed={selected}
-      className={`inline-flex max-w-full shrink-0 items-center gap-1 rounded-full border text-xs font-medium ${surface}`}
+      className={className}
       data-control={CONTROL.chip}
       data-verification-chip={verificationChip}
       onClick={onClick}

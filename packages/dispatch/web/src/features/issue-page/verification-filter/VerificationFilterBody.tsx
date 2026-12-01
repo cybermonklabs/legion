@@ -1018,8 +1018,6 @@ function Summary({
   );
 }
 
-const VERIFICATION_CHIP_ORDER = ["all", ...STATEMENT_STATES] as const;
-
 /** The chips over the table (the prototype's `.vchips`): All, and one per state a statement can
  *  be in with how many of the issue's stand in it. Pressing one draws those statements alone,
  *  pressing it again or pressing All draws them all, as the filter row's own controls work.
@@ -1038,20 +1036,21 @@ function Chips({
 }): ReactNode {
   return (
     <div className="my-[14px] flex min-w-0 flex-wrap gap-1.5" data-verification-chips="">
-      {VERIFICATION_CHIP_ORDER.map((state) => {
-        const selected = state === (onlyState ?? "all");
+      {[undefined, ...STATEMENT_STATES].map((state) => {
+        const selected = state === onlyState;
         return (
           <Chip
-            data-verification-chip={state}
-            key={state}
-            onClick={() => onPress(state === "all" || selected ? undefined : state)}
+            data-verification-chip={state ?? "all"}
+            key={state ?? "all"}
+            onClick={() => onPress(selected ? undefined : state)}
             selected={selected}
-            size="compact"
           >
             <span {...pageChrome}>
-              {state === "all" ? VERIFICATION_WORDS.all : VERIFICATION_WORDS.states[state]}
+              {state === undefined ? VERIFICATION_WORDS.all : VERIFICATION_WORDS.states[state]}
             </span>{" "}
-            <span {...authorText}>{state === "all" ? total : counts[state]}</span>
+            <span className="text-xs font-medium" {...authorText}>
+              {state === undefined ? total : counts[state]}
+            </span>
           </Chip>
         );
       })}

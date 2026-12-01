@@ -1408,7 +1408,13 @@ const chips: Mount = {
       </Chip>
     </>
   ),
+  // Two chips draw at once, with no read to wait for.
+  settle: () => Promise.resolve(),
 };
+
+/** Every mount the inside cases for titles and colours read: each of `EVERY_MOUNT`, both search
+ *  boxes and the chips. */
+const INSIDE_READS: readonly Mount[] = [...EVERY_MOUNT, searchBoxes, chips];
 
 /** The mount of `MOUNTS` named `name`. */
 function mountNamed(name: string): Mount {
@@ -2523,6 +2529,10 @@ test("outside NoTooltips each shared control sets the title that main sets", asy
       });
     });
   }
+  // Outside `NoTooltips` a chip passes the whole of its words as `title`, as its host asks.
+  await readDrawn(chips, "outside", (_view, elements) => {
+    expect(titlesOf(elements)).toEqual(["Mine", "All"]);
+  });
 });
 
 // Inside `NoTooltips` no shared control sets a `title` it sets on `main`,
@@ -2585,7 +2595,7 @@ test("inside NoTooltips no shared control sets a title", async () => {
   ]);
   const titled: string[] = [];
   const unread: string[] = [];
-  for (const mount of [...EVERY_MOUNT, searchBoxes, chips]) {
+  for (const mount of INSIDE_READS) {
     await readDrawn(mount, "inside", (view, elements) => {
       for (const element of elements) {
         const title = element.getAttribute("title");
@@ -3243,11 +3253,11 @@ test("inside NoTooltips a stale chip draws its latest version", async () => {
 });
 
 // Inside `NoTooltips` every colour a shared control draws is one of the page's colours in
-// `PAGE_COLORS`, the focus indicator excepted.
+// `PAGE_COLORS`, the focus indicator and a system colour under forced colours excepted.
 test("inside NoTooltips every colour is one of the page's colours", async () => {
   const offenders: string[] = [];
   const colourless: string[] = [];
-  for (const mount of [...EVERY_MOUNT, searchBoxes, chips]) {
+  for (const mount of INSIDE_READS) {
     await readDrawn(mount, "inside", (_view, elements) => {
       const read = offPageColours(mount.name, elements);
       offenders.push(...read.offenders);
@@ -3257,6 +3267,28 @@ test("inside NoTooltips every colour is one of the page's colours", async () => 
   expect(offenders).toEqual([]);
   // A mount that drew nothing would pass the walk above with nothing read.
   expect(colourless).toEqual([]);
+});
+
+// Under forced colours the system draws every colour, so the judge above passes over a
+// `forced-colors:` utility whose value is a CSS system colour, and over no other: a raw colour
+// there is refused as anywhere else, and a system colour outside `forced-colors:` is too.
+test("the colour judge passes a system colour under forced colours, and refuses any other colour there", () => {
+  const drawn = (className: string) => {
+    const element = document.createElement("span");
+    element.className = className;
+    return offPageColours("probe", [element]).offenders;
+  };
+  expect(drawn("forced-colors:outline-[CanvasText]")).toEqual([]);
+  expect(drawn("forced-colors:aria-pressed:outline-[CanvasText]")).toEqual([]);
+  expect(drawn("forced-colors:outline-[#000]")).toEqual([
+    "probe: <span> forced-colors:outline-[#000]: a raw colour",
+  ]);
+  expect(drawn("forced-colors:outline-sky-500")).toEqual([
+    "probe: <span> forced-colors:outline-sky-500: a raw colour",
+  ]);
+  expect(drawn("outline-[CanvasText]")).toEqual([
+    "probe: <span> outline-[CanvasText]: a raw colour",
+  ]);
 });
 
 // The page's typeface holds only the characters of `subset.sh`'s UNICODES, which the face's
