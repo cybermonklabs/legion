@@ -16,6 +16,8 @@ body: |-
   the idle release makes, which counts only the commits under a working copy or a local bookmark,
   and the pod's line says so as its reason; the line is `deleted_unread`, with the reason, only
   where that launcher does not answer the read or refuses it.
+  A pod where only the reviewer runs is read through its launcher too, since the reviewer's shim
+  reads its own clone of the issue.
   A role whose activity report names a running subagent or background job, or that has sent no
   report since its last turn, is asked and waited for as a role in a turn is, as an update round
   reads that report, and the ask tells each role so.

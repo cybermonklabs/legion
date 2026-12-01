@@ -192,24 +192,26 @@ func (s *releaseRecord) ForgetPodReplacement(_ context.Context, _, issue, operat
 // releaseErr; with deleteErr set, each delete of either kind is refused with it, once an issue
 // pod's authorize and settle said yes. Each read of an issue pod's workspace is recorded (reads),
 // with the role it was asked of (readRoles), and refused, with readErr where it is set, and each
-// read through a pod's launcher is recorded (launcherReads) and answers launcherWork where it is
-// set, launcherErr where that is set, and a refusal otherwise, as a pod with no launcher
-// connected answers. The runtime's store lists the Sandboxes after storeListFails lists of it
-// that fail, each with storeListErr where it is set, and the API server lists the same Sandboxes
-// as its store after listFails lists of it that fail; storeLists and lists count the lists asked
-// of each.
+// read through a pod's launcher is recorded (launcherReads) and answers launcherAnswers where they
+// are set, the nth read of any pod the nth answer and every read after the last the last answer,
+// launcherWork where it is set, launcherErr where that is set, and a refusal otherwise, as a pod
+// with no launcher connected answers. The runtime's store lists the Sandboxes after storeListFails
+// lists of it that fail, each with storeListErr where it is set, and the API server lists the same
+// Sandboxes as its store after listFails lists of it that fail; storeLists and lists count the
+// lists asked of each.
 type releasePods struct {
-	sandboxes      []runtime.ProjectSandbox
-	storeListFails int
-	listFails      int
-	releaseErr     error
-	deleteErr      error
-	storeListErr   error
-	readErr        error
-	launcherWork   *runtime.WorkspaceWork
-	launcherErr    error
-	acts           map[runtime.RecordedAct]runtime.ActState
-	actErr         error
+	sandboxes       []runtime.ProjectSandbox
+	storeListFails  int
+	listFails       int
+	releaseErr      error
+	deleteErr       error
+	storeListErr    error
+	readErr         error
+	launcherWork    *runtime.WorkspaceWork
+	launcherErr     error
+	launcherAnswers []launcherAnswer
+	acts            map[runtime.RecordedAct]runtime.ActState
+	actErr          error
 
 	mu            sync.Mutex
 	deleted       []string
@@ -260,6 +262,10 @@ func (p *releasePods) PodWorkspaceWork(_ context.Context, issue string) (runtime
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.launcherReads = append(p.launcherReads, issue)
+	if n := len(p.launcherAnswers); n > 0 {
+		answer := p.launcherAnswers[min(len(p.launcherReads), n)-1]
+		return answer.work, answer.err
+	}
 	switch {
 	case p.launcherWork != nil:
 		return *p.launcherWork, nil
@@ -267,6 +273,13 @@ func (p *releasePods) PodWorkspaceWork(_ context.Context, issue string) (runtime
 		return runtime.WorkspaceWork{}, p.launcherErr
 	}
 	return runtime.WorkspaceWork{}, errors.New("no launcher of the test's pods that reads a workspace is connected")
+}
+
+// launcherAnswer is one answer of a pod's launcher to a read of its workspace: the work it found,
+// or its refusal where err is set.
+type launcherAnswer struct {
+	work runtime.WorkspaceWork
+	err  error
 }
 
 func (p *releasePods) ProjectSandboxes(context.Context) ([]runtime.ProjectSandbox, error) {

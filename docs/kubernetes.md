@@ -10766,7 +10766,7 @@ The release does five things, in this order:
      The daemon's state events do not wait: they start or prompt no role, so each claim the release stops goes out as a change of that claim's state on the project's state lane ([Rolling out and rolling back the release that publishes the daemon's state events](#rolling-out-and-rolling-back-the-release-that-publishes-the-daemons-state-events)).
      `projectRelease` is no part of what Dispatch observes of the daemon, so the release's start, its pods' lines and its end at the next boot publish no event of their own.
 
-2. It reads each issue pod's workspace through the shim of one running role, each pod on its own and all pods at the same time.
+2. It reads each issue pod's workspace through the shim of one running role other than the reviewer, each pod on its own and all pods at the same time.
    The read counts the issue's unpushed commits (`unpushedRevset`, `packages/daemon/internal/shim/unpushed.go`).
    Of the commits that no remote branch and no tag holds, less the root and each commit with no change and no description, it counts each commit under a working copy or a local bookmark, the working copy's own commit among them when it holds a change, and each commit with a change and no description.
    Until the issue's pull request merges, it also counts each commit whose description has a line `Omp-Session: <session>` naming a session that a claim of the issue holds (`claim_sessions`), or `Dispatch: <KEY>` naming the issue.
@@ -10777,15 +10777,16 @@ The release does five things, in this order:
    The pod update round and the idle release read a narrower set, the commits under a working copy or a local bookmark ([The disk dies with its pod](#the-disk-dies-with-its-pod), [Idle release](#idle-release)): each keeps a pod whose workspace holds such work, and a round over a drift that breaks the pod replaces it and tells the issue's architect what went with it, where the project release asks that pod's roles to push and then deletes the pod.
    It runs no git and sends no commit.
    A pod in which no role process runs has no shim to read: the release reads it through the pod's launcher instead, just before its delete (step 4), with the launcher's `workspace-work` read, the one the idle release makes of a pod no claim owns ([Idle release](#idle-release)).
-   A pod where only the reviewer runs is read through its launcher too, at each read, since the reviewer's shim reads its own clone of the issue.
+   A pod where only the reviewer runs is read through its launcher too, once, before its delete, as a pod where no role process runs, since the reviewer's shim reads its own clone of the issue.
    That read counts the narrower set, the commits under a working copy or a local bookmark (`workspace.WorkRevset`), not the release's own Unpushed work, the issue's unpushed commits this step counts through a shim: a commit with a change and no description that no working copy and no bookmark reaches, and a commit that only an `Omp-Session` or `Dispatch` trailer names as the issue's, go uncounted.
    The pod's line names that read as its reason, `no role process that works in the issue workspace ran in it, so its launcher read its workspace (workspace-work), which counts only the commits under a working copy or a local bookmark, …`, beside the count and the working-copy flag that read found.
    A launcher that does not answer the read or refuses it, and a pod the runtime holds no pod of, leave the workspace unread: the line's reason is `no role process that works in the issue workspace ran in it, and its launcher did not read its workspace (workspace-work): …`, with the error.
    A pod that holds a claim an operator or the project's controller suspended is left with its disk, and the release reads and asks nothing there.
 
-3. As soon as a pod's own read is done, it asks each running role of that pod when its workspace holds unpushed commits, its read was refused, a role of it is in a turn, or a role of it reports running background work.
+3. As soon as a pod's own read is done, it asks each running role of that pod when its workspace holds unpushed commits, its shim refused the read, a role of it is in a turn, or a role of it reports running background work.
    So a slow shim in one pod delays the ask of no other pod.
    A shim of an image older than the read refuses it.
+   A pod where only the reviewer runs has no read to ask on: its reviewer is asked when it is in a turn or reports running background work.
    A role reports running background work when its activity report names a running subagent or background job, or when it has sent no report since its last turn: it is asked and waited for as a role in a turn is, as an update round reads that report since cybermonklabs/legion#4556 ([The disk dies with its pod](#the-disk-dies-with-its-pod)).
    The ask reaches each role once, on the role's own Envoy topic, as an update round's ask does, so it can arrive in the middle of a turn (`supervise.ReleaseTask`).
    It gives the moment the daemon deletes the pod, and says that work not pushed by then goes with the pod.
@@ -10809,14 +10810,14 @@ The release does five things, in this order:
    The bound is `--bound`, or the daemon's `pod_update_grace_minutes` (30 minutes by default), one moment for every pod, counted from the release's start, and at it the release cuts each turn that still runs.
 
 4. As each pod's wait ends, it reads that pod's workspace one last time and stops its role processes.
-   When that last read finds no role process running, as when the asked role's process ended during the wait, the pod's line keeps what the earlier read found.
+   When that last read finds no role process that works in the issue workspace running, as when the asked role's process ended during the wait, the pod's line keeps what the earlier read found.
    It waits until the database holds each of the pod's claims suspended, by `project_release` or by any source that took the claim over meanwhile, or until `worker_stop_timeout_seconds` passed after the later of the stop and the bound.
    A role in a turn is stopped when its turn ends or at the bound, whichever comes first, so the release waits for that turn rather than leave the pod while the turn may still run.
    It reads each claim from the database, not from the daemon's memory, so a claim whose suspension the database did not take keeps the pod from being deleted, and the pod is left.
    A claim that failed or retired meanwhile holds no process, so the release does not wait for it, and its line names how it ended.
    Then it asks once more for each claim stored suspended by an idle release's `released`, so that the release's suspension takes that claim over by rank and the next boot starts it.
    A claim held by the daemon's own suspension keeps it, since that source ranks above `project_release`, and the next boot does not start that claim.
-   A pod no read through a role reached, since no role process ran there at any read, is read through its launcher now, once its claims are stopped (step 2), and that read is its last.
+   A pod no read through a role reached, since no role process ran there at any read or only the reviewer's did, is read through its launcher now, once its claims are stopped (step 2), and that read is its last.
    Then it deletes the pod's Sandbox, with the pod and its disk.
    A kept volume ([A kept volume on a microVM pod](#a-kept-volume-on-a-microvm-pod)) is a volume claim the Sandbox owns, so it goes with the Sandbox too, as at a suspension of the issue (`SuspendIssue`).
 
@@ -10847,7 +10848,7 @@ The command reads the release every 5 seconds until it finishes.
 Then it prints one line for each Sandbox, `sandbox <name> <kind> <issue> <outcome>`, and one for each claim it stopped, `claim <token> <issue> <role> <session> <how it ended>`, or with `--json` the daemon's object.
 An issue pod's outcome is `deleted_clean` (its last read found no unpushed commit), `deleted_unread` (no role process that works in the issue workspace ran there at any read, and its launcher did not read it: the reason gives the error), `deleted_lost` (deleted with the unpushed commits the line counts), `deleted_read_refused` (its workspace went unread at the end) or `left` (with its reason).
 A pod no role process that works in the issue workspace ran in at any read is `deleted_clean` or `deleted_lost` by its launcher's read, whose count is step 2's narrower set, and its line's reason says that its launcher read it.
-A `deleted_read_refused` pod's shim refused the last read, and the line gives the refusal, or no role process ran at the last read after an earlier read reached one: the line then gives what that earlier read found, its count `at an earlier read`, and the reason `no role process ran at the last read`.
+A `deleted_read_refused` pod's shim refused the last read, and the line gives the refusal, or no role process that works in the issue workspace ran at the last read after an earlier read reached one: the line then gives what that earlier read found, its count `at an earlier read`, and the reason `no role process that works in the issue workspace ran at the last read`.
 Every other Sandbox is `deleted` or `left`.
 Until the bound, the line of an asked pod names each role the ask was written to, and when it answered.
 At the bound it keeps only the roles the ask reached and those that answered, and for each of them that did not answer it says that the bound passed first.
@@ -10862,9 +10863,9 @@ When the wait ends before the daemon answered the `POST`, the command says that 
 Run the command again: it starts the release, or reads the one the daemon started.
 A release that stopped short names why (`result.failure`), such as a list of the project's Sandboxes that it could not read, and still has a line for each claim of the project it was to stop.
 A pod deleted with work lost does not change the exit code.
-`--dry-run` reads the workspaces as the release would, a pod in which no role process runs through its launcher, and prints each Sandbox with the outcome a release would give it from the reads now (without the settle of replacement records, below), the roles it would ask (`a release would ask …`), and the claims it would stop, each line ending `(the next boot would start it)`, `operator (the next boot does not start it)` for a claim of a pod a release would leave, or `project_release (the next boot does not start it)` for a claim of an issue that left the workflow which the next boot would leave stopped, of a tree that lingers or waits in the line, or whose root has no record.
+`--dry-run` reads the workspaces as the release would, a pod in which no role process runs, or only the reviewer, through its launcher, and prints each Sandbox with the outcome a release would give it from the reads now (without the settle of replacement records, below), the roles it would ask (`a release would ask …`), and the claims it would stop, each line ending `(the next boot would start it)`, `operator (the next boot does not start it)` for a claim of a pod a release would leave, or `project_release (the next boot does not start it)` for a claim of an issue that left the workflow which the next boot would leave stopped, of a tree that lingers or waits in the line, or whose root has no record.
 It reads no record of a replacement (`pod_replacements`), so it does not show a pod that a release would leave over such a record (step 4).
-It names the roles a release would ask for each pod whose workspace holds unpushed commits, whose read was refused, that has a role in a turn, or that has a role reporting running background work, as step 3 reads them.
+It names the roles a release would ask for each pod whose workspace holds unpushed commits, whose shim refused the read, that has a role in a turn, or that has a role reporting running background work, as step 3 reads them.
 It asks, stops and saves nothing, and exits 0 when the daemon answers with a dry run.
 When `--wait` ends before the daemon answers, it exits 1 and says that a dry run records and starts nothing.
 A daemon process that already ran a release answers `--dry-run` with that release instead: the command says so, and prints that release and exits on it as on a release.

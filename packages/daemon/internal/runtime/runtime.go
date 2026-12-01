@@ -571,10 +571,11 @@ type IssueVolumeReader interface {
 // ProjectPods is what a project release needs of a runtime that runs the project's pods
 // (dispatch://INFRA-3583 R6): every Sandbox of the project as the runtime watches it and as the
 // API server lists it now, a read of an issue workspace's unpushed work through one role's shim,
-// the read of a pod in which no role process runs through the pod's launcher (PodWorkspaceReader),
-// and the deletes of the Sandboxes that are no issue's. The issue pods themselves go through
-// IssueSuspender. A runtime that runs no pod implements none of it, so the daemon on it refuses a
-// release, and the assertion is made where the release is built, as IssueSuspender's is.
+// the read through the pod's launcher (PodWorkspaceReader) of a pod in which no role process runs,
+// or only the reviewer's, whose shim reads its own clone of the issue, and the deletes of the
+// Sandboxes that are no issue's. The issue pods themselves go through IssueSuspender. A runtime
+// that runs no pod implements none of it, so the daemon on it refuses a release, and the assertion
+// is made where the release is built, as IssueSuspender's is.
 //
 // Both deletes here refuse a Sandbox written since the delete was decided, where the runtime's own
 // deletes keep it for the next orphan sweep: the release holds that sweep, and the sweep takes no
@@ -656,8 +657,9 @@ type WorkspaceWorkReader interface {
 // (R6 of #5285). The release of a pod no claim owns and the close of a left pod
 // with no live claim make it before they delete a disk, and an update round before a replacement
 // it makes by issue or at a launch, since no role's shim runs there to read
-// through. The project release reads so a pod no read through a role's shim reached before it
-// deletes the pod (internal/daemon's launcherRead, ProjectPods). A launch's own replacement reads
+// through. The project release reads so, before it deletes the pod, a pod no read through a role's
+// shim reached, where no role process runs or only the reviewer's does (internal/daemon's
+// launcherRead, ProjectPods). A launch's own replacement reads
 // through a launcher of the pod it names (internal/runtime/sandbox's launchTaken). The pod read
 // is the one the runtime holds for the issue now; a pod with no launcher
 // that says it reads a workspace, a pod the runtime cannot name, and a launcher that refuses are

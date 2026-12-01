@@ -250,125 +250,171 @@ func TestProjectReleaseReadCarriesTheIssuesSessionNamesAndWhetherItsPullRequestM
 // The reviewer works in a clone of its own (workspace.ReviewLocation), and its shim reads that
 // clone, which holds none of the other roles' working copy or local commits, so the release reads
 // no pod through it. LEGION-208's pod, where the tester runs beside the reviewer, whose token
-// sorts first, is read through the tester's shim, and LEGION-209's, where only the reviewer runs,
-// through its launcher, which reads the issue workspace: its line takes what the launcher found,
-// or that it read nothing. The reviewer still runs in LEGION-209's pod, so the release asks it
-// when the launcher counts a commit, and when the launcher refuses the read, as a refused read
-// through a shim asks a pod's roles. Each ask is answered at once, and each role's activity report
-// names nothing running, so nothing else holds a pod; the stop set holds no claim, so the release
-// deletes each pod after its last read. The dry run reads each pod once, as the release reads it,
-// with no second read of a launcher that refused, and names the roles the release asks.
+// sorts first, is read through the tester's shim alone; its shim refuses, so both its roles are
+// asked. LEGION-209's pod, where only the reviewer runs, is read through no shim: the release
+// reads it as a pod where no role process runs, through its launcher once, before its delete, and
+// the dry run once, and its line takes that read and its reason, a commit the launcher counted or
+// its refusal. Its reviewer is asked only while it is in a turn, in the dry run as in the release,
+// since no read found work or a refusal there. Each ask is answered at once, and each role's
+// activity report names nothing running, so only a turn holds a pod, until the bound; the stop set
+// holds no claim, so the release deletes each pod after its last read.
 func TestProjectReleaseReadsNoPodThroughTheReviewersShim(t *testing.T) {
 	t.Parallel()
+	refused := errors.New("read LEGION-209's workspace: no launcher of pod uid-209 that reads a workspace is connected")
 	for _, tc := range []struct {
 		name    string
-		work    *runtime.WorkspaceWork
+		answer  launcherAnswer
 		outcome api.ReleaseOutcome
+		reason  string
 		// commits is the count LEGION-209's line carries, -1 for none.
 		commits int
 	}{
-		{name: "the launcher counts a commit", outcome: api.ReleaseDeletedLost, commits: 1,
-			work: &runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{passedOverCommit}, Count: 1}},
-		{name: "the launcher refuses the read", outcome: api.ReleaseDeletedUnread, commits: -1},
+		{name: "the launcher counts a commit", outcome: api.ReleaseDeletedLost, reason: releaseLauncherRead, commits: 1,
+			answer: launcherAnswer{work: runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{passedOverCommit}, Count: 1}}},
+		{name: "the launcher refuses the read", outcome: api.ReleaseDeletedUnread, reason: releaseLauncherUnread + refused.Error(), commits: -1,
+			answer: launcherAnswer{err: refused}},
 	} {
-		for _, dryRun := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s, dry run %v", tc.name, dryRun), func(t *testing.T) {
-				t.Parallel()
-				sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-				// A ready claim with a process is a running role, and one whose report since its
-				// last turn names nothing running holds no pod.
-				reported := time.Now()
-				for _, c := range []struct {
-					issue   string
-					role    claim.Role
-					session string
-				}{
-					{"LEGION-208", claim.RoleTester, "ses_tester"},
-					{"LEGION-208", claim.RoleReviewer, "ses_reviewer"},
-					{"LEGION-209", claim.RoleReviewer, "ses_reviewer_209"},
-				} {
-					token := mustClaimToken(t, c.issue, c.role)
-					if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: c.issue,
-						Issue: c.issue, Role: c.role, Generation: 1, Session: c.session, State: supervise.StateReady,
-						Locator: workingPane(token), ActivityAt: reported}, ""); err != nil {
-						t.Fatal(err)
-					}
-				}
-				pods := &releasePods{sandboxes: []runtime.ProjectSandbox{
-					{Name: "legion-legion-legion-208", Kind: runtime.ProjectSandboxIssue, Issue: "LEGION-208", Tree: "LEGION-208", PodUID: "uid-208", ConfiguredImage: true},
-					{Name: "legion-legion-legion-209", Kind: runtime.ProjectSandboxIssue, Issue: "LEGION-209", Tree: "LEGION-209", PodUID: "uid-209", ConfiguredImage: true},
-				}, launcherWork: tc.work}
-				records := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1)}
-				// answered writes the release's asks as an outbox does, and has each asked role's
-				// session answer at once, as a role the ask reached answers it.
-				answered := func(r *projectReleaser) {
-					r.enqueue = func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error) {
-						for _, payload := range payloads {
-							ask, ok := payload.(record.UpdateAsk)
-							if !ok {
-								return false, fmt.Errorf("the release wrote %T, want only its asks", payload)
-							}
-							token, err := claim.NewToken("legion", issue, ask.Role)
-							if err != nil {
-								return false, err
-							}
-							m, ok := sup.Machine(token)
-							if !ok {
-								return false, fmt.Errorf("the release asked %s, which no machine supervises", token)
-							}
-							held := m.View()
-							if err := r.Answer(ctx, token, held.Session, held.Generation, passedOverHead); err != nil {
-								return false, err
-							}
+		for _, reviewer := range []supervise.ClaimState{supervise.StateReady, supervise.StateWorking} {
+			for _, dryRun := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, the reviewer %s, dry run %v", tc.name, reviewer, dryRun), func(t *testing.T) {
+					t.Parallel()
+					sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+					// A ready claim with a process is a running role, and one whose report since its
+					// last turn names nothing running holds no pod.
+					reported := time.Now()
+					for _, c := range []struct {
+						issue   string
+						role    claim.Role
+						session string
+						state   supervise.ClaimState
+					}{
+						{"LEGION-208", claim.RoleTester, "ses_tester", supervise.StateReady},
+						{"LEGION-208", claim.RoleReviewer, "ses_reviewer", supervise.StateReady},
+						{"LEGION-209", claim.RoleReviewer, "ses_reviewer_209", reviewer},
+					} {
+						token := mustClaimToken(t, c.issue, c.role)
+						if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: c.issue,
+							Issue: c.issue, Role: c.role, Generation: 1, Session: c.session, State: c.state,
+							Locator: workingPane(token), ActivityAt: reported}, ""); err != nil {
+							t.Fatal(err)
 						}
-						return true, nil
 					}
-				}
-				release := api.ProjectReleaseResponse{}
-				if dryRun {
-					ctx, cancel := context.WithCancel(context.Background())
-					t.Cleanup(cancel)
-					view, started, err := testReleaser(ctx, &projectRelease{}, records, sup, pods).Start(ctx, time.Second, true)
-					if err != nil || started || !view.DryRun {
-						t.Fatalf("the dry run answered %+v, started %v, %v; want a dry run", view, started, err)
+					pods := &releasePods{sandboxes: []runtime.ProjectSandbox{
+						{Name: "legion-legion-legion-208", Kind: runtime.ProjectSandboxIssue, Issue: "LEGION-208", Tree: "LEGION-208", PodUID: "uid-208", ConfiguredImage: true},
+						{Name: "legion-legion-legion-209", Kind: runtime.ProjectSandboxIssue, Issue: "LEGION-209", Tree: "LEGION-209", PodUID: "uid-209", ConfiguredImage: true},
+					}, launcherAnswers: []launcherAnswer{tc.answer}}
+					records := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1)}
+					// answered writes the release's asks as an outbox does, and has each asked role's
+					// session answer at once, as a role the ask reached answers it.
+					answered := func(r *projectReleaser) {
+						r.enqueue = func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error) {
+							for _, payload := range payloads {
+								ask, ok := payload.(record.UpdateAsk)
+								if !ok {
+									return false, fmt.Errorf("the release wrote %T, want only its asks", payload)
+								}
+								token, err := claim.NewToken("legion", issue, ask.Role)
+								if err != nil {
+									return false, err
+								}
+								m, ok := sup.Machine(token)
+								if !ok {
+									return false, fmt.Errorf("the release asked %s, which no machine supervises", token)
+								}
+								held := m.View()
+								if err := r.Answer(ctx, token, held.Session, held.Generation, passedOverHead); err != nil {
+									return false, err
+								}
+							}
+							return true, nil
+						}
 					}
-					release = view
-				} else {
-					release.Result = runRelease(t, records, sup, pods, answered)
-				}
+					release := api.ProjectReleaseResponse{}
+					if dryRun {
+						ctx, cancel := context.WithCancel(context.Background())
+						t.Cleanup(cancel)
+						view, started, err := testReleaser(ctx, &projectRelease{}, records, sup, pods).Start(ctx, time.Second, true)
+						if err != nil || started || !view.DryRun {
+							t.Fatalf("the dry run answered %+v, started %v, %v; want a dry run", view, started, err)
+						}
+						release = view
+					} else {
+						release.Result = runRelease(t, records, sup, pods, answered)
+					}
 
-				pods.mu.Lock()
-				reads, roles, launcherReads := slices.Clone(pods.reads), slices.Clone(pods.readRoles), slices.Clone(pods.launcherReads)
-				pods.mu.Unlock()
-				if len(reads) == 0 || slices.ContainsFunc(reads, func(read runtime.UnpushedRead) bool { return read.Issue != "LEGION-208" }) ||
-					slices.ContainsFunc(roles, func(role claim.Role) bool { return role != claim.RoleTester }) {
-					t.Errorf("the release read the shims of %+v through %v, want LEGION-208's through its tester alone: the reviewer's shim reads its own clone",
-						reads, roles)
-				}
-				if len(launcherReads) == 0 || slices.ContainsFunc(launcherReads, func(issue string) bool { return issue != "LEGION-209" }) {
-					t.Errorf("the release read the launchers of %v, want LEGION-209's alone: only the reviewer runs there", launcherReads)
-				}
-				if dryRun && (len(reads) != 1 || len(launcherReads) != 1) {
-					t.Errorf("the dry run read %d shims and %d launchers, want each pod read once", len(reads), len(launcherReads))
-				}
-				if line := releaseLine(t, release, "legion-legion-legion-208"); line.Outcome != api.ReleaseDeletedReadRefused ||
-					line.Refusal != "the test's pods read no workspace" {
-					t.Errorf("LEGION-208's line is %s, want the refusal of the tester's shim", lineJSON(line))
-				}
-				line := releaseLine(t, release, "legion-legion-legion-209")
-				switch {
-				case line.Outcome != tc.outcome || line.Refusal != "":
-					t.Errorf("LEGION-209's line is %s, want %s with no refusal", lineJSON(line), tc.outcome)
-				case tc.commits < 0 && line.Commits != nil:
-					t.Errorf("LEGION-209's line is %s, want no count: its launcher read nothing", lineJSON(line))
-				case tc.commits >= 0 && (line.Commits == nil || *line.Commits != tc.commits):
-					t.Errorf("LEGION-209's line is %s, want the launcher's count %d", lineJSON(line), tc.commits)
-				}
-				if asked := askedRoles(line); !slices.Equal(asked, []claim.Role{claim.RoleReviewer}) || (!dryRun && line.Asked[0].AnsweredAt == nil) {
-					t.Errorf("LEGION-209's line is %s, want its reviewer asked, and in the release answered: it runs there", lineJSON(line))
-				}
-			})
+					pods.mu.Lock()
+					reads, roles, launcherReads := slices.Clone(pods.reads), slices.Clone(pods.readRoles), slices.Clone(pods.launcherReads)
+					pods.mu.Unlock()
+					if len(reads) == 0 || slices.ContainsFunc(reads, func(read runtime.UnpushedRead) bool { return read.Issue != "LEGION-208" }) ||
+						slices.ContainsFunc(roles, func(role claim.Role) bool { return role != claim.RoleTester }) || (dryRun && len(reads) != 1) {
+						t.Errorf("the release read the shims of %+v through %v, want LEGION-208's through its tester alone, once in a dry run: the reviewer's shim reads its own clone",
+							reads, roles)
+					}
+					if !slices.Equal(launcherReads, []string{"LEGION-209"}) {
+						t.Errorf("the release read the launchers of %v, want LEGION-209's once: only the reviewer runs there, and its launcher reads it before its delete",
+							launcherReads)
+					}
+					if line := releaseLine(t, release, "legion-legion-legion-208"); line.Outcome != api.ReleaseDeletedReadRefused ||
+						line.Refusal != "the test's pods read no workspace" || !slices.Equal(askedRoles(line), []claim.Role{claim.RoleReviewer, claim.RoleTester}) {
+						t.Errorf("LEGION-208's line is %s, want the refusal of the tester's shim, and its reviewer and tester asked", lineJSON(line))
+					}
+					line := releaseLine(t, release, "legion-legion-legion-209")
+					switch {
+					case line.Outcome != tc.outcome || line.Reason != tc.reason || line.Refusal != "":
+						t.Errorf("LEGION-209's line is %s, want %s with the reason %q and no refusal", lineJSON(line), tc.outcome, tc.reason)
+					case tc.commits < 0 && line.Commits != nil:
+						t.Errorf("LEGION-209's line is %s, want no count: its launcher read nothing", lineJSON(line))
+					case tc.commits >= 0 && (line.Commits == nil || *line.Commits != tc.commits):
+						t.Errorf("LEGION-209's line is %s, want the launcher's count %d", lineJSON(line), tc.commits)
+					}
+					asked := askedRoles(line)
+					switch {
+					case reviewer != supervise.StateWorking && len(asked) != 0:
+						t.Errorf("LEGION-209's line is %s, want nobody asked: its idle reviewer pushes nothing and no read found work there", lineJSON(line))
+					case reviewer == supervise.StateWorking && (!slices.Equal(asked, []claim.Role{claim.RoleReviewer}) || (!dryRun && line.Asked[0].AnsweredAt == nil)):
+						t.Errorf("LEGION-209's line is %s, want its reviewer asked, and in the release answered: it is in a turn", lineJSON(line))
+					}
+				})
+			}
 		}
+	}
+}
+
+// A pod where only the reviewer runs is read through its launcher once, before its delete, as a pod
+// where no role process runs. A release that read such a pod through its launcher at every read
+// asked the pod on the first read's count, and its last read, refused, left the line keeping that
+// count with the reason that no role process ran at the last read, though the reviewer did, after
+// two launcher reads. Here the launcher answers its first read with a commit and every later one
+// with a refusal: the idle reviewer is asked nothing, the one launcher read counts the commit, and
+// the line takes that read and its reason.
+func TestProjectReleaseReadsAPodWhereOnlyTheReviewerRunsThroughItsLauncherOnce(t *testing.T) {
+	t.Parallel()
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	token := mustClaimToken(t, "LEGION-209", claim.RoleReviewer)
+	if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209",
+		Issue: "LEGION-209", Role: claim.RoleReviewer, Generation: 1, Session: "ses_reviewer", State: supervise.StateReady,
+		Locator: workingPane(token), ActivityAt: time.Now()}, ""); err != nil {
+		t.Fatal(err)
+	}
+	pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: "legion-legion-legion-209", Kind: runtime.ProjectSandboxIssue,
+		Issue: "LEGION-209", Tree: "LEGION-209", PodUID: "uid-209", ConfiguredImage: true}},
+		launcherAnswers: []launcherAnswer{
+			{work: runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{passedOverCommit}, Count: 1}},
+			{err: errors.New("read LEGION-209's workspace: no launcher of pod uid-209 that reads a workspace is connected")},
+		}}
+	records := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1)}
+	line := releaseLine(t, api.ProjectReleaseResponse{Result: runRelease(t, records, sup, pods)}, "legion-legion-legion-209")
+	pods.mu.Lock()
+	launcherReads := slices.Clone(pods.launcherReads)
+	pods.mu.Unlock()
+	if !slices.Equal(launcherReads, []string{"LEGION-209"}) {
+		t.Errorf("the release read the pod's launcher %d times (%v), want once, before its delete", len(launcherReads), launcherReads)
+	}
+	if line.Reason == releaseNoRoleAtLastRead {
+		t.Errorf("the pod's line is %s, whose reason says no role process ran at the last read, though its reviewer did", lineJSON(line))
+	}
+	if line.Outcome != api.ReleaseDeletedLost || line.Reason != releaseLauncherRead || line.Commits == nil || *line.Commits != 1 || len(line.Asked) != 0 {
+		t.Errorf("the pod's line is %s, want deleted_lost with the commit its launcher counted, that read as its reason, and nobody asked", lineJSON(line))
 	}
 }
 

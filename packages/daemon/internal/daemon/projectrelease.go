@@ -89,8 +89,9 @@ const releaseAskAtBound = "the ask to its running roles was written only at the 
 const releaseAskUnreached = "the ask reached no session of its running roles by the bound"
 
 // releaseNoRoleAtLastRead is the reason a pod's line gives when an earlier read reached a role
-// process of it and the last read before its delete found none (writeDeleted).
-const releaseNoRoleAtLastRead = "no role process ran at the last read"
+// process of it that works in the issue workspace and the last read before its delete found none,
+// where no role process ran or only the reviewer's did (writeDeleted).
+const releaseNoRoleAtLastRead = "no role process that works in the issue workspace ran at the last read"
 
 // releaseLauncherRead is the reason a pod's line gives when no read through a role's shim reached
 // a role process of it that works in the issue workspace, which the reviewer's does not (read),
@@ -174,16 +175,18 @@ func (s releasingStore) PullRequestMerged(ctx context.Context, issue string) (bo
 // of seconds while that list fails, and classifies each issue pod from its claims: left, when a
 // claim of it is suspended by an operator; read through its launcher, when no role process runs
 // there; read through a role otherwise. Each pod is then taken on a goroutine of its own: a pod
-// read through a role has its workspace read through one running role's shim, and each running role
-// of a pod whose workspace holds unpushed work, whose shim refused the read, that has a role in a
-// turn, or that has a role whose activity report names running background work or that has sent no
-// report since its last turn started (background) is asked; an ask that cannot be written is
-// written again until the bound, and a pod whose ask could still not be written then, or was
-// written only at the bound, is left. Each asked pod waits until each asked role answered and no
-// role of it is in a turn or holds by its report, or the bound; a role counts as asked only once
-// the ask reached a session of it, and a pod whose ask reached none of its roles by the bound is
-// left too. Then its last read, its stop and its delete (stopAndDelete). A pod no read through a
-// role's shim reached is read through its launcher before its delete (launcherRead), and the delete
+// read through a role has its workspace read through the shim of one running role other than the
+// reviewer, whose shim reads its own clone of the issue, or through no shim where only the
+// reviewer runs, and each running role of a pod whose workspace holds unpushed work, whose shim
+// refused the read, that has a role in a turn, or that has a role whose activity report names
+// running background work or that has sent no report since its last turn started (background) is
+// asked; an ask that cannot be written is written again until the bound, and a pod whose ask
+// could still not be written then, or was written only at the bound, is left. Each asked pod waits
+// until each asked role answered and no role of it is in a turn or holds by its report, or the
+// bound; a role counts as asked only once the ask reached a session of it, and a pod whose ask
+// reached none of its roles by the bound is left too. Then its last read, its stop and its delete
+// (stopAndDelete). A pod no read through a role's shim reached, where no role process ran or only
+// the reviewer did, is read through its launcher before its delete (launcherRead), and the delete
 // settles the standing records of the replacements of the pod first (settleReplacements). Once
 // every issue pod ended, the project's Sandboxes are listed again from the API server, tried as the
 // first list is, and each one the first list did not hold is taken as the first list's are
@@ -330,12 +333,13 @@ type releasePod struct {
 }
 
 // releaseRead is one read of a pod's workspace: whether it was made, what it found, and why it was
-// not. A read through one running role's shim (read) is made where a role process was there to
-// read it, and its refusal is then the shim's, or the daemon's where it could not ask the shim. A
-// read through the pod's launcher (launcherRead, launcher set) is made of a pod no read through a
-// role's shim reached; it counts the commits under a working copy or a local bookmark
-// (workspace.WorkRevset), a narrower set than the shim counts (internal/shim's unpushedRevset), and
-// its refusal is why it was not made, with read false.
+// not. A read through one running role's shim (read) is made where a role process other than the
+// reviewer was there to read it, and its refusal is then the shim's, or the daemon's where it could
+// not ask the shim. A read through the pod's launcher (launcherRead, launcher set) is made of a pod
+// no read through a role's shim reached, where no role process ran or only the reviewer did; it
+// counts the commits under a working copy or a local bookmark (workspace.WorkRevset), a narrower
+// set than the shim counts (internal/shim's unpushedRevset), and its refusal is why it was not
+// made, with read false.
 type releaseRead struct {
 	read     bool
 	launcher bool
@@ -732,7 +736,9 @@ func (r *projectReleaser) listSandboxes(run *releaseRun, sandboxes []runtime.Pro
 // suspension that holds is over one of them, the operator's or the project's controller's
 // (heldBy), with the roles and their holder named; read through its launcher (launcherRead) when
 // no role process of it has said it is ready — none ever started, every claim failed, retired or
-// suspended, or its role is starting again — and read through a role otherwise.
+// suspended, or its role is starting again — and read through a role otherwise. A pod where only
+// the reviewer runs is classed so too, since its reviewer runs and is asked as any running role
+// is (asks); no shim reads it, so its launcher reads it before its delete (read, stopAndDelete).
 func classifyReleasePod(claims []supervise.ClaimView) (podClass, string) {
 	if why := heldBy(claims); why != "" {
 		return releaseLeaves, why
@@ -771,7 +777,7 @@ func heldBy(claims []supervise.ClaimView) string {
 }
 
 // runningClaims is every claim of claims whose role process runs and has said it is ready, the
-// roles a release reads through and asks.
+// roles a release asks, and reads through all but the reviewer.
 func runningClaims(claims []supervise.ClaimView) []supervise.ClaimView {
 	var running []supervise.ClaimView
 	for _, c := range claims {

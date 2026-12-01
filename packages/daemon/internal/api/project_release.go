@@ -114,8 +114,9 @@ const (
 	// whose narrower count the reason names.
 	ReleaseDeletedLost ReleaseOutcome = "deleted_lost"
 	// ReleaseDeletedReadRefused: deleted with its workspace unread at the end: its shim refused
-	// the last read, or no role process ran at the last read while an earlier read reached one.
-	// The line then keeps that earlier read's count or refusal, and its reason says so.
+	// the last read, or no role process that works in the issue workspace ran at the last read
+	// while an earlier read reached one. The line then keeps that earlier read's count or
+	// refusal, and its reason says so.
 	ReleaseDeletedReadRefused ReleaseOutcome = "deleted_read_refused"
 	// ReleaseDeleted: a controller's, a cache's or a probe's Sandbox deleted.
 	ReleaseDeleted ReleaseOutcome = "deleted"
@@ -139,17 +140,18 @@ var releaseDeletedOutcomes = []ReleaseOutcome{ReleaseDeletedClean, ReleaseDelete
 // probe or unknown), its issue for an issue pod, and its outcome. A line of work lost carries the
 // count of unpushed commits and whether the working copy held a change at the last read; one of a
 // workspace unread, the shim's refusal. A deleted_read_refused line whose last read found no role
-// process keeps the count, the flag or the refusal of the latest read that reached one instead. A
-// left line gives its reason — such as an ask to its roles that could not be written by the bound,
-// so no role of it was asked — and a deleted_read_refused line whose last read found no role
-// process says that as its reason. The line of a pod no role process ran in at any read gives as
-// its reason that its launcher read the workspace, counting only the commits under a working copy
-// or a local bookmark, which is fewer than a role's shim counts, or that the launcher did not read
-// it and why; several reasons are joined by "; ". OtherImage marks an issue pod whose pod runs an
-// image other than the daemon's own. Asked is, until the bound, each role the release's ask was
-// written to, and from the bound only those of them the ask reached a session of before the bound
-// or that answered; on a dry run it is each role a release would ask. Each carries when it answered
-// or whether the bound passed first.
+// process that works in the issue workspace keeps the count, the flag or the refusal of the latest
+// read that reached one instead. A left line gives its reason — such as an ask to its roles that
+// could not be written by the bound, so no role of it was asked — and a deleted_read_refused line
+// whose last read found no such role process says that as its reason. The line of a pod no role
+// process that works in the issue workspace ran in at any read gives as its reason that its
+// launcher read the workspace, counting only the commits under a working copy or a local bookmark,
+// which is fewer than a role's shim counts, or that the launcher did not read it and why; several
+// reasons are joined by "; ". OtherImage marks an issue pod whose pod runs an image other than the
+// daemon's own. Asked is, until the bound, each role the release's ask was written to, and from the
+// bound only those of them the ask reached a session of before the bound or that answered; on a
+// dry run it is each role a release would ask. Each carries when it answered or whether the bound
+// passed first.
 type ReleasedSandbox struct {
 	Name               string                     `json:"name"`
 	Kind               runtime.ProjectSandboxKind `json:"kind"`
