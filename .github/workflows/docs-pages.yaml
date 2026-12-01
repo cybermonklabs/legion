@@ -211,7 +211,7 @@ on:
       - 'packages/envoy/internal/ctxlock/**'
       - 'packages/envoy/internal/dispatch/access/**'
       - 'packages/envoy/internal/dispatch/accesslog/*'
-      - 'packages/envoy/internal/dispatch/admission/*'
+      - 'packages/envoy/internal/dispatch/admission/**'
       - 'packages/envoy/internal/dispatch/agentstream/**'
       - 'packages/envoy/internal/dispatch/api/*'
       - 'packages/envoy/internal/dispatch/api/apicode/**'

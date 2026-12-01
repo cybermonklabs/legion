@@ -60,7 +60,7 @@ Only with neither, a first boot or a reset log, does it read the whole log, whic
 GET /auth/whoami's event_head, which a page resumes its first feed from, comes from the same marks or those horizons and waits on nothing, except on a process with no mark counting and no horizon proven or persisted, which waits up to 2 s and then answers 503 EVENT_HEAD_UNAVAILABLE rather than an event_head of 0, and the page asks again while it does.
 After the event log is reset, the relay forgets the horizon the old log proved and ends the generation with every subscription on it;
 a cold stream that finds the relay still on the old log's cursor opens once that reset has run, replayed from the newest id below which the new log has no gap.
-Every read a generation makes goes through the live pool (`store.Pool.Live`, whose four connections it shares with the delivery hub): its first cursor's reads of the log, its pages and its checks against a reset (`firstRelayCursor`, `eventStreamRelay.page`, `resetCursor`), so a commit reaches the open streams while the requests hold every connection of theirs.
+Every read a generation makes goes through the live pool (`store.Pool.Live`), whose four connections (`store`'s `livePoolSize`) it shares with the delivery hub: its first cursor's reads of the log, its pages and its checks against a reset (`firstRelayCursor`, `eventStreamRelay.page`, `resetCursor`), so a commit reaches the open streams while the requests hold every connection of theirs.
 An events subscription's own replay and its subscription check read the request pool (`replayThrough`, `eventSubscriptionCheck`).
 Package `events` holds the check that tells a reset log from a quiet one, for each reader of the log by a global id cursor.
 `events.EventCursorCheck` reads, in one statement, the newest event's id and the `created_at` of the event at the reader's cursor.
@@ -69,7 +69,7 @@ Three callers use it, each with its own cursor:
 the event stream relay (`resetCursor` in `api/event_stream_relay.go`, both functions), an events subscription (`api/live_events.go`, `EventLogWasReset` over its own `eventSubscriptionCheck`, which reads the same two values beside its replay count), and the keyword fill (`textversions`, both functions, in each batch's transaction).
 The delivery hub is ready and takes delivery changes while the horizon is held, because its relay subscription is taken on a goroutine of its own, and it acts on events once that subscription stands.
 Each observation uses one transaction id; concurrent callers share one, and an idle process takes none.
-The server observes through a two-connection pool of its own (`store.Pool.Horizon`), so the horizon does not wait behind requests for a connection of the request pool; a process whose horizon pool cannot open observes through the request pool until it restarts, and logs that once.
+The server observes through a two-connection pool of its own (`store.Pool.Horizon`, `store`'s `horizonPoolSize`), so the horizon does not wait behind requests for a connection of the request pool; a process whose horizon pool cannot open observes through the request pool until it restarts, and logs that once.
 A failed observation is logged, and a reader waiting on the horizon gets the error back once every observation has failed for ten seconds, so a horizon that cannot be read never stalls a reader silently.
 Observations and every read capped at the horizon run on the primary.
 

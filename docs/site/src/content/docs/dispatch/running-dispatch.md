@@ -750,18 +750,19 @@ limit of 100. Check the database's connection limit before you start the second 
 sized for one server, with whatever else uses that database counted in, is the thing that runs
 out.
 
-The server keeps these connections in separate pools. A page's and an agent's requests use the 48
+The server keeps these connections in separate pools. A page's and an agent's requests use the
 request connections. Most of the server's own loops, the steps at start that no request waits on,
-and the work a request leaves running after it has answered use the 6 background ones, so that
-work never makes a request wait for a connection, and a burst of requests never holds it up. The
-live updates that open pages get are read through the 4 live ones. The server still settles
-documents with request connections, so it opens none of the 4 set aside for that yet. Two of the
-32 for the work run once across the servers are spare, so a connection held a moment longer than
-its work does not hold up the next. Each pool's connections give Postgres the pool's name in
+and the work a request leaves running after it has answered use the background ones, so that work
+never makes a request wait for a connection, and a burst of requests never holds it up. The live
+updates that open pages get are read through the live ones. The server still settles documents
+with request connections, so it opens none of those set aside for settling yet. Two of those for
+the work run once across the servers are spare, so a connection held a moment longer than its work
+does not hold up the next. Each pool's connections give Postgres the pool's name in
 `application_name`, such as `dispatch-requests` or `dispatch-background`, so `pg_stat_activity`
-shows what each pool holds. Nothing limits a wait yet: work that finds every connection of its
-pool in use waits until one is free, and a request waits for a lock or for its commit for as long
-as its client waits.
+shows what each pool holds. Nothing limits a wait for a connection yet: work that finds every
+connection of its pool in use waits until one is free. No pool limits a request's wait for a lock
+or for its commit either: such a wait ends at a time limit only where the statement carries one
+of its own, as a search's reads do, and otherwise lasts for as long as its client waits.
 
 What a reader sees while two servers are serving:
 

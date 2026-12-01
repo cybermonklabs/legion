@@ -1,12 +1,13 @@
 kind: Changed
 body: |-
-  The `/api/v2` OpenAPI document (`schemas/dispatch-openapi-v2.json`) and the types generated from
-  it list two more refusal codes for each operation whose codes they list: `DATABASE_BUSY` (503,
-  with `Retry-After: 1`: the database could not serve the request, and nothing it asked for was
-  committed, so a client may send it again), and, for each operation of a method other than GET
-  and HEAD, `COMMIT_OUTCOME_UNKNOWN` (500, no `Retry-After`: the write's COMMIT was sent and never
-  answered, so a client reads what it wrote before it sends the write again). No field is added,
-  removed or retyped.
+  The `/api/v2` OpenAPI document (`schemas/dispatch-openapi-v2.json`) lists two more refusal codes,
+  in its list of every code (`components.x-refusal-codes`) and in the `x-refusal-codes` of each
+  operation whose codes it lists: `DATABASE_BUSY` (503, with `Retry-After: 1`: the database could
+  not serve the request, and nothing it asked for was committed, so a client may send it again),
+  and, for each operation of a method other than GET and HEAD, `COMMIT_OUTCOME_UNKNOWN` (500, no
+  `Retry-After`: the write's COMMIT was sent and never answered, so a client reads what it wrote
+  before it sends the write again). The types generated from the document carry no refusal codes
+  and do not change, and no field is added, removed or retyped.
 time: 2026-12-01T10:59:45Z
 custom:
     Issue: INFRA-6216
