@@ -1,12 +1,15 @@
 package paneuser
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -42,6 +45,16 @@ func applyNoFollow(path string, group int, mode fs.FileMode) error {
 		return err
 	}
 	defer closeWalked(parent)
+	return applyUnder(parent, name, path, group, mode)
+}
+
+// applyUnder is applyNoFollow's two changes, made through a descriptor of name opened under
+// parent, the directory the walk opened, path being name as the refusals print it. It is apart
+// from the walk for the boot's maker of a directory under a directory the pane user writes
+// (makeDirNoFollow), which has that descriptor open already and must not resolve the path a
+// second time: it makes the directory under the descriptor and gives it its group and mode here,
+// so nothing a pane put at the name in between is opened.
+func applyUnder(parent int, name, path string, group int, mode fs.FileMode) error {
 	fd, err := rolefile.Openat(parent, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
 	switch {
 	case errors.Is(err, unix.ELOOP):
@@ -186,6 +199,134 @@ func renameNoFollow(parent int, temporary, name, shown, path string) error {
 		return &os.LinkError{Op: "rename", Old: shown, New: path, Err: err}
 	}
 	return nil
+}
+
+// makeDirNoFollow makes path, one directory of the state directory's layout that stands inside a
+// directory the pane user writes, and gives it group and mode through a descriptor of the
+// directory itself. It is the boot's maker of `panes/credentials` and `repos/github.com`
+// (PrepareStateDir): those stand in directories that are 02770 of the pane user's group with no
+// sticky bit (Modes.SharedDir), so that user may rename away the name the daemon made and put an
+// entry of its own there.
+//
+// What stands at the name is read under the open parent with no symlink followed. A directory
+// owner owns is the daemon's own from an earlier boot and stays where it is, taking its group and
+// its mode. Anything else — a symlink, a file, a directory of another owner — is a pane's own and
+// is renamed aside in the same directory (renameAsideNoFollow), after which the daemon's own
+// directory is made under the same descriptor; the path it was renamed to and what it was are
+// answered for the boot's one log line, and are empty where nothing was renamed. A pane cannot
+// stop a boot this way, and nothing it left is deleted, read or written through: a rename moves
+// the entry itself, so a symlink keeps pointing where it did, with the mode, the group and the
+// contents of what it names untouched (dispatch://INFRA-3930 R4).
+//
+// Nothing resolves the path a second time: the stat, the rename, the mkdir and the two changes
+// all act on a name under the descriptor the walk opened. A pane that swaps the name between any
+// two of them wins nothing — the rename moves whatever is there, and a mkdir that meets a name
+// again answers EEXIST, which is the boot's error, rather than take a name the daemon did not
+// make.
+func makeDirNoFollow(path string, owner, group int, mode fs.FileMode) (aside, stood string, err error) {
+	parent, name, err := openParentNoFollow(path)
+	if err != nil {
+		return "", "", err
+	}
+	defer closeWalked(parent)
+	var stat unix.Stat_t
+	switch statErr := unix.Fstatat(parent, name, &stat, unix.AT_SYMLINK_NOFOLLOW); {
+	case statErr == nil && stat.Mode&unix.S_IFMT == unix.S_IFDIR && int(stat.Uid) == owner:
+		return "", "", applyUnder(parent, name, path, group, mode)
+	case statErr == nil:
+		stood = kindStanding(stat)
+		if aside, err = renameAsideNoFollow(parent, name, path); err != nil {
+			return "", "", err
+		}
+	case !errors.Is(statErr, unix.ENOENT):
+		return "", "", &fs.PathError{Op: "stat", Path: path, Err: statErr}
+	}
+	if err := unix.Mkdirat(parent, name, 0o700); err != nil {
+		return "", "", &fs.PathError{Op: "mkdir", Path: path, Err: err}
+	}
+	if err := applyUnder(parent, name, path, group, mode); err != nil {
+		return "", "", err
+	}
+	return aside, stood, nil
+}
+
+// renameAsideNoFollow renames name, under the directory descriptor parent, to
+// `<name>.pane-<UTC time>` in that same directory, and answers the path it now stands at, path
+// being name as the boot prints it. The entry itself moves: a symlink still points where it did
+// and a directory still holds what it held, so an operator reading the boot's log finds what a
+// pane left exactly as it left it.
+//
+// The name is taken only where it is free (renameNoReplace). The pane user writes this directory
+// and could put an entry of its own at the aside name, and a pane must not be able to stop a
+// boot, so a taken name is tried again with a counter and the last attempt ends in the random
+// text crypto/rand makes, which no pane can have made first — the way a replacement names its
+// own temporary file (temporaryName).
+func renameAsideNoFollow(parent int, name, path string) (string, error) {
+	stamp := time.Now().UTC().Format("20060102T150405Z")
+	for attempt := 1; ; attempt++ {
+		aside := name + ".pane-" + stamp
+		switch {
+		case attempt > asideNamesCounted:
+			aside += "." + rand.Text()
+		case attempt > 1:
+			aside += "." + strconv.Itoa(attempt)
+		}
+		shown := filepath.Join(filepath.Dir(path), aside)
+		err := renameNoReplace(parent, name, aside)
+		if errors.Is(err, unix.EEXIST) && attempt <= asideNamesCounted {
+			continue
+		}
+		if err != nil {
+			return "", &os.LinkError{Op: "rename", Old: path, New: shown, Err: err}
+		}
+		return shown, nil
+	}
+}
+
+// asideNamesCounted is how many `<name>.pane-<UTC time>` names a rename aside tries before it
+// takes one that ends in random text: the stamp alone, then the stamp and a counter. A second
+// name is needed only where two entries were renamed aside at the same name within one second,
+// which is a pane making them, so the count is small and the random name ends it.
+const asideNamesCounted = 8
+
+// renameUnlessThere renames from to to, both under the directory descriptor parent, where
+// nothing stands at to, and answers EEXIST where something does, as RENAME_NOREPLACE answers it:
+// it is renameNoReplace on a kernel that has no such flag, the stat following no link.
+//
+// The window between the stat and the rename is a pane user's to win, and what it wins is an
+// entry of its own at the aside name replaced by another of its own. Nothing of the daemon's
+// stands at that name — the daemon makes it here and nowhere else — and the boot goes on either
+// way.
+func renameUnlessThere(parent int, from, to string) error {
+	var stat unix.Stat_t
+	switch err := unix.Fstatat(parent, to, &stat, unix.AT_SYMLINK_NOFOLLOW); {
+	case err == nil:
+		return unix.EEXIST
+	case !errors.Is(err, unix.ENOENT):
+		return err
+	}
+	return unix.Renameat(parent, from, parent, to)
+}
+
+// kindStanding names what a pane left at a name, in the words rolefile.Kind prints, for the
+// boot's one log line; a directory is named with the uid that owns it, which is what makes it
+// another owner's and not the daemon's.
+func kindStanding(stat unix.Stat_t) string {
+	switch stat.Mode & unix.S_IFMT {
+	case unix.S_IFDIR:
+		return fmt.Sprintf("%s of uid %d", rolefile.Kind(fs.ModeDir), stat.Uid)
+	case unix.S_IFLNK:
+		return rolefile.Kind(fs.ModeSymlink)
+	case unix.S_IFREG:
+		return rolefile.Kind(0)
+	case unix.S_IFIFO:
+		return rolefile.Kind(fs.ModeNamedPipe)
+	case unix.S_IFSOCK:
+		return rolefile.Kind(fs.ModeSocket)
+	case unix.S_IFCHR, unix.S_IFBLK:
+		return rolefile.Kind(fs.ModeDevice)
+	}
+	return rolefile.Kind(fs.ModeIrregular)
 }
 
 // openParentNoFollow opens the directory above path, one element at a time from the filesystem

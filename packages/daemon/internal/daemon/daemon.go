@@ -1725,7 +1725,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	}
 	warnWhatEveryPaneReaches(cfg, reads, log)
 	paneModes := paneuser.ModesFor(reads.tmux.paneUser)
-	if err := paneuser.PrepareStateDir(cfg.StateDir, paneModes); err != nil {
+	if err := paneuser.PrepareStateDir(cfg.StateDir, paneModes, log); err != nil {
 		return plan{}, fmt.Errorf("create state directory %s: %w", cfg.StateDir, err)
 	}
 	composer, err := prompts.New(cfg.StateDir)
@@ -2161,12 +2161,22 @@ func sharedClones(stateDir string) ([]workspace.Workspace, error) {
 // what is below it is the operator's `chown -R` to change while the daemon is stopped. A walk of
 // every clone at each boot would cost a whole-tree walk of the volume, and one stopped partway
 // would leave a tree half of each user's.
+//
+// The command names what lies below `repos/github.com`, `workspaces` and `reviews` and never one
+// of those three itself. Each is a row of the state directory's own table, which the daemon
+// makes and gives its mode and its group at every boot (paneuser.PrepareStateDir): a row handed
+// to the pane user takes neither from a daemon that no longer owns it — fchown and fchmod answer
+// EPERM — and a `repos/github.com` of that user's is an entry the next boot renames aside,
+// stranding every clone under it. One level below each row is where the helper's own directories
+// start: the owner of a shared clone (workspace.CloneRoot), of an issue's workspace
+// (workspace.Location) and of a reviewer's own clone (workspace.ReviewLocation).
 func refuseWhatThePaneUserDoesNotOwn(stateDir string, account paneuser.Account) error {
 	if account == (paneuser.Account{}) {
 		return nil
 	}
 	clones, workspaces := workspace.CloneRoot(stateDir), filepath.Join(stateDir, "workspaces")
 	reviews := workspace.ReviewRoot(stateDir)
+	below := func(row string) string { return filepath.Join(row, "*") }
 	for _, found := range []struct {
 		what  string
 		paths string
@@ -2189,7 +2199,7 @@ func refuseWhatThePaneUserDoesNotOwn(stateDir string, account paneuser.Account) 
 				continue
 			}
 			return fmt.Errorf("runtime.tmux.pane_user is %s (uid %d), and the %s %s belongs to uid %d: under a pane user every clone, workspace and review clone on this host is that user's, made and written by its own helper, and this daemon writes none of them. Stop the daemon and run, as root, `chown -R %s: %s %s %s`, then start it again (docs/deployment.md). This daemon re-owns nothing itself: a walk of every clone at each boot costs a walk of the whole volume, and one stopped partway leaves a tree half of each user's",
-				account.Name, account.UID, found.what, path, stat.Uid, account.Name, clones, workspaces, reviews)
+				account.Name, account.UID, found.what, path, stat.Uid, account.Name, below(clones), below(workspaces), below(reviews))
 		}
 	}
 	return nil

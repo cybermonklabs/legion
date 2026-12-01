@@ -73,7 +73,7 @@ func TestABootRefusesAWorkspaceTheDaemonOwnsUnderAPaneUser(t *testing.T) {
 			for _, want := range []string{
 				"runtime.tmux.pane_user is legion-pane",
 				tc.names(located, review),
-				"chown -R legion-pane: " + workspace.CloneRoot(cfg.StateDir) + " " + filepath.Join(cfg.StateDir, "workspaces") + " " + workspace.ReviewRoot(cfg.StateDir),
+				"chown -R legion-pane: " + filepath.Join(workspace.CloneRoot(cfg.StateDir), "*") + " " + filepath.Join(cfg.StateDir, "workspaces", "*") + " " + filepath.Join(workspace.ReviewRoot(cfg.StateDir), "*"),
 			} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("the refusal is %q, and it does not name %q", err, want)
@@ -97,6 +97,66 @@ func TestABootRefusesAWorkspaceTheDaemonOwnsUnderAPaneUser(t *testing.T) {
 				t.Errorf("a boot with no pane user refused the daemon's own clones: %v", err)
 			}
 		})
+	}
+}
+
+// A boot after the remedy takes the volume as it stands. The `chown -R` the refusal names hands
+// the pane user what lies below the rows of the state directory's own table — the clones under
+// `repos/github.com`, the issue workspaces, the reviewers' own clones — and never a row itself:
+// a row is the daemon's own directory, which it makes and gives its mode and its group at every
+// boot (paneuser.PrepareStateDir), and one handed to the pane user could take neither from a
+// daemon that no longer owns it and would be renamed aside by the next boot as an entry a pane
+// left, stranding every clone below it. So after the remedy the ownership refusal passes, every
+// row keeps its name, and the tree the helper owns below it is untouched.
+//
+// This pod has one user, so the pane user that owns what lies below the rows is stood in by an
+// account whose uid is this process's own, which owns what this test made; the rows the boot
+// makes are this process's as well, which is the daemon's own user.
+func TestABootAfterTheRemedyKeepsEveryRowAndTheTreeBelowIt(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig(t)
+	repo := ghrepo.MustParse("acme/widgets")
+	located, err := workspace.Location(cfg.StateDir, repo, "WIDGETS-7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	review, err := workspace.ReviewLocation(cfg.StateDir, repo, "WIDGETS-7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	below := []string{filepath.Join(located.Clone, ".git"), located.Dir, filepath.Join(review, ".jj")}
+	for _, dir := range below {
+		makeDir(t, dir)
+	}
+
+	account := paneuser.Account{Name: "legion-pane", UID: os.Getuid(), GID: os.Getgid(), Home: "/var/lib/legion-pane"}
+	o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
+	o.paneAccount = account
+	if _, err := prepare(cfg, quietLogger(), o); err != nil {
+		t.Fatalf("the boot after the remedy, which left every row the daemon's own: %v", err)
+	}
+
+	for _, row := range []string{
+		workspace.CloneRoot(cfg.StateDir),
+		filepath.Join(cfg.StateDir, "workspaces"),
+		workspace.ReviewRoot(cfg.StateDir),
+		paneuser.CredentialsDir(cfg.StateDir),
+	} {
+		aside, err := filepath.Glob(row + ".pane-*")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(aside) != 0 {
+			t.Errorf("the boot renamed %s aside to %v: a row the daemon owns stays where it is", row, aside)
+		}
+		if _, err := os.Stat(row); err != nil {
+			t.Errorf("%s is gone after the boot: %v", row, err)
+		}
+	}
+	for _, stands := range below {
+		if _, err := os.Stat(stands); err != nil {
+			t.Errorf("%s is gone after the boot: %v", stands, err)
+		}
 	}
 }
 

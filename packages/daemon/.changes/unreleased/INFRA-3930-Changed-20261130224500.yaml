@@ -50,10 +50,14 @@ body: |-
     start while the sudo rule does not work, while the daemon is outside the group, while that
     user can read one of the daemon's keys or cannot read an overlay a pane loads, or while a
     clone, workspace or review clone of the state directory still belongs to the daemon's user,
-    naming the one `chown -R` that puts it right. Under a pane user the daemon changes an owner
+    naming the one `chown -R` that puts it right, which names what lies below the state
+    directory's own rows and never a row itself. Under a pane user the daemon changes an owner
     or a mode, and writes a file a pane reads, only through a directory or file it opened
     following no symlink, and refuses, naming the path, where a symlink stands, so no element of
-    `state_dir` may be a symlink: the Claude Code MCP configuration, the gh files, the secret
+    `state_dir` may be a symlink; a pane cannot stop a boot with an entry of its own, since a
+    boot renames what it finds where it makes a directory under a directory that pane writes
+    (`panes/credentials`, `repos/github.com`) aside as `<name>.pane-<UTC time>`, makes its own
+    directory and logs both paths. The Claude Code MCP configuration, the gh files, the secret
     files and the provider keys are each written into a temporary file made under that open
     directory and renamed into place under the same one; and a
     resume carries into the pane user's sessions directory only a session this daemon's own

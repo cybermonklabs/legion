@@ -1459,7 +1459,11 @@ State the daemon made before the key was set belongs to the daemon's user, and t
 helper may not write it.
 Boot refuses such a deployment, naming the one command that puts it right, which is run as root
 while the daemon is stopped:
-`chown -R legion-pane: <state_dir>/repos <state_dir>/workspaces <state_dir>/reviews`.
+`chown -R legion-pane: <state_dir>/repos/github.com/* <state_dir>/workspaces/* <state_dir>/reviews/*`.
+The command names what lies below those three directories and never one of them: each is a
+directory the daemon makes and gives its mode and its group at every boot, which it could do no
+longer were it the pane user's, and a `repos/github.com` of that user's is an entry the next boot
+renames aside, stranding every clone under it.
 The daemon re-owns nothing itself: a walk of every clone at each boot is a walk of the whole
 volume, and one stopped partway leaves a tree half of each user's.
 
@@ -1477,11 +1481,17 @@ Every such directory is setgid, so a file the pane user makes in one keeps the g
 daemon reads it back.
 `<state_dir>/prompts/` stays `0700`: the daemon composes there and no pane reads it.
 The daemon changes an owner or a mode, and writes a file, only through a directory or a file it
-opened itself following no symlink at any step of the path, and refuses, naming the path, where
-a symlink stands in its
-state directory's layout, which it never puts one in: a pane that swaps a name the daemon made
-for a symlink of its own points the daemon at nothing, and no element of `state_dir` may itself
-be a symlink under a pane user.
+opened itself following no symlink at any step of the path.
+At boot, what a pane left where the daemon makes a directory of its own under a directory that
+pane writes — a symlink, a file or a directory of the pane user's at `panes/credentials` or
+`repos/github.com` — is renamed aside in that same directory as `<name>.pane-<UTC time>`, the
+daemon makes its own directory there, and one log line names both paths, so a pane cannot stop a
+boot and an operator finds what the pane left, unchanged, under the aside name.
+The boot refuses, naming the path, only where a symlink stands at an element of `state_dir`'s own
+path or at one of the directories directly in it, which the operator provisions and the pane user
+cannot write.
+A launch refuses the same way, naming the path, where a symlink stands at a name it is about to
+write — a claim's Claude Code directory, an issue's workspace — and that one launch fails.
 A file a pane reads — a pane's Claude Code MCP configuration, its gh files, its secret files and
 its provider keys — is written into a temporary file made under that open directory and renamed
 into place under the same one, so a symlink a pane leaves at the file's own name is refused and
