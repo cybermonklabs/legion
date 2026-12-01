@@ -3466,7 +3466,7 @@ step runs in legs by area, beside a job of the other steps
 
 Leg 6 runs `internal/modelreplay`, which checks that a Go counter agrees with traces from the pinned Quint and its Rust evaluator.
 The install step runs only in leg 6 and does not install Java.
-Leg 6 holds it, not leg 5 as on `main` before INFRA-5794's legs: legs 4 and 5 each run one group of `internal/dispatch/legion`'s tests, and go_legs.py gives such a group a leg of its own.
+Legs 4 and 5 each run one group of `internal/dispatch/legion`'s tests, and go_legs.py gives such a group a leg of its own, so the package and this step are in leg 6.
 If the package moves to another leg without the install step, the test fails when it cannot find Quint.
 
 ## Why envoy's Go tests run in legs

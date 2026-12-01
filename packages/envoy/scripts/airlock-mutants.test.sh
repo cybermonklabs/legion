@@ -63,19 +63,25 @@ cp "$script_dir/airlock-mutants.sh" "$envoy/scripts/"
 cp "$script_dir/../../../.github/scripts/go-test.sh" "$script_dir/../../../.github/scripts/go-test.jq" "$fx/.github/scripts/"
 printf 'package requests\n\n// ENDS=yes\n' >"$envoy/internal/cipher/requests/fixture.go"
 
-mutant() { # <name> <the line its patch writes in place of "// ENDS=yes"> <the test it names>
-	cat >"$envoy/internal/cipher/requests/testdata/mutants/$1.patch" <<EOF
-# $1: a fixture mutant.
-# must fail: $3
+# fixture_mutant <package> <name> <header> <old line> <new line>: a patch of
+# internal/cipher/<package>/fixture.go, which holds `package <package>`, a blank line and
+# <old line>, that writes <new line> in its place, kept as <name>.patch in that package's
+# testdata/mutants under <header>.
+fixture_mutant() {
+	cat >"$envoy/internal/cipher/$1/testdata/mutants/$2.patch" <<EOF
+$3
 
---- a/packages/envoy/internal/cipher/requests/fixture.go
-+++ b/packages/envoy/internal/cipher/requests/fixture.go
+--- a/packages/envoy/internal/cipher/$1/fixture.go
++++ b/packages/envoy/internal/cipher/$1/fixture.go
 @@ -1,3 +1,3 @@
- package requests
+ package $1
  
--// ENDS=yes
-+$2
+-$4
++$5
 EOF
+}
+mutant() { # <name> <the line its patch writes in place of "// ENDS=yes"> <the test it names>
+	fixture_mutant requests "$1" "# $1: a fixture mutant."$'\n'"# must fail: $3" '// ENDS=yes' "$2"
 }
 
 lean="$envoy/internal/cipher/proxyrules/lean"
@@ -104,17 +110,7 @@ lean_mutant lean-fixture-no-answer noanswer
 
 printf 'package proxyrules\n\n// MODEL=agrees\n' >"$envoy/internal/cipher/proxyrules/fixture.go"
 go_mutant() { # <name> <the line its patch writes in place of "// MODEL=agrees">
-	cat >"$envoy/internal/cipher/proxyrules/testdata/mutants/$1.patch" <<EOF
-# $1: a fixture Go mutant.
-
---- a/packages/envoy/internal/cipher/proxyrules/fixture.go
-+++ b/packages/envoy/internal/cipher/proxyrules/fixture.go
-@@ -1,3 +1,3 @@
- package proxyrules
- 
--// MODEL=agrees
-+$2
-EOF
+	fixture_mutant proxyrules "$1" "# $1: a fixture Go mutant." '// MODEL=agrees' "$2"
 }
 go_mutant go-fixture-disagrees '// MODEL=disagrees'
 go_mutant go-fixture-prerequisite '// MODEL=unset'

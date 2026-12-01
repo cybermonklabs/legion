@@ -2816,8 +2816,7 @@ def hold_quality_tools_tests():
     while the lint step runs this package alone, so such a test would run in no step, which is
     what check-test-reach.sh's skip rule finds. Only the files that write the prefix are read,
     since each of these names holds it."""
-    files = declared_tests(QUALITY_TOOLS_MODULE, [QUALITY_TOOLS_SOURCE], [QUALITY_TOOLS_PREFIX, *QUALITY_TOOLS_TESTS],
-                           (ARM64,))
+    files = declared_tests(QUALITY_TOOLS_MODULE, [QUALITY_TOOLS_SOURCE], [QUALITY_TOOLS_PREFIX], (ARM64,))
     declared = {name for names in files.values() for name in names}
     gone = ", ".join(name for name in sorted(QUALITY_TOOLS_TESTS) if name not in declared)
     if gone:

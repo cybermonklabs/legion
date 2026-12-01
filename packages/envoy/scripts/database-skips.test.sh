@@ -172,7 +172,7 @@ said() { grep -qF -- "$2" "$WORK/$1.err"; }
 
 # table_tests PACKAGE: the tests EXPECTED_SKIPS lists for PACKAGE, read off the counter's own
 # table, one per line.
-table_tests() { sed -n "s|^\(EXPECTED_SKIPS='\)\{0,1\}$1 \([A-Za-z0-9_]*\) .*|\2|p" "$COUNTER"; }
+table_tests() { sed -n "s|^$1 \([A-Za-z0-9_]*\) .*|\1|p" "$COUNTER"; }
 api_expected="$(table_tests "$API" | paste -sd '|')"
 if [ -z "$api_expected" ]; then
   echo "database-skips.test.sh: EXPECTED_SKIPS in $COUNTER names no test of $API, which controls 1, 3 and 5 read" >&2

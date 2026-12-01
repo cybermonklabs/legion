@@ -294,10 +294,12 @@ copy_envoy() {
 	fi
 }
 
+# ALARM_PANIC matches the line go test's alarm panics with when a test binary passes its -timeout.
+ALARM_PANIC='^panic: test timed out after '
 # alarm_fired reports whether go test's alarm ended the run in <log>: the panic a test binary
 # past its -timeout dies in.
 alarm_fired() { # <log>
-	grep -q '^panic: test timed out after ' "$1"
+	grep -qE -- "$ALARM_PANIC" "$1"
 }
 
 # timed_out reports whether go test's alarm ended the run in <log> with <test>, or a subtest of
@@ -365,10 +367,13 @@ compare() {
 	return 2
 }
 
+# first_line <ERE> <log>: <log>'s first line the ERE matches, unindented and cut to 200 characters.
+first_line() { grep -m1 -E -- "$1" "$2" | sed 's/^[[:space:]]*//' | cut -c1-200; }
+
 # model_failure prints the line of <log> that shows the model failing: the first MODEL_FAILED
 # matches, else the panic of the alarm that ended the run.
 model_failure() { # <log>
-	{ grep -m1 -E -- "$MODEL_FAILED" "$1" || grep -m1 '^panic: test timed out after ' "$1"; } | sed 's/^[[:space:]]*//' | cut -c1-200
+	first_line "$MODEL_FAILED" "$1" || first_line "$ALARM_PANIC" "$1"
 }
 
 # failing_seed names the first corpus seed the comparison failed on, for the PASS: line, or the
@@ -621,7 +626,7 @@ for name in "${mutants[@]}"; do
 		failures=$((failures + 1))
 		;;
 	3)
-		echo "UNKNOWN: $name — not run: the comparison failed for want of its model, before any case reached it: $(grep -m1 -E -- "$PREREQUISITE_MISSING" "$log" | sed 's/^[[:space:]]*//' | cut -c1-200)"
+		echo "UNKNOWN: $name — not run: the comparison failed for want of its model, before any case reached it: $(first_line "$PREREQUISITE_MISSING" "$log")"
 		unrun+=("$name")
 		;;
 	4)

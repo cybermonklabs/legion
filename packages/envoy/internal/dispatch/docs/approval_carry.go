@@ -360,8 +360,7 @@ func restoredReason(ctx context.Context, tx pgx.Tx, artifactID string, newest mo
 // later version, stands for, which the carried reason names: newest's own version where a person,
 // or a plan review, gave it; and where newest is itself a carry, the version its reason names. So
 // a carry of a carried approval names the version the person approved however many carries stand
-// between, as c-attribute-removal reads it ("The carried review records the version the person
-// approved"). A carry is told by the shape Dispatch writes it in (writeCarriedReview): a reason
+// between. A carry is told by the shape Dispatch writes it in (writeCarriedReview): a reason
 // that opens as every carried reason does (carriedReasonPrefix), naming a version before newest's
 // own, at which artifactID holds an approval by newest's own actor. A reason a person or an agent
 // wrote in that opening for a version nobody approved, or one after newest's own, names nothing,
