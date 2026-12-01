@@ -451,6 +451,7 @@ var DispatchEventTypes = []string{
 	"settings.architecture_source.updated",
 	"settings.project_default_assignee.updated",
 	"settings.repo_project.updated",
+	"settings.spec_source.updated",
 	"subscription.remove_requested",
 	"subscription.removed",
 	"suggestion.accepted",
@@ -627,6 +628,20 @@ const LiveSocketMaxAgeClose = 4001
 const LiveSocketMinAge = 1800000 * time.Millisecond
 const LiveSocketMaxAge = 3600000 * time.Millisecond
 const LiveSocketMaxSubscriptions = 64
+
+// LiveSocketBuildRetiredClose is the close code Dispatch ends a live socket with at once when its
+// page is of a retired build, which the page answers with Reload rather than a reconnect.
+// DashboardEntryChunkPattern is the path of a dashboard build's entry chunk, which a page names its
+// build by and dashboard_builds.entry records. DispatchWebBuildHeader is the request header a
+// dashboard page names its build in on every request, and LiveSocketWebBuildParam the query
+// parameter its live socket names it in, since a browser sets no header on a websocket; the
+// request's log line writes it as web_build. Generated from LIVE_SOCKET_BUILD_RETIRED_CLOSE,
+// DASHBOARD_ENTRY_CHUNK_PATTERN, DISPATCH_WEB_BUILD_HEADER and LIVE_SOCKET_WEB_BUILD_PARAM in
+// packages/contracts so the server and the dashboard name them once.
+const LiveSocketBuildRetiredClose = 4002
+const DashboardEntryChunkPattern = "^\\/assets\\/index-[^/]+\\.js$"
+const DispatchWebBuildHeader = "Dispatch-Web-Build"
+const LiveSocketWebBuildParam = "web_build"
 
 // IdempotencyKeyHeader is the request header a write names its intent with, the same on every
 // retry of that intent, and IdempotencyReplayedHeader the response header (?1) on an answer
