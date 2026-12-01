@@ -76,6 +76,26 @@ func TestEditTreeMovesAndDeletes(t *testing.T) {
 	}
 }
 
+// A bare store, as jj keeps when not colocated, has no work tree, and EditTree's deletions and
+// additions work there as in a checkout.
+func TestEditTreeInABareStore(t *testing.T) {
+	testrepo.Isolate(t)
+	ctx := context.Background()
+	dir := testrepo.Init(t, map[string]string{"a/x.txt": "x\n", "b.txt": "b\n"})
+	bare := t.TempDir()
+	testrepo.Git(t, bare, "clone", "-q", "--bare", dir, ".")
+	r := &gitx.Repo{Dir: bare, GitDir: bare}
+	tree := testrepo.Git(t, bare, "rev-parse", "HEAD^{tree}")
+	x := testrepo.Git(t, bare, "rev-parse", "HEAD:a/x.txt")
+	got, err := r.EditTree(ctx, tree, []gitx.Edit{{Path: "a/x.txt", Delete: true}, {Path: "c/x.txt", Mode: "100644", OID: x}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if paths := testrepo.Paths(t, bare, got); !slices.Equal(paths, []string{"b.txt", "c/x.txt"}) {
+		t.Fatalf("edited tree holds %v, want [b.txt c/x.txt]", paths)
+	}
+}
+
 // MergeTree runs the one merge-tree of the carry and reads every unmerged entry from its output:
 // three stages for a two-sided content conflict, one for a directory-rename conflict, none for a
 // clean merge. Base and theirs are given as trees, as the carry gives T(B) and T(H).

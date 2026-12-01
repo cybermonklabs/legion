@@ -276,35 +276,40 @@ type Edit struct {
 }
 
 // EditTree applies edits to tree through a temporary index file, deletions first, and returns
-// the new tree. The checkout's own index and work tree are not read or written.
+// the new tree. The checkout's own index and work tree are not read or written. Every edit goes
+// through one git update-index --index-info, which a bare store (jj's own, when not colocated)
+// takes as a checkout does: a deletion is a mode-0 entry.
 func (r *Repo) EditTree(ctx context.Context, tree string, edits []Edit) (string, error) {
+	treeOID, err := r.Tree(ctx, tree)
+	if err != nil {
+		return "", err
+	}
+	if len(edits) == 0 {
+		return treeOID, nil
+	}
 	scratch, err := os.MkdirTemp("", "legion-carry-index-")
 	if err != nil {
 		return "", err
 	}
 	defer os.RemoveAll(scratch)
 	env := []string{"GIT_INDEX_FILE=" + filepath.Join(scratch, "index")}
-	if _, err := r.exec(ctx, env, nil, "read-tree", tree); err != nil {
+	if _, err := r.exec(ctx, env, nil, "read-tree", treeOID); err != nil {
 		return "", err
 	}
-	var deletes, sets bytes.Buffer
+	null := strings.Repeat("0", len(treeOID))
+	var info bytes.Buffer
 	for _, e := range edits {
 		if e.Delete {
-			deletes.WriteString(e.Path)
-			deletes.WriteByte(0)
-			continue
-		}
-		fmt.Fprintf(&sets, "%s %s\t%s\x00", e.Mode, e.OID, e.Path)
-	}
-	if deletes.Len() > 0 {
-		if _, err := r.exec(ctx, env, deletes.Bytes(), "update-index", "-z", "--force-remove", "--stdin"); err != nil {
-			return "", err
+			fmt.Fprintf(&info, "0 %s\t%s\x00", null, e.Path)
 		}
 	}
-	if sets.Len() > 0 {
-		if _, err := r.exec(ctx, env, sets.Bytes(), "update-index", "-z", "--index-info"); err != nil {
-			return "", err
+	for _, e := range edits {
+		if !e.Delete {
+			fmt.Fprintf(&info, "%s %s\t%s\x00", e.Mode, e.OID, e.Path)
 		}
+	}
+	if _, err := r.exec(ctx, env, info.Bytes(), "update-index", "-z", "--index-info"); err != nil {
+		return "", err
 	}
 	out, err := r.exec(ctx, env, nil, "write-tree")
 	return strings.TrimSpace(string(out)), err
