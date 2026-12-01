@@ -1,12 +1,11 @@
 -- 20261201075000_graph_supertags_check_branches.up.sql
 --
--- Move the block schema from version 12 to 13 after 20261129151022. The earlier
--- 20261129052317_graph_supertags_check_branches migration is gone: answer 34 moved
--- check.branches to version 13 after main took version 12. Keep 20261129151022's
--- version-12 tuples in history and append a version-13 tuple for each block type.
--- Version 13 reads check.branches and version 14 can create it. The writer of
--- decision, reading, decision's attributes and ask.shaped is not on main, so these
--- elements remain readable from 12 and uncreatable until 14.
+-- Move the block schema from version 12 to 13 after 20261129151022.
+-- Keep 20261129151022's version-12 tuples in history and append a version-13
+-- tuple for each block type. Version 13 reads check.branches and version 14
+-- can create it. The writer of decision, reading, decision's attributes and
+-- ask.shaped is not on main, so these elements remain readable from 12 and
+-- uncreatable until 14.
 
 insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 values ('attribute', 'check/branches', 'attribute', 'project', 'live',
