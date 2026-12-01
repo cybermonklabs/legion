@@ -10,6 +10,7 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { api } from "../../api/client";
 import type { AskV2, AskWithThread, Comment } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { withThread } from "../refs/reference-fixture";
 import { AskBlockCard } from "./AskBlockCard";
 import { type AskBlockHost, type ServedAsk, servedAskOf } from "./typed-block-drawing";
 
@@ -143,24 +144,6 @@ function reply(body: string): Comment {
   };
 }
 
-/** The ask read with its thread, as `GET /api/v2/asks/{id}?include=thread` answers it. */
-function threadRead(of: AskV2, replies: Comment[] = []): AskWithThread {
-  return {
-    ...of,
-    thread: {
-      answers: [],
-      claimant: null,
-      edits: [],
-      followers: [],
-      replies,
-      route: null,
-      route_status: null,
-      route_holder: null,
-      route_status_reason: null,
-    },
-  };
-}
-
 // The block reaches the API only through the shared card; each test says what the server answers.
 // Every test file shares one process and one `api`, so these spies are put back once the file is
 // done: a spy left on `api.getAsk` answers every later file's card, and a later `spyOn` of the
@@ -195,7 +178,7 @@ function renderCard({
   readOnly = false,
   rowResolution = false,
   served,
-  thread = threadRead(indexed),
+  thread = withThread(indexed),
 }: {
   ask?: AskV2;
   /** Render as the server would before it has indexed the block: no ask row at all. */
@@ -710,7 +693,7 @@ test("Ask back on an issue document's decision posts a clarification on the issu
     await card.user.click(field);
     await card.user.paste("Ship to which environment?");
     expect((askBack as HTMLButtonElement).disabled).toBe(false);
-    getAsk.mockResolvedValue(threadRead(ask, [posted]));
+    getAsk.mockResolvedValue(withThread(ask, { replies: [posted] }));
     await card.user.click(askBack);
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
     expect(createComment.mock.calls[0]).toEqual([
@@ -792,7 +775,7 @@ test("a question-shaped answer with no option chosen offers Ask back instead, as
 test("an existing exchange shows its newest replies under an open decision", async () => {
   const card = renderCard({
     node: askNode({ urgency: "med" }),
-    thread: threadRead(ask, [reply("Ship where?"), reply("To staging first.")]),
+    thread: withThread(ask, { replies: [reply("Ship where?"), reply("To staging first.")] }),
   });
   try {
     await waitFor(() => expect(card.footer.getByText("Ship where?")).toBeDefined());
@@ -810,7 +793,7 @@ test("an answered decision hosts the shared record: who answered and when, the c
   const card = renderCard({
     ask: answeredAsk,
     node: askNode({ answered_by: "bob", selected: ["Ship"], state: "answered", urgency: "low" }),
-    thread: threadRead(answeredAsk, [reply("Ship where?")]),
+    thread: withThread(answeredAsk, { replies: [reply("Ship where?")] }),
   });
   try {
     expect(card.section.querySelector("form")).toBeNull();
@@ -852,7 +835,9 @@ test("a hosted block whose ask has no recorded author says when it was asked, wi
 test("a reply written in Markdown keeps its paragraphs and list inside the block", async () => {
   const card = renderCard({
     node: askNode({ urgency: "med" }),
-    thread: threadRead(ask, [reply("Two things first:\n\n- the branch\n- the tag\n\nThen ship.")]),
+    thread: withThread(ask, {
+      replies: [reply("Two things first:\n\n- the branch\n- the tag\n\nThen ship.")],
+    }),
   });
   try {
     const body = await waitFor(() => {

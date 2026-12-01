@@ -69,7 +69,7 @@ import {
   REFUSAL,
   REFUSED_NOTE,
 } from "../../__tests__/draft-matrix-fixture";
-import { answerRequests } from "../../__tests__/network";
+import { answerRequests, emptyPage } from "../../__tests__/network";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { api } from "../../api/client";
 import type { IssueDetails } from "../../api/types";
@@ -187,9 +187,7 @@ async function openIssuePage(
   ];
   // The header's own reads, each answered with the API's empty shape.
   answerRequests(
-    http.get("/api/v2/projects/:project/architecture-sources", () =>
-      Response.json({ items: [], limit: 50, offset: 0, total: 0 })
-    )
+    http.get("/api/v2/projects/:project/architecture-sources", () => Response.json(emptyPage))
   );
   const createComment = spyOn(api, "createComment");
   if (stopped !== undefined) {

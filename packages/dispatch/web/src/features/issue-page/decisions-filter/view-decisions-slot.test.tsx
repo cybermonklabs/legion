@@ -4,6 +4,7 @@ import { act, cleanup, type RenderResult, render, waitFor } from "@testing-libra
 import type { ReactNode } from "react";
 import type { NavigateFunction } from "react-router-dom";
 
+import { emptyPage } from "../../../__tests__/network";
 import { api, type WholeList } from "../../../api/client";
 import {
   artifactBlocksQuery,
@@ -148,7 +149,7 @@ test("a comment the tree holds, named beside the Decisions view, keeps the view,
 const ASKED: readonly AskV2[] = [
   answeredAsk({ id: "ask-open", answer: null, question: "Which flag?", state: "open" }),
   answeredAsk({ id: "ask-answered" }),
-].map((asked) => ({ ...asked, last_reply: null }));
+];
 
 /** The decisions read: the reader's write-up of their answer to `ask-answered`, a section the
  *  server marks a person's because it names that ask. */
@@ -410,7 +411,7 @@ test("coming back to the outline from Decisions after the app's staleTime asks w
   );
   client.setQueryData(
     issueResultsQuery(KEY).queryKey,
-    { issue: KEY, items: [], limit: 50, offset: 0, total: 0, verification_artifact_id: "" },
+    { ...emptyPage, issue: KEY, verification_artifact_id: "" },
     answered
   );
   client.setQueryData(issueDecisionsQuery(KEY, true).queryKey, decisionsRead([]), answered);

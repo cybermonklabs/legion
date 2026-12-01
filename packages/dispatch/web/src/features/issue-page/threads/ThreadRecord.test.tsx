@@ -32,8 +32,9 @@ import commentsInBody from "./fixtures/comments-in.json";
 import commentsInBeforeBody from "./fixtures/comments-in-before.json";
 import messageCreatedBody from "./fixtures/message-created.json";
 import messagesInBody from "./fixtures/messages-in.json";
+import { KEY } from "./thread-fixtures";
 import { commentThreadsQuery } from "./thread-reads";
-import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
+import { answerThreads, drawThreads, stubWindow, threadsAt } from "./threads-view-fixture";
 
 /**
  * The opened record of Threads (dispatch://INFRA-5704/spec#b-r-open, R9) over the server's answers

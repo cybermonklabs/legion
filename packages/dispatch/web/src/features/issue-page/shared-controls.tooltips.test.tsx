@@ -63,7 +63,7 @@ import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName, AgentUnresponsiveNote } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { referencesRead } from "../refs/reference-fixture";
+import { referencesRead, withThread } from "../refs/reference-fixture";
 import { relativeTimeLabel } from "../refs/relative-time";
 import { Timestamp } from "../refs/Timestamp";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE, PROPERTY_LABELS } from "./page-structure";
@@ -93,7 +93,6 @@ import {
   settleReads,
   specRequest,
   splitToken,
-  threadOf,
   tokens,
   undraw,
 } from "./shared-controls-fixture";
@@ -627,8 +626,8 @@ const MOUNTS: readonly Mount[] = [
     name: "ProofDocument, two open decisions and a block's references",
     node: () => {
       stubs.listIssueAsks.mockResolvedValue([
-        { ...blockAsk("ask-b1", "b-1", "Should we ship?"), last_reply: null },
-        { ...blockAsk("ask-b2", "b-2", "Which region?"), last_reply: null },
+        blockAsk("ask-b1", "b-1", "Should we ship?"),
+        blockAsk("ask-b2", "b-2", "Which region?"),
       ]);
       return proofDocument();
     },
@@ -658,7 +657,11 @@ const MOUNTS: readonly Mount[] = [
     node: () => {
       const ask = openAsk();
       return (
-        <AskCard ask={ask} getAskThread={async () => threadOf(ask)} initialThread={threadOf(ask)} />
+        <AskCard
+          ask={ask}
+          getAskThread={async () => withThread(ask)}
+          initialThread={withThread(ask)}
+        />
       );
     },
     outside: askCardChildren,
@@ -677,8 +680,8 @@ const MOUNTS: readonly Mount[] = [
       return (
         <AskCard
           ask={ask}
-          getAskThread={async () => threadOf(ask)}
-          initialThread={threadOf(ask)}
+          getAskThread={async () => withThread(ask)}
+          initialThread={withThread(ask)}
           variant="compact"
         />
       );
@@ -1074,7 +1077,11 @@ const personAsksForApproval: Mount = {
   node: () => {
     const ask: AskV2 = { ...openApprovalAsk(), author: { id: "alice", kind: "user" } };
     return (
-      <AskCard ask={ask} getAskThread={async () => threadOf(ask)} initialThread={threadOf(ask)} />
+      <AskCard
+        ask={ask}
+        getAskThread={async () => withThread(ask)}
+        initialThread={withThread(ask)}
+      />
     );
   },
   outside: askCardChildren,
@@ -1814,8 +1821,8 @@ const LONG_VALUES: ReadonlyMap<Mount, Mount> = new Map([
   withLongValues(mountNamed("ProofDocument, two open decisions and a block's references"), {
     node: () => {
       stubs.listIssueAsks.mockResolvedValue([
-        { ...blockAsk("ask-b1", "b-1", LONG.question), last_reply: null },
-        { ...blockAsk("ask-b2", "b-2", "Which region?"), last_reply: null },
+        blockAsk("ask-b1", "b-1", LONG.question),
+        blockAsk("ask-b2", "b-2", "Which region?"),
       ]);
       return proofDocument();
     },
@@ -1834,7 +1841,11 @@ const LONG_VALUES: ReadonlyMap<Mount, Mount> = new Map([
         waiting_on_person: LONG.login,
       });
       return (
-        <AskCard ask={ask} getAskThread={async () => threadOf(ask)} initialThread={threadOf(ask)} />
+        <AskCard
+          ask={ask}
+          getAskThread={async () => withThread(ask)}
+          initialThread={withThread(ask)}
+        />
       );
     },
     values: [LONG.login, LONG.handedOnBy, LONG.tmux],
@@ -3439,7 +3450,11 @@ test("inside NoTooltips a session nothing names reads as An agent, never by its 
     node: () => {
       const ask = openAsk({ author: actor });
       return (
-        <AskCard ask={ask} getAskThread={async () => threadOf(ask)} initialThread={threadOf(ask)} />
+        <AskCard
+          ask={ask}
+          getAskThread={async () => withThread(ask)}
+          initialThread={withThread(ask)}
+        />
       );
     },
     settle: async (view, user) => {

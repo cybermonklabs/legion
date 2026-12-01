@@ -37,7 +37,8 @@ import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import messageCreatedBody from "./fixtures/message-created.json";
 import messagesInBody from "./fixtures/messages-in.json";
-import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
+import { KEY } from "./thread-fixtures";
+import { answerThreads, drawThreads, stubWindow, threadsAt } from "./threads-view-fixture";
 
 const HOST = "Threads record";
 const COMMENTS = (commentsInBody as unknown as CommentThreadPage).items ?? [];

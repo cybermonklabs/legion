@@ -34,6 +34,7 @@ import {
   leavesOutDrawn,
 } from "../api/whole-list";
 import { INSTANT_READS } from "../api/whole-list-census";
+import { markOf } from "../features/agents/marks-fixture";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
 import { onFakeClock, settle } from "./fake-clock";
 import { emptyPage } from "./network";
@@ -2432,14 +2433,12 @@ test("a whole list that changed in every read is an error the policy does not as
 });
 
 test("API client exposes the mark Dispatch holds with a stale mark's write", async () => {
-  const staleMark = {
-    id: "CORE-1",
-    kind: "issue" as const,
+  const staleMark = markOf("issue", "CORE-1", {
     last_read_seq: 0,
     pinned: false,
     pinned_items: ["event:1"],
     seq: 2,
-  };
+  });
   const stub = stubFetch(() =>
     Response.json(
       { code: "STATE_STALE", error: "the mark was updated by another write", state: staleMark },

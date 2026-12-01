@@ -8,6 +8,7 @@ import { ApiError, api } from "../api/client";
 import type { Agent, InboxRow, IssueDetails, MarkV2 } from "../api/types";
 import { AuthGate } from "../app";
 import { liveViewsOf } from "../features/agent-view/live-views";
+import { marksOf } from "../features/agents/marks-fixture";
 import { issueAsk } from "../features/inbox/inbox-fixture";
 import { jump, onFakeClock } from "./fake-clock";
 import { answerAgentStates } from "./send-answers";
@@ -174,16 +175,8 @@ function renderShellAt(
       created_at: issue.created_at,
     },
   ];
-  api.getMyState = async () => ({
-    "CORE-1": {
-      id: "CORE-1",
-      kind: "issue",
-      last_read_seq: 0,
-      pinned: false,
-      pinned_items: [],
-      seq: 0,
-    },
-  });
+  api.getMyState = async () =>
+    marksOf("issue", { "CORE-1": { last_read_seq: 0, pinned: false, pinned_items: [], seq: 0 } });
   api.getIssue = async () => issue;
   api.getInbox = async () => inbox;
   api.listProjects = async () => [

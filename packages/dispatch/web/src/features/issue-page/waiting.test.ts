@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 
 import type {
   ArtifactBlock,
-  ArtifactV2,
   Comment,
   Decision,
   DisplayTree,
@@ -12,8 +11,10 @@ import type {
 } from "../../api/types";
 import { waitingItems } from "../dashboard/useWaitingItems";
 import { anchorQuote, changeAnchor } from "../decision-card/change-anchor";
+import { askRow } from "../refs/reference-fixture";
 import { wordsOf } from "../refs/tree-fragment";
 import { decisionChangeComments } from "./decision-review";
+import { artifact } from "./decisions-filter/decisions-fixtures";
 import { buildIssueTree, type DocumentBlocks, isStatement, type TreeNode } from "./issue-tree";
 import { nodesInOrder } from "./tree-keys";
 
@@ -34,62 +35,20 @@ const KEY = "CORE-1";
 /** One open ask as the issue read carries it. */
 type OpenAsk = NonNullable<IssueDetails["open_asks"]>[number];
 
-function issueDocument(id: string, slug: string, primary = false): ArtifactV2 {
-  return {
-    created_at: "2026-11-05T00:00:00Z",
-    created_by: { id: "alice", kind: "user" },
-    id,
-    issue_key: KEY,
-    kind: "doc",
-    latest_version: null,
-    latest_version_at: null,
-    latest_version_size: null,
-    name: slug,
-    primary,
-    project: "CORE",
-    ref_key: `artifact:${id}`,
-    session_id: null,
-    slug,
-    unsettled: null,
-    version_count: 0,
-  };
-}
-
-const spec = issueDocument("artifact-spec", "spec", true);
-const made = issueDocument("artifact-decisions", "decisions-md");
+const spec = artifact("artifact-spec", "spec", true);
+const made = artifact("artifact-decisions", "decisions-md");
 
 /** One open ask of the issue, waiting on the person `person`. */
 function openAsk(id: string, kind: "approval" | "question", person: string): OpenAsk {
-  return {
-    anchor: null,
-    answer: null,
+  return askRow({
     artifact_id: kind === "approval" ? spec.id : null,
-    asked_of: null,
-    asked_of_at: null,
-    asked_of_by: null,
-    author: { id: "planner", kind: "session" },
-    block_id: null,
     created_at: "2026-11-05T00:00:00Z",
-    document: null,
-    edited_at: null,
     id,
-    issue: null,
-    issue_key: KEY,
     kind,
-    last_reply: null,
-    multiple: false,
-    opened_event_id: 1,
-    options: [],
-    priority: null,
-    priority_from: null,
-    resolved_priority: null,
     question: `Ask ${id}?`,
-    ref: `dispatch://${KEY}/ask/${id}`,
-    state: "open",
-    urgency: "med",
     waiting_on: "human",
     waiting_on_person: person,
-  };
+  });
 }
 
 const issue: IssueDetails = {
@@ -267,7 +226,7 @@ function waitingOf(
 }
 
 /** The issue's plan, whose `requirement` blocks no coverage row holds, and the issue with it. */
-const plan = issueDocument("artifact-plan", "plan-md");
+const plan = artifact("artifact-plan", "plan-md");
 const planned: IssueDetails = {
   ...issue,
   artifacts: [spec, made, plan],

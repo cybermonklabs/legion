@@ -4,6 +4,7 @@ import { act, render, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
+import { emptyPage } from "../../__tests__/network";
 import { api, REFERENCE_TARGETS_MAX } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
@@ -207,7 +208,7 @@ function stubTreeReads(
     }),
     spyOn(api, "getIssueDecisions").mockImplementation(async () => {
       await answered("decisions");
-      return { document: null, items: [], limit: 50, offset: 0, open_questions: [], total: 0 };
+      return { ...emptyPage, document: null, open_questions: [] };
     }),
     spyOn(api, "getIssueResults").mockImplementation(async () => {
       await answered("results");

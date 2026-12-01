@@ -4,8 +4,9 @@ import type { NavigateFunction } from "react-router-dom";
 
 import { nextFrame } from "../../../__tests__/frames";
 import { api } from "../../../api/client";
-import type { ArtifactBlock, AskV2, Comment, IssueDetails } from "../../../api/types";
+import type { ArtifactBlock, Comment, IssueDetails } from "../../../api/types";
 import { KEY } from "../../decision-card/decision-fixture";
+import { askRow } from "../../refs/reference-fixture";
 import { artifact, issueDetails, SPEC_SLUG, specRef } from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
 import { TWO_THREADS } from "../outline-fixtures";
@@ -608,36 +609,16 @@ const SECOND_STATEMENT = "r2";
 /** An open approval request on the issue's spec, as the asks read answers it: an ask of the issue
  *  that names the document it asks about (`artifact_id`) and no block of it, and no node of the
  *  tree (`tree-drafts.ts`'s `addAsks`). */
-const APPROVAL: AskV2 & { readonly last_reply: null } = {
-  anchor: null,
-  answer: null,
+const APPROVAL = askRow({
   artifact_id: "artifact-spec",
-  asked_of: null,
-  asked_of_at: null,
-  asked_of_by: null,
   author: { id: "session-1", kind: "session" },
-  block_id: null,
   created_at: "2026-11-20T09:00:00Z",
-  document: null,
-  edited_at: null,
   id: "6a3e1f0c-2b7d-4c5e-9f18-3d4b5a6c7e80",
-  issue: null,
-  issue_key: KEY,
   kind: "approval",
-  last_reply: null,
-  multiple: false,
-  opened_event_id: 1,
-  options: [],
-  priority: null,
-  priority_from: null,
-  resolved_priority: null,
   question: "Approve spec.md (version 1)?",
-  ref: `dispatch://${KEY}/ask/6a3e1f0c-2b7d-4c5e-9f18-3d4b5a6c7e80`,
-  state: "open",
-  urgency: "med",
   waiting_on: "human",
   waiting_on_person: "alice",
-};
+});
 
 // A link to an approval request on the spec - its id beside the Decisions view's address
 // (`?ask=`) - lands on the spec's address with the request marked (`address-target.ts`'s

@@ -58,7 +58,7 @@ import {
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { ReferencedBy } from "../refs/ReferencedBy";
-import { askRow, pageOf } from "../refs/reference-fixture";
+import { askRow, pageOf, type ReferenceTargets } from "../refs/reference-fixture";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -134,9 +134,6 @@ function withNotes(count: number): IssueDetails {
 
 /** The graph read of a reference, every page (`api.getReferences`). */
 type GraphReferences = WholeList<"/api/v2/references">;
-
-/** The names read's answer, every page (`api.getReferenceTargets`). */
-type ReferenceTargets = WholeList<"/api/v2/reference-targets">;
 
 /** What references CORE-1, the answer of Referenced by's list: nothing. */
 const NOTHING_REFERENCES: GraphReferences = {

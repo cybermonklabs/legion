@@ -12,7 +12,7 @@ import { http } from "msw";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { answerRequests } from "../../__tests__/network";
+import { answerRequests, emptyPage } from "../../__tests__/network";
 import { api } from "../../api/client";
 import type { Handoff, HandoffSummary } from "../../api/types";
 import { markOf } from "../agents/marks-fixture";
@@ -80,9 +80,7 @@ test("the address of a handoff opens the Conversation tab with that handoff's ca
   });
   // The header's own reads, each answered with the API's empty shape.
   answerRequests(
-    http.get("/api/v2/projects/:project/architecture-sources", () =>
-      Response.json({ items: [], limit: 50, offset: 0, total: 0 })
-    )
+    http.get("/api/v2/projects/:project/architecture-sources", () => Response.json(emptyPage))
   );
   // Each element the page brings into view, as the browser would scroll to it.
   const landed: Element[] = [];

@@ -9,6 +9,9 @@ import type {
   IssueReadV2,
 } from "../../api/types";
 
+/** The names read's answer, every page (`api.getReferenceTargets`). */
+export type ReferenceTargets = WholeList<"/api/v2/reference-targets">;
+
 /** One document as an issue's own read lists it (`artifacts`) and a project's or a session's
  *  list answers it: what a reference to it shows - its name, kind, latest version and whether it
  *  is the spec - with the fields every row carries beside them. */
@@ -107,14 +110,12 @@ export function askRow(fields: Partial<AskV2> & Pick<AskV2, "id">): AskV2 {
   };
 }
 
-/** One ask read with its thread (`api.getAsk`, `include=thread`): the ask flat, its replies,
- *  rewordings, answers, followers, claimant and route under `thread`. */
-export function askWithThread(
-  fields: Partial<AskV2> & Pick<AskV2, "id">,
-  thread: Partial<AskThread> = {}
-): AskWithThread {
+/** `ask` read with its thread (`api.getAsk`, `include=thread`): the ask flat, its replies,
+ *  rewordings, answers, followers, claimant and route under `thread`. A thread nobody has acted
+ *  on - nothing answered, edited, replied or followed - unless `thread` names what it holds. */
+export function withThread(ask: AskV2, thread: Partial<AskThread> = {}): AskWithThread {
   return {
-    ...askRow(fields),
+    ...ask,
     thread: {
       answers: [],
       claimant: null,
@@ -128,6 +129,15 @@ export function askWithThread(
       ...thread,
     },
   };
+}
+
+/** One ask read with its thread (`api.getAsk`, `include=thread`): `askRow(fields)` through
+ *  `withThread`. */
+export function askWithThread(
+  fields: Partial<AskV2> & Pick<AskV2, "id">,
+  thread: Partial<AskThread> = {}
+): AskWithThread {
+  return withThread(askRow(fields), thread);
 }
 
 /** The graph read of a reference, every page (`api.getReferences`): the node it names and the

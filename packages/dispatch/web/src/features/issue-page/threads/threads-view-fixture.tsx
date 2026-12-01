@@ -37,9 +37,8 @@ import repliesUnreadBody from "./fixtures/replies-unread.json";
 import { ThreadsView } from "./ThreadsView";
 import { KEY, PROJECT } from "./thread-fixtures";
 
-/** The seeded issue the fixtures were read from (`thread-fixtures.ts`): its key is named here as
- *  well, for the tests that draw it. */
-export { KEY };
+/** The seeded issue the fixtures were read from (`thread-fixtures.ts`), as the page's issue read
+ *  answers it. */
 export const ISSUE = { ...issueDetails(), key: KEY, project: PROJECT };
 
 /** The address of Threads, and of the record `id`. */

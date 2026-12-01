@@ -25,6 +25,7 @@ import {
   snapshotFrame,
 } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { emptyPage } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import {
@@ -36,7 +37,6 @@ import {
 import { refreshQueries } from "../../api/query-refresh";
 import type {
   AskThread,
-  AskV2,
   AskWithThread,
   Comment,
   CommentDelivery,
@@ -58,6 +58,7 @@ import { conversationItemId, pinnedItemMarker } from "../issue/pins";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
+import { askRow } from "../refs/reference-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { stepRecord } from "../steps/step-record-fixture";
@@ -1023,38 +1024,18 @@ test("the facts name the focused node's kind, state and author, and draw no firs
 
 /** A question a planner session asked on the issue and reworded once, as the issue's questions
  *  read holds it: its author carries the title and the tmux target the session stamped. */
-const PLANNERS_QUESTION: AskV2 = {
-  anchor: null,
-  answer: null,
-  artifact_id: null,
-  asked_of: null,
-  asked_of_at: null,
-  asked_of_by: null,
+const PLANNERS_QUESTION = askRow({
   author: {
     id: "planner-session-0001",
     kind: "session",
     origin: { session_title: "Planner", tmux: "legion:4" },
   },
-  block_id: null,
   created_at: "2026-11-15T10:00:00Z",
-  document: null,
   edited_at: "2026-11-15T11:00:00Z",
   id: "ask-7",
-  issue: null,
-  issue_key: KEY,
-  kind: "question",
-  last_reply: null,
-  multiple: false,
-  opened_event_id: 1,
   options: null,
-  priority: null,
-  priority_from: null,
-  resolved_priority: null,
   question: "Which store holds the drafts?",
-  ref: `dispatch://${KEY}/ask/ask-7`,
-  state: "open",
-  urgency: "med",
-};
+});
 
 /** That question's thread: its one earlier wording, the session that follows it, and the session
  *  holding the issue's claim, which a person's answer reaches too. */
@@ -1329,14 +1310,14 @@ test("a comment's facts pin it, resolve its thread and accept its suggestion", a
   let comments = [suggested];
   const listComments = spyOn(api, "listComments").mockImplementation(async () => comments);
   const getIssueMark = spyOn(api, "getIssueMark").mockResolvedValue(markReadTo(0));
-  const putIssueState = spyOn(api, "putIssueState").mockImplementation(async (_key, input) => ({
-    id: KEY,
-    kind: "issue",
-    last_read_seq: 0,
-    pinned: false,
-    pinned_items: input.pinned_items ?? [],
-    seq: input.seq ?? 0,
-  }));
+  const putIssueState = spyOn(api, "putIssueState").mockImplementation(async (_key, input) =>
+    markOf("issue", KEY, {
+      last_read_seq: 0,
+      pinned: false,
+      pinned_items: input.pinned_items ?? [],
+      seq: input.seq ?? 0,
+    })
+  );
   // The first Resolve is refused; the second, the facts' own Retry, is held out until the case
   // lets it land, so the case reads where the focus went while that write is out.
   let resolves = 0;
@@ -2688,9 +2669,6 @@ const AGENTS_THREAD: MessageThreadV2 = {
   target: null,
 };
 
-/** A list route's page holding no row, as `/api/v2` answers one. */
-const EMPTY_PAGE = { items: [], limit: 50, offset: 0, total: 0 };
-
 /** `readsHeld()`'s client with the agents' thread as the issue's one thread of messages
  *  (`AGENTS_THREAD`), and the issue's results and decisions, which the outline lands by too,
  *  held empty; the spy that answers each read of the outline's coverage, which it lands by as
@@ -2700,15 +2678,15 @@ function agentsThreadClient() {
   const getIssueCoverage = spyOn(api, "getIssueCoverage").mockResolvedValue({
     requirements: [],
   } as never);
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(EMPTY_PAGE);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(emptyPage);
   const client = readsHeld();
   client.setQueryData(["issue-messages", KEY], [AGENTS_THREAD]);
   client.setQueryData(issueResultsQuery(KEY).queryKey, {
-    ...EMPTY_PAGE,
+    ...emptyPage,
     issue: KEY,
     verification_artifact_id: "",
   });
-  client.setQueryData(["decisions", KEY], { ...EMPTY_PAGE, document: null, open_questions: [] });
+  client.setQueryData(["decisions", KEY], { ...emptyPage, document: null, open_questions: [] });
   return { client, getIssueCoverage, names };
 }
 
@@ -3361,7 +3339,7 @@ function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
   const reads = [
     spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
     spyOn(api, "getIssueCollaborators").mockResolvedValue({
-      ...EMPTY_PAGE,
+      ...emptyPage,
       issue_key: KEY,
       legion_registry: "ok",
     }),
@@ -4066,14 +4044,9 @@ async function readerLeftAPlace(place: EarlierPlace) {
     names,
     // A pin reads the reader's state of the issue, and writes it with the line pinned.
     spyOn(api, "getIssueMark").mockResolvedValue(markReadTo(2)),
-    spyOn(api, "putIssueState").mockResolvedValue({
-      id: KEY,
-      kind: "issue",
-      last_read_seq: 2,
-      pinned: false,
-      pinned_items: [],
-      seq: 1,
-    }),
+    spyOn(api, "putIssueState").mockResolvedValue(
+      markOf("issue", KEY, { last_read_seq: 2, pinned: false, pinned_items: [], seq: 1 })
+    ),
   ];
   const page = drawPeopleInDrawer(`/issues/${KEY}`, {
     browserAnchoring: true,

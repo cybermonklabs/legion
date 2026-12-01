@@ -20,6 +20,7 @@ import type { RetypeOutcome } from "../doc/editor";
 import { issueAsk } from "../inbox/inbox-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
+import { withThread } from "../refs/reference-fixture";
 import { SendStoppedError } from "../writes/keyed-write";
 import { Margin } from "./Margin";
 import {
@@ -38,7 +39,6 @@ import {
   specArtifact,
   stubDocumentBridge,
   stubViewport,
-  withEmptyThread,
 } from "./margin-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -83,7 +83,7 @@ function answerAskThreads(...asks: AskV2[]) {
   return spyOn(api, "getAsk").mockImplementation(async (id) => {
     const ask = asks.find((candidate) => candidate.id === id);
     if (ask === undefined) throw new Error(`no fixture ask ${id}`);
-    return withEmptyThread(ask);
+    return withThread(ask);
   });
 }
 
@@ -763,7 +763,7 @@ test("a reply typed into an answered ask's thread survives leaving the Comments 
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
   const answerAsk = spyOn(api, "answerAsk").mockResolvedValue(answeredAsk);
-  const getAsk = spyOn(api, "getAsk").mockResolvedValue(withEmptyThread(anchoredAsk));
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(withThread(anchoredAsk));
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
   // The inbox lists open asks, and this one has just been answered.
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
@@ -994,10 +994,9 @@ test("a reply to an ask renders exactly once in the margin, not also as a standa
   queryClient.setQueryData(["asks", issue.key], [anchoredAsk]);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], [askReply]);
-  const getAsk = spyOn(api, "getAsk").mockResolvedValue({
-    ...anchoredAsk,
-    thread: { ...withEmptyThread(anchoredAsk).thread, replies: [askReply] },
-  });
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(
+    withThread(anchoredAsk, { replies: [askReply] })
+  );
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: "CORE-1", kind: "issue" })]}>
       <QueryClientProvider client={queryClient}>

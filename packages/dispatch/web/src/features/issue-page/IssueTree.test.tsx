@@ -53,13 +53,14 @@ import type {
   MessageThreadV2,
 } from "../../api/types";
 import { pageFocusedRow } from "../../theme/classes";
+import { markOf } from "../agents/marks-fixture";
 import { bindRemoteMarks, createEditor, type EditorHandle } from "../doc/editor";
 import { compiledBlockSchema } from "../doc/schema";
 import { writePin } from "../issue/pin-write";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
-import { issueSummary, pageOf } from "../refs/reference-fixture";
+import { askRow, issueSummary, pageOf } from "../refs/reference-fixture";
 import {
   type PublishedReferences,
   ReferenceNamesProvider,
@@ -10391,36 +10392,13 @@ test("an item whose read failed draws a Retry that is busy while it reads again,
 
 /** An open question of the issue whose turn is the reader's, alice's, as the asks' read answers
  *  it: the tree draws it under the issue, and the page opens on it. */
-const WAITING_QUESTION = {
-  anchor: null,
-  answer: null,
-  artifact_id: null,
-  asked_of: null,
-  asked_of_at: null,
-  asked_of_by: null,
-  author: { id: "planner", kind: "session" },
-  block_id: null,
+const WAITING_QUESTION = askRow({
   created_at: "2026-11-05T00:00:00Z",
-  document: null,
-  edited_at: null,
   id: "ask-waiting",
-  issue: null,
-  issue_key: KEY,
-  kind: "question",
-  last_reply: null,
-  multiple: false,
-  opened_event_id: 1,
-  options: [],
-  priority: null,
-  priority_from: null,
-  resolved_priority: null,
   question: "Which flag?",
-  ref: `dispatch://${KEY}/ask/ask-waiting`,
-  state: "open",
-  urgency: "med",
   waiting_on: "human",
   waiting_on_person: "alice",
-} as const;
+});
 
 /** The ids of the rows the outline in `container` draws, in its order. */
 function drawnRowIds(container: HTMLElement): (string | undefined)[] {
@@ -10963,7 +10941,7 @@ test("with the asks read failed, the page opens on a question that waits on the 
   const issue: IssueDetails = {
     ...issueDetails(),
     artifacts: [],
-    open_asks: [{ ...WAITING_QUESTION, last_reply: null, options: [] }],
+    open_asks: [WAITING_QUESTION],
   };
   try {
     const { view } = renderAddressedBody(
@@ -11983,22 +11961,12 @@ test.each([
 // state of that issue alone. A read by another session that then drops the focused row is still
 // none of the reader's doing, so the focus stays on the page's body and nothing scrolls.
 test("a read that drops the focused row after a pin of another issue landed leaves the focus on the page's body and scrolls nothing", async () => {
-  const states = spyOn(api, "getIssueMark").mockResolvedValue({
-    id: "OTHER-9",
-    kind: "issue",
-    last_read_seq: 0,
-    pinned: false,
-    pinned_items: [],
-    seq: 0,
-  });
-  const pinned = spyOn(api, "putIssueState").mockResolvedValue({
-    id: "OTHER-9",
-    kind: "issue",
-    last_read_seq: 0,
-    pinned: false,
-    pinned_items: [],
-    seq: 1,
-  });
+  const states = spyOn(api, "getIssueMark").mockResolvedValue(
+    markOf("issue", "OTHER-9", { last_read_seq: 0, pinned: false, pinned_items: [], seq: 0 })
+  );
+  const pinned = spyOn(api, "putIssueState").mockResolvedValue(
+    markOf("issue", "OTHER-9", { last_read_seq: 0, pinned: false, pinned_items: [], seq: 1 })
+  );
   try {
     await expectDropLeavesBody("after a pin of another issue landed", async (_user, client) => {
       const landed = Promise.withResolvers<void>();

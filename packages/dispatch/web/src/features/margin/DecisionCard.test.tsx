@@ -25,7 +25,7 @@ import type {
 import type { StatementWords } from "../decision-card/adapters";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { askRow, pageOf, questionsRead } from "../refs/reference-fixture";
+import { askRow, pageOf, questionsRead, type ReferenceTargets } from "../refs/reference-fixture";
 import { DecisionCard, DecisionList } from "./DecisionCard";
 import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
 
@@ -405,7 +405,7 @@ function tie({ block, ref }: (typeof SHAPED)[number]): DecisionLink {
 // the alert.
 test("a refused read of the statements' names is told after the decisions' region and outside it, and the Retry names the statements and clears the alert", async () => {
   const user = userEvent.setup();
-  const held = Promise.withResolvers<WholeList<"/api/v2/reference-targets">>();
+  const held = Promise.withResolvers<ReferenceTargets>();
   const names = spyOn(api, "getReferenceTargets")
     .mockReturnValueOnce(held.promise)
     .mockImplementation(async (refs) => {

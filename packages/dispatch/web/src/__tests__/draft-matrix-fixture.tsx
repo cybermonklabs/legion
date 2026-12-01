@@ -30,6 +30,7 @@ import type {
   MessageThreadV2,
   MyReplyRow,
 } from "../api/types";
+import { marksOf } from "../features/agents/marks-fixture";
 import { ConversationTab } from "../features/conversation/ConversationTab";
 import { draftStoresReloaded, draftStoresSignedIn } from "../features/conversation/unsent-drafts";
 import { DocumentRuntime } from "../features/doc/runtime";
@@ -303,16 +304,9 @@ export function endAsAReload(end: () => void): void {
 }
 
 /** The reader's mark of CORE-1 with nothing read, dismissed or pinned. */
-export const NOTHING_READ: Marks = {
-  "CORE-1": {
-    id: "CORE-1",
-    kind: "issue",
-    last_read_seq: 0,
-    pinned: false,
-    pinned_items: [],
-    seq: 0,
-  },
-};
+export const NOTHING_READ: Marks = marksOf("issue", {
+  "CORE-1": { last_read_seq: 0, pinned: false, pinned_items: [], seq: 0 },
+});
 
 /** CORE-1's Conversation tab as the issue page draws it, over `queryClient`. */
 export function tab(

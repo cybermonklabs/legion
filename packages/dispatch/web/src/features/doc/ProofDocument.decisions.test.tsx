@@ -16,8 +16,8 @@ import {
 import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { api } from "../../api/client";
 import type { ArtifactV2, AskV2 } from "../../api/types";
-import { withEmptyThread } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { withThread } from "../refs/reference-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -124,7 +124,7 @@ test("ProofDocument hands its decision blocks the indexed ask; the hosted card a
     markdown: "stale",
     unsettled: true,
   });
-  const getAsk = spyOn(api, "getAsk").mockResolvedValue(withEmptyThread(blockAsk));
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(withThread(blockAsk));
   const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({
     ...blockAsk,
     answer: { at: new Date().toISOString(), selected: ["Ship"], text: "Go.", user: "alice" },
@@ -194,7 +194,7 @@ test("after Ask back on a decision block, the hosted card's turn label follows t
   // The owner's list is what the block reads; after the clarification the server says the
   // asker holds the turn.
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([handedOver]);
-  const getAsk = spyOn(api, "getAsk").mockResolvedValue(withEmptyThread(openAsk));
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(withThread(openAsk));
   const createComment = spyOn(api, "createComment").mockResolvedValue({
     anchor: null,
     ask_id: "ask-1",
@@ -336,7 +336,7 @@ test("a copy on a saved version that records no answer state finds its source as
   };
   const queryClient = createQueryClient();
   queryClient.setQueryData(["asks", "CORE-1"], [source]);
-  issueAskRows = [{ ...source, last_reply: null }];
+  issueAskRows = [source];
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   // A version this release wrote: the copy's opening line records no state and no source.
   queryClient.setQueryData(["artifact", "artifact-1", "version", 1], {
@@ -428,7 +428,7 @@ test.each([
     };
     const queryClient = createQueryClient();
     queryClient.setQueryData(["asks", "CORE-1"], [answered]);
-    issueAskRows = [{ ...answered, last_reply: null }];
+    issueAskRows = [answered];
     queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
     queryClient.setQueryData(["artifact", "artifact-1", "version", 1], {
       authors: [{ id: "alice", kind: "user" }],
@@ -564,7 +564,7 @@ test("a pane's decision block hosts its answer form and tells its host which que
   const queryClient = createQueryClient();
   queryClient.setQueryData(["asks", "CORE-1"], [blockAsk]);
   issueAskRows = [blockAsk];
-  const getAsk = spyOn(api, "getAsk").mockResolvedValue(withEmptyThread(blockAsk));
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(withThread(blockAsk));
   const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({
     ...blockAsk,
     answer: { at: new Date().toISOString(), selected: ["Ship"], text: null, user: "alice" },

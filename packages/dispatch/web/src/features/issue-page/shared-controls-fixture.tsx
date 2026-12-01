@@ -12,7 +12,6 @@ import type {
   ArtifactApprovalWithTrees,
   ArtifactV2,
   AskV2,
-  AskWithThread,
   PriorityRow,
 } from "../../api/types";
 import { PAGE_COLORS } from "../../theme/classes";
@@ -22,6 +21,7 @@ import { DocumentRuntime } from "../doc/runtime";
 import { issuePriority } from "../issue/issue-priority";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { MarginProvider } from "../margin/margin-context";
+import { askRow } from "../refs/reference-fixture";
 import { NoTooltips } from "./NoTooltips";
 
 /** What `shared-controls.options.test.tsx` and `shared-controls.tooltips.test.tsx` both draw the
@@ -291,40 +291,22 @@ export function doc(id: string, name: string, approval?: ArtifactApprovalWithTre
 /** An open blocking question the live session asked, as the Inbox hands it (`AskCard.test.tsx`'s
  *  `answeredAsk`, still open). */
 export function openAsk(overrides: Partial<AskV2> = {}): AskV2 {
-  return {
-    anchor: null,
-    answer: null,
-    artifact_id: null,
-    asked_of: null,
-    asked_of_at: null,
-    asked_of_by: null,
+  return askRow({
     author: {
       id: LIVE_SESSION,
       kind: "session",
       origin: { session_title: "Implementer", tmux: "legion:3" },
     },
-    block_id: null,
     created_at: "2026-10-08T00:00:00Z",
-    document: null,
-    edited_at: null,
     id: "ask-1",
     issue: { assignee: "alice", key: "CORE-1", title: "Fix the thing" },
-    issue_key: "CORE-1",
-    kind: "question",
-    last_reply: null,
-    multiple: false,
-    opened_event_id: 1,
     options: [{ label: "Ship" }, { label: "Hold" }],
-    priority: null,
-    priority_from: null,
-    resolved_priority: null,
     question: "Which release path?",
     ref: "dispatch://CORE-1/ask/ask-1",
-    state: "open",
     urgency: "blocking",
     waiting_on: "human",
     ...overrides,
-  };
+  });
 }
 
 /** The open request for the spec's version 1, which an approval entry's version link reads. */
@@ -339,25 +321,6 @@ export const specRequest: AskV2 = openAsk({
   id: "ask-spec",
   kind: "approval",
 });
-
-/** The ask read with its thread, as `GET /api/v2/asks/{id}?include=thread` answers it before
- *  anyone answers (`AskCard.test.tsx`'s `thread`). */
-export function threadOf(ask: AskV2): AskWithThread {
-  return {
-    ...ask,
-    thread: {
-      answers: [],
-      claimant: null,
-      edits: [],
-      followers: [],
-      replies: [],
-      route: null,
-      route_holder: null,
-      route_status: null,
-      route_status_reason: null,
-    },
-  };
-}
 
 /** The ProofDocument suites' page (`__tests__/proof-document.tsx`'s `renderProofDocument`): the
  *  issue's spec with a fake document runtime and the margin, on its own page. */

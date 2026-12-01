@@ -4,7 +4,7 @@ import { render, waitFor, within } from "@testing-library/react";
 import { http } from "msw";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
-import { answerRequests } from "../../__tests__/network";
+import { answerRequests, emptyPage } from "../../__tests__/network";
 import { api } from "../../api/client";
 import type { PageOfPersonNode, PersonNode } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -271,9 +271,7 @@ test("the page reads GET /api/v2/nodes for its person and heads the page with th
 // A person whom the reader may not open answers an empty page on `/api/v2`, where `/api/v1`
 // answered `404`: the page draws its empty state, not "Could not load this page".
 test("a person the reader may not open draws the empty state", async () => {
-  answerRequests(
-    http.get("/api/v2/nodes", () => Response.json({ items: [], limit: 50, offset: 0, total: 0 }))
-  );
+  answerRequests(http.get("/api/v2/nodes", () => Response.json(emptyPage)));
   const view = renderAt("bob");
   try {
     expect(await view.findByRole("region", { name: "Person empty state" })).toBeTruthy();

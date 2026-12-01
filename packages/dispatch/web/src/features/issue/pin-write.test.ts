@@ -6,6 +6,7 @@ import { api, NetworkError } from "../../api/client";
 import { userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Marks, MarkV2 } from "../../api/types";
+import { markOf } from "../agents/marks-fixture";
 import { writesOf } from "../writes/write-store";
 import { writePin } from "./pin-write";
 import { pinnedItemMarker } from "./pins";
@@ -17,14 +18,12 @@ function signedIn(login: string): QueryClient {
   return client;
 }
 
-const fresh: MarkV2 = {
-  id: "CORE-1",
-  kind: "issue",
+const fresh: MarkV2 = markOf("issue", "CORE-1", {
   last_read_seq: 0,
   pinned: false,
   pinned_items: [],
   seq: 0,
-};
+});
 
 /**
  * Alice's first pin of CORE-1 lands while her second is still out, so the state its answer gave

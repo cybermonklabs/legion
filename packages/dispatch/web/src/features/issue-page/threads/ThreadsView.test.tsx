@@ -15,8 +15,9 @@ import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
+import { KEY } from "./thread-fixtures";
 import { commentThreadsQuery, messageThreadsQuery, threadEventsQuery } from "./thread-reads";
-import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
+import { answerThreads, drawThreads, stubWindow, threadsAt } from "./threads-view-fixture";
 
 /**
  * The Threads view over the server's answers captured (`fixtures/README.md`), with a query

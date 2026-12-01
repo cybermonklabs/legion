@@ -10,7 +10,7 @@ import { api, type WholeList } from "../../../api/client";
 import { referenceTargetsQuery } from "../../../api/queries";
 import type { CommentWithTrees, GraphEdgeWithTrees, ReferenceTarget } from "../../../api/types";
 import { markdownClassName } from "../../refs/markdown-engine";
-import { pageOf } from "../../refs/reference-fixture";
+import { pageOf, type ReferenceTargets } from "../../refs/reference-fixture";
 import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";
 import { MarginSlotProvider } from "../margin-slot";
 import { ANSWER_LINES, CONTROL_LABELS, NODE_REFERENCES_WORDS } from "../page-words";
@@ -23,9 +23,6 @@ const STATEMENT = "dispatch://LAY-2/spec#b-r1";
 
 /** The graph read of a reference, every page (`api.getReferences`). */
 type GraphReferences = WholeList<"/api/v2/references">;
-
-/** The names read's answer, every page (`api.getReferenceTargets`). */
-type ReferenceTargets = WholeList<"/api/v2/reference-targets">;
 
 const ANSWER: GraphReferences = {
   ...pageOf<GraphEdgeWithTrees>([

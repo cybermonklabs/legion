@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { Doc } from "yjs";
 
-import { isText } from "../../api/artifact-version";
+import { isFile, isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
 import { artifactVersionsQuery, whoAmIQuery } from "../../api/queries";
 import type { AskV2 } from "../../api/types";
@@ -82,8 +82,7 @@ export function VersionView({
   // A version stored as a file (`isFileVersion` in `ArtifactDetails.tsx`) answers its bytes and
   // no text. It is shown as a file is, with the SHA-256 its entry in the version list carries;
   // the list is read for such a version alone.
-  const file =
-    versionQuery.data === undefined || isText(versionQuery.data) ? undefined : versionQuery.data;
+  const file = isFile(versionQuery.data) ? versionQuery.data : undefined;
   const fileEntry = useQuery({
     ...artifactVersionsQuery(artifactId),
     enabled: file !== undefined,

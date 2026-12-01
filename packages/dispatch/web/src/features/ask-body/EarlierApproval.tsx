@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
 
-import { isText } from "../../api/artifact-version";
+import { isFile, isText } from "../../api/artifact-version";
 import { api, artifactVersionPath } from "../../api/client";
 import type { AskApproval } from "../../api/types";
 import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
@@ -85,9 +85,7 @@ function ApprovedChangeView({
   // A version stored as a file (`isFileVersion` in `ArtifactDetails.tsx`) answers its bytes and
   // no text, so there is nothing to compare it with: each such version is named with its type
   // and size and the link that downloads it, where the comparison would wait for ever.
-  const files = [before.data, after.data].flatMap((content) =>
-    content === undefined || isText(content) ? [] : [content]
-  );
+  const files = [before.data, after.data].filter(isFile);
   if (files.length > 0) {
     const words = ASK_APPROVAL_WORDS.diff_file;
     const filled = (template: string, file: (typeof files)[number]) =>

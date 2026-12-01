@@ -17,6 +17,7 @@ import {
 import { api } from "../../api/client";
 import type { Actor, AskV2, CommentWithTrees } from "../../api/types";
 import { MarginProvider } from "../margin/margin-context";
+import { askRow } from "../refs/reference-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { KEY_HOURS } from "../writes/write-words";
@@ -80,35 +81,14 @@ export interface BoxReads {
 
 /** Question `id` as the issue's asks read sends it. */
 export function askRecord(id: string, fields: Partial<AskV2> = {}): AskV2 {
-  return {
-    anchor: null,
-    answer: null,
-    artifact_id: null,
-    asked_of: null,
-    asked_of_at: null,
-    asked_of_by: null,
+  return askRow({
     author: { id: "carol", kind: "user" },
-    block_id: null,
     created_at: "2026-11-05T00:00:00Z",
-    document: null,
-    edited_at: null,
     id,
-    issue: null,
-    issue_key: KEY,
-    kind: "question",
-    last_reply: null,
-    multiple: false,
-    opened_event_id: 1,
     options: [{ label: "Yes" }, { label: "No" }],
-    priority: null,
-    priority_from: null,
-    resolved_priority: null,
     question: `Question ${id}?`,
-    ref: `dispatch://${KEY}/ask/${id}`,
-    state: "open",
-    urgency: "med",
     ...fields,
-  };
+  });
 }
 
 /** Comment `id` by `author` as the issue's comments read sends it. */

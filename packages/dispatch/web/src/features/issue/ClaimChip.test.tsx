@@ -13,6 +13,7 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { ClaimHolderLiveness, Issue, IssueDetails, Subscriber } from "../../api/types";
+import { markOf } from "../agents/marks-fixture";
 import { runningAgent } from "../credentials/agent-fixture";
 import { claimIssue as base, sessionClaim as claim } from "../issue-page/issue-fixtures";
 import { MarginProvider } from "../margin/margin-context";
@@ -521,14 +522,9 @@ test("a stopped pin's line goes once the shell's Retry of it lands", async () =>
       "Dispatch has not confirmed the pin status"
     );
     const stoppedTries = pin.mock.calls.length;
-    pin.mockResolvedValue({
-      id: "CORE-1",
-      kind: "issue",
-      last_read_seq: 0,
-      pinned: true,
-      pinned_items: [],
-      seq: 1,
-    });
+    pin.mockResolvedValue(
+      markOf("issue", "CORE-1", { last_read_seq: 0, pinned: true, pinned_items: [], seq: 1 })
+    );
     const [row] = writesOf(view.client).rows();
     act(() => writesOf(view.client).retry(row?.id ?? 0));
     await tick(1_000);

@@ -9,7 +9,7 @@ import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "r
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { type FakeLiveSockets, installFakeLiveSockets } from "../../__tests__/live-socket-harness";
-import { answerRequests } from "../../__tests__/network";
+import { answerRequests, emptyPage } from "../../__tests__/network";
 import {
   artifactRecordHandler,
   decisionsAndReadMarkHandlers,
@@ -184,9 +184,7 @@ function serve(store: Store): void {
   );
   answerRequests(
     artifactRecordHandler((id) => store.issue.artifacts?.find((each) => each.id === id)),
-    http.get("/api/v2/issues/:key/references", () =>
-      Response.json({ items: [], limit: 50, offset: 0, total: 0 })
-    ),
+    http.get("/api/v2/issues/:key/references", () => Response.json(emptyPage)),
     http.get("/api/v2/references", ({ request }) =>
       Response.json({
         items: [],

@@ -9,6 +9,7 @@ import type {
   IssueDetails,
 } from "../../../api/types";
 import { DECISIONS_SLUG, KEY } from "../../decision-card/decision-fixture";
+import { askRow } from "../../refs/reference-fixture";
 import {
   artifact,
   node,
@@ -209,34 +210,14 @@ export function decisionNode(block: string, partial: Partial<TreeNode> = {}): Tr
 /** A question asked of the issue, as the asks read answers it, which the reader answered with
  *  `text`: what the page's model builds the answered question's node from. */
 export function askRead(id: string, text: string): AskV2 {
-  return {
-    anchor: null,
+  return askRow({
     answer: { at: "2026-11-14T09:00:00Z", selected: [], text, user: READER },
-    artifact_id: null,
-    asked_of: null,
-    asked_of_at: null,
-    asked_of_by: null,
     author: { id: "session-architect", kind: "agent" },
-    block_id: null,
     created_at: "2026-11-14T08:00:00Z",
-    document: null,
-    edited_at: null,
     id,
-    issue: null,
-    issue_key: KEY,
-    kind: "question",
-    last_reply: null,
-    multiple: false,
-    opened_event_id: 1,
-    options: [],
-    priority: null,
-    priority_from: null,
-    resolved_priority: null,
     question: "Does the built page work for you?",
-    ref: `dispatch://${KEY}/ask/${id}`,
     state: "answered",
-    urgency: "med",
-  };
+  });
 }
 
 /** The coverage read over the statements `blocks`, in that order, each served by a check: what

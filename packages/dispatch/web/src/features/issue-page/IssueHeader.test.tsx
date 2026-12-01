@@ -38,7 +38,6 @@ import { ApiError, api, NetworkError } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import type {
   ArtifactReview,
-  AskV2,
   IssueCoverage,
   IssueDetails,
   MarkV2,
@@ -46,6 +45,7 @@ import type {
   StatusChangeAnswer,
 } from "../../api/types";
 import { subsetRanges } from "../../fonts/inter/subset-script";
+import { type MarkFields, markOf, marksOf } from "../agents/marks-fixture";
 import {
   answerStatusChanges,
   fixtureAnswer,
@@ -53,6 +53,7 @@ import {
 } from "../issue/parent-status/status-change-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { parseIssuePath } from "../refs/page-routes";
+import { askRow } from "../refs/reference-fixture";
 import { buildDispatchReference, DECISIONS_DOCUMENT_SLUG } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
@@ -147,38 +148,16 @@ const issue = {
   // list, which the route table's `Artifact[] | null` would not let them.
 } satisfies IssueDetails;
 
-const openIssueAsk: AskV2 = {
-  anchor: null,
-  answer: null,
-  artifact_id: null,
-  asked_of: null,
-  asked_of_at: null,
-  asked_of_by: null,
+const openIssueAsk = askRow({
   author: { id: "session-1", kind: "session" },
-  block_id: null,
   created_at: "2026-09-10T00:00:00Z",
-  document: null,
-  edited_at: null,
   id: "ask-open",
-  issue: null,
-  issue_key: "CORE-1",
-  kind: "question",
-  last_reply: null,
-  multiple: false,
-  opened_event_id: 1,
-  options: [],
-  priority: null,
-  priority_from: null,
-  resolved_priority: null,
   question: "Should this ship?",
-  ref: "dispatch://CORE-1/ask/ask-open",
-  state: "open",
   waiting_on: "human",
   // The person the server resolved the question to: the reader these tests sign in as, so the
   // header's count of what waits on the reader counts it (`dashboard/useWaitingItems.ts`).
   waiting_on_person: "alice",
-  urgency: "med",
-};
+});
 
 /** An open approval request on the issue's spec whose turn is a person's: it waits on the
  *  reader, so the header's approval control carries Approve and Request changes. */
@@ -188,7 +167,6 @@ function approvalAsk(): NonNullable<IssueDetails["open_asks"]>[number] {
     artifact_id: issue.artifacts[0]?.id ?? null,
     id: "ask-approval",
     kind: "approval",
-    last_reply: null,
     question: "Approve the spec?",
   };
 }
@@ -202,7 +180,7 @@ let stubbedIssue: IssueDetails = issue;
  *  A list without this issue's project gates nothing, which is the one chip these tests assert. */
 function stubHeader(
   nextIssue: IssueDetails,
-  state: Omit<MarkV2, "id" | "kind"> = { last_read_seq: 0, pinned: false, pinned_items: [], seq: 0 }
+  state: MarkFields = { last_read_seq: 0, pinned: false, pinned_items: [], seq: 0 }
 ): () => void {
   const originalGetIssue = api.getIssue;
   const originalGetMyState = api.getMyState;
@@ -210,7 +188,7 @@ function stubHeader(
   const originalListProjects = api.listProjects;
   stubbedIssue = nextIssue;
   api.getIssue = async () => nextIssue;
-  api.getMyState = async () => ({ "CORE-1": { ...state, id: "CORE-1", kind: "issue" } });
+  api.getMyState = async () => marksOf("issue", { "CORE-1": state });
   api.listComments = async () => [];
   api.listProjects = async () => [];
   return () => {
@@ -225,14 +203,7 @@ function stubHeader(
 /** The reader's mark of CORE-1 once a pin of it is saved, as `PATCH /api/v2/me/marks/issue/{key}`
  *  answers it. */
 function pinnedMark(): MarkV2 {
-  return {
-    id: "CORE-1",
-    kind: "issue",
-    last_read_seq: 0,
-    pinned: true,
-    pinned_items: [],
-    seq: 1,
-  };
+  return markOf("issue", "CORE-1", { last_read_seq: 0, pinned: true, pinned_items: [], seq: 1 });
 }
 
 /** The header's other reads, each answered with the API's empty shape: the coverage, whose
@@ -323,7 +294,7 @@ async function openIssueActions(): Promise<void> {
 test("the header updates whose turn when a human clarification is latest", async () => {
   const waitingIssue = {
     ...issue,
-    open_asks: [{ ...openIssueAsk, last_reply: null, waiting_on: "human" as const }],
+    open_asks: [{ ...openIssueAsk, waiting_on: "human" as const }],
   };
   const restore = stubHeader(waitingIssue);
   const queryClient = headerClient();
@@ -365,7 +336,7 @@ test("the header updates whose turn when a human clarification is latest", async
 test("the header hides whose turn when the server sent open asks without waiting_on", async () => {
   const restore = stubHeader({
     ...issue,
-    open_asks: [{ ...openIssueAsk, last_reply: null, waiting_on: undefined }],
+    open_asks: [{ ...openIssueAsk, waiting_on: undefined }],
   });
   const view = renderHeader("/issues/CORE-1");
 
@@ -3424,7 +3395,7 @@ test("the header links the issue's pull request by its number and its state", as
           title: "Child",
         },
       ],
-      open_asks: [{ ...openIssueAsk, last_reply: null, waiting_on: "human" }],
+      open_asks: [{ ...openIssueAsk, waiting_on: "human" }],
       pull_request: { number: 5545, repo: "cybermonklabs/legion", state, url },
     });
     const view = renderHeader("/issues/CORE-1");

@@ -4543,9 +4543,7 @@ test("the answer keys act on the selected decision block, not the first one in t
   const getArtifactBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
   // The document's own read carries only its newest version; the versions are their own read.
   const listArtifactVersions = spyOn(api, "listArtifactVersions").mockResolvedValue([]);
-  const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue(
-    rows.map((row) => ({ ...row, last_reply: null }))
-  );
+  const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([...rows]);
   const { unmount } = renderInbox("/?item=ask-b", { runtime: fake.runtime });
 
   try {
@@ -4647,9 +4645,7 @@ function mockDocumentColumnReads(rows: readonly InboxRow[]) {
     }),
     spyOn(api, "getArtifactBlocks").mockResolvedValue([]),
     spyOn(api, "listArtifactVersions").mockResolvedValue([]),
-    spyOn(api, "listIssueAsks").mockResolvedValue(
-      rows.map((row) => ({ ...row, last_reply: null }))
-    ),
+    spyOn(api, "listIssueAsks").mockResolvedValue([...rows]),
   ];
   return {
     getArtifact,
@@ -4821,9 +4817,7 @@ test("a refused hand-on from the column's decision block keeps the row, with the
   });
   const getArtifactBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
   const listArtifactVersions = spyOn(api, "listArtifactVersions").mockResolvedValue([]);
-  const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue(
-    rows.map((row) => ({ ...row, last_reply: null }))
-  );
+  const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([...rows]);
   const handOn = Promise.withResolvers<InboxRow>();
   const handAskTo = spyOn(api, "handAskTo").mockImplementation(() => handOn.promise);
   const { unmount } = renderInbox("/?item=ask-mine", { runtime: fake.runtime });

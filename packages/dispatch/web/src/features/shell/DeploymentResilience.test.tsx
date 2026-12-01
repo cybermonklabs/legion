@@ -10,10 +10,10 @@ import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visib
 import { runningPage } from "../../__tests__/running-page";
 import { api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { requireBuildReload, requireEventReload } from "../../api/event-compatibility";
-import type { DashboardBuildV2 } from "../../api/types";
 import { CreateIssueDialog } from "../issue/CreateIssueDialog";
 import * as markdownEngine from "../refs/markdown-engine";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { pageOf } from "../refs/reference-fixture";
 import { writeStorage } from "../writes/write-storage";
 import {
   DeploymentResilience,
@@ -496,12 +496,6 @@ function serverAnswering(
   return respond;
 }
 
-/** The live builds as `GET /api/v2/dashboard-builds` lists them: each build's entry chunk, and
- *  whether the answering process serves it. */
-function liveBuilds(...builds: DashboardBuildV2[]) {
-  return { items: builds, limit: 50, offset: 0, total: builds.length };
-}
-
 /** Lets the check a focus started run to its end: its request, its body and its state update.
  *  Each round is a task of the fake clock the test installed. */
 async function settleCheck(): Promise<void> {
@@ -514,7 +508,7 @@ test("shows a reloadable update notice when one build other than the tab's is li
   const fetch = spyOn(globalThis, "fetch").mockImplementation(
     serverAnswering({
       status: 200,
-      body: liveBuilds({ entry: "/assets/index-new.js", serving: true }),
+      body: pageOf([{ entry: "/assets/index-new.js", serving: true }]),
     })
   );
   const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
@@ -822,17 +816,17 @@ const noNotice: [string, { status: number; body: unknown } | "network failure"][
     "two builds are live, one newer, while / names the newer one",
     {
       status: 200,
-      body: liveBuilds(
+      body: pageOf([
         { entry: "/assets/index-current.js", serving: false },
-        { entry: "/assets/index-new.js", serving: true }
-      ),
+        { entry: "/assets/index-new.js", serving: true },
+      ]),
     },
   ],
   [
     "the one live build is the tab's own",
     {
       status: 200,
-      body: liveBuilds({ entry: "/assets/index-current.js", serving: true }),
+      body: pageOf([{ entry: "/assets/index-current.js", serving: true }]),
     },
   ],
   [
@@ -884,7 +878,7 @@ test("shows no update notice on a page that names no entry chunk, as Vite's dev 
   const fetch = spyOn(globalThis, "fetch").mockImplementation(
     serverAnswering({
       status: 200,
-      body: liveBuilds({ entry: "/assets/index-new.js", serving: true }),
+      body: pageOf([{ entry: "/assets/index-new.js", serving: true }]),
     })
   );
   const view = render(<DeploymentResilience />);

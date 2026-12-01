@@ -13,7 +13,8 @@ import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { CONTROL_LABELS } from "../page-words";
 import messageCreatedBody from "./fixtures/message-created.json";
 import messagesInBody from "./fixtures/messages-in.json";
-import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
+import { KEY } from "./thread-fixtures";
+import { answerThreads, drawThreads, stubWindow, threadsAt } from "./threads-view-fixture";
 
 /**
  * The message boxes of an opened record (dispatch://INFRA-5704/spec#b-r-new-thread, R10, R15):

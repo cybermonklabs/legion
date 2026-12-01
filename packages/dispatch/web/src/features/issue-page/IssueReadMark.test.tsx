@@ -15,6 +15,7 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssueStates } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import type { CommentWithTrees, DispatchEvent, Marks, MarkV2 } from "../../api/types";
+import { markOf } from "../agents/marks-fixture";
 import { IssueReadMark } from "./IssueReadMark";
 
 afterEach(() => {
@@ -36,14 +37,12 @@ function headEvent(seq: number): DispatchEvent {
 }
 
 function issueState(lastReadSeq: number): MarkV2 {
-  return {
-    id: "CORE-1",
-    kind: "issue",
+  return markOf("issue", "CORE-1", {
     last_read_seq: lastReadSeq,
     pinned: false,
     pinned_items: [],
     seq: 0,
-  };
+  });
 }
 
 /** The reads the outline draws the conversation from, under the keys it reads them by

@@ -16,7 +16,7 @@ import { inboxQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { AskV2, AskWithThread, DispatchEvent, InboxRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { referencesRead } from "../refs/reference-fixture";
+import { askRow, referencesRead, withThread } from "../refs/reference-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { AskCard } from "./AskCard";
@@ -54,36 +54,17 @@ afterEach(() => {
 
 /** An open question: the one ask the decline control is drawn on. */
 function openAsk(overrides: Partial<AskV2> = {}): AskV2 {
-  return {
-    anchor: null,
-    answer: null,
-    artifact_id: null,
-    asked_of: null,
-    asked_of_at: null,
-    asked_of_by: null,
+  return askRow({
     author: { id: "session-1", kind: "session" },
-    block_id: null,
     created_at: "2026-10-08T00:00:00Z",
-    document: null,
-    edited_at: null,
     id: "ask-1",
     issue: { assignee: "alice", key: "CORE-1", title: "Fix the thing" },
-    issue_key: "CORE-1",
-    kind: "question",
-    last_reply: null,
-    multiple: false,
-    opened_event_id: 1,
     options: [{ label: "Ship" }, { label: "Hold" }],
-    priority: null,
-    priority_from: null,
-    resolved_priority: null,
     question: "Which release path?",
     ref: "dispatch://CORE-1/ask/ask-1",
-    state: "open",
-    urgency: "med",
     waiting_on: "human",
     ...overrides,
-  };
+  });
 }
 
 /** The same question, answered: a card that offers a change of answer, never a decline. */
@@ -143,20 +124,7 @@ function declinedAsk(note: string): AskV2 {
 
 /** The ask read with its thread, as `getAsk` answers it and the card holds it. */
 function thread(ask: AskV2): AskWithThread {
-  return {
-    ...ask,
-    thread: {
-      answers: ask.answer === null ? [] : [ask.answer],
-      claimant: null,
-      edits: [],
-      followers: [],
-      replies: [],
-      route: null,
-      route_status: null,
-      route_holder: null,
-      route_status_reason: null,
-    },
-  };
+  return withThread(ask, { answers: ask.answer === null ? [] : [ask.answer] });
 }
 
 /** The card under the application's key registry, since Escape reaches an open dialog through

@@ -11,10 +11,10 @@ import type { CollaboratorV2, MessageWithTrees } from "../../../api/types";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import messageCreatedBody from "./fixtures/message-created.json";
+import { KEY } from "./thread-fixtures";
 import {
   answerThreads,
   drawThreads,
-  KEY,
   spyOnLookups,
   stubWindow,
   threadsAt,

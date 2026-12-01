@@ -4,6 +4,7 @@ import { render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { emptyPage } from "../../__tests__/network";
 import { api } from "../../api/client";
 import type { IssueDetails } from "../../api/types";
 import { issueDetails } from "./decisions-filter/decisions-fixtures";
@@ -65,7 +66,6 @@ const NO_RESULTS = {
   total: 0,
   verification_artifact_id: "",
 };
-const NO_NAMES = { items: [], limit: 50, offset: 0, total: 0 };
 
 /** Each of the outline's six reads, sent once. */
 const SENT_ONCE = { asks: 1, comments: 1, coverage: 1, decisions: 1, messages: 1, results: 1 };
@@ -90,7 +90,7 @@ test("the body and a second caller of the outline's reads send each read once an
   // The reader and the names, answered so that neither reaches the network.
   const others = [
     spyOn(api, "whoAmI").mockResolvedValue({ kind: "user", login: "alice" } as never),
-    spyOn(api, "getReferenceTargets").mockResolvedValue(NO_NAMES),
+    spyOn(api, "getReferenceTargets").mockResolvedValue(emptyPage),
   ];
   const held: Held = {};
   const body = spyOn(outlineReads, "useOutlineReads").mockImplementation(bodyReads(held));
@@ -180,7 +180,7 @@ test("the outline's reads are settled once each read and each document's blocks 
         (id: string) => (id === "artifact-spec" ? blocks.promise : Promise.resolve([])) as never
       ),
       spyOn(api, "whoAmI").mockResolvedValue({ kind: "user", login: "alice" } as never),
-      spyOn(api, "getReferenceTargets").mockResolvedValue(NO_NAMES),
+      spyOn(api, "getReferenceTargets").mockResolvedValue(emptyPage),
     ];
     const held: Held = {};
     try {

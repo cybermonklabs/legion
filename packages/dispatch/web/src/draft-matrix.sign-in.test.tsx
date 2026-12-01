@@ -71,7 +71,7 @@ import {
   replyField,
 } from "./__tests__/draft-matrix-fixture";
 import { realClock, settle, tick } from "./__tests__/fake-clock";
-import { answerRequests } from "./__tests__/network";
+import { answerRequests, emptyPage } from "./__tests__/network";
 import { answerAgentStates } from "./__tests__/send-answers";
 import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
@@ -299,9 +299,7 @@ function answerIssueReads(): () => void {
     spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
   ];
   answerRequests(
-    http.get("/api/v2/projects/:project/architecture-sources", () =>
-      Response.json({ items: [], limit: 50, offset: 0, total: 0 })
-    )
+    http.get("/api/v2/projects/:project/architecture-sources", () => Response.json(emptyPage))
   );
   return () => {
     for (const read of reads) read.mockRestore();

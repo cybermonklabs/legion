@@ -46,7 +46,7 @@ import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { markOf } from "../agents/marks-fixture";
 import { PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { issueSummary, questionsRead } from "../refs/reference-fixture";
+import { askRow, issueSummary, questionsRead, withThread } from "../refs/reference-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { seedUnread } from "../threads/replies-fixture";
@@ -156,52 +156,18 @@ function mentionAttempt(overrides: Partial<CommentDelivery> = {}): CommentDelive
   };
 }
 
-const baseAsk: AskV2 = {
-  anchor: null,
-  artifact_id: null,
-  asked_of: null,
-  asked_of_at: null,
-  asked_of_by: null,
-  block_id: null,
-  answer: null,
+const baseAsk = askRow({
   author: { id: "s1", kind: "session" },
   created_at: "2026-09-10T09:00:00Z",
-  document: null,
-  edited_at: null,
   id: "ask-1",
-  issue: null,
-  issue_key: "CORE-1",
-  kind: "question",
-  last_reply: null,
-  multiple: false,
   opened_event_id: 4,
   options: [{ label: "Ship" }, { label: "Hold" }],
-  priority: null,
-  priority_from: null,
-  resolved_priority: null,
   question: "Ship it?",
-  ref: "dispatch://CORE-1/ask/ask-1",
-  state: "open",
-  urgency: "med",
-};
+});
 
-function askRow(overrides: Partial<AskV2> = {}, replies: Comment[] = []): AskWithThread {
-  return {
-    ...baseAsk,
-    ...overrides,
-    last_reply: null,
-    thread: {
-      answers: [],
-      claimant: null,
-      edits: [],
-      followers: [],
-      replies,
-      route: null,
-      route_status: null,
-      route_holder: null,
-      route_status_reason: null,
-    },
-  };
+/** `baseAsk` with `overrides`, read with its thread holding `replies`. */
+function askWithReplies(overrides: Partial<AskV2> = {}, replies: Comment[] = []): AskWithThread {
+  return withThread({ ...baseAsk, ...overrides }, { replies });
 }
 
 function headEvent(seq: number, at = "2026-09-20T00:00:00Z"): DispatchEvent {
@@ -996,7 +962,7 @@ test("the filter opens on All, and Open and Closed partition the list", async ()
   const user = userEvent.setup();
   const stub = stubLists({
     asks: [
-      askRow({
+      askWithReplies({
         answer: { at: "2026-09-10T10:00:00Z", selected: ["Ship"], text: null, user: "bob" },
         state: "answered",
       }),
@@ -1036,7 +1002,7 @@ test("the filter opens on All, and Open and Closed partition the list", async ()
 
 test("a retracted ask is listed, and landing on one resets a filter that hides it", async () => {
   const user = userEvent.setup();
-  const retracted = askRow({
+  const retracted = askWithReplies({
     id: "ask-retracted",
     resolution: {
       actor: { id: "s1", kind: "session" },
@@ -1345,7 +1311,7 @@ test("landing on a reply under an ask marks that ask's card and the reply's own 
     }),
   ];
   const getAsk = spyOn(api, "getAsk");
-  const stub = stubLists({ asks: [askRow({}, replies)], comments: replies });
+  const stub = stubLists({ asks: [askWithReplies({}, replies)], comments: replies });
   const queryClient = newQueryClient();
   const scrollIntoView = stubScrollIntoView();
   const view = render(
@@ -3049,7 +3015,6 @@ test("a Conversation turn links the `#q2` the question map of its message names"
     block_artifact: { id: "spec-1", primary: true, slug: "spec" },
     block_id: "q2",
     id: "ask-2",
-    last_reply: null,
     options: [],
     question: "Which region?",
     question_block_id: "q2",
@@ -3058,20 +3023,7 @@ test("a Conversation turn links the `#q2` the question map of its message names"
   const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockResolvedValue(
     questionsRead([question], "spec-1")
   );
-  const getAsk = spyOn(api, "getAsk").mockResolvedValue({
-    ...question,
-    thread: {
-      answers: [],
-      claimant: null,
-      edits: [],
-      followers: [],
-      replies: [],
-      route: null,
-      route_holder: null,
-      route_status: null,
-      route_status_reason: null,
-    },
-  });
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(withThread(question));
   const stub = stubLists({
     messages: [thread(message("message-1", { body: "See #q2 for the rollout." }))],
   });

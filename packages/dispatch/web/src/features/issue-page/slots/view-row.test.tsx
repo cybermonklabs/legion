@@ -5,10 +5,11 @@ import { MemoryRouter } from "react-router-dom";
 
 import { api, type WholeList } from "../../../api/client";
 import { issueResultsQuery, referenceTargetsQuery } from "../../../api/queries";
-import type { ArtifactBlock, MyReplyRow, ReferenceTarget } from "../../../api/types";
+import type { ArtifactBlock, MyReplyRow } from "../../../api/types";
 import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { DESKTOP_WIDTH, stubViewport } from "../../margin/margin-fixture";
+import { pageOf, type ReferenceTargets } from "../../refs/reference-fixture";
 import { buildDispatchReference } from "../../refs/routes";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { replyRow } from "../../threads/replies-fixture";
@@ -90,14 +91,6 @@ function unreadReplies(rows: readonly MyReplyRow[]): WholeList<"/api/v2/me/threa
   };
 }
 
-/** The names read's answer (`api.getReferenceTargets`), every page. */
-type NamesRead = WholeList<"/api/v2/reference-targets">;
-
-/** The names read's answer naming `targets`, one page. */
-function namesRead(targets: ReferenceTarget[]): NamesRead {
-  return { items: targets, limit: 50, offset: 0, total: targets.length };
-}
-
 /** The reader's unread thread `id`, which a person began, so it waits on the reader (R6). */
 function personThread(id: string): MyReplyRow {
   return replyRow(id, { root_author: { id: "bob", kind: "user" } });
@@ -132,7 +125,7 @@ function answerReads() {
       total: 0,
     }),
     messages: spyOn(api, "listIssueMessages").mockResolvedValue([] as never),
-    names: spyOn(api, "getReferenceTargets").mockResolvedValue(namesRead([])),
+    names: spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([])),
     replies: spyOn(api, "listEveryMyThread").mockResolvedValue(unreadReplies([])),
     results: spyOn(api, "getIssueResults").mockResolvedValue({
       issue: KEY,
@@ -378,7 +371,7 @@ test("under a words filter the view row draws no count while the names read is o
   // The spec holds a step too.
   reads.blocks.mockImplementation(blocksWithStep);
   // The names read, held out until the case answers it with the step's words.
-  const names = Promise.withResolvers<NamesRead>();
+  const names = Promise.withResolvers<ReferenceTargets>();
   reads.names.mockReturnValue(names.promise as never);
   const view = renderViewRow(client, `${presetPath(KEY, "conversation")}?q=lanterns`);
   try {
@@ -393,7 +386,7 @@ test("under a words filter the view row draws no count while the names read is o
 
     await act(async () =>
       names.resolve(
-        namesRead([{ gone: false, kind: "block", name: "Hang the lanterns first.", ref: STEP }])
+        pageOf([{ gone: false, kind: "block", name: "Hang the lanterns first.", ref: STEP }])
       )
     );
     await waitFor(() =>
@@ -426,7 +419,7 @@ test("under a words filter the view row keeps drawing its counts while the names
     refs.includes(cited)
       ? held.promise
       : (Promise.resolve(
-          namesRead([{ gone: false, kind: "block", name: "Hang the lanterns first.", ref: STEP }])
+          pageOf([{ gone: false, kind: "block", name: "Hang the lanterns first.", ref: STEP }])
         ) as never)
   );
   const view = renderViewRow(client, `${presetPath(KEY, "conversation")}?q=lanterns`);
@@ -476,7 +469,7 @@ test("under a words filter the view row draws Plan's count while the one more na
   // more read, of that issue alone, fails.
   reads.names.mockImplementation(async (refs: readonly string[]) => {
     if (!refs.includes(STEP)) throw new Error("the one more names read failed");
-    return namesRead([
+    return pageOf([
       {
         gone: false,
         kind: "block",
@@ -518,7 +511,7 @@ test("under a words filter the view row of an issue that holds no node draws no 
   reads.comments.mockResolvedValue([] as never);
   const own = buildDispatchReference({ key: KEY, kind: "issue" });
   // The names read, held out until the case answers it with the issue's own name.
-  const names = Promise.withResolvers<NamesRead>();
+  const names = Promise.withResolvers<ReferenceTargets>();
   reads.names.mockReturnValue(names.promise as never);
   const view = renderViewRow(client, `${presetPath(KEY, "conversation")}?q=lanterns`);
   try {
@@ -530,9 +523,7 @@ test("under a words filter the view row of an issue that holds no node draws no 
     expect(drawnCounts(view.container), "the row drew a count with the names read out").toEqual({});
 
     await act(async () =>
-      names.resolve(
-        namesRead([{ gone: false, kind: "issue", name: issueDetails().title, ref: own }])
-      )
+      names.resolve(pageOf([{ gone: false, kind: "issue", name: issueDetails().title, ref: own }]))
     );
     await waitFor(() =>
       expect(

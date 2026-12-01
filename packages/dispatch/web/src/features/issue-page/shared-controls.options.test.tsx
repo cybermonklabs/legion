@@ -85,7 +85,7 @@ import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { mentionOptions } from "../refs/party-options";
-import { referencesRead } from "../refs/reference-fixture";
+import { referencesRead, withThread } from "../refs/reference-fixture";
 import { Timestamp } from "../refs/Timestamp";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useDialog } from "../shell/useDialog";
@@ -117,7 +117,6 @@ import {
   settleReads,
   specRequest,
   splitToken,
-  threadOf,
   tokens,
   undraw,
   VERIFICATION_ID,
@@ -3144,8 +3143,8 @@ test("the default shapes keep their recorded class strings", async () => {
   const questionCard = draw(
     <AskCard
       ask={question}
-      getAskThread={async () => threadOf(question)}
-      initialThread={threadOf(question)}
+      getAskThread={async () => withThread(question)}
+      initialThread={withThread(question)}
     />,
     "outside"
   );
@@ -3231,15 +3230,15 @@ test("the default shapes keep their recorded class strings", async () => {
       <div data-case="agent's turn">
         <AskCard
           ask={agentsTurn}
-          getAskThread={async () => threadOf(agentsTurn)}
-          initialThread={threadOf(agentsTurn)}
+          getAskThread={async () => withThread(agentsTurn)}
+          initialThread={withThread(agentsTurn)}
         />
       </div>
       <div data-case="unsent">
         <AskCard
           ask={closed}
-          getAskThread={async () => threadOf(closed)}
-          initialThread={threadOf(closed)}
+          getAskThread={async () => withThread(closed)}
+          initialThread={withThread(closed)}
         />
       </div>
     </>,
@@ -3293,8 +3292,8 @@ test("the default shapes keep their recorded class strings", async () => {
   const approvalCard = draw(
     <AskCard
       ask={approval}
-      getAskThread={async () => threadOf(approval)}
-      initialThread={threadOf(approval)}
+      getAskThread={async () => withThread(approval)}
+      initialThread={withThread(approval)}
       variant="compact"
     />,
     "outside"
@@ -3331,8 +3330,8 @@ test("the default shapes keep their recorded class strings", async () => {
       <div data-case="decision">
         <AskCard
           ask={decision}
-          getAskThread={async () => threadOf(decision)}
-          initialThread={threadOf(decision)}
+          getAskThread={async () => withThread(decision)}
+          initialThread={withThread(decision)}
         />
       </div>
       <div data-case="edited">
@@ -3341,15 +3340,15 @@ test("the default shapes keep their recorded class strings", async () => {
             throw new ApiError(409, { code: "ASK_EDITED", error: "question changed" });
           }}
           ask={edited}
-          getAskThread={async () => threadOf(edited)}
-          initialThread={threadOf(edited)}
+          getAskThread={async () => withThread(edited)}
+          initialThread={withThread(edited)}
         />
       </div>
       <div data-case="changing">
         <AskCard
           ask={recorded}
-          getAskThread={async () => threadOf(recorded)}
-          initialThread={threadOf(recorded)}
+          getAskThread={async () => withThread(recorded)}
+          initialThread={withThread(recorded)}
           mode="change"
         />
       </div>
@@ -6245,7 +6244,7 @@ function expectAskControlFree(control: HTMLElement): void {
 function AskRow({
   ask,
   changing = false,
-  getAskThread = async () => threadOf(ask),
+  getAskThread = async () => withThread(ask),
 }: {
   ask: AskV2;
   changing?: boolean;
@@ -6256,7 +6255,7 @@ function AskRow({
       <AskCard
         ask={ask}
         getAskThread={getAskThread}
-        initialThread={threadOf(ask)}
+        initialThread={withThread(ask)}
         mode={changing ? "change" : "answer"}
       />
     </div>
@@ -6387,7 +6386,7 @@ interface AskReads {
 }
 
 function askReads(ask: AskV2): AskReads {
-  return { read: mock(async () => threadOf(ask)) };
+  return { read: mock(async () => withThread(ask)) };
 }
 
 /** Each element the focus lands on from `start` until `stop`. */
@@ -6483,7 +6482,7 @@ test("inside NoTooltips an answer that lands with no answer body keeps the ask c
       }
       expect(focus.moved).toHaveLength(0);
 
-      answerReread(threadOf(answeredWith(ask, answerAsk.mock.calls[0]?.[1])));
+      answerReread(withThread(answeredWith(ask, answerAsk.mock.calls[0]?.[1])));
       await scope.findByText(/Answered by/);
       await settleReads();
       expect(answer.isConnected).toBe(false);
@@ -6551,7 +6550,7 @@ test("inside NoTooltips Ask back keeps the focus until the ask is read again", a
       }
       expect(focus.moved).toHaveLength(0);
 
-      answerReread(threadOf(ask));
+      answerReread(withThread(ask));
       await waitFor(() => expect(askBack.hasAttribute("disabled")).toBe(true));
       await settleReads();
       expect(askBack.hasAttribute("aria-disabled")).toBe(false);
@@ -6618,7 +6617,7 @@ test("inside NoTooltips Ask back instead keeps the focus until the ask is read a
       }
       expect(focus.moved).toHaveLength(0);
 
-      answerReread(threadOf(ask));
+      answerReread(withThread(ask));
       await waitFor(() => expect(instead.isConnected).toBe(false));
       await settleReads();
       expect(anyway.isConnected).toBe(false);
@@ -6669,7 +6668,7 @@ test("outside NoTooltips AskCard sends an answer pressed while the ask is read a
         await settleReads();
         expect(answerAsk).not.toHaveBeenCalled();
         expect(answer.getAttribute("aria-disabled")).toBe("true");
-        answerReread(threadOf(ask));
+        answerReread(withThread(ask));
         await waitFor(() => expect(answer.hasAttribute("aria-disabled")).toBe(false));
         await settleReads();
         await user.click(answer);
@@ -6681,7 +6680,7 @@ test("outside NoTooltips AskCard sends an answer pressed while the ask is read a
         expect(answerBoxOf(scope).hasAttribute("readonly")).toBe(false);
         await user.click(answer);
         await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
-        answerReread(threadOf(ask));
+        answerReread(withThread(ask));
         await settleReads();
       }
       expect(answerAsk.mock.calls[0]?.[1]).toMatchObject({ selected: ["Ship"] });
@@ -6730,7 +6729,11 @@ test("inside NoTooltips an unsent answer draws in the page's colours, and its wo
   const typed = "y".repeat(200);
   const open = openAsk({ id: "ask-unsent-inside" });
   const openCard = draw(
-    <AskCard ask={open} getAskThread={async () => threadOf(open)} initialThread={threadOf(open)} />,
+    <AskCard
+      ask={open}
+      getAskThread={async () => withThread(open)}
+      initialThread={withThread(open)}
+    />,
     "inside"
   );
   try {
@@ -6753,8 +6756,8 @@ test("inside NoTooltips an unsent answer draws in the page's colours, and its wo
   const closedCard = draw(
     <AskCard
       ask={closed}
-      getAskThread={async () => threadOf(closed)}
-      initialThread={threadOf(closed)}
+      getAskThread={async () => withThread(closed)}
+      initialThread={withThread(closed)}
     />,
     "inside"
   );

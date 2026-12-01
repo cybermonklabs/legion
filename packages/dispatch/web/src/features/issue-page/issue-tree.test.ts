@@ -30,6 +30,7 @@ import { storedReading } from "../decision-card/stored-reading";
 import { askResolutionBadge } from "../refs/actor";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { usePlainHeadline } from "../refs/plain-text";
+import { askRow } from "../refs/reference-fixture";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { parseNodeReference } from "../refs/routes";
 import { wordsOf } from "../refs/tree-fragment";
@@ -388,35 +389,12 @@ function depthOf(node: TreeNode): number {
 
 /** One question asked of the issue, under no document unless `extra` names its block. */
 function question(id: string, extra: Partial<AskV2> = {}): AskV2 {
-  return {
-    anchor: null,
-    answer: null,
-    author: { id: "planner", kind: "session" },
-    artifact_id: null,
-    asked_of: null,
-    asked_of_at: null,
-    asked_of_by: null,
-    block_id: null,
+  return askRow({
     created_at: "2026-11-05T00:00:00Z",
-    document: null,
-    edited_at: null,
     id,
-    issue: null,
-    issue_key: KEY,
-    kind: "question",
-    last_reply: null,
-    multiple: false,
-    opened_event_id: 1,
-    options: [],
-    priority: null,
-    priority_from: null,
-    resolved_priority: null,
     question: `Question ${id}?`,
-    ref: `dispatch://${KEY}/ask/${id}`,
-    state: "open",
-    urgency: "med",
     ...extra,
-  };
+  });
 }
 
 function comment(id: string, createdAt: string): Comment {
@@ -2987,36 +2965,15 @@ test("a declined ask is drawn Declined, as the card beside it is", () => {
     kind: "declined",
     reason: "The release owner decides this one.",
   };
-  const declined: AskV2 = {
-    anchor: null,
-    answer: null,
-    author: { id: "planner", kind: "session" },
-    artifact_id: null,
-    asked_of: null,
-    asked_of_at: null,
-    asked_of_by: null,
+  const declined = askRow({
     block_artifact: { id: spec.id, primary: true, slug: SPEC },
     block_id: "q1",
     created_at: "2026-11-05T00:00:00Z",
-    document: null,
-    edited_at: null,
     id: "ask-1",
-    issue: null,
-    issue_key: KEY,
-    kind: "question",
-    last_reply: null,
-    multiple: false,
-    opened_event_id: 1,
-    options: [],
-    priority: null,
-    priority_from: null,
-    resolved_priority: null,
     question: "Which width does the tree read at?",
-    ref: `dispatch://${KEY}/ask/ask-1`,
     resolution: declining,
     state: "resolved",
-    urgency: "med",
-  };
+  });
   const root = buildIssueTree({
     asks: [declined],
     documents: [{ artifactId: spec.id, blocks: [block("q1", "ask")] }],
@@ -3512,34 +3469,11 @@ test("a node holds the server's reading of its text where its read sends one", (
   const spec = artifact("artifact-spec", SPEC, "spec.md", true);
   const checks = artifact("artifact-verification", VERIFICATION, "verification.md");
   const made = artifact("artifact-decisions", "decisions-md", "decisions.md");
-  const question: AskV2 = {
-    anchor: null,
-    answer: null,
-    author: { id: "planner", kind: "session" },
-    artifact_id: null,
-    asked_of: null,
-    asked_of_at: null,
-    asked_of_by: null,
-    block_id: null,
+  const question = askRow({
     created_at: "2026-11-05T00:00:00Z",
-    document: null,
-    edited_at: null,
     id: "ask-1",
-    issue: null,
-    issue_key: KEY,
-    kind: "question",
-    last_reply: null,
-    multiple: false,
-    opened_event_id: 1,
-    options: [],
-    priority: null,
-    priority_from: null,
-    resolved_priority: null,
     question: "Which **width**?",
-    ref: `dispatch://${KEY}/ask/ask-1`,
-    state: "open",
-    urgency: "med",
-  };
+  });
   const message = thread("m1", "2026-11-05T10:00:00Z");
   const root = buildIssueTree({
     asks: [{ ...question, question_tree: readingOf("ask") }],

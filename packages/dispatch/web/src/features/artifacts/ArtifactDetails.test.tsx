@@ -5,19 +5,11 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { listOf, pickNamed, textBoxes } from "../../__tests__/list-picks";
-import { api, type WholeList } from "../../api/client";
+import { api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { issueSummary } from "../refs/reference-fixture";
+import { issueSummary, referencesRead } from "../refs/reference-fixture";
 import { ArtifactDetails } from "./ArtifactDetails";
 import { type DocumentFixture, documentRead, serveVersions } from "./artifact-fixture";
-
-/** The graph's answer for a node: the edges at it, every page, with the node beside them. */
-type References = WholeList<"/api/v2/references">;
-
-/** The answer `GET /api/v2/references` gives with `edges` at `node`, one page holding them all. */
-function referencesOf(edges: References["items"], node: References["node"]): References {
-  return { items: edges, limit: 50, node, offset: 0, total: edges.length };
-}
 
 // A Referenced-by excerpt is drawn by the shared renderer (`ReferencedBy`), which draws nothing
 // until the lazy Markdown engine has loaded, and the rows read the excerpt as soon as its region
@@ -84,8 +76,7 @@ function noReferences(target: DocumentFixture) {
   // A project document has no issue, and its reference names its project instead.
   const owner = target.issue_key ?? target.project;
   return spyOn(api, "getReferences").mockResolvedValue(
-    referencesOf(
-      [],
+    referencesRead(
       graphNode({
         id: target.id,
         issue_key: target.issue_key ?? undefined,
@@ -330,7 +321,14 @@ test("ArtifactDetails offers no compare for a document whose only other version 
 test("ArtifactDetails links each inbound source to the record that cites it", async () => {
   const listArtifactVersions = serveVersions([artifact]);
   const getReferences = spyOn(api, "getReferences").mockResolvedValue(
-    referencesOf(
+    referencesRead(
+      graphNode({
+        id: "artifact-1",
+        issue_key: "CORE-1",
+        kind: "artifact",
+        project: "CORE",
+        ref: "dispatch://CORE-1/artifact/diagram-png",
+      }),
       [
         {
           created_at: "2026-09-09T01:00:00Z",
@@ -360,14 +358,7 @@ test("ArtifactDetails links each inbound source to the record that cites it", as
           }),
           source_seq: 2,
         },
-      ],
-      graphNode({
-        id: "artifact-1",
-        issue_key: "CORE-1",
-        kind: "artifact",
-        project: "CORE",
-        ref: "dispatch://CORE-1/artifact/diagram-png",
-      })
+      ]
     )
   );
   // The citing comment's excerpt is the head of its body, which the renderer draws, so the
@@ -399,7 +390,14 @@ test("ArtifactDetails groups a source's edges into one card and expands its clam
   const long = `${"A cited passage that runs well past the clamp. ".repeat(8)}End of block.`;
   const listArtifactVersions = serveVersions([artifact]);
   const getReferences = spyOn(api, "getReferences").mockResolvedValue(
-    referencesOf(
+    referencesRead(
+      graphNode({
+        id: "artifact-1",
+        issue_key: "CORE-1",
+        kind: "artifact",
+        project: "CORE",
+        ref: "dispatch://CORE-1/artifact/diagram-png",
+      }),
       [
         {
           created_at: "2026-09-09T01:00:00Z",
@@ -429,14 +427,7 @@ test("ArtifactDetails groups a source's edges into one card and expands its clam
           }),
           source_seq: null,
         },
-      ],
-      graphNode({
-        id: "artifact-1",
-        issue_key: "CORE-1",
-        kind: "artifact",
-        project: "CORE",
-        ref: "dispatch://CORE-1/artifact/diagram-png",
-      })
+      ]
     )
   );
 
@@ -517,7 +508,14 @@ test("ArtifactDetails fetches and renders a document diff only after the reader 
 test("ArtifactDetails encodes an author-set block id in the source deep link", async () => {
   const listArtifactVersions = serveVersions([artifact]);
   const getReferences = spyOn(api, "getReferences").mockResolvedValue(
-    referencesOf(
+    referencesRead(
+      graphNode({
+        id: "artifact-1",
+        issue_key: "CORE-1",
+        kind: "artifact",
+        project: "CORE",
+        ref: "dispatch://CORE-1/artifact/diagram-png",
+      }),
       [
         {
           created_at: "2026-09-09T01:00:00Z",
@@ -533,14 +531,7 @@ test("ArtifactDetails encodes an author-set block id in the source deep link", a
           }),
           source_seq: 3,
         },
-      ],
-      graphNode({
-        id: "artifact-1",
-        issue_key: "CORE-1",
-        kind: "artifact",
-        project: "CORE",
-        ref: "dispatch://CORE-1/artifact/diagram-png",
-      })
+      ]
     )
   );
 

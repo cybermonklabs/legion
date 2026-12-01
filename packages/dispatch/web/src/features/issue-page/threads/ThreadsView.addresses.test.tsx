@@ -21,10 +21,10 @@ import commentsInBody from "./fixtures/comments-in.json";
 import message404Body from "./fixtures/message-404.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneBody from "./fixtures/messages-none.json";
+import { KEY } from "./thread-fixtures";
 import {
   answerThreads,
   drawThreads,
-  KEY,
   spyOnLookups,
   stubWindow,
   threadsAt,

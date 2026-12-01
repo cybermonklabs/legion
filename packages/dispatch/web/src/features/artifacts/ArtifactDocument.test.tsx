@@ -12,21 +12,21 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { answerRequests } from "../../__tests__/network";
+import { answerRequests, emptyPage } from "../../__tests__/network";
 import {
   answerTextReadsWithTheSeededText,
   createQueryClient,
   decisionsAndReadMarkHandlers,
 } from "../../__tests__/proof-document";
 import { ApiError, api } from "../../api/client";
-import type { ArtifactV2, AskV2, AskWithThread, Comment } from "../../api/types";
+import type { ArtifactV2, AskV2, Comment } from "../../api/types";
 import { DocumentRuntime } from "../doc/runtime";
 import { Margin } from "../margin/Margin";
 import { MarginProvider } from "../margin/margin-context";
 import { issue, SelectedItemLabel, specArtifact } from "../margin/margin-fixture";
 import type { MarginOwner } from "../margin/useMarginItems";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { referencesRead } from "../refs/reference-fixture";
+import { askRow, referencesRead, withThread } from "../refs/reference-fixture";
 import { ArtifactDocument } from "./ArtifactDocument";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -53,9 +53,6 @@ beforeEach(() => {
     ...decisionsAndReadMarkHandlers()
   );
 });
-
-/** A list route's page holding no row, as `/api/v2` answers one. */
-const emptyPage = { items: [], limit: 50, offset: 0, total: 0 };
 
 const WHOLE_COMMENT = "11111111-1111-4111-8111-111111111111";
 const OTHER_COMMENT = "1111dddd-dddd-4ddd-8ddd-dddddddddddd";
@@ -122,7 +119,7 @@ function anchoredComment(id: string): Comment {
 }
 
 function documentAsk(id: string): AskV2 {
-  return {
+  return askRow({
     anchor: {
       artifact_id: projectDocument.id,
       block_id: null,
@@ -131,49 +128,13 @@ function documentAsk(id: string): AskV2 {
       quote: "The live",
       version: 1,
     },
-    answer: null,
-    artifact_id: null,
-    asked_of: null,
-    asked_of_at: null,
-    asked_of_by: null,
     author: { id: "session-1", kind: "session" },
-    block_id: null,
     created_at: "2026-09-10T00:00:00Z",
     document: { name: projectDocument.name, project: "CORE", slug: projectDocument.slug },
-    edited_at: null,
     id,
-    issue: null,
     issue_key: null,
-    kind: "question",
-    last_reply: null,
-    multiple: false,
-    opened_event_id: 1,
-    options: [],
-    priority: null,
-    priority_from: null,
-    resolved_priority: null,
-    question: "Which way round?",
     ref: `dispatch://CORE/artifact/plan-md/ask/${id}`,
-    state: "open",
-    urgency: "med",
-  };
-}
-
-function askRead(ask: AskV2): AskWithThread {
-  return {
-    ...ask,
-    thread: {
-      answers: [],
-      claimant: null,
-      edits: [],
-      followers: [],
-      replies: [],
-      route: null,
-      route_holder: null,
-      route_status: null,
-      route_status_reason: null,
-    },
-  };
+  });
 }
 
 /** The document page as both of its hosts render it: the item the address names comes from the
@@ -293,7 +254,7 @@ test("a `?comment=` that writes its id whole selects the comment with nothing re
 test("a `?ask=` that writes its id whole reads the ask under it with nothing resolved", async () => {
   const ask = documentAsk(WHOLE_ASK);
   const getReferences = spyOn(api, "getReferences");
-  const getAsk = spyOn(api, "getAsk").mockResolvedValue(askRead(ask));
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(withThread(ask));
   const { view } = renderDocument({
     document: projectDocument,
     owner: documentOwner,
@@ -364,7 +325,7 @@ test("a project document's `?ask=` written short reads the ask under its whole i
       })
     )
   );
-  const getAsk = spyOn(api, "getAsk").mockResolvedValue(askRead(ask));
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(withThread(ask));
   const { view } = renderDocument({
     document: projectDocument,
     owner: documentOwner,

@@ -19,7 +19,7 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
-import { answerRequests } from "../../__tests__/network";
+import { answerRequests, emptyPage } from "../../__tests__/network";
 import {
   artifactRecordHandler,
   decisionsAndReadMarkHandlers,
@@ -53,7 +53,7 @@ import type { ConnectionCallbacks } from "../doc/connection";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { askRow, askWithThread, referencesRead } from "../refs/reference-fixture";
+import { askRow, askWithThread, documentRow, referencesRead } from "../refs/reference-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { IssuePage } from "./IssuePage";
 
@@ -291,10 +291,8 @@ function stubIssuePage(
  * reaches these handlers.
  */
 function answerIssuePageReads(): void {
-  // A list holding nothing, as every list route answers one.
-  const nothing = { items: [], limit: 50, offset: 0, total: 0 };
   answerRequests(
-    http.get("/api/v2/projects/:key/architecture-sources", () => Response.json(nothing)),
+    http.get("/api/v2/projects/:key/architecture-sources", () => Response.json(emptyPage)),
     http.get("/api/v2/issues/:key/coverage", ({ params }) =>
       Response.json({
         gaps: [],
@@ -304,9 +302,9 @@ function answerIssuePageReads(): void {
         spec_artifact_id: "",
       } satisfies IssueCoverage)
     ),
-    http.get("/api/v2/issues/:key/artifacts", () => Response.json(nothing)),
+    http.get("/api/v2/issues/:key/artifacts", () => Response.json(emptyPage)),
     http.get("/api/v2/issues/:key/references", () =>
-      Response.json(nothing satisfies WholeList<"/api/v2/issues/{key}/references">)
+      Response.json(emptyPage satisfies WholeList<"/api/v2/issues/{key}/references">)
     ),
     http.get("/api/v2/references", ({ request }) =>
       Response.json(
@@ -332,7 +330,7 @@ function answerIssuePageReads(): void {
     }),
     // A document's versions as a document holding none; a test whose document holds some
     // answers them itself (`answerVersions`).
-    http.get("/api/v2/artifacts/:id/versions", () => Response.json(nothing)),
+    http.get("/api/v2/artifacts/:id/versions", () => Response.json(emptyPage)),
     http.get("/api/v2/artifacts/:id/versions/:number", ({ params }) =>
       Response.json({
         authors: [],
@@ -2136,24 +2134,16 @@ test("IssuePage reports an ambiguous historical quote as changed text", async ()
 });
 
 test("IssuePage renders an image artifact in the Artifacts tab", async () => {
-  const imageArtifact: ArtifactV2 = {
+  const imageArtifact = documentRow({
     created_at: "2026-09-09T01:00:00Z",
-    created_by: { id: "alice", kind: "user" },
     id: "artifact-image",
     issue_key: "CORE-1",
-    project: "CORE",
     kind: "image",
-    latest_version: 1,
     latest_version_at: "2026-09-09T01:00:00Z",
-    latest_version_size: null,
     name: "diagram.png",
-    primary: false,
     ref_key: "CORE-1/diagram-png",
-    session_id: null,
     slug: "diagram-png",
-    unsettled: null,
-    version_count: 1,
-  };
+  });
   answerVersions({
     [imageArtifact.id]: [
       {
@@ -2183,24 +2173,16 @@ test("IssuePage renders an image artifact in the Artifacts tab", async () => {
 
 test("IssuePage does not mount an image as the hidden Spec document", async () => {
   const user = userEvent.setup();
-  const imageArtifact: ArtifactV2 = {
+  const imageArtifact = documentRow({
     created_at: "2026-09-09T01:00:00Z",
-    created_by: { id: "alice", kind: "user" },
     id: "artifact-image",
     issue_key: "CORE-1",
-    project: "CORE",
     kind: "image",
-    latest_version: 1,
     latest_version_at: "2026-09-09T01:00:00Z",
-    latest_version_size: null,
     name: "diagram.png",
-    primary: false,
     ref_key: "CORE-1/diagram-png",
-    session_id: null,
     slug: "diagram-png",
-    unsettled: null,
-    version_count: 1,
-  };
+  });
   answerVersions({
     [imageArtifact.id]: [
       {
@@ -2242,24 +2224,15 @@ test("IssuePage does not mount an image as the hidden Spec document", async () =
 
 test("IssuePage opens a non-spec document at its version route", async () => {
   const user = userEvent.setup();
-  const documentArtifact: ArtifactV2 = {
+  const documentArtifact = documentRow({
     created_at: "2026-09-09T01:00:00Z",
-    created_by: { id: "alice", kind: "user" },
     id: "artifact-design",
     issue_key: "CORE-1",
-    project: "CORE",
-    kind: "doc",
-    latest_version: 1,
     latest_version_at: "2026-09-09T01:00:00Z",
-    latest_version_size: null,
     name: "design.md",
-    primary: false,
     ref_key: "CORE-1/design",
-    session_id: null,
     slug: "design",
-    unsettled: null,
-    version_count: 1,
-  };
+  });
   answerVersions({
     [documentArtifact.id]: [
       {
@@ -2311,24 +2284,16 @@ test("IssuePage opens a non-spec document at its version route", async () => {
 });
 
 test("IssuePage shows an unavailable image version instead of the latest image", async () => {
-  const imageArtifact: ArtifactV2 = {
+  const imageArtifact = documentRow({
     created_at: "2026-09-09T01:00:00Z",
-    created_by: { id: "alice", kind: "user" },
     id: "artifact-image",
     issue_key: "CORE-1",
-    project: "CORE",
     kind: "image",
-    latest_version: 1,
     latest_version_at: "2026-09-09T01:00:00Z",
-    latest_version_size: null,
     name: "diagram.png",
-    primary: false,
     ref_key: "CORE-1/diagram-png",
-    session_id: null,
     slug: "diagram-png",
-    unsettled: null,
-    version_count: 1,
-  };
+  });
   answerVersions({
     [imageArtifact.id]: [
       {
@@ -2379,24 +2344,16 @@ test("IssuePage explains when an artifact slug does not exist", async () => {
 // written with its current name links to the page at that name: the page finds the document as
 // the link did (`artifactAtAddress`), rather than answering that the issue holds no such artifact.
 test("IssuePage opens a document at its current name when its slug kept an earlier one", async () => {
-  const documentArtifact: ArtifactV2 = {
+  const documentArtifact = documentRow({
     created_at: "2026-09-09T01:00:00Z",
-    created_by: { id: "alice", kind: "user" as const },
     id: "artifact-notes",
     issue_key: "CORE-1",
-    project: "CORE",
-    kind: "doc",
-    latest_version: 1,
     latest_version_at: "2026-09-09T01:00:00Z",
     latest_version_size: 10,
     name: "launch-notes",
-    primary: false,
     ref_key: "CORE-1/notes-md",
-    session_id: null,
     slug: "notes-md",
-    unsettled: null,
-    version_count: 1,
-  };
+  });
   const restore = stubIssuePage({ ...issue, artifacts: [...issue.artifacts, documentArtifact] });
   const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({ ...documentArtifact });
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(
@@ -2621,7 +2578,7 @@ test("IssuePage copies the issue key on click, its reference on a modifier click
 test("IssuePage updates whose turn when a human clarification is latest", async () => {
   const waitingIssue = {
     ...issue,
-    open_asks: [{ ...openIssueAsk, last_reply: null, waiting_on: "human" as const }],
+    open_asks: [{ ...openIssueAsk, waiting_on: "human" as const }],
   };
   const restore = stubIssuePage(waitingIssue);
   const queryClient = new QueryClient({
@@ -2656,7 +2613,7 @@ test("IssuePage updates whose turn when a human clarification is latest", async 
 test("IssuePage hides whose turn when the server sent open asks without waiting_on", async () => {
   const restore = stubIssuePage({
     ...issue,
-    open_asks: [{ ...openIssueAsk, last_reply: null, waiting_on: undefined }],
+    open_asks: [{ ...openIssueAsk, waiting_on: undefined }],
   });
   const view = renderIssuePage("/issues/CORE-1");
 

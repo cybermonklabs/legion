@@ -21,6 +21,7 @@ import {
 } from "../issue-page/margin-slot";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
+import { withThread } from "../refs/reference-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { type KeyBindingDescription, useKeymap } from "../shell/keymap";
 import { ShortcutHelp } from "../shell/ShortcutHelp";
@@ -39,7 +40,6 @@ import {
   SameCommentLink,
   SelectedItemLabel,
   stubViewport,
-  withEmptyThread,
 } from "./margin-fixture";
 import { RELAYOUT_SETTLES_FRAMES } from "./useCardHold";
 
@@ -61,7 +61,7 @@ const secondComment: Comment = {
 /** The anchored ask's own thread, which its margin card reads: the ask as the fixture has it,
  *  with nothing answered, edited, replied or followed. */
 function answerAnchoredAsk() {
-  return spyOn(api, "getAsk").mockResolvedValue(withEmptyThread(anchoredAsk));
+  return spyOn(api, "getAsk").mockResolvedValue(withThread(anchoredAsk));
 }
 
 function stubRects(cardTop: () => number): () => void {
