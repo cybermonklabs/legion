@@ -294,6 +294,14 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_release_credentials_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-release-credentials.test.sh .github/scripts/check-release-credentials.test.sh
 
+      - name: Test the workflow secret check
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_workflow_secrets_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/check-workflow-secrets.test.sh .github/scripts/check-workflow-secrets.test.sh
+
+      - name: Test the private-names sweep
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"private_names_sweep_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/private-names-sweep.test.sh .github/scripts/private-names-sweep.test.sh
+
       - name: Test the repository path derivation
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"repo_paths_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/repo-paths.test.sh .github/scripts/repo-paths.test.sh
