@@ -45,8 +45,9 @@ func (l gitTrailer) sameAs(held string) bool {
 // takes DISPATCH_SESSION_ID. Host claude takes ENVOY_SESSION_ID, else CLAUDE_CODE_SESSION_ID. Any
 // other host, or no host, gives no line.
 //
-// Legion-Role holds LEGION_ROLE when it is one of the roles a claim can be on, or the
-// controller's role.
+// Legion-Role holds LEGION_ROLE when it is one of Legion's six roles (claim.IsBuiltin) or the
+// controller's role: the rule of the jj overlay's line (packages/pi-shared/src/jj-attribution.ts,
+// isTrailerRole), so the two writers of the trailer name the same roles.
 func gitTrailers(env map[string]string) []gitTrailer {
 	var lines []gitTrailer
 	host := env["DISPATCH_HOST"]
@@ -65,7 +66,7 @@ func gitTrailers(env map[string]string) []gitTrailer {
 	if legionclaim.SessionIDRule.MatchString(id) {
 		lines = append(lines, gitTrailer{"Omp-Session", id})
 	}
-	if role := legionclaim.Role(env["LEGION_ROLE"]); legionclaim.IsRole(role) || role == legionclaim.RoleController {
+	if role := legionclaim.Role(env["LEGION_ROLE"]); legionclaim.IsBuiltin(role) || role == legionclaim.RoleController {
 		lines = append(lines, gitTrailer{"Legion-Role", string(role)})
 	}
 	return lines

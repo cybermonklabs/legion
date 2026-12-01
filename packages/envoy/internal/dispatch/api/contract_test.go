@@ -25,6 +25,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -44,7 +45,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	brokerstoretest "github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -83,11 +86,22 @@ type contractRig struct {
 	// machine.Service.ExpirePending) as the broker's sweeper does.
 	requestMachine *requests.Machine
 	machineLogins  *machine.Service
+	// clock is the Clock of requestMachine and machineLogins, which each stamps a pending
+	// deadline from (and machineLogins an approved login's credential expiry). It stands still a
+	// whole second before the broker database's moment as the rig was made: the database judges
+	// each deadline against its own now(), so a live row reads pending, and a row can require the
+	// stamp exactly. The broker truncates a machine login's deadline to the second, so a stamp the
+	// broker took from the wall clock instead would equal one from a fake standing on the
+	// database's own second whenever the rig is made and the login opened inside one second; a
+	// second earlier, such a stamp never equals the fake's unless the test process's clock runs a
+	// second or more behind Postgres's.
+	clock *clocktest.Fake
 }
 
 func newContractRig(t *testing.T) *contractRig {
 	t.Helper()
 	brokerStore := brokerstoretest.Open(t)
+	stamps := clocktest.New(databaseNow(t, brokerStore.Pool).Truncate(time.Second).Add(-time.Second))
 
 	local := memory.New(
 		policytest.Secret("DEEL_API_KEY", contractApprover, policy.TierHuman, "deel-v1"),
@@ -103,31 +117,41 @@ func newContractRig(t *testing.T) *contractRig {
 	t.Cleanup(brokerServer.Close)
 
 	issuer := oidctest.New(t)
-	issuerKey := issuer.PublishKey(t, "signing-key")
+	issuerKey := contractIssuerKey(t)
+	issuer.Publish(issuerKey)
 	// One issuer, as a deployment's BROKER_K8S_OIDC_ISSUER names one cluster: a bare URL, so the
 	// issuer has no name, and the daemon's entry names it by that empty name.
 	tokenIssuers := []oidc.NamedIssuer{{URL: issuer.URL()}}
 	tokenVerifier := enroll.K8sPodVerifier{Issuers: oidc.NewIssuerSet(tokenIssuers, contractTokenAudience, 0)}
+	// An enrollment's lease is a window a test needs open for its whole run, and the race job's
+	// 70-minute guard outlasts an hour, so the lease is pastTheRun: no slow run sees it close.
 	enr := &enroll.Service{
-		Store: brokerStore, Lease: time.Hour, Pod: tokenVerifier, Issuers: tokenIssuers,
+		Store: brokerStore, Lease: pastTheRun, Pod: tokenVerifier, Issuers: tokenIssuers,
 		ServiceLogins: map[string]enroll.ServiceLogin{contractDaemonAccount: {Service: "legion-daemon", Issuers: []string{""}}},
 	}
 	enr.Chain = enroll.NewChainVerifier(brokerStore, brokerServer.URL, time.Minute)
 	reqMachine := &requests.Machine{
 		Store: brokerStore, Policy: cur, Secrets: local,
 		PendingTTL: 12 * time.Hour,
-		Audience:   brokerServer.URL, Skew: time.Minute, Replay: enr.Replay,
+		Audience:   brokerServer.URL, Skew: time.Minute, Replay: enr.Replay, Clock: stamps,
 	}
 	reqMachine.Chain = requests.NewChainVerifier(brokerStore, brokerServer.URL, time.Minute, reqMachine.Policy)
 	provider := ciphertest.NewOAuthProvider(t, brokerStore, issuer)
+	// A person's machine login waits pending from the rig's clock, which stands still where the rig
+	// was made, for the whole of a test's run, and the race job's 70-minute guard outlasts any
+	// shorter window, so PendingTTL is pastTheRun: no slow run reads a live login expired.
 	mach := &machine.Service{
 		Store: brokerStore, Enroll: enr, Policy: cur,
-		Audience: brokerServer.URL, Skew: time.Minute, PendingTTL: 15 * time.Minute, CredentialLifetime: 7 * 24 * time.Hour,
-		OAuth: provider, Replay: enr.Replay,
+		Audience: brokerServer.URL, Skew: time.Minute, PendingTTL: pastTheRun, CredentialLifetime: 7 * 24 * time.Hour,
+		OAuth: provider, Replay: enr.Replay, Clock: stamps,
 	}
 	// Dispatch calls the broker as its own listed caller: a projected ServiceAccount token of the
 	// same issuer the broker verifies a pod's with, minted to live well inside the hour a caller's
-	// token may.
+	// token may. The broker takes no caller token that lives longer than an hour from its iat
+	// (machine.MaxTokenLoginLifetime), and go-oidc checks its exp on the wall clock, so it answers
+	// for an hour from here. That hour is one test's run alone: each test makes its own rig and so
+	// its own token, and no test shares one with another. A run that reaches the hour is already a
+	// hang, which a broker refusal (ACCOUNT_TOKEN_EXPIRED) may report before the wait's own give-up.
 	dispatchClaims := issuer.Claims(contractDispatchAccount, contractTokenAudience)
 	dispatchClaims["iat"] = time.Now().Add(-5 * time.Second).Unix()
 	dispatchToken := issuer.Mint(t, issuerKey, dispatchClaims)
@@ -145,10 +169,15 @@ func newContractRig(t *testing.T) *contractRig {
 	})
 
 	dispatchDB := storetest.Open(t)
+	// No contract test writes a document, so the service's settlements wait on a fake no test moves.
 	documentService := docs.New(docs.Deps{
-		Store: dispatchDB, Events: events.NewBroker(), Origins: testOrigins, Settle: 20 * time.Millisecond,
+		Store: dispatchDB, Events: events.NewBroker(), Origins: testOrigins, Clock: clocktest.Held(),
 	})
-	t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+	t.Cleanup(func() {
+		if err := docstest.Shutdown(t, context.Background(), documentService); err != nil {
+			t.Errorf("shutdown document service: %v", err)
+		}
+	})
 	seedPeople(t, dispatchDB, contractApprover, contractOther)
 	deps, err := NewDeps(DepsInput{
 		Store: dispatchDB, Identity: headerIdentity(dispatchDB),
@@ -159,12 +188,33 @@ func newContractRig(t *testing.T) *contractRig {
 		t.Fatalf("new dispatch API dependencies: %v", err)
 	}
 	dispatchMux := http.NewServeMux()
-	t.Cleanup(Register(dispatchMux, t.Context(), deps).Wait)
+	served := register(dispatchMux, t.Context(), deps)
+	t.Cleanup(func() { waitBackgroundOf(t, served) })
 
 	return &contractRig{
 		Dispatch: dispatchMux, BrokerURL: brokerServer.URL, brokerStore: brokerStore, issuer: issuer, issuerKey: issuerKey,
-		requestMachine: reqMachine, machineLogins: mach,
+		requestMachine: reqMachine, machineLogins: mach, clock: stamps,
 	}
+}
+
+var (
+	contractIssuerKeyOnce   sync.Once
+	contractSharedIssuerKey *oidctest.Key
+)
+
+// contractIssuerKey is the RS256 key, kid "signing-key", every rig's issuer publishes, generated
+// once per test binary: generating a 2048-bit RSA key is about two thirds of newContractRig's own
+// CPU. A key holds no test's state: each rig's issuer is its own server (oidctest.New), publishing
+// it to that rig's broker alone, and each rig still mints its own tokens with it. The first caller
+// generates it on its own t, failing there if generation fails; a later caller then finds no key
+// and fails naming it.
+func contractIssuerKey(t *testing.T) *oidctest.Key {
+	t.Helper()
+	contractIssuerKeyOnce.Do(func() { contractSharedIssuerKey = oidctest.NewKey(t, "signing-key") })
+	if contractSharedIssuerKey == nil {
+		t.Fatalf("the contract rigs' shared issuer signing key: its generation failed in an earlier test")
+	}
+	return contractSharedIssuerKey
 }
 
 // --- fixture seeding: direct broker access, mirroring what an agent or a machine would do ---
@@ -195,8 +245,10 @@ func (rig *contractRig) newSessionEnrollment(t *testing.T, operator string) (enr
 		t.Fatalf("insert launcher_credentials: %v", err)
 	}
 	enrollmentID = uuid.NewString()
+	// The lease is a window the test needs open for its whole run, and the race job's 70-minute
+	// guard outlasts an hour, so it is pastTheRun: no slow run sees the session's lease lapse.
 	if _, err := rig.brokerStore.Pool.Exec(ctx, `insert into enrollments (id, kind, runtime_id, operator, thumbprint, launcher_credential_id, lease_expires_at)
-		values ($1,'session',$2,$3,$4,$5, now() + interval '1 hour')`, enrollmentID, "session-"+t.Name(), operator, thumbprint, credentialID); err != nil {
+		values ($1,'session',$2,$3,$4,$5, now() + make_interval(secs => $6))`, enrollmentID, "session-"+t.Name(), operator, thumbprint, credentialID, pastTheRun.Seconds()); err != nil {
 		t.Fatalf("insert enrollments: %v", err)
 	}
 	return enrollmentID, key
@@ -838,6 +890,12 @@ func (rig *contractRig) tokenLogin(t *testing.T) (string, *ecdsa.PrivateKey) {
 	t.Helper()
 	claims := rig.issuer.Claims(contractDaemonAccount, contractTokenAudience)
 	claims["iat"] = time.Now().Add(-5 * time.Second).Unix()
+	// An hour, the product's cap (machine.MaxTokenLoginLifetime, which also refuses a token living
+	// longer than that from its iat). Two clocks read this exp: go-oidc's own check, on the wall
+	// clock, and the credential's expires_at, the sooner of exp and the broker's
+	// time.Now()+MaxTokenLoginLifetime, which the machine-login list judges against Postgres now().
+	// Both hold because the token is minted in the call that logs in and never kept for a later
+	// login: the race job's 70-minute guard outlasts the hour, so a kept token could expire mid-run.
 	claims["exp"] = time.Now().Add(time.Hour).Unix()
 	key := contractSigningKey(t)
 	compact, err := record.Sign(key, rig.BrokerURL,
@@ -1004,9 +1062,9 @@ func (rig *contractRig) overdue(t *testing.T, requestID string) time.Time {
 }
 
 // expiredMachineLogin writes a machine login of contractApprover's for host whose deadline
-// passed an hour ago, with the typed code code, as the broker's device authorization writes one.
-// A machine login's record is append-only, so its deadline is set as it is written. It answers
-// the record's id and its deadline.
+// passed an hour before the rig's clock, with the typed code code, as the broker's device
+// authorization writes one. A machine login's record is append-only, so its deadline is set as
+// it is written. It answers the record's id and its deadline.
 func (rig *contractRig) expiredMachineLogin(t *testing.T, host, code string) (string, time.Time) {
 	t.Helper()
 	compact, err := record.Sign(contractSigningKey(t), rig.BrokerURL,
@@ -1020,7 +1078,7 @@ func (rig *contractRig) expiredMachineLogin(t *testing.T, host, code string) (st
 		Enrollment:      record.Enrollment{Kind: "-", RuntimeID: "-"},
 		LifetimeSeconds: new(3600),
 		RulesVersion:    "rules-v1",
-		ExpiresAt:       time.Now().Add(-time.Hour).UTC().Truncate(time.Second),
+		ExpiresAt:       rig.clock.Now().Add(-time.Hour).UTC().Truncate(time.Second),
 		Code:            code,
 	}
 	if _, err := rig.brokerStore.Pool.Exec(context.Background(), `insert into credential_requests (id, body, kind, approver, code, expires_at)
@@ -1044,12 +1102,13 @@ func (rig *contractRig) dismissThroughDispatch(t *testing.T, recordID, login str
 // TestContractExpiredSecretRequestStaysInTheInboxUntilDismissed is check
 // c-expired-request-listed's sequence for a secret request, through Dispatch's own routes and the
 // real broker. Two requests wait on one approver, both sessions live, and one is moved past its
-// deadline with no sweep run: the approver's inbox holds both, the live one pending and first, the
-// overdue one expired with its deadline. Dispatch's approve and deny of the overdue one are still
-// the broker's 403 DECIDE_ON_BROKER_PAGE. After the broker's sweep ends the overdue request the
-// inbox still holds both, as they were. Another person's dismissal is refused whatever their
-// browser's body names; the approver's dismissal answers 200, and the inbox then holds the live
-// request alone.
+// deadline with no sweep run: the approver's inbox holds both, the live one pending and first with
+// the deadline the broker's clock stamped, the overdue one expired with its deadline. Dispatch's
+// approve and deny of the overdue one are still the broker's 403 DECIDE_ON_BROKER_PAGE. After the
+// broker's sweep ends the overdue request the inbox still holds both, as they were, and a sweep
+// just before the live request's deadline ends nothing. Another person's dismissal is refused
+// whatever their browser's body names; the approver's dismissal answers 200, and the inbox then
+// holds the live request alone.
 func TestContractExpiredSecretRequestStaysInTheInboxUntilDismissed(t *testing.T) {
 	t.Parallel()
 	rig := newContractRig(t)
@@ -1059,8 +1118,10 @@ func TestContractExpiredSecretRequestStaysInTheInboxUntilDismissed(t *testing.T)
 	both := []string{live.RecordID + "=pending", late.RecordID + "=expired"}
 
 	rows := rig.inboxFor(t, contractApprover, both...)
-	if !rows[0].ExpiresAt.After(time.Now()) || rows[0].ApproveURL != rig.BrokerURL+"/approve/"+live.RecordID {
-		t.Fatalf("the live row = %+v, want a deadline still ahead and its page on the broker", rows[0])
+	due := rig.clock.Now().Add(rig.requestMachine.PendingTTL)
+	if !rows[0].ExpiresAt.Equal(due) || rows[0].ApproveURL != rig.BrokerURL+"/approve/"+live.RecordID {
+		t.Fatalf("the live row = %+v, want its deadline %s, the broker's clock plus its %s TTL, and its page on the broker",
+			rows[0], due, rig.requestMachine.PendingTTL)
 	}
 	if !rows[1].ExpiresAt.Equal(deadline) || rows[1].Kind != "agent_secret" || !slices.Equal(rows[1].Identifiers, []string{"DEEL_API_KEY"}) {
 		t.Fatalf("the overdue row = %+v, want the DEEL_API_KEY request with its deadline %s", rows[1], deadline)
@@ -1076,10 +1137,15 @@ func TestContractExpiredSecretRequestStaysInTheInboxUntilDismissed(t *testing.T)
 		t.Fatalf("the overdue request has %d decisions after Dispatch's approve and deny, want none", n)
 	}
 
-	if n, err := rig.requestMachine.ExpirePending(context.Background(), time.Now()); err != nil || n != 1 {
-		t.Fatalf("the broker's sweep = %d, %v; want the overdue request alone expired", n, err)
+	// The sweep's moment is the least one the overdue request expires at, a microsecond past its
+	// deadline; a sweep a microsecond before the live request's deadline then expires nothing.
+	if n, err := rig.requestMachine.ExpirePending(context.Background(), deadline.Add(time.Microsecond)); err != nil || n != 1 {
+		t.Fatalf("the broker's sweep a microsecond past %s = %d, %v; want the overdue request alone expired", deadline, n, err)
 	}
 	rig.inboxFor(t, contractApprover, both...)
+	if n, err := rig.requestMachine.ExpirePending(context.Background(), due.Add(-time.Microsecond)); err != nil || n != 0 {
+		t.Fatalf("the broker's sweep a microsecond before the live request's deadline %s = %d, %v; want nothing expired", due, n, err)
+	}
 
 	refused := dispatchRequest(t, rig.Dispatch, http.MethodPost, "/api/v1/credential-requests/"+late.RecordID+"/dismiss",
 		map[string]any{"approver": contractApprover}, contractOther)
@@ -1095,10 +1161,12 @@ func TestContractExpiredSecretRequestStaysInTheInboxUntilDismissed(t *testing.T)
 // TestContractExpiredMachineLoginStaysInTheInboxUntilDismissed is the same sequence for a machine
 // login: one written with a deadline already passed beside a live one the machine opened through
 // the broker's device authorization. The approver's inbox holds both, the live one pending and
-// first, the overdue one expired with its machine and its deadline and no page. Dispatch's approve
-// and deny of the overdue one, with its own code, are the broker's 409 RECORD_TERMINAL and write
-// nothing. After the broker's machine-login sweep records it expired, the inbox still holds both;
-// the approver's dismissal answers 200, and the inbox then holds the live login alone.
+// first with the deadline the broker's clock stamped, the overdue one expired with its machine and
+// its deadline and no page. Dispatch's approve and deny of the overdue one, with its own code, are
+// the broker's 409 RECORD_TERMINAL and write nothing. After the broker's machine-login sweep
+// records it expired, the inbox still holds both, and still does after a sweep just before the
+// live login's deadline; the approver's dismissal answers 200, and the inbox then holds the live
+// login alone.
 func TestContractExpiredMachineLoginStaysInTheInboxUntilDismissed(t *testing.T) {
 	t.Parallel()
 	rig := newContractRig(t)
@@ -1114,8 +1182,9 @@ func TestContractExpiredMachineLoginStaysInTheInboxUntilDismissed(t *testing.T) 
 	both := []string{live + "=pending", expired + "=expired"}
 
 	rows := rig.inboxFor(t, contractApprover, both...)
-	if !rows[0].ExpiresAt.After(time.Now()) {
-		t.Fatalf("the live row = %+v, want a deadline still ahead", rows[0])
+	due := rig.clock.Now().Add(rig.machineLogins.PendingTTL)
+	if !rows[0].ExpiresAt.Equal(due) {
+		t.Fatalf("the live row = %+v, want its deadline %s, the broker's clock plus its %s TTL", rows[0], due, rig.machineLogins.PendingTTL)
 	}
 	if !rows[1].ExpiresAt.Equal(deadline) || rows[1].Kind != record.KindLauncherCredential ||
 		!slices.Equal(rows[1].Identifiers, []string{"contract-expired-host"}) || rows[1].ApproveURL != "" {
@@ -1131,13 +1200,19 @@ func TestContractExpiredMachineLoginStaysInTheInboxUntilDismissed(t *testing.T) 
 		t.Fatalf("the overdue machine login has %d decisions after Dispatch's approve and deny, want none", n)
 	}
 
-	if err := rig.machineLogins.ExpirePending(context.Background(), time.Now()); err != nil {
-		t.Fatalf("the broker's machine-login sweep: %v", err)
+	// The sweep's moment is the least one the overdue login expires at, a microsecond past its
+	// deadline; a sweep a microsecond before the live login's deadline then expires nothing.
+	if err := rig.machineLogins.ExpirePending(context.Background(), deadline.Add(time.Microsecond)); err != nil {
+		t.Fatalf("the broker's machine-login sweep a microsecond past %s: %v", deadline, err)
 	}
 	var swept int
 	if err := rig.brokerStore.Pool.QueryRow(context.Background(),
 		`select count(*) from credential_request_events where record_id=$1 and event='expired'`, expired).Scan(&swept); err != nil || swept != 1 {
 		t.Fatalf("the sweep wrote %d expired events for the overdue login (%v), want one", swept, err)
+	}
+	rig.inboxFor(t, contractApprover, both...)
+	if err := rig.machineLogins.ExpirePending(context.Background(), due.Add(-time.Microsecond)); err != nil {
+		t.Fatalf("the broker's machine-login sweep a microsecond before the live login's deadline %s: %v", due, err)
 	}
 	rig.inboxFor(t, contractApprover, both...)
 

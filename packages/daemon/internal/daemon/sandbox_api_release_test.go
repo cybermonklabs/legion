@@ -103,7 +103,7 @@ func (a *issueSandboxAPI) madeByAnOlderDaemon(name, image string) bool {
 		return false
 	}
 	annotations["legion.dev/pod-shape"] = string(encoded)
-	annotations[olderDaemonContractAnnotation] = strconv.Itoa(api.DaemonAPIFloor - 1)
+	annotations[olderDaemonContractAnnotation] = strconv.Itoa(api.DaemonAPIFloor() - 1)
 	a.putLocked("sandboxes", name, object)
 	pod := kubeClone(heldPod)
 	spec, _ := pod["spec"].(map[string]any)
