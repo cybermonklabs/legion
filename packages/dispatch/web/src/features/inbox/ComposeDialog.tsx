@@ -14,7 +14,6 @@ import type {
 } from "../../api/types";
 import { ARM_ON_PRESS, causedByReader, focusLost } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
-import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
 import {
@@ -31,6 +30,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/classes";
 import { AgentIssuePicker, AgentMessageComposer } from "../agents/AgentMessageComposer";
+import { AgentRecipientList } from "../agents/AgentRecipientList";
 import { BroadcastComposer } from "../agents/BroadcastComposer";
 import { compositionDelivery, useBroadcastComposition } from "../agents/broadcast-composition";
 import { type BroadcastRequest, composedBroadcast } from "../agents/broadcast-plan";
@@ -47,12 +47,7 @@ import { composerSend } from "../conversation/held-sends";
 import { DiscardDraftPrompt } from "../conversation/MentionComposer";
 import { requestFor, type SentRequest, sendAttempt } from "../conversation/send-request";
 import { useAgents } from "../conversation/useAgents";
-import {
-  AgentName,
-  AgentUnresponsiveNote,
-  UNRESPONSIVE_KEEPS_MESSAGES,
-  useAgentText,
-} from "../refs/AgentName";
+import { AgentName, AgentUnresponsiveNote, UNRESPONSIVE_KEEPS_MESSAGES } from "../refs/AgentName";
 import { draftParties } from "../refs/party-references";
 import { commentQuery } from "../refs/reference-target";
 import { useDialog } from "../shell/useDialog";
@@ -308,8 +303,7 @@ const STATE_WORDS: Record<RecipientState, string> = {
 export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
   const dialog = useDialog<HTMLDivElement>({ onClose: () => closeOrAsk(), open: true });
   const writes = useWrites();
-  const text = useAgentText();
-  const { agents, current, isError, isPending, refetch, refilling } = useAgents(true, true);
+  const { agents, current, refilling } = useAgents(true, true);
   // Every registry row a recipient was last listed with: a picked session the newest answer no
   // longer lists keeps its title and what it advertised.
   const seen = useRef(new Map<string, Agent>());
@@ -322,7 +316,6 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
   const composition = useBroadcastComposition();
   const recipients = [...composition.selected];
   const body = composition.draft;
-  const [listOpen, setListOpen] = useState(false);
   const [issueKey, setIssueKey] = useState("");
   const broadcastBox = useRef<HTMLDivElement>(null);
   const refusedComment = useRef<{ request: SentRequest; error: Error } | undefined>(undefined);
@@ -503,10 +496,6 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
     setIssueKey(key);
   };
 
-  const options = [
-    ...agents.map((agent) => agent.session_id),
-    ...recipients.filter((sessionId) => !listed.has(sessionId)),
-  ];
   const titleOf = (sessionId: string) => seen.current.get(sessionId)?.title;
   const oneAgent = one === undefined ? undefined : seen.current.get(one);
 
@@ -621,30 +610,12 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
             <SentOutcomes doneRef={doneRef} key="outcomes" onDone={onClose} sent={sent} />
           ) : (
             <div className="space-y-3" key="form">
-              <MultiSelect
+              <AgentRecipientList
                 // Held while a send is out, a broadcast or a send to one: a change of recipients
                 // would take the composer whose Send is out off the page, and its outcome with it.
                 disabled={out !== null || oneHold.sending}
-                emptyMessage={
-                  isPending
-                    ? "Loading agents…"
-                    : agents.length === 0
-                      ? "No agent is connected."
-                      : "No agent matches that."
-                }
-                error={isError ? "Could not load agents." : null}
                 label="Recipients"
                 onChange={(next) => composition.setSelected(() => new Set(next))}
-                onOpenChange={(open) => {
-                  setListOpen(open);
-                  // The list reads the registry again as it opens, inside the shell poller's 15 s,
-                  // so a session started or ended since the last poll is listed as it is now.
-                  if (open) void refetch();
-                }}
-                open={listOpen}
-                optionLabel={(sessionId) => text.sessionText(sessionId, titleOf(sessionId))}
-                options={options}
-                searchLabel="Search agents"
                 selected={recipients}
                 triggerClassName={`min-h-11 w-full rounded-lg border px-3 py-2 text-left text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
               />
