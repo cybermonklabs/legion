@@ -3,9 +3,10 @@ import { type ReactNode, useLayoutEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
+import { issueAsksQuery } from "../../api/queries";
 import type { DispatchEvent, DisplayTree } from "../../api/types";
 import { PinButton } from "../../components/PinButton";
-import { pageInkText, pageMutedText, pageQuietText } from "../../theme/classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { EventEditedMark } from "../activity/EventBody";
 import { SentenceParts } from "../activity/SentenceParts";
 import { eventDescription } from "../issue/event-description";
@@ -19,9 +20,9 @@ import {
 } from "../issue/pins";
 import { fetchPinnedEvents } from "../margin/useMarginItems";
 import { EditedMark } from "../refs/PostMarks";
+import { buildIssuePath } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { EVENT_FRESH } from "../refs/reference-target";
-import { buildIssuePath } from "../refs/routes";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { useListPages } from "./details-leaves";
 import { historyLogKey } from "./history-log";
@@ -29,7 +30,7 @@ import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
 import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS, NODE_TYPE_NAMES } from "./page-words";
 import { ROW_LINK } from "./row-references";
-import { issueAsksQuery, issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
+import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 
 /**
  * The reader's pins, as links to what they pinned: each pinned ask, comment and message by its
@@ -43,7 +44,8 @@ import { issueAsksQuery, issueCommentsQuery, issueMessagesQuery } from "./useIss
  *
  * The words come from the reads the outline and the history are drawn from, so the list costs
  * no request of its own for a pin they hold: each read here is the outline's, by its definition
- * (`useIssueTree.ts`) and with its options (`EVENT_FRESH`: kept fresh by events, never read again
+ * (the asks' in `api/queries.ts`, the comments' and the messages' in `useIssueTree.ts`) and
+ * with its options (`EVENT_FRESH`: kept fresh by events, never read again
  * by its age, and by a window focus only while its last read failed), so it shares the outline's
  * answer and is read again only when the outline's is. A pinned line of the history that the
  * history's own pages do not hold - an event that writes a post, which the history's read leaves

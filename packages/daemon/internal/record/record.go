@@ -346,6 +346,9 @@ type Issue struct {
 	// released_for_wait_at: every write site that records the root holds a copy read before its own
 	// fact, and a copy read before the clear would otherwise owe the members a second return.
 	MembersOwed bool
+	// StepRole is the role pods.StepRoleSQL reads, read with the issue from its run's plan rows at
+	// whatever phase the issue stands. It is read only: PutIssue writes nothing of it.
+	StepRole claim.Role
 	// ClaimLeft is why the newest claim release that judged the issue's Dispatch holder left that
 	// holder's claim (ClaimRelease, which the outbox's releaseClaim runs), nil for none: a release
 	// that took the claim, or that found none, clears it. Only Store.RecordClaimLeft writes it, and
@@ -825,6 +828,16 @@ func (i Issue) WorkingPhase() phase.Phase {
 		return i.Hold.From
 	}
 	return i.Phase
+}
+
+// RoleAt is the role that works the issue at p: the role of the step its task stands at
+// (StepRole) for phase.Step, whose role the plan names, and phase.RoleFor(p) for every other
+// phase.
+func (i Issue) RoleAt(p phase.Phase) claim.Role {
+	if p == phase.Step {
+		return i.StepRole
+	}
+	return phase.RoleFor(p)
 }
 
 // EventMark places a Dispatch event in its issue's event log: its sequence on the issue (Seq) and
@@ -1623,7 +1636,8 @@ type ConflictRead struct {
 // again. SentLaunch is the latest launch of the asked role's claim (intake.ClaimReady.Launch) a
 // row of the ask was delivered to, 0 while none was; it is recorded only at a delivered end
 // (workflow's MergeForwardAskEnded), and a delivery where the listener names no holder is credited
-// to the launch the row was sent at. The ask is sent again to a later launch of that role while
+// to the launch the daemon read before the publish. The record keeps the latest of that launch and
+// the launch the row was sent at. The ask is sent again to a later launch of that role while
 // the merge of the head is still owed to it and no row of the ask is queued for it: at that
 // launch's ready (workflow's askAgainAtLaunch); at the end of a row of the ask that did not reach
 // it (workflow's MergeForwardAskEnded), since a claim that failed, that an operator stopped or
@@ -4198,6 +4212,15 @@ func (i Issue) Standing() pods.Standing {
 // they say (blockers.Exempt); once it holds a slot, blockers.waitsOf reads its links like any
 // other issue's.
 func (i Issue) CarriesRun() bool { return i.Phase != phase.Admitted && i.Phase != phase.Done }
+
+// HoldsStart says whether the outbox's start row start is the work of the place the issue stands
+// at now: PhaseHolds on the phase the start names, with its run left out (generation 0), since the
+// outbox fences the row to the issue's run before it asks (daemon's supervise). The supervisor
+// judges the same start again under the machine's lock (supervise.StartWork) by PhaseHolds on its
+// phase and its run.
+func (i Issue) HoldsStart(start SuperviseRequest) bool {
+	return PhaseHolds(&i, start.Phase, 0)
+}
 
 // PhaseHolds says whether a task queued for phase queuedFor on run generation is still the work
 // of issue, the record of the issue its claim works: the issue is in that phase and, for a task

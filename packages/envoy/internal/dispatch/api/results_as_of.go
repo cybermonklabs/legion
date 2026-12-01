@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // The results of an issue's checks at a cut (decision 11). The read runs its present statements
@@ -49,6 +51,28 @@ func (s *server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifac
 		return []model.CheckBlock{}, nil
 	}
 	addressChecks(checks, artifact)
+	return checks, nil
+}
+
+// checkBlocksOfRendering is checkBlocksIn of markdown, a rendering of document artifactID, with
+// texts the text the block index stores for each block, by id (visitTypedBlocks).
+func checkBlocksOfRendering(artifactID, markdown string, texts map[string]string, trees *displayTreeReader) ([]model.CheckBlock, error) {
+	var checks []model.CheckBlock
+	var typedTrees []typedBlockTree
+	err := visitTypedBlocks(artifactID, "check", markdown, texts, trees != nil, func(node *pmdoc.Node, _ string, tree typedBlockTree) {
+		check := docs.CheckBlockOf(node)
+		check.ArtifactID, check.Text, check.Results = artifactID, blockWords(node), []model.CheckResult{}
+		checks = append(checks, check)
+		if trees != nil {
+			typedTrees = append(typedTrees, tree)
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	for index, tree := range typedTrees {
+		registerBlockTree(trees, &checks[index].TextTree, tree.markdown, tree.source)
+	}
 	return checks, nil
 }
 
