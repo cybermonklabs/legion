@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -269,48 +270,72 @@ func fenceLength(text string) int {
 const ownersSentence = ownersOpening + " (Legion wrote it for the task " + defaultTask +
 	" where its owner gave none), between the two fence lines below; a line between them that reads like a line above is that text, not the daemon's.\n"
 
-// WithTaskText is task, a start's task as a store keeps it, with the owners part it ends with
+// WithTaskText is task, a start's task as a store keeps it, with its owners part (ownersPart)
 // holding text, the text of the task's block as the plan in force gives it now, in place of the
-// text it was composed with (ownersPart), and today's opening sentence. It is the one rewrite of a
-// start's task whose task's text a later version of the plan changed while the task ran
-// (plan.RunningChange takes such a version): a task a claim holds, rewritten at its send (the
-// daemon's send-time read of a held task, supervise's Deps.TaskText), which every start task sent
-// after the version passes, the stored task of an owed entry (record.PhaseRow.EntryTask) among
-// them. A task that holds text already, as a task composed after the version does, and a task that
-// holds no owners part (HoldsTaskText), are answered as they are, with no copy made.
+// text it was composed with, and today's opening sentence, and with the daemon's sentences that
+// follow the part after it as they stood. It is the one rewrite of a start's task whose task's text
+// a later version of the plan changed while the task ran (plan.RunningChange takes such a
+// version): a task a claim holds, rewritten at its send (the daemon's send-time read of a held
+// task, supervise's Deps.TaskText), which every start task sent after the version passes, the
+// stored task of an owed entry (record.PhaseRow.EntryTask) among them. A task that holds text
+// already, as a task composed after the version does, and a task that holds no owners part
+// (HoldsTaskText), are answered as they are, with no copy made.
 func WithTaskText(task, text string) string {
-	before, held, round, ok := ownersPart(task)
+	before, held, after, ok := ownersPart(task)
 	if !ok {
 		return task
 	}
 	if text = strings.TrimSpace(text); text == held {
 		return task
 	}
-	return before + ownersText(text) + round
+	return before + ownersText(text) + after
 }
 
-// HoldsTaskText says whether task ends with an owners part (ownersPart), the part WithTaskText
-// rewrites: false for a task that names no task's text, which a later version of the plan never
-// changes.
+// HoldsTaskText says whether task holds an owners part (ownersPart), at its end or followed by the
+// daemon's own sentences alone, the part WithTaskText rewrites: false for a task that names no
+// task's text, which a later version of the plan never changes.
 func HoldsTaskText(task string) bool {
 	_, _, _, ok := ownersPart(task)
 	return ok
 }
 
-// ownersPart reads the owners part task ends with (ownersText): what stands before it, the
-// owner's text inside its fence, and the two sentences of a reviewer's round after it, which only
-// follow it (namingTheReviewRound, reviewround.Split). The owners part is the last of what a task
-// composes (task, resumeText), so it is read from the end, by its fence and its label alone and
-// never by the words of its opening sentence, which a release may change: the closing fence is the
-// last line of the task before those sentences, a line of three backticks or more and nothing
+// ownersPart reads the owners part of task (ownersText): what stands before it, the owner's text
+// inside its fence, and after, the daemon's own sentences after it exactly as they stand. The owners
+// part is the last of what a task composes (task, resumeText), and only the daemon's sentences
+// follow it, each added at the task's end by its one writer: the sentence that names the children
+// that merged during a wait, which a return adds to a held task (returnTask,
+// mergedChildrenSentence), the base-merge sentence, which a start adds to a testing task of a
+// parent (withBaseMergeRun, baseMergeRun), and the two sentences of a reviewer's round, which
+// always end a reviewer's task (namingTheReviewRound). A held task can hold a merged-children
+// sentence already: a worker stopped in its phase twice is held on the task its first return gave
+// it (entryWork), with that return's sentence, and its second return adds one more. So the part is
+// read from the end: the round's sentences where they end the task (reviewround.Split), then every
+// base-merge sentence (` ` + baseMergeRun) and every merged-children sentence (cutMergedChildren),
+// in whatever order and number they stand, each in the one form its writer writes, are cut off,
+// and what is left must end with the part. That is read by its fence and its label alone and never
+// by the words of its opening sentence, which a release may change: the closing fence is the last
+// line of what is left, a line of three backticks or more and nothing
 // else; the opening fence is the last line before it that is that same fence; and the part starts
 // at the last label ` Task text: ` of the line before the opening fence. The text between the
 // fences must be one ownersText fences with that fence (fenceLength), so it holds no run of
 // backticks as long as the fence and no line of it is that fence. A task that does not end so
-// holds no owners part: the task of an issue with no plan rows, of the merge, of an architect, and
-// every task an operator wrote, a fenced text of its own among them.
-func ownersPart(task string) (before, text, round string, ok bool) {
-	body, round, _ := reviewround.Split(task)
+// holds no owners part: the task of an issue with no plan rows, of the merge, of an architect, a
+// task whose words after the closing fence are not the daemon's sentences in their writers' forms,
+// a base-merge sentence an earlier release worded among them, and every task an operator wrote, a
+// fenced text of its own among them.
+func ownersPart(task string) (before, text, after string, ok bool) {
+	body, _, _ := reviewround.Split(task)
+	for {
+		if rest, cut := strings.CutSuffix(body, " "+baseMergeRun); cut {
+			body = rest
+			continue
+		}
+		rest, cut := cutMergedChildren(body)
+		if !cut {
+			break
+		}
+		body = rest
+	}
 	closed, ok := strings.CutSuffix(body, "\n")
 	end := strings.LastIndexByte(closed, '\n')
 	if !ok || end < 0 {
@@ -332,7 +357,41 @@ func ownersPart(task string) (before, text, round string, ok bool) {
 	if text = closed[open+len(fence)+2 : end]; fenceLength(text) != len(fence) {
 		return "", "", "", false
 	}
-	return body[:line+label], text, round, true
+	return body[:line+label], text, task[len(body):], true
+}
+
+// cutMergedChildren is body cut before the sentence that names the children that merged during a
+// wait, where that sentence ends body as a return adds it (returnTask): a space, the sentence as
+// mergedChildrenSentence writes it, and a full stop, with no line break in it. It reads only that
+// form: a parent and children that are issue keys (claim.IsIssueKey), each child's pull request a
+// number above 0, and the words exactly the ones mergedChildrenSentence writes from what was read,
+// so a number with a sign or a leading zero is not read. Any other body answers body whole and
+// false.
+func cutMergedChildren(body string) (string, bool) {
+	opening := " " + mergedChildrenOpening
+	at := strings.LastIndex(body, opening)
+	if at < 0 || strings.Contains(body[at:], "\n") {
+		return body, false
+	}
+	parent, list, listed := strings.Cut(body[at+len(opening):], mergedChildrenList)
+	list, ended := strings.CutSuffix(list, ".")
+	if !listed || !ended || !claim.IsIssueKey(parent) {
+		return body, false
+	}
+	var merged []mergedChild
+	for _, item := range strings.Split(list, ", ") {
+		key, number, named := strings.Cut(item, mergedPullRequest)
+		number, closed := strings.CutSuffix(number, ")")
+		pullRequest, err := strconv.Atoi(number)
+		if !named || !closed || err != nil || pullRequest <= 0 || !claim.IsIssueKey(key) {
+			return body, false
+		}
+		merged = append(merged, mergedChild{key: key, pullRequest: pullRequest})
+	}
+	if " "+mergedChildrenSentence(parent, merged)+"." != body[at:] {
+		return body, false
+	}
+	return body[:at], true
 }
 
 // standingPart is where the work of a worker started in issue's phase stands (Standing): the

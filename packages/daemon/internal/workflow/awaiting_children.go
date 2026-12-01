@@ -695,7 +695,9 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 // carries the Handoff line of the implementer's last handoff, which the tester or the reviewer
 // reads, with a reason that names the step it starts, the held start and its reason. Every other
 // start goes back on the task it held, which carries the reason its transition wrote. Either task
-// names the children of held that merged during the wait (mergedChildren).
+// names the children of held that merged during the wait (mergedChildren): a rebuilt task in its
+// reason, and a held task in a sentence of its own at its end, after the owners part where it
+// holds one, which the send-time rewrite of the task's text reads past (ownersPart).
 // at is the standing of the work in the phase back stands in (standingPart), which a task built
 // here carries as every start's task does.
 func (e *Engine) returnTask(ctx context.Context, tx pgx.Tx, held record.ChildrenWait, back record.Issue, at Standing, pr *record.PullRequest,
@@ -734,10 +736,10 @@ func (e *Engine) returnTask(ctx context.Context, tx pgx.Tx, held record.Children
 
 // mergedChildren names each of children, the children a wait of parent was on
 // (record.ChildrenWait.Children), whose record stands at done with its pull request recorded
-// merged, each with that pull request, in the order the wait recorded them: the words with which a
-// task the return starts names the children that merged during the wait, "" where none did. A
-// child the daemon holds no record of, one that left the workflow another way, and one whose pull
-// request did not merge is no child that merged.
+// merged, each with that pull request, in the order the wait recorded them: the sentence with which
+// a task the return starts names the children that merged during the wait
+// (mergedChildrenSentence), "" where none did. A child the daemon holds no record of, one that
+// left the workflow another way, and one whose pull request did not merge is no child that merged.
 func (e *Engine) mergedChildren(ctx context.Context, tx pgx.Tx, parent string, children []string) (string, error) {
 	if len(children) == 0 {
 		return "", nil
@@ -759,16 +761,48 @@ func (e *Engine) mergedChildren(ctx context.Context, tx pgx.Tx, parent string, c
 	if err != nil {
 		return "", err
 	}
-	var named []string
+	var named []mergedChild
 	for _, key := range children {
 		if pr, ok := prs[key]; ok && pr.State == record.PullRequestMerged {
-			named = append(named, fmt.Sprintf("%s (pull request #%d)", key, pr.Number))
+			named = append(named, mergedChild{key: key, pullRequest: pr.Number})
 		}
 	}
 	if len(named) == 0 {
 		return "", nil
 	}
-	return fmt.Sprintf("These Dispatch children of %s merged during the wait: %s", parent, strings.Join(named, ", ")), nil
+	return mergedChildrenSentence(parent, named), nil
+}
+
+// mergedChild is a child that merged during a wait, by its key and the number of its merged pull
+// request, as the sentence that names it holds them (mergedChildrenSentence).
+type mergedChild struct {
+	key         string
+	pullRequest int
+}
+
+// mergedChildrenOpening, mergedChildrenList and mergedPullRequest are the daemon's words in the
+// sentence that names the children that merged during a wait (mergedChildrenSentence): the words
+// before the parent, the words between the parent and its children, and the words between a child
+// and the number of its pull request. The sentence's reader (cutMergedChildren) finds its parts by
+// them.
+const (
+	mergedChildrenOpening = "These Dispatch children of "
+	mergedChildrenList    = " merged during the wait: "
+	mergedPullRequest     = " (pull request #"
+)
+
+// mergedChildrenSentence is the sentence with which a task the return starts names merged, the
+// children of parent that merged during the wait, in their order: `These Dispatch children of
+// <parent> merged during the wait: <KEY> (pull request #<n>)`, with `, ` before each child after
+// the first, and with no full stop, since its two places in a task end it each in their own way
+// (returnTask). It is the one writer of the sentence, and ownersPart reads it back off a task's
+// end by it (cutMergedChildren).
+func mergedChildrenSentence(parent string, merged []mergedChild) string {
+	named := make([]string, len(merged))
+	for i, child := range merged {
+		named[i] = fmt.Sprintf("%s%s%d)", child.key, mergedPullRequest, child.pullRequest)
+	}
+	return mergedChildrenOpening + parent + mergedChildrenList + strings.Join(named, ", ")
 }
 
 // KeepWaitChildren adds to the children issue's wait was on (record.ChildrenWait.Children) each of

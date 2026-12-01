@@ -1519,6 +1519,10 @@ const baseMergeRun = "Test the head merged with the tip of the pull request's ba
 // earlier one in either. An architect's task takes no sentence: enter calls this for a phase
 // worker alone, restart starts no architect, and the phases an architect works, admitted and
 // accepting, are not testing.
+//
+// The sentence stands after the owners part where work holds one (ownersText), and the send-time
+// rewrite of the task's text reads past it by its exact words (ownersPart), so a task whose
+// sentence after that part is worded otherwise is sent as it was kept.
 func (e *Engine) withBaseMergeRun(ctx context.Context, tx pgx.Tx, issue record.Issue, work string) (string, error) {
 	if issue.Phase != phase.Testing {
 		return work, nil

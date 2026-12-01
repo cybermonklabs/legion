@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -487,6 +488,157 @@ func TestAStoredTaskTakesALaterTextInPlaceOfItsOwnersPart(t *testing.T) {
 	today := task(unplanned, WorkingCopy(unplanned, dir), handoff, nil, reason)
 	if got := WithTaskText(today, now); got != today || HoldsTaskText(today) {
 		t.Fatalf("WithTaskText of the task of an issue with no plan rows = %q, holding an owner's part %v, want it whole, false", got, HoldsTaskText(today))
+	}
+}
+
+// A start's task takes a later version's text in place of its owners part whatever the daemon's
+// own sentences follow that part, each as its one writer adds it and in any order and number: the
+// reviewer's round (namingTheReviewRound), the base-merge sentence of a parent's testing task
+// (withBaseMergeRun, baseMergeRun), and the sentence that names the children that merged during a
+// wait (returnTask, mergedChildrenSentence). A worker stopped in its phase twice comes back with
+// two merged-children sentences, and a parent's testing start after a return adds the base-merge
+// sentence after the return's; the base-merge sentence before a merged-children sentence is no
+// task a path writes, and stands here as a guard of any order. The rewrite keeps each
+// sentence after the new part as it was, so the task is the one its composers write with the later
+// text, a text that holds a run of three backticks among them, which takes a fence of four. A task
+// whose words after the closing fence are no such sentence holds no owners part and is answered as
+// it is: a base-merge sentence in other words, as an earlier release could have written it, words
+// that open as the merged-children sentence does but are not its form, and a merger's task whose
+// reason quotes a labelled fenced block and goes on after it. So is a task with no owners part
+// that ends with the base-merge sentence, and a task that holds the later text already, the same
+// string.
+func TestAStoredTaskTakesALaterTextPastTheDaemonsSentencesAfterItsOwnersPart(t *testing.T) {
+	t.Parallel()
+	const (
+		was    = "Build the widget."
+		now    = "Build the widget, and its manual."
+		fenced = "Build the widget, and its manual:\n```\nwidget --help\n```"
+	)
+	dir := func(string, ghrepo.Repository, claim.Role) string { return "/work" }
+	steps := []record.PlanStep{{Task: "a", Position: 1, Role: "implementer"}, {Task: "a", Position: 2, Role: "tester"},
+		{Task: "a", Position: 3, Role: "reviewer"}}
+	line := []phase.Phase{phase.Implementing, phase.Testing, phase.Reviewing, phase.Retro, phase.Merging}
+	rows := []record.PhaseRow{{Role: claim.RoleImplementer, HandoffRecord: "implement-1", HandoffVersion: 1}}
+	handoff := record.PhaseRow{Role: claim.RoleImplementer, HandoffRecord: "implement-1", HandoffVersion: 1, HandoffCommit: "head"}
+	reviewer := record.PhaseRow{Role: claim.RoleReviewer, ReviewedHead: "1111111111111111111111111111111111111111", Entry: 3, EntryTask: "the entry's task"}
+	composed := func(p phase.Phase, text, reason string, compose func(record.Issue, Standing, string) string) string {
+		t.Helper()
+		issue := record.Issue{Key: "LEGION-208", Title: "root", Phase: p}
+		at, err := standingText(issue, dir, Walk{Stored: true, Task: "a", Text: text, Steps: steps, Line: line}, rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return compose(issue, at, reason)
+	}
+	start := func(issue record.Issue, at Standing, reason string) string {
+		return task(issue, at, handoff, &record.PullRequest{Number: 42}, reason)
+	}
+	resume := func(issue record.Issue, at Standing, _ string) string { return resumeText(issue, at) }
+	// started and resumed are a step's task of the phase p as a start and a resume compose it with
+	// text, before any sentence a send adds.
+	started := func(p phase.Phase, text string) string { return composed(p, text, "the reviewer asked again", start) }
+	resumed := func(p phase.Phase, text string) string { return composed(p, text, "", resume) }
+	// The daemon's sentences, each as its writer adds it to work: a return's for each of three
+	// waits, the start's of a parent's testing, and the reviewer's round.
+	first := mergedChildrenSentence("LEGION-208", []mergedChild{{key: "LEGION-301", pullRequest: 51}, {key: "LEGION-302", pullRequest: 52}})
+	second := mergedChildrenSentence("LEGION-208", []mergedChild{{key: "LEGION-303", pullRequest: 53}})
+	third := mergedChildrenSentence("LEGION-208", []mergedChild{{key: "LEGION-304", pullRequest: 54}})
+	returned := func(merged string) func(string) string {
+		return func(work string) string { return work + " " + merged + "." }
+	}
+	baseMerge := func(work string) string { return work + " " + baseMergeRun }
+	round := func(work string) string {
+		return namingTheReviewRound(work, claim.RoleReviewer, phase.Reviewing, reviewer)
+	}
+
+	// Rows 1 to 9: each task, composed with the held text, takes the later one.
+	retold := []struct {
+		name    string
+		compose func(text string) string
+	}{
+		{"1 nothing after the fence", func(text string) string { return started(phase.Implementing, text) }},
+		{"2 the round", func(text string) string { return round(started(phase.Reviewing, text)) }},
+		{"3 the base-merge sentence", func(text string) string { return baseMerge(resumed(phase.Testing, text)) }},
+		{"4 the merged-children sentence", func(text string) string { return returned(first)(started(phase.Implementing, text)) }},
+		{"5 the merged-children sentence, then the base-merge sentence", func(text string) string {
+			return baseMerge(returned(first)(started(phase.Testing, text)))
+		}},
+		{"6 the merged-children sentence, then the round", func(text string) string {
+			return round(returned(first)(started(phase.Reviewing, text)))
+		}},
+		{"7 two merged-children sentences", func(text string) string {
+			return returned(second)(returned(first)(started(phase.Implementing, text)))
+		}},
+		{"8 three merged-children sentences", func(text string) string {
+			return returned(third)(returned(second)(returned(first)(started(phase.Implementing, text))))
+		}},
+		{"9 the base-merge sentence, a merged-children sentence, then the base-merge sentence", func(text string) string {
+			return baseMerge(returned(first)(baseMerge(started(phase.Testing, text))))
+		}},
+	}
+	for _, tc := range retold {
+		t.Run(tc.name, func(t *testing.T) {
+			before, want := tc.compose(was), tc.compose(now)
+			if before == want {
+				t.Fatalf("the task composed with each text = %q, want them to differ", before)
+			}
+			if got := WithTaskText(before, now); got != want || !HoldsTaskText(before) {
+				t.Fatalf("WithTaskText(%q) = %q, holding an owner's part %v,\nwant the task composed with the later text %q, true", before, got, HoldsTaskText(before), want)
+			}
+		})
+	}
+	five := retold[4].compose
+	t.Run("14 row 5 with the text it holds", func(t *testing.T) {
+		held := five(was)
+		if got := WithTaskText(held, was); got != held || unsafe.StringData(got) != unsafe.StringData(held) || !HoldsTaskText(held) {
+			t.Fatalf("WithTaskText(%q) with the text it holds = %q, holding an owner's part %v, want the same string, true", held, got, HoldsTaskText(held))
+		}
+	})
+	t.Run("15 row 5 with a later text that holds a run of three backticks", func(t *testing.T) {
+		before, want := five(was), five(fenced)
+		if !strings.HasSuffix(want, "\n````\n"+fenced+"\n````\n"+" "+first+". "+baseMergeRun) {
+			t.Fatalf("the task composed with %q = %q, want the text inside a fence of four backticks and both sentences after it", fenced, want)
+		}
+		if got := WithTaskText(before, fenced); got != want || !HoldsTaskText(before) {
+			t.Fatalf("WithTaskText(%q) = %q, holding an owner's part %v,\nwant the task composed with the later text %q, true", before, got, HoldsTaskText(before), want)
+		}
+	})
+
+	// Rows 10 to 13: no owners part, the task answered as it is.
+	earlier := baseMergeRun[:strings.Index(baseMergeRun, ";")] + "."
+	// The merger is told no text of the task's block, and its reason quotes a labelled block in a
+	// fence of three backticks, then goes on after the closing fence line.
+	merger := composed(phase.Merging, was, "the operator quoted"+ownersSentence+"```\nthe quoted block\n```\n and asked for the merge after it", start)
+	if strings.Contains(merger, "\n"+was+"\n") || !strings.Contains(merger, "\n```\n and asked for the merge after it.") {
+		t.Fatalf("the merger's task = %q, want no text of the task's block and a reason that goes on after its quoted fence", merger)
+	}
+	// The testing task of a parent with no plan rows names no task's text.
+	unplanned := record.Issue{Key: "LEGION-208", Title: "root", Phase: phase.Testing}
+	today := task(unplanned, WorkingCopy(unplanned, dir), handoff, &record.PullRequest{Number: 42}, "the reviewer asked again")
+	for _, tc := range []struct {
+		name string
+		task string
+	}{
+		{"10 a base-merge sentence in other words", started(phase.Testing, was) + " " + earlier},
+		{"10 a merged-children sentence, then a base-merge sentence in other words", returned(first)(started(phase.Testing, was)) + " " + earlier},
+		{"11 a child that is no issue key", returned(mergedChildrenSentence("LEGION-208", []mergedChild{{key: "the widget", pullRequest: 51}}))(started(phase.Implementing, was))},
+		{"11 a parent that is no issue key", returned(mergedChildrenSentence("the root", []mergedChild{{key: "LEGION-301", pullRequest: 51}}))(started(phase.Implementing, was))},
+		{"11 a pull request numbered 0", returned(mergedChildrenSentence("LEGION-208", []mergedChild{{key: "LEGION-301", pullRequest: 0}}))(started(phase.Implementing, was))},
+		{"11 a pull request number with a leading zero", returned(strings.Replace(first, "#51", "#051", 1))(started(phase.Implementing, was))},
+		{"11 an item that names no pull request", returned(first + ", and the widget")(started(phase.Implementing, was))},
+		{"11 no closing period", started(phase.Implementing, was) + " " + first},
+		{"11 no closing period, then the base-merge sentence", baseMerge(started(phase.Testing, was) + " " + first)},
+		{"11 a merged-children sentence, then one with no closing period", returned(first)(started(phase.Implementing, was)) + " " + second},
+		{"11 a line break", returned(strings.Replace(first, ", ", ",\n", 1))(started(phase.Implementing, was))},
+		{"12 a merger's task whose reason quotes a labelled fenced block, then more text", merger},
+		{"13 a task with no owners part that ends with the base-merge sentence", baseMerge(today)},
+		{"13 a task with no owners part that ends with a merged-children sentence, then the base-merge sentence", baseMerge(returned(first)(today))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := WithTaskText(tc.task, now); got != tc.task || HoldsTaskText(tc.task) {
+				t.Fatalf("WithTaskText(%q) = %q, holding an owner's part %v, want it whole, false", tc.task, got, HoldsTaskText(tc.task))
+			}
+		})
 	}
 }
 

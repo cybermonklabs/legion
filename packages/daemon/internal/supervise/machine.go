@@ -1359,8 +1359,9 @@ type Deps struct {
 	// retired rather than sent. It is asked only about a delivery that carries news, and nil leaves
 	// every task as it was queued.
 	DesignNews func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
-	// TaskText is what a phase worker's held task says of its task's text now: the task with the
-	// owner's part it ends with holding the text of the task's block as the plan in force gives it,
+	// TaskText is what a phase worker's held task says of its task's text now: the task with its
+	// owner's part (workflow.WithTaskText: at its end, or followed by the daemon's own sentences
+	// alone) holding the text of the task's block as the plan in force gives it,
 	// re-read from the record at the moment the task is about to be sent, and the news it carries
 	// with the start's own text (record.DeliveryNews.Task) rewritten the same way. A later version of
 	// the plan can change the text of a running task while its task waits, or after a turn of it was
