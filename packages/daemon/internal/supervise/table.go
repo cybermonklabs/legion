@@ -874,6 +874,17 @@ type RequestDeliver struct {
 	// gives way to a task of an entry while no turn has taken it (Machine.supersedes), since the
 	// start of an entry carries the same news itself.
 	NewsOnly bool
+	// Fix is the fix of the issue's task this task is of, from the start row that queued it
+	// (record.SuperviseRequest.Fix), 0 for a task of no fix: such a task is its issue's work while
+	// that fix runs, whatever phase the issue stands in (record.PhaseHolds). FixFrom is the head the
+	// fix's working copy is made at, and FixBranch the fix's own branch, which the adoption reads
+	// on origin where the copy holds nothing yet; only a fix's task names them. MoveTo is the head
+	// the task's working copy moves to before the task, "" for none. An operator's task names none
+	// of them.
+	Fix       int
+	FixFrom   string
+	FixBranch string
+	MoveTo    string
 	// ResumesNothing marks the daemon's own task that carries no ID and is no operator's: the
 	// controller keeper's start message (internal/daemon's controllerKeeper.ready). A suspended
 	// claim refuses it with a *RefusedError, queuing nothing and launching nothing (deliverResuming),

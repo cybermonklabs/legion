@@ -1240,14 +1240,16 @@ type Deps struct {
 	// AdoptionBackgroundStalled reports whether it queued the notice. A failed write is
 	// retried at the next adoption decision.
 	AdoptionBackgroundStalled func(context.Context, Claim, AdoptionBackgroundStall) (bool, error)
-	// PhaseHolds says whether issue is still in phase p on run generation: the workflow enqueues a
-	// task for the phase and run its issue was in, and the outbox refuses to start a role for a
-	// phase the issue has left (daemon/outbox.go), so a delivery queued before the phase or the run
-	// moved on is that same staleness one step later and is dropped rather than sent. It is asked
+	// PhaseHolds says whether a task queued for phase p on run generation, of fix fix (0 for a
+	// task of no fix), is still the work of issue: the workflow enqueues a task for the phase and
+	// run its issue was in, and the outbox refuses to start a role for a phase the issue has left
+	// (daemon/outbox.go), so a delivery queued before the phase or the run moved on is that same
+	// staleness one step later and is dropped rather than sent. A fix's task runs beside the step
+	// of the phase, so it holds while its fix runs, whatever phase the issue stands in. It is asked
 	// only about a delivery that names a phase; a task an operator delivered by hand names none and
 	// is never put to it, which the machine decides rather than this answer. generation is 0 for a
 	// task of no run. nil holds every delivery.
-	PhaseHolds func(ctx context.Context, issue string, p phase.Phase, generation uint64) (bool, error)
+	PhaseHolds func(ctx context.Context, issue string, p phase.Phase, generation uint64, fix int) (bool, error)
 	// LookHolds says whether production check look of issue, carrying lookID, still holds: the
 	// check is open, it is the check look names, look is its current look and is open, the issue
 	// is out of the workflow, and lookID is non-empty and equal to the check's current look id

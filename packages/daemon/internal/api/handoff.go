@@ -293,17 +293,32 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
+	// A fix runs the task's first implementation step again beside the step the issue stands at
+	// (record.TaskFix), and while it runs its task is the implementer's work whatever phase the
+	// issue is in (record.PhaseHolds). The implementer's completion of the entry the fix raised,
+	// the entry the fix's task carries, is the fix's: it is placed at the fix's step, phase
+	// implementing, its fact names the fix, and the workflow ends the fix with it rather than the
+	// step the issue stands at. Any other completion is placed where the issue stands, as before.
+	fix := 0
+	if position.fix != nil && entry == position.fix.Entry {
+		fix = position.fix.Fix
+	}
 	// The phase this completion is of is phase.Of's, and the issue's for the architect, which
 	// leaves none. The record a phase with a handoff ends with is read back and held to the
-	// completion before anything is recorded: always when the role works the issue's phase, and
-	// for a phase it left only when the completion names one. A completion of a left phase that
-	// names none is the engine's to decide (workflow's leftItsPhase), which answers
+	// completion before anything is recorded: always when the role works the phase the completion
+	// is placed at, and for a phase it left only when the completion names one. A completion of a
+	// left phase that names none is the engine's to decide (workflow's leftItsPhase), which answers
 	// HANDOFF_NOT_CURRENT_PHASE when the role's completion of that phase already stands or no role
 	// works the issue's phase. A phase that writes none takes no record, and a completion of such a
-	// phase that names one is refused.
-	of := phase.Of(grant.Role, issue.Phase)
+	// phase that names one is refused. A fix's completion is placed at implementing, the phase of
+	// the step the fix runs, whatever phase the issue stands in: the implementer works that step,
+	// so it ends with its implement record always.
+	of, at := phase.Of(grant.Role, issue.Phase), issue.Phase
 	if of == "" {
 		of = issue.Phase
+	}
+	if fix > 0 {
+		of, at = phase.Implementing, phase.Implementing
 	}
 	// The rating of the plan is held here to its form alone (planRatingOf), which no state of the
 	// issue changes; which completion ends the retro, and so carries a rating or must, is the
@@ -671,11 +686,23 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 // that entry's task, so no delivery can carry an entry the row does not already name.
 //
 // An entry behind the row's is refused (staleEntry) unless behindEntryClause takes it.
+//
+// A fix is asked as any step is. While a fix runs beside the issue's step (position.fix), the
+// implementer works the step the fix runs again, of phase implementing, whatever phase the issue
+// stands in, and the fix's task is owed to its claim and sent while the fix runs
+// (record.PhaseHolds). So the fence reads the implementer's completion at implementing: one behind
+// the fix's entry is refused HANDOFF_STALE_ENTRY, whose words send the worker to that task, never
+// HANDOFF_NOT_CURRENT_PHASE, which would say it works no step of the issue. The fix's entry asks
+// for the step's work to be done again at the head its check failed at, so no head takes such a
+// completion, as none takes one behind an entry a move back raised.
 func entryFence(grant credential.Grant, position completionPosition, entry int64, commit string, pending *supervise.Delivery) *intake.Refusal {
 	if !record.EntriesDiffer(entry, position.entry) {
 		return nil
 	}
 	p := position.issue.Phase
+	if position.fix != nil {
+		p = phase.Implementing
+	}
 	if p == phase.Admitted || phase.RoleFor(p) != grant.Role {
 		return intake.NotCurrentPhase(grant.Role, p, grant.Issue)
 	}

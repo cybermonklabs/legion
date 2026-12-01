@@ -1627,8 +1627,10 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 //
 // A claim on an issue the daemon does not record holds too. The workflow never deletes an issue,
 // so there is no record only for a claim the workflow never made — the operator's own spawn, whose
-// issue key need not be an issue key at all. The comparison itself is record.PhaseHolds, which a
-// test that wires this answer without a daemon calls too.
+// issue key need not be an issue key at all. A fix's task (fix above 0) runs beside the step of
+// the phase, so it holds while that fix runs on that run, whatever phase the issue stands in. The
+// comparison itself is record.PhaseHolds, which a test that wires this answer without a daemon
+// calls too.
 //
 // One task holds although its issue has left its phase: a task of the retro phase of run g while
 // the retro after the close of run g that was running at the close is open (record.RunRetro, its
@@ -1649,7 +1651,7 @@ func (w *workflowRuntime) phaseHolds(ctx context.Context, key string, queuedFor 
 		if issue, err = w.records.Issue(ctx, tx, key); err != nil || issue == nil {
 			return err
 		}
-		if queuedFor == phase.Retro && generation > 0 && !record.PhaseHolds(issue, queuedFor, generation) {
+		if queuedFor == phase.Retro && generation > 0 && !record.PhaseHolds(issue, queuedFor, generation, fix) {
 			retro, err = w.records.RunRetro(ctx, tx, key, generation)
 		}
 		return err
@@ -1659,7 +1661,7 @@ func (w *workflowRuntime) phaseHolds(ctx context.Context, key string, queuedFor 
 	if retro != nil && retro.Open() && retro.Entry > 0 {
 		return true, nil
 	}
-	return record.PhaseHolds(issue, queuedFor, generation), nil
+	return record.PhaseHolds(issue, queuedFor, generation, fix), nil
 }
 
 // lookHolds answers supervise's Deps.LookHolds from the issue and production check records in one

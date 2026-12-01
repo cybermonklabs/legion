@@ -3263,7 +3263,16 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if payload.Op == "retire_task" {
 			return r.retireStoppedTask(ctx, row, payload, issue)
 		}
-		if payload.Phase != "" && payload.Phase != issue.Phase {
+		// A start of a phase is the issue's work while the issue stands in that phase, and the start
+		// of a fix's task (record.SuperviseRequest.Fix) while that fix runs, whatever phase the issue
+		// stands in: it runs beside the step of the phase. record.PhaseHolds is the one rule of both,
+		// and the machine's own fence of a delivery asks it too.
+		if payload.Phase != "" && !record.PhaseHolds(&issue, payload.Phase, payload.Generation, payload.Fix) {
+			if payload.Fix > 0 {
+				r.log.Info("outbox start serves a fix that no longer runs; finished without acting", "row", row.ID, "issue", issue.Key,
+					"fix", payload.Fix, "runningFix", issue.RunningFix, "phase", payload.Phase, "current", issue.Phase, "role", payload.Role)
+				return nil
+			}
 			r.log.Info("outbox start serves a phase the issue has left; finished without acting", "row", row.ID, "issue", issue.Key,
 				"phase", payload.Phase, "current", issue.Phase, "role", payload.Role)
 			return nil
