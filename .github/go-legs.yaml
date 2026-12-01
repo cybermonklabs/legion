@@ -146,6 +146,7 @@ packages/daemon:
       - internal/repocache/fakegcs/cmd/fakegcs
       - internal/subreaper
       - internal/startwalk
+      - internal/notify/publishcapture
       - internal/notify/publishfixture
     3:
       - internal/workspace                      # 176 s
@@ -474,7 +475,7 @@ packages/envoy:
       - internal/dispatch/legionfacts/independent/cmd
       - internal/dispatch/legion/legionbench
       - internal/dispatch/legion/legionbench/cmd
-      - internal/modelreplay
+      - modelreplay
   # envoy-go-race (.github/workflows/ci-job-envoy-go-race.yaml, job envoy-go-race-legs): under the
   # race detector, the packages of ci_job_reads.py's ENVOY_RACE_LANE entry for envoy-go-race.
   envoy-go-race:
