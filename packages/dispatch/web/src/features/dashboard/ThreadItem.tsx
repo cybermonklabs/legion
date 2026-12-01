@@ -140,7 +140,7 @@ function ThreadLink({ to }: { to: string }): ReactNode {
   );
 }
 
-/** The agents a reply's mentions offer, from the client's cache of `GET /api/v1/agents`: the read
+/** The agents a reply's mentions offer, from the client's cache of `GET /api/v2/agents`: the read
  *  is enabled only once the reader reaches for the reply control - by focus, pointer or touch -
  *  so drawing it sends none (R8). */
 function useReachedAgents(): { agents: typeof EMPTY_AGENTS; reach: () => void } {

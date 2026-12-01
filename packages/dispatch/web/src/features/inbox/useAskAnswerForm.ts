@@ -78,11 +78,11 @@ interface UseAskAnswerFormOptions {
   onAnswered?: (id: string) => void;
   /** Opens the form for an answer the viewer may change, instead of its completion record. */
   initiallyChanging?: boolean;
-  /** Whether the form reads the ask's thread (`GET /api/v1/asks/{id}`), which the card's thread,
-   *  its recipients and its edit history draw, and which tells the form the ask changed or
-   *  closed under the reader. Default `true`, as every card reads it; a caller that draws no
-   *  thread and sends no such read turns it off, and the form then draws from the ask it is
-   *  handed and the answers it records. */
+  /** Whether the form reads the ask's thread (`GET /api/v2/asks/{id}`, `include=thread`), which
+   *  the card's thread, its recipients and its edit history draw, and which tells the form the ask
+   *  changed or closed under the reader. Default `true`, as every card reads it; a caller that
+   *  draws no thread and sends no such read turns it off, and the form then draws from the ask it
+   *  is handed and the answers it records. */
   readThread?: boolean;
 }
 

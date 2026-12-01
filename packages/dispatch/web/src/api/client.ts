@@ -1954,8 +1954,10 @@ export class DispatchApiClient {
    *  ARTIFACT_NOT_FOUND` where the owner holds nothing under the name, which is what the first
    *  upload of a name reads; `400 ARTIFACT_REFERENCE_AMBIGUOUS` where more than one document
    *  answers to the filename; `400 NOT_DOCUMENT` where a file or a picture does, which carries no
-   *  text. Each is the refusal the read by slug of `/api/v1` gave. A conversation holds files and
-   *  pictures and no document at all, which is why its owner is not one this takes. */
+   *  text. Each is a refusal this method makes itself from the rows of its list read
+   *  (`GET /api/v2/issues/{key}/artifacts`, `GET /api/v2/projects/{key}/artifacts?issue=none`),
+   *  which answers a page and refuses none of them. A conversation holds files and pictures and
+   *  no document at all, which is why its owner is not one this takes. */
   async ownerArtifactText(
     owner: { issue: string } | { project: string },
     slug: string
@@ -2180,10 +2182,10 @@ export class DispatchApiClient {
 
   /** One project's Legion daemon: the base URL its state is read from, the actor that first named
    *  a daemon of the project and when the setting last changed, or `null` for a project that names
-   *  none (`GET /api/v2/projects/{key}/legion/daemon`, the INFRA-979 tree's row, which answers
-   *  as its `/api/v1` path does). There is no list of every project's daemon, so the Settings
-   *  page's daemon section reads this once per project (`useLegionDaemons`): `null` is an
-   *  ordinary answer rather than a failure. An unknown project is `404 PROJECT_NOT_FOUND`. */
+   *  none (`GET /api/v2/projects/{key}/legion/daemon`, the INFRA-979 tree's row). There is no list
+   *  of every project's daemon, so the Settings page's daemon section reads this once per project
+   *  (`useLegionDaemons`): `null` is an ordinary answer rather than a failure. An unknown project
+   *  is `404 PROJECT_NOT_FOUND`. */
   getLegionDaemon(project: string) {
     return this.read("/api/v2/projects/{key}/legion/daemon", { key: project });
   }

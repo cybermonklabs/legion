@@ -38,7 +38,7 @@ export type DraftSource = TextSource | { readonly needsSpecOf: string } | undefi
 
 /**
  * The record a `#id` in the draft resolves against once the draft is written, as the server will
- * read it (`refs.ScopeOf`, through `GET /api/v1/references/questions`): a comment or an ask on a
+ * read it (`refs.ScopeOf`, through `GET /api/v2/asks?source=<kind>:<id>`): a comment or an ask on a
  * document is that document; a reply to a comment is in its parent's scope; a comment or an ask
  * anchored to a document's text is that document; and anything else written on an issue - a
  * comment, an ask, a reply to a message - is its issue's spec, whose id the issue's summary

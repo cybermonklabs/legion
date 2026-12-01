@@ -657,7 +657,7 @@ const DOCUMENT_VERSIONS = [
 /** A read of version 2 of doc-1 alone, with its name. */
 const VERSION_TWO = { markdown: "Hold the deploy until Monday.\n", number: 2, summary: OLD_WORDS };
 
-/** Two Inbox thread rows of `kind` (`GET /api/v1/me/replies`): one whose root is the post, with its
+/** Two Inbox thread rows of `kind` (`GET /api/v2/me/threads`): one whose root is the post, with its
  *  words as the row's subject and, for a comment, the root's anchor, whose quote the card prints
  *  (`ThreadQuote`); and one whose latest reply is the post, with its words as that reply's first
  *  line. */
@@ -673,14 +673,16 @@ function threadRows(kind: "comment" | "message") {
 }
 
 /** `threads` as a Threads read (`features/issue-page/threads/thread-reads.ts`) holds them: its
- *  first page, `{ threads, before, remaining }`, each thread with its last activity. */
+ *  first page, `{ items, total, limit, offset }` as the three thread routes answer it, each thread
+ *  one flat item with its last activity. */
 const threadsReadPages = (threads: readonly object[]) => ({
   pageParams: [null],
   pages: [
     {
-      before: null,
-      remaining: 0,
-      threads: threads.map((thread) => ({ ...thread, last_activity_at: "2026-11-19T00:00:00Z" })),
+      items: threads.map((thread) => ({ ...thread, last_activity_at: "2026-11-19T00:00:00Z" })),
+      limit: 20,
+      offset: 0,
+      total: threads.length,
     },
   ],
 });
@@ -863,7 +865,7 @@ const ROWS: readonly WriteRow[] = [
   // Threads' ask pages: an ask row with its thread.
   {
     answer: threadsReadPages([{ id: "ask-1", thread: askThread() }]),
-    copies: (answer) => threadCopies(answer, "pages", 0, "threads", 0, "thread"),
+    copies: (answer) => threadCopies(answer, "pages", 0, "items", 0, "thread"),
     family: "asks",
     key: ["asks", "CORE-1", "threads", {}],
     kind: "comment",
@@ -933,16 +935,16 @@ const ROWS: readonly WriteRow[] = [
   // and a thread whose reply is the post.
   {
     answer: threadsReadPages([
-      { comment: insertComment(), replies: [quotingReply("comment")] },
+      { ...insertComment(), replies: [quotingReply("comment")] },
       {
-        comment: commentOf(OTHER, { body: "Ship it?" }),
+        ...commentOf(OTHER, { body: "Ship it?" }),
         replies: [{ ...commentOf(), body_tree: WORDS_TREE, reply_to: OTHER }],
       },
     ]),
     copies: (answer) => [
-      marksAt(answer, "pages", 0, "threads", 0, "comment"),
-      marksAt(answer, "pages", 0, "threads", 0, "replies", 0, "reply_block"),
-      marksAt(answer, "pages", 0, "threads", 1, "replies", 0),
+      marksAt(answer, "pages", 0, "items", 0),
+      marksAt(answer, "pages", 0, "items", 0, "replies", 0, "reply_block"),
+      marksAt(answer, "pages", 0, "items", 1, "replies", 0),
     ],
     family: "comments",
     key: ["comments", "CORE-1", "threads", { person: "in" }],
@@ -976,10 +978,11 @@ const ROWS: readonly WriteRow[] = [
     key: ["issue-message", "CORE-1", POST],
     kind: "message",
   },
-  // A thread lookup's read (`useThreadLookup`), still the `/api/v1` read's `{ message, replies }`.
+  // A thread lookup's read (`useThreadLookup`, `GET /api/v2/messages/{id}`): the same read as the
+  // message's own, the thread's root's fields at the top level beside its replies.
   {
-    answer: { message: wordyMessage(), replies: [quotingReply("message")] },
-    copies: (answer) => [marksAt(answer, "message"), marksAt(answer, "replies", 0, "reply_block")],
+    answer: { ...wordyMessage(), replies: [quotingReply("message")] },
+    copies: (answer) => [marksAt(answer), marksAt(answer, "replies", 0, "reply_block")],
     family: "issue-message",
     key: ["issue-message", "CORE-1", "thread", POST],
     kind: "message",
@@ -995,16 +998,17 @@ const ROWS: readonly WriteRow[] = [
   // and a thread whose reply is the post.
   {
     answer: threadsReadPages([
-      { message: wordyMessage(), replies: [quotingReply("message")] },
+      { ...wordyMessage(), replies: [quotingReply("message")] },
       {
-        message: { ...messageOf(OTHER), body: "Ship it?" },
+        ...messageOf(OTHER),
+        body: "Ship it?",
         replies: [{ ...wordyMessage(), in_reply_to: OTHER }],
       },
     ]),
     copies: (answer) => [
-      marksAt(answer, "pages", 0, "threads", 0, "message"),
-      marksAt(answer, "pages", 0, "threads", 0, "replies", 0, "reply_block"),
-      marksAt(answer, "pages", 0, "threads", 1, "replies", 0),
+      marksAt(answer, "pages", 0, "items", 0),
+      marksAt(answer, "pages", 0, "items", 0, "replies", 0, "reply_block"),
+      marksAt(answer, "pages", 0, "items", 1, "replies", 0),
     ],
     family: "issue-messages",
     key: ["issue-messages", "CORE-1", "threads", { person: "in" }],
@@ -1062,8 +1066,7 @@ const ROWS: readonly WriteRow[] = [
         {
           limit: 50,
           offset: 0,
-          person: "alice",
-          rows: [
+          items: [
             {
               created_at: "2026-11-19T00:00:00Z",
               href: `/issues/CORE-1/comments/${POST}`,
@@ -1085,7 +1088,7 @@ const ROWS: readonly WriteRow[] = [
         },
       ],
     },
-    copies: (answer) => [marksAt(answer, "pages", 0, "rows", 0)],
+    copies: (answer) => [marksAt(answer, "pages", 0, "items", 0)],
     family: "people",
     key: ["people", "alice", "nodes"],
     kind: "comment",

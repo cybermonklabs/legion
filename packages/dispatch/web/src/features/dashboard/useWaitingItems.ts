@@ -53,7 +53,7 @@ export type WaitingIssue = Pick<
 >;
 
 /** A node's state as a read that gives one names the node: by its id, and by its block's id for
- *  a block (`GET /api/v1/issues/{key}/tree`'s nodes, dispatch://INFRA-1253). */
+ *  a block (`GET /api/v2/issues/{key}/tree`'s nodes, dispatch://INFRA-1253). */
 export interface NodeStateRead {
   readonly id: string;
   readonly block_id?: string;

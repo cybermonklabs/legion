@@ -309,7 +309,7 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "user-state": "the reader's read, pin and dismiss marks per issue",
   users: "everyone who has signed in",
   whoami: "the signed-in principal",
-  "whoami-scopes": "the scopes the signed-in person's own credential holds (GET /api/v1/whoami)",
+  "whoami-scopes": "the scopes the signed-in person's own credential holds (GET /api/v2/me)",
 };
 
 /**
@@ -964,16 +964,18 @@ function markedCommentRead(read: CommentReadV2, post: CorrectedPost): CommentRea
 }
 
 /** One page of Threads' comment threads (`commentThreadsQuery`) once `post` is corrected: each
- *  thread as a comment's read is written (`markedCommentRead`), with every other member of the
- *  thread, its `last_activity_at` among them, as it was; undefined where no thread holds a copy
- *  of the post. */
+ *  thread as a comment's read is written (`markedCommentRead`), which a delete leaves no `body_tree`
+ *  in, and the two members a thread holds beside a read's, `last_activity_at` and `with_person`,
+ *  as they were; undefined where no thread holds a copy of the post. */
 function markedCommentThreadPage(
   page: CommentThreadPage,
   post: CorrectedPost
 ): CommentThreadPage | undefined {
   const items = markEach(page.items, (thread) => {
     const read = markedCommentRead(thread, post);
-    return read === undefined ? undefined : { ...thread, ...read };
+    return read === undefined
+      ? undefined
+      : { ...read, last_activity_at: thread.last_activity_at, with_person: thread.with_person };
   });
   return items === undefined ? undefined : { ...page, items };
 }
@@ -1080,16 +1082,18 @@ function markedMessageReads(answer: unknown, post: CorrectedPost): MessageReadV2
 }
 
 /** One page of Threads' message threads (`messageThreadsQuery`) once `post` is corrected: each
- *  thread as a message's read is written (`markedMessageRead`), with every other member of the
- *  thread, its `last_activity_at` among them, as it was; undefined where no thread holds a copy
- *  of the post. */
+ *  thread as a message's read is written (`markedMessageRead`), which a delete leaves no `body_tree`
+ *  in, and the two members a thread holds beside a read's, `last_activity_at` and `with_person`,
+ *  as they were; undefined where no thread holds a copy of the post. */
 function markedMessageThreadPage(
   page: MessageThreadPage,
   post: CorrectedPost
 ): MessageThreadPage | undefined {
   const items = markEach(page.items, (thread) => {
     const read = markedMessageRead(thread, post);
-    return read === undefined ? undefined : { ...thread, ...read };
+    return read === undefined
+      ? undefined
+      : { ...read, last_activity_at: thread.last_activity_at, with_person: thread.with_person };
   });
   return items === undefined ? undefined : { ...page, items };
 }

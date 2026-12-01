@@ -1,5 +1,4 @@
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
-import type { MessageThreadPage } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -7,7 +6,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { plannerAgent } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
-import type { Message } from "../../../api/types";
+import type { Message, MessageThreadPage } from "../../../api/types";
 import { agentsQuery } from "../../refs/agent-registry";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { CONTROL_LABELS } from "../page-words";
@@ -26,13 +25,13 @@ import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./thread
  * planner as every picker's test draws it (`__tests__/search-fixture.ts`).
  */
 
-const MESSAGES = (messagesInBody as unknown as MessageThreadPage).threads ?? [];
+const MESSAGES = (messagesInBody as unknown as MessageThreadPage).items ?? [];
 
 /** The root of the message thread of All's first page whose words begin with `words`. */
 function messageRoot(words: string) {
-  const found = MESSAGES.find((row) => row.message.body.startsWith(words));
+  const found = MESSAGES.find((row) => row.body.startsWith(words));
   if (found === undefined) throw new Error(`No message page of the fixtures holds "${words}".`);
-  return found.message;
+  return found;
 }
 
 /** The reader's message to the planner's role (`role:planner`), with the planner's replies. */

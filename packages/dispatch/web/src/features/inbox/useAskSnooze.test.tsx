@@ -25,7 +25,7 @@ const UNTIL = "2026-11-20T09:00:00Z";
 
 /**
  * `use` beside the Inbox's read, under Dispatch's own client signed in as alice, with
- * `GET /api/v1/inbox` answering what `served.rows` holds when it is asked: what Dispatch holds,
+ * `GET /api/v2/asks` answering what `served.rows` holds when it is asked: what Dispatch holds,
  * which the test moves as Dispatch takes each write.
  */
 function renderBesideInbox<T>(served: { rows: InboxRow[] }, use: () => T) {
@@ -687,7 +687,7 @@ async function snoozeRefusedAfterLostAnswer(
     served.rows = [snoozed("ask-1"), issueAsk({ id: "ask-2" })];
     await act(async () => {
       firstAttempt?.reject(
-        new NetworkError("/api/v1/asks/ask-1/snooze", new TypeError("Failed to fetch"))
+        new NetworkError("/api/v2/me/marks/ask/ask-1", new TypeError("Failed to fetch"))
       );
       await settle();
     });

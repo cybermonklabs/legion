@@ -204,7 +204,7 @@ function pathSegment(value: string): string {
  * number or boolean is written once, and anything else (an absent value) says nothing. The
  * names are the server's own, so this is a request's query rather than a page's address
  * (`lib/page-address.ts` holds that one): the Delivery page builds the filtered read it
- * subscribes to through this, under the names `GET /api/v1/delivery` reads.
+ * subscribes to through this, under the names `GET /api/v2/delivery/timeline` reads.
  */
 export function queryString(values: object): string {
   const query = new URLSearchParams();

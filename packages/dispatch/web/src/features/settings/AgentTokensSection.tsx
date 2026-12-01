@@ -245,7 +245,7 @@ export function AgentTokensSection(): ReactNode {
   const [rereadAt, setRereadAt] = useState<number | undefined>(undefined);
   const { copy, reset: resetCopyStatus, status: copyStatus } = useCopyFeedback();
   const tokens = useQuery({ queryKey: agentTokensQueryKey, queryFn: () => api.listAgentTokens() });
-  // The scopes Dispatch says the person at this browser holds (`GET /api/v1/whoami`). Set P0 is
+  // The scopes Dispatch says the person at this browser holds (`GET /api/v2/me`). Set P0 is
   // drawn, on the mint form and on each row of a token that writes, only once they name `p0`:
   // while the read has not answered, where it failed, and where a build before p0 answered it, no
   // box is drawn and the form mints as it did before p0. A failed read says nothing on the page,

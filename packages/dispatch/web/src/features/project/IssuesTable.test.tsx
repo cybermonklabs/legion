@@ -2626,7 +2626,7 @@ test("the row's filter panel turns Unclaimed on and the table narrows to it", as
   expect(screen.getByRole("button", { name: "Remove Unclaimed filter" })).toBeDefined();
 });
 
-// Which claims have lapsed is the agent registry's answer. Until `/api/v1/agents` answers, no
+// Which claims have lapsed is the agent registry's answer. Until `/api/v2/agents` answers, no
 // session's claim reads lapsed, so a count of Nobody or lapsed would leave out the issue whose
 // session has gone. The Claimed by filter offers the values the registry decides with no count
 // beside them until then, and counts them once the registry answers. Nobody counts the issues no
@@ -2727,7 +2727,7 @@ test("a later read of a refused agent list keeps the counts it does not decide, 
   });
 });
 
-// With Nobody or lapsed picked and `/api/v1/agents` still pending, the listed rows can still
+// With Nobody or lapsed picked and `/api/v2/agents` still pending, the listed rows can still
 // change when the registry answers, so no column draws a count until the registry settles.
 test("with Nobody or lapsed picked, no header filter draws a count while the agent registry is pending", async () => {
   const user = userEvent.setup();

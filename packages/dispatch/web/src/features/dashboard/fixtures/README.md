@@ -35,10 +35,10 @@ Every reference is a full `dispatch://<KEY>/spec#b-<id>`, of the issue's own spe
 
 ## `legion-issue/`
 
-The body of `GET /api/v1/issues/{key}/legion` for each case of the plan's phase table, which `phase-track.test.ts` and `role-words.test.ts` read.
-The route is still `/api/v1`: `api.getIssueLegion` reads it there until its move.
-Production does not serve the route yet, so each body is the answer of the server at this branch's head: the end-to-end harness's stack, started with `bun e2e/harness-up.ts` from `packages/dispatch` with `DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin`, which builds the Go server of `packages/envoy` at that head and runs it on a Postgres of its own.
-Captured at 2026-11-25T14:04:59Z.
+The `legion` member of `GET /api/v2/issues/{key}?include=legion` for each case of the plan's phase table, which `phase-track.test.ts`, `role-words.test.ts` and `api/legion-issue.test.ts` read: the body the live socket's `legion_issue` view sends as its snapshot (`legionIssueQuery`).
+Each body is the answer of the server at this branch's head: the end-to-end harness's stack, started with `bun e2e/harness-up.ts` from `packages/dispatch` with `DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin`, which builds the Go server of `packages/envoy` at that head and runs it on a Postgres of its own.
+Production serves the route too, but its issues hold the phases they are in, and the table needs one of each.
+Captured at 2026-12-01T05:17:46Z (`date -u +%FT%TZ`, before the first seed), at `7c35fd07b483`, the head of `legion/INFRA-4771`, with the working copy as it held it.
 
 Each case is one issue of the project `ACME` whose Legion state `seedLegionState` (`e2e/dashboard-seed.ts`) wrote as the sampler writes a read of the daemon that answered: the project's daemon setting, `legion_observations` rows for `phase` and for `claim.<role>` of each role, a `legion_reads` row, and the notification.
 `configured-false` is captured first, before the daemon setting exists; every other case is configured.
@@ -58,13 +58,15 @@ The commands, from `packages/dispatch`, with the harness's exports applied as it
 ```sh
 COOKIE=$(mktemp)
 curl -sS -c "$COOKIE" -o /dev/null "http://127.0.0.1:$DISPATCH_E2E_PORT/auth/_dev/signin?login=alice"
-# For each case, an issue of ACME and `seedLegionState(key, {configured, phase, roles})`, then:
-curl -sS -b "$COOKIE" "http://127.0.0.1:$DISPATCH_E2E_PORT/api/v1/issues/<KEY>/legion" > legion-issue/<case>.json
+# For each case, in the order below, an issue of ACME and `seedLegionState(key, {configured, phase, roles})`, then at once:
+curl -sS -b "$COOKIE" "http://127.0.0.1:$DISPATCH_E2E_PORT/api/v2/issues/<KEY>?include=legion" | jq -c .legion > legion-issue/<case>.json
 ```
 
-Each file is the answer as the server wrote it, formatted by `bunx biome format --write`, except for two values: the `phase` of `another.json` and the `state` of `role-unlisted` in `planning.json`.
-Each of the two is `unknown_state`, a word that only these tests and the seed's `UNLISTED` (`e2e/dashboard-seed.ts`) use for a value no list holds; it is not a phase or a role state that the daemon names.
-The two values were changed to `unknown_state` after the capture; the seed wrote another word for them then.
+The order is `configured-false` (`ACME-1`), `planning`, `awaiting_person`, `held`, `integrating`, `awaiting_merge`, `another`, `admitted`, `implementing`, `testing`, `reviewing`, `accepting`, `retro`, `merging`, `done`, `unrecorded` and `state-null` (`ACME-17`).
+Each issue is made by `createIssue({ force: true, project: "ACME", title: "Draw the phase track" })` (`e2e/api.ts`), the project once, after `resetDatabase()` (`e2e/seed.ts`).
+Each file is the `legion` member as the server wrote it, formatted by `bunx biome format --write legion-issue`.
+The `phase` of `another.json` and the `state` of `role-unlisted` in `planning.json` are `unknown_state`, the word the seed's `UNLISTED` (`e2e/dashboard-seed.ts`) writes for a value no list holds; it is not a phase or a role state that the daemon names, and no value is changed by hand.
+A read's `at` is an hour after the phase's `phase_since`, as the seed dates it (`READ_AHEAD` in `e2e/legion-state-seed.ts`).
 Every `read.ok` is true: no read of the sampler's own, which fails against the address nothing answers, came between a seed and its capture.
 
 ## The reads of one Dashboard seed

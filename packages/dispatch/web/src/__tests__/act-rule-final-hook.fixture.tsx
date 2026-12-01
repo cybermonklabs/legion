@@ -101,10 +101,10 @@ async function leaveEverything(
 // naming both. The rows are two so that, in any order, one of them has a row after it.
 describe("rows that leave everything the preload puts back", () => {
   row("one fails on its request and its act message in one report", () =>
-    leaveEverything("/api/v1/nothing-answers/one", CountOneRowLeaves)
+    leaveEverything("/api/v2/nothing-answers/one", CountOneRowLeaves)
   );
   row("another fails on its request and its act message in one report", () =>
-    leaveEverything("/api/v1/nothing-answers/another", CountAnotherRowLeaves)
+    leaveEverything("/api/v2/nothing-answers/another", CountAnotherRowLeaves)
   );
 });
 

@@ -1485,13 +1485,15 @@ describe("the timeline holds each run and the handoff it reports", () => {
 
   // The record a running Dispatch answered with (`fixtures/step-with-report.json`): its entry
   // holds the handoff its `report` names, with that handoff's own fields from the list, and no
-  // other entry holds it; the handoff no run reports has its own entry.
+  // other entry holds it; the handoff no run reports has its own entry. The reported handoff is
+  // the one that run wrote: `implement` version 12, at 19:51:43Z, before the run ended.
   test("M3: the handoff a run reports is in that run's entry and in no other", () => {
     seq = 0;
     const record = stepRecord(capturedRun as Partial<StepRecord> & Pick<StepRecord, "id">);
-    const reported = handoffOf(record.report ?? "", "2026-11-21T23:12:47.459605Z", {
+    const reported = handoffOf(record.report ?? "", "2026-11-21T19:51:43.091294Z", {
       issue_key: record.issue,
-      version: 15,
+      phase: "implement",
+      version: 12,
     });
     const other = handoffOf("not-reported", "2026-11-22T08:00:00Z", { phase: "review" });
     const events = [

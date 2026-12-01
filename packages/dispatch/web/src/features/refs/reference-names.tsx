@@ -24,7 +24,7 @@ import { firstWordedBlock } from "./tree-fragment";
  * shell mounts beside it.
  *
  * A link to a block shows the block's own words, and reading them one link at a time is one
- * `GET /api/v1/references` per pointer - the read `GET /api/v1/reference-targets` makes once for
+ * `GET /api/v2/references` per pointer - the read `GET /api/v2/reference-targets` makes once for
  * them all (its declaration in `packages/envoy/internal/dispatch/api`). A page that has
  * made that batched read publishes what it read here, and every surface under the shell names a
  * reference from it instead of asking for it again: the plain-text projection before it mounts a

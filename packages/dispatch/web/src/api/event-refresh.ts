@@ -1983,7 +1983,7 @@ function eventAddresses(event: DispatchEvent): ((address: string) => boolean) | 
 
 /**
  * Whether an address names the post a correction (`POST_CORRECTIONS`) is of, the post itself or a
- * block of it, as GET /api/v1/reference-targets reads the address; undefined for every other
+ * block of it, as GET /api/v2/reference-targets reads the address; undefined for every other
  * event, and for a correction whose payload names no post by an id Dispatch stores (`id`,
  * `STORED_ID`), which no address can name. The read names a comment and a message by the id the
  * address writes, whatever owner it is written under: in the issue's form

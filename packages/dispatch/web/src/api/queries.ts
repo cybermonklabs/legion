@@ -550,8 +550,9 @@ interface DeliveryLiveBodies {
   readonly timeline: DeliveryTimelineWithMeasures;
   readonly measures: DeliveryMeasuresResponse;
   readonly pipeline: DeliveryPipelineResponse;
-  /** One issue's Legion state, `GET /api/v1/issues/{key}/legion`'s body: not a delivery view,
-   *  but served by the same hub, so `api/legion-issue.ts` subscribes it through `subscribeLive`. */
+  /** One issue's Legion state, the `legion` member of `GET /api/v2/issues/{key}?include=legion`:
+   *  not a delivery view, but served by the same hub, so `api/legion-issue.ts` subscribes it
+   *  through `subscribeLive`. */
   readonly legion_issue: LegionIssueResponse;
 }
 

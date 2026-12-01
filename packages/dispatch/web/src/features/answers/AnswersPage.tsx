@@ -52,7 +52,7 @@ function ChangeAnswerCard({ askId }: { askId: string }): ReactNode {
 
 /** Why a current answer offers no Change answer, or undefined when it can be changed: the
  *  server changes an answer only on an answered question, and never an approval's
- *  (`POST /api/v1/asks/{id}/answer`); a question open again takes a new answer instead. */
+ *  (`PUT /api/v2/asks/{id}/state`); a question open again takes a new answer instead. */
 function unchangeableReason(row: MyAnswerRow): string | undefined {
   if (row.ask_kind === "approval") return "An approval can't be changed";
   if (row.ask_state === "resolved") return "Closed, so it can't be changed";

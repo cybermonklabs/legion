@@ -19,7 +19,7 @@ import type { TextSource } from "./text-references";
  *  is its holder's kind in its own right: its rows come from another read (the holder's `part_of`
  *  backlinks) and sit under a heading of their own. A document of an agent's conversation is a
  *  `document` like an issue's or a project's, reached by opening the agent's row
- *  (`GET /api/v1/agents/{session_id}/artifacts`) as a block is reached by opening its holder's:
+ *  (`GET /api/v2/agents/{session_id}/artifacts`) as a block is reached by opening its holder's:
  *  the search index holds no such file. */
 export const REF_PICKER_KINDS = [
   "issue",
@@ -49,8 +49,8 @@ function isPartyKind(kind: RefPickerKind): kind is RefPickerPartyKind {
   return REF_PICKER_PARTY_KINDS.some((party) => party === kind);
 }
 
-/** The five kinds `GET /api/v1/search` ranks, which are the kinds the picker cannot list until
- *  the reader has typed: the route refuses a query under two characters. */
+/** The five kinds `GET /api/v2/search-results` ranks, which are the kinds the picker cannot
+ *  list until the reader has typed: the route refuses a query under two characters. */
 export const REF_PICKER_SEARCHED_KINDS: readonly SearchResultKind[] = [
   "issue",
   "document",

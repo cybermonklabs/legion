@@ -14,7 +14,7 @@ import type { DispatchEvent } from "./types";
  */
 type WriteEvent = NonNullable<ReadHold["endsOn"]>;
 
-/** An agent's pin (`PUT /api/v1/me/agents/{session}/state`): that session's state, the viewer's.
+/** An agent's pin (`PATCH /api/v2/me/marks/agent/{session}`): that session's state, the viewer's.
  *  The event names the session, so a pin of another session leaves the hold; a read mark of the
  *  same session (the live view's, or Mark all read's on an Agent row) publishes the same event,
  *  and can end it. */
@@ -45,7 +45,7 @@ export function askWritten(
     byViewer(event, viewer);
 }
 
-/** A snooze or an un-snooze of the viewer's (`PUT`/`DELETE /api/v1/me/asks/{id}/snooze`): its
+/** A snooze or an un-snooze of the viewer's (`PATCH /api/v2/me/marks/ask/{id}`): its
  *  `user_state.updated` names `snoozed` and no ask, since Dispatch replays it to every signed-in
  *  feed (`askSnoozeEvent`, `ask_snooze.go`). So it matches every snooze of the viewer's, and two
  *  snoozes out each wait for one of these (`ReadHold.events` for a bulk snooze, one for each ask).
@@ -55,8 +55,8 @@ export const snoozeWritten: WriteEvent = (event, viewer) =>
   isViewer(event.payload.login, viewer) &&
   event.payload.changed?.includes("snoozed") === true;
 
-/** A Mark all read or a dismiss of the viewer's Inbox threads (`POST /api/v1/me/inbox/read`,
- *  `POST /api/v1/me/inbox/dismiss`): one thread-state event with no thread for each project it
+/** A Mark all read or a dismiss of the viewer's Inbox threads (`PATCH /api/v2/me/marks` with
+ *  `set: {read_through}` or its dismiss): one thread-state event with no thread for each project it
  *  moved, since one event stands for every thread it marked there. So it matches every such press
  *  of the viewer's. It publishes an agent-state event for each session too, but so does an agent's
  *  pin or a read in the live view, so a press that moves only Agent rows lets its reads go at its
@@ -90,7 +90,7 @@ export function commentWritten(
     byViewer(event, viewer);
 }
 
-/** A components save by the viewer (`PATCH /api/v1/issues/{key}` with `components`): its
+/** A components save by the viewer (`PATCH /api/v2/issues/{key}` with `components`): its
  *  `issue.updated` names the issue and `components` among what it changed. One that changed none
  *  lets its reads go at its answer; an earlier write of the issue's other fields, which goes out
  *  before it, does not end it. Two saves of one issue go out in press order (`issue:<KEY>`), so the

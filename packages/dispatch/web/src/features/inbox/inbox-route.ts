@@ -95,10 +95,10 @@ function chosenValues(params: URLSearchParams, field: InboxFilterField): string[
 
 /**
  * The page's `?assignee=` deliberately spells its default the opposite way round from the
- * server's own `?assignee=` on `GET /api/v1/inbox`
- * (`packages/envoy/internal/dispatch/api/inbox.go`), where an absent parameter means everybody:
- * here absent means the reader alone and `assignee=everyone` means everybody, so the same name
- * now means different things on the two sides and neither reads the other's URL.
+ * server's own filter on `GET /api/v2/asks` (`?waiting_on=`,
+ * `packages/envoy/internal/dispatch/api/v2_asks.go`), where an absent parameter means everybody:
+ * here absent means the reader alone and `assignee=everyone` means everybody, so the two sides
+ * spell their defaults opposite and neither reads the other's URL.
  *
  * Every other field is absent while it holds its default, so the Inbox as it opens is `/` and a
  * link says only what the reader changed. A value this build does not know - an older link, a
