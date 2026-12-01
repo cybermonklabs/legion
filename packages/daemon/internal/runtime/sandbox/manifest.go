@@ -50,8 +50,10 @@ const (
 	ghVolume        = "gh"
 	roleHomesVolume = "role-homes"
 	roleProbeVolume = "role-probe"
-	// testPGVolume is the disk emptyDir an issue pod keeps its own test PostgreSQL's cluster on
-	// (TestPGDir), when the deployment sets runtime.kubernetes.test_postgres.
+	// testPGVolume is the volume an issue pod keeps its own test PostgreSQL's cluster on
+	// (TestPGDir), when the deployment sets runtime.kubernetes.test_postgres: a disk emptyDir, or
+	// a generic ephemeral volume of its own where runtime.kubernetes.test_postgres_disk sizes one
+	// (issuePod.mainVolumes).
 	testPGVolume = "testpg"
 	// workloadIdentityTokenVolume is the projected ServiceAccount token a microVM pod's launcher,
 	// an issue pod's or the controller's, exchanges for a Google one to serve the pod's metadata
@@ -1044,7 +1046,9 @@ func (r *Runtime) diskSpec(l launch) corev1.PersistentVolumeClaimSpec {
 // microVM issue pod's (MicroVM.StorageClass), and on storageClass
 // (runtime.kubernetes.storage_class) for every other pod, the controller's in either sandbox
 // included. Whatever declares a pod's disk takes its class from here: a launch (diskSpec) and the
-// boot census, which runs before any runtime is built (IssueDisks.templates).
+// boot census, which runs before any runtime is built (IssueDisks.templates). An issue pod's test
+// database disk is claimed here too, at its own size (issuePod.mainVolumes), so the test database's
+// disk is always on the class of the issue's own.
 func claimSpec(storageClass string, size resource.Quantity, kind podKind, microVM *MicroVM) corev1.PersistentVolumeClaimSpec {
 	if class := microVMDiskClass(kind, microVM); class != "" {
 		storageClass = class
@@ -1255,7 +1259,7 @@ func (r *Runtime) volumes(l launch) []corev1.Volume {
 	volume := corev1.Volume{Name: issueVolume, VolumeSource: disk}
 	config := corev1.Volume{Name: configVolume, VolumeSource: memory}
 	return slices.Concat([]corev1.Volume{volume}, l.kind.initVolumes(l), []corev1.Volume{config}, roleVolumes,
-		l.kind.mainVolumes(r), r.agentSecretsVolumes(l.roles), workloadIdentityVolumes(l), r.sessionWriterVolumes(), providers, r.pod.Volumes)
+		l.kind.mainVolumes(r, l), r.agentSecretsVolumes(l.roles), workloadIdentityVolumes(l), r.sessionWriterVolumes(), providers, r.pod.Volumes)
 }
 
 // agentSecretsVolumes are, for a pod the runtime enrolls with the secrets broker
