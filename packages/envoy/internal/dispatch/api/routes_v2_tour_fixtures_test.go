@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // routeTour is the server the route tour (TestV2RouteTour) drives, and that other /api/v2
@@ -52,6 +53,9 @@ type routeTour struct {
 	personToken, scopelessToken string
 	// keys numbers the projects the fixtures make, so each is a project of its own.
 	keys atomic.Int32
+	// deployProject is the project whose deploy source reads the deploy repository (deployRun),
+	// made by the first call and the same project in every later one.
+	deployProject string
 }
 
 // newRouteTour builds the tour's server: the package's own test server (newRegisteredTestServer)
@@ -140,6 +144,23 @@ func (tour *routeTour) issue(t *testing.T) tourIssue {
 	issue := decodeBody[tourIssue](t, created)
 	awaitSettled(t, tour.database, issue.Document)
 	return issue
+}
+
+// quietDocuments waits for the document service's own work to end and drops what its compaction
+// queue holds, so that no write the service makes on its own lands between the two fingerprints of
+// unknown-keys. A document's compaction runs in the background once its rows are 15 minutes old
+// (docs' compactMaxTailAge), and the tour runs longer than that after the steps that edited the
+// documents, so one commits in the window and reads as the refused request's: doc_updates and
+// doc_compaction_owed change. awaitBackgroundWrites waits for the server's detached work and the
+// term statistics, and the compaction queue is neither. Quiesce waits for the compaction and the
+// settlements in flight, closes the open rooms and drops the queue, as the as-of tests quiesce the
+// documents before they await background writes; a document a later step edits is noted again,
+// and a note's first check is minutes away, past the window of one fingerprint pair.
+func (tour *routeTour) quietDocuments(t *testing.T) {
+	t.Helper()
+	if err := tour.served.deps.Docs.Quiesce(testwait.Context(t)); err != nil {
+		t.Fatalf("quiesce the documents: %v", err)
+	}
 }
 
 // tourSession is the session the fixtures' agent writes as.

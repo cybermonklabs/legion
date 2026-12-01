@@ -124,6 +124,11 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/projects/{key}/evals/{slug}/items": {target: "/api/v1/projects/$project/evals/" + evals.SlugDeployFrequency + "/items",
 		statement: statementOf(`\bselect\s+count\(\*\)\s+from\s+eval_readings\s+where\s+eval_id\s*=\s*\$1\s+and\s+superseded_at\s+is\s+null\b`),
 		volatile:  evalWindowVolatile},
+	// The layout view's route is the list's read cut down (listProjectEvalLayout), so it counts the
+	// same page of the project's evals; its answer carries the list's window and no freshness.
+	"GET /api/v1/projects/{key}/evals-layout": {target: "/api/v1/projects/$project/evals-layout",
+		statement: statementOf(`\bselect\s+count\(\*\)\s+from\s+evals_current\s+where\s+project_key\s*=\s*any\(\$1::text\[\]\)`),
+		volatile:  evalWindowVolatile},
 	"GET /api/v1/evals": {target: "/api/v1/evals?project=$project", statement: statementOf(`\bselect\s+key\s+from\s+projects\s+order\s+by\s+key\b`),
 		volatile: evalReadVolatile},
 	// The delivery reads read the project seedWrites configures (saveDeliveryRule): the list its

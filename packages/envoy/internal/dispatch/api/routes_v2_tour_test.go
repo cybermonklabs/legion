@@ -245,6 +245,7 @@ func TestV2RouteTour(t *testing.T) {
 				write := route.Method != http.MethodGet
 				var before map[string]string
 				if write {
+					tour.quietDocuments(t)
 					awaitBackgroundWrites(t, tour.served)
 					before = databaseFingerprint(t, tour.database)
 				}
@@ -504,7 +505,7 @@ func brokerRefuses(method, path, code string, status int) func(*testing.T, *rout
 
 // brokerAnswers makes the tour's secrets broker answer method and path, its {id} the request's own
 // id, with status and body, for the length of the subtest: what it answered there before is put
-// back after, as withoutDeliverySettings puts the delivery settings back.
+// back after, as withoutDeliveryOn turns delivery back on.
 func brokerAnswers(method, path string, status int, body map[string]string) func(*testing.T, *routeTour, tourRequest) tourRequest {
 	return func(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
 		called := strings.ReplaceAll(path, "{id}", request.Path["id"])

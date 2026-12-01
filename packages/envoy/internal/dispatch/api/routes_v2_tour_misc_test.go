@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -244,28 +245,42 @@ const tourDeployRun = 7
 // tourDeployCommit is the build every deploy of the tour names.
 const tourDeployCommit = "0123456789abcdef0123456789abcdef01234567"
 
-// deployRun configures the deployment's delivery settings and records one run of its deploy
-// repository with a job, answering the run's id.
+// tourDeployRepo is the repository of the deploy source deployRun's project reads, and of the run
+// deployRun records.
+const tourDeployRepo = "acme/widgets"
+
+// saveDeployDelivery saves the delivery settings of the tour's deploy project (deployProject):
+// delivery on or off, with its one deploy source, tourDeployRepo's github_workflow source whose
+// production job is release (deployRunSource).
+func (tour *routeTour) saveDeployDelivery(ctx context.Context, on bool) error {
+	_, err := deliveryseed.SaveSettings(ctx, tour.database.Pool, delivery.ProjectSettingsInput{
+		Project: tour.deployProject, Delivery: on, Sources: []delivery.SourceInput{deployRunSource(tourDeployRepo)},
+	}, model.Actor{Kind: "system", ID: "tour"})
+	return err
+}
+
+// deployRun turns delivery on for a project whose deploy source reads tourDeployRepo (the one
+// project every call uses: a repository is the deploy source of one project at most) and records
+// one run of that repository with a job, answering the run's id.
 func (tour *routeTour) deployRun(t *testing.T) string {
 	t.Helper()
 	ctx := t.Context()
-	if _, err := delivery.PutSettings(ctx, tour.database.Pool, delivery.DeliverySettings{
-		DeployRepo: "acme/widgets", DeployWorkflowPath: ".github/workflows/deploy.yml",
-		ProductionJobNames: []string{"release"}, PRChecksWorkflowPath: ".github/workflows/pr-checks.yml",
-		PopulationAuthors: []string{"octocat"},
-	}, model.Actor{Kind: "system", ID: "tour"}); err != nil {
-		t.Fatalf("configure delivery: %v", err)
+	if tour.deployProject == "" {
+		tour.deployProject = tour.project(t)
+	}
+	if err := tour.saveDeployDelivery(ctx, true); err != nil {
+		t.Fatalf("turn delivery on for %s: %v", tour.deployProject, err)
 	}
 	start := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	if err := delivery.UpsertRun(ctx, tour.database.Pool, delivery.DeliveryRun{
-		Repo: "acme/widgets", RunID: tourDeployRun, Kind: delivery.DeliveryRunKindDeploy, HeadSHA: "abc",
+		Repo: tourDeployRepo, RunID: tourDeployRun, Kind: delivery.DeliveryRunKindDeploy, HeadSHA: "abc",
 		HeadCommitAt: start, StartedAt: start, URL: "https://github.com/acme/widgets/actions/runs/7",
 		HeadBranch: new("main"), Event: new("push"),
 	}); err != nil {
 		t.Fatalf("record a deploy run: %v", err)
 	}
-	if err := delivery.UpsertRunJobs(ctx, tour.database.Pool, "acme/widgets", tourDeployRun, []delivery.DeliveryRunJob{{
-		Repo: "acme/widgets", RunID: tourDeployRun, Name: "release", StartedAt: new(start),
+	if err := delivery.UpsertRunJobs(ctx, tour.database.Pool, tourDeployRepo, tourDeployRun, []delivery.DeliveryRunJob{{
+		Repo: tourDeployRepo, RunID: tourDeployRun, Name: "release", StartedAt: new(start),
 		CompletedAt: new(start.Add(time.Minute)), Conclusion: new(delivery.DeliveryJobConclusionSuccess),
 	}}, true); err != nil {
 		t.Fatalf("record the run's job: %v", err)

@@ -27,7 +27,7 @@ func init() {
 		"/projects/{key}/architecture-sources", "/projects/{key}/legion/board", "/projects/{key}/legion/daemon",
 		"/projects/{key}/plans", "/reference-targets", "/settings/delivery", "/settings/new-issue", "/users",
 		// The rows of the INFRA-979 tree this branch adds, each served in both versions.
-		"/evals", "/projects/{key}/deploy-runs/{id}", "/projects/{key}/evals", "/projects/{key}/evals/{slug}",
+		"/evals", "/projects/{key}/deploy-runs/{id}", "/projects/{key}/evals", "/projects/{key}/evals-layout", "/projects/{key}/evals/{slug}",
 		"/projects/{key}/evals/{slug}/items", "/projects/{key}/legion/read", "/projects/{key}/production-events",
 		"/projects/{key}/settings/delivery",
 	} {
