@@ -44,7 +44,7 @@
 -- TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds what it leaves to the file.
 -- cmd/dispatch's TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs this file
 -- after a backfill, with the census at a one-byte limit, and
--- TestThePlanRoleTypeMigrationAfterTheDecisionReadingOneLeavesTheFilesSchema runs it over a
+-- TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema runs it over a
 -- backfilled store of the release before (releaseBeforePlanRole in
 -- cmd/dispatch/supertag_nodes_test.go), where it is the one pending type migration. The runner
 -- applies the file once, in one transaction, and the triggers of 20261109051232 announce the

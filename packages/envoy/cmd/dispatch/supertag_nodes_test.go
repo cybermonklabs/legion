@@ -225,7 +225,7 @@ const (
 	releaseBeforePlanRole = 20261130131134
 )
 
-// TestThePlanRoleTypeMigrationAfterTheDecisionReadingOneLeavesTheFilesSchema runs
+// TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema runs
 // 20261201075933_graph_supertags_plan_role over a backfilled store that the runner migrated through
 // releaseBeforePlanRole, 20261129151022_graph_supertags_decision_reading among them: the store of
 // the release before, which meets it as its one pending type migration.
@@ -241,7 +241,7 @@ const (
 // type: run over the store of the release before, it leaves plan_role at 6 and the seven other
 // types at 12, below the file's 13, and this test fails while no later type migration moves the
 // types again.
-func TestThePlanRoleTypeMigrationAfterTheDecisionReadingOneLeavesTheFilesSchema(t *testing.T) {
+func TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
 	database := openAtTheBackfill(t)
 	ctx := context.Background()

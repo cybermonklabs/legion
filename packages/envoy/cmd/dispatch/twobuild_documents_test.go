@@ -698,34 +698,14 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 // typedBlockID is the block id the typed-block document gives each typed block: tb-<type name>.
 func typedBlockID(name string) string { return "tb-" + name }
 
-// pairWrites is each element the writer of a pair may write into a document the reader then
-// edits, by the name blockManifest.declared gives it: one the writer's manifest creates (creates)
-// and the reader's reads, declaring it at a since no later than the reader's version. The writer
-// refuses a write that adds an element it reads but may not create yet (400 INVALID_MARKDOWN,
-// "this Dispatch build reads ... but cannot write it yet"). The reader need only read it: it edits
-// a document that already holds the element, and a build refuses only an element a write adds,
-// keeping what the document it edits holds (pmdoc.refuseUncreatable), while it cannot read an
-// element its manifest does not declare.
-func pairWrites(writer, reader blockManifest) map[string]bool {
-	read := reader.declared()
-	writes := map[string]bool{}
-	for name, element := range writer.declared() {
-		reading, declared := read[name]
-		if since, _ := reading.numbers(); declared && since <= reader.Version && writer.creates(element) {
-			writes[name] = true
-		}
-	}
-	return writes
-}
-
 // typedBlocksMarkdown is a document holding one block of every typed block the writer creates and
-// the reader reads (pairWrites), each with its id and every attribute the writer creates and the
-// reader reads that a writer sets at its default. The reader's build reads the document and writes
-// its next version when it takes the answer to a decision block. A decision block (the ask type) is
-// given two choices, First and Second. A build creates an element its manifest declares at a
-// creatable_since no later than the manifest's version, and reads one its manifest declares at a
-// since no later than that version, so what is written is read off both manifests, whichever
-// commit each build is.
+// the reader reads (writerCreatesReaderReads), each with its id and every attribute the writer
+// creates and the reader reads that a writer sets at its default. The reader's build reads the
+// document and writes its next version when it takes the answer to a decision block. A decision
+// block (the ask type) is given two choices, First and Second. A build creates an element its
+// manifest declares at a creatable_since no later than the manifest's version, and reads one its
+// manifest declares at a since no later than that version, so what is written is read off both
+// manifests, whichever commit each build is.
 //
 // An element the reader reads but does not create yet is written too. A build refuses a write that
 // creates an element it reads but does not create yet, and not a write that keeps such an element
@@ -749,9 +729,15 @@ func pairWrites(writer, reader blockManifest) map[string]bool {
 // document's heading.
 func typedBlocksMarkdown(t *testing.T, writer, reader blockManifest) string {
 	t.Helper()
-	writes := pairWrites(writer, reader)
-	// name is a key of blockManifest.declared.
-	writerCreatesReaderReads := func(name string) bool { return writes[name] }
+	byWriter, byReader := writer.declared(), reader.declared()
+	// writerCreatesReaderReads is the rule above, for an element by its name in
+	// blockManifest.declared.
+	writerCreatesReaderReads := func(name string) bool {
+		writing, writerDeclares := byWriter[name]
+		reading, readerDeclares := byReader[name]
+		since, _ := reading.numbers()
+		return writerDeclares && readerDeclares && writer.creates(writing) && since <= reader.Version
+	}
 	var written []manifestType
 	for _, typed := range writer.Types {
 		if writerCreatesReaderReads(typed.Name) {
@@ -833,16 +819,16 @@ func typedBlocksMarkdown(t *testing.T, writer, reader blockManifest) string {
 }
 
 // The typed-block document of the approval-carry row holds a typed block or an attribute only
-// where the writer of the pair may write it for the reader (pairWrites): the writer's manifest
-// creates it, and the reader's reads it. The manifest here is small and stages two elements as
-// a release stages one: the typed block role and the attribute tone of note, read from 13 and
-// created only from 14. mood, read and created from 13, is created at the version that first reads
-// it, and a manifest before 13 declares none of the three. Each pair of versions must write
+// where the writer of the pair may write it for the reader (typedBlocksMarkdown's
+// writerCreatesReaderReads). The manifest here is small and stages two elements as a release
+// stages one: the typed block role and the attribute tone of note, read from 13 and created only
+// from 14. mood, read and created from 13, is created at the version that first reads it, and a
+// manifest before 13 declares none of the three. Each pair of versions must write
 // exactly the opening lines it lists. A helper that writes what the writer may not create yet
 // writes role and tone at a writer of 13; one that holds the reader to creating them leaves them
 // out at a reader of 13, which reads them and only edits beside them; and one that asks the reader
 // to declare the type alone writes mood for a reader of 12.
-func TestTheTypedBlockDocumentHoldsWhatTheWriterCreatesAndTheReaderDeclares(t *testing.T) {
+func TestTheTypedBlockDocumentHoldsWhatTheWriterCreatesAndTheReaderReads(t *testing.T) {
 	t.Parallel()
 	empty := json.RawMessage(`""`)
 	versions := func(since, creatableSince int) elementVersions {

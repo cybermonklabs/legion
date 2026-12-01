@@ -8,8 +8,8 @@ body: |-
   a document that holds none is refused until a release at schema version 14. A build at schema
   version 12 or earlier answers a document that holds one with `409 DOC_NEWER_CONTENT`. Store
   migration 20261201075933 adds the type's node and moves every block type from 12 to 13. It also
-  moves `decision`, `reading`, their attributes and an ask's `shaped`, which version 12 reads, to
-  being created from version 14, so this release creates none of them either.
+  moves `decision`, its eight attributes, `reading` and an ask's `shaped`, which version 12 reads,
+  to being created from version 14, so this release creates none of them either.
 
   Apply `legion-envoy-v35.69.0`, the first release that holds migration
   `20261129073743_pull_request_window_facts`, before this release. That migration's `create

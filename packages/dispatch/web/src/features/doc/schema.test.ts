@@ -64,9 +64,9 @@ function versionsOf(element: BlockElementVersions): { creatable: number; since: 
 // `check.program`, each read from the version before the one it is created from. R is `merges`'s
 // `since`, the newest of them, and each counts toward R: removing the newest created attribute
 // drops R to the next one's `since`. So the new blocks and `ask.shaped` leave R where the same
-// manifest without them has it, below V, and each counts toward R in the manifest at the next
-// version. Beside the manifest's version, the numbers come from the manifest, never from a literal
-// here.
+// manifest without them has it, below V. In the manifest at the next version, `plan_role`, read
+// from V, sets R, and the group counts toward it: that manifest without them has R below V. Beside
+// the manifest's version, the numbers come from the manifest, never from a literal here.
 test("the compiled manifest is the page's own: it creates plan_task's merges, owner and parent and check's marks, and reads the new blocks before creating them", () => {
   expect(compiledBlockSchema.nodes?.map(({ name }) => name)).toContain("paragraph");
   expect(compiledBlockSchema.types.map(({ name }) => name)).toEqual([
