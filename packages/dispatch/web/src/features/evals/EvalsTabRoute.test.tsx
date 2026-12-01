@@ -15,6 +15,7 @@ import {
 import { api } from "../../api/client";
 import { takeLiveBoot } from "../../api/live-boot";
 import { adoptLiveBoot } from "../../api/live-socket";
+import { projectDeliverySettingsQuery } from "../../api/queries";
 import type {
   DeliveryLiveBody,
   LegionSetting,
@@ -300,6 +301,90 @@ test("the route's views take the head's subscriptions over: nothing is subscribe
   expect(sockets.sockets).toHaveLength(1);
   expect(head.subscribes()).toHaveLength(FIRST_PAINT_VIEWS);
   expect(head.unsubscribes()).toHaveLength(0);
+});
+
+/** The Evals tab's route over a page whose code had loaded when the route first rendered, as the
+ *  entry preloads it (main.tsx), reading through `queryClient`: the tab renders in the route's
+ *  first render, so its observers attach before the route's effect. */
+async function renderLoadedRoute(queryClient: QueryClient): Promise<void> {
+  const page = preloadable(() =>
+    Promise.resolve({ default: (): ReactNode => <EvalsTab project="ACME" /> })
+  );
+  page.preload();
+  await page.load();
+  const Lazy = lazy(page.load);
+  renderRoutes(
+    <Route element={<EvalsTabRoute fallback={<p>Loading…</p>} page={page} />}>
+      <Route element={<Lazy />} path="/projects/:key/evals" />
+    </Route>,
+    SEARCH,
+    queryClient
+  );
+}
+
+test("with the page's code loaded when the route renders, the tab takes the head's job lists' subscriptions over: neither items view is subscribed again, and the CI box is sized from the head's answers", async () => {
+  stubReads(
+    Promise.withResolvers<LegionSetting | null>().promise,
+    Promise.resolve(deliverySettings("ACME"))
+  );
+  // The head subscribed the first paint's views, and Dispatch answered the CI evals view and both
+  // job lists before the page started.
+  const head = headSocket();
+  expect(head.subscribes()).toHaveLength(FIRST_PAINT_VIEWS);
+  const ci = evalsSubscribe(head, "ci");
+  head.receive(snapshotFrame(ci?.sub ?? "none", evalsAnswer([])));
+  await answerJobLists(head);
+
+  // The page starts with its code loaded (main.tsx preloads it): the tab renders in the route's
+  // first render, so its observers attach before the route's effect, which finds the CI evals view
+  // observed. The CI box opens the job lists only once the CI evals answer has rendered, a turn
+  // after the head's answer resolves, with nothing else keeping the head's subscriptions.
+  const marks: string[] = [];
+  const mark = performance.mark.bind(performance);
+  spies.push(
+    spyOn(performance, "mark").mockImplementation((name, options) => {
+      marks.push(name);
+      return mark(name, options);
+    })
+  );
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  adoptLiveBoot(queryClient);
+  await renderLoadedRoute(queryClient);
+  expect(document.querySelector("[data-section]")).not.toBeNull();
+  await waitFor(() =>
+    expect(document.querySelector('[data-section="ci"]')).toHaveAttribute("data-state", "painted")
+  );
+
+  // The CI evals answer has rendered, so the CI box has read its job lists' views: both are the
+  // head's, subscribed once, and none was let go.
+  expect(sockets.sockets).toHaveLength(1);
+  expect(itemsSubs(head)).toHaveLength(2);
+  expect(head.subscribes()).toHaveLength(FIRST_PAINT_VIEWS);
+  expect(head.unsubscribes()).toHaveLength(0);
+  // Each list's answer is the head's, which the CI box is sized from, so the section shows its box
+  // with no answer to anything the page subscribed itself.
+  await waitFor(() => expect(marks).toContain("dispatch:evals-section-box:ci"));
+});
+
+test("with the page's code loaded when the route renders, a tab whose first render draws no CI section lets go of the head's job lists' subscriptions, which no list takes over", async () => {
+  const settings = { ...deliverySettings("ACME"), delivery: false };
+  stubReads(Promise.withResolvers<LegionSetting | null>().promise, Promise.resolve(settings));
+  const head = headSocket();
+  const jobLists = itemsSubs(head);
+  expect(jobLists).toHaveLength(2);
+
+  // The project's delivery settings are in the page's cache already, so the tab's first render
+  // draws no CI section: the tab lets go of the job lists' hold (`releaseJobLists`) in an effect
+  // that runs before the route's, in which the route would begin to hold them.
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(projectDeliverySettingsQuery("ACME").queryKey, settings);
+  adoptLiveBoot(queryClient);
+  await renderLoadedRoute(queryClient);
+  expect(document.querySelector("[data-section]")).not.toBeNull();
+  expect(document.querySelector('[data-section="ci"]')).toBeNull();
+  await waitFor(() =>
+    expect(head.unsubscribes().map((frame) => frame.sub)).toEqual(expect.arrayContaining(jobLists))
+  );
 });
 
 test("with the first paint's views answered before the tab's code loads, the target cards draw and every other section's box shows in the tab's first commit, and each other section draws only after", async () => {

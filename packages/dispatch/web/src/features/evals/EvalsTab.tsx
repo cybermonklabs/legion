@@ -339,7 +339,10 @@ function drawSection(
  * (`EvalsTabRoute`, `holdFirstPaint`); once it has mounted, its own views hold those it opened, and
  * it lets go of the route's hold of them (`releaseFirstPaint`), from an effect, which runs after
  * its sections' own. The CI section's job lists let go of their own views' hold once they draw;
- * while the tab draws no CI section, it lets go of those too (`releaseJobLists`). Once its first
+ * while the tab draws no CI section, it lets go of those too (`releaseJobLists`). Where the page's
+ * code was loaded when the route matched, the tab mounts in the route's first render, before the
+ * route's effect: the route then holds the job lists' views alone, and only while the tab draws
+ * the CI section (`holdFirstPaint`). Once its first
  * screen is drawn, the shell's later work, which the page held for the tab, may run
  * (`firstScreenDrawn`), and once every section has drawn, the rest of the page's boot work
  * (`bootWorkMayRun`). The commit in which it first mounts is marked `dispatch:evals-tab`

@@ -1,4 +1,4 @@
-import { type QueryClient, QueryObserver } from "@tanstack/react-query";
+import { type QueryClient, type QueryKey, QueryObserver } from "@tanstack/react-query";
 
 import { holdLiveFrames, releaseLiveBoot } from "../../api/live-socket";
 import {
@@ -14,10 +14,12 @@ import { firstPaintViews } from "./firstPaintViews";
 import { JOB_LISTS, type JobListId } from "./jobLists";
 import { LAYOUT_KINDS } from "./layoutViews";
 
-/** The queries of the views the Evals tab's first paint reads (`firstPaintViews`). */
+/** The queries of the views the Evals tab's first paint reads (`firstPaintViews`); `ci`, the CI
+ *  evals view's, which the tab observes only while it draws the CI section. */
 function firstPaintQueries(project: string, search: URLSearchParams, now: number) {
   const views = firstPaintViews(project, search, now);
   return {
+    ci: views.evals.filter(({ kind }) => kind === "ci").map(evalsViewQuery),
     evals: views.evals.map(evalsViewQuery),
     jobLists: views.jobLists.map(([id, params]) => [id, itemsViewQuery(params)] as const),
     layouts: views.layouts.map(evalsLayoutViewQuery),
@@ -25,10 +27,18 @@ function firstPaintQueries(project: string, search: URLSearchParams, now: number
   };
 }
 
+/** Whether the query at `queryKey` has an observer. */
+function isObserved(queryClient: QueryClient, queryKey: QueryKey): boolean {
+  return (
+    (queryClient.getQueryCache().find({ exact: true, queryKey })?.getObserversCount() ?? 0) > 0
+  );
+}
+
 /** A route's hold of the views it opened for the tab: the observers of the views the tab's first
  *  render opens (`views`), until the tab has mounted, and each job list's (`jobLists`), until the
  *  list the CI section draws observes its view, which it does only once the section draws: the
- *  section's box (`SectionBox`) observes the view too, but gives way to the list it draws. */
+ *  section's box (`SectionBox`) observes the view too, but gives way to the list it draws. A route
+ *  that finds the tab mounted opens no `views`. */
 interface Hold {
   readonly views: (() => void)[];
   readonly jobLists: Map<JobListId, () => void>;
@@ -53,7 +63,12 @@ function letGo(stops: (() => void)[]): void {
  * section draws has mounted (`releaseJobList`), so no view is dropped as the section's box gives
  * way to it, or until the tab draws no CI section (`releaseJobLists`); and every
  * one until the returned release, which the route calls as it leaves. Where one of the views of the
- * tab's first render is observed already, the tab is mounted, and nothing is held.
+ * tab's first render is observed already, the tab is mounted, and its own observers hold those
+ * views: the route holds the job lists' views alone, and only while the tab observes the CI evals
+ * view, since the CI box opens the lists only once that view's answer has rendered, a turn after
+ * the head's answer resolves, and nothing else would keep the head's subscriptions of them
+ * (`releaseLiveBoot`) until then. A tab mounted with no CI section has let go of the lists
+ * (`releaseJobLists`) before the route's effect runs, so the route holds none for it.
  *
  * Where the page's head subscribed these views as the document was parsed (`bootFirstPaint`), each
  * observer's query takes the head's subscription of its view over, with what Dispatch has sent of
@@ -67,28 +82,31 @@ export function holdFirstPaint(
   search: URLSearchParams,
   now: number
 ): () => void {
-  const { evals, jobLists, layouts, legionRead } = firstPaintQueries(project, search, now);
-  const cache = queryClient.getQueryCache();
-  const observed = [...evals.map((view) => view.queryKey), legionRead.queryKey].some(
-    (queryKey) => (cache.find({ exact: true, queryKey })?.getObserversCount() ?? 0) > 0
+  const { ci, evals, jobLists, layouts, legionRead } = firstPaintQueries(project, search, now);
+  const observed = [...evals.map((view) => view.queryKey), legionRead.queryKey].some((queryKey) =>
+    isObserved(queryClient, queryKey)
   );
-  if (observed) {
-    releaseLiveBoot(queryClient);
-    return () => {};
-  }
+  const holdsJobLists = !observed || ci.some((view) => isObserved(queryClient, view.queryKey));
   const previous = holds.get(queryClient);
   if (previous !== undefined) {
     letGo(previous.views);
     releaseJobLists(queryClient);
   }
   const hold: Hold = {
-    views: [
-      ...evals.map((view) => new QueryObserver(queryClient, view).subscribe(() => {})),
-      ...layouts.map((view) => new QueryObserver(queryClient, view).subscribe(() => {})),
-      new QueryObserver(queryClient, legionRead).subscribe(() => {}),
-    ],
-    jobLists: new Map(
-      jobLists.map(([id, view]) => [id, new QueryObserver(queryClient, view).subscribe(() => {})])
+    views: observed
+      ? []
+      : [
+          ...evals.map((view) => new QueryObserver(queryClient, view).subscribe(() => {})),
+          ...layouts.map((view) => new QueryObserver(queryClient, view).subscribe(() => {})),
+          new QueryObserver(queryClient, legionRead).subscribe(() => {}),
+        ],
+    jobLists: new Map<JobListId, () => void>(
+      holdsJobLists
+        ? jobLists.map(([id, view]) => [
+            id,
+            new QueryObserver(queryClient, view).subscribe(() => {}),
+          ])
+        : []
     ),
   };
   holds.set(queryClient, hold);
