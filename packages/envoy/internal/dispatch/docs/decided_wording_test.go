@@ -69,8 +69,8 @@ func TestARestorationRefusesAnAskAnsweredSinceItsPlan(t *testing.T) {
 // document_deleted, and the document's restore rewrites it back to withdrawn, each with an
 // ask.resolved marked quiet (api's withdrawDocumentAsks and restoreDocumentAsks). That rewrite
 // decides nothing, so the repair weighs no edit against it: an ask the close withdrew, reworded
-// after that by a task of the release before LEGION-651 and then rewritten by the delete, gets
-// back the wording the close withdrew it on, and keeps the resolution the delete wrote.
+// after that by a task of an earlier release and then rewritten by the delete, gets back the
+// wording the close withdrew it on, and keeps the resolution the delete wrote.
 func TestARestorationTakesNoQuietResolutionForADecision(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
