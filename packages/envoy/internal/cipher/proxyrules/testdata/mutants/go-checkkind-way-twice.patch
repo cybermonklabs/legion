@@ -1,0 +1,15 @@
+# go-checkkind-way-twice: CheckKind no longer refuses a kind that names one way twice. Caught
+# by the comparison over the committed seed corpus. Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxyrules/airlock.go
++++ b/packages/envoy/internal/cipher/proxyrules/airlock.go
+@@ -225,8 +225,7 @@
+ 		switch {
+ 		case !slices.Contains(Ways, w):
+ 			return fmt.Errorf("ways names %q, which is not one of %s", w, strings.Join(Ways, ", "))
+-		case seen[w]:
+-			return fmt.Errorf("ways names %q twice", w)
++		// MUTANT: a way named twice is no longer refused.
+ 		}
+ 		seen[w] = true
+ 	}

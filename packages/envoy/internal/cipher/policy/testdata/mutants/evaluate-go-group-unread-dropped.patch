@@ -1,0 +1,17 @@
+# evaluate-go-group-unread-dropped: Evaluate denies a requester its list does not name for the
+# not-listed reason even where a group entry was not read fresh, so a live grant is ended rather
+# than paused. A change of Evaluate with its Lean copy left as it is: the negative control of
+# check v-pipeline. Caught by the comparison over the committed seed corpus (FuzzEvaluate).
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/policy/evaluate.go
++++ b/packages/envoy/internal/cipher/policy/evaluate.go
+@@ -195,7 +195,7 @@
+ 	if secret.Requesters != "" {
+ 		if listed, unread := secret.lists(r, s.Groups()); !listed {
+ 			reason := ReasonRequesterNotListed
+-			if unread {
++			if unread && false { // MUTANT: a group that was not read fresh is not named.
+ 				reason = ReasonRequesterGroupUnread
+ 			}
+ 			return Decision{Outcome: Deny, Reason: reason, Source: secret.Source}, nil

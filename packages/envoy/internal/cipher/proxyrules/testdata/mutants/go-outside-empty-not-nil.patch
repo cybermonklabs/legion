@@ -1,0 +1,15 @@
+# go-outside-empty-not-nil: Outside answers an empty slice that is not nil where every row is
+# covered. Caught by the comparison over the committed seed corpus, which tells nil from empty.
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxyrules/airlock.go
++++ b/packages/envoy/internal/cipher/proxyrules/airlock.go
+@@ -439,7 +439,7 @@
+ }
+ 
+ func Outside(old, rows []Allow) []Allow {
+-	var out []Allow
++	out := []Allow{} // MUTANT: an empty answer is no longer nil.
+ 	for _, row := range rows {
+ 		if !Covers(old, row) {
+ 			out = append(out, row)

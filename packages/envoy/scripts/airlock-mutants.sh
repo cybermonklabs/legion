@@ -30,7 +30,12 @@
 #   - a policy mutant (policy-*.patch, internal/cipher/policy/testdata/mutants) is held to the same
 #     rule against `go test -run '^(<Test>|...)$' ./internal/cipher/policy/`: every test its
 #     `# must fail: <Test>` lines name must run and fail. These are defects of what the policy
-#     load fingerprints, which a live grant is held to at its release.
+#     load fingerprints, which a live grant is held to at its release, and of the grant decision
+#     copy's README (policy-readme-*), which TestTheLeanREADMENamesEvaluatesCallTree holds to
+#     Evaluate's call tree.
+#   - a README mutant (readme-*.patch, internal/cipher/proxyrules/testdata/mutants) is held to the
+#     same rule against ./internal/cipher/proxyrules/: a row taken out of the airlock copy's
+#     README must fail TestTheLeanREADMENamesEveryFunction, which its `# must fail:` line names.
 #   - a requests mutant (requests-*.patch, internal/cipher/requests/testdata/mutants) is held to
 #     the same rule against ./internal/cipher/requests/, whose tests need the Postgres
 #     BROKER_TEST_DATABASE_URL names. Where it names none, the mutant is not run: its line says
@@ -80,8 +85,8 @@ internal/cipher/requests/testdata/mutants to a copy of packages/envoy under $TMP
 requires that copy to fail: a go-*.patch must fail the comparison fuzz test over the committed
 seed corpus, a lean-*.patch must fail `lake build` in a theorem of Airlock/Proofs.lean, because
 a proof no longer holds (an error in any other file fails the run), or that
-same comparison against the mutated model, and a proxy-*.patch, policy-*.patch or
-requests-*.patch must fail every test of its package its own `# must fail: <Test>` lines name,
+same comparison against the mutated model, and a proxy-*.patch, policy-*.patch, requests-*.patch
+or readme-*.patch must fail every test of its package its own `# must fail: <Test>` lines name,
 and is counted by those tests alone, after those tests pass on an unpatched copy; a mutant whose
 tests fail there is not run, is reported UNKNOWN, and the run exits 3. A requests-*.patch needs
 the Postgres BROKER_TEST_DATABASE_URL names; without one it is not run, reported UNKNOWN, and
@@ -180,7 +185,7 @@ needs_model=false
 for name in "${mutants[@]}"; do
 	case "$name" in
 	lean-*) needs_lake=true ;;
-	proxy-* | policy-* | requests-*) ;;
+	proxy-* | policy-* | requests-* | readme-*) ;;
 	*) needs_model=true ;;
 	esac
 done
@@ -214,27 +219,29 @@ copy_envoy() {
 	fi
 }
 
-# compare runs the comparison fuzz test over the seed corpus in <copy>, against <model>, and
-# answers 0 when the two sides disagreed, 1 when they agreed, 2 when the test did not run.
+# compare runs the comparison fuzz tests (FuzzAirlock, and FuzzKindProfiles for the kinds and
+# profiles the policy load reads) over their seed corpora in <copy>, against <model>, and answers
+# 0 when the two sides disagreed, 1 when they agreed, 2 when the tests did not run.
 compare() {
 	local copy="$1" model="$2" log="$3"
 	if (cd "$copy/packages/envoy" && GOWORK=off AIRLOCK_MODEL="$model" \
-		go test -count=1 -run FuzzAirlock ./internal/cipher/proxyrules/) >"$log" 2>&1; then
+		go test -count=1 -run '^(FuzzAirlock|FuzzKindProfiles)$' ./internal/cipher/proxyrules/) >"$log" 2>&1; then
 		return 1
 	fi
 	# A non-zero exit is the mutant caught only when the comparison itself failed; a copy
 	# that does not build or a model that does not answer is a broken run, not a catch.
-	if grep -q -- '--- FAIL: FuzzAirlock' "$log"; then
+	if grep -qE -- '--- FAIL: (FuzzAirlock|FuzzKindProfiles)' "$log"; then
 		return 0
 	fi
 	return 2
 }
 
-# failing_seed names the first corpus seed the comparison failed on, for the PASS: line, or the
-# fixed cases FuzzAirlock compares before its corpus when the failure came from one of those.
+# failing_seed names the first corpus seed the comparison failed on, with its target, for the
+# PASS: line, or the fixed cases FuzzAirlock compares before its corpus when the failure came
+# from one of those.
 failing_seed() {
 	local seed
-	seed="$(sed -n 's|^ *--- FAIL: FuzzAirlock/\([^ ]*\).*|\1|p' "$1" | head -n 1)"
+	seed="$(sed -nE 's#^ *--- FAIL: ((FuzzAirlock|FuzzKindProfiles)/[^ ]*).*#\1#p' "$1" | head -n 1)"
 	echo "${seed:-none, but a fixed case before the corpus}"
 }
 
@@ -327,10 +334,11 @@ for name in "${mutants[@]}"; do
 	started=$SECONDS
 	copy="$WORK_DIR/$name"
 	log="$WORK_DIR/$name.log"
-	if [[ "$name" == proxy-* || "$name" == policy-* || "$name" == requests-* ]]; then
+	if [[ "$name" == proxy-* || "$name" == policy-* || "$name" == requests-* || "$name" == readme-* ]]; then
 		case "$name" in
 		policy-*) package=./internal/cipher/policy/ ;;
 		requests-*) package=./internal/cipher/requests/ ;;
+		readme-*) package=./internal/cipher/proxyrules/ ;;
 		*) package=./internal/cipher/proxy/ ;;
 		esac
 		tests="$(must_fail "$(mutant_file "$name")")"
@@ -355,7 +363,7 @@ for name in "${mutants[@]}"; do
 		continue
 	fi
 
-	if [[ "$name" == proxy-* || "$name" == policy-* || "$name" == requests-* ]]; then
+	if [[ "$name" == proxy-* || "$name" == policy-* || "$name" == requests-* || "$name" == readme-* ]]; then
 		set +e
 		named_tests "$copy" "$log" "$tests" "$package"
 		verdict=$?

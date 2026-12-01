@@ -1,0 +1,15 @@
+# evaluate-go-lists-unfolded-operator: a requesters list compares the session's operator as
+# written rather than in its canonical form. Caught by the comparison over the committed seed
+# corpus. Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/policy/requesters.go
++++ b/packages/envoy/internal/cipher/policy/requesters.go
+@@ -52,7 +52,7 @@
+ // (ReasonRequesterGroupUnread). Each group entry is looked at once, so its members and its
+ // freshness come from one read.
+ func (secret Secret) lists(r Requester, groups record.Groups) (listed, unread bool) {
+-	operator := record.CanonicalLogin(r.Operator)
++	operator := r.Operator // MUTANT: the operator is compared as written.
+ 	for _, entry := range secret.requesterNames() {
+ 		if _, member, fresh, ok := record.GroupStanding(groups, entry, operator); ok {
+ 			if operator != "" && member && fresh {

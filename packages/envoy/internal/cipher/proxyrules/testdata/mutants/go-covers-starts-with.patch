@@ -1,0 +1,17 @@
+# go-covers-starts-with: Covers holds a row to an old row by a plain starts-with instead of
+# prefixOK, so a profile row of "/storage-limitX" passes a kind row of "/storage-limit", another
+# route. The negative control of check v-compare. Caught by the comparison over the committed
+# seed corpus (FuzzKindProfiles): the Lean copy still refuses a row beside the "/" boundary.
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxyrules/airlock.go
++++ b/packages/envoy/internal/cipher/proxyrules/airlock.go
+@@ -431,7 +431,7 @@
+ 		return true
+ 	}
+ 	for _, o := range old {
+-		if o.Method == row.Method && (o.Host == "" || fold.ASCII(o.Host) == fold.ASCII(row.Host)) && prefixOK(o.PathPrefix, row.PathPrefix) {
++		if o.Method == row.Method && (o.Host == "" || fold.ASCII(o.Host) == fold.ASCII(row.Host)) && strings.HasPrefix(row.PathPrefix, o.PathPrefix) { // MUTANT: a plain starts-with, so a row of "/storage-limitX" passes an old row of "/storage-limit".
+ 			return true
+ 		}
+ 	}

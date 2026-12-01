@@ -1,0 +1,251 @@
+package proxyrules
+
+// FuzzKindProfiles drives the functions the policy load and the approval page read against
+// the Lean copy: CheckKind on a kind with ways, variables, a max_grant and an allow; Covers and
+// Outside on a profile's rows against that kind's allow; AllowHosts on both; time.ParseDuration
+// and fmt's %q, which CheckKind and Validate read; and Validate, the lookups and the decision on
+// rules that bind the profile to the kind, with a request drawn toward the profile's rows.
+// FuzzAirlock's cases hold none of a kind's ways, variables or max_grant, so CheckKind there
+// refuses every kind for its ways; these cases are drawn to reach each of its rules.
+//
+// TestAirlockAgreesOnFixedSeeds runs both generators on byte strings drawn from fixed seeds, so a
+// run of a fixed length compares the same cases on every machine.
+
+import (
+	"testing"
+
+	"github.com/sjawhar/envoy/leanwire"
+)
+
+var (
+	// wayPool is every way CheckKind takes, a capital one, an empty one and one with a space, so
+	// both of its ways refusals are reached; a list of more than one draw repeats a way often.
+	wayPool = []string{"swap", "mint", "sign", "exchange", "dpop", "Swap", "", "mint "}
+	// variablePool is shell variable names CheckKind takes and ones it refuses: a digit first,
+	// a hyphen, a space, the empty name and a letter outside ASCII.
+	variablePool = []string{"GH_TOKEN", "_", "_X1", "a", "A9", "9X", "X-Y", "X Y", "", "\u00c4B"}
+	// durationPool is max_grant values around each rule of time.ParseDuration and CheckKind's one
+	// second: each unit (the micro sign and the Greek mu among them), a fraction, a sign, the
+	// largest durations and one past them, two components that sum to 2^64 nanoseconds, which
+	// the Go's uint64 sum wraps to zero, and strings it refuses.
+	durationPool = []string{"1s", "999ms", "1000ms", "1h30m", "0", "-1s", "+1s", "1.5s", ".5s", "1.s", ".s", "s", "1",
+		"1e3s", "1000000us", "1000000\u00b5s", "1000000\u03bcs", "1000000000ns", "999999999ns",
+		"9223372036854775807ns", "9223372036854775808ns", "-9223372036854775808ns", "2562047h", "2562048h",
+		"2562047h47m16.854775807s", "2562047h47m16.854775808s", "0.0000000001s", "1.0000000001h",
+		"0.9999999999999999999s", "1.99999999999999999999s", "9223372036854775808ns9223372036854775808ns",
+		"18446744073709551616ns", "1h-1m", "1hh", "1 s", " 1s", "1S", ""}
+	// rowSuffixPool is what a profile row's prefix adds to a kind row's: nothing, a "/" boundary,
+	// a character past the boundary, and both.
+	rowSuffixPool = []string{"", "/", "x", "/x", "X/", "/../x"}
+	// quotePool is strings %q writes in each of its ways: printable ASCII and beyond, a quote and
+	// a backslash, each named escape, other control characters, DEL, a code point Go calls
+	// unprintable below U+10000 and one above it.
+	quotePool = []string{"github", "a\"b", "a\\b", "\a\b\f\n\r\t\v", "\x00\x1f", "\x7f", "\u00ad", "\u0378", "\U000e0001", "\u212a", "\U0001f600", "*."}
+)
+
+// profileCase is one generated kind and the profile bound to it: the kind as the profiles file
+// declares it, the profile's own allow, a request toward that allow, and more strings to parse
+// as durations and to quote.
+type profileCase struct {
+	Kind    Kind
+	Profile []Allow
+	Grant   Grant
+	Value   string
+	Request *Request
+	Extra   []string
+}
+
+// row draws a profile row near one of the kind's rows: its method or another, its prefix
+// extended by a pick of rowSuffixPool or cut short by a character, and a host often, a kind's
+// host or a fold of one.
+func (s *src) row(kind []Allow) Allow {
+	var a Allow
+	if len(kind) == 0 || s.u8()%5 == 0 {
+		a = Allow{Method: s.pick(methodPool), PathPrefix: s.pick(prefixPool)}
+	} else {
+		base := kind[int(s.u8())%len(kind)]
+		a = Allow{Method: base.Method, PathPrefix: base.PathPrefix}
+		switch s.u8() % 4 {
+		case 0:
+			a.Method = s.pick(methodPool)
+		case 1:
+			if a.PathPrefix != "" {
+				a.PathPrefix = a.PathPrefix[:len(a.PathPrefix)-1]
+			}
+		default:
+			a.PathPrefix += s.pick(rowSuffixPool)
+		}
+		if base.Host != "" && s.u8()%2 == 0 {
+			a.Host = base.Host
+		}
+	}
+	if s.u8()%3 == 0 {
+		a.Host = s.pick(hostPool)
+	}
+	return a
+}
+
+func genProfileCase(data []byte) profileCase {
+	s := &src{b: data}
+	k := Kind{Name: s.pick(kindNamePool)}
+	k.Hosts = s.list(int(s.u8()%3), func() string { return s.pick(hostPool) })
+	if s.u8()%5 == 0 {
+		k.Hosts = nil
+	}
+	switch s.u8() % 3 {
+	case 1:
+		k.Headers = []string{}
+	case 2:
+		k.Headers = s.list(1+int(s.u8()%3), func() string { return s.pick(hdrPool) })
+	}
+	switch s.u8() % 4 {
+	case 0:
+	case 1:
+		k.Ways = []string{}
+	default:
+		k.Ways = s.list(1+int(s.u8()%3), func() string { return s.pick(wayPool) })
+	}
+	if s.u8()%3 != 0 {
+		k.Variables = s.list(int(s.u8()%3), func() string { return s.pick(variablePool) })
+	}
+	k.Allow = s.allow(6)
+	if s.u8()%2 == 0 {
+		k.MaxGrant = s.pick(durationPool)
+	}
+	if s.u8()%4 == 0 {
+		k.PlaceholderPrefix = s.pick(phPool)
+	}
+	var profile []Allow
+	switch s.u8() % 4 {
+	case 0:
+	case 1:
+		profile = []Allow{}
+	default:
+		for n := 1 + int(s.u8()%3); n > 0; n-- {
+			profile = append(profile, s.row(k.Allow))
+		}
+	}
+	g := Grant{Secret: "PROFILE", Placeholder: s.pick(phPool)}
+	value := s.pick(valuePool)
+	r := &Request{ConnectHost: s.pick(hostPool), ConnectPort: s.port(), Method: s.pick(methodPool), Path: s.pick(pathPool), Headers: [][2]string{}}
+	if len(k.Hosts) > 0 && s.u8()%3 != 0 {
+		r.ConnectHost = k.Hosts[int(s.u8())%len(k.Hosts)]
+	}
+	if rows := append(append([]Allow{}, profile...), k.Allow...); len(rows) > 0 && s.u8()%3 != 0 {
+		row := rows[int(s.u8())%len(rows)]
+		r.Method, r.Path = row.Method, row.PathPrefix+s.pick(rowSuffixPool)
+		if row.Host != "" && s.u8()%2 == 0 {
+			r.ConnectHost = row.Host
+		}
+	}
+	r.RawPath = s.rawPath(r.Path)
+	r.SNI, r.HostHeader = r.ConnectHost, r.ConnectHost
+	for n := int(s.u8() % 3); n > 0; n-- {
+		r.Headers = append(r.Headers, [2]string{s.pick(hdrPool), s.headerValue(g, value)})
+	}
+	c := profileCase{Kind: k, Profile: profile, Grant: g, Value: value, Request: r}
+	for n := int(s.u8() % 4); n > 0; n-- {
+		switch s.u8() % 3 {
+		case 0:
+			c.Extra = append(c.Extra, s.pick(durationPool))
+		case 1:
+			c.Extra = append(c.Extra, s.pick(quotePool))
+		default:
+			c.Extra = append(c.Extra, s.text())
+		}
+	}
+	return c
+}
+
+// profileRules binds the case's profile to its kind, as the policy load does: one binding of
+// the profile's name under the kind, with the profile's allow, and one of the kind alone.
+func (c profileCase) profileRules() Rules {
+	return Rules{Kinds: []Kind{c.Kind}, Names: []Binding{
+		{Name: "PROFILE", Kind: c.Kind.Name, Way: WaySwap, Allow: c.Profile},
+		{Name: "KIND", Kind: c.Kind.Name, Way: WaySwap},
+	}}
+}
+
+func profileProbes(c profileCase) []probe {
+	k := c.Kind
+	rules := c.profileRules()
+	kindAlone := Grant{Secret: "KIND", Placeholder: c.Grant.Placeholder}
+	probes := []probe{
+		probeCheckKind(k), probeHeaderNames(k), probeAllowHosts(k.Allow), probeAllowHosts(c.Profile),
+		probeOutside(k.Allow, c.Profile), probeOutside(nil, c.Profile), probeParseDuration(k.MaxGrant),
+		probeValidate(rules), probeLookup(rules, c.Grant.Secret), probeKind(rules, k.Name),
+		probeKindOf(rules, rules.Lookup(c.Grant.Secret)), probeHostsOf(rules, c.Grant.Secret),
+		probeAdmit(rules, c.Grant, c.Request), probeAdmit(rules, kindAlone, c.Request),
+		probeDecide(rules, c.Grant, c.Value, c.Request), probeRewrite(rules, c.Grant, c.Value, c.Request),
+		probeSwapForScan(k, c.Grant.Placeholder, c.Request), probeHostBound(k.Hosts, c.Request.ConnectHost),
+		probeQuote(k.Name), probeQuote(k.MaxGrant),
+	}
+	for _, row := range c.Profile {
+		probes = append(probes, probeCovers(k.Allow, row), probeCovers(nil, row))
+	}
+	for _, h := range k.Hosts {
+		probes = append(probes, probeHostShapeOK(h))
+	}
+	for _, v := range k.Variables {
+		probes = append(probes, probeQuote(v))
+	}
+	for _, x := range c.Extra {
+		probes = append(probes, probeParseDuration(x), probeQuote(x))
+	}
+	return probes
+}
+
+// profileCaseValid holds a case to what the wire carries, as allValidUTF8 holds FuzzAirlock's.
+func profileCaseValid(c profileCase) bool {
+	return allValidUTF8(wireCase{Rules: c.profileRules(), Grant: c.Grant, Value: c.Value, Request: c.Request}) &&
+		leanwire.ValidUTF8(c.Extra)
+}
+
+func FuzzKindProfiles(f *testing.F) {
+	if !airlockCopy.Available() {
+		f.Skip(skipNoModel)
+	}
+	f.Add([]byte{})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		c := genProfileCase(data)
+		if !profileCaseValid(c) {
+			t.Skip()
+		}
+		airlockCopy.Compare(t, profileProbes(c))
+	})
+}
+
+// fixedSeeds and fixedCases are the comparison's fixed seeds and how many byte strings each draws
+// for each generator; the manifest's ci depth names the same, and leanwire.FixedSeeds reads the
+// pipeline's overrides.
+var (
+	fixedSeeds = []uint64{0x6751, 0xa1e0c4, 0x5eed}
+	fixedCases = 4000
+)
+
+// TestAirlockAgreesOnFixedSeeds compares the two sides on every case FuzzAirlock's and
+// FuzzKindProfiles' generators make of the fixed seeds' byte strings, and fails when the
+// valid-UTF-8 filter left too few to mean anything.
+func TestAirlockAgreesOnFixedSeeds(t *testing.T) {
+	if !airlockCopy.Available() {
+		t.Skip(skipNoModel)
+	}
+	seeds, cases := leanwire.FixedSeeds(t, fixedSeeds, fixedCases)
+	compared := 0
+	for _, seed := range seeds {
+		for _, data := range leanwire.FixedInputs(seed, cases) {
+			if c := genCase(data); allValidUTF8(c) {
+				compare(t, c)
+				compared++
+			}
+			if c := genProfileCase(data); profileCaseValid(c) {
+				airlockCopy.Compare(t, profileProbes(c))
+				compared++
+			}
+		}
+	}
+	if total := 2 * cases * len(seeds); compared < total/2 {
+		t.Fatalf("compared %d of %d generated cases; the rest were not valid UTF-8, which leaves the fixed seeds comparing too little", compared, total)
+	}
+	t.Logf("compared %d cases from %d seeds", compared, len(seeds))
+}

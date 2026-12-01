@@ -1,0 +1,16 @@
+# policy-readme-withholds-row-deleted: the grant decision copy's README loses the row of
+# Set.Withholds, a function of Evaluate's call tree. Caught by
+# TestTheLeanREADMENamesEvaluatesCallTree, which names Set.Withholds. Applied with patch -p1 from
+# a copy.
+# must fail: TestTheLeanREADMENamesEvaluatesCallTree
+
+--- a/packages/envoy/internal/cipher/policy/lean/README.md
++++ b/packages/envoy/internal/cipher/policy/lean/README.md
+@@ -65,7 +65,6 @@
+ | `ProjectRule` | evaluate.go | `projectRule` | |
+ | `Requester.ListsPrivate` | evaluate.go | `listsPrivate` | |
+ | `Set.Groups` | groups.go | `setGroups` | |
+-| `Set.Withholds` | profileset.go | `withholds` | |
+ | `Set.unservedError` | profileset.go | `unservedError` | With the text and the sentinels of `notServed` (`Error`, `Unwrap`), which `errors.Is` reads. |
+ | `Set.ProfilesOf` | policy.go | `profilesOf` | |
+ | `Profiles.SourceOf` | profiles.go | `sourceOf` | |

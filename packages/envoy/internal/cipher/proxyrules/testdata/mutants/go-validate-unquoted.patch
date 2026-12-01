@@ -1,0 +1,15 @@
+# go-validate-unquoted: Validate names a kind in its refusal unquoted. Caught by the comparison
+# over the committed seed corpus, which compares the refusal's text. Applied with patch -p1 from
+# a copy.
+
+--- a/packages/envoy/internal/cipher/proxyrules/airlock.go
++++ b/packages/envoy/internal/cipher/proxyrules/airlock.go
+@@ -168,7 +168,7 @@
+ func Validate(rules Rules) error {
+ 	kinds := make(map[string]bool, len(rules.Kinds))
+ 	for i, k := range rules.Kinds {
+-		at := fmt.Sprintf("kinds[%d] %q", i, k.Name)
++		at := fmt.Sprintf("kinds[%d] %s", i, k.Name) // MUTANT: the kind's name is not quoted.
+ 		switch {
+ 		case kinds[k.Name]:
+ 			return fmt.Errorf("%s: the name is repeated", at)

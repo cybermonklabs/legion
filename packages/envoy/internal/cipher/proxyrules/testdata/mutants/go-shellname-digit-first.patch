@@ -1,0 +1,15 @@
+# go-shellname-digit-first: shellName takes a name that opens with a digit, so CheckKind lets a
+# kind name variable "9X". Caught by the comparison over the committed seed corpus. Applied with
+# patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxyrules/airlock.go
++++ b/packages/envoy/internal/cipher/proxyrules/airlock.go
+@@ -257,7 +257,7 @@
+ 		c := v[i]
+ 		switch {
+ 		case c == '_', c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z':
+-		case c >= '0' && c <= '9' && i > 0:
++		case c >= '0' && c <= '9': // MUTANT: a variable name may open with a digit.
+ 		default:
+ 			return false
+ 		}

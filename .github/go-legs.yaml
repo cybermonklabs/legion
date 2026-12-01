@@ -260,6 +260,8 @@ packages/envoy:
       - internal/cipher/wake
       - internal/cipher/exchange
       - internal/cipher/proxyrules
+      - internal/cipher/proxyrules/lean
+      - internal/cipher/policy/lean
       - cipheraddr
       - internal/cipher/githubname
       - internal/cipher/oauthwire
@@ -462,6 +464,7 @@ packages/envoy:
       - internal/clock/clocktest
       - internal/shapetest
       - testparallel
+      - leanwire
       - testpool
       - fileerr
       - githubrate

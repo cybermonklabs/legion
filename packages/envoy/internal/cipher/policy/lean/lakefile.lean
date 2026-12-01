@@ -1,0 +1,56 @@
+import Lake
+open Lake DSL System
+
+/-!
+`lake build` builds the copy of the grant decision and checks its proofs, builds `policy-model`,
+the program the untagged comparison talks to over a pipe, and lays out `.lake/build/cgo`, which
+the `leanlink` build of the Go tests links (`link.go` in this directory):
+
+* `.lake/build/cgo/include/lean`: the toolchain's C headers;
+* `.lake/build/cgo/libpolicylink.a`: a GNU ld linker script, not an archive, that names the
+  library archives of `Policy` and `LeanWire` and the toolchain's static runtime (`libInit`,
+  `libleanrt`, `libc++`, `libc++abi`, `libgmp`, `libuv`) by their absolute paths in one group.
+
+The copy imports `Init` alone, so neither `libLean` nor `libleancpp` is linked.
+-/
+
+package policy
+
+/-- The JSON wire every copy of `packages/envoy` speaks, built from its own directory. -/
+lean_lib LeanWire where
+  srcDir := "../../../../leanwire"
+
+/-- The copy (`Policy.Model` and what it imports), its wire (`Policy.Link`) and its proofs
+(`Policy.Proofs`). Its archive holds the proofs' modules too, and the Go link takes from it only
+what `Policy.Link` reaches. -/
+@[default_target]
+lean_lib Policy where
+  defaultFacets := #[LeanLib.staticFacet]
+
+@[default_target]
+lean_exe «policy-model» where
+  root := `Main
+
+/-- Copies the regular files under `src` to `dst`, keeping the tree. -/
+partial def copyTree (src dst : FilePath) : IO Unit := do
+  IO.FS.createDirAll dst
+  for entry in ← src.readDir do
+    if ← entry.path.isDir then copyTree entry.path (dst / entry.fileName)
+    else IO.FS.writeBinFile (dst / entry.fileName) (← IO.FS.readBinFile entry.path)
+
+@[default_target]
+target cgo pkg : FilePath := do
+  let wire ← (← LeanWire.get).static.fetch
+  let copy ← (← Policy.get).static.fetch
+  let sysroot ← getLeanSysroot
+  let leanLib ← getLeanLibDir
+  let leanInclude ← getLeanIncludeDir
+  let dir := pkg.buildDir / "cgo"
+  wire.bindM fun wireArchive => copy.mapM fun copyArchive => do
+    copyTree (leanInclude / "lean") (dir / "include" / "lean")
+    let archives := #[copyArchive, wireArchive, leanLib / "libInit.a", leanLib / "libleanrt.a",
+      sysroot / "lib" / "libc++.a", sysroot / "lib" / "libc++abi.a", sysroot / "lib" / "libgmp.a",
+      sysroot / "lib" / "libuv.a"]
+    let paths := " ".intercalate (archives.map (·.toString)).toList
+    IO.FS.writeFile (dir / "libpolicylink.a") s!"GROUP ( {paths} )\n"
+    return dir

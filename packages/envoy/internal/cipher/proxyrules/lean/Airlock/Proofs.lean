@@ -10,13 +10,19 @@ binding's own `allow` both allow, so a profile never widens its kind. None of th
 condition on the incoming request: `check`'s own last refusal — a request that already carries
 the real value — is what buys that, so a theorem about the rewrite needs no freshness
 hypothesis. `check_ok`, `ite_ok_iff`, `swapHeader_fst`, `swapHeader_of_not_allowed` and
-`filter_keepHeader` are the lemmas those are read through. `Axioms.lean` prints the axioms of
-every one of them, and check k15 prints their statements.
+`filter_keepHeader` are the lemmas those are read through.
 
-`no_widen` is proved from `check` itself and comes first, and `check_ok` reads its two `allow`
-conjuncts from it, so a model that skips one of the two lists fails the build on `no_widen`.
-Both read the refusals off whatever their number (`ok_of_refusals`), so a model that drops a
-refusal fails on the theorem whose statement names it, not on a count.
+`covers_sound` is the promise of the policy load's cover rule: a profile whose rows `covers`
+accepts against its kind's `allow` allows no request that its kind refuses, and
+`outside_eq_none_iff` says `outside` answers nothing exactly then. `validate_iff` proves that
+`validate`, the Boolean `T4` reads, is `validateError`'s answer of nothing, where
+`validateError` is the copy of Go's `Validate` the comparison holds to the Go. `Axioms.lean`
+prints the axioms of every theorem here, and check k15 prints their statements.
+
+`no_widen` is proved from `check` and `admit` themselves and comes first, and `check_ok` reads
+its two `allow` conjuncts from it, so a model that skips one of the two lists fails the build on
+`no_widen`. Both read the refusals off whatever their number (`ok_of_refusals`), so a model that
+drops a refusal fails on the theorem whose statement names it, not on a count.
 -/
 
 namespace Airlock
@@ -49,17 +55,24 @@ theorem no_widen {rules : Rules} {g : Grant} {value : String} {r : Request} {b :
     lookup rules g.secret = some b ∧ kindOf rules b = some k ∧
       allowOK k.allow r = true ∧ allowOK b.allow r = true := by
   unfold check at h
+  split at h
+  · cases h
+  rename_i bk ha
   rw [ite_ok_iff] at h
-  obtain ⟨-, h⟩ := h
-  split at h
-  · cases h
+  obtain ⟨-, hbk⟩ := h
+  cases hbk
+  unfold admit at ha
+  rw [ite_ok_iff] at ha
+  obtain ⟨-, ha⟩ := ha
+  split at ha
+  · cases ha
   rename_i b' hl
-  split at h
-  · cases h
+  split at ha
+  · cases ha
   rename_i k' hk
-  simp only [ite_ok_iff] at h
+  simp only [ite_ok_iff] at ha
   have hok : (Except.ok (b', k') : Except String (Binding × Kind)) = .ok (b, k) := by
-    ok_of_refusals h
+    ok_of_refusals ha
   cases hok
   refine ⟨hl, hk, ?_, ?_⟩ <;> simp_all
 
@@ -73,8 +86,8 @@ no backslash, that the kind's `allow` and the binding's `allow` both allow the r
 method override parameter, and that no header of the incoming request carries the value. -/
 theorem check_ok {rules : Rules} {g : Grant} {value : String} {r : Request} {b : Binding}
     {k : Kind} (h : check rules g value r = .ok (b, k)) :
-    lookup rules g.secret = some b ∧ kindOf rules b = some k ∧ k.hosts ≠ [] ∧
-      hostBound k.hosts r.connectHost = true ∧ r.connectPort = 443 ∧
+    lookup rules g.secret = some b ∧ kindOf rules b = some k ∧ k.hostList ≠ [] ∧
+      hostBound k.hostList r.connectHost = true ∧ r.connectPort = 443 ∧
       r.sni = r.connectHost ∧ r.hostHeader = r.connectHost ∧
       hasDotSegment r.path = false ∧ (listed k b && hasEmptySegment r.path) = false ∧
       (listed k b && hasEncodedSlash r.rawPath) = false ∧
@@ -87,20 +100,28 @@ theorem check_ok {rules : Rules} {g : Grant} {value : String} {r : Request} {b :
       ∀ hd ∈ r.headers, carries value hd.2 = false := by
   obtain ⟨hl, hk, hka, hba⟩ := no_widen h
   unfold check at h
+  split at h
+  · cases h
+  rename_i bk ha
   rw [ite_ok_iff] at h
-  obtain ⟨-, h⟩ := h
-  split at h
-  · cases h
+  obtain ⟨hcar, hbk⟩ := h
+  have hfresh : ∀ hd ∈ r.headers, carries value hd.2 = false := by simpa using hcar
+  cases hbk
+  unfold admit at ha
+  rw [ite_ok_iff] at ha
+  obtain ⟨-, ha⟩ := ha
+  split at ha
+  · cases ha
   rename_i b' _
-  split at h
-  · cases h
+  split at ha
+  · cases ha
   rename_i k' _
-  simp only [ite_ok_iff] at h
+  simp only [ite_ok_iff] at ha
   have hok : (Except.ok (b', k') : Except String (Binding × Kind)) = .ok (b, k) := by
-    ok_of_refusals h
+    ok_of_refusals ha
   cases hok
-  refine ⟨hl, hk, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, hka, hba, ?_, ?_, ?_⟩ <;>
-    (simp_all; try ok_of_refusals h)
+  refine ⟨hl, hk, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, hka, hba, ?_, ?_, hfresh⟩ <;>
+    (simp_all; try ok_of_refusals ha)
 
 /-- `rewriteReq` succeeds exactly when `decideReq` allows: a swap happens exactly when the
 decision allows. -/
@@ -152,6 +173,7 @@ theorem T1_structure {rules : Rules} {g : Grant} {value : String} {r r' : Reques
   split at h
   · rename_i bk hc
     cases h
+    dsimp only [swap]
     obtain ⟨hl, hk, -⟩ := check_ok hc
     refine ⟨bk.1, bk.2, hl, hk, rfl, rfl, rfl, by simp [filter_keepHeader], ?_, ?_⟩
     · intro i hi hi'
@@ -179,6 +201,7 @@ theorem T1 {rules : Rules} {g : Grant} {value : String} {r r' : Request}
   split at h
   · rename_i bk hc
     cases h
+    dsimp only [swap]
     obtain ⟨hl, hk, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, hfresh⟩ := check_ok hc
     refine ⟨bk.1, bk.2, hl, hk, rfl, rfl, ?_⟩
     intro hd hm hcar
@@ -211,7 +234,7 @@ is allowed already. -/
 theorem T2 {rules : Rules} {g : Grant} {value : String} {r r' : Request}
     (h : rewriteReq rules g value r = some r') :
     ∃ b k, lookup rules g.secret = some b ∧ kindOf rules b = some k ∧
-      hostBound k.hosts r.connectHost = true ∧
+      hostBound k.hostList r.connectHost = true ∧
       r.connectPort = 443 ∧ r.sni = r.connectHost ∧ r.hostHeader = r.connectHost ∧
       hasDotSegment r.path = false ∧ (listed k b && hasEmptySegment r.path) = false ∧
       (listed k b && hasEncodedSlash r.rawPath) = false ∧
@@ -238,16 +261,16 @@ credential to its hosts, and one that names none would hold every value of the k
 carry it nowhere, so `validate` refuses one rather than leaving `check` to refuse every
 request for it. -/
 theorem T4 {rules : Rules} (hv : validate rules = true) :
-    (∀ k ∈ rules.kinds, k.hosts ≠ []) ∧
-      (∀ b ∈ rules.names, ∀ k, b.inline = some k → k.hosts ≠ []) ∧
-      ∀ b ∈ rules.names, ∃ k, kindOf rules b = some k ∧ k.hosts ≠ [] := by
+    (∀ k ∈ rules.kinds, k.hostList ≠ []) ∧
+      (∀ b ∈ rules.names, ∀ k, b.inline = some k → k.hostList ≠ []) ∧
+      ∀ b ∈ rules.names, ∃ k, kindOf rules b = some k ∧ k.hostList ≠ [] := by
   simp only [validate, Bool.and_eq_true, List.all_eq_true] at hv
   obtain ⟨⟨⟨-, hkinds⟩, -⟩, hnames⟩ := hv
-  have hk : ∀ k ∈ rules.kinds, k.hosts ≠ [] := by
+  have hk : ∀ k ∈ rules.kinds, k.hostList ≠ [] := by
     intro k hm hnil
     have := hkinds k hm
     simp [hostsOK, hnil] at this
-  have hi : ∀ b ∈ rules.names, ∀ k, b.inline = some k → k.hosts ≠ [] := by
+  have hi : ∀ b ∈ rules.names, ∀ k, b.inline = some k → k.hostList ≠ [] := by
     intro b hm k hin hnil
     have := hnames b hm
     simp [hin, hostsOK, hnil] at this
@@ -263,6 +286,284 @@ theorem T4 {rules : Rules} (hv : validate rules = true) :
       rw [List.find?_isSome]
       exact ⟨k0, hk0, by simp [hname]⟩
     obtain ⟨k, hfind⟩ := Option.isSome_iff_exists.mp hsome
-    exact ⟨k, by simp [kindOf, hin, hfind], hk k (List.mem_of_find?_eq_some hfind)⟩
+    exact ⟨k, by simp [kindOf, rulesKind, hin, hfind], hk k (List.mem_of_find?_eq_some hfind)⟩
+
+/-! ## The policy load's rules
+
+`checkKind` and `covers` run when the policy loads: `CheckKind` holds each kind of the profiles
+file to its rules, and the load holds each profile's rows to its kind's `allow` by `Covers`
+(`Outside` answers the rows it does not cover). `covers_sound` is the promise that rule makes: a
+profile whose rows `covers` accepts allows no request that its kind refuses. `validate_iff` ties
+`validate`, which `T4` reads, to `validateError`, the copy of Go's `Validate`. -/
+
+/-- The ASCII fold of a host is empty only for the empty host: a row whose host folds to nothing
+names no host. -/
+theorem lowerAscii_eq_empty {s : String} : lowerAscii s = "" ↔ s = "" := by
+  constructor
+  · intro h
+    have := congrArg String.length h
+    simp only [lowerAscii, String.length_map] at this
+    exact String.length_eq_zero_iff.mp this
+  · rintro rfl
+    apply String.ext
+    simp [lowerAscii]
+
+/-- A prefix of a prefix holds what the prefix holds, at a `/` boundary as `prefixOK` reads one:
+the old row's prefix holds the new row's prefix, the new row's prefix holds the path, so the old
+row's prefix holds the path. -/
+theorem prefixOK_trans {a b c : String} (h1 : prefixOK a b = true) (h2 : prefixOK b c = true) :
+    prefixOK a c = true := by
+  simp only [prefixOK, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq,
+    List.isPrefixOf_iff_prefix] at h1 h2 ⊢
+  obtain ⟨hab, hab'⟩ := h1
+  obtain ⟨hbc, hbc'⟩ := h2
+  refine ⟨hab.trans hbc, ?_⟩
+  rcases hab' with (hlen | hslash) | hnext
+  · have heq := hab.eq_of_length hlen.symm
+    rw [heq]
+    exact hbc'
+  · exact Or.inl (Or.inr hslash)
+  · right
+    obtain ⟨t, ht⟩ := hbc
+    have hle : a.toList.length ≤ b.toList.length := hab.length_le
+    rw [← ht, List.drop_append_of_le_length hle]
+    cases hd : List.drop a.toList.length b.toList with
+    | nil => simp [hd] at hnext
+    | cons x xs => simp_all
+
+/-- One row of `old` that `covers` names for `row` allows every request `row` allows: the same
+method, a host that is none or `row`'s own, and a prefix that holds `row`'s. -/
+theorem covers_row {o row : Allow} {r : Request}
+    (hm : o.method = row.method)
+    (hh : (o.host.getD "").isEmpty = true ∨ lowerAscii (o.host.getD "") = lowerAscii (row.host.getD ""))
+    (hp : prefixOK o.pathPrefix row.pathPrefix = true) (hr : rowOK row r = true) : rowOK o r = true := by
+  simp only [rowOK, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hr ⊢
+  obtain ⟨⟨hrm, hrh⟩, hrp⟩ := hr
+  refine ⟨⟨hm.trans hrm, ?_⟩, prefixOK_trans hp hrp⟩
+  rcases hh with ho | ho
+  · exact Or.inl ho
+  · rcases hrh with hre | hre
+    · left
+      rw [String.isEmpty_iff] at hre ⊢
+      rw [hre, lowerAscii_eq_empty.mpr rfl, lowerAscii_eq_empty] at ho
+      exact ho
+    · right; rw [ho]; exact hre
+
+/-- Covers is sound: a profile whose every row `covers` accepts against its kind's `allow`
+allows no request that its kind's `allow` refuses. -/
+theorem covers_sound {kindAllow : Option (List Allow)} {rows : List Allow}
+    (hc : ∀ row ∈ rows, covers kindAllow row = true) {r : Request}
+    (ha : allowOK (some rows) r = true) : allowOK kindAllow r = true := by
+  cases kindAllow with
+  | none => rfl
+  | some os =>
+    simp only [allowOK, List.any_eq_true] at ha ⊢
+    obtain ⟨row, hrow, hok⟩ := ha
+    have := hc row hrow
+    simp only [covers, List.any_eq_true, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at this
+    obtain ⟨o, ho, ⟨hm, hh⟩, hp⟩ := this
+    exact ⟨o, ho, covers_row hm hh hp hok⟩
+
+/-- `outside` answers nothing exactly when `covers` accepts every row. -/
+theorem outside_eq_none_iff (old : Option (List Allow)) (rows : List Allow) :
+    outside old rows = none ↔ ∀ row ∈ rows, covers old row = true := by
+  induction rows with
+  | nil => simp [outside]
+  | cons row rest ih =>
+    simp only [outside, List.mem_cons, forall_eq_or_imp]
+    by_cases hc : covers old row = true
+    · simp [hc, ih]
+    · simp [hc]
+
+/-- Go's `hostsOK` answers no refusal exactly when `hostsOK`, the Boolean `validate` reads,
+holds. -/
+theorem hostsOKError_eq_none (at_ : String) (hs : List String) :
+    hostsOKError at_ hs = none ↔ hostsOK hs = true := by
+  unfold hostsOKError hostsOK
+  cases hs with
+  | nil => simp
+  | cons h t =>
+    simp only [List.isEmpty_cons, Bool.false_eq_true, ite_false, Bool.not_false, Bool.true_and]
+    cases hf : (h :: t).find? (!hostShapeOK ·) with
+    | some x =>
+      have hx := List.find?_some hf
+      have hm := List.mem_of_find?_eq_some hf
+      simp only [reduceCtorEq, false_iff, List.all_eq_true]
+      intro hall
+      have := hall x hm
+      simp_all
+    | none =>
+      rw [List.find?_eq_none] at hf
+      simp only [true_iff, List.all_eq_true]
+      intro x hx
+      simpa using hf x hx
+
+/-- `namesUnique` of a list read one name at a time. -/
+theorem namesUnique_cons (n : String) (ns : List String) :
+    namesUnique (n :: ns) = true ↔ n ∉ ns ∧ namesUnique ns = true := by
+  simp [namesUnique]
+
+/-- The first loop of `validateError` answers its names exactly when no kind repeats a name seen
+before it or one after it, and each kind's name is one lowercase word and its hosts pass. -/
+theorem validateKinds_ok (i : Nat) (seen : List String) (ks : List Kind) :
+    (∃ s, validateKinds i seen ks = .ok s) ↔
+      (∀ k ∈ ks, k.name ∉ seen) ∧ namesUnique (ks.map (·.name)) = true ∧
+        ks.all (fun k => kindNameOK k.name && hostsOK k.hostList) = true := by
+  induction ks generalizing i seen with
+  | nil => simp [validateKinds, namesUnique]
+  | cons k ks ih =>
+    simp only [validateKinds]
+    by_cases hs : seen.contains k.name = true
+    · simp only [hs, ite_true]
+      have : k.name ∈ seen := List.contains_iff_mem.mp hs
+      simp [this]
+    · simp only [hs, Bool.false_eq_true, ite_false]
+      have hns : k.name ∉ seen := fun h => hs (List.contains_iff_mem.mpr h)
+      by_cases hn : kindNameOK k.name = true
+      · simp only [hn, Bool.not_true, Bool.false_eq_true, ite_false]
+        cases he : hostsOKError s!"kinds[{i}] {goQuote k.name}" k.hostList with
+        | some e =>
+          have : hostsOK k.hostList = false := by
+            cases hh : hostsOK k.hostList
+            · rfl
+            · rw [(hostsOKError_eq_none _ _).mpr hh] at he; cases he
+          simp [this]
+        | none =>
+          have hok := (hostsOKError_eq_none _ _).mp he
+          rw [ih]
+          simp only [List.mem_cons, forall_eq_or_imp, not_or, List.map_cons, namesUnique_cons,
+            List.all_cons, hn, hok, Bool.and_self, Bool.true_and, List.mem_map]
+          constructor
+          · rintro ⟨h1, h2, h3⟩
+            refine ⟨⟨hns, fun k' hk' => (h1 k' hk').2⟩, ⟨?_, h2⟩, h3⟩
+            rintro ⟨k', hk', hname⟩
+            exact (h1 k' hk').1 hname
+          · rintro ⟨⟨-, h1⟩, ⟨h2, h3⟩, h4⟩
+            exact ⟨fun k' hk' => ⟨fun hname => h2 ⟨k', hk', hname⟩, h1 k' hk'⟩, h3, h4⟩
+      · simp [hn]
+
+/-- What the first loop of `validateError` answers: every kind's name, after the names seen
+before. -/
+theorem validateKinds_eq {i : Nat} {seen : List String} {ks : List Kind} {s : List String}
+    (h : validateKinds i seen ks = .ok s) : s = (ks.map (·.name)).reverse ++ seen := by
+  induction ks generalizing i seen with
+  | nil => simp [validateKinds] at h; simp [h]
+  | cons k ks ih =>
+    simp only [validateKinds] at h
+    split at h
+    · cases h
+    split at h
+    · cases h
+    split at h
+    · cases h
+    rw [ih h]
+    simp
+
+/-- The condition `validate` puts on one binding, which the second loop of `validateError` reads
+as its own three refusals. -/
+def bindingOK (declared : List String) (b : Binding) : Bool :=
+  match b.inline with
+  | some k => b.kind.isEmpty && hostsOK k.hostList
+  | none => declared.contains b.kind
+
+/-- The second loop of `validateError` answers no refusal exactly when no binding repeats a name
+seen before it or one after it, and each binding passes `bindingOK`. -/
+theorem validateNames_none (declared : List String) (i : Nat) (seen : List String) (bs : List Binding) :
+    validateNames declared i seen bs = none ↔
+      (∀ b ∈ bs, b.name ∉ seen) ∧ namesUnique (bs.map (·.name)) = true ∧
+        bs.all (bindingOK declared) = true := by
+  induction bs generalizing i seen with
+  | nil => simp [validateNames, namesUnique]
+  | cons b bs ih =>
+    simp only [validateNames]
+    by_cases hs : seen.contains b.name = true
+    · have : b.name ∈ seen := List.contains_iff_mem.mp hs
+      simp [this]
+    · have hns : b.name ∉ seen := fun h => hs (List.contains_iff_mem.mpr h)
+      simp only [hs, Bool.false_eq_true, ite_false]
+      have hrest : ∀ (P : Prop), (P ↔ validateNames declared (i + 1) (b.name :: seen) bs = none) →
+          ((P ∧ bindingOK declared b = true) ↔
+            ((∀ b' ∈ b :: bs, b'.name ∉ seen) ∧ namesUnique ((b :: bs).map (·.name)) = true ∧
+              (b :: bs).all (bindingOK declared) = true)) := by
+        intro P hP
+        rw [hP, ih]
+        simp only [List.mem_cons, forall_eq_or_imp, not_or, List.map_cons, namesUnique_cons,
+          List.all_cons, Bool.and_eq_true, List.mem_map]
+        constructor
+        · rintro ⟨⟨h1, h2, h3⟩, hb⟩
+          refine ⟨⟨hns, fun b' hb' => (h1 b' hb').2⟩, ⟨?_, h2⟩, hb, h3⟩
+          rintro ⟨b', hb', hname⟩
+          exact (h1 b' hb').1 hname
+        · rintro ⟨⟨-, h1⟩, ⟨h2, h3⟩, hb, h4⟩
+          exact ⟨⟨fun b' hb' => ⟨fun hname => h2 ⟨b', hb', hname⟩, h1 b' hb'⟩, h3, h4⟩, hb⟩
+      cases hin : b.inline with
+      | some k =>
+        by_cases hk : b.kind = ""
+        · simp only [Option.isSome_some, hk, bne_self_eq_false, Bool.and_false,
+            Bool.false_eq_true, ite_false, Option.isNone_some, Bool.false_and]
+          have hbok : bindingOK declared b = hostsOK k.hostList := by simp [bindingOK, hin, hk]
+          cases he : hostsOKError s!"names[{i}] {goQuote b.name}" k.hostList with
+          | some e =>
+            have : hostsOK k.hostList = false := by
+              cases hh : hostsOK k.hostList
+              · rfl
+              · rw [(hostsOKError_eq_none _ _).mpr hh] at he; cases he
+            simp [List.all_cons, hbok, this]
+          | none =>
+            have hok := (hostsOKError_eq_none _ _).mp he
+            have := hrest (validateNames declared (i + 1) (b.name :: seen) bs = none) Iff.rfl
+            simp only [hbok, hok, and_true] at this
+            simpa [Option.or] using this
+        · have hne : (b.kind != "") = true := by simpa using hk
+          have hbok : bindingOK declared b = false := by
+            simp [bindingOK, hin, String.isEmpty_iff, hk]
+          simp [hne, List.all_cons, hbok]
+      | none =>
+        simp only [Option.isSome_none, Bool.false_and, Bool.false_eq_true, ite_false,
+          Option.isNone_none, Bool.true_and]
+        by_cases hd : declared.contains b.kind = true
+        · have hbok : bindingOK declared b = true := by simp only [bindingOK, hin]; exact hd
+          simp only [hd, Bool.not_true, Bool.false_eq_true, ite_false]
+          have := hrest (validateNames declared (i + 1) (b.name :: seen) bs = none) Iff.rfl
+          simp only [hbok, and_true] at this
+          exact this
+        · have hbok : bindingOK declared b = false := by
+            simp only [bindingOK, hin]; simpa using hd
+          have hdm : b.kind ∉ declared := fun h => hd (List.contains_iff_mem.mpr h)
+          simp [hdm, List.all_cons, hbok]
+
+/-- `validate` is `validateError`'s answer of nothing: the Boolean restatement the proofs read
+and the copy of Go's `Validate` that the comparison holds to the Go agree on every rules file. -/
+theorem validate_iff (rules : Rules) : validateError rules = none ↔ validate rules = true := by
+  unfold validateError
+  have hk := validateKinds_ok 0 [] rules.kinds
+  simp only [List.not_mem_nil, not_false_eq_true, implies_true, true_and] at hk
+  split
+  · rename_i e he
+    simp only [reduceCtorEq, false_iff]
+    intro hv
+    simp only [validate, Bool.and_eq_true] at hv
+    obtain ⟨⟨⟨h1, h2⟩, -⟩, -⟩ := hv
+    obtain ⟨s, hs⟩ := hk.mpr ⟨h1, h2⟩
+    rw [hs] at he
+    cases he
+  · rename_i declared hd
+    rw [validateKinds_eq hd, validateNames_none]
+    obtain ⟨hu, hall⟩ := hk.mp ⟨declared, hd⟩
+    have hv : validate rules = (namesUnique (rules.kinds.map (fun k : Kind => k.name)) &&
+        rules.kinds.all (fun k => kindNameOK k.name && hostsOK k.hostList) &&
+        namesUnique (rules.names.map (fun b : Binding => b.name)) &&
+        rules.names.all (bindingOK (rules.kinds.map (fun k : Kind => k.name)))) := rfl
+    have hb : bindingOK ((rules.kinds.map (fun k : Kind => k.name)).reverse ++ []) =
+        bindingOK (rules.kinds.map (fun k : Kind => k.name)) := by
+      funext b
+      unfold bindingOK
+      split
+      · rfl
+      · rw [List.append_nil, Bool.eq_iff_iff, List.contains_iff_mem, List.contains_iff_mem,
+          List.mem_reverse]
+    rw [hv, hu, hall, hb]
+    simp only [List.not_mem_nil, not_false_eq_true, implies_true, true_and, Bool.true_and,
+      Bool.and_eq_true]
 
 end Airlock

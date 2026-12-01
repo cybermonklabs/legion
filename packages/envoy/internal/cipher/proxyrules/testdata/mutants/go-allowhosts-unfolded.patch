@@ -1,0 +1,15 @@
+# go-allowhosts-unfolded: AllowHosts answers a row's host as written, so "API.GitHub.com" and
+# "api.github.com" are two hosts on the approval page though they are one to the proxy. Caught by
+# the comparison over the committed seed corpus. Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxyrules/airlock.go
++++ b/packages/envoy/internal/cipher/proxyrules/airlock.go
+@@ -401,7 +401,7 @@
+ 		if row.Host == "" {
+ 			return nil, false
+ 		}
+-		if host := fold.ASCII(row.Host); !slices.Contains(hosts, host) {
++		if host := row.Host; !slices.Contains(hosts, host) { // MUTANT: a row's host is not folded.
+ 			hosts = append(hosts, host)
+ 		}
+ 	}

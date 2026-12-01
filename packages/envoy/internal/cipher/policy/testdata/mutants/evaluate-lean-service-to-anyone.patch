@@ -1,0 +1,16 @@
+# evaluate-lean-service-to-anyone: the copy's evaluate releases a service's own secret to any
+# requester. Caught by lake build: service_secret_only_to_service no longer holds. Applied with
+# patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/policy/lean/Policy/Model.lean
++++ b/packages/envoy/internal/cipher/policy/lean/Policy/Model.lean
+@@ -261,7 +261,8 @@
+   else
+     let withheld := withholds s r name
+     if secret.ownership == ownerService then
+-      { outcome := if r.service == secret.owner && !withheld then automatic else deny,
++      -- MUTANT: a service's own secret goes to any requester it is not withheld from.
++      { outcome := if !withheld then automatic else deny,
+         approver := "", source := secret.source, reason := "" }
+     else if secret.tier == tierAgent && !withheld && (secret.ownership == ownerShared ||
+         (secret.ownership == ownerPerson && canonicalLogin r.operator == secret.owner) ||

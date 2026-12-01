@@ -1,0 +1,592 @@
+{
+  "schema": 1,
+  "waits_on": "cybermonklabs/legion#6269: its manifest (tests/models/manifest.json) takes these two entries, the airlock's in place of the one it holds, once its runner reads protocol, owner, depths.<depth>.limit, seeds and cases, and go_tests[].tags",
+  "models": [
+    {
+      "id": "airlock",
+      "kind": "lean",
+      "protocol": "Cipher airlock rules: which request through the broker's proxy carries a secret, how it is rewritten, and the policy load's rules for kinds and profiles (proxyrules)",
+      "owner": "INFRA-6751",
+      "dir": "packages/envoy/internal/cipher/proxyrules/lean",
+      "code": [
+        "packages/envoy/internal/cipher/proxyrules/airlock.go",
+        "packages/envoy/internal/fold",
+        "packages/envoy/leanwire"
+      ],
+      "lean": {
+        "exe": "airlock-model",
+        "proofs": "Airlock/Proofs.lean",
+        "axioms_script": "packages/envoy/scripts/airlock-lean-axioms.sh",
+        "exe_env": "AIRLOCK_MODEL"
+      },
+      "properties": [
+        {
+          "name": "T1",
+          "kind": "hold",
+          "theorem": "Airlock.T1"
+        },
+        {
+          "name": "T1_structure",
+          "kind": "hold",
+          "theorem": "Airlock.T1_structure"
+        },
+        {
+          "name": "T2",
+          "kind": "hold",
+          "theorem": "Airlock.T2"
+        },
+        {
+          "name": "T4",
+          "kind": "hold",
+          "theorem": "Airlock.T4"
+        },
+        {
+          "name": "no_widen",
+          "kind": "hold",
+          "theorem": "Airlock.no_widen"
+        },
+        {
+          "name": "rewrite_some_iff_allow",
+          "kind": "hold",
+          "theorem": "Airlock.rewrite_some_iff_allow"
+        },
+        {
+          "name": "check_ok",
+          "kind": "hold",
+          "theorem": "Airlock.check_ok"
+        },
+        {
+          "name": "ite_ok_iff",
+          "kind": "hold",
+          "theorem": "Airlock.ite_ok_iff"
+        },
+        {
+          "name": "swapHeader_fst",
+          "kind": "hold",
+          "theorem": "Airlock.swapHeader_fst"
+        },
+        {
+          "name": "swapHeader_of_not_allowed",
+          "kind": "hold",
+          "theorem": "Airlock.swapHeader_of_not_allowed"
+        },
+        {
+          "name": "filter_keepHeader",
+          "kind": "hold",
+          "theorem": "Airlock.filter_keepHeader"
+        },
+        {
+          "name": "lowerAscii_eq_empty",
+          "kind": "hold",
+          "theorem": "Airlock.lowerAscii_eq_empty"
+        },
+        {
+          "name": "prefixOK_trans",
+          "kind": "hold",
+          "theorem": "Airlock.prefixOK_trans"
+        },
+        {
+          "name": "covers_row",
+          "kind": "hold",
+          "theorem": "Airlock.covers_row"
+        },
+        {
+          "name": "covers_sound",
+          "kind": "hold",
+          "theorem": "Airlock.covers_sound"
+        },
+        {
+          "name": "outside_eq_none_iff",
+          "kind": "hold",
+          "theorem": "Airlock.outside_eq_none_iff"
+        },
+        {
+          "name": "hostsOKError_eq_none",
+          "kind": "hold",
+          "theorem": "Airlock.hostsOKError_eq_none"
+        },
+        {
+          "name": "namesUnique_cons",
+          "kind": "hold",
+          "theorem": "Airlock.namesUnique_cons"
+        },
+        {
+          "name": "validateKinds_ok",
+          "kind": "hold",
+          "theorem": "Airlock.validateKinds_ok"
+        },
+        {
+          "name": "validateKinds_eq",
+          "kind": "hold",
+          "theorem": "Airlock.validateKinds_eq"
+        },
+        {
+          "name": "validateNames_none",
+          "kind": "hold",
+          "theorem": "Airlock.validateNames_none"
+        },
+        {
+          "name": "validate_iff",
+          "kind": "hold",
+          "theorem": "Airlock.validate_iff"
+        },
+        {
+          "name": "goAgrees",
+          "kind": "hold",
+          "go_test": "comparison"
+        },
+        {
+          "name": "goAgreesOnFixedSeeds",
+          "kind": "hold",
+          "go_test": "fixedSeeds"
+        },
+        {
+          "name": "readmeNamesEveryFunction",
+          "kind": "hold",
+          "go_test": "readme"
+        }
+      ],
+      "go_tests": [
+        {
+          "name": "comparison",
+          "module": "packages/envoy",
+          "package": "./internal/cipher/proxyrules",
+          "run": "^(FuzzAirlock|FuzzKindProfiles|TestModelAgreesOnHostShapes|TestTheModelRefusesAHostlessEntry|TestTheLinkedCopyServesEveryThreadAndKeepsGoSignals)$",
+          "fuzz": "FuzzAirlock",
+          "tags": ["leanlink"]
+        },
+        {
+          "name": "fixedSeeds",
+          "module": "packages/envoy",
+          "package": "./internal/cipher/proxyrules",
+          "run": "^TestAirlockAgreesOnFixedSeeds$",
+          "tags": ["leanlink"]
+        },
+        {
+          "name": "readme",
+          "module": "packages/envoy",
+          "package": "./internal/cipher/proxyrules",
+          "run": "^(TestTheLeanREADMENamesEveryFunction|TestThePrintTableIsStrconvIsPrint)$"
+        }
+      ],
+      "faults": [
+        {
+          "name": "go-allowhosts-unfolded",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/go-allowhosts-unfolded.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-any-port",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/go-any-port.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-backslash",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/go-backslash.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-carries-value",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/go-carries-value.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-checkkind-max-grant-second",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/go-checkkind-max-grant-second.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-checkkind-row-host",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/go-checkkind-row-host.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-checkkind-way-twice",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/go-checkkind-way-twice.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-cipher-repository-forwarded",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/go-cipher-repository-forwarded.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-covers-starts-with",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/go-covers-starts-with.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-dot-segment",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/go-dot-segment.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-dot-segment-parameter",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/go-dot-segment-parameter.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-double-encoding",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/go-double-encoding.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-double-encoding-raw-literals",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/go-double-encoding-raw-literals.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-empty-segment",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/go-empty-segment.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-encoded-slash",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/go-encoded-slash.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-extra-header",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/go-extra-header.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-headernames-empty-default",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/go-headernames-empty-default.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-hostless-entry",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/go-hostless-entry.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-hostsof-ignores-inline",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/go-hostsof-ignores-inline.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-method-override",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/go-method-override.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-method-override-parameter",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/go-method-override-parameter.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-method-override-parameter-raw",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/go-method-override-parameter-raw.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-method-parameter-ampersand-only",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/go-method-parameter-ampersand-only.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-method-parameter-nul-kept",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/go-method-parameter-nul-kept.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-no-host-check",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/go-no-host-check.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-no-widen",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/go-no-widen.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-outside-empty-not-nil",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/go-outside-empty-not-nil.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-override-kind-allow-only",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/go-override-kind-allow-only.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-path-rules-ungated",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/go-path-rules-ungated.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-prefix-starts-with",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/go-prefix-starts-with.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-row-ignores-host",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/go-row-ignores-host.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-shellname-digit-first",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/go-shellname-digit-first.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-validate-unquoted",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/go-validate-unquoted.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "lean-all-headers",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/lean-all-headers.patch",
+          "violates": "swapHeader_of_not_allowed"
+        },
+        {
+          "name": "lean-carries-value",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/lean-carries-value.patch",
+          "violates": "check_ok"
+        },
+        {
+          "name": "lean-cipher-repository-forwarded",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/lean-cipher-repository-forwarded.patch",
+          "violates": "T1_structure"
+        },
+        {
+          "name": "lean-covers-ignores-host",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/lean-covers-ignores-host.patch",
+          "violates": "covers_sound"
+        },
+        {
+          "name": "lean-method-carries-value",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/lean-method-carries-value.patch",
+          "violates": "T1_structure"
+        },
+        {
+          "name": "lean-method-override-parameter",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/lean-method-override-parameter.patch",
+          "violates": "check_ok"
+        },
+        {
+          "name": "lean-no-widen",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/lean-no-widen.patch",
+          "violates": "no_widen"
+        },
+        {
+          "name": "lean-repeat-header-of-name",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/lean-repeat-header-of-name.patch",
+          "violates": "T1_structure"
+        },
+        {
+          "name": "lean-validate-repeat-kind",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/lean-validate-repeat-kind.patch",
+          "violates": "validateKinds_ok"
+        },
+        {
+          "name": "readme-covers-row-deleted",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/mutants/readme-covers-row-deleted.patch",
+          "violates": "readmeNamesEveryFunction"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "fuzz": "60s",
+          "limit": "300s",
+          "seeds": ["26449", "10608836", "24301"],
+          "cases": 4000
+        },
+        "deep": {
+          "fuzz": "1800s",
+          "seeds": ["26449", "10608836", "24301"],
+          "cases": 40000
+        }
+      },
+      "inputs": [
+        {
+          "path": "packages/envoy/internal/cipher/proxyrules/testdata/fuzz/FuzzAirlock",
+          "depth": "ci",
+          "use": "go-test-data"
+        },
+        {
+          "path": "packages/envoy/internal/cipher/proxyrules/testdata/fuzz/FuzzKindProfiles",
+          "depth": "ci",
+          "use": "go-test-data"
+        }
+      ]
+    },
+    {
+      "id": "cipher-policy",
+      "kind": "lean",
+      "protocol": "Cipher grant decision: who gets which secret, at once, after approval or never (policy.Set.Evaluate and ProjectRule)",
+      "owner": "INFRA-6751",
+      "dir": "packages/envoy/internal/cipher/policy/lean",
+      "code": [
+        "packages/envoy/internal/cipher/policy/evaluate.go",
+        "packages/envoy/internal/cipher/policy/groups.go",
+        "packages/envoy/internal/cipher/policy/policy.go",
+        "packages/envoy/internal/cipher/policy/profiles.go",
+        "packages/envoy/internal/cipher/policy/profileset.go",
+        "packages/envoy/internal/cipher/policy/requesters.go",
+        "packages/envoy/internal/cipher/record",
+        "packages/envoy/internal/fold",
+        "packages/envoy/leanwire"
+      ],
+      "lean": {
+        "exe": "policy-model",
+        "proofs": "Policy/Proofs.lean",
+        "axioms_script": "packages/envoy/scripts/airlock-lean-axioms.sh",
+        "exe_env": "POLICY_MODEL"
+      },
+      "properties": [
+        {
+          "name": "evaluate_served",
+          "kind": "hold",
+          "theorem": "Policy.evaluate_served"
+        },
+        {
+          "name": "restricted_denied",
+          "kind": "hold",
+          "theorem": "Policy.restricted_denied"
+        },
+        {
+          "name": "private_project_denied",
+          "kind": "hold",
+          "theorem": "Policy.private_project_denied"
+        },
+        {
+          "name": "missing_project_denied",
+          "kind": "hold",
+          "theorem": "Policy.missing_project_denied"
+        },
+        {
+          "name": "service_secret_only_to_service",
+          "kind": "hold",
+          "theorem": "Policy.service_secret_only_to_service"
+        },
+        {
+          "name": "unserved_denied",
+          "kind": "hold",
+          "theorem": "Policy.unserved_denied"
+        },
+        {
+          "name": "goAgrees",
+          "kind": "hold",
+          "go_test": "comparison"
+        },
+        {
+          "name": "goAgreesOnFixedSeeds",
+          "kind": "hold",
+          "go_test": "fixedSeeds"
+        },
+        {
+          "name": "readmeNamesCallTree",
+          "kind": "hold",
+          "go_test": "readme"
+        }
+      ],
+      "go_tests": [
+        {
+          "name": "comparison",
+          "module": "packages/envoy",
+          "package": "./internal/cipher/policy",
+          "run": "^(FuzzEvaluate|TestTheCopysSpacesAreUnicodeIsSpace)$",
+          "fuzz": "FuzzEvaluate",
+          "tags": ["leanlink"]
+        },
+        {
+          "name": "fixedSeeds",
+          "module": "packages/envoy",
+          "package": "./internal/cipher/policy",
+          "run": "^TestEvaluateAgreesOnFixedSeeds$",
+          "tags": ["leanlink"]
+        },
+        {
+          "name": "readme",
+          "module": "packages/envoy",
+          "package": "./internal/cipher/policy",
+          "run": "^TestTheLeanREADMENamesEvaluatesCallTree$"
+        }
+      ],
+      "faults": [
+        {
+          "name": "evaluate-go-group-unread-dropped",
+          "patch": "packages/envoy/internal/cipher/policy/testdata/mutants/evaluate-go-group-unread-dropped.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "evaluate-go-lists-unfolded-operator",
+          "patch": "packages/envoy/internal/cipher/policy/testdata/mutants/evaluate-go-lists-unfolded-operator.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "evaluate-go-project-named-not-visible",
+          "patch": "packages/envoy/internal/cipher/policy/testdata/mutants/evaluate-go-project-named-not-visible.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "evaluate-go-restricted-shared-agent",
+          "patch": "packages/envoy/internal/cipher/policy/testdata/mutants/evaluate-go-restricted-shared-agent.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "evaluate-go-served-profiles-joined",
+          "patch": "packages/envoy/internal/cipher/policy/testdata/mutants/evaluate-go-served-profiles-joined.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "evaluate-go-service-any-requester",
+          "patch": "packages/envoy/internal/cipher/policy/testdata/mutants/evaluate-go-service-any-requester.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "evaluate-lean-missing-project-served",
+          "patch": "packages/envoy/internal/cipher/policy/testdata/mutants/evaluate-lean-missing-project-served.patch",
+          "violates": "missing_project_denied"
+        },
+        {
+          "name": "evaluate-lean-private-project-served",
+          "patch": "packages/envoy/internal/cipher/policy/testdata/mutants/evaluate-lean-private-project-served.patch",
+          "violates": "private_project_denied"
+        },
+        {
+          "name": "evaluate-lean-restricted-shared-agent",
+          "patch": "packages/envoy/internal/cipher/policy/testdata/mutants/evaluate-lean-restricted-shared-agent.patch",
+          "violates": "restricted_denied"
+        },
+        {
+          "name": "evaluate-lean-service-to-anyone",
+          "patch": "packages/envoy/internal/cipher/policy/testdata/mutants/evaluate-lean-service-to-anyone.patch",
+          "violates": "service_secret_only_to_service"
+        },
+        {
+          "name": "evaluate-lean-unserved-approval",
+          "patch": "packages/envoy/internal/cipher/policy/testdata/mutants/evaluate-lean-unserved-approval.patch",
+          "violates": "unserved_denied"
+        },
+        {
+          "name": "policy-readme-withholds-row-deleted",
+          "patch": "packages/envoy/internal/cipher/policy/testdata/mutants/policy-readme-withholds-row-deleted.patch",
+          "violates": "readmeNamesCallTree"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "fuzz": "60s",
+          "limit": "300s",
+          "seeds": ["26449", "10608836", "24301"],
+          "cases": 4000
+        },
+        "deep": {
+          "fuzz": "1800s",
+          "seeds": ["26449", "10608836", "24301"],
+          "cases": 40000
+        }
+      },
+      "inputs": [
+        {
+          "path": "packages/envoy/internal/cipher/policy/testdata/fuzz/FuzzEvaluate",
+          "depth": "ci",
+          "use": "go-test-data"
+        }
+      ]
+    }
+  ]
+}
