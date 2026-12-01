@@ -22,21 +22,31 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// awaitRelayStart returns once a subscription has started relay's first generation and that start
-// has read the log (eventStreamRelay.startsRead: firstRelayCursor's floor mark, newest id and
-// gaps). An event committed after awaitRelayStart therefore commits after that read, and so stands
-// above the cursor the start answers, which is what the tests of that cursor turn on; a sleep
-// guessed at the read's length let an event commit first on a machine slower than the guess. Every
-// caller holds the horizon back with an event write of this database still open, so the start is
-// waiting on Horizon.Await by then and cannot finish until the caller lets it; the count reads the
-// same if the start has finished since.
-func awaitRelayStart(t *testing.T, relay *eventStreamRelay) {
+// awaitRelayStart returns once more than passed of relay's generation starts have read the log
+// (eventStreamRelay.startsRead: firstRelayCursor's floor mark, newest id and gaps): passed 0 waits
+// for the start of its first generation, and a test whose subscription starts a later one passes
+// the count it read before that subscription (relayStartsRead). An event committed after
+// awaitRelayStart therefore commits after that read, and so stands above the cursor the start
+// answers, which is what the tests of that cursor turn on; a sleep guessed at the read's length
+// let an event commit first on a machine slower than the guess. Every caller holds the horizon
+// back with an event write of this database still open, so the start is waiting on Horizon.Await
+// by then and cannot finish until the caller lets it; the count reads the same if the start has
+// finished since.
+func awaitRelayStart(t *testing.T, relay *eventStreamRelay, passed int) {
 	t.Helper()
-	testwait.Until(t, "the relay's first start to read the log", func() (int, bool) {
-		relay.mu.Lock()
-		defer relay.mu.Unlock()
-		return relay.startsRead, relay.startsRead > 0
+	testwait.Until(t, fmt.Sprintf("more than %d of the relay's generation starts to have read the log", passed), func() (int, bool) {
+		read := relayStartsRead(relay)
+		return read, read > passed
 	})
+}
+
+// relayStartsRead is how many of relay's generation starts have read the log so far
+// (eventStreamRelay.startsRead): the count a test reads before the subscription that starts a
+// later generation, and passes awaitRelayStart.
+func relayStartsRead(relay *eventStreamRelay) int {
+	relay.mu.Lock()
+	defer relay.mu.Unlock()
+	return relay.startsRead
 }
 
 // relayReads holds back the reads of a relay's generations and counts the ones under way, through
@@ -374,7 +384,7 @@ func TestAColdSubscriptionThatStartsTheRelayIsSentAnEventCommittedWhileItStarts(
 
 	client := rig.dial(t, withBearer("agent-token"))
 	sendEventsSubscribe(t, client, "events", nil)
-	awaitRelayStart(t, rig.served.eventRelay)
+	awaitRelayStart(t, rig.served.eventRelay, 0)
 	renameIssue(t, rig.handler, issue.Key, "Renamed while the relay starts")
 	committed := eventHead(t, rig.database)
 	release()
@@ -398,7 +408,7 @@ func TestTheFirstColdSubscriptionOfAFreshProcessIsSentAnEventCommittedWhileTheRe
 	release := holdEventWrite(t, rig.database)
 	client := rig.dial(t, withBearer("agent-token"))
 	sendEventsSubscribe(t, client, "events", nil)
-	awaitRelayStart(t, rig.served.eventRelay)
+	awaitRelayStart(t, rig.served.eventRelay, 0)
 	renameIssue(t, rig.handler, issue.Key, "Renamed while the relay starts")
 	committed := eventHead(t, rig.database)
 	release()
@@ -425,7 +435,7 @@ func TestTheFirstColdSubscriptionIsSentAnEventCommittedWhileAWriteFromBeforeBoot
 
 	client := rig.dial(t, withBearer("agent-token"))
 	sendEventsSubscribe(t, client, "events", nil)
-	awaitRelayStart(t, rig.served.eventRelay)
+	awaitRelayStart(t, rig.served.eventRelay, 0)
 	renameIssue(t, rig.handler, issue.Key, "Renamed while the relay starts")
 	committed := eventHead(t, rig.database)
 	release()
@@ -548,7 +558,7 @@ func TestTheFirstColdSubscriptionIsSentAnEventThatDrewItsIdBeforeIt(t *testing.T
 	sendEventsSubscribe(t, client, "events", nil)
 	// The start's gap read finds low missing and then waits on it: low's own transaction is an
 	// event write of this database still open, so no horizon is proven while it is open.
-	awaitRelayStart(t, rig.served.eventRelay)
+	awaitRelayStart(t, rig.served.eventRelay, 0)
 	commitLow()
 
 	eventsStartID(t, client, "events")
@@ -583,7 +593,7 @@ func TestTheFirstColdSubscriptionSkipsAnIdThatRolledBack(t *testing.T) {
 
 	client := rig.dial(t, withBearer("agent-token"))
 	sendEventsSubscribe(t, client, "events", nil)
-	awaitRelayStart(t, rig.served.eventRelay)
+	awaitRelayStart(t, rig.served.eventRelay, 0)
 	release()
 	if start := eventsStartID(t, client, "events"); start != backlog {
 		t.Fatalf("the first cold subscription starts after event %d, want the log's newest id %d: the gap that rolled back moved its cursor", start, backlog)
@@ -691,7 +701,7 @@ func TestTheRelaysFirstStartReadsAboveThePersistedHorizonWhileAnEventInsertFromB
 	t.Cleanup(server.Close)
 	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live", withBearer("agent-token")).servedBy(database).read()
 	sendEventsSubscribe(t, client, "events", nil)
-	awaitRelayStart(t, relay)
+	awaitRelayStart(t, relay, 0)
 	renameIssue(t, first, issue.Key, "Renamed while the insert is open")
 	committed := eventHead(t, database)
 	release()

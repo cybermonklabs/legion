@@ -633,15 +633,17 @@ func TestARelayReadOvertakenByAResetPublishesNothingOfTheNewLog(t *testing.T) {
 // and the page's socket is on process B. Without Horizon.Reset, B's horizon stands at the old log's
 // head, above every new id, so its relay takes the new log's b for its cursor at once while a is
 // open, and a subscription made after that reset is never sent a when it commits, though it is sent
-// the event after it. With the horizon forgotten, the relay's new cursor waits for a to end. A
-// subscription made meanwhile finds the relay still on the old cursor, so it hands over only once
-// the relay has reset, and is sent a, which committed after it subscribed, below that new cursor.
+// the event after it. With the horizon forgotten, the relay's new cursor waits for a to end: a
+// subscription made after the reset while a is open starts the relay's next generation, whose
+// start reads the new log with a missing and then waits for a horizon proven afresh
+// (firstRelayCursor), so that subscription is sent a, which committed after it subscribed, first.
 func TestEventLogResetClearsTheRelaysHorizon(t *testing.T) {
 	t.Parallel()
 	first, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, first, "TEST", "Issue", "A spec")
 	other := createInteractionIssue(t, first, "OTHER", "Other issue", "A spec")
-	second := httptest.NewServer(secondProcessHandler(t, database))
+	handler, relay := secondProcess(t, database)
+	second := httptest.NewServer(handler)
 	t.Cleanup(second.Close)
 	dial := func() *socketClient {
 		t.Helper()
@@ -680,11 +682,15 @@ func TestEventLogResetClearsTheRelaysHorizon(t *testing.T) {
 			t.Fatalf("frame = %+v, want the events subscription's end", frame)
 		}
 	}
-	// This subscription hands over only once the relay's reset, which waits for a, has run, so it
-	// subscribes first and a commits once it has had time to reach the relay.
+	// This subscription starts the relay's next generation (the subscription open across the reset
+	// started the one before), whose start reads the new log while a is still open and then waits
+	// for a horizon a holds back. a commits once that start has read the log (awaitRelayStart, past
+	// the starts read before the subscribe), so it commits after the subscription began: committed
+	// before that read, it would be backlog, which a subscription that names no since is not sent.
 	waiting := dial()
+	started := relayStartsRead(relay)
 	sendEventsSubscribe(t, waiting, "events", nil)
-	time.Sleep(300 * time.Millisecond)
+	awaitRelayStart(t, relay, started)
 	commitLow()
 	renameIssue(t, first, issue.Key, "Renamed after the reset")
 
