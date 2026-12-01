@@ -50,7 +50,9 @@ import (
 // why). It stages only the rows and members that moved, and marks only the cuts those rows reach.
 // A change of the deploy cards alone (a staging job renamed, the production rule standing) reads
 // no pull request and builds the moved cards' rows alone, of the push runs' jobs and the projects
-// their stored members name (rewriteCards).
+// their stored members name (rewriteCards). Where every difference of a page's rules is of that
+// kind (cardsAlone), a delivery or CI change committed while the rewrite runs is written before
+// the rewrite publishes, all but the moved cards' rows (refresh.takeChanges).
 
 // settingsMoves is the delivery and CI evals (by slug) whose day rows of one repository a change of
 // its rule from prev to next can move, and the families of eval_day_members it can move, read from
@@ -367,6 +369,73 @@ func logRulesRecorded(ctx context.Context, q pgx.Tx) error {
 	return nil
 }
 
+// cardsAlone decides whether the rules a page reads (rules, by delivery.RuleKey) differ from those
+// the stored rows stand built under (built) by the deploy cards alone, and answers the evals, by
+// slug, those differences move, sorted and each once: nil where they move anything else, or no
+// eval. It is the one judge of that (dispatch://INFRA-2918, phase D; the architect's first
+// condition, dispatch://INFRA-2918/comment/7bef537c-74cd-4604-b94e-f1f240abb7cd). What a rule's
+// difference moves it takes from settingsMoves, whose cases it does not repeat. The cards alone
+// move where:
+//
+//   - every rule that differs from its recorded one (sameBuiltRule, as syncSettings compares them)
+//     moves no family of members by settingsMoves, so the production rule stands, and keeps its
+//     project, so no read's selection moves;
+//   - no rule is new (none is recorded for its repository) and none is lost (a recorded one a
+//     project read, which no source reads any more);
+//   - the page moves no kept repository: kept, the repositories kept now, are the ones the rows
+//     stand built for (keptUnder) by syncKept's own comparison (sameKept). syncKept runs after the
+//     rewrites and answers then what this answers before them: a page reads the kept repositories
+//     once (keptRepos), and no rewrite moves keptUnder;
+//   - the page moves no default repository: defaults reads them as they stand and as they are
+//     published (readDefaults), and syncDefaults' own comparison (movedDefaults) finds none moved.
+//     It is called last, and only where everything above holds, so a page whose rules stand reads
+//     nothing more. syncDefaults reads them again after the rewrites, so a default saved meanwhile
+//     is still published by this page; a day a checkpoint wrote before that is a day a page before
+//     the save wrote.
+//
+// Where it answers slugs, a row of any other eval is the same under the recorded rules and under
+// the rules the page reads, and so is every member: settingsMoves names every eval and every
+// family of members a rule's change can move. syncSettings calls it before its first rewrite,
+// which moves built as it goes, and hands the answer to the rewrites' checkpoints
+// (pageIntake.cards, refresh.takeChanges).
+func cardsAlone(rules map[string]delivery.DeliverySettings, built map[string]builtRule, kept, keptUnder []keptRepo,
+	defaults func() (live, published map[string]string, err error)) ([]string, error) {
+	moved := map[string]bool{}
+	for key, next := range rules {
+		recorded, held := built[key]
+		if !held {
+			return nil, nil
+		}
+		next.DeployRepo = recorded.rule.DeployRepo
+		if sameBuiltRule(recorded.rule, next) {
+			continue
+		}
+		slugs, families := settingsMoves(recorded.rule, next)
+		if len(families) > 0 || recorded.rule.Project != next.Project {
+			return nil, nil
+		}
+		for _, slug := range slugs {
+			moved[slug] = true
+		}
+	}
+	for key, one := range built {
+		if _, current := rules[key]; !current && one.rule.Project != "" {
+			return nil, nil
+		}
+	}
+	if len(moved) == 0 || !sameKept(kept, keptUnder) {
+		return nil, nil
+	}
+	live, published, err := defaults()
+	if err != nil {
+		return nil, err
+	}
+	if len(movedDefaults(live, published)) > 0 {
+		return nil, nil
+	}
+	return slices.Sorted(maps.Keys(moved)), nil
+}
+
 // syncSettings brings the stored delivery and CI rows of each source repository to its rule as the
 // pass reads it (r.rules) before the page writes a day under them, on every page, so no row is
 // written under a rule the rows do not stand built under:
@@ -401,6 +470,11 @@ func logRulesRecorded(ctx context.Context, q pgx.Tx) error {
 // source alone moves no repository's rule, so it writes no row of a repository: the page records
 // the new selection with its cursors, in the commit that says the rows stand at the settings, from
 // which on a read chooses its rows (DeployReposIn).
+//
+// Before its first rewrite, which moves r.builtUnder as it goes, it judges whether the rules'
+// differences move the deploy cards alone (cardsAlone) and tells the rewrites' checkpoints which
+// evals they move (pageIntake.cards): a checkpoint then writes the delivery days of the changes it
+// takes, all but those evals' rows (takeChanges).
 func (r *refresh) syncSettings(ctx context.Context, w *pageWork) error {
 	if err := r.readBuiltOnce(ctx); err != nil {
 		return err
@@ -429,6 +503,13 @@ func (r *refresh) syncSettings(ctx context.Context, w *pageWork) error {
 	kept, err := r.keptRepos(ctx)
 	if err != nil {
 		return err
+	}
+	if r.intake != nil {
+		if r.intake.cards, err = cardsAlone(r.rules, r.builtUnder, kept, r.keptUnder, func() (map[string]string, map[string]string, error) {
+			return readDefaults(ctx, r.store.database.Pool)
+		}); err != nil {
+			return err
+		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(r.rules)) {
 		next := r.rules[key]
@@ -716,10 +797,14 @@ func keepPushRuns(stored map[memberKey]memberAt, deploys map[string]delivery.Run
 //     the last chunk is built (stageMovedMembers), and no other member. No reader reads what is
 //     staged: every read answers the old rule's rows, members, figures and rule together;
 //   - at two checkpoints, after the reads and before the publication, the page takes in the
-//     changes committed since it read the log (refresh.takeLegion): it writes at once the Legion
+//     changes committed since it read the log (refresh.takeChanges): it writes at once the Legion
 //     days of the issues' facts and filings changes among them, whose rows, members and figures
 //     are of evals the rewrite neither reads nor writes, and applies the rest after the
-//     publication, with its own changes;
+//     publication, with its own changes. It writes no delivery day before the publication: the
+//     whole rewrite can move the rows of any delivery or CI eval, and it builds by first input
+//     days of its own (r.first, below), which a page's write of a day would read in place of the
+//     stored ones. Only the checkpoints of a rewrite of the deploy cards alone write delivery
+//     days, all but the moved cards' rows (rewriteCards);
 //   - then one transaction publishes them: it flips the staging, records the rule as the one
 //     the repository's rows stand built under (recordRule), the repositories they stand built for
 //     left as they are (syncKept's), writes the staged rows and members, set-based over the
@@ -760,8 +845,14 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 			return err
 		}
 	}
+	// From here on the page's checkpoints write no delivery day, this rewrite's and those of any
+	// rewrite after it (pageIntake.cards): the page writes them after the publication.
+	if r.intake != nil {
+		r.intake.cards = nil
+	}
 	var times rewriteTimes
 	times.start()
+	defer r.traceRewrite(&times)
 	next := repo.rule
 	pool := r.store.database.Pool
 	end := r.today.AddDate(0, 0, 1)
@@ -1274,6 +1365,7 @@ func (r *refresh) publishRewrite(ctx context.Context, staging *ruleStaging, prev
 	}
 	pool := r.store.database.Pool
 	began := time.Now()
+	times.publicationBegan = began
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin the publication of a settings change's rewrite: %w", err)
@@ -1364,7 +1456,7 @@ func (r *refresh) publishRewrite(ctx context.Context, staging *ruleStaging, prev
 		return fmt.Errorf("commit the publication of a settings change's rewrite: %w", err)
 	}
 	times.commit = times.lap()
-	times.publication = time.Since(began)
+	times.publication, times.publicationEnded = time.Since(began), time.Now()
 	if published != nil {
 		published.log(began, time.Now())
 	}
@@ -1402,15 +1494,21 @@ func (r *refresh) publishRewrite(ctx context.Context, staging *ruleStaging, prev
 // them with the stored rows (diffDay), stages what moved and publishes it as rewriteSettings does
 // (publishRewrite). A day it does not build holds the rows it would build, as rewriteSettings'
 // days the change can move alone do: the stored members, first days and rows of a day stand as
-// the walk built them from the same inputs. It takes the page's Legion changes at the same
-// checkpoints rewriteSettings does (refresh.takeLegion): after its reads and before its
-// publication.
+// the walk built them from the same inputs. It takes the page's changes at the same checkpoints
+// rewriteSettings does (refresh.takeChanges): after its reads and before its publication. Where
+// every difference of the page's rules is of this kind (cardsAlone), each checkpoint also writes
+// the delivery and CI days the changes it takes name, all but the rows of the evals the page's
+// rewrites move, before the Legion days: a row of any other eval, and every member, is the same
+// under both rules, so it is the row the page writes of that day after the publication. No row of
+// a moved eval is written before the publication, which compares what it built with the stored
+// rows it read (diffDay), and the page writes each of those days whole after it.
 //
-// It answers false, having written nothing, where the change is not of that kind, where the
-// stored rows do not stand whole at the walk (no delivery rows are served, or the delivery walk
-// has not written today), or where a moved eval's stored first day of a project is no day of a
-// push run that counts for it, or a built row of a moved eval comes before its stored first day:
-// rewriteSettings then builds from the whole history.
+// It answers false, having staged and published nothing (what its first checkpoint wrote stands,
+// and the page writes those days whole after the whole rewrite's publication), where the change
+// is not of that kind, where the stored rows do not stand whole at the walk (no delivery rows are
+// served, or the delivery walk has not written today), or where a moved eval's stored first day
+// of a project is no day of a push run that counts for it, or a built row of a moved eval comes
+// before its stored first day: rewriteSettings then builds from the whole history.
 func (r *refresh) rewriteCards(ctx context.Context, prev delivery.DeliverySettings, repo keptRepo, slugs []string) (bool, error) {
 	next := repo.rule
 	before, after := cardParts(prev), cardParts(next)
@@ -1424,13 +1522,17 @@ func (r *refresh) rewriteCards(ctx context.Context, prev delivery.DeliverySettin
 	}
 	var times rewriteTimes
 	times.start()
+	defer r.traceRewrite(&times)
 	pool := r.store.database.Pool
 	names := []string{repo.name}
 	prevCards, cards := measures.DeployCards(prev), measures.DeployCards(next)
 	movedCards := cardIDsOf(slugs)
 	followed := followedCards(prevCards, cards, slugs)
 	judged := slices.Compact(slices.Sorted(slices.Values(measures.DeployCardJobNames(followed))))
-	owners := r.owners
+	// The owners as they stand now: a checkpoint's reads of the delivery days add to the pass's,
+	// in place, each owner key whose first rows they build (noteOwners), and the rewrite builds
+	// the rows of the owners whose stored rows and first days it reads here.
+	owners := slices.Clone(r.owners)
 	var deploys map[string]delivery.RunsWithJobs
 	var storedByDay map[projectDay][]DayRow
 	var firsts map[string]map[evalKey]time.Time
@@ -1745,7 +1847,15 @@ func markFailureFirstDayMoved(ctx context.Context, tx pgx.Tx, project string) er
 //     (figures);
 //   - commit, and drain, the change log's outbox moved into the log once it has committed;
 //
-// and publication, how long the publication's transaction was open, from its begin to its commit.
+// and publication, how long the publication's transaction was open, from its begin
+// (publicationBegan) to its commit (publicationEnded).
+//
+// A rewrite of the deploy cards alone (rewriteCards) computes no containment and stages no
+// member. Its reads are the push runs with their jobs (deploysRead, of which the runs alone
+// deployRunsRead), the stored rows of the moved evals, each project's first days, the walks'
+// records, the serving record and the projects each push run counts for (membersRead); its days
+// is the days it built and compared with the stored rows; and its build is the staging of the rows
+// that moved (stagedRows).
 type rewriteTimes struct {
 	stopwatch
 	reads, containment, days, build            time.Duration
@@ -1759,20 +1869,55 @@ type rewriteTimes struct {
 	paints                                     markedPaints
 	figures                                    figureTimes
 	commit, drain, publication                 time.Duration
+	publicationBegan, publicationEnded         time.Time
 	// taken is the time of the rewrite's checkpoints (checkpoint), each off the parts it sits
 	// between, and takenChanges the changes they took into the page.
 	taken        time.Duration
 	takenChanges int
 }
 
-// checkpoint is a checkpoint of a rewrite between two of its parts (refresh.takeLegion), its time
+// add adds one, a rewrite's parts, to t, the sum of the parts of a page's rewrites that the
+// page's debug line states (pageTimes.rewrite, logPage): each part and each read of its own
+// added, t's start the earliest rewrite's, and its publication's begin and commit those of the
+// last rewrite that published.
+func (t *rewriteTimes) add(one *rewriteTimes) {
+	if t.began.IsZero() || one.began.Before(t.began) {
+		t.began = one.began
+	}
+	if !one.publicationEnded.IsZero() {
+		t.publicationBegan, t.publicationEnded = one.publicationBegan, one.publicationEnded
+	}
+	t.reads, t.containment, t.days, t.build = t.reads+one.reads, t.containment+one.containment, t.days+one.days, t.build+one.build
+	t.deploysRead, t.deployRunsRead = t.deploysRead+one.deploysRead, t.deployRunsRead+one.deployRunsRead
+	t.pullRequestsRead, t.attributionRead = t.pullRequestsRead+one.pullRequestsRead, t.attributionRead+one.attributionRead
+	t.firstDaysRead, t.rowsRead, t.membersRead = t.firstDaysRead+one.firstDaysRead, t.rowsRead+one.rowsRead, t.membersRead+one.membersRead
+	t.stagedRows, t.stagedMembers = t.stagedRows+one.stagedRows, t.stagedMembers+one.stagedMembers
+	t.bookkeeping, t.published, t.markCuts = t.bookkeeping+one.bookkeeping, t.published+one.published, t.markCuts+one.markCuts
+	t.paints.took += one.paints.took
+	t.commit, t.drain, t.publication = t.commit+one.commit, t.drain+one.drain, t.publication+one.publication
+	t.taken, t.takenChanges = t.taken+one.taken, t.takenChanges+one.takenChanges
+}
+
+// traceRewrite adds the parts of a rewrite that has ended (times) to the page's debug line, where
+// one is logged (pageTimes): one that published, and one of the deploy cards that left its change
+// to the whole rewrite (rewriteCards), whose reads the page waited for all the same.
+func (r *refresh) traceRewrite(times *rewriteTimes) {
+	if r.trace == nil {
+		return
+	}
+	r.trace.rewrites++
+	r.trace.rewrite.add(times)
+	r.trace.rewriteTotal += times.total()
+}
+
+// checkpoint is a checkpoint of a rewrite between two of its parts (refresh.takeChanges), its time
 // off both and in times' taken.
 func (r *refresh) checkpoint(ctx context.Context, times *rewriteTimes) error {
 	before := 0
 	if r.intake != nil {
 		before = r.intake.read
 	}
-	err := r.takeLegion(ctx)
+	err := r.takeChanges(ctx)
 	if r.intake != nil {
 		times.takenChanges += r.intake.read - before
 	}

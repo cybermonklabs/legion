@@ -63,11 +63,16 @@ import (
 
 // dayFamily is one family of computed day rows a page writes whole days of: the walk that builds
 // its days, the name its rows carry in a refusal, its evals and its families of eval_day_members.
+// owes is set where the family leaves out evals whose rows the changes that name its days can
+// move (a settings rewrite's checkpoint, refresh.takeChanges): a day written under it is owed a
+// rewrite of every eval again (eval_days_owed, oweDays), and is written in a transaction of its
+// own or not at all (refresh.writeNamed).
 type dayFamily struct {
 	walk     string
 	what     string
 	slugs    []string
 	families []string
+	owes     bool
 }
 
 var (
@@ -78,9 +83,18 @@ var (
 	// run (deliveryRead.checkJobsUnread), and its pr-ci rows of the days stand as they are. Its
 	// days' items are the delivery family's, the PR-checks runs among them, which the reads still
 	// read and attribute.
-	deliveryBesideChecks = dayFamily{walk: walkDelivery, what: "delivery", families: deliveryDayFamilies,
-		slugs: slices.DeleteFunc(slices.Clone(deliveryDaySlugs), func(slug string) bool { return slug == SlugPRCI })}
+	deliveryBesideChecks = deliveryFamily.less(SlugPRCI)
 )
+
+// less is f without the evals slugs names, its members' families kept: what a write that leaves
+// those evals' rows of its days as they stand writes.
+func (f dayFamily) less(slugs ...string) dayFamily {
+	if len(slugs) == 0 {
+		return f
+	}
+	f.slugs = slices.DeleteFunc(slices.Clone(f.slugs), func(slug string) bool { return slices.Contains(slugs, slug) })
+	return f
+}
 
 // writes reports whether f's writes hold project's eval evalID: whether its slug is one of f's.
 func (f dayFamily) writes(project, evalID string) bool {
@@ -760,6 +774,11 @@ type keptMove struct {
 // set with no span to build, it answers a span write of the named days alone, so the page's commit
 // writes them with its default move. Otherwise it builds the span (span.go's rules) and answers
 // the span write the caller commits with its cursors, having written nothing.
+//
+// Days of a family that owes (dayFamily.owes: a settings rewrite's checkpoint, which commits no
+// page and holds not every eval of a span) are written in that one transaction of their own or
+// not at all: where they would go in a span or with the page's commit, it writes nothing, builds
+// nothing and answers nil, and the page writes them after the rewrite's publication.
 func (r *refresh) writeNamed(ctx context.Context, days *pageDays, kept *keptMove, withPage bool) (*spanWrite, error) {
 	if err := r.nameLeft(ctx, days); err != nil {
 		return nil, err
@@ -816,6 +835,9 @@ func (r *refresh) writeNamed(ctx context.Context, days *pageDays, kept *keptMove
 				covered, gone = keptSpans(kept.was, kept.is, reach)
 			}
 		}
+	}
+	if family.owes && (withPage || len(tracked) > 0 || len(covered) > 0 || len(gone) > 0) {
+		return nil, nil
 	}
 	if len(tracked) == 0 && len(covered) == 0 && len(gone) == 0 {
 		var written []ProjectDay

@@ -209,7 +209,8 @@ type owedDay struct {
 
 // owedDays is every day of projects that a write left owing a rewrite and no write of the day
 // has cleared (eval_days_owed, by its primary key): an item moved off it, or off the deploy run
-// whose day it is, by a write of another day; those a failed pass left among them. projects is
+// whose day it is, by a write of another day; a day a settings rewrite's checkpoint wrote all but
+// the moved evals' rows of (oweDays); those a failed pass left among them. projects is
 // every project and owner key (refresh.owners), whose keys grow with the history, so it goes in
 // statements of at most statementBytes: a project's days are all in the one statement that names
 // it, in the order of its family and its day.

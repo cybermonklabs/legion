@@ -90,3 +90,106 @@ func TestAPagesLineSplitsItsNamingIntoAttributionAndTheRestOfItsReads(t *testing
 	t.Logf("the page of %d changes named its days in %.3f ms: %.3f ms attributing %d pull requests, %.3f ms in the rest of its day reads (%s)",
 		page["changes"].Int64(), naming, attribution, prs, reads, run.Repo)
 }
+
+// TestAPagesLineStatesItsRewritesStepsAndItsCheckpointsWrites (dispatch://INFRA-2918, phase D; the
+// architect's fourth condition, dispatch://INFRA-2918/comment/7bef537c-74cd-4604-b94e-f1f240abb7cd):
+// with the debug line on, the staging gate is renamed, and as the rewrite sends its first read of
+// the deploy repository's runs, a production job fails and a Legion issue's close moves. The line
+// of the page that ran the rewrite states the rewrite's own steps, each read among them, and its
+// checkpoint's writes, beside every field the line stated before: one rewrite; the reads, and no
+// read of its own longer than they took together; the parts, which together are the rewrite's
+// whole time; and the moments in the order they happened, the page's read, the rewrite's begin,
+// the checkpoint's delivery write's begin and commit, its Legion write's begin and commit, the
+// publication's begin and commit, and the page's commit. The checkpoint's writes are the page's
+// first of each family, so the line's delivery and Legion moments are theirs. Not parallel: it
+// sets the process's default logger, which a test running beside it would log through.
+func TestAPagesLineStatesItsRewritesStepsAndItsCheckpointsWrites(t *testing.T) {
+	r, deliveries, legion := newCheckpointRig(t)
+	trace := r.traceCheckpoints(t)
+	settings := deliveries.Settings
+	settings.StagingE2EJobName = new("staging-e2e / run-v2")
+	r.putSettings(t, settings, alice)
+	fail, issue := failAProductionJob(t, r), r.closedIssue(t, legion.Project)
+	var job, facts int64
+	trace.arm(func() { job, facts = fail(r), r.moveClose(t, issue) }, nil)
+	lines := &pageLines{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(lines))
+	r.pass(t)
+	slog.SetDefault(previous)
+	if job == 0 || facts == 0 {
+		t.Fatalf("the pass sent no read of the deploy repository's runs, so no change committed during its rewrite (it sent %v)", trace.take())
+	}
+	var page map[string]slog.Value
+	for _, line := range lines.lines {
+		if rewrites, held := line["rewrites"]; held && rewrites.Int64() > 0 {
+			page = line
+		}
+	}
+	if page == nil {
+		t.Fatalf("no page's line states a rewrite; lines: %v", lines.lines)
+	}
+	reads := []string{"rewrite_deploys_read_ms", "rewrite_deploy_runs_read_ms", "rewrite_pull_requests_read_ms", "rewrite_attribution_read_ms",
+		"rewrite_first_days_read_ms", "rewrite_rows_read_ms", "rewrite_members_read_ms"}
+	parts := []string{"rewrite_reads_ms", "checkpoint_ms", "rewrite_containment_ms", "rewrite_days_ms", "rewrite_build_ms", "rewrite_staged_members_ms",
+		"rewrite_bookkeeping_ms", "rewrite_published_ms", "rewrite_mark_cuts_ms", "rewrite_first_paint_ms", "rewrite_commit_ms", "rewrite_drain_ms"}
+	moments := []string{"read_unix_us", "rewrite_began_unix_us", "checkpoint_delivery_began_unix_us", "checkpoint_delivery_committed_unix_us",
+		"checkpoint_legion_began_unix_us", "checkpoint_legion_committed_unix_us", "rewrite_publication_began_unix_us",
+		"rewrite_publication_committed_unix_us", "page_committed_unix_us", "ended_unix_us"}
+	stated := slices.Concat(reads, parts, moments, []string{
+		"after", "through", "changes", "pass_began_unix_us", "delivery_began_unix_us", "delivery_folded_unix_us", "delivery_committed_unix_us",
+		"legion_began_unix_us", "legion_folded_unix_us", "legion_committed_unix_us", "spans", "attribution_ms", "day_reads_ms", "attributed_prs",
+		"rewrites", "rewrite_staged_rows_ms", "rewrite_publication_ms", "rewrite_total_ms", "checkpoint_changes"})
+	for _, key := range stated {
+		if _, held := page[key]; !held {
+			t.Errorf("the page's line states no %s", key)
+		}
+	}
+	if t.Failed() {
+		t.FailNow()
+	}
+	if rewrites, taken := page["rewrites"].Int64(), page["checkpoint_changes"].Int64(); rewrites != 1 || taken < 2 {
+		t.Errorf("the line states %d rewrites whose checkpoints took %d changes, want one rewrite and the job's and the facts' changes", rewrites, taken)
+	}
+	together := page["rewrite_reads_ms"].Float64()
+	if together <= 0 || page["rewrite_deploys_read_ms"].Float64() <= 0 || page["rewrite_rows_read_ms"].Float64() <= 0 {
+		t.Errorf("the line states reads of %.3f ms, the deploy runs' of %.3f ms and the stored rows' of %.3f ms, want each above 0",
+			together, page["rewrite_deploys_read_ms"].Float64(), page["rewrite_rows_read_ms"].Float64())
+	}
+	for _, key := range reads {
+		if took := page[key].Float64(); took < 0 || took > together {
+			t.Errorf("the line states %s = %.3f ms, a read of the %.3f ms the rewrite's reads took side by side", key, took, together)
+		}
+	}
+	// Every moment of the rewrite falls in exactly one part (rewriteTimes), each stated to the
+	// microsecond.
+	sum := 0.0
+	for _, key := range parts {
+		sum += page[key].Float64()
+	}
+	if total := page["rewrite_total_ms"].Float64(); total <= 0 || sum < total-0.1 || sum > total+0.1 {
+		t.Errorf("the line states parts of %.3f ms together and a whole rewrite of %.3f ms, want the same", sum, total)
+	}
+	if open := page["rewrite_publication_ms"].Float64(); open <= 0 || page["rewrite_first_paint_ms"].Float64() > open || page["rewrite_commit_ms"].Float64() > open {
+		t.Errorf("the line states a publication open for %.3f ms, its first paints' fold %.3f ms and its commit %.3f ms, want both within it",
+			open, page["rewrite_first_paint_ms"].Float64(), page["rewrite_commit_ms"].Float64())
+	}
+	for i := 1; i < len(moments); i++ {
+		earlier, later := page[moments[i-1]].Int64(), page[moments[i]].Int64()
+		if earlier <= 0 || later < earlier {
+			t.Errorf("the line states %s = %d and %s = %d, want both stated and in that order", moments[i-1], earlier, moments[i], later)
+		}
+	}
+	for _, family := range []string{"delivery", "legion"} {
+		for _, moment := range []string{"began", "committed"} {
+			first, checkpoint := page[family+"_"+moment+"_unix_us"].Int64(), page["checkpoint_"+family+"_"+moment+"_unix_us"].Int64()
+			if first != checkpoint {
+				t.Errorf("the line states %s_%s_unix_us = %d and the checkpoint's = %d, want the checkpoint's write, the page's first of its family", family, moment, first, checkpoint)
+			}
+		}
+	}
+	t.Logf("the rewrite took %.3f ms: reads %.3f (deploys %.3f, rows %.3f, first days %.3f, members %.3f), checkpoints %.3f, days %.3f, build %.3f, publication %.3f",
+		page["rewrite_total_ms"].Float64(), together, page["rewrite_deploys_read_ms"].Float64(), page["rewrite_rows_read_ms"].Float64(),
+		page["rewrite_first_days_read_ms"].Float64(), page["rewrite_members_read_ms"].Float64(), page["checkpoint_ms"].Float64(),
+		page["rewrite_days_ms"].Float64(), page["rewrite_build_ms"].Float64(), page["rewrite_publication_ms"].Float64())
+}

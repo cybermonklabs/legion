@@ -88,23 +88,43 @@ type defaultsMove struct {
 	judging []string
 }
 
-// syncDefaults reads the projects' default repositories and the published ones, and where they
-// differ records in w what the page's commit publishes (publishDefaults). One statement, which
-// reads every project's row, a few dozen at most; and, where a default moved, the projects'
-// delivery settings as saved (delivery.ListProjectSettings), whose sources name the deploy
-// repositories the delivery routes judge their views by, not the rules the day rows stand built
-// under (eval_days_rules, BuiltSettingsIn), which lag them until the refresher's rewrite of a
-// settings change commits.
+// syncDefaults reads the projects' default repositories and the published ones (readDefaults),
+// and where they differ (movedDefaults) records in w what the page's commit publishes
+// (publishDefaults). One statement, which reads every project's row, a few dozen at most; and,
+// where a default moved, the projects' delivery settings as saved (delivery.ListProjectSettings),
+// whose sources name the deploy repositories the delivery routes judge their views by, not the
+// rules the day rows stand built under (eval_days_rules, BuiltSettingsIn), which lag them until
+// the refresher's rewrite of a settings change commits.
 func (r *refresh) syncDefaults(ctx context.Context, w *pageWork) error {
 	pool := r.store.database.Pool
-	live, published := map[string]string{}, map[string]string{}
-	rows, err := pool.Query(ctx, `
+	live, published, err := readDefaults(ctx, pool)
+	if err != nil {
+		return err
+	}
+	moved := movedDefaults(live, published)
+	if len(moved) == 0 {
+		return nil
+	}
+	settings, err := delivery.ListProjectSettings(ctx, pool)
+	if err != nil {
+		return err
+	}
+	w.defaults = &defaultsMove{live: live, moved: moved, judging: judgingMoves(settings, published, live)}
+	return nil
+}
+
+// readDefaults reads in q, in one statement, every project's default repository as it stands
+// (live, projects.default_repo) and as the refresher published it (published,
+// eval_days_defaults), each by project: a project with none is in neither.
+func readDefaults(ctx context.Context, q delivery.Querier) (live, published map[string]string, err error) {
+	live, published = map[string]string{}, map[string]string{}
+	rows, err := q.Query(ctx, `
 		select 'live', key, default_repo from projects where default_repo is not null
 		union all
 		select 'published', project_key, repo from eval_days_defaults
 	`)
 	if err != nil {
-		return fmt.Errorf("read the projects' default repositories: %w", err)
+		return nil, nil, fmt.Errorf("read the projects' default repositories: %w", err)
 	}
 	var side, project, repo string
 	if _, err := pgx.ForEachRow(rows, []any{&side, &project, &repo}, func() error {
@@ -115,29 +135,28 @@ func (r *refresh) syncDefaults(ctx context.Context, w *pageWork) error {
 		}
 		return nil
 	}); err != nil {
-		return fmt.Errorf("read the projects' default repositories: %w", err)
+		return nil, nil, fmt.Errorf("read the projects' default repositories: %w", err)
 	}
+	return live, published, nil
+}
+
+// movedDefaults is the projects, in key order, whose default repository as it stands (live)
+// differs from the published one: one it gained, moved or lost. It is the one comparison of the
+// two: syncDefaults publishes what it finds, and cardsAlone asks it whether a page moves a default.
+func movedDefaults(live, published map[string]string) []string {
 	var moved []string
-	for _, project := range slices.Sorted(maps.Keys(live)) {
-		if was, held := published[project]; !held || was != live[project] {
+	for project, repo := range live {
+		if was, held := published[project]; !held || was != repo {
 			moved = append(moved, project)
 		}
 	}
-	for _, project := range slices.Sorted(maps.Keys(published)) {
+	for project := range published {
 		if _, held := live[project]; !held {
 			moved = append(moved, project)
 		}
 	}
-	if len(moved) == 0 {
-		return nil
-	}
 	slices.Sort(moved)
-	settings, err := delivery.ListProjectSettings(ctx, pool)
-	if err != nil {
-		return err
-	}
-	w.defaults = &defaultsMove{live: live, moved: moved, judging: judgingMoves(settings, published, live)}
-	return nil
+	return moved
 }
 
 // judgingMoves is the deploy repositories, in key order, whose judging project (DeployRepoEvals)

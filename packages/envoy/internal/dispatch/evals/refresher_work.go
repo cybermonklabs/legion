@@ -223,11 +223,12 @@ type refresh struct {
 	walkBuilt int
 	report    refreshed
 	// trace is the page's debug line while one is logged (pageTimes), nil otherwise: page sets it
-	// anew for each page that reads the change log, and writeNamed and the page's commit record on
-	// it when the day rows were written and committed.
+	// anew for each page that reads the change log, and writeNamed, the page's settings rewrites
+	// and their checkpoints, and the page's commit record on it when the day rows were written
+	// and committed.
 	trace *pageTimes
 	// intake is what a settings rewrite's checkpoints take into the page that runs it
-	// (takeLegion): set by page around its syncSettings where it read the change log after its
+	// (takeChanges): set by page around its syncSettings where it read the change log after its
 	// cursor, nil otherwise.
 	intake *pageIntake
 }
@@ -243,6 +244,16 @@ type refresh struct {
 // pull requests it attributed, summed over the page's reads (dayReadTimes), which split the time
 // from the read of the changes to the first write of the delivery rows (dispatch://INFRA-2918,
 // the recompute at ten times the rate).
+//
+// Of the settings rewrites the page ran (syncSettings; dispatch://INFRA-2918, phase D): how many
+// (rewrites, one of the deploy cards that left its change to the whole rewrite among them), the
+// sum of their parts (rewrite, each part as rewriteTimes says, its start the first rewrite's and
+// its publication's begin and commit the last one's that published) and of their whole times
+// (rewriteTotal); and when the first delivery write and the first Legion write a rewrite's
+// checkpoint made (takeChanges), each a transaction of its own, began, folded and committed
+// (checkpoint), zero for none. A page writes no day before its rewrites end, so a checkpoint's
+// first write of a family is the page's first, which delivery and legion state too, and the
+// page's reads of the delivery days hold its checkpoints' reads with its own.
 type pageTimes struct {
 	after, through   int64
 	changes          int
@@ -252,6 +263,10 @@ type pageTimes struct {
 	committed        time.Time
 	reads            dayReadTimes
 	dayReads         time.Duration
+	rewrites         int
+	rewrite          rewriteTimes
+	rewriteTotal     time.Duration
+	checkpoint       struct{ delivery, legion dayWriteTimes }
 }
 
 // dayWrite is where a write of walk's day rows records its times (writeDaysAs): on the page's trace,
@@ -274,12 +289,25 @@ func (r *refresh) dayWrite(walk string) *dayWriteTimes {
 // began, folded and committed, its commit, which holds its span writes if any, ended, and the page
 // ended, each moment in Unix microseconds, 0 for none; and its delivery day reads' time attributing
 // items and the rest of their time, in milliseconds, and the pull requests they attributed.
+//
+// Then the settings rewrites the page ran (pageTimes), their parts summed, each in milliseconds
+// under the name the rewrite's own line gives it (rewriteTimes.log) after `rewrite_`: how many
+// ran and when the first began; the reads, side by side, and each read's own time (the deploy
+// runs with their jobs, the runs alone, the pull requests, their attribution, the first days, the
+// stored rows and the stored members); the containment, the days and the build; the staging of
+// the rows and of the members; the publication, how long its transaction was open, when it began
+// and when it committed, and its parts (its bookkeeping, the staged rows and members written, the
+// cuts marked, the first paints folded, the commit), and the drain after it; and the rewrites'
+// whole time. And their checkpoints, after `checkpoint_`: the time they took and the changes they
+// took in, and when the first delivery write and the first Legion write a checkpoint made began
+// and committed, 0 for none.
 func (r *refresh) logPage() {
 	trace := r.trace
 	r.trace = nil
 	if trace == nil {
 		return
 	}
+	rewrite := &trace.rewrite
 	slog.Debug("dispatch: the eval day-row refresher read a page of changes",
 		"after", trace.after, "through", trace.through, "changes", trace.changes,
 		"pass_began_unix_us", UnixMicros(r.report.parts.began), "read_unix_us", UnixMicros(trace.read),
@@ -289,7 +317,28 @@ func (r *refresh) logPage() {
 		"legion_committed_unix_us", UnixMicros(trace.legion.committed),
 		"spans", trace.spans, "page_committed_unix_us", UnixMicros(trace.committed), "ended_unix_us", time.Now().UnixMicro(),
 		"attribution_ms", Milliseconds(trace.reads.attribution), "day_reads_ms", Milliseconds(trace.dayReads-trace.reads.attribution),
-		"attributed_prs", trace.reads.pullRequests)
+		"attributed_prs", trace.reads.pullRequests,
+		"rewrites", trace.rewrites, "rewrite_began_unix_us", UnixMicros(rewrite.began),
+		"rewrite_reads_ms", Milliseconds(rewrite.reads), "rewrite_deploys_read_ms", Milliseconds(rewrite.deploysRead),
+		"rewrite_deploy_runs_read_ms", Milliseconds(rewrite.deployRunsRead),
+		"rewrite_pull_requests_read_ms", Milliseconds(rewrite.pullRequestsRead),
+		"rewrite_attribution_read_ms", Milliseconds(rewrite.attributionRead),
+		"rewrite_first_days_read_ms", Milliseconds(rewrite.firstDaysRead), "rewrite_rows_read_ms", Milliseconds(rewrite.rowsRead),
+		"rewrite_members_read_ms", Milliseconds(rewrite.membersRead),
+		"rewrite_containment_ms", Milliseconds(rewrite.containment), "rewrite_days_ms", Milliseconds(rewrite.days),
+		"rewrite_build_ms", Milliseconds(rewrite.build),
+		"rewrite_staged_rows_ms", Milliseconds(rewrite.stagedRows), "rewrite_staged_members_ms", Milliseconds(rewrite.stagedMembers),
+		"rewrite_publication_began_unix_us", UnixMicros(rewrite.publicationBegan),
+		"rewrite_publication_committed_unix_us", UnixMicros(rewrite.publicationEnded),
+		"rewrite_publication_ms", Milliseconds(rewrite.publication), "rewrite_bookkeeping_ms", Milliseconds(rewrite.bookkeeping),
+		"rewrite_published_ms", Milliseconds(rewrite.published), "rewrite_mark_cuts_ms", Milliseconds(rewrite.markCuts),
+		"rewrite_first_paint_ms", Milliseconds(rewrite.paints.took), "rewrite_commit_ms", Milliseconds(rewrite.commit),
+		"rewrite_drain_ms", Milliseconds(rewrite.drain), "rewrite_total_ms", Milliseconds(trace.rewriteTotal),
+		"checkpoint_ms", Milliseconds(rewrite.taken), "checkpoint_changes", rewrite.takenChanges,
+		"checkpoint_delivery_began_unix_us", UnixMicros(trace.checkpoint.delivery.began),
+		"checkpoint_delivery_committed_unix_us", UnixMicros(trace.checkpoint.delivery.committed),
+		"checkpoint_legion_began_unix_us", UnixMicros(trace.checkpoint.legion.began),
+		"checkpoint_legion_committed_unix_us", UnixMicros(trace.checkpoint.legion.committed))
 }
 
 // UnixMicros is a moment as a debug line states it: Unix microseconds, 0 for the zero time. The
@@ -710,8 +759,8 @@ func (r *refresh) page(ctx context.Context, safe int64, limit int) (bool, error)
 			delete(r.first, walkKey{family: walkDelivery, project: owner})
 		}
 	}
-	// A settings rewrite takes in, at its checkpoints, the Legion changes committed after the page
-	// read the log (takeLegion), where the page read it after its cursor.
+	// A settings rewrite takes in, at its checkpoints, the changes committed after the page read
+	// the log (takeChanges), where the page read it after its cursor.
 	if read >= 0 {
 		r.intake = &pageIntake{work: work, cursor: &moved.changes, limit: limit, checked: checked, read: read, full: &full}
 	}
@@ -780,10 +829,14 @@ func (r *refresh) beginPage() {
 }
 
 // pageIntake is what the page that runs a settings rewrite lets the rewrite's checkpoints take in
-// (takeLegion): the page's work, its change cursor and its bound (limit), the clock it read before
+// (takeChanges): the page's work, its change cursor and its bound (limit), the clock it read before
 // its reads, how many changes it has read so far, whether it is full, and the span writes of the
 // Legion days a checkpoint named that move days they do not name, which the page commits with its
 // cursors. stopped is set once a checkpoint met a settings change, which waits for the next page.
+// cards is the evals, by slug, the page's rule changes move where they move the deploy cards
+// alone (cardsAlone, which syncSettings asks before its first rewrite), and nil otherwise, or once
+// a whole rewrite runs (rewriteSettings): while it is set, a checkpoint writes the delivery days
+// of the changes it takes, all but those evals' rows (writeTaken).
 type pageIntake struct {
 	work    *pageWork
 	cursor  *delivery.ChangeCursor
@@ -793,31 +846,53 @@ type pageIntake struct {
 	full    *bool
 	spans   []*spanWrite
 	stopped bool
+	cards   []string
 }
 
-// takeLegion is a checkpoint of a settings rewrite (dispatch://INFRA-2918, phase D at ten times
-// the rate; the architect's ruling dispatch://INFRA-2918/comment/b0fc2a92-62d9-46ea-846f-5c30454db472):
-// rewriteSettings and rewriteCards call it after their reads and before their publication
-// (publishRewrite). It reads the change log after the page's cursor, up to the page's bound and
-// up to the first settings change, whose page reads the settings again (loadSettings) and which
-// waits with every change after it for the next page. Of what it read it writes at once the
-// Legion days the issues' facts and filings changes name (applyLegion), each day whole, and adds
-// every other change to the page's work, which the page applies after the publication as it
-// applies its own changes; the page's cursor moves over all of them, and the page commits it with
-// the span writes the Legion days left (pageIntake.spans). So a facts write that commits while a
-// rewrite runs reaches its view before the rewrite publishes, and no delivery change is written
-// before it.
+// takeChanges is a checkpoint of a settings rewrite (dispatch://INFRA-2918, phase D at ten times
+// the rate; the architect's rulings dispatch://INFRA-2918/comment/b0fc2a92-62d9-46ea-846f-5c30454db472
+// and dispatch://INFRA-2918/comment/7bef537c-74cd-4604-b94e-f1f240abb7cd): rewriteSettings and
+// rewriteCards call it after their reads and before their publication (publishRewrite). It reads
+// the change log after the page's cursor, up to the page's bound and up to the first settings
+// change, whose page reads the settings again (loadSettings) and which waits with every change
+// after it for the next page. Every change it read that is no Legion change goes into the page's
+// work, which the page applies after the publication as it applies its own changes; the page's
+// cursor moves over all of them, and the page commits it with the span writes the Legion days
+// left (pageIntake.spans). Of what it read it writes at once, in this order:
+//
+//   - where the page's rule changes move the deploy cards alone (pageIntake.cards, cardsAlone),
+//     the delivery and CI days those other changes name, all but the rows of the evals the rule
+//     changes move (writeTaken): so a job's flip that commits while a staging gate's rename runs
+//     reaches its view before the rewrite publishes. Under any other rule change it writes no
+//     delivery day, and the page writes them after the publication;
+//   - the Legion days the issues' facts and filings changes name (applyLegion), each day whole: so
+//     a facts write that commits while a rewrite runs reaches its view before the rewrite
+//     publishes.
 //
 // The order keeps what the rewrite's publication says (settings_rewrite.go): one writer, the
-// refresher's pass, writes every row, one transaction at a time, in this goroutine; a Legion day's
-// rows, members and figures are of the Legion evals alone, which the rewrite neither reads nor
-// stages nor folds; and day rows are a function of their inputs, so the Legion day written before
-// the publication holds what it would after. A day written whole here holds every input the
-// page's own changes named of it, so the page's own write of it is dropped. A pass that stops
-// after this write and before its commit leaves the cursor where it stood: the next pass reads
-// the same changes, rewrites the same days whole, and runs the rewrite again, since syncSettings
-// compares the recorded rules with the settings on every page.
-func (r *refresh) takeLegion(ctx context.Context) error {
+// refresher's pass, writes every row, one transaction at a time, in this goroutine, and day rows
+// are a function of their inputs and the rules.
+//
+// A Legion day's rows, members and figures are of the Legion evals alone, which the rewrite
+// neither reads nor stages nor folds, so the Legion day written before the publication holds what
+// it would after. A day written whole here holds every input the page's own changes named of it,
+// so the page's own write of it is dropped.
+//
+// A delivery day's row of an eval the rule changes do not move is the same under the recorded
+// rules and the new ones, and so is every member of it (settingsMoves names every eval and family
+// a rule's change moves), so each row written here is the row the page writes of that day after
+// the publication. No row of a moved eval is written before the publication: its stored rows
+// stand, as the rewrite read them to compare with what it built (diffDay), and no reader sees a
+// moved eval under the new rule before the rule is recorded with its rows. Those rows the page
+// writes after the publication, each of these days whole: the changes stay in its work, and each
+// day written here is recorded owed a rewrite in the transaction that writes it (oweDays), since
+// the members that transaction moved no longer name a day an item left.
+//
+// A pass that stops after these writes and before its commit leaves the cursor where it stood,
+// and the delivery days owed: the next pass reads the same changes, runs the rewrite again, since
+// syncSettings compares the recorded rules with the settings on every page, and rewrites the same
+// days whole.
+func (r *refresh) takeChanges(ctx context.Context) error {
 	in := r.intake
 	if in == nil || in.stopped || in.read >= in.limit {
 		return nil
@@ -846,13 +921,27 @@ func (r *refresh) takeLegion(ctx context.Context) error {
 	if r.trace != nil {
 		r.trace.through, r.trace.changes = in.cursor.Seq, r.trace.changes+len(changes)
 	}
+	// taken is the changes this checkpoint took that are no Legion change, where it writes their
+	// delivery days.
 	legion := newPageWork()
+	var taken *pageWork
+	if in.cards != nil {
+		taken = newPageWork()
+	}
 	for _, change := range changes {
 		switch change.Kind {
 		case delivery.ChangeKindIssueFacts, delivery.ChangeKindIssueFilings:
 			legion.addChange(change)
 		default:
 			in.work.addChange(change)
+			if taken != nil {
+				taken.addChange(change)
+			}
+		}
+	}
+	if taken != nil {
+		if err := r.writeTaken(ctx, taken, in.cards); err != nil {
+			return err
 		}
 	}
 	if len(legion.legion) == 0 {
@@ -862,6 +951,9 @@ func (r *refresh) takeLegion(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if r.trace != nil && r.trace.checkpoint.legion.began.IsZero() {
+		r.trace.checkpoint.legion = r.trace.legion
+	}
 	in.spans = append(in.spans, spans...)
 	for project, days := range legion.legion {
 		for day := range days {
@@ -869,6 +961,30 @@ func (r *refresh) takeLegion(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// writeTaken writes, at a checkpoint of a settings rewrite whose page's rule changes move the
+// deploy cards alone (takeChanges), the delivery and CI days the changes of taken name, the ones
+// the checkpoint took that are no Legion change, all but the rows of the evals those rule changes
+// move (cards). It is the page's own write of its days (applyDelivery) over taken, so it leaves
+// out pr-ci too where taken's changes move no row of it, with the delivery family less cards
+// (dayFamily.less), in a transaction of their own that records each day owed a rewrite; where the
+// days would go in a span, a first input day moving, it writes nothing (writeNamed). It then
+// forgets the page's reads of the delivery days (refresh.reads): the page writes each of these
+// days whole after the publication from a read of its own, which holds what a later checkpoint
+// takes and what committed since this one read the day.
+func (r *refresh) writeTaken(ctx context.Context, taken *pageWork, cards []string) error {
+	if len(taken.prs)+len(taken.runs)+len(taken.prodEvents) == 0 {
+		return nil
+	}
+	_, err := r.applyDelivery(ctx, taken, nil, cards)
+	clear(r.reads)
+	// A page writes no day before its rewrites end (page), so the first delivery write a checkpoint
+	// makes is the page's first (dayWrite).
+	if r.trace != nil && r.trace.checkpoint.delivery.began.IsZero() {
+		r.trace.checkpoint.delivery = r.trace.delivery
+	}
+	return err
 }
 
 // walkOf is the walk that builds project's days of family: the one delivery walk of every
@@ -915,7 +1031,7 @@ func (r *refresh) apply(ctx context.Context, w *pageWork) ([]*spanWrite, error) 
 // do not name hold, the delivery family's first, for the caller to commit.
 func (r *refresh) applyFamilies(ctx context.Context, w *pageWork, owed []owedDay) ([]*spanWrite, error) {
 	var spans []*spanWrite
-	whole, err := r.applyDelivery(ctx, w, owed)
+	whole, err := r.applyDelivery(ctx, w, owed, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -989,7 +1105,13 @@ type deliveryItem struct {
 // rows. Every job of a day's PR-checks runs is the most rows a read of the day reads, about 2,400
 // at INFRA's stated rate, and a burst of a deploy's production jobs over 28 days read them all
 // (dispatch://INFRA-2918, T33).
-func (r *refresh) applyDelivery(ctx context.Context, w *pageWork, owed []owedDay) (*spanWrite, error) {
+//
+// Where besides names evals (a settings rewrite's checkpoint, writeTaken, with the evals the
+// rewrite moves), it leaves their rows of the days out too, under a family that owes
+// (dayFamily.less, dayFamily.owes): the days are written in a transaction of their own, each
+// recorded owed a rewrite, or not at all where they would go in a span (writeNamed), and it
+// answers nil.
+func (r *refresh) applyDelivery(ctx context.Context, w *pageWork, owed []owedDay, besides []string) (*spanWrite, error) {
 	if !r.delivers() && w.kept == nil {
 		return nil, nil
 	}
@@ -1003,6 +1125,10 @@ func (r *refresh) applyDelivery(ctx context.Context, w *pageWork, owed []owedDay
 		family = deliveryBesideChecks
 	}
 	defer func() { r.skipCheckJobs = false }()
+	if len(besides) > 0 {
+		family = family.less(besides...)
+		family.owes = true
+	}
 	days := newPageDays(family)
 	// On a day the delivery walk has not made whole yet, no other owner key holds rows of it in
 	// eval_days: naming every owner key the day's read builds rows of ensures the page writes all

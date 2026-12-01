@@ -81,11 +81,15 @@ import (
 // A page writes its days in the order the log holds its changes, but for one case: a page whose
 // settings rewrite runs (syncSettings, settings_rewrite.go) takes in, at the rewrite's checkpoints
 // (after its reads and before its publication), the changes committed after it read the log, up
-// to the first settings change (refresh.takeLegion). It writes at once the Legion days the issues'
-// facts and filings changes among them name, and applies every other change after the
+// to the first settings change (refresh.takeChanges). It writes at once the Legion days the
+// issues' facts and filings changes among them name, and applies every other change after the
 // publication with its own, its cursor moving over all of them: a Legion day's rows are of evals
-// the rewrite neither reads nor writes, one writer still writes every row, and no delivery change
-// is written before the rewrite publishes (dispatch://INFRA-2918, phase D).
+// the rewrite neither reads nor writes, and one writer still writes every row. Where the page's
+// rule changes move the deploy cards alone (cardsAlone), it also writes at once the delivery days
+// those other changes name, all but the rows of the evals the rule changes move, which are the
+// same under both rules, and writes those days whole after the publication; under any other rule
+// change no delivery change is written before the rewrite publishes (dispatch://INFRA-2918, phase
+// D).
 //
 // A pass that fails logs, and the loop runs the next one RefresherGap later. The cursors stand
 // where its last committed page left them (commitPage), so that pass reads again the changes of

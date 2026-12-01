@@ -169,7 +169,9 @@ func (s *Store) writeDays(ctx context.Context, family dayFamily, days []ProjectD
 // writeDaysAs is writeDays in a transaction that names cause as the cause of every eval_days
 // change it logs (markCause), before its first write of a day row, where cause is not empty: a
 // page's write of its own days (writePageDays). Where times is not nil, the write records there
-// when its steps ended (dayWriteTimes).
+// when its steps ended (dayWriteTimes). Where family owes (dayFamily.owes: it leaves out evals
+// whose rows the days' changes can move), it records each day owed a rewrite once the members are
+// written (oweDays), which cleared what the days owed.
 func (s *Store) writeDaysAs(ctx context.Context, cause string, family dayFamily, days []ProjectDay, builtBy string, figures bool,
 	then func(tx pgx.Tx) error, times *dayWriteTimes) error {
 	if len(days) == 0 {
@@ -194,6 +196,11 @@ func (s *Store) writeDaysAs(ctx context.Context, cause string, family dayFamily,
 		}
 		if err := writeDayMembersIn(ctx, tx, days, family.families); err != nil {
 			return err
+		}
+		if family.owes {
+			if err := oweDays(ctx, tx, days); err != nil {
+				return err
+			}
 		}
 		if figures {
 			written := writtenSpans{}
@@ -614,6 +621,29 @@ func writeDayMembersIn(ctx context.Context, tx pgx.Tx, days []ProjectDay, famili
 			where owed.project_key = written.project_key and owed.family = any($3) and owed.day = written.day
 		`, cut.projects, cut.dates, families); err != nil {
 			return fmt.Errorf("clear what %s owed: %w", named, err)
+		}
+	}
+	return nil
+}
+
+// oweDays records, in tx, each of days owed a rewrite (eval_days_owed, under the CI family, whose
+// evals the deploy cards are): the write of a settings rewrite's checkpoint (dayFamily.owes,
+// refresh.takeChanges), which wrote the days' members and every row but those of the evals the
+// rewrite moves. Its members now say where each item is counted, so no later naming finds, through
+// them, a day an item left (nameLeft, nameDeliveryItems); the day's mark has the page write it
+// whole after the rewrite's publication (apply, owedDays), and that write clears it. The mark
+// commits with the write that owes it, so a pass that stops between the checkpoint and the
+// publication leaves it to the next pass, which writes the day whole once its own rewrite has
+// published. It follows the members in tx, in the eval tables' lock order (defaults.go).
+func oweDays(ctx context.Context, tx pgx.Tx, days []ProjectDay) error {
+	projects, dates := writtenDays(days)
+	for _, cut := range writtenCuts(projects, dates, nil, nil, nil, statementBytes-paramBytes(2, KindCI)) {
+		if _, err := tx.Exec(ctx, `
+			insert into eval_days_owed (project_key, family, day)
+			select written.project_key, $3, written.day from unnest($1::text[], $2::date[]) as written(project_key, day)
+			on conflict do nothing
+		`, cut.projects, cut.dates, KindCI); err != nil {
+			return fmt.Errorf("record %s owed the rows of the evals a settings rewrite moves: %w", daysNamed(days), err)
 		}
 	}
 	return nil
