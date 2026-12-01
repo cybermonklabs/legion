@@ -99,7 +99,12 @@ function sha256Of(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-/** `s10_judge.py`'s flags, as it reads them: each is required but `--service-account`. */
+/**
+ * `s10_judge.py`'s flags, as it reads them: each is required but `--service-account`, `--owner`
+ * and `--project`. The driver itself requires `--owner`, and `--project` where `LEGION_PROJECT`
+ * names no project, and refuses a value of either that breaks the rule of a label value before
+ * it asks this admission.
+ */
 function flagsOf(args: readonly string[]): { inputs: string; out: string } {
   let values: Record<string, string | undefined>;
   try {
@@ -113,6 +118,8 @@ function flagsOf(args: readonly string[]): { inputs: string; out: string } {
         "never-decide": { type: "string" },
         image: { type: "string" },
         "service-account": { type: "string" },
+        owner: { type: "string" },
+        project: { type: "string" },
       },
       strict: true,
       allowPositionals: false,

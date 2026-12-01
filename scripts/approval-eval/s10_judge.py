@@ -5,7 +5,8 @@ before the analysis (`analyze.ts --claim-s10`), under the registered read and th
 
     python3 scripts/approval-eval/s10_judge.py --inputs "$CLAIM/s10-inputs" \\
       --out "$CLAIM/s10-judged" --code <code-txt file> --skill <SKILL.md> \\
-      --never-decide <references/never-decide.md> --image <image>@sha256:<digest>
+      --never-decide <references/never-decide.md> --image <image>@sha256:<digest> \\
+      --owner <login>
 
 The modules. This file is the driver: the admission, the inputs and each request's judging. The
 frozen code is loaded by `s10_frozen.py`, the stage on disk is `s10_store.py`, the sandbox's Job
@@ -25,7 +26,10 @@ driver reads only those files, and each only with the sha256 the admission read.
 be the image this driver's own pod runs, by its digest (`image_refusal`): the session image the
 claim's run digest names, so the sandbox's own files are that image's. The sandbox runs as
 `--service-account`, one of its own unless the option names another, and never the account this
-driver's own pod runs as.
+driver's own pod runs as. Each sandbox Job and its pod carry the labels `owner`, from `--owner`,
+the login of the person who answers for the run, and `project`, from `--project` or else
+`LEGION_PROJECT`: a run with no value for one of them, or a value that breaks the rule of a label
+value (`LABEL_VALUE`), is refused before the admission.
 
 The frozen code. `--code` is the code-txt file of point 2, each of its five files and the skill's
 two checked against point 2, and its `shadow.py` run from the code-txt's bytes with every way out
@@ -153,7 +157,8 @@ from s10_store import (  # noqa: E402
 
 USAGE = """usage: python3 scripts/approval-eval/s10_judge.py --inputs <inputs dir> --out <dir>
     --code <code-txt file> --skill <SKILL.md> --never-decide <never-decide.md>
-    --image <image>@sha256:<digest> [--service-account <name>]
+    --image <image>@sha256:<digest> --owner <login> [--project <key>]
+    [--service-account <name>]
 
 Judges each request of the claim's inventory with S10 frozen: the frozen code builds and keeps
 each request's five evidence bundles here, and five judges answer in a sandbox Job that holds the
@@ -170,13 +175,22 @@ Options:
   --never-decide <file> Required. The skill's references/never-decide.md at that commit.
   --image <ref>         Required. The image this driver's own pod runs, by digest:
                         <name>@sha256:<64 hex digits>.
+  --owner <login>       Required. The login of the person who answers for the run, which each
+                        sandbox Job carries as its owner label.
+  --project <key>       The project each sandbox Job carries as its project label. Default:
+                        LEGION_PROJECT; required where that is unset or empty.
   --service-account <name>
                         The ServiceAccount the sandbox runs as. Default: s10-judge-sandbox.
+
+The owner and the project each follow the rule of a label value: a lower-case letter first, then
+only lower-case letters, digits, _ and -, at most 63 characters. A value that breaks it is refused,
+never rewritten.
 
 Environment:
   APPROVAL_EVAL_RESERVE=read:<reference>, APPROVAL_EVAL_CLAIM_RUN=<start reply id>
                         Required: the read claim.ts registers for this run's digest, and the
                         claim run the inputs stage recorded.
+  LEGION_PROJECT=<key>  The project, where --project names none.
 
 Exit status: 0 when every request has its outcome, 2 when the command could not run or stopped
 (a stopped run leaves its stage to be resumed by the same command)."""
@@ -202,22 +216,43 @@ class Stopped(Exception):
 
 # ---------- flags and the admission ----------
 
+# The rule of a value of the labels `owner` and `project`, which each sandbox Job carries.
+LABEL_VALUE = r"[a-z][a-z0-9_-]{0,62}"
+LABEL_RULE = "a lower-case letter first, then only lower-case letters, digits, _ and -, at most 63 characters"
+
+
 class _Parser(argparse.ArgumentParser):
     def error(self, message):
         raise CannotRun(f"{message}\n\n{USAGE}")
 
 
-def flags_of(argv):
-    """The flags, as `s10-judge-admit.ts` reads the same arguments."""
+def flags_of(argv, environ):
+    """The flags, as `s10-judge-admit.ts` reads the same arguments; the project, where `--project`
+    names none, `LEGION_PROJECT` of `environ`."""
     parser = _Parser(add_help=False, usage=USAGE)
     for name in ("inputs", "out", "code", "skill", "never-decide", "image"):
         parser.add_argument(f"--{name}", required=True)
     parser.add_argument("--service-account", default=JOB.SERVICE_ACCOUNT)
+    parser.add_argument("--owner")
+    parser.add_argument("--project")
     flags = parser.parse_args(argv)
     if not re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", flags.image.strip()):
         raise CannotRun(f"--image takes an image by its digest, <name>@sha256:<64 hex digits>, not {flags.image}")
     if not re.fullmatch(r"[a-z0-9]([-a-z0-9.]*[a-z0-9])?", flags.service_account):
         raise CannotRun(f"--service-account takes a ServiceAccount's name, not {flags.service_account}")
+    if not flags.owner:
+        raise CannotRun("--owner <login> is required: the login of the person who answers for the run, which each "
+                        "sandbox Job carries as its owner label")
+    project = f"--project {flags.project}"
+    if flags.project is None and environ.get("LEGION_PROJECT"):
+        flags.project = environ["LEGION_PROJECT"]
+        project = f"LEGION_PROJECT={flags.project}"
+    if not flags.project:
+        raise CannotRun("--project <key> is required where LEGION_PROJECT is unset or empty: the project each "
+                        "sandbox Job carries as its project label")
+    for value, given in ((flags.owner, f"--owner {flags.owner}"), (flags.project, project)):
+        if not re.fullmatch(LABEL_VALUE, value):
+            raise CannotRun(f"{given} breaks the rule of a label value: {LABEL_RULE}")
     return flags
 
 
@@ -862,7 +897,7 @@ def run(flags, argv, environ, pins, admit, runner_of, read_back_of):
     refusal = bundles_link_refusal(pins.work, admission["out"])
     if refusal is not None:
         raise CannotRun(refusal)
-    runner = runner_of(image, flags.service_account, environ)
+    runner = runner_of(image, flags.service_account, flags.owner, flags.project, environ)
     chain = {"claimRun": admission["claimRun"], "reference": admission["reference"],
              "runDigest": admission["runDigest"], "claimDirectory": admission["claimDirectory"],
              "inputs": {"directory": admission["inputs"]["directory"], "stageSha256": admission["inputs"]["stageSha256"],
@@ -909,7 +944,7 @@ def main(argv, *, pins=FROZEN, admit=admit_with_bun, runner_of=JOB.KubeRunner, r
     environ = dict(os.environ if environ is None else environ)
     previous = signal.signal(signal.SIGTERM, _stop_on_signal)
     try:
-        flags = flags_of(argv)
+        flags = flags_of(argv, environ)
         return run(flags, argv, environ, pins, admit, runner_of, read_back_of)
     except CannotRun as error:
         print(f"S10JudgeError: {error}", file=sys.stderr)

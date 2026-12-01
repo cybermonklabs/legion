@@ -405,6 +405,12 @@ class Killed(BaseException):
 
 class Base(unittest.TestCase):
     def setUp(self):
+        # No run here takes its project from this pod's own LEGION_PROJECT: a case that tests it sets
+        # it. The environment is restored whole after the case.
+        environment = mock.patch.dict(os.environ)
+        environment.start()
+        self.addCleanup(environment.stop)
+        os.environ.pop("LEGION_PROJECT", None)
         self.root = tempfile.mkdtemp(prefix="s10-judge-")
         self.work = os.path.join(self.root, "shadow")
         self.inputs = os.path.join(self.root, "s10-inputs")
@@ -429,23 +435,27 @@ class Base(unittest.TestCase):
             os.environ["S10_TEST_WORK"] = self.saved
         shutil.rmtree(self.root, ignore_errors=True)
 
-    def argv(self, code=CODE, image=IMAGE, more=()):
+    def argv(self, code=CODE, image=IMAGE, more=(), owner="alice", project="acme"):
+        """The driver's arguments: `--owner` and `--project` but where `owner` or `project` is None."""
+        labels = [part for flag, value in (("--owner", owner), ("--project", project)) if value is not None
+                  for part in (flag, value)]
         return ["--inputs", self.inputs, "--out", self.out, "--code", code, "--skill", self.skill,
-                "--never-decide", self.never, "--image", image, *more]
+                "--never-decide", self.never, "--image", image, *labels, *more]
 
-    def judge(self, admission, sandbox, pins=None, code=CODE, more=(), read_back_of=None):
+    def judge(self, admission, sandbox, pins=None, code=CODE, more=(), read_back_of=None, project="acme"):
         """One run of the driver over `admission` and `sandbox`: its exit status. Each outcome is
         read back by `read_back_of`, by default one that refuses none; `s10-judge.test.ts` reads
         every stage a run here judges whole with the analysis's own parser after."""
         stdout, stderr = io.StringIO(), io.StringIO()
         self.runners = []
 
-        def runner_of(image, account, environ):
-            self.runners.append((image, account))
+        def runner_of(image, account, owner, project, environ):
+            self.runners.append((image, account, owner, project))
             return sandbox
 
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-            status = J.main(self.argv(code, more=more), pins=pins or self.pins, admit=lambda argv, environ: admission,
+            status = J.main(self.argv(code, more=more, project=project), pins=pins or self.pins,
+                            admit=lambda argv, environ: admission,
                             runner_of=runner_of, read_back_of=read_back_of or (lambda text, path: None))
         self.stderr = stderr.getvalue()
         if status == 0:
@@ -709,7 +719,7 @@ class JudgingTest(Base):
         self.assertEqual(found["judgement"]["judge_models"],
                          [{"asked": self.pins.asked, "served": None, "fallback": False}] * 5)
         self.assertEqual([line["askId"] for line in self.outcomes()], [ask_id("a1")])
-        self.assertEqual(self.runners, [(IMAGE, JOB.SERVICE_ACCOUNT)])
+        self.assertEqual(self.runners, [(IMAGE, JOB.SERVICE_ACCOUNT, "alice", "acme")])
         # One preflight, while the bundles' link was there, before the request started.
         self.assertEqual(len(sandbox.preflights), 1)
         self.assertIn(f"{STORE.PREFLIGHT_DIRECTORY}/0/record.json", self.record()["files"])
@@ -720,7 +730,9 @@ class JudgingTest(Base):
         record = self.record()
         self.assertEqual((record["state"], record["claimRun"], record["reference"], record["serviceAccount"]),
                          ("written", "start-1", "registration-1", "session-account"))
-        self.assertEqual(self.runners, [(IMAGE, "session-account")])
+        self.assertNotIn("owner", record)
+        self.assertNotIn("project", record)
+        self.assertEqual(self.runners, [(IMAGE, "session-account", "alice", "acme")])
         self.assertEqual(record["inputs"], {"directory": self.inputs, "stageSha256": "e" * 64,
                                             "files": admission["inputs"]["files"]})
         self.assertEqual(record["claimDirectory"], self.root)
@@ -1619,7 +1631,8 @@ class StageTest(Base):
 
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr):
-            status = J.main(self.argv(), pins=self.pins, admit=refuse, runner_of=lambda image, account, environ: None)
+            status = J.main(self.argv(), pins=self.pins, admit=refuse,
+                            runner_of=lambda image, account, owner, project, environ: None)
         self.assertEqual(status, 2)
         self.assertIn("registers no read", stderr.getvalue())
         self.assertFalse(os.path.exists(self.out))
@@ -1641,6 +1654,59 @@ class StageTest(Base):
             admission = dict(json.load(handle), out=self.out, claimDirectory=self.root)
         self.assertEqual(self.judge(admission, FakeSandbox(self)), 0, self.stderr)
         self.assertEqual([line["outcome"] for line in self.outcomes()], ["verdict", "deviation"])
+
+
+class LabelTest(Base):
+    """`--owner` and `--project`, else `LEGION_PROJECT`: the labels each sandbox Job carries, which a
+    run takes, or refuses before the admission and before any call of the cluster."""
+
+    def refusal(self, **argv):
+        """What the driver prints refusing a run of `self.argv(**argv)`: its status is 2, and it ran
+        neither the admission, nor a runner, nor any process (no Bun, no `kubectl`), and wrote nothing."""
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), \
+                mock.patch.object(subprocess, "run", side_effect=AssertionError("a process ran")) as ran:
+            status = J.main(self.argv(**argv), pins=self.pins, admit=lambda argv, environ: self.fail("admitted"),
+                            runner_of=lambda *given: self.fail("a runner was made"))
+        self.assertEqual(status, 2)
+        ran.assert_not_called()
+        self.assertFalse(os.path.exists(self.out))
+        return stderr.getvalue()
+
+    def test_a_run_with_no_owner_is_refused_before_the_admission_and_any_call(self):
+        for owner in (None, ""):
+            with self.subTest(owner=owner):
+                self.assertIn("--owner <login> is required: the login of the person who answers for the run",
+                              self.refusal(owner=owner))
+
+    def test_a_run_with_no_project_and_no_legion_project_is_refused_before_the_admission_and_any_call(self):
+        wanted = "--project <key> is required where LEGION_PROJECT is unset or empty"
+        self.assertIn(wanted, self.refusal(project=None))
+        with mock.patch.dict(os.environ, {"LEGION_PROJECT": ""}):
+            self.assertIn(wanted, self.refusal(project=None))
+        # A --project given empty is a project not given, which LEGION_PROJECT does not fill.
+        with mock.patch.dict(os.environ, {"LEGION_PROJECT": "acme"}):
+            self.assertIn(wanted, self.refusal(project=""))
+
+    def test_a_value_that_breaks_the_rule_of_a_label_value_is_refused_by_the_input_that_gave_it(self):
+        rule = ("breaks the rule of a label value: a lower-case letter first, then only lower-case letters, "
+                "digits, _ and -, at most 63 characters")
+        for value in ("Alice.B", PERSON, "1alice", "a" * 64):
+            with self.subTest(value=value):
+                self.assertIn(f"--owner {value} {rule}", self.refusal(owner=value))
+                self.assertIn(f"--project {value} {rule}", self.refusal(project=value))
+                with mock.patch.dict(os.environ, {"LEGION_PROJECT": value}):
+                    self.assertIn(f"LEGION_PROJECT={value} {rule}", self.refusal(project=None))
+
+    def test_legion_project_gives_the_project_where_no_project_is_given(self):
+        with mock.patch.dict(os.environ, {"LEGION_PROJECT": "acme"}):
+            self.assertEqual(self.judge(self.one_request(), FakeSandbox(self), project=None), 0, self.stderr)
+        self.assertEqual(self.runners, [(IMAGE, JOB.SERVICE_ACCOUNT, "alice", "acme")])
+
+    def test_project_wins_over_legion_project(self):
+        with mock.patch.dict(os.environ, {"LEGION_PROJECT": "other-project"}):
+            self.assertEqual(self.judge(self.one_request(), FakeSandbox(self)), 0, self.stderr)
+        self.assertEqual(self.runners, [(IMAGE, JOB.SERVICE_ACCOUNT, "alice", "acme")])
 
 
 # ---------- the sandbox's own checks ----------
@@ -2149,18 +2215,23 @@ def own_pod():
                                          {"name": "work", "mountPath": "/work"}]}]}}
 
 
+# The labels of each sandbox Job and its pod, under the owner and project these tests give: the
+# NetworkPolicy's selector label (`JOB.LABEL`), and `owner` and `project` beside it.
+LABELS = {"app.kubernetes.io/name": "s10-judge-sandbox", "owner": "alice", "project": "acme"}
+
+
 class JobSpecTest(unittest.TestCase):
     environ = {"OMP_PROFILE": "legion", "PI_PROFILE": "legion", "PI_CODING_AGENT_DIR": "/home/legion/agent",
                "HOME": "/home/legion", "SESSION_TOKEN": "secret"}
 
     def test_the_job_holds_the_three_mounts_beside_an_emptydir_and_no_credential(self):
-        spec = JOB.job_spec("s10-judge-1", own_pod(), IMAGE, JOB.SERVICE_ACCOUNT,
+        spec = JOB.job_spec("s10-judge-1", own_pod(), IMAGE, JOB.SERVICE_ACCOUNT, "alice", "acme",
                             {"S10_SANDBOX": "program", "S10_PAYLOAD_0": "x"}, self.environ)
         pod = spec["spec"]["template"]["spec"]
         self.assertEqual((spec["metadata"]["name"], spec["metadata"]["namespace"]), ("s10-judge-1", "sessions"))
         self.assertEqual((pod["serviceAccountName"], pod["automountServiceAccountToken"], pod["enableServiceLinks"]),
                          ("s10-judge-sandbox", False, False))
-        self.assertEqual(spec["spec"]["template"]["metadata"]["labels"], {"app.kubernetes.io/name": "s10-judge-sandbox"})
+        self.assertEqual(spec["spec"]["template"]["metadata"]["labels"], LABELS)
         self.assertEqual(pod["runtimeClassName"], "gvisor")
         [container] = pod["containers"]
         self.assertEqual(container["image"], IMAGE)
@@ -2184,8 +2255,20 @@ class JobSpecTest(unittest.TestCase):
         self.assertEqual(pod["tolerations"], own_pod()["spec"]["tolerations"])
         kept = JOB.redacted(spec)["spec"]["template"]["spec"]["containers"][0]["env"]
         self.assertEqual(next(one["value"] for one in kept if one["name"] == "S10_SANDBOX"), "sha256:" + sha("program"))
-        other = JOB.job_spec("s10-judge-1", own_pod(), IMAGE, "session-account", {}, self.environ)
+        other = JOB.job_spec("s10-judge-1", own_pod(), IMAGE, "session-account", "alice", "acme", {}, self.environ)
         self.assertEqual(other["spec"]["template"]["spec"]["serviceAccountName"], "session-account")
+
+    def test_the_job_and_its_pod_carry_the_owner_and_project_beside_the_policys_label(self):
+        # The NetworkPolicy selects `JOB.LABEL` alone; `owner` and `project` stand beside it, on the
+        # Job and on its pod, of a request's Job and of the preflight's.
+        request = JOB.job_spec("s10-judge-1", own_pod(), IMAGE, JOB.SERVICE_ACCOUNT, "alice", "acme",
+                               {SANDBOX.MODE_VARIABLE: "request"}, self.environ)
+        preflight = JOB.job_spec("s10-judge-preflight-1", own_pod(), IMAGE, JOB.SERVICE_ACCOUNT, "alice", "acme",
+                                 {SANDBOX.MODE_VARIABLE: "preflight"}, self.environ, JOB.PREFLIGHT_DEADLINE)
+        for spec in (request, preflight):
+            self.assertEqual(spec["metadata"]["labels"], LABELS)
+            self.assertEqual(spec["spec"]["template"]["metadata"]["labels"], LABELS)
+        self.assertEqual(JOB.LABEL, {"app.kubernetes.io/name": "s10-judge-sandbox"})
 
     def test_the_route_is_point_twos_whatever_route_the_driver_mounts(self):
         # The driver's own route ConfigMap holds Legion's live route as of the session's last
@@ -2196,7 +2279,7 @@ class JobSpecTest(unittest.TestCase):
         container = unrouted["spec"]["containers"][0]
         container["volumeMounts"] = [one for one in container["volumeMounts"] if one["name"] != "route"]
         for pod in (own_pod(), unrouted):
-            spec = JOB.job_spec("s10-judge-1", pod, IMAGE, JOB.SERVICE_ACCOUNT, {}, self.environ)
+            spec = JOB.job_spec("s10-judge-1", pod, IMAGE, JOB.SERVICE_ACCOUNT, "alice", "acme", {}, self.environ)
             volumes = {one["name"]: one for one in spec["spec"]["template"]["spec"]["volumes"]}
             self.assertEqual(volumes["route"]["configMap"]["name"], "s10-judge-route")
             self.assertNotIn("route-map", json.dumps(spec))
@@ -2208,17 +2291,17 @@ class JobSpecTest(unittest.TestCase):
         for name in ("agent-session-priority", "another-priority"):
             pod = own_pod()
             pod["spec"]["priorityClassName"] = name
-            spec = JOB.job_spec("s10-judge-1", pod, IMAGE, JOB.SERVICE_ACCOUNT, {}, self.environ)
+            spec = JOB.job_spec("s10-judge-1", pod, IMAGE, JOB.SERVICE_ACCOUNT, "alice", "acme", {}, self.environ)
             self.assertEqual(spec["spec"]["template"]["spec"]["priorityClassName"], name)
-        spec = JOB.job_spec("s10-judge-1", own_pod(), IMAGE, JOB.SERVICE_ACCOUNT, {}, self.environ)
+        spec = JOB.job_spec("s10-judge-1", own_pod(), IMAGE, JOB.SERVICE_ACCOUNT, "alice", "acme", {}, self.environ)
         self.assertNotIn("priorityClassName", spec["spec"]["template"]["spec"])
 
     def test_a_runs_deadline_counts_from_its_pods_start_and_the_job_waits_for_a_node_too(self):
         # A Job's deadline also counts the time its pod waits for a node; a pod's counts from its
         # start there. So the run's deadline is the pod's, and the Job's is PLACEMENT_LIMIT and
         # MARGIN longer, so a pod the driver keeps after the limit still has its whole deadline.
-        request = JOB.job_spec("s10-judge-1", own_pod(), IMAGE, JOB.SERVICE_ACCOUNT, {}, self.environ)
-        preflight = JOB.job_spec("s10-judge-1", own_pod(), IMAGE, JOB.SERVICE_ACCOUNT, {}, self.environ,
+        request = JOB.job_spec("s10-judge-1", own_pod(), IMAGE, JOB.SERVICE_ACCOUNT, "alice", "acme", {}, self.environ)
+        preflight = JOB.job_spec("s10-judge-1", own_pod(), IMAGE, JOB.SERVICE_ACCOUNT, "alice", "acme", {}, self.environ,
                                  JOB.PREFLIGHT_DEADLINE)
         for spec, deadline in ((request, SANDBOX.OMP_TIMEOUT + 900), (preflight, JOB.PREFLIGHT_DEADLINE)):
             self.assertEqual(spec["spec"]["template"]["spec"]["activeDeadlineSeconds"], deadline)
@@ -2228,10 +2311,10 @@ class JobSpecTest(unittest.TestCase):
         pod = own_pod()
         pod["spec"]["volumes"][3]["secret"]["items"].append({"key": "OTHER", "path": "other"})
         with self.assertRaisesRegex(STORE.CannotRun, "one item"):
-            JOB.job_spec("s10-judge-1", pod, IMAGE, JOB.SERVICE_ACCOUNT, {}, self.environ)
+            JOB.job_spec("s10-judge-1", pod, IMAGE, JOB.SERVICE_ACCOUNT, "alice", "acme", {}, self.environ)
         pod["spec"]["containers"][0]["volumeMounts"].pop(4)
         with self.assertRaisesRegex(STORE.CannotRun, "no gateway key"):
-            JOB.job_spec("s10-judge-1", pod, IMAGE, JOB.SERVICE_ACCOUNT, {}, self.environ)
+            JOB.job_spec("s10-judge-1", pod, IMAGE, JOB.SERVICE_ACCOUNT, "alice", "acme", {}, self.environ)
 
     def test_the_sandbox_runs_only_the_image_its_driver_runs(self):
         pod = own_pod()
@@ -2253,9 +2336,10 @@ class JobSpecTest(unittest.TestCase):
 class ScriptedRunner(JOB.KubeRunner):
     """`KubeRunner`, built by its own constructor, over a stand-in `kubectl`: each call answered from
     `script` by its verb, the driver's own pod (`get pod`) the one the constructor reads, running the
-    image the runner is given unless `image` names another, under `account` where one is named.
-    `calls` holds the verbs called after the constructor's; a list handed in as `calls` holds every
-    verb, the constructor's too, which a constructor that refuses leaves for the caller to read."""
+    image the runner is given unless `image` names another, under `account` where one is named, its
+    Jobs labelled owner alice and project acme. `calls` holds the verbs called after the
+    constructor's; a list handed in as `calls` holds every verb, the constructor's too, which a
+    constructor that refuses leaves for the caller to read."""
 
     def __init__(self, script, namespace_file, image=None, account=JOB.SERVICE_ACCOUNT, calls=None):
         pod = own_pod()
@@ -2265,7 +2349,7 @@ class ScriptedRunner(JOB.KubeRunner):
         self.calls = [] if calls is None else calls
         with mock.patch.object(JOB, "NAMESPACE_FILE", namespace_file), \
                 mock.patch.object(SANDBOX, "gateway_key", return_value=None):
-            super().__init__(image or container["image"], account, {}, poll=0, pauses=(0, 0))
+            super().__init__(image or container["image"], account, "alice", "acme", {}, poll=0, pauses=(0, 0))
         self.constructed = list(self.calls)
         self.calls.clear()
 
@@ -2415,8 +2499,9 @@ class KubeRunnerTest(unittest.TestCase):
         self.assertEqual(SANDBOX.payload_of(env), {})
         self.assertEqual(env[SANDBOX.MODE_VARIABLE], "preflight")
         self.assertEqual(env[SANDBOX.PROBE_MODEL_VARIABLE], "anthropic/claude-opus-5-5")
+        self.assertEqual((spec["metadata"]["labels"], spec["spec"]["template"]["metadata"]["labels"]), (LABELS, LABELS))
 
-    def test_a_requests_job_names_its_mode(self):
+    def test_a_requests_job_names_its_mode_and_carries_the_owner_and_project(self):
         created = []
         runner = self.runner({"get job": [(0, json.dumps({"status": {"succeeded": 1}}))],
                               "get pods": [(0, self.pods())], "logs": [(0, self.log({}))]})
@@ -2429,8 +2514,10 @@ class KubeRunnerTest(unittest.TestCase):
 
         runner.invoke = invoke
         runner.run("a1", {"/work/s10/calls.json": b"[]"})
-        env = {one["name"]: one["value"] for one in created[0]["spec"]["template"]["spec"]["containers"][0]["env"]}
+        [spec] = created
+        env = {one["name"]: one["value"] for one in spec["spec"]["template"]["spec"]["containers"][0]["env"]}
         self.assertEqual(env[SANDBOX.MODE_VARIABLE], "request")
+        self.assertEqual((spec["metadata"]["labels"], spec["spec"]["template"]["metadata"]["labels"]), (LABELS, LABELS))
 
 
 if __name__ == "__main__":
