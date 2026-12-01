@@ -49,14 +49,17 @@ func TestBuildGoBuildsWhatRunsGoTestBuilds(t *testing.T) {
 		t.Fatalf("built %d times, want once per package and tags: %v", len(tests), tests)
 	}
 	built := tests[0]
-	// run: go test <tags> -trimpath -json -count=1 -run <pattern> <pkg>; BuildGo the same flags,
-	// running no test.
-	want := slices.DeleteFunc(slices.Clone(ran.Args), func(arg string) bool { return arg == "-json" || arg == m.GoTests[0].Run })
-	want = slices.Insert(want, len(want)-1, "^$")
-	if !slices.Equal(built.Args, want) || !slices.Contains(built.Args, "-trimpath") {
+	binary := built.Args[slices.Index(built.Args, "-o")+1]
+	// run: go test <tags> -trimpath -json -count=1 -run <pattern> <pkg>; BuildGo the same build
+	// flags, compiling the binary to a scratch path outside the tree and running nothing.
+	want := slices.DeleteFunc(slices.Clone(ran.Args), func(arg string) bool {
+		return arg == "-json" || arg == "-run" || arg == m.GoTests[0].Run
+	})
+	want = slices.Insert(want, len(want)-1, "-c", "-o", binary)
+	if !slices.Equal(built.Args, want) || !slices.Contains(built.Args, "-trimpath") || !filepath.IsAbs(binary) || strings.HasPrefix(binary, built.Dir) {
 		t.Fatalf("built %v, want %v (run's %v)", built.Args, want, ran.Args)
 	}
-	if !slices.Equal(tests[1].Args, []string{"go", "test", "-tags", "other", "-trimpath", "-count=1", "-run", "^$", "./checks"}) {
+	if !slices.Equal(tests[1].Args, []string{"go", "test", "-tags", "other", "-trimpath", "-count=1", "-c", "-o", binary, "./checks"}) {
 		t.Fatalf("the tagged build: %v", tests[1].Args)
 	}
 	// The paths the environment names, relative to the command's own scratch tree.
@@ -68,6 +71,21 @@ func TestBuildGoBuildsWhatRunsGoTestBuilds(t *testing.T) {
 		t.Fatalf("built in %s with %v, run in %s with %v", built.Dir, built.Env, ran.Dir, ran.Env)
 	}
 	if !strings.Contains(stdout.String(), "models: built mod ./checks (tags linux_model,lean) in 0.0s\n") || !strings.Contains(stdout.String(), "models: built mod ./checks (tags other) in 0.0s\n") {
+		t.Fatal(stdout)
+	}
+}
+
+// BuildGo compiles the test binary and runs nothing, so a package whose TestMain exits non-zero,
+// or needs what only run gives it, still builds.
+func TestBuildGoDoesNotStartTheTestBinary(t *testing.T) {
+	s, m, stdout := fixture(t)
+	m.GoTests[0].Tags = nil
+	file(t, s.Root, "mod/go.mod", "module example.com\n\ngo 1.21\n")
+	file(t, s.Root, "mod/checks/main_test.go", "package checks\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) { os.Exit(7) }\n\nfunc TestComp(t *testing.T) {}\n")
+	if err := s.Runner.BuildGo(t.Context(), []manifest.Model{m}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stdout.String(), "models: built mod ./checks in ") {
 		t.Fatal(stdout)
 	}
 }
