@@ -159,9 +159,11 @@ func pullRequestNews(before, after record.PullRequest) bool {
 // synchronize reports - is judged as a synchronize to that head would be
 // (classify.AdvancePullRequestHead). A new generation
 // deletes a pull request that is not open, and all of them with it. An issue that waits to close on
-// its recorded merge (awaitsMerge) keeps that merge: GitHub never sends the merge again, so a pull
-// request opened from its branch is not recorded, while an issue set back to todo reruns and its
-// branch's new pull request replaces the merged one.
+// its recorded merge (waitsToCloseOnMerge: one that awaits its merge, and a parent held for its
+// children, whose release leads it into merging and closes it there on that merge) keeps that
+// merge: GitHub never sends the merge again, so a pull request opened from its branch is not
+// recorded, while an issue set back to todo reruns and its branch's new pull request replaces the
+// merged one.
 func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.PullRequestOpened) (intake.Result, error) {
 	issue, err := e.issueForBranch(ctx, tx, fact.Repo, fact.Branch)
 	if err != nil || issue == nil {
@@ -204,7 +206,7 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 			return intake.Result{}, nil
 		}
 	}
-	if recorded != nil && recorded.State == record.PullRequestMerged && recorded.Number != fact.Number && awaitsMerge(*issue) {
+	if recorded != nil && recorded.State == record.PullRequestMerged && recorded.Number != fact.Number && waitsToCloseOnMerge(*issue) {
 		e.logOnCommit(ctx, "workflow: a pull request opened from a branch whose issue waits to close on its merge is not recorded",
 			"issue", issue.Key, "merged", recorded.Number, "opened", fact.Number)
 		return intake.Result{}, nil

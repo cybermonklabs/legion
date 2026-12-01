@@ -1825,17 +1825,17 @@ func (m *Machine) retroWakeHolds(ctx context.Context) (bool, error) {
 	return holds, nil
 }
 
-// retroAfterCloseHolds asks whether the retro after the close of the claim's issue that d is the
-// task of, on the run it names, is still open (Deps.RetroAfterCloseHolds). It is asked only about
-// such a task (Delivery.RetroRun). A daemon with no workflow configured supplies no answer, and
-// the task holds.
+// retroAfterCloseHolds asks whether the retro of no phase of the claim's issue that d is the task
+// of, after the issue's close or beside its merge, on the run it names, is still open
+// (Deps.RetroAfterCloseHolds). It is asked only about such a task (Delivery.RetroRun). A daemon
+// with no workflow configured supplies no answer, and the task holds.
 func (m *Machine) retroAfterCloseHolds(ctx context.Context, d Delivery) (bool, error) {
 	if m.deps.RetroAfterCloseHolds == nil {
 		return true, nil
 	}
 	holds, err := m.deps.RetroAfterCloseHolds(ctx, m.claim.Issue, d.RetroRun)
 	if err != nil {
-		return false, fmt.Errorf("read whether the retro after the close of run %d of %s is open: %w", d.RetroRun, m.claim.Token, err)
+		return false, fmt.Errorf("read whether the retro of no phase of run %d of %s is open: %w", d.RetroRun, m.claim.Token, err)
 	}
 	return holds, nil
 }

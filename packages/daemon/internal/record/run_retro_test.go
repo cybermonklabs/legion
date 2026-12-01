@@ -64,11 +64,12 @@ func TestARunRetroSaysWhatTheRunHadAndWhetherItsRetroAfterTheCloseIsOpen(t *test
 }
 
 // The task of a retro of no phase is taken where its issue is out of the workflow, the retro after
-// its close, and where its issue stands in merging at the retro's own run, the retro beside the
-// merge, held from merging included: a merger whose claim failed leaves the retro going on.
-// Anywhere else it is dropped: the merger sent the work back and the issue stands in implementing,
-// or is held from there, or a parent is held from merging for its children, whose release gives
-// the task again, or a todo took it into a later run.
+// its close, and where its issue is at its merge at the retro's own run (MergeIsDue), the retro
+// beside the merge: in merging, or held from it by any hold but the one for its children, so a
+// merger whose claim failed, an escalation or a stopped task leaves the retro going on. Anywhere
+// else it is dropped: the merger sent the work back and the issue stands in implementing, or is
+// held from there, or a parent is held from merging for its children, whose release gives the task
+// again, or a todo took it into a later run.
 func TestARetroTaskHoldsOutOfTheWorkflowOrInMergingAtItsRun(t *testing.T) {
 	issue := func(at phase.Phase, status string, generation uint64) Issue {
 		return Issue{Key: "LEGION-208", Tree: "LEGION-208", Phase: at, Status: status, Generation: generation}
@@ -80,6 +81,8 @@ func TestARetroTaskHoldsOutOfTheWorkflowOrInMergingAtItsRun(t *testing.T) {
 	}
 	heldForChildren := heldFrom(phase.Merging, "in_review", 2)
 	heldForChildren.Hold.Reason = HoldForChildren
+	heldEscalated := heldFrom(phase.Merging, "retro", 2)
+	heldEscalated.Hold.Reason = HoldEscalated
 	for _, tc := range []struct {
 		name  string
 		issue Issue
@@ -89,6 +92,7 @@ func TestARetroTaskHoldsOutOfTheWorkflowOrInMergingAtItsRun(t *testing.T) {
 		{"in merging at the retro's run, the retro beside the merge", issue(phase.Merging, "retro", 2), true},
 		{"in merging at a later run", issue(phase.Merging, "retro", 3), false},
 		{"held from merging for a failed worker", heldFrom(phase.Merging, "retro", 2), true},
+		{"held from merging for an escalation", heldEscalated, true},
 		{"held from merging for its children", heldForChildren, false},
 		{"held from merging at a later run", heldFrom(phase.Merging, "retro", 3), false},
 		{"held from implementing", heldFrom(phase.Implementing, "in_progress", 2), false},
@@ -97,6 +101,28 @@ func TestARetroTaskHoldsOutOfTheWorkflowOrInMergingAtItsRun(t *testing.T) {
 	} {
 		if got := RetroTaskHolds(tc.issue, 2); got != tc.holds {
 			t.Errorf("%s: RetroTaskHolds = %t, want %t", tc.name, got, tc.holds)
+		}
+	}
+}
+
+// Each text an agent or an operator reads names the retro of no phase of a run by where its issue
+// stands at that run: the retro beside the merge while the issue is in the workflow, and the retro
+// after the close once it has left it. A todo takes the issue into a later run, whose record says
+// nothing of where the issue stood in the retro's run, so a text about that run's retro, a refusal
+// of its late report among them, names it by the name true of both kinds.
+func TestARetroIsNamedByWhereItsIssueStoodAtItsRun(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		issue Issue
+		want  string
+	}{
+		{"in merging at the retro's run", Issue{Key: "LEGION-208", Phase: phase.Merging, Status: "retro", Generation: 1}, "retro beside the merge"},
+		{"closed at the retro's run", Issue{Key: "LEGION-208", Phase: phase.Done, Status: DoneStatus, Generation: 1}, "retro after the close"},
+		{"in the workflow at a later run, after a todo", Issue{Key: "LEGION-208", Phase: phase.Admitted, Status: "todo", Generation: 2}, "retro of no phase"},
+		{"closed at a later run", Issue{Key: "LEGION-208", Phase: phase.Done, Status: DoneStatus, Generation: 2}, "retro of no phase"},
+	} {
+		if got := RetroName(tc.issue, 1); got != tc.want {
+			t.Errorf("%s: RetroName of run 1 = %q, want %q", tc.name, got, tc.want)
 		}
 	}
 }

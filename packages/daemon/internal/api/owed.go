@@ -265,7 +265,7 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token, r
 	}
 	if run := servedRetroRun(c, c.Token, position.retro); run > 0 {
 		if retro := position.retro; retro != nil && retro.Open() && retro.Generation == run && retro.Agent == c.Token {
-			return OwedResponse{Owes: true, Work: "the " + record.RetroName(*issue) + " of " + issue.Key, Architect: owner}
+			return OwedResponse{Owes: true, Work: "the " + record.RetroName(*issue, run) + " of " + issue.Key, Architect: owner}
 		}
 	}
 	if position.lingers || roleFor(issue.Phase) != c.Role {

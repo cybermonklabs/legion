@@ -1706,15 +1706,18 @@ func (w *workflowRuntime) retroWakeHolds(ctx context.Context, key string) (bool,
 // read-only transaction: whether the retro Legion runs as a task of no phase, after the close of
 // key or beside its merge, on the run the claim's held task names, is still open
 // (record.RunRetro.Open), and the issue still takes its task (record.RetroTaskHolds): it is out of
-// the workflow, or stands in merging at that run, held from merging included (a merger whose claim
-// failed). A todo that takes the issue into a new run ends the retro as stopped (workflow's
-// EndOpenRetro, from a child's re-entry or a root's re-admission) and stops no claim of the issue,
-// so the task still waiting on the retro's agent is dropped here rather than sent into that new
-// run; a retro its report or its bound ended has nothing left to ask either; and a retro beside the
-// merge whose issue the merger sent back stays open while its task waits for the next pass into
-// merging, which gives it again. A run of which the record holds no retro is none open, as the
-// outbox's fence of the retro's start reads it (retroHolds). An issue the record does not hold
-// holds the task, as phaseHolds holds a task of an issue it does not record.
+// the workflow, or is at its merge at that run, in merging or held from it by any hold but a
+// parent's hold for its children (a merger whose claim failed, an escalation, a stopped task). A
+// parent held from merging for its children takes no task: that hold stands in place of its merge
+// and its retro, and its release gives the task again. A todo that takes the issue into a new run
+// ends the retro as stopped (workflow's EndOpenRetro, from a child's re-entry or a root's
+// re-admission) and stops no claim of the issue, so the task still waiting on the retro's agent is
+// dropped here rather than sent into that new run; a retro its report or its bound ended has
+// nothing left to ask either; and a retro beside the merge whose issue the merger sent back stays
+// open while its task waits for the next pass into merging, which gives it again. A run of which
+// the record holds no retro is none open, as the outbox's fence of the retro's start reads it
+// (retroHolds). An issue the record does not hold holds the task, as phaseHolds holds a task of an
+// issue it does not record.
 func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, key string, run supervise.RetroRun) (bool, error) {
 	open := true
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {

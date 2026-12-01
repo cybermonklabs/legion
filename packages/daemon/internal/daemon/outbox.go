@@ -3648,7 +3648,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			case payload.CheckLook > 0:
 				reason = fmt.Sprintf("start row %d of %s (production check look %d)", row.ID, issue.Key, payload.CheckLook)
 			case payload.RetroRun > 0:
-				reason = fmt.Sprintf("start row %d of %s (the %s of run %d)", row.ID, issue.Key, record.RetroName(issue), payload.RetroRun)
+				reason = fmt.Sprintf("start row %d of %s (the %s of run %d)", row.ID, issue.Key, record.RetroName(issue, payload.RetroRun), payload.RetroRun)
 			case payload.RetroWake:
 				reason = fmt.Sprintf("start row %d of %s (a finding of a retro after a close in its tree)", row.ID, issue.Key)
 			}
@@ -5695,15 +5695,18 @@ func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, paylo
 // SuperviseRequest.RetroRun) still has that retro to start: the run's record (record.RunRetro)
 // holds a retro open, opened after the close or beside the merge, its agent is the claim the row
 // starts, and the issue still takes the retro's task (record.RetroTaskHolds): it is out of the
-// workflow, or stands in merging at the retro's run, held from merging included (a merger whose
-// claim failed). It fences the start of the retro's task, which the close or the move into merging
-// queues, and the wake of the retro's agent an idle release released, which carries the run too. A
-// run with no record (an earlier run's row, whose record the later run's replaced), a retro its
-// report or its bound ended, an issue that stands anywhere else (back in implementing after the
-// merger sent the work back, whose next pass into merging gives the task again, or a todo's new
-// run, which ended the retro in the same transaction) or a start of a role that is not the retro's
-// agent leave the row nothing to start, and it finishes without acting, logged with why, as a check
-// start whose look is gone does (checkLookHolds).
+// workflow, or is at its merge at the retro's run, in merging or held from it by any hold but a
+// parent's hold for its children (a merger whose claim failed, an escalation, a stopped task). A
+// parent held from merging for its children takes no task, since that hold stands in place of its
+// merge and its retro, whose release gives the task again. It fences the start of the retro's task,
+// which the close or the move into merging queues, and the wake of the retro's agent an idle
+// release released, which carries the run too. A run with no record (an earlier run's row, whose
+// record the later run's replaced), a retro its report or its bound ended, an issue that stands
+// anywhere else (back in implementing after the merger sent the work back, whose next pass into
+// merging gives the task again, or a todo's new run, which ended the retro in the same
+// transaction) or a start of a role that is not the retro's agent leave the row nothing to start,
+// and it finishes without acting, logged with why, as a check start whose look is gone does
+// (checkLookHolds).
 func (r *outbox) retroHolds(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue) (bool, error) {
 	agent, err := claim.NewToken(r.project, row.Issue, payload.Role)
 	if err != nil {

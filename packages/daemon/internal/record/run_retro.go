@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
@@ -140,22 +139,22 @@ func (s *Postgres) MarkRetroStarted(ctx context.Context, tx pgx.Tx, issue string
 	return nil
 }
 
-// OpenRetroAfterClose opens the retro after the issue's close on the run's row: openedAt, the
-// bound it ends at, the claim token of its agent and the entry of a retro already running at the
-// close (0 otherwise). A run opens one retro after a close at most, and only once its row holds
-// the retro's start (MarkRetroStarted, which the bound counts from): a run with no row, and one
-// whose retro after a close was opened already, are refused, and the table refuses a row with no
-// retro start.
+// OpenRetroAfterClose opens the retro of no phase on the run's row, after the issue's close or
+// beside its merge: openedAt, the bound it ends at, the claim token of its agent and the entry of
+// a retro already running at the close (0 otherwise). A run opens one such retro at most, and only
+// once its row holds the retro's start (MarkRetroStarted, which the bound counts from): a run with
+// no row, and one whose retro of no phase was opened already, are refused, and the table refuses a
+// row with no retro start.
 func (s *Postgres) OpenRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string,
 	openedAt, boundAt time.Time, agent claim.Token, entry int64) error {
 	tag, err := tx.Exec(ctx, `update run_retros set tree = $3, opened_at = $4, bound_at = $5, agent = $6, entry = $7
 		where issue = $1 and generation = $2 and opened_at is null`,
 		issue, int64(generation), tree, openedAt, boundAt, string(agent), entry)
 	if err != nil {
-		return fmt.Errorf("open the retro after the close of %s run %d: %w", issue, generation, err)
+		return fmt.Errorf("open the retro of no phase of %s run %d: %w", issue, generation, err)
 	}
 	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("open the retro after the close of %s run %d: the record holds no row of that run, or its retro after a close was opened already", issue, generation)
+		return fmt.Errorf("open the retro of no phase of %s run %d: the record holds no row of that run, or its retro of no phase was opened already", issue, generation)
 	}
 	return nil
 }
@@ -178,33 +177,39 @@ func (s *Postgres) MoveRetroBound(ctx context.Context, tx pgx.Tx, issue string, 
 }
 
 // RetroTaskHolds is whether issue, as the record holds it now, still takes the task of the open
-// retro of its run run, a task of no phase: out of the workflow, the retro after its close; or
-// standing in merging at that run's generation (StandsAt), the retro beside the merge, held from
-// merging included: a merger whose claim failed holds the issue there until a retry starts the
-// merger again, and the retro beside it goes on. A parent held from merging for its children
-// (HeldForChildren) takes none: that hold stands in place of its merge and its retro, and its
-// release starts the two together. Anywhere else the task waits for nobody: the merger sent the
-// work back, so the retro stays open and the next move into merging (the pass of the task's last
-// step, or the release of that hold), or the issue's close where none comes first, gives it its
-// task again; or a todo took the issue into a new run, which ended the retro. The outbox's fence
-// of the retro's start and the send's fence of its task both read it.
+// retro of its run run, a task of no phase: out of the workflow, the retro after its close; or at
+// its merge at that run's generation (MergeIsDue), the retro beside the merge: in merging, or held
+// from it by any hold but the one for its children, so a merger whose claim failed, an escalation
+// or a stopped task holds the issue there until the merge goes on, and the retro beside it goes on
+// meanwhile. A parent held from merging for its children (HeldForChildren) takes none: that hold
+// stands in place of its merge and its retro, and its release starts the two together. Anywhere
+// else the task waits for nobody: the merger sent the work back, so the retro stays open and the
+// next move into merging (the pass of the task's last step, or the release of that hold), or the
+// issue's close where none comes first, gives it its task again; or a todo took the issue into a
+// new run, which ended the retro. The outbox's fence of the retro's start and the send's fence of
+// its task both read it.
 func RetroTaskHolds(issue Issue, run uint64) bool {
-	return !InWorkflow(issue) || StandsAt(issue) == phase.Merging && issue.Generation == run && !HeldForChildren(issue)
+	return !InWorkflow(issue) || MergeIsDue(issue) && issue.Generation == run
 }
 
-// RetroName is what each text an agent or an operator reads calls the retro of no phase of issue,
-// the record as the caller read it: the retro beside the merge while issue is in the workflow, and
-// the retro after the close once it has left it.
-func RetroName(issue Issue) string {
-	if InWorkflow(issue) {
+// RetroName is what each text an agent or an operator reads calls the retro of no phase of run
+// run of issue, the record as the caller read it: while issue is still at that run's generation,
+// the retro beside the merge while it is in the workflow, and the retro after the close once it has
+// left it. Once a todo took issue into a later run its record says nothing of where it stood in run
+// run, which ended either kind of retro, so the name is the one true of both: the retro of no phase.
+func RetroName(issue Issue, run uint64) string {
+	switch {
+	case issue.Generation != run:
+		return "retro of no phase"
+	case InWorkflow(issue):
 		return "retro beside the merge"
 	}
 	return "retro after the close"
 }
 
-// EndRetroAfterClose ends the open retro after a close with outcome and cause. It answers the
-// row it ended and true, or the zero row and false where the retro is not open (already ended,
-// or never opened), which a repeat of the same end is.
+// EndRetroAfterClose ends the open retro of no phase, after a close or beside the merge, with
+// outcome and cause. It answers the row it ended and true, or the zero row and false where the
+// retro is not open (already ended, or never opened), which a repeat of the same end is.
 func (s *Postgres) EndRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string, generation uint64,
 	endedAt time.Time, outcome RetroOutcome, cause RetroEndCause) (RunRetro, bool, error) {
 	row, err := scanRunRetro(tx.QueryRow(ctx, `update run_retros set ended_at = $3, outcome = $4, ended_by = $5
@@ -214,7 +219,7 @@ func (s *Postgres) EndRetroAfterClose(ctx context.Context, tx pgx.Tx, issue stri
 		return RunRetro{}, false, nil
 	}
 	if err != nil {
-		return RunRetro{}, false, fmt.Errorf("end the retro after the close of %s run %d: %w", issue, generation, err)
+		return RunRetro{}, false, fmt.Errorf("end the retro of no phase of %s run %d: %w", issue, generation, err)
 	}
 	return row, true, nil
 }

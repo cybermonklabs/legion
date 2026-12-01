@@ -902,9 +902,10 @@ func servedRetroRun(c supervise.Claim, caller claim.Token, retro *record.RunRetr
 // merge, which the pass of its task's last step gives the implementer while issue, the record as
 // the route read it, stands in merging, which goes on while a failed merger's claim holds the issue
 // from merging and after the merge closes it. Each refusal names it as record.RetroName does, by
-// where issue stands. Every refusal below is written before the fact is applied — the apply marks
-// the event processed before any handler runs (intake.ApplyFact) — so a refused report changes
-// nothing, leaves the retro open, and the report sent again, corrected, is recorded:
+// where issue stood at the run the report names. Every refusal below is written before the fact is
+// applied — the apply marks the event processed before any handler runs (intake.ApplyFact) — so a
+// refused report changes nothing, leaves the retro open, and the report sent again, corrected, is
+// recorded:
 //
 //   - RETRO_NOT_OPEN: the issue holds no retro after a close of that run — none was opened, or a
 //     later run's replaced it — or that retro ended at its 24-hour bound
@@ -947,7 +948,7 @@ func servedRetroRun(c supervise.Claim, caller claim.Token, retro *record.RunRetr
 // HANDOFF_ALREADY_RECORDED, and one the workflow refuses under the fact's lock (the retro ended in
 // between, or its agent is another claim) leaves the event unspent.
 func (s *server) retroReport(w http.ResponseWriter, r *http.Request, grant credential.Grant, issue record.Issue, retro *record.RunRetro, run uint64, req HandoffCompleteRequest) {
-	name := record.RetroName(issue)
+	name := record.RetroName(issue, run)
 	if retro == nil || retro.Generation != run || (retro.EndedAt != nil && retro.EndedBy != record.RetroEndReport) {
 		s.writeFailure(w, r, http.StatusConflict, "RETRO_NOT_OPEN", retroNotOpen(grant.Issue, run, retro, name))
 		return

@@ -1531,19 +1531,22 @@ func ConflictDefersForRound(issue record.Issue) bool {
 // is the contexts green on the head, sorted (GreenContexts). The first case that holds, in this
 // order, is the answer:
 //
-//   - Merging, or held from it: record.ConflictMergeNext. The merger merges the base forward.
+//   - Merging, or held from it by any hold but a parent's for its children (record.MergeIsDue):
+//     record.ConflictMergeNext. The merger merges the base forward.
 //   - Reviewing, not held, after a technical handoff at the conflicting head
 //     (ReviewedConflictingHead): technicalReviewNeedsMerge gives the answer.
-//   - Testing and reviewing otherwise (ConflictDefersForRound), retro, and an acceptance that no
-//     step of the task follows (MergeComesNext): empty. The round goes on at this head, or the
-//     merger merges the base forward once the issue reaches merging.
+//   - Testing and reviewing otherwise (ConflictDefersForRound), retro, an acceptance that no step
+//     of the task follows, and a parent held for its children, from retro or from merging
+//     (MergeComesNext): empty. The round goes on at this head, or the merger merges the base
+//     forward once the issue reaches merging; a parent held for its children reaches it at the
+//     release of that hold, which stands in place of its merge and its retro.
 //   - Every other phase needs a head that merges: record.ConflictRulesUnread when the base's
 //     rules are unread, record.ConflictRequiresCurrent when a rule requires the head to be
 //     current with the base, record.ConflictCheckNotGreen when a required context is not in
 //     green, and empty when none of these holds.
 func ConflictNeedsMerge(issue record.Issue, line []phase.Phase, pr *record.PullRequest, reviewer *record.PhaseRow, rules *record.BaseRules, green []string) record.ConflictWhy {
 	switch {
-	case record.StandsIn(issue, phase.Merging):
+	case record.MergeIsDue(issue):
 		return record.ConflictMergeNext
 	case issue.Phase == phase.Reviewing && ReviewedConflictingHead(reviewer, pr):
 		return technicalReviewNeedsMerge(pr, rules)
