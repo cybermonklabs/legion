@@ -1402,10 +1402,10 @@ const drawnRows = () => [...(tableBox()?.querySelectorAll("[data-issue-row]") ??
 
 /** Scrolls `box`, the List's own, as a browser does where the List's landing scrolls it - down by
  *  a write of its `scrollTop` and across by a write of its `scrollLeft`, which readers-place.ts's
- *  `moveTheBox` makes - handing each move to `move`, by how far it moves the box down, and noting
- *  it in `moved`. `place` stands the box where the case puts it, as the reader's own scroll would,
- *  moving and noting nothing. happy-dom scrolls nothing it lays out, so `move` moves what the case
- *  lays out by hand. */
+ *  `moveTheBox` makes - handing each move down to `move`, by how far it moves the box, and noting
+ *  each move of either kind in `moved`. `place` stands the box where the case puts it, as the
+ *  reader's own scroll would, moving and noting nothing. happy-dom scrolls nothing it lays out,
+ *  so `move` moves what the case lays out by hand. */
 function scrollBoxBy(
   box: HTMLElement,
   move: (dy: number) => void

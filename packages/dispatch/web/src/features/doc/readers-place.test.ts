@@ -14,6 +14,7 @@ import {
 import { appKeymap } from "../shell/keymap";
 import {
   keepTheReadersPlace,
+  moveTheBox,
   placeInView,
   putTheBoxAt,
   scrollportHeight,
@@ -621,6 +622,22 @@ test("a transcript written to its end is recorded where the box clamped it", () 
     putTheBoxAt(box, content);
 
     expect(box.scrollTop).toBe(content - LIST_HEIGHT);
+    expect(thePageLeftItThere(box)).toBe(true);
+  } finally {
+    box.remove();
+  }
+});
+
+test("a list moved across alone says the page left it there", () => {
+  const { box } = listOf(500, 40);
+
+  try {
+    // A landing that brings a control the list's side cuts into view: the box moves across and
+    // not down, which is the page's own move all the same, so the box the page has never moved
+    // before says the page left it where it stands.
+    moveTheBox(box, 0, 8);
+
+    expect(box.scrollLeft).toBe(8);
     expect(thePageLeftItThere(box)).toBe(true);
   } finally {
     box.remove();

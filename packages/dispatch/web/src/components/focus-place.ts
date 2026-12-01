@@ -657,8 +657,9 @@ export function landNearest(
  *  A target that lies whole in `sight` once scrolled by `from` moves by `from` alone, so one
  *  already whole in sight is not moved where `from` is 0; any other moves the least distance from
  *  `from` that brings it into `room`, the part of `sight` clear of a box's own scroll padding
- *  (`roomIn`), which is all of it for the window. Both axes go through the call that records the
- *  page's own move (`moveTheBox`): down here, and across in `scrollAcross`. */
+ *  (`roomIn`), which is all of it for the window. Both axes move in the one call that records the
+ *  page's own move (`moveTheBox`), across by the least distance that shows the target whole in
+ *  `sight` (`acrossBy`). */
 function scrollNearestIn(
   scroller: HTMLElement | null,
   drawn: Edges,
@@ -670,15 +671,20 @@ function scrollNearestIn(
   const fits =
     Math.ceil(drawn.bottom - sight.bottom) <= from && from <= Math.floor(drawn.top - sight.top);
   const top = fits ? from : nearestDelta(drawn.top, drawn.bottom, room.top, room.bottom, from);
-  scrollAcross(scroller, drawn, sight);
-  moveTheBox(scroller, top);
+  moveTheBox(scroller, top, acrossBy(drawn, sight));
 }
 
 /** Scrolls `scroller` - the window where null - the least distance across that shows `drawn`
  *  whole in `sight`, and not at all where it stands whole across, through the call that records
  *  the page's own move (`moveTheBox`). */
 function scrollAcross(scroller: HTMLElement | null, drawn: Edges, sight: Edges): void {
-  moveTheBox(scroller, 0, nearestDelta(drawn.left, drawn.right, sight.left, sight.right));
+  moveTheBox(scroller, 0, acrossBy(drawn, sight));
+}
+
+/** The least distance across that shows `drawn` whole in `sight`, and 0 where it stands whole
+ *  across. */
+function acrossBy(drawn: Edges, sight: Edges): number {
+  return nearestDelta(drawn.left, drawn.right, sight.left, sight.right);
 }
 
 /** The closest scroll delta to `from` that fits the target between the two visible edges.

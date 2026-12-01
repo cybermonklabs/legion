@@ -15,8 +15,8 @@
 #
 # Nothing in the type system says so. Each of these is one plain line, every browser offers it on
 # every element, and the two packages had seventy-nine of them between them, seventy-six with no
-# reason above them, at the commit this check is merged onto (`main` bb1df612), counted there by
-# the patterns below: each one read right on the page it was written for and wrongly on the other
+# reason above them, at `main` bb1df612, the commit this branch stands on, counted there by the
+# patterns below: each one read right on the page it was written for and wrongly on the other
 # surface.
 # Closing a class of defect in the tree does not keep it closed, so this check holds the tree to
 # the one module.
@@ -69,15 +69,15 @@
 # Test files are not among the files it reads - `*.test.ts`, `*.test.tsx`, and anything under a
 # `__tests__` directory. A unit test of this behaviour is the browser: its harness defines
 # `window.scrollY`, writes `scrollTop` to stand for the reader's own hand on the scrollbar, and
-# asserts on both to say where the page left the reader. Those sites - 521 of them in the change
-# that added this check - are the measurement rather than the thing measured, and 426 of them
-# carry no reason above them, so a check that refused them would be answered by 426 reason lines
+# asserts on both to say where the page left the reader. Those sites - 520 of them in the change
+# that adds this check - are the measurement rather than the thing measured, and 424 of them
+# carry no reason above them, so a check that refused them would be answered by 424 reason lines
 # that each said "this is a test", which buys a reader nothing. A test cannot introduce the
 # defect either: the class is a surface reading or writing the wrong box, and no test ships.
 #
 # The escape is the one the fireEvent gate has (`check-fireevent-reasons.sh`): a comment on the
 # line directly above the site, saying why this site is not the page's place-keeping. Three
-# kinds of site have one at the commit this check is merged onto, each a scroll it really makes:
+# kinds of site have one in the change that adds this check, each a scroll it really makes:
 # a ProseMirror transaction's own `scrollIntoView()` flag, applied to the text the reader has
 # just typed (packages/proof-editor/src/ask-content.ts and trailing-newline-input.ts); the
 # editor's own focus scroll of a mark or a block (`focusMark` and `focusBlock`,
