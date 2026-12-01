@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -88,8 +90,33 @@ func findQuint(ctx context.Context) (QuintRunner, error) {
 	}, nil
 }
 
-// Executables are hashed once per runner and must remain unchanged while it is in use.
+// executableDigests holds every digest this test binary has taken, by the identity of the file
+// it read, so an executable no process of the run has written is read once: Quint(t) read
+// 135 MB of Quint and 2.2 MB of its evaluator at each call before.
+var executableDigests sync.Map
+
+// executableIdentity is the file a digest was taken from: the same bytes at the same place,
+// where a file written again differs in its size or in the moment it last changed.
+type executableIdentity struct {
+	path          string
+	device, inode uint64
+	size, changed int64
+}
+
+// Executables are hashed when the runner is made and must remain unchanged while it is in use:
+// a tool replaced after that is not seen (packages/envoy/README.md).
 func executableDigest(path string) (string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", fmt.Errorf("hash executable %s: %w", path, err)
+	}
+	identity := executableIdentity{path: path, size: info.Size(), changed: info.ModTime().UnixNano()}
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+		identity.device, identity.inode = uint64(stat.Dev), uint64(stat.Ino)
+	}
+	if taken, ok := executableDigests.Load(identity); ok {
+		return taken.(string), nil
+	}
 	file, err := os.Open(path)
 	if err != nil {
 		return "", fmt.Errorf("hash executable %s: %w", path, err)
@@ -99,7 +126,9 @@ func executableDigest(path string) (string, error) {
 	if _, err := io.Copy(digest, file); err != nil {
 		return "", fmt.Errorf("hash executable %s: %w", path, err)
 	}
-	return hex.EncodeToString(digest.Sum(nil)), nil
+	taken := hex.EncodeToString(digest.Sum(nil))
+	executableDigests.Store(identity, taken)
+	return taken, nil
 }
 
 func repoRoot() (string, error) {
