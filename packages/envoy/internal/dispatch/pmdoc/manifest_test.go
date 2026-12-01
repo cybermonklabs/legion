@@ -518,7 +518,7 @@ func TestTheTaskOwnerIsReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 }
 
 func TestCheckBranchesAreReadAtNAndWrittenFromNPlusOne(t *testing.T) {
-	const n = 12
+	const n = 13
 	const markdown = ":::check{#c1 branches=\"legion/ACME-1-p1\"}\nCheck the part.\n:::\n"
 	requireAttributeReadAtN(t, "check", "branches", n, markdown, ":::check{#c2 branches=\"legion/ACME-1-p2\"}\nCheck another part.\n:::\n")
 

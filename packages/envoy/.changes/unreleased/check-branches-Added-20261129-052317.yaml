@@ -1,9 +1,11 @@
 kind: Added
 body: |-
-  Dispatch block schema version 12 reads `check.branches`. Version 13 can create it.
-  Version 12 can also create `plan_task.merges`. A `before_merge` check that names branches
-  compares only with pull request heads on those branches. A `before_merge` check that names
-  none is not yet due while any pull request on a named branch is open.
+  Dispatch block schema version 13 reads `check.branches`. Version 14 can create it.
+  Version 13 keeps `decision`, `reading`, the `decision` attributes, and `ask.shaped`
+  uncreatable until version 14 because their writer is not on `main`.
+  A `before_merge` check that names branches compares only with pull request heads on
+  those branches. A `before_merge` check with no `branches` is not yet due while any
+  pull request on a named branch is open.
   A document write is refused with `400 INVALID_CHECK_BRANCHES` when it puts in, or changes,
   a check's `branches` that is empty or names a branch git does not allow, `HEAD` or `@`.
   The Dispatch page shows a check that is not yet due as a state of its own, with its glyph

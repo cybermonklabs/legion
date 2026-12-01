@@ -35,8 +35,8 @@ func TestBlockSchemaRouteServesEmbeddedSchema(t *testing.T) {
 		names[index] = typ.Name
 	}
 	want := []string{"callout", "ask", "requirement", "plan_task", "check", "decision", "reading"}
-	if schema.Version != 12 || !slices.Equal(names, want) {
-		t.Fatalf("schema = version %d, types %v; want version 12 and %v", schema.Version, names, want)
+	if schema.Version != 13 || !slices.Equal(names, want) {
+		t.Fatalf("schema = version %d, types %v; want version 13 and %v", schema.Version, names, want)
 	}
 	if ciCheck, declared := schema.Types[4].Attributes.Lookup("ci_check"); !declared || ciCheck.Kind != pmdoc.BlockAttributeString {
 		t.Fatalf("check attribute ci_check = %+v (declared %v), want a string", ciCheck, declared)
@@ -44,15 +44,14 @@ func TestBlockSchemaRouteServesEmbeddedSchema(t *testing.T) {
 	if parents := schema.Types[6].Parents; !slices.Equal(parents, []string{"decision", "ask"}) {
 		t.Fatalf("reading parents = %v, want decision and ask", parents)
 	}
-	// decision and reading are read from version 12 and created from version 13: this build reads a
-	// store the slice that gives them nodes wrote, and refuses to create them before it.
+	// The version 13 raise keeps the types staged while their writer is not on main.
 	for _, typ := range schema.Types[5:] {
-		if typ.Since != 12 || typ.CreatableSince != 13 {
-			t.Fatalf("typed block %s = since %d, creatable_since %d; want it read from version 12 and created from version 13", typ.Name, typ.Since, typ.CreatableSince)
+		if typ.Since != 12 || typ.CreatableSince != 14 {
+			t.Fatalf("typed block %s = since %d, creatable_since %d; want it read from version 12 and created from 14", typ.Name, typ.Since, typ.CreatableSince)
 		}
 	}
-	if shaped, declared := schema.Types[1].Attributes.Lookup("shaped"); !declared || shaped.Since != 12 || shaped.CreatableSince != 13 {
-		t.Fatalf("ask attribute shaped = %+v (declared %v), want it read from version 12 and created from version 13", shaped, declared)
+	if shaped, declared := schema.Types[1].Attributes.Lookup("shaped"); !declared || shaped.Since != 12 || shaped.CreatableSince != 14 {
+		t.Fatalf("ask attribute shaped = %+v (declared %v), want it read from version 12 and created from 14", shaped, declared)
 	}
 	if steps, declared := schema.Types[3].Attributes.Lookup("steps"); !declared || steps.Kind != pmdoc.BlockAttributeString || steps.Since != 5 || steps.CreatableSince != 5 {
 		t.Fatalf("plan_task attribute steps = %+v (declared %v), want a string read and created from version 5", steps, declared)
@@ -76,7 +75,7 @@ func TestBlockSchemaRouteServesEmbeddedSchema(t *testing.T) {
 		t.Fatalf("plan_task attribute merges = %+v (declared %v), want an enum of true and false, read from version 11 and created from 12", merges, declared)
 	}
 	if branches, declared := schema.Types[4].Attributes.Lookup("branches"); !declared || branches.Kind != pmdoc.BlockAttributeString ||
-		branches.Since != 12 || branches.CreatableSince != 13 {
-		t.Fatalf("check attribute branches = %+v (declared %v), want a string read from version 12 and created from 13", branches, declared)
+		branches.Since != 13 || branches.CreatableSince != 14 {
+		t.Fatalf("check attribute branches = %+v (declared %v), want a string read from version 13 and created from 14", branches, declared)
 	}
 }
