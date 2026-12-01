@@ -41,7 +41,8 @@ https://github.com/cybermonklabs/legion/pull/1022#issuecomment-5658482554). Ever
 barred from any smoke rig, scratch or stand-in daemon, throwaway NATS container or tmux server,
 throwaway OMP profile or scratch plugin tree, and `scripts/smoke-delivery.sh`, and
 `~/.omp/profiles/legion` / `~/.omp/plugins` stayed the operator's own. The
-issue does **not** go back to the tester: the gap is real, it is accepted by that order, and the
+issue does **not** go back to the tester: the gap is real, the bar left no surface that could close
+it, and the
 record has to say so in a way the merge queue and the operator can act on.
 
 ## What the PR carries when the surface is withdrawn
