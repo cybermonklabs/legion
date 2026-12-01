@@ -872,7 +872,8 @@ describe("with no host", () => {
       DISPATCH_STATE_DIR: tempDir(),
     });
     expect(ran.code).toBe(2);
-    expect(ran.stdout).toBe(
+    expect(ran.stdout).toBe("");
+    expect(ran.stderr).toBe(
       "dispatch api was not called: no Dispatch is set; set DISPATCH_URL, and a credential (DISPATCH_TOKEN, DISPATCH_TOKEN_FILE, DISPATCH_BROKER_TOKEN_FILE and DISPATCH_BROKER_DPOP_KEY_FILE, or the broker's AGENT_SECRETS_URL and AGENT_SECRETS_MACHINE_IDENTITY)\n"
     );
   });
@@ -1106,8 +1107,13 @@ describe("the session's ledger", () => {
       });
       expect(ran.code).toBe(2);
       expect(server.sent).toHaveLength(0);
+      // One of the two streams holds the refusal: no Dispatch set goes to stderr alone.
       expect(ledgerOf(stateDir, session)).toEqual([
-        { at: expect.any(String), tool: "dispatch_api", error: ran.stdout.trimEnd() },
+        {
+          at: expect.any(String),
+          tool: "dispatch_api",
+          error: `${ran.stdout}${ran.stderr}`.trimEnd(),
+        },
       ]);
     }
   );

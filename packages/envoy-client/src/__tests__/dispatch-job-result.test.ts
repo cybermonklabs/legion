@@ -373,18 +373,20 @@ describe("dispatch result --project, as a CI job writes it", () => {
   test("with no DISPATCH_RESULTS_TOKEN it refuses before any request, naming agent-secrets result-grant", async () => {
     const { DISPATCH_RESULTS_TOKEN: _placeholder, ...none } = jobEnvironment();
     for (const env of [none, { ...none, DISPATCH_RESULTS_TOKEN: "" }]) {
-      const { code, stdout } = await runJob(record, env);
-      expect({ code, stdout }).toEqual({
+      const { code, stdout, stderr } = await runJob(record, env);
+      expect({ code, stdout, stderr }).toEqual({
         code: 2,
-        stdout:
+        stdout: "",
+        stderr:
           "dispatch: dispatch result --project runs under `agent-secrets result-grant -- …`, which gives it DISPATCH_RESULTS_TOKEN; this environment holds none, so nothing was sent\n",
       });
     }
     // A value that cannot be a header's is refused by its variable, and quoted nowhere.
     const spaced = await runJob(record, { ...none, DISPATCH_RESULTS_TOKEN: `${PLACEHOLDER} x` }); // fixture-secret: invalid placeholder refused before any client can hold it.
-    expect({ code: spaced.code, stdout: spaced.stdout }).toEqual({
+    expect({ code: spaced.code, stdout: spaced.stdout, stderr: spaced.stderr }).toEqual({
       code: 2,
-      stdout:
+      stdout: "",
+      stderr:
         "dispatch: DISPATCH_RESULTS_TOKEN holds white space or a control character, so it is no placeholder `agent-secrets result-grant` gives, and nothing was sent\n",
     });
     sentNothing();

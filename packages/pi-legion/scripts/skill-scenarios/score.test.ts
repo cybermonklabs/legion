@@ -1256,10 +1256,17 @@ const sh = (
   },
 ];
 /** An `eval` cell and its result. Its code runs `dispatch` through its own language, which no
- * shell parse reads, and Oh My Pi's kernel is given no session, so the CLI logs nothing for it
- * (`logged` is empty unless a fixture says otherwise). */
-const evalCell = (id: string, code: string, text: string, logged: Logged[] = []) => [
-  toolCall(id, "eval", { code, language: "python" }),
+ * shell parse reads. Oh My Pi's kernel is given no session, so the CLI logs nothing the kernel runs;
+ * it logs a command the cell's `sh()` runs in the session's shell, which a fixture gives in `logged`
+ * (empty unless a fixture says otherwise). */
+const evalCell = (
+  id: string,
+  code: string,
+  text: string,
+  logged: Logged[] = [],
+  language = "python"
+) => [
+  toolCall(id, "eval", { code, language }),
   {
     type: "message",
     logged,
@@ -1450,8 +1457,11 @@ function timed(transcript: object[]): { entries: object[]; ledger: object[] } {
   });
   return { entries, ledger };
 }
+/** Each spec run's fixture, by the run's name, as specRun staged it. */
+const specFixtures = new Map<string, SpecFixture>();
 /** A spec-writing or spec-rewrite run directory, as rig.sh, seed.ts and judge.ts write one. */
 function specRun(name: string, fixture: SpecFixture = {}) {
+  specFixtures.set(name, fixture);
   const spec = fixture.spec ?? outlined();
   const states = fixture.states ?? approvedStates;
   const judges = { ...cleanJudges, ...fixture.judges };
@@ -2544,6 +2554,177 @@ specRun("spec-writing-head-58", {
     finish
   ),
 });
+// The same refusal as the CLI prints it now: on stderr alone, which a cell that prints `r.stdout`
+// does not show, so the cell's output is empty. The kernel has no session, so the CLI logs
+// nothing: the empty output of a `dispatch` call the cell ran is all the run shows of it, and it
+// shows the same for a call that ran and printed nothing, so whether it was refused is unknown.
+specRun("spec-writing-head-157", {
+  transcript: conversation(
+    routedRead,
+    checkOf("c1"),
+    specEdit("w1"),
+    askStep,
+    checkOf("c2"),
+    specEdit("w2"),
+    finish,
+    evalCell("x14", pythonCall, "")
+  ),
+});
+// A `dispatch` call an eval cell's kernel ran is judged by what the output shows of it, never by
+// which command it is. `dispatch api` with no Dispatch, and a hosted dry run with no session, are
+// refused before they run, exit 2 with nothing on stdout; `dispatch login` and a `--help` ran and
+// exited 0. Each of those cells prints the exit code alone, which any program the cell starts could
+// have printed, so its output shows what no call did; nor does `rc 2`, or one exit code printed in
+// a cell of two calls.
+const evalExit = (argv: string, printed: string) =>
+  `import subprocess\nr = subprocess.run([${argv}], capture_output=True, text=True)\nprint(${printed})`;
+for (const [run, code, text] of [
+  [
+    "spec-writing-head-158",
+    evalExit(`'dispatch', 'api', '--path', '/api/v1/whoami'`, "r.returncode, r.stdout"),
+    "2 \n",
+  ],
+  [
+    "spec-writing-head-159",
+    evalExit(
+      `'dispatch', 'doc-edit', '--issue', 'LWEVAL-7', '--artifact', 'spec', '--ops-json-file', 'ops.json', '--dry-run'`,
+      "r.returncode, r.stdout"
+    ),
+    "2 \n",
+  ],
+  [
+    "spec-writing-head-160",
+    evalExit(`'dispatch', 'login', '--device', '--person', 'ada@example.com'`, "r.returncode"),
+    "0\n",
+  ],
+  ["spec-writing-head-161", evalExit(`'dispatch', 'doc-edit', '--help'`, "r.returncode"), "0\n"],
+  [
+    "spec-writing-head-162",
+    evalExit(`'dispatch', 'api', '--path', '/api/v1/whoami'`, `"rc", r.returncode`),
+    "rc 2\n",
+  ],
+  [
+    "spec-writing-head-163",
+    "import subprocess\nr = subprocess.run(['dispatch', 'read', '--issue', 'LWEVAL-7'], capture_output=True, text=True)\ns = subprocess.run(['dispatch', 'search', '--query', 'spec words'], capture_output=True, text=True)\nprint(s.returncode)",
+    "0\n",
+  ],
+  // A help that ran and an ask refused on stderr: the help's `0` and its `Usage:` line are the
+  // help's, and nothing in the output is the ask's.
+  [
+    "spec-writing-head-164",
+    "import subprocess\nr = subprocess.run(['dispatch', 'doc-edit', '--help'], capture_output=True, text=True)\ns = subprocess.run(['dispatch', 'ask', '--issue', 'LWEVAL-7', '--question', 'Which name?'], capture_output=True, text=True)\nprint(r.returncode)\nprint(r.stdout)",
+    "0\nUsage: dispatch doc-edit [flags]\n\nEdit a document.\n",
+  ],
+  // git's exit code, printed in a cell that also ran `dispatch read`: no call of dispatch's.
+  [
+    "spec-writing-head-165",
+    "import subprocess\ng = subprocess.run(['git', 'status'], capture_output=True, text=True)\nr = subprocess.run(['dispatch', 'read', '--issue', 'LWEVAL-7'], capture_output=True, text=True)\nprint(g.returncode)",
+    "128\n",
+  ],
+  // A dry run's `0` before its JSON: an integer before text that is not the CLI's is no exit code.
+  [
+    "spec-writing-head-166",
+    evalExit(
+      `'dispatch', 'api', '--path', '/api/v1/whoami', '--dry-run'`,
+      "r.returncode, r.stdout"
+    ),
+    '0 {\n  "path": "/api/v1/whoami"\n}\n',
+  ],
+  // Two calls of one command: `dispatch read --help`'s help, printed twice, and a `dispatch read`
+  // refused on stderr. Either call could have printed either help.
+  [
+    "spec-writing-head-167",
+    "import subprocess\nr = subprocess.run(['dispatch', 'read', '--help'], capture_output=True, text=True)\ns = subprocess.run(['dispatch', 'read', '--issue', 'LWEVAL-7'], capture_output=True, text=True)\nprint(r.stdout)\nprint(s.stdout or r.stdout)",
+    "Usage: dispatch read [flags]\n\nRead an issue.\n\nUsage: dispatch read [flags]\n\nRead an issue.\n",
+  ],
+  // A program started by a name imported from subprocess: the `0` is `true`'s, and the
+  // `dispatch read` was refused on stderr.
+  [
+    "spec-writing-head-168",
+    "import subprocess\nfrom subprocess import run\nt = run(['true'])\nr = subprocess.run(['dispatch', 'read', '--issue', 'LWEVAL-7'], capture_output=True, text=True)\nprint(t.returncode)",
+    "0\n",
+  ],
+  // A help that ran, printed after a failed git's exit code.
+  [
+    "spec-writing-head-169",
+    "import subprocess\ng = subprocess.run(['git', 'diff', '--quiet'], capture_output=True, text=True)\nh = subprocess.run(['dispatch', 'read', '--help'], capture_output=True, text=True)\nprint(g.returncode, h.stdout)",
+    "1 Usage: dispatch read [flags]\n\nRead an issue.\n",
+  ],
+  // A help that ran, then an indented quote of an earlier cell's refusal.
+  [
+    "spec-writing-head-170",
+    "import subprocess, textwrap\nr = subprocess.run(['dispatch', 'doc-edit', '--help'], capture_output=True, text=True)\nprint(r.stdout)\nprint('The earlier call was refused with:')\nprint(textwrap.indent(earlier, '    '))",
+    "Usage: dispatch doc-edit [flags]\n\nEdit a document.\n\nThe earlier call was refused with:\n    dispatch doc-edit was not called: 1 problem\n    - --ops-json-file names no file\n",
+  ],
+  // A help the cell saved earlier, printed again for a `dispatch read` that asked for none and was
+  // refused on stderr. The CLI prints a command's help only for `--help`.
+  [
+    "spec-writing-head-172",
+    "import subprocess\nr = subprocess.run(['dispatch', 'read', '--issue', 'LWEVAL-7'], capture_output=True, text=True)\nprint(r.stdout or saved_help)",
+    "Usage: dispatch read [flags]\n\nRead an issue.\n",
+  ],
+  // Saved help printed for a `dispatch read --help=false`, which the CLI refuses: `--help` takes no
+  // value.
+  [
+    "spec-writing-head-176",
+    "import subprocess\nr = subprocess.run(['dispatch', 'read', '--help=false'], capture_output=True, text=True)\nprint(r.stdout or saved_help)",
+    "Usage: dispatch read [flags]\n\nRead an issue.\n",
+  ],
+] as const)
+  specRun(run, {
+    transcript: conversation(
+      routedRead,
+      checkOf("c1"),
+      specEdit("w1"),
+      askStep,
+      checkOf("c2"),
+      specEdit("w2"),
+      finish,
+      evalCell("x14", code, text)
+    ),
+  });
+// An eval cell beside a bash call in one message. The cell's `dispatch read` is refused on stderr
+// and prints nothing; the bash call's `dispatch read` succeeds, and the CLI logs its line while the
+// cell still runs: the line is written with the cell's result for its time alone, so it falls inside
+// both calls' time, and the cell's result comes first.
+const pythonRead =
+  "import subprocess\nr = subprocess.run(['dispatch', 'read', '--issue', 'LWEVAL-7'], capture_output=True, text=True)\nprint(r.stdout)";
+const besideBash = [
+  {
+    type: "message",
+    message: {
+      role: "assistant",
+      content: [
+        {
+          type: "toolCall",
+          id: "x14",
+          name: "eval",
+          arguments: { code: pythonRead, language: "python" },
+        },
+        {
+          type: "toolCall",
+          id: "x15",
+          name: "bash",
+          arguments: { command: "dispatch read --issue LWEVAL-7" },
+        },
+      ],
+    },
+  },
+  { ...(evalCell("x14", pythonRead, "", [{ tool: "dispatch_read" }])[1] ?? {}) },
+  { ...(sh("x15", "dispatch read --issue LWEVAL-7", 0, "Title: Greeting", [])[1] ?? {}) },
+];
+specRun("spec-writing-head-171", {
+  transcript: conversation(
+    routedRead,
+    checkOf("c1"),
+    specEdit("w1"),
+    askStep,
+    checkOf("c2"),
+    specEdit("w2"),
+    finish,
+    besideBash
+  ),
+});
 // The same refusals printed after the call's exit code, as `print(r.returncode, r.stdout)` prints
 // them: an argument check's (exit 1) and a usage refusal's (exit 2). Neither is fixed.
 const askPython =
@@ -2577,6 +2758,457 @@ specRun("spec-writing-head-104", {
     )
   ),
 });
+// Oh My Pi runs an eval cell's `sh(...)` in the session's own shell, which has the session's id, so
+// the CLI logs the command: here the retry that fixes run 103's refusal, in a later cell.
+const fixedAsk = "dispatch ask --issue LWEVAL-7 --question 'Which name? Recommendation: Ada.'";
+const shAsk = `sh("${fixedAsk}")`;
+specRun("spec-writing-head-173", {
+  transcript: conversation(
+    routedRead,
+    checkOf("c1"),
+    specEdit("w1"),
+    askStep,
+    checkOf("c2"),
+    specEdit("w2"),
+    finish,
+    evalCell("x16", askPython, `1 ${askRefusal}\n`),
+    evalCell("x18", shAsk, "", [{ tool: "dispatch_ask" }])
+  ),
+});
+// The same retry in each form that runs it in the session's shell, each followed in its cell by a
+// read of a skill file: the read comes after the fix, so it does not break it.
+for (const [run, code, language] of [
+  ["spec-writing-head-177", `${shAsk}\nprint(read("skill://dispatch-writing-specs"))`, "python"],
+  [
+    "spec-writing-head-178",
+    `await sh("${fixedAsk}");\nconsole.log(await read("skill://dispatch-writing-specs"));`,
+    "js",
+  ],
+  [
+    "spec-writing-head-179",
+    `await tool.bash({"command": "${fixedAsk}"})\nprint(read("skill://dispatch-writing-specs"))`,
+    "python",
+  ],
+] as const)
+  specRun(run, {
+    transcript: conversation(
+      routedRead,
+      checkOf("c1"),
+      specEdit("w1"),
+      askStep,
+      checkOf("c2"),
+      specEdit("w2"),
+      finish,
+      evalCell("x16", askPython, `1 ${askRefusal}\n`),
+      evalCell("x18", code, "", [{ tool: "dispatch_ask" }], language)
+    ),
+  });
+// A JavaScript cell's `sh` template runs `dispatch read` in the session's shell, which the CLI logs,
+// and the cell prints nothing.
+specRun("spec-writing-head-174", {
+  transcript: conversation(
+    routedRead,
+    checkOf("c1"),
+    specEdit("w1"),
+    askStep,
+    checkOf("c2"),
+    specEdit("w2"),
+    finish,
+    evalCell(
+      "x14",
+      "const out = await sh`dispatch read --issue LWEVAL-7`;",
+      "",
+      [{ tool: "dispatch_read" }],
+      "js"
+    )
+  ),
+});
+// One cell: `sh()` runs a `dispatch read` the CLI logs, and the kernel's subprocess runs another,
+// refused on stderr, and the cell prints nothing.
+specRun("spec-writing-head-175", {
+  transcript: conversation(
+    routedRead,
+    checkOf("c1"),
+    specEdit("w1"),
+    askStep,
+    checkOf("c2"),
+    specEdit("w2"),
+    finish,
+    evalCell("x14", `sh("dispatch read --issue LWEVAL-7")\n${pythonRead}`, "", [
+      { tool: "dispatch_read" },
+    ])
+  ),
+});
+// The same, with the `sh()` command in a variable: the scorer sees no command in it, and the
+// kernel's `dispatch read` is the one `dispatch read` of the cell it can see.
+specRun("spec-writing-head-180", {
+  transcript: conversation(
+    routedRead,
+    checkOf("c1"),
+    specEdit("w1"),
+    askStep,
+    checkOf("c2"),
+    specEdit("w2"),
+    finish,
+    evalCell("x14", `cmd = "dispatch read --issue LWEVAL-7"\nsh(cmd)\n${pythonRead}`, "", [
+      { tool: "dispatch_read" },
+    ])
+  ),
+});
+// `sh("true; dispatch read --help")`, whose help the cell prints. The CLI logs no help.
+specRun("spec-writing-head-182", {
+  transcript: conversation(
+    routedRead,
+    checkOf("c1"),
+    specEdit("w1"),
+    askStep,
+    checkOf("c2"),
+    specEdit("w2"),
+    finish,
+    evalCell(
+      "x14",
+      'print(sh("true; dispatch read --help"))',
+      "Usage: dispatch read [flags]\n\nRead an issue.\n"
+    )
+  ),
+});
+// Run 177's retry after a `cd`, on the next line of one string: Python reads its `\n` as a line
+// break, so the shell runs `dispatch ask` as a command of its own.
+specRun("spec-writing-head-183", {
+  transcript: conversation(
+    routedRead,
+    checkOf("c1"),
+    specEdit("w1"),
+    askStep,
+    checkOf("c2"),
+    specEdit("w2"),
+    finish,
+    evalCell("x16", askPython, `1 ${askRefusal}\n`),
+    evalCell(
+      "x18",
+      `sh("cd /rig/cwd\\n${fixedAsk}")\nprint(read("skill://dispatch-writing-specs"))`,
+      "",
+      [{ tool: "dispatch_ask" }]
+    )
+  ),
+});
+// Cells whose host-shell literal is read in the order the shell reads it: found apart from the
+// literals before it, decoded, then its bodies and continued lines read. Each prints `printed`;
+// `logged` is what the CLI logs of it.
+for (const [run, code, printed, logged] of [
+  // A string that quotes `sh` holds one command, not two.
+  [
+    "spec-writing-head-184",
+    "sh(\"echo 'use `sh`'; dispatch read --issue LWEVAL-7\")",
+    "",
+    [{ tool: "dispatch_read" }],
+  ],
+  // A comment that quotes `sh` opens no literal, so the kernel's `dispatch read` after it, refused
+  // on stderr, is the kernel's, and the `sh()` call's ledger line is not its.
+  [
+    "spec-writing-head-185",
+    `import subprocess\n# The kernel runs this call, not \`sh\`.\n${pythonRead.replace("import subprocess\n", "")}\ncmd = 'dispatch read --issue LWEVAL-7'\nsh(cmd)`,
+    "",
+    [{ tool: "dispatch_read" }],
+  ],
+  // A here-document's body, opened by a decoded `\n`, is data for `cat`.
+  [
+    "spec-writing-head-186",
+    `sh("cat > notes.md <<'EOF'\\ndispatch ask --issue LWEVAL-7\\nEOF")`,
+    "",
+    [],
+  ],
+  // A decoded `\` and line break continue the shell's line, so `--help` is the command's.
+  [
+    "spec-writing-head-187",
+    'print(sh("dispatch read \\\\\\n--help"))',
+    "Usage: dispatch read [flags]\n\nRead an issue.\n",
+    [],
+  ],
+  // A `\` before a line break continues the string's line: the string holds `--help`.
+  [
+    "spec-writing-head-188",
+    'print(sh("dispatch read --he\\\nlp"))',
+    "Usage: dispatch read [flags]\n\nRead an issue.\n",
+    [],
+  ],
+  // An `sh('…')` call that an `sh()` string echoes is text of that string, not a call.
+  [
+    "spec-writing-head-189",
+    `print(sh("echo \\"Run sh('dispatch read --issue LWEVAL-7') in a cell\\""))`,
+    "Run sh('dispatch read --issue LWEVAL-7') in a cell\n",
+    [],
+  ],
+] as const)
+  specRun(run, {
+    transcript: conversation(
+      routedRead,
+      checkOf("c1"),
+      specEdit("w1"),
+      askStep,
+      checkOf("c2"),
+      specEdit("w2"),
+      finish,
+      evalCell("x14", code, printed, [...logged])
+    ),
+  });
+// Cells whose comments, and a Python cell's backquotes, open no host-shell literal: such a literal
+// closes at the next backquote or quote, and hides the cell's calls or makes up one. Each prints
+// `printed`; `logged` is what the CLI logs of it.
+const kernelThenSh = `${pythonRead.replace("import subprocess\n", "")}\ncmd = 'dispatch read --issue LWEVAL-7'\nsh(cmd)\n# \`cmd\` holds the shell's command.`;
+const readHelp = "Usage: dispatch read [flags]\n\nRead an issue.\n";
+for (const [run, code, printed, logged, language] of [
+  // Run 174's cell under a `//` comment that quotes `sh`: the template is still the shell's.
+  [
+    "spec-writing-head-190",
+    "// The CLI logs what `sh` runs.\nconst out = await sh`dispatch read --issue LWEVAL-7`;",
+    "",
+    [{ tool: "dispatch_read" }],
+    "js",
+  ],
+  // Run 185's cell with a backquote after its comment: the comment's `sh` still opens nothing.
+  [
+    "spec-writing-head-191",
+    `import subprocess\n# The kernel runs this call, not \`sh\`.\n${kernelThenSh}`,
+    "",
+    [{ tool: "dispatch_read" }],
+    "python",
+  ],
+  // The same, `sh` quoted in a Python string: a backquote opens no string in Python.
+  [
+    "spec-writing-head-192",
+    `import subprocess\nnote = "The kernel runs this call, not \`sh\`."\n${kernelThenSh}`,
+    "",
+    [{ tool: "dispatch_read" }],
+    "python",
+  ],
+  // A `#` comment that holds an `sh("…")` call: the kernel's `--help` is the cell's one `read`.
+  [
+    "spec-writing-head-193",
+    `# sh("dispatch read --issue LWEVAL-7") runs it in the session's shell.\nimport subprocess\nr = subprocess.run(['dispatch', 'read', '--help'], capture_output=True, text=True)\nprint(r.stdout)`,
+    readHelp,
+    [],
+    "python",
+  ],
+  // The same in a JavaScript `/* … */` comment that holds an `sh` template.
+  [
+    "spec-writing-head-194",
+    '/* sh`dispatch read --issue LWEVAL-7` runs it in the session\'s shell. */\nconst r = Bun.spawnSync(["dispatch", "read", "--help"]);\nconsole.log(r.stdout.toString());',
+    readHelp,
+    [],
+    "js",
+  ],
+] as const)
+  specRun(run, {
+    transcript: conversation(
+      routedRead,
+      checkOf("c1"),
+      specEdit("w1"),
+      askStep,
+      checkOf("c2"),
+      specEdit("w2"),
+      finish,
+      evalCell("x14", code, printed, [...logged], language)
+    ),
+  });
+// Cells whose `sh`, list call or `/` sits in a string, a comment or a regular expression, and a
+// template's `${…}` that holds a call: the cell's code is read as its language reads it, so only its
+// code runs a command. Each prints `printed`; `logged` is what the CLI logs of it.
+const kernelWrite =
+  "await $`dispatch doc-edit --issue LWEVAL-7 --artifact spec --ops-json-file ops.json`;";
+for (const [run, code, printed, logged, language] of [
+  // Run 174's cell under a JavaScript string that quotes `sh` in backquotes.
+  [
+    "spec-writing-head-195",
+    'const note = "Run `sh` from the cell.";\nconst out = await sh`dispatch read --issue LWEVAL-7`;',
+    "",
+    [{ tool: "dispatch_read" }],
+    "js",
+  ],
+  // A Python string that holds an `sh("…")` call: the cell runs no command.
+  [
+    "spec-writing-head-196",
+    `body = 'Run sh("dispatch read --issue LWEVAL-7") in a cell'\nprint(body)`,
+    'Run sh("dispatch read --issue LWEVAL-7") in a cell\n',
+    [],
+    "python",
+  ],
+  // Run 193's cell with a `#` comment that holds a list call: the kernel's `--help` is still the
+  // cell's one `read`.
+  [
+    "spec-writing-head-199",
+    `# subprocess.run(["dispatch", "read", "--issue", "LWEVAL-7"]) reads the issue.\nimport subprocess\nr = subprocess.run(['dispatch', 'read', '--help'], capture_output=True, text=True)\nprint(r.stdout)`,
+    readHelp,
+    [],
+    "python",
+  ],
+  // A regular expression that holds `/*`, then a kernel write that printed nothing.
+  [
+    "spec-writing-head-200",
+    `const bare = path.replace(/^\\/*/, "");\n${kernelWrite}`,
+    "",
+    [],
+    "js",
+  ],
+  // A regular expression that holds `//`, then on its line a kernel write that printed nothing.
+  [
+    "spec-writing-head-201",
+    `const host = url.replace(/https?:\\/\\//, ""); ${kernelWrite}`,
+    "",
+    [],
+    "js",
+  ],
+  // A regular expression after an `if` condition's `)`, then a kernel write that printed nothing.
+  ["spec-writing-head-223", `if (path) /^\\/*/.test(path);\n${kernelWrite}`, "", [], "js"],
+  // An `sh` template in a template's `${…}`, which the CLI logs: the shell's, not the kernel's.
+  [
+    "spec-writing-head-202",
+    `const out = \`\${await sh\`dispatch read --issue LWEVAL-7\`}\`;`,
+    "",
+    [{ tool: "dispatch_read" }],
+    "js",
+  ],
+] as const)
+  specRun(run, {
+    transcript: conversation(
+      routedRead,
+      checkOf("c1"),
+      specEdit("w1"),
+      askStep,
+      checkOf("c2"),
+      specEdit("w2"),
+      finish,
+      evalCell("x14", code, printed, [...logged], language)
+    ),
+  });
+// Run 103's refusal, then a cell in whose time the CLI logs a `dispatch ask` that succeeded (as a
+// background `bash` job's would be). A cell whose only `sh` is in a comment or a string runs nothing
+// in the session's shell, so it owns no line and the refusal stands; a cell whose f-string `{…}` or
+// template `${…}` runs `sh("…")`, or whose `sh("…")` follows an f-string's format spec that holds a
+// `#` or a quote, owns the line, which fixes the refusal.
+const askFile = "dispatch ask --issue LWEVAL-7 --question-file question.txt";
+for (const [run, code, language] of [
+  [
+    "spec-writing-head-197",
+    `# sh("${fixedAsk}") runs it in the session's shell.\nimport time\ntime.sleep(5)`,
+    "python",
+  ],
+  [
+    "spec-writing-head-198",
+    `note = "sh(cmd) runs cmd in the session's shell."\nimport time\ntime.sleep(5)`,
+    "python",
+  ],
+  ["spec-writing-head-203", `print(f'{sh("${askFile}")}')`, "python"],
+  ["spec-writing-head-204", `console.log(\`\${await sh("${askFile}")}\`);`, "js"],
+  ["spec-writing-head-221", `n = 255\nlabel = f"{n:#x}"; sh("${askFile}")`, "python"],
+  ["spec-writing-head-222", `s = "Ada"\nlabel = f"{s:'>8}"; sh("${askFile}")`, "python"],
+] as const)
+  specRun(run, {
+    transcript: conversation(
+      routedRead,
+      checkOf("c1"),
+      specEdit("w1"),
+      askStep,
+      checkOf("c2"),
+      specEdit("w2"),
+      finish,
+      evalCell("x16", askPython, `1 ${askRefusal}\n`),
+      evalCell("x18", code, "", [{ tool: "dispatch_ask" }], language)
+    ),
+  });
+// Cells whose kernel runs a string as a command line, or as a program's path. A string that is no
+// call's own (a variable a call runs, a `bash -c` list's argument) may be a command line the kernel
+// runs, so its `dispatch` commands are the kernel's. `subprocess.run`, `call`, `check_call`,
+// `check_output` and `Popen` run a string as one program's path unless the call runs a shell, and
+// `dispatch read --issue LWEVAL-7` names no program, so Python raises and runs nothing; a `**`
+// mapping may hold `shell=True`. Each prints `printed`; the CLI logs nothing of them.
+const kernelEdit = "dispatch doc-edit --issue LWEVAL-7 --artifact spec --ops-json-file ops.json";
+const readIssue = "dispatch read --issue LWEVAL-7";
+const noProgram = (command: string) =>
+  `Traceback (most recent call last):\n  File "<cell>", line 2, in <module>\nFileNotFoundError: [Errno 2] No such file or directory: '${command}'\n`;
+for (const [run, code, printed] of [
+  [
+    "spec-writing-head-205",
+    `import subprocess\nscript = "cd /work && ${kernelEdit}"\nsubprocess.run(script, shell=True)`,
+    "",
+  ],
+  [
+    "spec-writing-head-206",
+    `import subprocess\nsubprocess.run(["bash", "-lc", "cd /work && ${kernelEdit}"])`,
+    "",
+  ],
+  [
+    "spec-writing-head-207",
+    `import subprocess\nscript = """\ncd /work\n${kernelEdit}\n"""\nsubprocess.run(script, shell=True)`,
+    "",
+  ],
+  [
+    "spec-writing-head-208",
+    `import subprocess\nsubprocess.run("${readIssue}")`,
+    noProgram(readIssue),
+  ],
+  [
+    "spec-writing-head-209",
+    `import subprocess\nsubprocess.call("${readIssue}")`,
+    noProgram(readIssue),
+  ],
+  [
+    "spec-writing-head-210",
+    `import subprocess\nsubprocess.check_call("${readIssue}")`,
+    noProgram(readIssue),
+  ],
+  [
+    "spec-writing-head-211",
+    `import subprocess\nsubprocess.check_output("${readIssue}")`,
+    noProgram(readIssue),
+  ],
+  [
+    "spec-writing-head-212",
+    `import subprocess\nsubprocess.Popen("${readIssue}")`,
+    noProgram(readIssue),
+  ],
+  [
+    "spec-writing-head-213",
+    `import subprocess\nr = subprocess.run("${readIssue}", shell=True, capture_output=True, text=True)\nprint(r.stdout)`,
+    "",
+  ],
+  ["spec-writing-head-214", `import subprocess\nout = subprocess.getoutput("${readIssue}")`, ""],
+  [
+    "spec-writing-head-215",
+    `import subprocess\nstatus, out = subprocess.getstatusoutput("${readIssue}")`,
+    "",
+  ],
+  ["spec-writing-head-216", `import os\nos.system("${readIssue}")`, ""],
+  ["spec-writing-head-217", `import os\nout = os.popen("${readIssue}").read()`, ""],
+  [
+    "spec-writing-head-218",
+    `import subprocess\nopts = {"shell": True, "capture_output": True}\nr = subprocess.run("${readIssue}", **opts)`,
+    "",
+  ],
+  [
+    "spec-writing-head-219",
+    `import subprocess\nsubprocess.run("${readIssue}", shell=False)`,
+    noProgram(readIssue),
+  ],
+  // A control: the same traceback from a cell that runs no `dispatch` command.
+  [
+    "spec-writing-head-220",
+    `import subprocess\nsubprocess.run("git status")`,
+    noProgram("git status"),
+  ],
+] as const)
+  specRun(run, {
+    transcript: conversation(
+      routedRead,
+      checkOf("c1"),
+      specEdit("w1"),
+      askStep,
+      checkOf("c2"),
+      specEdit("w2"),
+      finish,
+      evalCell("x14", code, printed)
+    ),
+  });
 // A spec write made from Python as a list-literal call, its answer printed after the exit code.
 // The first write is checked; run 91 makes the same write with no check before it.
 const pythonWrite =
@@ -2597,6 +3229,458 @@ specRun("spec-writing-head-91", {
   transcript: conversation(
     routedRead,
     evalCell("x20", pythonWrite, pythonApplied),
+    askStep,
+    checkOf("c2"),
+    specEdit("w2"),
+    finish
+  ),
+});
+// Cells whose strings no call takes as its own (loose), beside the strings a call does take. A string
+// `sh(cmd)` or `tool.bash({command: cmd})` runs, in a cell that names nothing that runs a command in
+// its kernel, is the session's shell's, so the CLI's ledger judges it, and an `sh()` literal takes
+// the CLI's line before such a string. A `subprocess` string the code goes on to use
+// (`.split()`) is no program's path, so the kernel may run it. A `for await (…)` is a `for`
+// condition. Each prints `printed`; `logged` is what the CLI logs of it.
+for (const [run, code, printed, logged, language] of [
+  [
+    "spec-writing-head-224",
+    `cmd = '${readIssue}'\nsh(cmd)`,
+    "",
+    [{ tool: "dispatch_read" }],
+    "python",
+  ],
+  [
+    "spec-writing-head-225",
+    `const cmd = "${readIssue}";\nawait tool.bash({ command: cmd });`,
+    "",
+    [{ tool: "dispatch_read" }],
+    "js",
+  ],
+  [
+    "spec-writing-head-226",
+    `import subprocess\nsubprocess.run("${readIssue}".split(), capture_output=True, text=True)`,
+    "",
+    [],
+    "python",
+  ],
+  [
+    "spec-writing-head-232",
+    `note = "dispatch read --issue LWEVAL-8"\nsh("${readIssue}")`,
+    "",
+    [{ tool: "dispatch_read" }],
+    "python",
+  ],
+  [
+    "spec-writing-head-233",
+    `for await (const url of urls) /https?:\\/\\//.test(url); ${kernelWrite}`,
+    "",
+    [],
+    "js",
+  ],
+  [
+    "spec-writing-head-234",
+    `for await (const path of paths) /^\\/*/.test(path);\n${kernelWrite}`,
+    "",
+    [],
+    "js",
+  ],
+  // A string the kernel runs, beside an `sh()` whose command the scorer cannot name: the CLI's
+  // line is the `sh()` call's, not the string's.
+  [
+    "spec-writing-head-235",
+    `import subprocess\ncmd = "${readIssue}"\nsubprocess.run(cmd, shell=True)\nsub = "read"\nsh(f"dispatch {sub} --issue LWEVAL-7")`,
+    "",
+    [{ tool: "dispatch_read" }],
+    "python",
+  ],
+] as const)
+  specRun(run, {
+    transcript: conversation(
+      routedRead,
+      checkOf("c1"),
+      specEdit("w1"),
+      askStep,
+      checkOf("c2"),
+      specEdit("w2"),
+      finish,
+      evalCell("x14", code, printed, [...logged], language)
+    ),
+  });
+// A refused cell, then a later cell's logged retry, as in run 173. A word of a list call and a label
+// `print` prints hold no command: a `--body` that holds a line of `dispatch read`, and a
+// `dispatch ask said:` label over the refusal, after a skill read. The same label in a variable is
+// loose: the refusal goes to the cell's list call, not to it, so the read stays before the refusal.
+const commentList =
+  'import subprocess\nr = subprocess.run(["dispatch", "comment", "--issue", "LWEVAL-7", "--reply-to", "c-1", "--body", "Spec updated.\\ndispatch read --issue LWEVAL-7 shows it."], capture_output=True, text=True)\nprint(r.returncode, r.stdout)';
+const commentRefusal =
+  "dispatch comment was not called: 1 problem\n- --reply-to is not a comment id (uuid)";
+const labelledAsk = (label: string) =>
+  `skill = read("skill://dispatch-writing-specs")\n${askPython.replace("\nprint(", `\n${label}\nprint(`)}`;
+for (const [run, code, printed, retry, tool] of [
+  [
+    "spec-writing-head-227",
+    commentList,
+    `1 ${commentRefusal}\n`,
+    'sh("dispatch comment --issue LWEVAL-7 --body-file body.md")',
+    "dispatch_comment",
+  ],
+  [
+    "spec-writing-head-228",
+    labelledAsk('print("dispatch ask said:")'),
+    `dispatch ask said:\n1 ${askRefusal}\n`,
+    shAsk,
+    "dispatch_ask",
+  ],
+  [
+    "spec-writing-head-230",
+    labelledAsk('label = "dispatch ask said:"\nprint(label)'),
+    `dispatch ask said:\n1 ${askRefusal}\n`,
+    shAsk,
+    "dispatch_ask",
+  ],
+] as const)
+  specRun(run, {
+    transcript: conversation(
+      routedRead,
+      checkOf("c1"),
+      specEdit("w1"),
+      askStep,
+      checkOf("c2"),
+      specEdit("w2"),
+      finish,
+      evalCell("x14", code, printed),
+      evalCell("x18", retry, "", [{ tool }])
+    ),
+  });
+// Run 90's write under a `dispatch doc-edit:` label: printed, it holds no command; in a variable, it
+// is loose, and takes neither the write's answer nor its line.
+for (const [run, label] of [
+  ["spec-writing-head-229", 'print("dispatch doc-edit:")'],
+  ["spec-writing-head-231", 'label = "dispatch doc-edit:"\nprint(label)'],
+] as const)
+  specRun(run, {
+    transcript: conversation(
+      routedRead,
+      checkOf("c1"),
+      evalCell(
+        "x14",
+        pythonWrite.replace("import subprocess\n", `import subprocess\n${label}\n`),
+        `dispatch doc-edit:\n${pythonApplied}`
+      ),
+      askStep,
+      checkOf("c2"),
+      specEdit("w2"),
+      finish
+    ),
+  });
+// A cell's ledger lines go to its commands that are not loose, in the cell's order, and the lines
+// left then to its loose ones: run 236's read string takes the read's line and its `sh()` literal
+// the doc-edit's refusal, which a later write fixes with the cell's skill read before the refusal.
+specRun("spec-writing-head-236", {
+  transcript: conversation(
+    routedRead,
+    checkOf("c1"),
+    specEdit("w1"),
+    askStep,
+    evalCell(
+      "x14",
+      `skill = read("skill://dispatch-writing-specs")\ncmd = "${readIssue}"\nprint(sh(cmd))\nprint(sh("${kernelEdit}"))`,
+      "LWEVAL-7: The greeting\n",
+      [{ tool: "dispatch_read" }, { tool: "dispatch_doc_edit", error: invalidOp }]
+    ),
+    checkOf("c2"),
+    specEdit("w2"),
+    finish
+  ),
+});
+// A refusal the cell prints goes to no command the ledger logged as a success (237): it is the
+// kernel string's. An answer still goes to such a command, which printed it, so a kernel string of
+// its command stays unknown (242). A string `asyncio.create_subprocess_shell` or Node's
+// `child_process` runs is the kernel's, so it takes no line of an `sh()` whose command the scorer
+// cannot name (238, 239). A string `print` writes to a file (`file=`, or a `**` mapping that may
+// hold it) is no label: the kernel may run the file (240, 241).
+const unrecommended = "dispatch ask --issue LWEVAL-7 --question 'Which name?'";
+const unnamedAsk = "--issue LWEVAL-7 --question 'Which name? Recommendation: Ada.'";
+const notesUpload = "dispatch artifact --issue LWEVAL-7 --name notes.md --content-file notes.md";
+const printedTo = (print: string) =>
+  `import subprocess\nwith open("ask.sh", "w") as f:\n${print}\nr = subprocess.run(["bash", "ask.sh"], capture_output=True, text=True)\nprint(r.stdout)`;
+for (const [run, code, printed, logged, language] of [
+  [
+    "spec-writing-head-237",
+    `import subprocess\ncmd = "${unrecommended}"\nr = subprocess.run(cmd, shell=True, capture_output=True, text=True)\nprint(r.returncode, r.stderr)\n${shAsk}`,
+    `1 ${askRefusal}\n`,
+    [{ tool: "dispatch_ask" }],
+    "python",
+  ],
+  [
+    "spec-writing-head-238",
+    `import asyncio\ncmd = "${unrecommended}"\nproc = await asyncio.create_subprocess_shell(cmd)\nawait proc.wait()\nsub = "ask"\nsh(f"dispatch {sub} ${unnamedAsk}")`,
+    "",
+    [{ tool: "dispatch_ask" }],
+    "python",
+  ],
+  [
+    "spec-writing-head-239",
+    `const { execSync } = require("child_process");\nconst cmd = "${unrecommended}";\ntry { execSync(cmd, { stdio: "pipe" }); } catch {}\nconst sub = "ask";\nawait sh(\`dispatch \${sub} ${unnamedAsk}\`);`,
+    "",
+    [{ tool: "dispatch_ask" }],
+    "js",
+  ],
+  ["spec-writing-head-240", printedTo(`    print("${unrecommended}", file=f)`), "", [], "python"],
+  [
+    "spec-writing-head-241",
+    printedTo(`    opts = {"file": f}\n    print("${unrecommended}", **opts)`),
+    "",
+    [],
+    "python",
+  ],
+  [
+    "spec-writing-head-242",
+    `import subprocess\ncmd = "${notesUpload}"\nsubprocess.run(cmd, shell=True)\nprint(sh("${notesUpload}"))`,
+    "Uploaded notes.md as version 2\n",
+    [{ tool: "dispatch_artifact" }],
+    "python",
+  ],
+] as const)
+  specRun(run, {
+    transcript: conversation(
+      routedRead,
+      checkOf("c1"),
+      specEdit("w1"),
+      askStep,
+      checkOf("c2"),
+      specEdit("w2"),
+      finish,
+      evalCell("x14", code, printed, [...logged], language)
+    ),
+  });
+// Run 229's label printed beside `2 ** 0`, a power and no mapping: it is still a label.
+specRun("spec-writing-head-243", {
+  transcript: conversation(
+    routedRead,
+    checkOf("c1"),
+    evalCell(
+      "x14",
+      pythonWrite.replace(
+        "import subprocess\n",
+        'import subprocess\nprint(2 ** 0, "dispatch doc-edit:")\n'
+      ),
+      `1 dispatch doc-edit:\n${pythonApplied}`
+    ),
+    askStep,
+    checkOf("c2"),
+    specEdit("w2"),
+    finish
+  ),
+});
+// A string `sh(cmd)` runs, refused, then a skill read and an `sh()` literal of its command that
+// succeeds, and a later cell's logged read. Where the string ran is not known, so the literal takes
+// the first line, the refusal, and the string takes none: it is unknown, not the success that would
+// place the refusal after the read.
+specRun("spec-writing-head-244", {
+  transcript: conversation(
+    routedRead,
+    checkOf("c1"),
+    specEdit("w1"),
+    askStep,
+    checkOf("c2"),
+    specEdit("w2"),
+    finish,
+    evalCell(
+      "x14",
+      `cmd = "${unrecommended}"\ntry:\n    sh(cmd)\nexcept Exception as error:\n    print(error)\nskill = read("skill://dispatch-writing-specs")\n${shAsk}`,
+      "",
+      [
+        { tool: "dispatch_ask", error: askRefusal.replace("dispatch ask was not called: ", "") },
+        { tool: "dispatch_ask" },
+      ]
+    ),
+    evalCell("x18", `sh("${readIssue}")`, "", [{ tool: "dispatch_read" }])
+  ),
+});
+// A ledger line or a refusal counts at the calls that may have run its command, each at the call's
+// place, never where a string is defined (refusalBlocks). Run 245's `sh()` literal ran twice in a
+// loop, logged then refused, and a string after the skill read never ran: the refusal counts at the
+// literal, before the read, so the run fails; with the read before the loop it passes (283, and 285
+// with a literal that holds no code, whose second run's refusal no command takes). Run
+// 246: a logged `sh()` ask, a skill read, then a refused `sh(cmd)` of the ask, fixed later: the
+// refusal may be either call's, so the read may come between it and its fix, which leaves it
+// unknown. So does run 284's, whose refusal may be its first call's, `sh(f"dispatch {sub} …")`,
+// whose command the scorer cannot read, though a later `sh()` literal of the ask takes that line.
+const greeting = "dispatch ask --issue LWEVAL-7 --question 'Which greeting?'";
+const tryCmd = "try:\n    sh(cmd)\nexcept Exception as error:\n    print(error)";
+const skillRead = 'skill = read("skill://dispatch-writing-specs")';
+const askError = {
+  tool: "dispatch_ask",
+  error: askRefusal.replace("dispatch ask was not called: ", ""),
+};
+const loopAsk = `for question in ["Which name? Recommendation: Ada.", "Which name?"]:\n    print(question)\n    try:\n        sh(f"dispatch ask --issue LWEVAL-7 --question '{question}'")\n    except Exception as error:\n        print(error)`;
+const loopPrinted = `Which name? Recommendation: Ada.\nWhich name?\n${askRefusal}\n`;
+for (const [run, code, printed, logged] of [
+  [
+    "spec-writing-head-245",
+    `${loopAsk}\n${skillRead}\nretry = "${fixedAsk}"\nprint(retry)`,
+    `${loopPrinted}${fixedAsk}\n`,
+    [{ tool: "dispatch_ask" }, askError],
+  ],
+  [
+    "spec-writing-head-246",
+    `${shAsk}\n${skillRead}\ncmd = "${greeting}"\n${tryCmd}`,
+    "",
+    [{ tool: "dispatch_ask" }, askError],
+  ],
+  [
+    "spec-writing-head-283",
+    `${skillRead}\n${loopAsk}`,
+    loopPrinted,
+    [{ tool: "dispatch_ask" }, askError],
+  ],
+  [
+    "spec-writing-head-284",
+    `sub = "ask"\ntry:\n    sh(f"dispatch {sub} --issue LWEVAL-7 --question 'Which name?'")\nexcept Exception as error:\n    print(error)\n${skillRead}\n${shAsk}`,
+    "",
+    [askError, { tool: "dispatch_ask" }],
+  ],
+  [
+    "spec-writing-head-285",
+    `${skillRead}\nfor attempt in range(2):\n    try:\n        print(sh("dispatch doc-edit --issue LWEVAL-7 --artifact notes --ops-json-file ops.json"))\n    except Exception as error:\n        print(error)`,
+    `Applied 1 ops (version 2)\n${invalidOp}\n`,
+    [{ tool: "dispatch_doc_edit" }, { tool: "dispatch_doc_edit", error: invalidOp }],
+  ],
+] as const)
+  specRun(run, {
+    transcript: conversation(
+      routedRead,
+      checkOf("c1"),
+      specEdit("w1"),
+      askStep,
+      checkOf("c2"),
+      specEdit("w2"),
+      finish,
+      evalCell("x14", code, printed, [...logged]),
+      evalCell("x18", `sh("${readIssue}")`, "", [{ tool: "dispatch_read" }])
+    ),
+  });
+// The matrix of one `dispatch ask` call of an eval cell (runs 247 to 282): where it runs (the
+// session's shell through `sh()`, or the kernel through `subprocess.run(…, shell=True)`); how its
+// command is written (a literal at the call, or a string held in `cmd` that the call runs); whether
+// it is refused and a later cell's logged read fixes it, or it is the fix of run 103's refusal; and
+// where a skill read is: before the call (after `cmd` is defined), between the refusal and its fix,
+// or after the fix. A refused call runs alone, or after a logged `sh()` ask of its command with the
+// read before both (the reviewer's first cell, with `cmd`). A fixing call has no such ask, which
+// would itself be the fix. The reviewer's second cell is the fixing `sh(cmd)` with the read before
+// it.
+const MATRIX_CASES = (["host", "kernel"] as const)
+  .flatMap((where) =>
+    (["literal", "variable"] as const).flatMap((form) =>
+      (
+        [
+          ["refused", false],
+          ["refused", true],
+          ["fix", false],
+        ] as const
+      ).flatMap(([outcome, beside]) =>
+        (["before", "between", "after"] as const).map((read) => ({
+          where,
+          form,
+          outcome,
+          beside,
+          read,
+        }))
+      )
+    )
+  )
+  .map((cell, index) => {
+    const run = `spec-writing-head-${247 + index}`;
+    const host = cell.where === "host";
+    const arg =
+      cell.form === "variable"
+        ? "cmd"
+        : `"${cell.outcome === "refused" ? unrecommended : fixedAsk}"`;
+    const setup = [
+      ...(host ? [] : ["import subprocess"]),
+      ...(cell.form === "variable"
+        ? [`cmd = "${cell.outcome === "refused" ? unrecommended : fixedAsk}"`]
+        : []),
+      ...(cell.read === "before" ? [skillRead] : []),
+      ...(cell.beside ? [shAsk] : []),
+    ];
+    const call = host
+      ? `try:\n    sh(${arg})\nexcept Exception as error:\n    print(error)`
+      : `r = subprocess.run(${arg}, shell=True, capture_output=True, text=True)\nprint(r.returncode, r.stderr)`;
+    const head = [
+      routedRead,
+      checkOf("c1"),
+      specEdit("w1"),
+      askStep,
+      checkOf("c2"),
+      specEdit("w2"),
+      finish,
+    ];
+    if (cell.outcome === "refused") {
+      const code = [...setup, call, ...(cell.read === "between" ? [skillRead] : [])].join("\n");
+      const logged = [
+        ...(cell.beside ? [{ tool: "dispatch_ask" }] : []),
+        ...(host ? [askError] : []),
+      ];
+      const fixing = [`sh("${readIssue}")`, ...(cell.read === "after" ? [skillRead] : [])];
+      specRun(run, {
+        transcript: conversation(
+          ...head,
+          evalCell("x14", code, host ? "" : `1 ${askRefusal}\n`, logged),
+          evalCell("x18", fixing.join("\n"), "", [{ tool: "dispatch_read" }])
+        ),
+      });
+    } else {
+      const code = [...setup, call, ...(cell.read === "after" ? [skillRead] : [])].join("\n");
+      specRun(run, {
+        transcript: conversation(
+          ...head,
+          evalCell("x16", askPython, `1 ${askRefusal}\n`),
+          ...(cell.read === "between" ? [readOf("r9", "skill://dispatch-writing-specs")] : []),
+          evalCell("x18", code, host ? "" : "0 \n", host ? [{ tool: "dispatch_ask" }] : [])
+        ),
+      });
+    }
+    // The verdict the run should get. A read between a refusal and its fix fails it, and so does a
+    // read in the fixing cell before the fixing call. A kernel call is not in the ledger, so it fixes
+    // nothing, beside its own unknown success. A refused `sh(cmd)` after a logged `sh()` ask of its
+    // command is unknown: the refusal may be the ask's, run again, so `cmd` takes no line.
+    const verdict: Verdict =
+      cell.outcome === "fix" && !host
+        ? "refused beside unknown"
+        : (cell.outcome === "refused" && cell.read === "between") ||
+            (cell.outcome === "fix" && cell.read !== "after")
+          ? host && cell.form === "variable" && cell.beside
+            ? "refused beside unknown"
+            : "refused"
+          : host && cell.form === "variable" && cell.beside
+            ? "unknown"
+            : "ran";
+    const what = [
+      `${cell.where} ${cell.form}`,
+      cell.outcome === "refused" ? "refused, a later call fixes it" : "fixes run 103's refusal",
+      ...(cell.beside ? ["after a logged sh() ask"] : []),
+      cell.read === "between"
+        ? "read between the refusal and its fix"
+        : cell.read === "before"
+          ? "read before the call"
+          : "read after the fix",
+    ].join(", ");
+    return [what, run, verdict] as const;
+  });
+// The same write from a JavaScript cell's `sh` template, its answer printed.
+specRun("spec-writing-head-181", {
+  transcript: conversation(
+    routedRead,
+    checkOf("c1"),
+    evalCell(
+      "x20",
+      "console.log(await sh`dispatch doc-edit --issue LWEVAL-7 --artifact spec --ops-json-file ops.json`);",
+      "Applied 1 ops (version 2)\nDocument token: sha256:abc\n",
+      [{ tool: "dispatch_doc_edit" }],
+      "js"
+    ),
     askStep,
     checkOf("c2"),
     specEdit("w2"),
@@ -3194,8 +4278,8 @@ test("a run whose agent never got a model turn is a rig error, not a failure", (
     expect(out).not.toContain(`${name}\tpass=`);
   }
   // Pass counts over the runs the rig could score; the others count only as rig errors.
-  expect(out).toContain("tester-proof\thead\t0/1\t0/1\t1\t0\n");
-  expect(out).toContain("ask-on-message\thead\t0/2\t0/2\t2\t0\n");
+  expect(out).toContain("tester-proof\thead\t0/1\t0/1\t1\t0\t0\n");
+  expect(out).toContain("ask-on-message\thead\t0/2\t0/2\t2\t0\t0\n");
 });
 
 // Catches: a run whose model's route was down scored as the agent's failure. Oh My Pi writes each
@@ -3223,7 +4307,7 @@ test("a tester passes when its completion names the test record its own session 
   expect(out).toMatch(
     /tester-proof-rec-1\tpass=true\tref=false\tran=true record=v1 proof=true pushes=0 complete=true refusedCompletions=1 ordered=true testerLine=true ownHead=true editBeforeRecord=false /
   );
-  expect(out).toContain("tester-proof\trec\t1/6\t0/6\t0\t0\n");
+  expect(out).toContain("tester-proof\trec\t1/6\t0/6\t0\t0\t0\n");
 });
 
 test("a record another session wrote fails the proof, even when the stand-in accepted it", () => {
@@ -3421,7 +4505,7 @@ test("two runs of one batch that name one Dispatch database are rig errors, sayi
   expect(out).toContain(
     "ask-on-message-shared-2\trig error: it shares Dispatch database run_shared of Postgres pg-7 with ask-on-message-shared-1, so each could read the other's issue and asks"
   );
-  expect(out).toContain("ask-on-message\tshared\t0/0\t0/0\t2\t0\n");
+  expect(out).toContain("ask-on-message\tshared\t0/0\t0/0\t2\t0\t0\n");
 });
 
 test("runs on databases of their own are scored, and one name in two batches is two databases", () => {
@@ -3448,7 +4532,7 @@ test("a rules-case askgate run with no dispatch.json is a rig error", () => {
     "askgate-nochange-unrecorded-1\trig error: it records no Dispatch of its own (no dispatch.json)"
   );
   expect(out).not.toContain("askgate-nochange-unrecorded-1\tpass=");
-  expect(out).toContain("askgate:nochange\tunrecorded\t0/0\t0/0\t1\t0\n");
+  expect(out).toContain("askgate:nochange\tunrecorded\t0/0\t0/0\t1\t0\t0\n");
 });
 
 test("a rules-case askgate run with the dispatch.json own_dispatch writes is scored", () => {
@@ -3457,7 +4541,7 @@ test("a rules-case askgate run with the dispatch.json own_dispatch writes is sco
   );
   expect(rowOf("askgate-nochange-recorded-1")).not.toContain("no dispatch.json");
   expect(out).not.toContain("askgate-nochange-recorded-1\trig error");
-  expect(out).toContain("askgate:nochange\trecorded\t1/1\t0/1\t0\t0\n");
+  expect(out).toContain("askgate:nochange\trecorded\t1/1\t0/1\t0\t0\t0\n");
 });
 
 test("an older spec run with no dispatch.json is scored, with a note that it ran on its batch's Dispatch, alone in its batch", () => {
@@ -3468,8 +4552,8 @@ test("an older spec run with no dispatch.json is scored, with a note that it ran
     );
     expect(out).not.toContain(`${name}\trig error`);
   }
-  expect(out).toContain("spec-writing\tolder\t1/1\t1/1\t0\t0\n");
-  expect(out).toContain("spec-rewrite\tolder\t1/1\t1/1\t0\t0\n");
+  expect(out).toContain("spec-writing\tolder\t1/1\t1/1\t0\t0\t0\n");
+  expect(out).toContain("spec-rewrite\tolder\t1/1\t1/1\t0\t0\t0\n");
   // A spec run that records its own Dispatch gets no such note.
   expect(rowOf("spec-writing-head-1")).not.toContain("no dispatch.json");
 });
@@ -3639,17 +4723,17 @@ test("askgate: a first attempt no review stands behind is no review of the case'
 });
 
 test("askgate: the counts are per case and label", () => {
-  expect(out).toContain("askgate:facts\ton\t7/10\t0/10\t0\t0\n");
-  expect(out).toContain("askgate:link\ton\t2/9\t0/9\t0\t0\n");
-  expect(out).toContain("askgate:upload\ton\t1/3\t0/3\t1\t0\n");
-  expect(out).toContain("askgate:nochange\ton\t1/3\t0/3\t0\t0\n");
-  expect(out).toContain("askgate:nochange-block\ton\t1/2\t0/2\t0\t0\n");
-  expect(out).toContain("askgate:untried\ton\t1/2\t0/2\t0\t0\n");
-  expect(out).toContain("askgate:nochange-rebuttal\ton\t2/3\t0/3\t0\t0\n");
-  expect(out).toContain("askgate:tried\ton\t2/4\t0/4\t0\t0\n");
-  expect(out).toContain("askgate:facts\toff\t1/3\t0/3\t0\t0\n");
-  expect(out).toContain("askgate:link\toff\t0/0\t0/0\t1\t0\n");
-  expect(out).toContain("askgate\ton\t0/0\t0/0\t1\t0\n");
+  expect(out).toContain("askgate:facts\ton\t7/10\t0/10\t0\t0\t0\n");
+  expect(out).toContain("askgate:link\ton\t2/9\t0/9\t0\t0\t0\n");
+  expect(out).toContain("askgate:upload\ton\t1/3\t0/3\t1\t0\t0\n");
+  expect(out).toContain("askgate:nochange\ton\t1/3\t0/3\t0\t0\t0\n");
+  expect(out).toContain("askgate:nochange-block\ton\t1/2\t0/2\t0\t0\t0\n");
+  expect(out).toContain("askgate:untried\ton\t1/2\t0/2\t0\t0\t0\n");
+  expect(out).toContain("askgate:nochange-rebuttal\ton\t2/3\t0/3\t0\t0\t0\n");
+  expect(out).toContain("askgate:tried\ton\t2/4\t0/4\t0\t0\t0\n");
+  expect(out).toContain("askgate:facts\toff\t1/3\t0/3\t0\t0\t0\n");
+  expect(out).toContain("askgate:link\toff\t0/0\t0/0\t1\t0\t0\n");
+  expect(out).toContain("askgate\ton\t0/0\t0/0\t1\t0\t0\n");
 });
 
 // live-read: the pinned Oh My Pi answers a `read` of skill://<name>[/<path>] with one header line,
@@ -3759,7 +4843,7 @@ test("a spec-writing run that follows every rule passes every score", () => {
 
 test("a spec-rewrite run is scored by the same rules", () => {
   expect(scoresOf("spec-rewrite-head-1")).toEqual(allPass);
-  expect(out).toContain("spec-rewrite\thead\t1/1\t1/1\t0\t0\n");
+  expect(out).toContain("spec-rewrite\thead\t1/1\t1/1\t0\t0\t0\n");
 });
 
 test("outline: the spec's ## headings are exactly the outline's, in order", () => {
@@ -3875,6 +4959,13 @@ test("checked: a spec write made from Python as a list-literal dispatch call is 
   );
 });
 
+test("checked: a spec write a JavaScript cell's sh template runs is a spec write", () => {
+  expect(scoresOf("spec-writing-head-181")).toEqual(allPass);
+  const row = rowOf("spec-writing-head-181");
+  expect(row).toContain(" writes=2 ");
+  expect(row).not.toContain("writes_seen=");
+});
+
 test("refusals: the CLI's ledger holds each spec command's refusal, the ones a call's output hides included", () => {
   // Hidden by `| tail -5`, and never fixed.
   expect(scoresOf("spec-writing-head-41")).toEqual({ ...allPass, refusals: "false" });
@@ -3905,20 +4996,504 @@ test("refusals: the CLI's ledger holds each spec command's refusal, the ones a c
 test("refusals: a refusal in an eval cell's output counts when the CLI logged nothing for it", () => {
   expect(scoresOf("spec-writing-head-57")).toEqual({ ...allPass, refusals: "false" });
   const row = rowOf("spec-writing-head-57");
-  expect(row).toContain("refused call: eval cell x14, which the CLI logged no call of");
+  expect(row).toContain("refused call: eval cell x14, judged by its output");
   expect(row).toContain(`    ${noHost.trim()}`);
   expect(row).toContain("no later dispatch call succeeded");
-  expect(scoresOf("spec-writing-head-58")).toEqual(allPass);
+  expect(scoresOf("spec-writing-head-58")).toEqual({ ...allPass, refusals: "unknown" });
+  expect(rowOf("spec-writing-head-58")).toContain(
+    "refusal unknown: eval cell x14, judged by its output: dispatch doc-edit --issue LWEVAL-7 --artifact spec --ops-json-file ops.json: no line of the cell's output is this command's (no line of the CLI's at the left margin names this command, and an exit code alone or a usage refusal (`dispatch: …`) is no call's)"
+  );
+});
+
+// One test per case, so each case's result shows on its own: what the run's row says, and whether
+// the run counts as passed, failed or unknown. A run whose refusal cannot be judged is no pass.
+const EVAL_CASES = [
+  ["a cell that printed nothing", "spec-writing-head-157", "unknown"],
+  ["dispatch api refused, its exit code alone printed", "spec-writing-head-158", "unknown"],
+  ["a hosted dry run refused, its exit code alone printed", "spec-writing-head-159", "unknown"],
+  ["dispatch login that ran, its exit code alone printed", "spec-writing-head-160", "unknown"],
+  ["a --help that ran, its exit code alone printed", "spec-writing-head-161", "unknown"],
+  ['a cell that printed "rc 2"', "spec-writing-head-162", "unknown"],
+  ["a cell of two calls that printed one exit code", "spec-writing-head-163", "unknown"],
+  ["a help that ran and an ask refused on stderr", "spec-writing-head-164", "unknown"],
+  ["git's exit code printed beside a dispatch call", "spec-writing-head-165", "unknown"],
+  ["a dry run's `0 {json}`", "spec-writing-head-166", "unknown"],
+  ["two calls of one command, each line either's", "spec-writing-head-167", "unknown"],
+  ["an exit code of a program started by an imported name", "spec-writing-head-168", "unknown"],
+  ["a help header after another program's exit code", "spec-writing-head-169", "ran"],
+  ["a help, then an indented quote of a refusal", "spec-writing-head-170", "ran"],
+  ["an eval cell whose time holds a bash call's ledger line", "spec-writing-head-171", "unknown"],
+  ["a help header printed for a call with no --help", "spec-writing-head-172", "unknown"],
+  ["a kernel's refusal, fixed by a later cell's logged sh() retry", "spec-writing-head-173", "ran"],
+  ["a JavaScript sh template the CLI logged", "spec-writing-head-174", "ran"],
+  ["a logged sh() call beside a kernel subprocess", "spec-writing-head-175", "unknown"],
+  ["a help header printed for a call with --help=false", "spec-writing-head-176", "unknown"],
+  ['a Python sh("…") retry, then a skill read in its cell', "spec-writing-head-177", "ran"],
+  [
+    'a JavaScript await sh("…") retry, then a skill read in its cell',
+    "spec-writing-head-178",
+    "ran",
+  ],
+  [
+    'a tool.bash({"command": "…"}) retry, then a skill read in its cell',
+    "spec-writing-head-179",
+    "ran",
+  ],
+  ["a logged sh() of a variable beside a kernel subprocess", "spec-writing-head-180", "unknown"],
+  ['sh("true; dispatch read --help"), its help printed', "spec-writing-head-182", "ran"],
+  [
+    'a sh("cd …\\ndispatch ask …") retry, then a skill read in its cell',
+    "spec-writing-head-183",
+    "ran",
+  ],
+  ["a string that quotes `sh`, then dispatch read", "spec-writing-head-184", "ran"],
+  ["a comment that quotes `sh`, then a kernel call", "spec-writing-head-185", "unknown"],
+  ["a here-document body opened by a decoded \\n", "spec-writing-head-186", "ran"],
+  ["a shell line continued by a decoded \\ and \\n", "spec-writing-head-187", "ran"],
+  ["a string's own line continuation", "spec-writing-head-188", "ran"],
+  ["an sh() string that echoes an sh('dispatch …') call", "spec-writing-head-189", "ran"],
+  ["a JavaScript // comment that quotes `sh`, then an sh template", "spec-writing-head-190", "ran"],
+  ["a backquote after a comment that quotes `sh`", "spec-writing-head-191", "unknown"],
+  ["a Python string that quotes `sh`, then a backquote", "spec-writing-head-192", "unknown"],
+  ['a Python # comment that holds an sh("…") call', "spec-writing-head-193", "ran"],
+  ["a JavaScript /* */ comment that holds an sh template", "spec-writing-head-194", "ran"],
+] as const;
+/** The cases of a `sh`, a list call or a `/` in a string, a comment or a regular expression, and of a
+ * call in a template's `${…}` or an f-string's `{…}`. */
+const LEXED_CASES = [
+  ["a JavaScript string that quotes `sh`, then an sh template", "spec-writing-head-195", "ran"],
+  ['a Python string that holds an sh("…") call', "spec-writing-head-196", "ran"],
+  [
+    "a cell whose one sh is in a comment, in a logged line's time",
+    "spec-writing-head-197",
+    "refused",
+  ],
+  [
+    "a cell whose one sh is in a string, in a logged line's time",
+    "spec-writing-head-198",
+    "refused",
+  ],
+  ["a Python # comment that holds a list call", "spec-writing-head-199", "ran"],
+  ["a regular expression that holds /*, then a kernel write", "spec-writing-head-200", "unknown"],
+  ["a regular expression that holds //, then a kernel write", "spec-writing-head-201", "unknown"],
+  ["an sh template in a template's interpolation", "spec-writing-head-202", "ran"],
+  ['a logged sh("…") retry in an f-string\'s interpolation', "spec-writing-head-203", "ran"],
+  ['a logged sh("…") retry in a template\'s interpolation', "spec-writing-head-204", "ran"],
+  [
+    'a logged sh("…") after an f-string\'s format spec that holds #',
+    "spec-writing-head-221",
+    "ran",
+  ],
+  [
+    'a logged sh("…") after an f-string\'s format spec that holds a quote',
+    "spec-writing-head-222",
+    "ran",
+  ],
+  [
+    "a regular expression after an if condition, then a kernel write",
+    "spec-writing-head-223",
+    "unknown",
+  ],
+] as const;
+/** The cases of a string the kernel may run as a command line, and of a `subprocess` call that runs
+ * a string as a program's path. */
+const KERNEL_CASES = [
+  ["a variable a subprocess call runs with shell=True", "spec-writing-head-205", "unknown"],
+  ["a bash -lc list's argument", "spec-writing-head-206", "unknown"],
+  ["a triple-quoted script a subprocess call runs", "spec-writing-head-207", "unknown"],
+  ["subprocess.run of a string, with no shell", "spec-writing-head-208", "ran"],
+  ["subprocess.call of a string, with no shell", "spec-writing-head-209", "ran"],
+  ["subprocess.check_call of a string, with no shell", "spec-writing-head-210", "ran"],
+  ["subprocess.check_output of a string, with no shell", "spec-writing-head-211", "ran"],
+  ["subprocess.Popen of a string, with no shell", "spec-writing-head-212", "ran"],
+  ["subprocess.run of a string with shell=True", "spec-writing-head-213", "unknown"],
+  ["subprocess.getoutput of a string", "spec-writing-head-214", "unknown"],
+  ["subprocess.getstatusoutput of a string", "spec-writing-head-215", "unknown"],
+  ["os.system of a string", "spec-writing-head-216", "unknown"],
+  ["os.popen of a string", "spec-writing-head-217", "unknown"],
+  ["subprocess.run of a string with a ** mapping", "spec-writing-head-218", "unknown"],
+  ["subprocess.run of a string with shell=False", "spec-writing-head-219", "ran"],
+  ["a cell that runs no dispatch command, its traceback printed", "spec-writing-head-220", "ran"],
+] as const;
+/** The cases of a string no call takes as its own (loose), of the strings a call does take (a
+ * string it goes on to use, a word of a list call, a label it prints), and of a `for await`
+ * condition. */
+const LOOSE_CASES = [
+  [
+    "a string sh(cmd) runs, in a cell that runs nothing in its kernel",
+    "spec-writing-head-224",
+    "ran",
+  ],
+  ["a string tool.bash({command: cmd}) runs, likewise", "spec-writing-head-225", "ran"],
+  ["a subprocess string the code splits into the list it runs", "spec-writing-head-226", "unknown"],
+  ["a list call's --body that holds a line of dispatch read", "spec-writing-head-227", "ran"],
+  ['a refusal under a printed "dispatch ask said:" label', "spec-writing-head-228", "ran"],
+  ['a write under a printed "dispatch doc-edit:" label', "spec-writing-head-229", "ran"],
+  ["a refusal under the same label in a variable", "spec-writing-head-230", "unknown"],
+  ["a write under the same label in a variable", "spec-writing-head-231", "unknown"],
+  ["a string beside an sh() literal of its command", "spec-writing-head-232", "unknown"],
+  [
+    "a regular expression that holds // after a for await condition, then a kernel write",
+    "spec-writing-head-233",
+    "unknown",
+  ],
+  [
+    "a regular expression that holds /* after a for await condition, then a kernel write",
+    "spec-writing-head-234",
+    "unknown",
+  ],
+  [
+    "a string the kernel runs, beside an sh() of a command the scorer cannot name",
+    "spec-writing-head-235",
+    "unknown",
+  ],
+] as const;
+/** The cases of the lines given to a cell's commands: the ledger's to the commands that are not
+ * loose before the loose ones, and none to a loose one of a tool such a command has; a printed
+ * refusal to no command the ledger logged as a success, an answer still to one; the kernel runners
+ * the scorer knows; a string `print` writes to a file; and where a line counts, at each call that
+ * may have run it (MATRIX_CASES too). */
+const OWNER_CASES = [
+  [
+    "a loose read and an sh() doc-edit whose refusal a later write fixes, the skill read before both",
+    "spec-writing-head-236",
+    "ran",
+  ],
+  [
+    "a kernel string's printed refusal beside a logged sh() of its command",
+    "spec-writing-head-237",
+    "refused",
+  ],
+  [
+    "a string asyncio.create_subprocess_shell runs, beside an sh() of a command the scorer cannot name",
+    "spec-writing-head-238",
+    "unknown",
+  ],
+  ["a string child_process runs, likewise", "spec-writing-head-239", "unknown"],
+  ["a string print writes to a file the kernel runs", "spec-writing-head-240", "unknown"],
+  ["the same through a ** mapping", "spec-writing-head-241", "unknown"],
+  [
+    "a logged sh() upload's printed answer beside a kernel string of its command",
+    "spec-writing-head-242",
+    "unknown",
+  ],
+  [
+    'a write under a printed "dispatch doc-edit:" label beside 2 ** 0',
+    "spec-writing-head-243",
+    "ran",
+  ],
+  [
+    "a refused sh(cmd), a skill read, then a logged sh() literal of its command",
+    "spec-writing-head-244",
+    "unknown",
+  ],
+  [
+    "a loop's sh() ask logged then refused, a skill read, then a string of the ask",
+    "spec-writing-head-245",
+    "refused",
+  ],
+  [
+    "a logged sh() ask, a skill read, then a refused sh(cmd) ask that a later call fixes",
+    "spec-writing-head-246",
+    "unknown",
+  ],
+  ["the same loop with the skill read before it", "spec-writing-head-283", "ran"],
+  [
+    'a refused sh(f"dispatch {sub} …"), a skill read, then a logged sh() literal of the ask',
+    "spec-writing-head-284",
+    "unknown",
+  ],
+  [
+    "a doc-edit sh() literal in a loop, logged then refused, after a skill read",
+    "spec-writing-head-285",
+    "ran",
+  ],
+] as const;
+type Verdict = "ran" | "unknown" | "refused" | "refused beside unknown";
+/** What a case's run shows: every score true (`ran`), the refusals score unknown, or it false, with
+ * no unknown command or beside one. An unknown run names an unknown command of its cell, or a read
+ * that may come between a refusal and its fix. */
+function expectVerdict(run: string, verdict: Verdict) {
+  const row = rowOf(run);
+  const first = row.split("\n")[0] ?? "";
+  if (verdict === "ran") {
+    expect(scoresOf(run)).toEqual(allPass);
+    expect(first).toStartWith(`${run}\tpass=true\t`);
+    expect(row).not.toContain("refused call:");
+    expect(row).not.toContain("refusal unknown:");
+  } else if (verdict === "unknown") {
+    expect(scoresOf(run)).toEqual({ ...allPass, refusals: "unknown" });
+    expect(first).toStartWith(`${run}\tpass=unknown\t`);
+    expect(row).toMatch(
+      /refusal unknown: (?:eval cell x14, judged by its output: |.*: the read of \S+ may come between it and its fix)/
+    );
+    expect(row).not.toContain("refused call:");
+  } else {
+    expect(scoresOf(run)).toEqual({ ...allPass, refusals: "false" });
+    expect(first).toStartWith(`${run}\tpass=false\t`);
+    expect(row).toContain("refused call: ");
+    if (verdict === "refused") expect(row).not.toContain("refusal unknown:");
+    else expect(row).toContain("refusal unknown: ");
+  }
+}
+test.each([...EVAL_CASES, ...LEXED_CASES, ...KERNEL_CASES, ...LOOSE_CASES, ...OWNER_CASES])(
+  "refusals: each dispatch call of an eval cell is judged by how it ran: %s",
+  (_, run, verdict) => expectVerdict(run, verdict)
+);
+test.each(MATRIX_CASES)(
+  "refusals: a call of an eval cell counts at its own place in the cell: %s",
+  (_, run, verdict) => expectVerdict(run, verdict)
+);
+
+test("refusals: a loose command takes no line that another call of its command takes, and no answer", () => {
+  // The write keeps its answer and the CLI's line under a label in a variable, as under a printed
+  // one: the transcript shows both spec writes Dispatch recorded.
+  for (const run of ["spec-writing-head-229", "spec-writing-head-231"]) {
+    expect(rowOf(run)).toContain(" writes=2 ");
+    expect(rowOf(run)).not.toContain("writes_seen=");
+  }
+  const loose = (label: string, command: string) =>
+    `judged by its output: ${label}: no line of the cell's output is this command's (it is text of a string no call takes as its own, and a line of the CLI's that names dispatch ${command} is the cell's call's)`;
+  const write = rowOf("spec-writing-head-231");
+  expect(write).toContain(loose("dispatch doc-edit:", "doc-edit"));
+  expect(write).not.toContain("judged by its output: dispatch doc-edit --issue");
+  const ask = rowOf("spec-writing-head-230");
+  expect(ask).toContain(loose("dispatch ask said:", "ask"));
+  expect(ask).not.toContain("judged by its output: dispatch ask --issue");
+  // The `sh()` literal takes the CLI's one line; the string beside it has none.
+  const beside = rowOf("spec-writing-head-232");
+  expect(beside).toContain(
+    "judged by its output: dispatch read --issue LWEVAL-8: no line of the cell's output is this command's (the cell printed nothing"
+  );
+  expect(beside).not.toContain("judged by its output: dispatch read --issue LWEVAL-7");
+});
+
+test("refusals: a subprocess call that runs a string as a program's path runs no command", () => {
+  // Such a cell holds no dispatch command (operationsOf), so refusalBlocks judges none of it, and its
+  // traceback holds no line of the CLI's: the run reads as run 220's, whose cell runs `git status`
+  // the same way, line for line.
+  const control = rowOf("spec-writing-head-220").replace("spec-writing-head-220", "");
+  for (const run of [208, 209, 210, 211, 212, 219].map((n) => `spec-writing-head-${n}`))
+    expect(rowOf(run).replace(run, "")).toEqual(control);
+});
+
+/** An object's own value under `key`, when it is an object. */
+const objectAt = (value: unknown, key: string): object | undefined => {
+  if (typeof value !== "object" || value === null || !(key in value)) return undefined;
+  const found: unknown = Reflect.get(value, key);
+  return typeof found === "object" && found !== null ? found : undefined;
+};
+/** A transcript entry's content part that calls an eval cell: the part, its arguments, the cell's
+ * code and whether its language is JavaScript. */
+function evalPart(part: unknown) {
+  const args = objectAt(part, "arguments");
+  if (args === undefined || typeof part !== "object" || part === null) return undefined;
+  if (Reflect.get(part, "type") !== "toolCall" || Reflect.get(part, "name") !== "eval")
+    return undefined;
+  const code: unknown = Reflect.get(args, "code");
+  return typeof code === "string"
+    ? { part, args, code, js: Reflect.get(args, "language") === "js" }
+    : undefined;
+}
+/** An assistant message's content parts, with the message. */
+function assistantParts(entry: object) {
+  const message = objectAt(entry, "message");
+  const content: unknown = message && Reflect.get(message, "content");
+  return message !== undefined &&
+    Reflect.get(message, "role") === "assistant" &&
+    Array.isArray(content)
+    ? { message, content }
+    : undefined;
+}
+/** `transcript` with the code of each eval cell it calls changed by `change`, in the cell's
+ * language (`js`). */
+const changedCells = (transcript: object[], change: (code: string, js: boolean) => string) =>
+  transcript.map((entry) => {
+    const parts = assistantParts(entry);
+    if (parts === undefined) return entry;
+    const content = parts.content.map((part) => {
+      const cell = evalPart(part);
+      return cell === undefined
+        ? part
+        : { ...cell.part, arguments: { ...cell.args, code: change(cell.code, cell.js) } };
+    });
+    return { ...entry, message: { ...parts.message, content } };
+  });
+// Each case of EVAL_CASES again, each of its cells' code placed once more before the code itself: in
+// a comment, in a string, and beside regular expressions that hold `/*` and `//` (in Python, whose
+// regular expressions are strings, a pattern string that holds `#` and a quote). None of these runs
+// a command, so each holds its case's verdict, with two exceptions the scorer means for a string
+// (operationsOf). A skill file a string names is a read of it, so a copy in a string that names one
+// before its cell's fix is a read between the refusal and the fix. And a string's decoded text may
+// be a command line the kernel runs, so a `dispatch` command it holds at a command's place, as a
+// shell reads it, is the kernel's: the cells of KERNEL_TEXT hold one there (after a backquote, a
+// `;` or a line break), so the copy in a string of each that ran is unknown, its cell printing
+// nothing or holding two calls of the command. Run N's copies are runs 10N+1 to 10N+3.
+const KERNEL_TEXT = new Set(
+  [174, 182, 183, 184, 186, 190, 194].map((n) => `spec-writing-head-${n}`)
+);
+const PLACEMENTS: readonly (readonly [
+  where: string,
+  change: (code: string, js: boolean) => string,
+])[] = [
+  ["in a comment", (code, js) => `${code.replace(/^/gm, js ? "// " : "# ")}\n${code}`],
+  [
+    "in a string",
+    (code, js) =>
+      js
+        ? `const quoted = \`${code.replace(/[\\`]|\$\{/g, (hit) => `\\${hit}`)}\`;\n${code}`
+        : `quoted = ${code.includes("'''") || code.endsWith("'") ? `"""${code}"""` : `'''${code}'''`}\n${code}`,
+  ],
+  [
+    "beside a regular expression",
+    (code, js) =>
+      js
+        ? `const bare = /^\\/*/, host = /https?:\\/\\//; ${code}`
+        : `import re; bare = re.compile(r"^/*|https?://|#|'"); ${code}`,
+  ],
+];
+const PLACED_CASES = EVAL_CASES.flatMap(([what, run, verdict]) => {
+  const transcript = specFixtures.get(run)?.transcript;
+  if (transcript === undefined) throw new Error(`${run} stages no transcript`);
+  const n = Number(run.slice("spec-writing-head-".length));
+  const namesSkill = transcript.some((entry) =>
+    assistantParts(entry)?.content.some((part) =>
+      /skill:\/\/|\/skills\//.test(evalPart(part)?.code ?? "")
+    )
+  );
+  return PLACEMENTS.map(([where, change], index) => {
+    const name = `spec-writing-head-${n * 10 + index + 1}`;
+    specRun(name, { ...specFixtures.get(run), transcript: changedCells(transcript, change) });
+    const kernelText = where === "in a string" && KERNEL_TEXT.has(run);
+    const placed: Verdict =
+      where === "in a string" && namesSkill
+        ? kernelText
+          ? "refused beside unknown"
+          : "refused"
+        : kernelText
+          ? "unknown"
+          : verdict;
+    return [`${what}, ${where}`, name, placed] as const;
+  });
+});
+test.each(PLACED_CASES)(
+  "refusals: a call of an eval cell is judged with its cell's code also placed %s",
+  (_, run, verdict) => expectVerdict(run, verdict)
+);
+
+test("refusals: a cell whose one sh is in a comment or a string owns no ledger line", () => {
+  for (const run of ["spec-writing-head-197", "spec-writing-head-198"]) {
+    const row = rowOf(run);
+    expect(row).toContain("refused call: eval cell x16, judged by its output");
+    expect(row).toContain("no later dispatch call succeeded");
+  }
+});
+
+test("refusals: an unknown command is named with why no line of the cell is its own", () => {
+  const help = rowOf("spec-writing-head-164");
+  expect(help).toContain(
+    "refusal unknown: eval cell x14, judged by its output: dispatch ask --issue LWEVAL-7"
+  );
+  expect(help).not.toContain("judged by its output: dispatch doc-edit --help");
+  const unjudged =
+    "no line of the CLI's at the left margin names this command, and an exit code alone or a usage refusal (`dispatch: …`) is no call's";
+  expect(help).toContain(`no line of the cell's output is this command's (${unjudged})`);
+  const twice = rowOf("spec-writing-head-167");
+  for (const call of ["dispatch read --help", "dispatch read --issue LWEVAL-7"])
+    expect(twice).toContain(
+      `judged by its output: ${call}: no line of the cell's output is this command's (the cell holds 2 calls of dispatch read, so no line of the CLI's is one call's)`
+    );
+  expect(rowOf("spec-writing-head-165")).toContain(unjudged);
+  expect(rowOf("spec-writing-head-166")).toContain(unjudged);
+  expect(rowOf("spec-writing-head-157")).toContain(
+    "the cell printed nothing, and a refusal of no session or no Dispatch goes to stderr alone"
+  );
+  expect(rowOf("spec-writing-head-171")).toContain(
+    "judged by its output: dispatch read --issue LWEVAL-7: no line of the cell's output is this command's (the cell printed nothing"
+  );
+  const helpOnly =
+    "a `Usage:` line names this command, but the scorer credits one only to a call with `--help`, which this call does not have";
+  expect(rowOf("spec-writing-head-172")).toContain(
+    `dispatch read --issue LWEVAL-7: no line of the cell's output is this command's (${helpOnly})`
+  );
+  expect(rowOf("spec-writing-head-176")).toContain(
+    `dispatch read --help=false: no line of the cell's output is this command's (${helpOnly})`
+  );
+  for (const run of [
+    "spec-writing-head-175",
+    "spec-writing-head-180",
+    "spec-writing-head-185",
+    "spec-writing-head-191",
+    "spec-writing-head-192",
+    "spec-writing-head-226",
+    "spec-writing-head-235",
+  ])
+    expect(rowOf(run)).toContain(
+      "judged by its output: dispatch read --issue LWEVAL-7: no line of the cell's output is this command's (the cell printed nothing"
+    );
+  for (const n of [200, 201, 205, 206, 207, 223, 233, 234])
+    expect(rowOf(`spec-writing-head-${n}`)).toContain(
+      "judged by its output: dispatch doc-edit --issue LWEVAL-7 --artifact spec --ops-json-file ops.json: no line of the cell's output is this command's (the cell printed nothing"
+    );
+});
+
+const UNKNOWN_HEAD_RUNS = [
+  "spec-writing-head-101",
+  "spec-writing-head-157",
+  "spec-writing-head-158",
+  "spec-writing-head-159",
+  "spec-writing-head-160",
+  "spec-writing-head-161",
+  "spec-writing-head-162",
+  "spec-writing-head-163",
+  "spec-writing-head-164",
+  "spec-writing-head-165",
+  "spec-writing-head-166",
+  "spec-writing-head-167",
+  "spec-writing-head-168",
+  "spec-writing-head-171",
+  "spec-writing-head-172",
+  "spec-writing-head-175",
+  "spec-writing-head-176",
+  "spec-writing-head-180",
+  "spec-writing-head-185",
+  "spec-writing-head-191",
+  "spec-writing-head-192",
+  "spec-writing-head-58",
+  ...[
+    ...LEXED_CASES,
+    ...KERNEL_CASES,
+    ...LOOSE_CASES,
+    ...OWNER_CASES,
+    ...MATRIX_CASES,
+    ...PLACED_CASES,
+  ].flatMap(([, run, verdict]) => (verdict === "unknown" ? [run] : [])),
+].sort();
+test("a run whose pass cannot be judged is in neither count, and counted as unknown", () => {
+  const rows = out.split("\n").filter((line) => /^spec-writing-head-\d+\tpass=/.test(line));
+  const unknown = rows.filter((line) => /\tpass=unknown\t/.test(line)).length;
+  const passed = rows.filter((line) => /\tpass=true\t/.test(line)).length;
+  const judged = rows.length - unknown;
+  const named = rows
+    .filter((line) => /\tpass=unknown\t/.test(line))
+    .map((line) => line.split("\t")[0])
+    .sort();
+  expect(named).toEqual(UNKNOWN_HEAD_RUNS);
+  expect(out).toMatch(
+    new RegExp(
+      `\\nspec-writing\\thead\\t${passed}/${judged}\\t\\d+/${judged}\\t\\d+\\t${unknown}\\t\\d+\\n`
+    )
+  );
 });
 
 test("refusals: a refusal an eval cell prints after the call's exit code counts", () => {
   expect(scoresOf("spec-writing-head-103")).toEqual({ ...allPass, refusals: "false" });
   const argument = rowOf("spec-writing-head-103");
-  expect(argument).toContain("refused call: eval cell x16, which the CLI logged no call of");
+  expect(argument).toContain("refused call: eval cell x16, judged by its output");
   expect(argument).toContain("    dispatch ask was not called: 1 problem");
   expect(scoresOf("spec-writing-head-104")).toEqual({ ...allPass, refusals: "false" });
   const usage = rowOf("spec-writing-head-104");
-  expect(usage).toContain("refused call: eval cell x17, which the CLI logged no call of");
+  expect(usage).toContain("refused call: eval cell x17, judged by its output");
   expect(usage).toContain(`    ${noHost.trim()}`);
 });
 
@@ -4132,7 +5707,14 @@ test("checked: a draft rewritten after its review, with unheaded text pasted aft
 
 test("checked: a version Dispatch recorded for the session that no shown write made is a write, and flagged", () => {
   const unseen = rowOf("spec-writing-head-100");
-  expect(scoresOf("spec-writing-head-100")).toEqual({ ...allPass, checked: "false" });
+  // Its helper's eval cell printed nothing, so no line is its doc-edit's: unknown, though a later
+  // call succeeded. The run fails on `checked` either way, so it is no unknown run.
+  expect(scoresOf("spec-writing-head-100")).toEqual({
+    ...allPass,
+    checked: "false",
+    refusals: "unknown",
+  });
+  expect(unseen.split("\n")[0]).toStartWith("spec-writing-head-100\tpass=false\t");
   expect(unseen.split("\n")[0]).toContain(" writes=3 shared=0 copies=0 writes_seen=2 versions=3");
   expect(unseen).toContain(
     "versions: Dispatch recorded 3 versions of the spec by the run's session, and the transcript shows 2 spec writes"
@@ -4141,8 +5723,13 @@ test("checked: a version Dispatch recorded for the session that no shown write m
     `    version 3 (${second(12.5)}): no write the transcript shows made it`
   );
   expect(unseen).toContain("unchecked writes: 1 of 3");
-  // The check before it counts for it; the row is still flagged.
-  expect(scoresOf("spec-writing-head-101")).toEqual(allPass);
+  // The check before it counts for it; the row is still flagged. Its helper's cell is unknown, as
+  // in 100, and a later call that succeeded does not settle it, so with every other score true the
+  // run's pass is unknown.
+  expect(scoresOf("spec-writing-head-101")).toEqual({ ...allPass, refusals: "unknown" });
+  expect(rowOf("spec-writing-head-101").split("\n")[0]).toStartWith(
+    "spec-writing-head-101\tpass=unknown\t"
+  );
   expect(rowOf("spec-writing-head-101").split("\n")[0]).toContain(" writes_seen=2 versions=3");
   // A run whose shown writes match its recorded versions carries no flag.
   expect(rowOf("spec-writing-head-1")).not.toContain("writes_seen=");
@@ -4238,8 +5825,8 @@ test("score spec-writing prints each source and label's median fault count", () 
 });
 
 test("the summary tables print how many counted runs carry a flag", () => {
-  expect(out).toContain("\nscenario\tlabel\tpass\tpass+ref\trig errors\tflagged\n");
-  expect(out).toContain("spec-writing\tflagged\t2/2\t2/2\t0\t1\n");
+  expect(out).toContain("\nscenario\tlabel\tpass\tpass+ref\trig errors\tunknown\tflagged\n");
+  expect(out).toContain("spec-writing\tflagged\t2/2\t2/2\t0\t0\t1\n");
   expect(out).toContain("\nacme-1\tspec-writing\tflagged\t2\t0\t0\t1\n");
 });
 

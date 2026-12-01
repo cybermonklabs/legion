@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A `dispatch` call refused because the process has no session or no Dispatch (DISPATCH_HOST or
+  the session id unset, no envoy.json, Dispatch turned off or unusable, `dispatch api` with no
+  Dispatch set, a CI job's `dispatch result --project` with no DISPATCH_URL or token) prints the
+  refusal on stderr and leaves stdout empty, still exiting 2. Before, it printed on stdout, where a
+  script that read stdout without the exit status, such as one run from a systemd unit, took the
+  refusal for the command's answer. The DISPATCH_HOST refusal now also names where a session's
+  value comes from, and what to set to run dispatch outside a session's shell.
+time: 2026-11-29T08:46:55.123272437Z
+custom:
+    Issue: pr6257

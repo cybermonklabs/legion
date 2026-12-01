@@ -1844,8 +1844,9 @@ environment alone and no envoy.json (`unhostedDispatch`): `DISPATCH_URL`, and `D
 Its trade names the session `DISPATCH_SESSION_ID` holds, else `AGENT_SECRETS_SESSION`'s, else no
 session, which the fixed session of the job's broker entry answers; with none, the broker refuses
 the trade and the command exits 1 naming the refusal. With no Dispatch or no credential set it
-exits 2, naming those variables. It keeps no session's state there, since no session runs it:
-only a refusal made before a credential is resolved, a usage error or AskGate's refusal of a
+exits 2, naming those variables on stderr alone. It keeps no session's state there, since no
+session runs it: only a refusal made before a credential is resolved, a usage error or AskGate's
+refusal of a
 write, goes to the ledger of the session the environment names, if any, and a failure of the
 credential, the broker's refusal of the trade among them, or of the request records nothing. For
 a write, the AskGate record of every session the environment names
@@ -1894,7 +1895,12 @@ nothing configuring it or a file turning it off, and `dispatch: dispatch config:
 could not be read or used, each exiting 2. `DISPATCH_HOST` unset with
 `CLAUDE_CODE_CHILD_SESSION=1` is host `claude`. stdout carries what
 the model reads: the result, one `- picture: <path>` line per image (written under the session
-directory), the follow notice the first time a call follows an ask, and every refusal. It exits 0
+directory), the follow notice the first time a call follows an ask, and every refusal but one of a
+session or a Dispatch the process lacks. That one (a host or session id unset, Dispatch off or its
+envoy.json unusable, `dispatch api` with no Dispatch set, a CI job's `dispatch result --project`
+with no `DISPATCH_URL`) goes to stderr alone and leaves stdout empty, since the process is often
+no session's shell, such as a systemd unit or a cron job, and a script that reads stdout without
+the exit status would read the refusal as an answer. It exits 0
 on success. It exits 1 when Dispatch or AskGate refused the call, Dispatch failed, the command could
 not reach Dispatch, its trade for a token at the secrets broker failed, or Dispatch kept no answer
 for a call that writes nothing. It exits 2 on a usage error or on a session or configuration it

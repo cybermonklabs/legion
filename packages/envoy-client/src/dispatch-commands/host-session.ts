@@ -69,7 +69,7 @@ function hostSession(
     return {
       problem:
         hostName === undefined
-          ? "dispatch: DISPATCH_HOST is not set. The host plugin sets it in an agent's shell. From an agent's session, send the command as a bash call. To run dispatch by hand, set DISPATCH_HOST, and set DISPATCH_SESSION_ID to the id of your own session."
+          ? "dispatch: DISPATCH_HOST is not set. Nothing else names the agent session this call acts for. Each host names it in that session's own shell: under Oh My Pi, pi-envoy sets DISPATCH_HOST=omp and DISPATCH_SESSION_ID; under Claude Code, claude-envoy's SessionStart hook sets DISPATCH_HOST=claude, and CLAUDE_CODE_SESSION_ID holds the session; under Codex, CODEX_THREAD_ID holds the session. A process that does not inherit that shell's environment, such as an eval cell's kernel, a systemd unit or a cron job, has none of them. From an agent's session, send the command as a bash call. To run dispatch anywhere else, set DISPATCH_HOST to the host of the session it acts for, and that host's session variable to the session's id."
           : `dispatch: DISPATCH_HOST is ${JSON.stringify(hostName)}, not omp, claude or codex.`,
     };
   }
