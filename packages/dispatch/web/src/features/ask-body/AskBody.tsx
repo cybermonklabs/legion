@@ -81,6 +81,7 @@ import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
 import type { AskAnswerForm } from "../inbox/useAskAnswerForm";
 import { useAskHandOn } from "../inbox/useAskHandOn";
 import { AgentName, useAgentText } from "../refs/AgentName";
+import { REF_PICKER_ASK_ANSWER_WORDS } from "../refs/ref-picker";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { appKeymap } from "../shell/keymap";
@@ -780,6 +781,7 @@ export function AskBody({
                 if (!refusing) upload.paste(event, uploadOwner, ask.id);
               }
         }
+        pickerWords={REF_PICKER_ASK_ANSWER_WORDS}
         placeholder={askingBack ? ASK_FORM_WORDS.placeholder.ask_back : answerPlaceholder}
         project={askDocumentProject(ask, displayedAsk, owner)}
         readOnly={holdsFocus && refusing}

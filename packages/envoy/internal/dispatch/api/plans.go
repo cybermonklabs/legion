@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -28,9 +29,9 @@ import (
 //
 // The write is the daemon's alone, as a step record's is (403 STEP_WRITER), appends no issue
 // event and reads the issue with no open check. The read writes nothing, reads the project, then
-// all its finished issues in one statement whatever their number, and is a read of the read
-// class (routeDecl.Read at /api/v1, routeRow.Read at /api/v2), which a read-only credential may
-// call.
+// its finished issues in one statement, which keeps those with a plan or a rating and bounds their
+// number itself when the query asks, and is a read of the read class (routeDecl.Read at /api/v1,
+// routeRow.Read at /api/v2), which a read-only credential may call.
 //
 // The refusals of a plan write, beside the step write's STEP_WRITER, the package's own decode
 // error and 404 ISSUE_NOT_FOUND, are each the code contracts gives it, which the Legion daemon
@@ -167,15 +168,23 @@ func (input planRecordInput) document() workflowstore.PlanDocument {
 	return document
 }
 
-// listProjectPlans is each finished issue of one project, newest close first:
-// GET /api/v1/projects/{key}/plans, its close bounded by ?since= and ?until=.
+// listProjectPlans is the finished issues of one project, newest close first:
+// GET /api/v1/projects/{key}/plans, their close bounded by ?since= and ?until=, those with a plan
+// or a rating alone with ?planned_or_rated=true, and at most ?limit= of them, with the two counts
+// the limit's answer carries.
 func (s *server) listProjectPlans(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	window, err := parsePlansWindow(r.URL.Query())
+	query := r.URL.Query()
+	window, err := parsePlansWindow(query)
 	if err != nil {
 		writeError(w, r, apicode.InvalidQuery, err.Error())
+		return
+	}
+	filter, err := parsePlansFilter(query)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	key := r.PathValue("key")
@@ -183,25 +192,43 @@ func (s *server) listProjectPlans(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	finished, err := projectFinishedIssues(r.Context(), s.deps.Store.Pool, key, window)
+	finished, err := projectFinishedIssues(r.Context(), s.deps.Store.Pool, key, window, filter)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, model.ProjectPlans{Project: key, Issues: finished})
+	read := model.ProjectPlans{Project: key, Issues: finished.Issues}
+	if filter.Limit > 0 {
+		read.Total, read.FinishedTotal = &finished.Total, &finished.FinishedTotal
+	}
+	WriteJSON(w, http.StatusOK, read)
 }
 
-// projectFinishedIssues is each finished issue of project whose close is within window, newest
-// close first, as both versions list it: its plan, the rating of each of its retros, the span of
-// its step records, its count of failed steps, and the experiment and the variant its newest run's
-// records name (workflowstore.ProjectPlans).
-func projectFinishedIssues(ctx context.Context, q workflowstore.Queryer, project string, window workflowstore.Window) ([]model.FinishedIssue, error) {
-	finished, err := workflowstore.ProjectPlans(ctx, q, project, window)
+// finishedIssuesRead is what projectFinishedIssues answers: the issues it lists, as both versions
+// answer them, and the two counts of workflowstore.PlansRead.
+type finishedIssuesRead struct {
+	Issues               []model.FinishedIssue
+	Total, FinishedTotal int
+}
+
+// projectFinishedIssues is each finished issue of project whose close is within window and that
+// filter keeps, newest close first, at most filter.Limit of them where it is above 0, as both
+// versions list it: its plan, the rating of each of its retros, the span of its step records, its
+// count of failed steps, and the experiment and the variant its newest run's records name
+// (workflowstore.ProjectPlans). Beside the issues it counts Total, every issue the window and
+// filter.PlannedOrRated keep, those the limit leaves out among them, and FinishedTotal, every
+// finished issue of the window.
+func projectFinishedIssues(ctx context.Context, q workflowstore.Queryer, project string, window workflowstore.Window, filter workflowstore.PlansFilter) (finishedIssuesRead, error) {
+	finished, err := workflowstore.ProjectPlans(ctx, q, project, window, filter)
 	if err != nil {
-		return nil, err
+		return finishedIssuesRead{}, err
 	}
-	issues := make([]model.FinishedIssue, len(finished))
-	for index, issue := range finished {
+	read := finishedIssuesRead{
+		Issues:        make([]model.FinishedIssue, len(finished.Issues)),
+		Total:         finished.Total,
+		FinishedTotal: finished.FinishedTotal,
+	}
+	for index, issue := range finished.Issues {
 		listed := model.FinishedIssue{
 			Issue: issue.Issue, Title: issue.Title, ClosedAt: issue.ClosedAt,
 			Ratings:   make([]model.PlanRating, len(issue.Ratings)),
@@ -226,16 +253,41 @@ func projectFinishedIssues(ctx context.Context, q workflowstore.Queryer, project
 			seconds := int64(issue.EndedAt.Sub(*issue.StartedAt) / time.Second)
 			listed.DurationSeconds = &seconds
 		}
-		issues[index] = listed
+		read.Issues[index] = listed
 	}
-	return issues, nil
+	return read, nil
 }
+
+// projectPlansLimitMax is the most issues one plans read answers with ?limit=.
+const projectPlansLimitMax = 100
 
 // parsePlansWindow is the plans read's [since, until) window on the close (parseWindow); the read
 // rounds each bound up to the microsecond it compares.
 func parsePlansWindow(query url.Values) (workflowstore.Window, error) {
 	since, until, err := parseWindow(windowBound{name: "since", text: query.Get("since")}, windowBound{name: "until", text: query.Get("until")})
 	return workflowstore.Window{Since: since, Until: until}, err
+}
+
+// parsePlansFilter is the plans read's ?planned_or_rated= and ?limit=. planned_or_rated=true keeps
+// only an issue with a plan or a rating, as ?open=true keeps the open issues of GET /api/v1/issues,
+// and false, or an absent or blank one, keeps every issue; it is read as url.Values.Get reads it,
+// the first value as it stands (parseQueryBool), and any other value is 400 INVALID_QUERY, as the
+// /api/v2 read refuses it. A limit is 1 to projectPlansLimitMax (parseEventLimit's 400
+// INVALID_QUERY otherwise), and an absent or blank one bounds nothing.
+func parsePlansFilter(query url.Values) (workflowstore.PlansFilter, error) {
+	plannedOrRated, present, valid := parseQueryBool(query, "planned_or_rated", false, true)
+	if present && !valid {
+		return workflowstore.PlansFilter{}, errorf(apicode.InvalidQuery, "planned_or_rated must be true or false")
+	}
+	filter := workflowstore.PlansFilter{PlannedOrRated: plannedOrRated}
+	if raw := query.Get("limit"); strings.TrimSpace(raw) != "" {
+		limit, err := parseEventLimit(raw, projectPlansLimitMax)
+		if err != nil {
+			return workflowstore.PlansFilter{}, err
+		}
+		filter.Limit = limit
+	}
+	return filter, nil
 }
 
 // planRecord is a plan as the routes answer it: the owner's document and version are null for a

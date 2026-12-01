@@ -4,6 +4,7 @@ import { baseUrl } from "./api";
 import {
   askCardPicturesProject,
   askCardPicturesVariable,
+  busSpecPattern,
   clockFileOnCommandLine,
   clockProjectNames,
   clockSpecPattern,
@@ -308,15 +309,18 @@ const picturesSpecs = /ask-card-pictures\.e2e\.ts$/;
 
 // Every project that runs as wide as the run's own workers.
 const parallelProjects = [
-  // The desktop half of the pair: every row of the suite except the two kinds this project is
-  // not the one for. A `@phone-only` row has no desktop case to make, and the one row of
-  // `delivery-live.e2e.ts` that `webkit-iphone` owns has none either.
+  // The desktop half of the pair: every row of the suite except the three kinds this project is
+  // not the one for. A `@phone-only` row has no desktop case to make, the one row of
+  // `delivery-live.e2e.ts` that `webkit-iphone` owns has none either, and a row whose claim is a
+  // delivery the outbox makes over a bus is in a file of its own that this project's
+  // `testIgnore` holds (`busSpecPattern`, e2e/configurations.ts), which `chromium-bus` runs.
   {
     name: "chromium",
     testIgnore: [
       plainHttpSpecs,
       multiprocessSpecs,
       clockSpecPattern,
+      busSpecPattern,
       visualSpecs,
       picturesSpecs,
       stubSpecs,
@@ -330,6 +334,7 @@ const parallelProjects = [
       plainHttpSpecs,
       multiprocessSpecs,
       clockSpecPattern,
+      busSpecPattern,
       visualSpecs,
       picturesSpecs,
       stubSpecs,
@@ -425,9 +430,9 @@ const parallelProjects = [
   // rule and which the target must take with `preventDefault` for a drop to land: `priorities`'
   // one drag row, which drags a row of the priorities table by its grip and reads the order back.
   // Without a `testMatch` the project would see every spec in this directory, so it names the
-  // same `testIgnore` as `chromium`: no tagged row may sit in a plain-HTTP, multiprocess or
-  // clock-read spec, and `heavy-bodies.e2e.ts` belongs to `webkit-alone` alone. That ignore is
-  // what keeps the three clock-read files to the `-alone` projects at the end of this list and
+  // same `testIgnore` as `chromium`: no tagged row may sit in a plain-HTTP, multiprocess,
+  // clock-read or bus spec, and `heavy-bodies.e2e.ts` belongs to `webkit-alone` alone. That ignore
+  // is what keeps the three clock-read files to the `-alone` projects at the end of this list and
   // out of every project above them (sjawhar/legion#2612), here and in the three other projects
   // that name it.
   {
@@ -436,6 +441,7 @@ const parallelProjects = [
       plainHttpSpecs,
       multiprocessSpecs,
       clockSpecPattern,
+      busSpecPattern,
       visualSpecs,
       picturesSpecs,
       stubSpecs,
@@ -545,6 +551,7 @@ const parallelProjects = [
       plainHttpSpecs,
       multiprocessSpecs,
       clockSpecPattern,
+      busSpecPattern,
       visualSpecs,
       picturesSpecs,
       stubSpecs,
@@ -673,6 +680,35 @@ const aloneProjects = [
     default: false,
     testMatch: /heavy-bodies\.e2e\.ts/,
     use: { ...devices["Desktop Safari"] },
+    workers: 1,
+    retries: 0,
+  },
+] satisfies Project[];
+
+/**
+ * The project whose stack runs a bus (`busProjectNames`, e2e/configurations.ts): the rows whose
+ * claim is a delivery Dispatch's outbox makes, which runs only where the server has NATS.
+ * `e2e/global-setup.ts` sees it among the run's projects and has the pool start a JetStream
+ * server for each stack before its harness (e2e/harness-bus.ts), and hands the stack its address
+ * as `DISPATCH_E2E_NATS_URLS`, which e2e/run-server.sh gives the server as its `NATS_URLS` and
+ * e2e/fake-envoy.ts reads its frames from. A bus changes the server for every row of the run, so
+ * that hook refuses a run that selects this project beside any other, and every project above
+ * that would otherwise see its files ignores them (`busSpecPattern`).
+ *
+ * `default: false`, so a run that names no project holds no row of it, and `bun run e2e:bus`
+ * names it; Desktop Chrome, the configuration `chromium` runs the rest of the suite in. `workers:
+ * 1`, which is one stack and one bus: each row reads the frames of one fake listener, and two
+ * rows on one stack would empty each other's frames as they empty each other's database.
+ * `retries: 0`, against the one retry the run takes on CI: a delivery these rows read missing
+ * once and present on a second attempt is a copy the outbox lost or sent late, which is the
+ * defect they exist to find, and a retry would report it `flaky` and leave the run green.
+ */
+const busProjects = [
+  {
+    name: "chromium-bus",
+    default: false,
+    testMatch: busSpecPattern,
+    use: { ...devices["Desktop Chrome"] },
     workers: 1,
     retries: 0,
   },
@@ -878,8 +914,9 @@ export default defineConfig({
   // `flaky` rather than failed, which is what the merged report of the dispatch-browser lane
   // publishes its flake rate from. Locally a retry would hide a failure the developer is looking
   // at, and `bun run e2e` is read as pass or fail. This is the value of every project that sets
-  // none of its own: the three `-alone` projects, the two `visual` ones, the two stubbed ones
-  // and the multiprocess one each set `retries: 0`, each for a reason its own comment gives.
+  // none of its own: the three `-alone` projects, `chromium-bus`, the two `visual` ones, the two
+  // stubbed ones and the multiprocess one each set `retries: 0`, each for a reason its own
+  // comment gives.
   retries: process.env.CI ? 1 : 0,
   // `failure-reporter.ts` writes nothing and prints nothing, and is the one way `globalTeardown`
   // learns how this run's rows ended, which is what decides whether its stack logs are kept
@@ -973,6 +1010,7 @@ export default defineConfig({
       : [
           ...parallelProjects,
           ...aloneProjects,
+          ...busProjects,
           // Both are declared in every run, as their comment says.
           ...visualProjects,
           ...picturesProjects,
