@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -34,7 +35,7 @@ type linkWindow struct {
 // newLinkWindow builds a linkWindow, its server's statements traced by tracer where one is given.
 func newLinkWindow(t *testing.T, tracer pgx.QueryTracer) *linkWindow {
 	t.Helper()
-	h := mergewindowtest.NewHarness(t)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.GitHub.ServePullReads()
 	handler, _, _ := newTestServer(t, testServerOptions{store: h.Store, mergeWindowRepos: []string{mergewindowtest.Repo}, tracer: tracer})
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects",

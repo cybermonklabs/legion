@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -100,12 +99,12 @@ type GitHub struct {
 	pullReads  []PullRead
 	pullGates  map[int]chan struct{}
 	// queueFailures and queuePullsHidden are FailQueueReads' and HideQueuePulls'.
-	queueFailures    int
-	queuePullsHidden bool
-	checkCreateFault *CheckCreateFault
-	publicationReads int
+	queueFailures                                  int
+	queuePullsHidden                               bool
+	checkCreateFault                               *CheckCreateFault
+	publicationReads                               int
 	publicationReadStatus, publicationReadFailures int
-	publicationAppReads int
+	publicationAppReads                            int
 }
 
 // FailQueueReads makes the next n reads of the merge queue answer a GraphQL error and no data, as
@@ -407,12 +406,11 @@ type Harness struct {
 	reviews   int
 }
 
-// NewHarness starts a harness: a migrated test database whose merge_window_repositories row says
-// Repo was read just now at the origin's main with ci-ok required, a conflict worker over the
-// origin fixture, and the evaluator of Repo on a held fake clock.
-func NewHarness(t *testing.T) *Harness {
+// NewHarness seeds the caller's migrated test database with Repo at the origin's main, read
+// just now and requiring ci-ok. It starts a conflict worker over the origin fixture and an
+// evaluator for Repo on a held fake clock.
+func NewHarness(t *testing.T, database *store.Store) *Harness {
 	t.Helper()
-	database := storetest.Open(t)
 	origin := NewOrigin(t)
 	worker := httptest.NewServer(conflicts.NewHandler(t.TempDir(), origin.URL(), 4))
 	t.Cleanup(worker.Close)
@@ -718,14 +716,7 @@ func (h *Harness) git(dir string, args ...string) string {
 	h.t.Helper()
 	cmd := exec.Command("git", append([]string{"-c", "user.name=CI test", "-c", "user.email=ci-test@example.com"}, args...)...)
 	cmd.Dir = dir
-	env := make([]string, 0, len(os.Environ())+6)
-	for _, v := range os.Environ() {
-		if !strings.HasPrefix(v, "GIT_") {
-			env = append(env, v)
-		}
-	}
-	cmd.Env = append(env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
-		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=protocol.file.allow", "GIT_CONFIG_VALUE_0=always")
+	cmd.Env = h.Origin.Environment()
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		h.t.Fatalf("git %v: %v\n%s", args, err, out)

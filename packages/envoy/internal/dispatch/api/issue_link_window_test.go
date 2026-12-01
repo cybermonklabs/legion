@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -46,7 +47,7 @@ import (
 // posts nothing while the read is held, and the step that wants the two Not judged heads fails.
 func TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow(t *testing.T) {
 	t.Parallel()
-	h := mergewindowtest.NewHarness(t)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.GitHub.ServePullReads()
 	handler, _, _ := newTestServer(t, testServerOptions{store: h.Store, mergeWindowRepos: []string{mergewindowtest.Repo}})
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects",

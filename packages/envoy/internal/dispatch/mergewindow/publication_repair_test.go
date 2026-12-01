@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -159,7 +160,7 @@ func TestALostPublicationLeaseCannotOverwriteItsSuccessor(t *testing.T) {
 }
 
 func TestAConfirmedUnchangedPublicationMakesNoGitHubRead(t *testing.T) {
-	h := mergewindowtest.NewHarness(t)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Evaluator.Load = groupLoad(1)
 	h.Pass()
 	requireLatestPublication(t, h, fmt.Sprintf("%040x", 1), "success", mergeGroupTitle)

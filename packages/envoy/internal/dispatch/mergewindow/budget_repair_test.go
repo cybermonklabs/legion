@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func groupLoad(count int) func(context.Context, string, time.Time) (mergewindow.Snapshot, error) {
@@ -25,7 +26,7 @@ func groupLoad(count int) func(context.Context, string, time.Time) (mergewindow.
 }
 
 func TestPostAttemptsShareInstallationBudgetRollingHour(t *testing.T) {
-	h := mergewindowtest.NewHarness(t)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Clock = clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
 	h.Evaluator.Clock = h.Clock
 	h.Evaluator.Load = groupLoad(501)
@@ -59,7 +60,7 @@ func TestPostAttemptsShareInstallationBudgetRollingHour(t *testing.T) {
 }
 
 func TestPostAttemptsShareInstallationBudgetLocallyHeld(t *testing.T) {
-	h := mergewindowtest.NewHarness(t)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Evaluator.Load = groupLoad(1)
 	limits := ratelimit.New(h.Store.Pool)
 	h.Evaluator.GitHub = h.GitHubClient(githubapp.WithLimits(limits))
@@ -88,7 +89,7 @@ func TestPostAttemptsShareInstallationBudgetLocallyHeld(t *testing.T) {
 }
 
 func TestRejectedWriterStopsTheBatchAndTheRetryUsesANewWriter(t *testing.T) {
-	h := mergewindowtest.NewHarness(t)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Evaluator.Load = groupLoad(3)
 	h.GitHub.RefuseWrites(http.MethodPost, http.StatusUnauthorized, 1)
 	retry := h.Pass()

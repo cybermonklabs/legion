@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -265,7 +266,7 @@ func TestACompletionFilteredReadDoesNotConfirmAnUnseenLateCreate(t *testing.T) {
 // A page limit is not a pass request limit. Many uncertain heads on two repositories share
 // the same HTTP/decode budget, and a head outside the bounded probe list stays unread.
 func TestPublicationObservationRequestsAreBoundedAcrossHeadsAndRepositories(t *testing.T) {
-	h := mergewindowtest.NewHarness(t)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Evaluator.Repos = []string{"o/r", "o/other"}
 	h.Evaluator.Load = groupLoad(61)
 	if _, err := h.Store.Pool.Exec(t.Context(), `insert into merge_window_post_attempts

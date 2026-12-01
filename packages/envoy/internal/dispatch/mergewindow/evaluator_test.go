@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // freeTitle is the title of a pass of pull request n.
@@ -90,7 +91,7 @@ func newPair(t *testing.T) *pair { return newPairWith(t, "s.txt", true) }
 // newPairWith is newPair with P's change to pFile, which conflicts with Q's only where it is
 // s.txt, and with Q's checks settled only where settleQ says so.
 func newPairWith(t *testing.T, pFile string, settleQ bool) *pair {
-	h := mergewindowtest.NewHarness(t)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	base := h.Origin.SHA("main")
 	x := &pair{h: h, base: base, w: &writes{h: h}}
 	x.p = h.Commit(base, "p edits "+pFile, map[string]string{pFile: "p\n"})
@@ -186,7 +187,7 @@ func TestReconcileFindsALostEvent(t *testing.T) {
 func TestNoSignalPasses(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
-	h := mergewindowtest.NewHarness(t)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	w := &writes{h: h}
 	base := h.Origin.SHA("main")
 	p := h.Commit(base, "p edits s", map[string]string{"s.txt": "p\n"})
@@ -230,7 +231,7 @@ func TestASummaryChangePatchesTheRun(t *testing.T) {
 
 func TestPostsAreBoundedPerPass(t *testing.T) {
 	t.Parallel()
-	h := mergewindowtest.NewHarness(t)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	w := &writes{h: h}
 	// 61 pull requests with no issue, of equal rank, so no conflict question is asked.
 	for n := 1; n <= 61; n++ {
@@ -343,7 +344,7 @@ func TestSummaryPatchRetriesWithoutNewRun(t *testing.T) {
 func TestPostAttemptsShareInstallationBudget(t *testing.T) {
 	for _, refused := range []bool{false, true} {
 		t.Run(fmt.Sprintf("refused %t", refused), func(t *testing.T) {
-			h := mergewindowtest.NewHarness(t)
+			h := mergewindowtest.NewHarness(t, storetest.Open(t))
 			h.Evaluator.Load = func(_ context.Context, repo string, _ time.Time) (mergewindow.Snapshot, error) {
 				s := mergewindow.Snapshot{Repo: repo}
 				for n := 1; n <= 61; n++ {
@@ -374,7 +375,7 @@ func TestPostAttemptsShareInstallationBudget(t *testing.T) {
 }
 
 func TestWorkerRepliesSurviveUnrelatedWakes(t *testing.T) {
-	h := mergewindowtest.NewHarness(t)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	carryCalls, conflictCalls := 0, 0
 	refuse, changed := true, false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -445,7 +446,7 @@ func TestWorkerRepliesSurviveUnrelatedWakes(t *testing.T) {
 }
 
 func TestWorkerDeadlineStillPostsNotJudged(t *testing.T) {
-	h := mergewindowtest.NewHarness(t)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	entered := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req conflicts.Request

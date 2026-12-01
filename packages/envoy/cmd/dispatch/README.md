@@ -783,7 +783,8 @@ A read GitHub refuses puts the owed row a minute ahead with its generation (`win
 A response that supplies no attribution or omits a required input, such as unread commit messages, leaves the read owed.
 Only a read that completes attribution settles it.
 If a refused head lookup stamps an open head without an issue, the same write marks its attribution pending for the window.
-The delivery reconcile keeps its stamp. A targeted refresh waits until the retry is due.
+The delivery reconcile keeps its stamp.
+A targeted refresh waits until the retry is due.
 A merged pull request's pending entry ends without reading GitHub.
 A closed but unmerged pull request keeps the entry without spending a request or a batch place.
 A refresh whose attribution a later link change overtook before its write leaves the head row unread again and owes the window one more read (`leaveUnreadIfOvertaken`).
@@ -822,22 +823,30 @@ A pass of both takes about 72 seconds, inside the 4 minutes a complete pass must
 The window's evaluator (lease `merge-window`, `mergewindow.Run`) posts a check run named `merge-window`, through the App, to the head of each open pull request of those repositories that is approved at any commit or queued, and to each open merge group's commit.
 It runs once at start, after each write of the window's facts (`dispatch_merge_window`, which an issue link's mark that owes the window a read, and the end of that read, also notify) and each event commit (`dispatch_events`, which carries a change of a priority, a board rank or an issue link), two seconds apart at least, and every five minutes, when a repository whose last complete read began over 15 minutes ago turns unread.
 A pass reads each repository's snapshot (`delivery.LoadWindowSnapshot`), asks the worker whether each approval that is not at its head carries to it by forward merges of the base alone, asks the conflict questions its verdicts need (64 to a request, four requests at once), judges each head (`mergewindow.Evaluate`), and posts changed verdicts.
-Worker reads share a five-minute deadline. Answered questions are reused while their commits remain relevant; transient failures retry with a delay of five seconds to one minute, and deterministic stale stacks wait for changed inputs.
-Approval carry uses the worker's commit-parentage rule. It permits ordinary merge conflict resolution; it does not prove that a merge commit's tree contains no other edits or that the approved diff is unchanged.
-The completed input is shared in Postgres under the evaluator's lease. A changed pass invalidates it before posting, and only a complete pass restores it, so a partial pass or another replica cannot skip a stale verdict.
-It is the input of one build: the commit the image build stamps (`buildversion.ConnectionBuild`), the version of the verdict rules and the conflict method's version, so a new release judges each repository once again, and writes only the verdicts that change. While replicas of two releases share the lease, a pass of one release after a pass of the other judges again.
+Worker reads share a five-minute deadline.
+Answered questions are reused while their commits remain relevant; transient failures retry with a delay of five seconds to one minute, and deterministic stale stacks wait for changed inputs.
+Approval carry uses the worker's commit-parentage rule.
+It permits ordinary merge conflict resolution; it does not prove that a merge commit's tree contains no other edits or that the approved diff is unchanged.
+The completed input is shared in Postgres under the evaluator's lease.
+A changed pass invalidates it before posting, and only a complete pass restores it, so a partial pass or another replica cannot skip a stale verdict.
+It is the input of one build: the commit the image build stamps (`buildversion.ConnectionBuild`), the version of the verdict rules and the conflict method's version, so a new release judges each repository once again, and writes only the verdicts that change.
+While replicas of two releases share the lease, a pass of one release after a pass of the other judges again.
 A conflict answer of another method than this build's (`conflicts.MethodVersion`) is no answer, and before a repository's first complete read, which gives the base, the worker is asked nothing.
 
 A pull request waits only while its merge would add a conflict to a ready pull request of higher delivery rank: its issue's resolved priority, then its board rank within one project; two issues of one priority in two projects rank equal, and a pull request with no issue ranks lowest.
-A head that several pull requests share is judged at its highest-ranked ready pull request. If ready pull requests tie at the top, the head is held only when every tied pull request is held.
+A head that several pull requests share is judged at its highest-ranked ready pull request.
+If ready pull requests tie at the top, the head is held only when every tied pull request is held.
 If a pull request at that head is already in the queue, the check stays successful until it leaves the queue.
 The summary still names a hold or an unread fact for another pull request at that head and says that the shared check cannot hold it during that stay.
 If a queue read fails, Dispatch keeps the published check for a last-confirmed queue place at the same head and base, including a layer in a stack that targets the default branch, provided no queue move is pending.
 Dispatch can update that check's summary, but cannot create a new success or treat the unread queue place as readiness.
 For a stack, the window judges every change the request would land, using the effective ranks of its ready layers.
-A ready upper layer lends its rank to each open lower layer it still needs, even if the lower layer was requested alone. The window recomputes this on each pass.
-A stale, unread, or broken stack does not lend rank. A failed stack read does not establish a trunk for a pull request based on another branch.
-Only a selected in-repository branch defines each lower layer. Members of a valid stack do not hold one another.
+A ready upper layer lends its rank to each open lower layer it still needs, even if the lower layer was requested alone.
+The window recomputes this on each pass.
+A stale, unread, or broken stack does not lend rank.
+A failed stack read does not establish a trunk for a pull request based on another branch.
+Only a selected in-repository branch defines each lower layer.
+Members of a valid stack do not hold one another.
 Every verdict is `completed`:
 
 | Verdict | Conclusion | Title |
@@ -849,12 +858,16 @@ Every verdict is `completed`:
 | Held | failure | `Held by #<q>[, #<q2>...]` |
 | Not judged | failure | `Not judged: <the first fact not read>` |
 
-A fact not read is an issue link no read decided (`the Dispatch issue of #<n>`, never treated as no issue), a holder's readiness (`the state of #<q>`), a stack (`the stack of #<n>`), an approval carry (`the approval carry of #<n>`), a conflict the worker did not answer (`the conflict of #<x> with #<q>`), or GitHub itself, and none of them justifies a new success. A stale stack says `the stack of #<n>, not up to date`.
+A fact not read is an issue link no read decided (`the Dispatch issue of #<n>`, never treated as no issue), a holder's readiness (`the state of #<q>`), a stack (`the stack of #<n>`), an approval carry (`the approval carry of #<n>`), a conflict the worker did not answer (`the conflict of #<x> with #<q>`), or GitHub itself, and none of them justifies a new success.
+A stale stack says `the stack of #<n>, not up to date`.
 The summary has a line per pull request at the head, with its rank and its readiness (`approved at <sha7>` or `queued`), and a held line names each holder, its rank, its readiness and the files git names; it holds 60,000 bytes at most.
 
-A head whose conclusion or title changes gets a new run, and one whose summary alone changes has its run patched, so the CI settlement that wakes a Legion merger comes only when the verdict does. A temporary patch failure retains the run; only an answer that the run is gone permits its replacement.
+A head whose conclusion or title changes gets a new run, and one whose summary alone changes has its run patched, so the CI settlement that wakes a Legion merger comes only when the verdict does.
+A temporary patch failure retains the run; only an answer that the run is gone permits its replacement.
 `merge_window_verdicts` keeps the run each head was last given, written only once GitHub has answered; a row of a head the window no longer judges goes after seven days.
-Create and patch attempts share limits of 60 per rolling minute and 400 per rolling hour across every repository and replica on one App installation. Reservations are atomic in Postgres; refused requests count, but requests held locally before sending do not. Failures post first, and deferred writes wait until both limits allow them.
+Create and patch attempts share limits of 60 per rolling minute and 400 per rolling hour across every repository and replica on one App installation.
+Reservations are atomic in Postgres; refused requests count, but requests held locally before sending do not.
+Failures post first, and deferred writes wait until both limits allow them.
 The evaluator asks for a token restricted to the configured repository and Checks write.
 Without that grant it posts nothing and logs one error per repository until it can mint the token.
 The conflict worker receives a separate token restricted to the repository and Contents read.
@@ -3761,8 +3774,10 @@ Migration `20261130222910_pull_request_window_facts_closed_head` adds the nullab
 The window records the head of a pull request it reads as closed or merged under the same write fence as its other facts.
 The stack does not include that pull request while the observation applies.
 The migration adds no default or check and rewrites no rows.
-The runner bounds acquisition of the table lock. The migration holds it through commit.
-Older builds ignore the column. A newer build waits for an open read or a newer open event to clear an observation that an older build leaves in place.
+The runner bounds acquisition of the table lock.
+The migration holds it through commit.
+Older builds ignore the column.
+A newer build waits for an open read or a newer open event to clear an observation that an older build leaves in place.
 Its census answers `0`.
 
 Migration `20261129203708_pull_request_heads_open_unread` sets `checked_at` to null on every open row of `pull_request_heads`, once.

@@ -5,10 +5,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestWindowSnapshotConsumesSelectedLayer(t *testing.T) {
-	h := mergewindowtest.NewHarness(t)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Issue("ACME-1", "ACME", 3, "A")
 	h.Issue("ACME-2", "ACME", 1, "B")
 	base := h.Origin.SHA("main")

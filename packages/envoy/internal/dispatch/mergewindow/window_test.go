@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // headOf is pull request #n's head in these tests' snapshots.
@@ -419,7 +420,7 @@ func TestStackJudgedByWhatItLands(t *testing.T) {
 	})
 	// The ready top layer lands the unapproved lower layer at P1, above the conflicting P2.
 	t.Run("through the intake", func(t *testing.T) {
-		h := mergewindowtest.NewHarness(t)
+		h := mergewindowtest.NewHarness(t, storetest.Open(t))
 		w := &writes{h: h}
 		base := h.Origin.SHA("main")
 		l1 := h.Commit(base, "l1 edits s", map[string]string{"s.txt": "l1\n"})
@@ -447,7 +448,7 @@ func TestStackJudgedByWhatItLands(t *testing.T) {
 	// no stack its opening gave (stack_read with no stack), as a bottom layer opened before its
 	// stack does: its place in the stack follows from L2's stack and L2's chain.
 	t.Run("the lower layer alone through the intake", func(t *testing.T) {
-		h := mergewindowtest.NewHarness(t)
+		h := mergewindowtest.NewHarness(t, storetest.Open(t))
 		w := &writes{h: h}
 		base := h.Origin.SHA("main")
 		l1 := h.Commit(base, "l1 edits s", map[string]string{"s.txt": "l1\n"})
@@ -480,7 +481,7 @@ func TestStackJudgedByWhatItLands(t *testing.T) {
 	// holds it: #5, once it is ready. #3's own reads show no stack, and #3 takes #2's P1 through
 	// #2's chain, so the head is judged at #3, above #4's P2.
 	t.Run("a pull request at a layer's head through the intake", func(t *testing.T) {
-		h := mergewindowtest.NewHarness(t)
+		h := mergewindowtest.NewHarness(t, storetest.Open(t))
 		w := &writes{h: h}
 		base := h.Origin.SHA("main")
 		l3 := h.Commit(base, "l3 edits s", map[string]string{"s.txt": "l3\n"})
@@ -510,7 +511,7 @@ func TestStackJudgedByWhatItLands(t *testing.T) {
 	})
 	// A fork with the same branch name is not a layer of the landing run.
 	t.Run("a fork's branch of a layer's name is no layer", func(t *testing.T) {
-		h := mergewindowtest.NewHarness(t)
+		h := mergewindowtest.NewHarness(t, storetest.Open(t))
 		w := &writes{h: h}
 		base := h.Origin.SHA("main")
 		f := h.Commit(base, "a fork adds a file", map[string]string{"f.txt": "f\n"})

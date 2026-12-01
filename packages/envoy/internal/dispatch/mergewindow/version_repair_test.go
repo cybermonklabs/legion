@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // countingWorker is a conflict worker over the harness's origin, the one NewHarness starts,
@@ -130,7 +131,7 @@ func TestAnAnswerOfAnotherMethodPostsNoSuccess(t *testing.T) {
 func TestAnUnreadBaseAsksTheWorkerNothing(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
-	h := mergewindowtest.NewHarness(t)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	w := &writes{h: h}
 	worker, requests := countingWorker(t, h)
 	h.Evaluator.Worker = worker
