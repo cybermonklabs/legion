@@ -763,8 +763,10 @@ func sessionContext(stderr io.Writer) (base cipheraddr.Address, enrollmentID str
 }
 
 // renewContext is sessionContext for renew, whose chain never passes over a person's sign-in
-// (signerChain): renew reports an enrollment the broker no longer holds rather than renew another,
-// and refuses a sign-in it meets (cmdRenew).
+// (signerChain). Renew never acts as another session in place of the one it finds. Without
+// --pod-token-file, it refuses a sign-in it meets (cmdRenew) because only the sign-in's own
+// renewer trades the person's identity. If the broker no longer holds the enrollment it tries
+// to renew, it reports that refusal and exits 76.
 func renewContext(stderr io.Writer) (base cipheraddr.Address, enrollmentID string, signer Signer, err error) {
 	return chainSessionContext(stderr, false)
 }

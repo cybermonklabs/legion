@@ -76,11 +76,11 @@ type signerSource struct {
 
 // signerChain is the chain for a process whose key directory is dir, in R4's order. passOver is
 // whether its sign-in source passes over a sign-in this machine cannot renew (signInPassedOver):
-// every walk but renew's, whose contract is to report the enrollment the broker no longer holds
-// (exit 76) and never to act as another session in its place: a sign-in it meets it refuses
-// (cmdRenew), since only the sign-in's own renewer trades the person's identity. The same walks
-// keep a sign-in they sign as renewed (keepSignIn), saying on stderr, unless it is nil, where they
-// cannot.
+// every walk but renew's. Renew never acts as another session in place of the one it finds.
+// Without --pod-token-file, it refuses a sign-in it meets (cmdRenew) because only the sign-in's
+// own renewer trades the person's identity. If the broker no longer holds the enrollment it
+// tries to renew, it reports that refusal and exits 76. The other walks keep a sign-in they
+// sign as renewed (keepSignIn), saying on stderr, unless it is nil, where they cannot.
 func signerChain(dir string, passOver bool, stderr io.Writer) []signerSource {
 	return []signerSource{keyDirSource(dir), signInSource(passOver, stderr), helperSource(), machineChainSource()}
 }

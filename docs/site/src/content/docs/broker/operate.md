@@ -3143,22 +3143,23 @@ journalctl --user -u agent-secrets-helper.service -g 'agent-secrets-helper liste
 
 On every machine the query lists, even if no helper runs, list renewers with
 `pgrep -u "$USER" -af 'agent-secrets renew'`. A pid with `--sign-in` is this release's sign-in
-renewer. For each pid without it, read the release of its binary with
-`"$(readlink -f /proc/<pid>/exe)" --version`. Use the pid in place of `<pid>`.
+renewer. For each pid without it, run `/proc/<pid>/exe --version`, replacing `<pid>` with the pid.
+This runs the process's own binary even if an upgrade replaced the file on disk. Resolving the link
+first can give you the path of a deleted file instead.
 
-Run `agent-secrets identity --source` as the same user with that process's `AGENT_SECRETS_KEY_DIR`
-and `AGENT_SECRETS_PERSON`. Read only those two settings from the process's environment:
+Only if that binary is from before this release, run `agent-secrets identity --source` as the same
+user with the process's `AGENT_SECRETS_KEY_DIR`, `AGENT_SECRETS_PERSON`, and
+`AGENT_SECRETS_SIGNIN_DIR`. Read only those settings from the process's environment:
 
 ```sh
-tr '\0' '\n' < /proc/<pid>/environ | grep -E '^AGENT_SECRETS_(KEY_DIR|PERSON)='
+tr '\0' '\n' < /proc/<pid>/environ | grep -E '^AGENT_SECRETS_(KEY_DIR|PERSON|SIGNIN_DIR)='
 ```
 
 Leave each setting unset if the process does not set it. A first line starting with `key-dir:`
 means the renewer renews the box's own enrollment. Leave it running. A first line starting with
-`sign-in:` names a person's sign-in. If the binary is from before this release, use the remedy in
-the `agent-secrets` from before row for that sign-in renewer. Plain `renew` of this release
-refuses a sign-in at startup. A command of this release keeps its own sign-in traded (the table
-above). Check 2 lists each session that nothing trades for.
+`sign-in:` names a person's sign-in. Use the remedy in the `agent-secrets` from before row for
+that renewer. Plain `renew` of this release refuses a sign-in at startup. A command of this release
+keeps its own sign-in traded (the table above). Check 2 lists each session that nothing trades for.
 
 **2. No session is at risk now.** This query lists each live sign-in session whose credential is
 revoked, has lapsed, or lapses within five minutes, with the person, the machine and its account:
@@ -3187,15 +3188,14 @@ Run it twice, an hour apart. Some rows are sessions the rule is meant to end: a 
 left or can no longer be traded, an account `BROKER_VM_SERVICES` no longer lists, and a machine
 told of no sign-in client, whose command-line sign-in cannot trade at all. Deploy the broker once
 every row of both runs is one of those. Each other row is a session nothing trades for. If an
-`agent-secrets renew` from before renews that sign-in's enrollment, use the remedy in the
-`agent-secrets` from before row. Stop that process by its pid and at once run one command of this
-release. Do this whether or not a helper from before runs on the machine. For a session a helper
-from before holds, the first check failed: start the new helper. On a machine whose helper is of
-this release, enrol a box again through the running helper if the sign-in it enrolled under has
-left. Do the same for a box a helper from before enrolled after the new helper had started its
-record (a helper rolled back and then upgraded again). After the deploy, the WARN line above
-names each enrollment the rule refused; the second query's `enrollment_id` finds its person
-and machine.
+`agent-secrets renew` from before renews that sign-in's enrollment, stop it by its pid and at once
+run one command of this release, as the `agent-secrets` from before row says. Do this whether or
+not a helper from before runs on the machine. For a session a helper from before holds, the first
+check failed: start the new helper. On a machine whose helper is of this release, enrol a box
+again through the running helper if the sign-in it enrolled under has left. Do the same for a box
+a helper from before enrolled after the new helper had started its record (a helper rolled back
+and then upgraded again). After the deploy, the WARN line above names each enrollment the rule
+refused. The second query's `enrollment_id` finds its person and machine.
 
 To roll back:
 
