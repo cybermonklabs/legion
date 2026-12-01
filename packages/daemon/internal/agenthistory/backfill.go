@@ -57,17 +57,20 @@ import (
 // one it left, under a new id.
 //
 // Under the session table, a seance consult or /tan clone whose parent session lost its lease
-// follows the parent (#runParentMoveFollow), waiting briefly for it to go on in a sibling in this
-// process; under session files no subagent's session follows its parent. When the parent moved
-// off in this process, the consult or clone moves under that sibling's directory at the same
-// relative path, keeping its id, so it still lies in a session's directory and is skipped there by
-// where it lies. Only when the parent did not go on in this process (another process holds or
-// moved it, and nothing records where) does it fork to a session of its own beside the parent's
-// file (#moveOffSessionFile), its header naming the parent as parentSession. A forked seance
-// consult keeps its seanceSource and is skipped by it. A forked /tan clone names no seanceSource,
-// so it escapes both marks and is recorded as a scanned conversation of the role whose claim it
-// copied, which store.Store.RoleConversations ranks below every registered conversation of that
-// role.
+// follows the parent (#runParentMoveFollow); under session files no subagent's session follows its
+// parent. The consult or clone waits up to one second for a move-off of its parent recorded in this
+// process (sessionMoveOffs, the move-offs this process made, each with the sibling the session went
+// on in; no record names another process's move). Where it finds one, it moves under the directory
+// of that sibling, or of the last sibling the parent went on in after it, at the same relative
+// path, keeping its id, so it still lies in a session's directory and is skipped there by where it
+// lies. Where it finds none, since another process holds or moved the parent, the parent's move
+// came after the wait, or the parent's manager has left that sibling since (closed it, or opened or
+// started another session) and so forgotten its move-off (#forgetMoveOffs), it forks to a session
+// of its own beside the parent's file (#moveOffSessionFile), its header naming the parent as
+// parentSession. A forked seance consult keeps its seanceSource and is skipped by it. A forked /tan
+// clone names no seanceSource, so it escapes both marks and is recorded as a scanned conversation
+// of the role whose claim it copied, which store.Store.RoleConversations ranks below every
+// registered conversation of that role.
 type Backfill struct {
 	// Project is the Legion project token (claim.ProjectToken) every token is built with.
 	Project string
