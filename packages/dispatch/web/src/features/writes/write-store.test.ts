@@ -2443,6 +2443,65 @@ const claimedWrite = defineWriteKind<{ readonly text: string }>({
   },
 });
 
+// The surface of the press may hold an ordinary refusal; it need not be a conflict.
+test.each(["unclaims it", "settles it", "reloads"] as const)(
+  "the store keeps a held refusal until the surface %s",
+  async (action) => {
+    await onFakeClock(async () => {
+      const { tab, writes } = storeOf();
+      const send = spyOn(api, "send").mockRejectedValue(verdict);
+      try {
+        const outcome = writes.run({
+          detail: null,
+          inline: () => "claim",
+          kind: plainWrite,
+          label: "CORE-1 set to done",
+          presentation: "indicator",
+          request: patch,
+        });
+        expect(await outcome.catch((error: unknown) => error)).toBe(verdict);
+        const refused = row(writes);
+        expect(refused).toMatchObject({ claimed: true, refusal: verdict, status: "refused" });
+        if (refused === undefined) throw new Error("The store did not keep the held refusal.");
+        const { id, key, label } = refused;
+        expect(tab.kept(key)).toMatchObject({ state: { status: "refused" } });
+
+        if (action === "unclaims it") {
+          writes.unclaim(id);
+          expect(row(writes)).toMatchObject({ claimed: false, id, label, status: "refused" });
+          writes.retry(id);
+          await settle();
+          expect(send).toHaveBeenCalledTimes(2);
+          expect(row(writes)).toMatchObject({
+            claimed: false,
+            id,
+            refusal: verdict,
+            status: "refused",
+          });
+        } else if (action === "settles it") {
+          expect(writes.settle(id)).toBe(true);
+          expect(writes.rows()).toEqual([]);
+          expect(tab.kept(key)).toBeUndefined();
+        } else {
+          const after = new Writes(signedIn(), tab.page(), memoryFiles());
+          after.resume("alice");
+          expect(row(after)).toMatchObject({
+            claimed: false,
+            key,
+            label,
+            refusal: { message: verdict.message },
+            status: "refused",
+          });
+          expect(send).toHaveBeenCalledTimes(1);
+        }
+      } finally {
+        send.mockRestore();
+        tab.close();
+      }
+    });
+  }
+);
+
 /** Dispatch's refusal of a write over a text another person has since replaced: the same body is
  *  refused the same way every time it is sent. */
 const changed = new ApiError(409, {

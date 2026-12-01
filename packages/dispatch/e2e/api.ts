@@ -838,6 +838,19 @@ export async function listAgentMessages(sessionID: string, options: ApiOptions =
   ).items;
 }
 
+/** What people wrote that Dispatch delivered to one session (`GET
+ *  /api/v2/agents/{session_id}/answers`), every page: read from the events whose
+ *  published_destinations hold the session's own topic, so an item is there once the outbox has
+ *  recorded the batch that published it there. An item is its `kind` and its `id` once. */
+export function listSessionAnswers(sessionID: string, options: ApiOptions = {}) {
+  return getWholeList(
+    "/api/v2/agents/{session_id}/answers",
+    { params: { session_id: sessionID } },
+    { how: "instant", key: ({ id, kind }) => `${kind}:${id}` },
+    options
+  );
+}
+
 export function createIssue(input: Body<"/api/v2/issues", "post">, options: ApiOptions = {}) {
   return post("/api/v2/issues", { body: input }, options);
 }

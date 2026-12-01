@@ -1,4 +1,6 @@
 import { createComment, createIssue, createMessage, createProject, putIssueState } from "./api";
+import { holdFirstRequest } from "./editor";
+import { focusLabel } from "./focus";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -197,6 +199,42 @@ test("loading older Activity rows keeps the reader anchor", async ({ browser }) 
   } finally {
     await context.close();
   }
+});
+
+// SLOW(>=2s): Write enough real events to cross the Activity tab's 200-row page boundary.
+test("Load older keeps the focus while the older Activity rows are read", async ({ page }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Older events" });
+  for (let index = 0; index < 200; index += 1) {
+    await createMessage(issue.key, { body: `Older message ${index}` }, session);
+  }
+
+  const { held } = await holdFirstRequest(
+    page,
+    new RegExp(`/api/v2/issues/${issue.key}/events\\?(?:[^#]*&)?before=\\d+(?:&|$)`, "u"),
+    { method: "GET" }
+  );
+  await page.goto(`/issues/${issue.key}/activity`);
+  const activity = page.getByRole("list", { name: "Issue activity" });
+  const events = activity.locator("[data-event-seq]");
+  const created = events.filter({ hasText: "created the issue" });
+  const older = page
+    .getByRole("region", { name: "Activity", exact: true })
+    .getByRole("button", { name: /^(?:Load older|Loading…)$/u });
+  await expect(events).toHaveCount(200);
+  await expect(created).toHaveCount(0);
+  await events.last().getByRole("button", { name: "Pin", exact: true }).focus();
+  await page.keyboard.press("Tab");
+  await expect(older).toHaveText("Load older");
+  await expect(older).toBeFocused();
+  await page.keyboard.press("Enter");
+
+  const read = await held;
+  await expect(older).toHaveText("Loading…");
+  await expect.poll(() => focusLabel(older, "Load older")).toBe("Load older");
+  await expect(older).toHaveAttribute("aria-disabled", "true");
+  await read.continue();
+  await expect(created).toBeVisible();
 });
 
 // The read mark is the Conversation's, and the only thing it draws is each card's own `New`:

@@ -11,7 +11,14 @@ import {
 } from "./agents";
 import { createAgentMessage, createMessage, listComments, patchIssue } from "./api";
 import { openFromSidebar } from "./editor";
-import { keyedWrite } from "./keyed-writes";
+import {
+  answerTo,
+  dropFirstAnswer,
+  firstWritePerKey,
+  type KeyedWrite,
+  keyedWrite,
+  runClockUntil,
+} from "./keyed-writes";
 import { holdPosts, MESSAGE_REFUSED, refusePosts } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -824,6 +831,7 @@ test.describe("agents page", () => {
   // An issue comment reaches this agent only by mentioning it, so the reset a send makes seeds the
   // mention again, as a mount does - the next message is as addressed as the first. A direct
   // message already reaches its session, and its channel seeds nothing.
+  // SLOW(>=2s): Three keyboard sends cross two routes, and the first comment waits for its replay.
   test("every message sent on an issue mentions the agent, and a direct one carries none", async ({
     browser,
   }) => {
@@ -831,29 +839,31 @@ test.describe("agents page", () => {
     const context = await asUser(browser, "alice");
     try {
       const page = await context.newPage();
+      await page.clock.install();
       await openAgents(page);
       const row = agentRow(page, plannerSession.session_id);
       const toggle = row.getByRole("button", { name: "Choose issue" });
       const picker = issueSearchIn(row);
       const field = row.getByRole("textbox", { name: "Comment" });
-      const sends: { input: unknown; key: string | undefined; ok: boolean; path: string }[] = [];
-      page.on("response", (response) => {
-        const request = response.request();
+      const comments = `/api/v2/issues/${issueKey}/comments`;
+      const messages = `/api/v2/agents/${plannerSession.session_id}/messages`;
+      const sends: (KeyedWrite<unknown> & { path: string })[] = [];
+      page.on("request", (request) => {
         const path = new URL(request.url()).pathname;
         if (request.method() !== "POST" || !/\/(comments|messages)$/.test(path)) return;
-        sends.push({ ...keyedWrite(request), ok: response.ok(), path });
+        sends.push({ ...keyedWrite(request), path });
       });
       // Typed, not filled: the composer tracks its mention and delivery as the keys arrive, and
       // a `fill` of the same text sends neither (measured).
-      const send = async (text: string) => {
-        const before = sends.length;
+      const send = async (text: string, path: string) => {
+        const answered = answerTo(page, "POST", path);
         await field.click();
         await page.keyboard.press("End");
         await page.keyboard.type(text);
         await page.keyboard.press("Control+Enter");
-        await expect
-          .poll(() => sends.length, { intervals: [50, 50, 100, 200, 500] })
-          .toBe(before + 1);
+        const answer = await runClockUntil(page, answered);
+        expect(answer.ok()).toBe(true);
+        return answer;
       };
 
       await page.keyboard.press("j");
@@ -864,40 +874,41 @@ test.describe("agents page", () => {
       await expect(toggle).toContainText(issueKey);
       await expect(field).toHaveValue(`${plannerMention} `);
 
-      await send("first");
+      const firstAnswer = dropFirstAnswer(page, `**${comments}`, "POST");
+      const first = await send("first", comments);
+      expect(first.headers()["idempotency-replayed"]).toBe("?1");
+      expect(await firstAnswer).toBe(201);
       await expect(field).toHaveValue(`${plannerMention} `);
-      await send("second");
+      await send("second", comments);
       await expect(field).toHaveValue(`${plannerMention} `);
 
       await toggle.click();
       await issueOption(row, "").click();
       await expect(field).toHaveValue("");
-      await send("third");
+      await send("third", messages);
       await expect(field).toHaveValue("");
 
       // Every send is keyed, each under a key of its own.
+      const firstSends = firstWritePerKey(sends);
+      expect(sends.length).toBeGreaterThan(firstSends.length);
       const key = expect.any(String);
-      expect(sends).toEqual([
+      expect(firstSends).toEqual([
         {
           input: { body: `${plannerMention} first`, delivery: "aside" },
           key,
-          ok: true,
-          path: `/api/v2/issues/${issueKey}/comments`,
+          path: comments,
         },
         {
           input: { body: `${plannerMention} second`, delivery: "aside" },
           key,
-          ok: true,
-          path: `/api/v2/issues/${issueKey}/comments`,
+          path: comments,
         },
         {
           input: { body: "third", delivery: "aside" },
           key,
-          ok: true,
-          path: `/api/v2/agents/${plannerSession.session_id}/messages`,
+          path: messages,
         },
       ]);
-      expect(new Set(sends.map((send) => send.key)).size).toBe(3);
     } finally {
       await context.close();
     }

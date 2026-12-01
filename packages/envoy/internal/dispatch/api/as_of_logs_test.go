@@ -1,7 +1,8 @@
 // as_of_logs_test.go holds the three event logs at a cut to the cases the equality harness
 // (as_of_equality_test.go) does not write: the events of posts deleted after the cut in each log,
 // beside a post deleted before it and an edited message; the page of the whole log that reaches
-// the cut; and the validator of an issue's log at a cut.
+// the cut; the validator of an issue's log at a cut; and the validator of an issue's log and of
+// its comments at a cut, after a write that moves only what the answer at the cut leaves out.
 package api
 
 import (
@@ -9,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // loggedPayloads is the payload of each event of an event log's answer whose payload names the
@@ -371,5 +374,128 @@ func TestAnIssueLogETagAtACutIsNotThePresentsETag(t *testing.T) {
 	if status, etag, body := read("the log as of the cut after a later write", withAsOf(t, target, cut), ""); status != http.StatusOK || etag != atTheCut || !bytes.Equal(body, then) {
 		t.Errorf("the log as of the cut after a later write: status=%d ETag=%q body=%s, want 200 under %q holding the log read at the cut",
 			status, etag, abbreviateAnswer(body), atTheCut)
+	}
+}
+
+// TestAListAtACutKeepsItsETagWhileOnlyWhatItLeavesOutMoves: a list at a cut goes out under an ETag
+// over the cut and the bytes it sends, and those bytes hold none of the members the answer leaves
+// out. So a write after the cut that moves only such a member moves neither the answer at the cut
+// nor its ETag: the list read again at the cut is the same bytes under the same ETag, and a reader
+// that holds that ETag is answered 304. The lists are an issue's comments and its event log, on
+// /api/v1 and on /api/v2. The comments hold a reply to a block of a comment, whose text the block
+// index gives now: after the cut the reconciliation re-indexes that comment, with no event, and
+// rewrites the text (refs.IndexOwedItemBlocks). The log holds an ask's event, whose
+// referenced_by_count the reference graph gives now: a comment written after the cut cites one of
+// the ask's options. Each answer at the cut names its member in Dispatch-As-Of-Absent and does not
+// hold it, and each present answer holds the member, with another value after the writes than
+// before them.
+func TestAListAtACutKeepsItsETagWhileOnlyWhatItLeavesOutMoves(t *testing.T) {
+	t.Parallel()
+	world, takeCut := newAsOfThreadWorld(t, "ASDV")
+	handler, database := world.handler, world.served.deps.Store
+	quoted := world.comment(t, map[string]any{"body": "Alpha.\n\nBeta."})
+	reply := world.comment(t, map[string]any{"body": "On beta.", "reply_to": quoted, "reply_to_block": "b2"})
+	ask := decodeBody[model.Ask](t, asOfSessionWrite(t, handler, http.MethodPost, "/api/v1/issues/"+world.issue+"/asks", map[string]any{
+		"question": "Which day do we ship?", "options": []map[string]string{{"label": "Monday"}, {"label": "Tuesday"}},
+	})).ID
+	world.settle(t)
+	// What an older build that cut its excerpts another way leaves of the quoted comment: the
+	// block's excerpt, and a sum of the comment's body that this build does not write, so the block
+	// index re-indexes the comment once it is owed (refs.PlanItemIfOwed).
+	seedExec(t, database, "b2 of the quoted comment as an older build cut it",
+		`update comment_blocks set excerpt = 'Beta, as an older build cut it.' where comment_id = $1::uuid and block_id = 'b2'`, quoted)
+	seedExec(t, database, "the sum of the quoted comment as an older build wrote it",
+		`update comment_block_state set body_sha256 = 'an older build''s sum' where comment_id = $1::uuid`, quoted)
+
+	// replyText is the place in doc, an answer that lists the issue's comments, of the text of the
+	// block the reply names, with the text there and whether doc holds it.
+	replyText := func(t *testing.T, doc any) (string, any, bool) {
+		t.Helper()
+		place, block := replyBlockIn(t, doc, reply, "b2")
+		text, held := block["text"]
+		return pointerJoin(place, "text"), text, held
+	}
+	// askCount is the place in doc, an answer that pages the issue's log, of the
+	// referenced_by_count of the ask's first event, with the count there and whether doc holds it.
+	askCount := func(t *testing.T, doc any) (string, any, bool) {
+		t.Helper()
+		opened := askObjects(doc)[ask]
+		if len(opened) == 0 {
+			t.Fatalf("the log holds no event of ask %s: %s", ask, abbreviateValue(doc))
+		}
+		count, held := opened[0].object[model.ReferencedByCountKey]
+		return pointerJoin(opened[0].path, model.ReferencedByCountKey), count, held
+	}
+	issue := "/issues/" + world.issue
+	lists := []struct {
+		route, target string
+		// member is the place in an answer of the list of the member the writes after the cut
+		// move, a string or a number, with its value there and whether the answer holds it.
+		member func(t *testing.T, doc any) (string, any, bool)
+	}{
+		{"GET /api/v1/issues/{key}/comments", "/api/v1" + issue + "/comments", replyText},
+		{"GET /api/v2/issues/{key}/comments", "/api/v2" + issue + "/comments", replyText},
+		{"GET /api/v1/issues/{key}/events", "/api/v1" + issue + "/events", askCount},
+		{"GET /api/v2/issues/{key}/events", "/api/v2" + issue + "/events", askCount},
+	}
+	// read is one GET of target, which must answer 200, with its decoded body.
+	read := func(t *testing.T, what, target string) (*httptest.ResponseRecorder, any) {
+		t.Helper()
+		response := listRead(t, handler, target, listReadOptions{})
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status=%d body=%s, want 200", what, response.Code, abbreviateAnswer(response.Body.Bytes()))
+		}
+		return response, decodeAsOfAnswer(t, target, response)
+	}
+
+	before := make([]any, len(lists))
+	for index, list := range lists {
+		_, doc := read(t, list.route+" at the present, before the writes", list.target)
+		place, value, held := list.member(t, doc)
+		if !held {
+			t.Fatalf("%s at the present holds no %s: the writes after the cut have no member to move", list.route, place)
+		}
+		before[index] = value
+	}
+	cut := takeCut()
+	time.Sleep(5 * time.Millisecond)
+	then := make([]*httptest.ResponseRecorder, len(lists))
+	for index, list := range lists {
+		then[index], _ = read(t, list.route+" as of the cut, before the writes", withAsOf(t, list.target, cut))
+	}
+
+	seedExec(t, database, "the quoted comment owed its block index",
+		`update comment_block_state set owed_at = now() where comment_id = $1::uuid`, quoted)
+	if indexed, err := refs.IndexOwedItemBlocks(t.Context(), database.Pool, refs.OwedItemBlock{Kind: refs.ItemComment, ID: quoted}, testOrigins); err != nil || !indexed {
+		t.Fatalf("the reconciliation indexed the quoted comment = %v (%v), want it indexed", indexed, err)
+	}
+	world.comment(t, map[string]any{"body": "We take " + askPartRef(world.issue, ask, "b2") + "."})
+	world.settle(t)
+
+	for index, list := range lists {
+		t.Run(list.route, func(t *testing.T) {
+			_, present := read(t, list.route+" at the present, after the writes", list.target)
+			if place, value, held := list.member(t, present); !held || value == before[index] {
+				t.Fatalf("%s at the present reads %s as %v (held: %v) after the writes and as %v before them: the writes moved nothing the answer at the cut leaves out",
+					list.route, place, value, held, before[index])
+			}
+			etag := listETagOf(t, then[index], list.route+" as of the cut, before the writes")
+			again, doc := read(t, list.route+" as of the cut, after the writes", withAsOf(t, list.target, cut))
+			place, value, held := list.member(t, doc)
+			if absent := absentPointers(again.Header().Get(contracts.DispatchAsOfAbsentHeader)); held || !namedAbsent(absent, place) {
+				t.Errorf("%s as of the cut reads %s as %v (held: %v) and names %v absent, want the member left out and named absent",
+					list.route, place, value, held, absent)
+			}
+			if !bytes.Equal(again.Body.Bytes(), then[index].Body.Bytes()) {
+				t.Errorf("%s as of the cut answers %s after the writes and %s before them, want one body: the writes moved only what the answer leaves out",
+					list.route, abbreviateAnswer(again.Body.Bytes()), abbreviateAnswer(then[index].Body.Bytes()))
+			}
+			if got := again.Header().Get("ETag"); got != etag {
+				t.Errorf("%s as of the cut goes out under the ETag %s after the writes and under %s before them, want one ETag for one body", list.route, got, etag)
+			}
+			if holding := listRead(t, handler, withAsOf(t, list.target, cut), listReadOptions{etag: etag}); holding.Code != http.StatusNotModified {
+				t.Errorf("%s as of the cut, holding the ETag %s it went out under before the writes: status=%d, want 304", list.route, etag, holding.Code)
+			}
+		})
 	}
 }

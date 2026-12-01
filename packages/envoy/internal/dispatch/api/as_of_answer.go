@@ -114,6 +114,23 @@ func (a *pastAnswer) leave(members []string) {
 	}
 }
 
+// sentAtTheCut is body, the encoded answer of the request ctx serves, as the answer sends it:
+// with each member the handler has left out so far (leaveOut) taken out, which is what finish
+// does to the body the handler writes. A handler that makes a validator of its answer makes it of
+// these bytes and not of body, which still holds what each such member reads now: a validator of
+// body would move with a write that the answer at the cut does not show. A request served at no
+// cut leaves out nothing, and body comes back as it is.
+func sentAtTheCut(ctx context.Context, body []byte) ([]byte, error) {
+	answer, _ := ctx.Value(pastAnswerKey{}).(*pastAnswer)
+	if answer == nil {
+		return body, nil
+	}
+	answer.mu.Lock()
+	members := answer.members
+	answer.mu.Unlock()
+	return asof.OmitAbsent(body, members)
+}
+
 // misnamedAbsent reports a past-time answer that names a member asof.AbsentFields does not hold
 // for its route, that cannot be taken out of the answer, or that the handler names after the
 // answer's status was decided: a programming error. In a test it fails the test, by a panic in

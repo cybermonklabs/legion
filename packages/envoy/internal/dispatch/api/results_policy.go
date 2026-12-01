@@ -9,9 +9,8 @@ package api
 // The results list (resultsList: the /api/v1 route files that state ResultsScope) is compiled
 // against the route table once, as the table is built (applyResultsPolicy), and the rows carry
 // the result: ResultsScope on the /api/v1 route and on the /api/v2 route it has as its Successor,
-// so both versions' admissions come from the one statement the /api/v1 route file makes (R2 of
-// dispatch://INFRA-6278/spec). The checks and the refusal's wording read those rows, never the
-// list.
+// so both versions' admissions come from the one statement the /api/v1 route file makes. The
+// checks and the refusal's wording read those rows, never the list.
 //
 // The checks sit in a route's chain (routeHandler), before the layers that look a key up, claim
 // it or replay what it holds:
@@ -24,7 +23,7 @@ package api
 //     (gateResultsScope): no credential is 401, a project that does not exist 404
 //     PROJECT_NOT_FOUND, and a credential that is no results token 403 RESULTS_SCOPE_REQUIRED,
 //     each before the body is read and before the keyed layer. /api/v1 keeps that check inside
-//     its handler, where it has always been, so its answers do not move (R4).
+//     its handler, where it has always been, so its answers do not move.
 
 import (
 	"net/http"
@@ -114,13 +113,13 @@ func resultsOnlyRefusalFor(routes []apiRoute) string {
 // gateResultsScope is the credential check of a /api/v2 route the results list names
 // (apiRoute.ResultsScope): a request with no credential is answered 401, one whose path names a
 // project that does not exist 404 PROJECT_NOT_FOUND, and one whose credential is no results token
-// 403 RESULTS_SCOPE_REQUIRED (R2). register wraps it just inside the project check and outside the
+// 403 RESULTS_SCOPE_REQUIRED. register wraps it just inside the project check and outside the
 // decoder, so it runs before the body is read and before the keyed layer: a credential that may
 // not write a result is never handed another request's answer under its Idempotency-Key, claims
-// no key, and is told it may not write rather than that its JSON is malformed
-// (dispatch://INFRA-2946/spec R1.8). A results token of another project's path has already been
-// answered 403 PROJECT_SCOPE by the project check outside it (withinProjectScope). Every other row
-// is returned unwrapped: /api/v1 keeps its check inside its handler, where it has always been (R4).
+// no key, and is told it may not write rather than that its JSON is malformed. A results token of
+// another project's path has already been answered 403 PROJECT_SCOPE by the project check outside
+// it (withinProjectScope). Every other row is returned unwrapped: /api/v1 keeps its check inside
+// its handler, where it has always been.
 //
 // The project it reads is the path's {key}, the project a ResultsScope row's write belongs to
 // (projectPathProject, which such a row names as its ProjectOf). A row whose path names none

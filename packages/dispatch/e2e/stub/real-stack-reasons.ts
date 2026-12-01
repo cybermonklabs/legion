@@ -356,7 +356,7 @@ export const realStackReasons: Record<string, string> = {
   "writes.e2e.ts":
     "a failed pin's retry, one comment from a double Submit, and a pin removed from Pinned",
   "writing-surfaces.e2e.ts":
-    "it walks every covered writing box, the document's live editor and the agent live conversation among them, and each delivering box's row is read back from the write the server stored and the frame the fake Envoy listener took",
+    "it walks every covered writing box, the document's live editor and the agent live conversation among them, but the ones whose answer goes by the bus (`BUS_BOXES`), which answer-parties.bus.e2e.ts walks, and each delivering box's row is read back from the write the server stored and the frame the fake Envoy listener took",
 };
 
 /** The directories under `e2e/` that hold no spec file: `node_modules`, as Playwright's own

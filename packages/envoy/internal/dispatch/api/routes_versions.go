@@ -67,8 +67,7 @@ func versionPrefix(version apiVersion) string {
 // Section (a) predates the
 // rows main added after c8a44f97, #4103's near-copy rows and the later routes listed in
 // testdata/v1-only-routes.txt, and the map's later section "Rows other work added before the
-// server change merged" names the route for some of them. A row a merge on main added after
-// /api/v2's freeze names the /api/v2 route added for it later (R3 of dispatch://INFRA-6278/spec).
+// server change merged" names the route for some of them.
 //
 // A `{name}` in Query, and on the right of a Path binding, is filled from the v1 request: its path
 // value of that name, or, where the v1 pattern holds no such wildcard, its query value of that

@@ -488,7 +488,7 @@ func TestTheInboxRouteDescriptionStatesTheRule(t *testing.T) {
 
 // TestTheV2AskSortSaysItOrdersByTheResolvedPriority: the sort=priority clause of GET /api/v2/asks's
 // description says the order is the priority each ask's issue resolves to, in every state, in the
-// words of GET /api/v1/inbox's description, whose order it is (R9 of dispatch://INFRA-6278/spec),
+// words of GET /api/v1/inbox's description, whose order it is,
 // and no longer says the issue's own priority. This is a test of its own for the reason
 // TestTheInboxRouteDescriptionStatesTheRule gives.
 func TestTheV2AskSortSaysItOrdersByTheResolvedPriority(t *testing.T) {
@@ -524,7 +524,7 @@ func TestTheV2AskSortSaysItOrdersByTheResolvedPriority(t *testing.T) {
 // origins member holds - the server's origins as GET /auth/whoami names them, the canonical origin
 // first, then each served and each former address - and that the member is absent where the server
 // is configured with neither DISPATCH_SERVED_ORIGINS nor DISPATCH_FORMER_ORIGINS, which is why the
-// /api/v2 document marks it optional (R10 of dispatch://INFRA-6278/spec). This is a test of its own
+// /api/v2 document marks it optional. This is a test of its own
 // for the reason TestTheInboxRouteDescriptionStatesTheRule gives.
 func TestTheV2MeDescriptionSaysWhenOriginsIsAbsent(t *testing.T) {
 	t.Parallel()

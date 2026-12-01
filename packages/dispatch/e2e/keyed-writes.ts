@@ -6,9 +6,8 @@ declare global {
   }
 }
 
-/** One write the page made: the JSON body it sent and the `Idempotency-Key` header it sent it
- *  under, which names the person's one action, so every attempt at that action carries the same
- *  key and two actions carry two. */
+/** One write the page made: its JSON body and the key it went under (its `Idempotency-Key`
+ *  header). The same action uses the same key on every attempt. */
 export interface KeyedWrite<T> {
   readonly input: T;
   readonly key: string | undefined;
@@ -33,37 +32,60 @@ export function keyedWrite<T>(request: Request, shape?: BodyShape<T>): KeyedWrit
   return { input, key: request.headers()["idempotency-key"] };
 }
 
-/** Every `method` request the page makes to `path` from here on, in order, as body and key - a
- *  route that fulfils or aborts a request itself still lists it, since the request event fires
- *  before any route answers. */
-export function watchWrites(page: Page, method: string, path: string): KeyedWrite<unknown>[];
+/** Every `method` request the page makes to `path` (a pathname, or a pattern a pathname must
+ *  match) from here on, in order, as body and key - a route that fulfils or aborts a request
+ *  itself still lists it, since the request event fires before any route answers. */
+export function watchWrites(
+  page: Page,
+  method: string,
+  path: string | RegExp
+): KeyedWrite<unknown>[];
 export function watchWrites<T>(
   page: Page,
   method: string,
-  path: string,
+  path: string | RegExp,
   shape: BodyShape<T>
 ): KeyedWrite<T>[];
 export function watchWrites<T>(
   page: Page,
   method: string,
-  path: string,
+  path: string | RegExp,
   shape?: BodyShape<T>
 ): KeyedWrite<unknown>[] {
   const writes: KeyedWrite<unknown>[] = [];
   page.on("request", (request) => {
-    if (request.method() === method && new URL(request.url()).pathname === path) {
+    const pathname = new URL(request.url()).pathname;
+    const named = typeof path === "string" ? pathname === path : path.test(pathname);
+    if (request.method() === method && named) {
       writes.push(shape === undefined ? keyedWrite(request) : keyedWrite(request, shape));
     }
   });
   return writes;
 }
 
-/** The `Idempotency-Key`s `writes` went under, each once, in the order the page first sent it. The
- *  store sends an action again under the action's own key when its request got no answer, so this
- *  lists one key per action however many requests the action took. A write the page sent with no
- *  key is listed as `undefined`. */
+/** The keys of `writes`, each once, in the order the page first sent them. The store sends an
+ *  action again under its own key when its request got no answer. A write whose key was not
+ *  observed is listed as `undefined`. */
 export function distinctKeys(writes: readonly KeyedWrite<unknown>[]): (string | undefined)[] {
   return [...new Set(writes.map((write) => write.key))];
+}
+
+/** The first write sent under each key, in first-sent order. */
+export function firstWritePerKey<T extends KeyedWrite<unknown>>(writes: readonly T[]): T[] {
+  const seen = new Set<string | undefined>();
+  return writes.filter(({ key }) => {
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+/** The first answer the page gets to a `method` request to `path`. */
+export function answerTo(page: Page, method: string, path: string): Promise<Response> {
+  return page.waitForResponse(
+    (response) =>
+      response.request().method() === method && new URL(response.url()).pathname === path
+  );
 }
 
 /** The first answer the page gets to a `method` request to `path` that Dispatch replayed from a

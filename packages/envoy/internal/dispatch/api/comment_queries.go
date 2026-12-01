@@ -73,7 +73,7 @@ func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 //
 // A list at a cut is read whole every time, as a page of the feed at a cut is (listIssueEvents):
 // it reads no basis (readCommentListBasis), whose counters keep no history, and nothing kept, and
-// it goes out under an ETag over the cut and its own bytes, kept under no key
+// it goes out under an ETag over the cut and the bytes the answer sends, kept under no key
 // (writePastListAnswer). An issue's list at a cut answers no page of threads
 // (refuseThreadPageAtCut).
 func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner owner, artifactFilter, name string) {

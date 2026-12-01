@@ -57,7 +57,7 @@ const (
 	// keeps (package asof): the cut of an as_of, or the cut of a read-only token, which wins
 	// over any as_of the request sends (asOfGate). The read class's table of these rows is the
 	// plan's table "Routes and their kinds" (INFRA-4620), and for /api/v2 each row that a /api/v1
-	// row of that table names as its successor (applyAsOfPolicy, INFRA-6278).
+	// row of that table names as its successor (applyAsOfPolicy).
 	asOfAnswers
 	// asOfNoHistory is a row that holds no history: it answers the present only, refuses every
 	// as_of 400 AS_OF_NOT_SERVED (asOfGate), or 400 QUERY_KEY_UNKNOWN on a row whose query the
@@ -108,9 +108,9 @@ type readEntry struct {
 	// Refuses is, on a /api/v2 row of kind answers whose query the decoder reads
 	// (apiRoute.decoded), each element of its query that answers a cut 400 AS_OF_NOT_SERVED, as
 	// cutElement writes one: a form that only /api/v1 rows that hold no history name, a value no
-	// /api/v1 row names, and a key whose /api/v1 counterpart refuses a cut or that has none
-	// (R7 of dispatch://INFRA-6278/spec). routes() holds the elements of the keys the /api/v1 rows
-	// name the row with to what those rows give it (applyAsOfPolicy), the layer behind the
+	// /api/v1 row names, and a key whose /api/v1 counterpart refuses a cut or that has none.
+	// routes() holds the elements of the keys the /api/v1 rows name the row with to what those
+	// rows give it (applyAsOfPolicy), the layer behind the
 	// decoder answers each (refuseCutElements), and readClassRefusals refuses them on every
 	// other row, and an element the row's query does not take.
 	Refuses []string
@@ -286,13 +286,13 @@ const asOfVersionAtACut = "At a cut the route answers a version the document had
 // asOfCommentListAtACut is what both comment lists answer at a cut (answerCommentList,
 // writePastListAnswer).
 const asOfCommentListAtACut = "At a cut the route lists the comments that existed then, each with its body, its edited_at and its resolution at the cut. " +
-	"The answer goes out under an ETag over the cut and its own bytes. " + asOfDeletedCommentAtACut
+	"The answer goes out under an ETag over the cut and the bytes it sends. " + asOfDeletedCommentAtACut
 
 // asOfCommentListV2AtACut is what both /api/v2 comment lists answer at a cut (answerCommentPageV2,
 // writePastListAnswer): a page of what /api/v1's comment lists answer at a cut
 // (asOfCommentListAtACut).
 const asOfCommentListV2AtACut = "At a cut the route lists the comments that existed then, each with its body, its edited_at and its resolution at the cut, " +
-	"paged by limit and offset as now. The answer goes out under an ETag over the cut and its own bytes. " + asOfDeletedCommentAtACut
+	"paged by limit and offset as now. The answer goes out under an ETag over the cut and the bytes it sends. " + asOfDeletedCommentAtACut
 
 // asOfThreadPageAtACut is what the three issue thread lists (GET /api/v1/issues/{key}/asks,
 // /comments and /messages) say of ?order=activity at a cut: a page of threads is answered at the
@@ -505,7 +505,7 @@ func (element cutElement) holds(decoded *v2Request) bool {
 
 // cutMembersAnsweredBy names, for an element of a /api/v2 row's form that answers at a cut though
 // no /api/v1 row of kind answers names it as its successor, the /api/v1 row of kind answers that
-// answers the same members at a cut (spec version 15 of dispatch://INFRA-6278): the element answers
+// answers the same members at a cut: the element answers
 // a cut as that row does. The thread of an ask is what GET /api/v1/asks/{id} answers at a cut
 // (its replies, edits, answers and followers), the blocks of a document's newest version what GET
 // /api/v1/artifacts/{id}/text?blocks=true answers, and each member the include of an issue's read
@@ -541,8 +541,8 @@ type cutNamer struct {
 
 // deriveV2Cuts is what the /api/v1 route files declared give each /api/v2 GET row of rows, by
 // "<method> <pattern>" with the row's own pattern, where a /api/v1 route file of kind answers names
-// it as its Successor or as the route that answers for its deletion (R7 of
-// dispatch://INFRA-6278/spec); a row none names is no key of the answer. Of such a row, an element
+// it as its Successor or as the route that answers for its deletion; a row none names is no key of
+// the answer. Of such a row, an element
 // of a form key answers at a cut where a /api/v1 row of kind answers names it, or answers its
 // members (cutMembersAnsweredBy), and answers a cut 400 otherwise: one that only rows that hold no
 // history name, and one that no row names. The bare form answers a cut 400 where the rows that

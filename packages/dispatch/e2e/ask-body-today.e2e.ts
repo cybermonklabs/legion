@@ -13,6 +13,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { INBOX_THREAD_KINDS } from "@legion/contracts";
 import { DECISION_KIND_WORDS } from "../web/src/features/decision-card/decision-card-words";
 import {
+  answerAsk,
   createAsk,
   createIssue,
   createProject,
@@ -35,6 +36,7 @@ import {
 } from "./dashboard-seed";
 import { literal } from "./dashboard-support";
 import { documentEditor } from "./editor";
+import { focusLabel } from "./focus";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import {
   backToList,
@@ -728,6 +730,31 @@ test("an answer from today's Conversation is drawn the same in the block and Cha
   expect(
     a !== null && b !== null && a.x < b.x && a.y < b.y + b.height && b.y < a.y + a.height
   ).toBe(true);
+});
+
+// SLOW(>=2s): Write a real answer, then load its record in Conversation before opening the form.
+test("Change answer on a recorded answer puts the focus on the answer form", async ({ page }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Recorded answer" });
+  const record = await createAsk(
+    issue.key,
+    { question: "When should we ship?" },
+    WHOLE_WORDS_AGENT
+  );
+  await answerAsk(record.id, { expected_edited_at: null, selected: [], text: "After review." });
+
+  await page.goto(`/issues/${issue.key}/conversation`);
+  const card = turn(page, record.id);
+  await expect(card).toContainText(`Answered by ${READER}`);
+  await expect(card).toContainText("After review.");
+  const change = button(card, "Change answer");
+  await change.focus();
+  await expect(change).toBeFocused();
+  await page.keyboard.press("Enter");
+
+  const first = card.locator(ANSWER);
+  await expect(first).toHaveValue("After review.");
+  await expect.poll(() => focusLabel(first, "answer field")).toBe("answer field");
 });
 
 function decisionRoots(page: Page, entry: AskTodayDecision, inMargin: boolean): Locator {

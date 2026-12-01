@@ -145,15 +145,34 @@ export async function pasteFile(field: Locator, name: string, text: string): Pro
 /** Pastes a PNG named `name` into `field`, as the clipboard hands a screenshot to it (the same
  *  explicit `DataTransfer` as `pasteFile`). */
 export async function pastePicture(field: Locator, name: string): Promise<void> {
-  await field.evaluate(
-    (node, file) => {
-      const bytes = Uint8Array.from(atob(file.base64), (char) => char.charCodeAt(0));
+  await handPicture(field, name, "paste");
+}
+
+/** Drops a PNG named `name` on `target`, as a file manager hands one to it. Playwright drives no
+ *  file drag from outside the page, so the test builds the `DataTransfer` the browser would have
+ *  handed the drop and dispatches the event itself, as `pastePicture` does for the clipboard. */
+export async function dropPicture(target: Locator, name: string): Promise<void> {
+  await handPicture(target, name, "drop");
+}
+
+/** Dispatches `type` on `target` carrying a PNG named `name` in an explicit `DataTransfer`, on
+ *  the property that event hands it to React's handler by: a paste's `clipboardData`, a drop's
+ *  `dataTransfer`. */
+async function handPicture(target: Locator, name: string, type: "drop" | "paste"): Promise<void> {
+  await target.evaluate(
+    (node, picture) => {
+      const bytes = Uint8Array.from(atob(picture.base64), (char) => char.charCodeAt(0));
       const data = new DataTransfer();
-      data.items.add(new File([bytes], file.name, { type: "image/png" }));
-      const paste = new Event("paste", { bubbles: true, cancelable: true });
-      Object.defineProperty(paste, "clipboardData", { value: data });
-      node.dispatchEvent(paste);
+      data.items.add(new File([bytes], picture.name, { type: "image/png" }));
+      const event = new Event(picture.type, { bubbles: true, cancelable: true });
+      Object.defineProperty(event, picture.property, { value: data });
+      node.dispatchEvent(event);
     },
-    { base64: ONE_PIXEL_PNG, name }
+    {
+      base64: ONE_PIXEL_PNG,
+      name,
+      property: type === "paste" ? "clipboardData" : "dataTransfer",
+      type,
+    }
   );
 }

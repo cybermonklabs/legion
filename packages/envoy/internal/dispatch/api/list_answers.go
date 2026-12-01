@@ -187,16 +187,25 @@ func (s *server) writeListAnswer(w http.ResponseWriter, key listAnswerKey, encod
 }
 
 // writePastListAnswer writes encoded as a list answer at cut, the comment list's or the feed's.
-// Its ETag hashes the cut and the answer's own bytes, closed with the lines both lists' ETags
-// carry (listETag): an answer at a cut can move with no write its validator of metadata reads (a
-// post deleted after the cut reads as deleted at it), and an ETag that names its cut is never a
-// present answer's or another cut's. It is kept under no key, since the kept answers name no cut,
-// and it goes out as plain JSON: the writer of a past-time answer takes out the members it leaves
-// out (pastAnswer), and compressAnswers compresses what that writer writes.
+// Its ETag hashes the cut and the bytes the answer sends, closed with the lines both lists' ETags
+// carry (listETag). Those bytes are encoded with the members the handler left out taken out
+// (sentAtTheCut), as the writer of a past-time answer sends what is written here (pastAnswer):
+// encoded still holds what each such member reads now, so an ETag over encoded would move with a
+// write the answer does not show, and a reader that holds the ETag would be sent again the bytes
+// it holds. An answer at a cut can move with no write its validator of metadata reads (a post
+// deleted after the cut reads as deleted at it), and an ETag that names its cut is never a present
+// answer's or another cut's. It is kept under no key, since the kept answers name no cut, and it
+// goes out as plain JSON: that writer takes the members out of encoded itself, the same members
+// out of the same bytes, and compressAnswers compresses what it writes.
 func (s *server) writePastListAnswer(w http.ResponseWriter, r *http.Request, cut asof.Cut, encoded listAnswerBytes, trees bool) {
+	sent, err := sentAtTheCut(r.Context(), encoded)
+	if err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("take what a list answer at a cut leaves out: %w", err))
+		return
+	}
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "as_of=%s\n", cut)
-	_, _ = hash.Write(encoded)
+	_, _ = hash.Write(sent)
 	if answerNotModified(w, r, s.listETag(hash, trees)) {
 		return
 	}

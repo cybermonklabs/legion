@@ -16,7 +16,14 @@ import {
 import { seedFakeGithub } from "./fake-github-helpers";
 import { listTrigger } from "./filters";
 import { openIssueDetails } from "./issue-details";
-import { expect, type Locator, type Page, type Request, test } from "./test";
+import {
+  answerTo,
+  dropFirstAnswer,
+  firstWritePerKey,
+  runClockUntil,
+  watchWrites,
+} from "./keyed-writes";
+import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 /** The open list named `label`. It is portalled out of the page's sections, so it is found by
@@ -47,17 +54,10 @@ function offered(page: Page, label: string): Promise<string[]> {
     );
 }
 
-/** Whether `request` writes CORE's default repository: a set or a clear. */
-function writesCoreDefaultRepository(request: Request): boolean {
-  if (request.method() !== "PATCH" || new URL(request.url()).pathname !== "/api/v2/projects/CORE") {
-    return false;
-  }
-  const body: unknown = request.postDataJSON();
-  return typeof body === "object" && body !== null && "default_repository" in body;
-}
+/** CORE's project route, which a save of its default repository, a set or a clear, PATCHes. */
+const coreProject = "/api/v2/projects/CORE";
 
-// SLOW(>=2s): three page loads - Settings, the new issue's page and Settings again - and two
-// writes of the default, each read back from the server.
+// SLOW(>=2s): Three page loads, two writes read back from the server, and a retry of the save.
 test("a person sets a project's default repository in Settings, a new issue of the project resolves to it, and Clear puts it back to None", async ({
   browser,
 }, testInfo) => {
@@ -74,15 +74,11 @@ test("a person sets a project's default repository in Settings, a new issue of t
     exact: true,
     name: "Clear the default repository of CORE",
   });
-  // Every write of CORE's default repository the page sends, by its body.
-  const writes: unknown[] = [];
-  page.on("request", (request) => {
-    if (writesCoreDefaultRepository(request)) {
-      writes.push(request.postDataJSON());
-    }
-  });
 
   try {
+    const firstAnswer = dropFirstAnswer(page, `**${coreProject}`, "PATCH");
+    const writes = watchWrites(page, "PATCH", coreProject);
+    await page.clock.install();
     await page.goto("/settings");
     await expect(
       page.locator("main").getByRole("heading", { exact: true, name: "Projects" })
@@ -108,10 +104,11 @@ test("a person sets a project's default repository in Settings, a new issue of t
     await expect(box).toHaveAttribute("aria-invalid", "true");
     expect(writes).toEqual([]);
 
-    const set = page.waitForResponse((response) => writesCoreDefaultRepository(response.request()));
+    const set = answerTo(page, "PATCH", coreProject);
     await box.fill("acme/widgets");
     await save.click();
-    const setAnswer = await set;
+    const setAnswer = await runClockUntil(page, set);
+    expect(await firstAnswer).toBe(200);
     expect(setAnswer.request().postDataJSON()).toEqual({ default_repository: "acme/widgets" });
     expect(await setAnswer.json()).toMatchObject({
       default_repository: "acme/widgets",
@@ -147,9 +144,7 @@ test("a person sets a project's default repository in Settings, a new issue of t
     // and reads None again, and the issue that took the default resolves to no repository.
     await page.goto("/settings");
     await expect(box).toHaveValue("acme/widgets");
-    const cleared = page.waitForResponse((response) =>
-      writesCoreDefaultRepository(response.request())
-    );
+    const cleared = answerTo(page, "PATCH", coreProject);
     await clear.click();
     const clearAnswer = await cleared;
     expect(clearAnswer.request().postDataJSON()).toEqual({ default_repository: null });
@@ -166,7 +161,12 @@ test("a person sets a project's default repository in Settings, a new issue of t
       repo: "acme/gadgets",
       resolved_repo: "acme/gadgets",
     });
-    expect(writes).toEqual([{ default_repository: "acme/widgets" }, { default_repository: null }]);
+    const firstWrites = firstWritePerKey(writes);
+    expect(writes.length).toBeGreaterThan(firstWrites.length);
+    expect(firstWrites).toEqual([
+      { input: { default_repository: "acme/widgets" }, key: expect.any(String) },
+      { input: { default_repository: null }, key: expect.any(String) },
+    ]);
   } finally {
     await context.close();
   }
@@ -222,9 +222,7 @@ test("a late answer to a default repository save does not undo a default another
     await heard;
     await expect(box).toHaveValue("acme/gadgets");
 
-    const answered = page.waitForResponse((response) =>
-      writesCoreDefaultRepository(response.request())
-    );
+    const answered = answerTo(page, "PATCH", coreProject);
     const readAgain = answered.then(() =>
       page.waitForResponse(
         (response) =>

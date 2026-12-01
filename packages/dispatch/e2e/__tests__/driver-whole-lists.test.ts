@@ -370,6 +370,17 @@ const DRIVER_WHOLE_LIST_CENSUS: Record<
       "`/projects?include=default_assignee`: the projects by key; a project made lands in " +
       "its place and moves every later row. The route takes no `as_of`",
   },
+  listSessionAnswers: {
+    changes: true,
+    how: "instant",
+    why:
+      "`/agents/{session_id}/answers`: what people wrote that Dispatch delivered to one " +
+      "session, newest first by `at`, then by id; each answer, comment, message and decline " +
+      "lands as the outbox records its publish, and a write dated by its transaction's start " +
+      "can land before the rows already read. The route takes `as_of`; at a cut it can leave " +
+      "out `/items` and `/total`, which the read meets by taking the list again at the " +
+      "present, and this read names no `to`, which is 400 AS_OF_NOT_SERVED at a cut",
+  },
 };
 
 /** What the census's Dispatch answers of one page of a list route: the rows it holds (a number

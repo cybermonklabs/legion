@@ -3,7 +3,8 @@ import { useNavigate } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import type { ArtifactV2, AskV2, AskWithThread, Comment, IssueDetails } from "../../api/types";
-import { buildIssuePath } from "../refs/routes";
+import { addressPath } from "../../lib/page-address";
+import { buildIssuePath, documentItemPath } from "../refs/routes";
 import { KEEPS_DETAILS_ATTRIBUTE } from "./Margin";
 import { type DocumentBridge, useMargin } from "./margin-context";
 
@@ -160,7 +161,10 @@ export function withEmptyThread(ask: AskV2): AskWithThread {
  *  outline on the comment's node, and the margin in Details only marks its card there
  *  (`useMarginSheet.ts`'s `routeItemBesideDocument`, R20). */
 export function markedCommentPath(id: string): string {
-  return `${buildIssuePath({ key: "CORE-1", kind: "artifact", slug: "spec" })}?mark=${id}`;
+  return addressPath(
+    buildIssuePath({ key: "CORE-1", kind: "artifact", slug: "spec" }),
+    new URLSearchParams({ mark: id })
+  );
 }
 
 export function CommentLink(): ReactNode {
@@ -182,9 +186,7 @@ export function SameCommentLink(): ReactNode {
 
   return (
     <button
-      onClick={() =>
-        navigate(`${buildIssuePath({ key: "CORE-1", kind: "spec" })}?comment=comment-1`)
-      }
+      onClick={() => navigate(documentItemPath(specArtifact, { id: "comment-1", kind: "comment" }))}
       type="button"
     >
       Open the same comment

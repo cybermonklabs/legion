@@ -28,6 +28,7 @@ import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
+import { focusOnDocument } from "../shell/roving";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 
 const PAGE_SIZE = 50;
@@ -35,7 +36,13 @@ const PAGE_SIZE = 50;
 /** The ask a row's Change answer opens, read through the same `["ask-thread", id]` key the
  *  card's own thread query uses, so one fetch serves both; mounted in `change` mode, the card
  *  opens its form seeded with the current answer. */
-function ChangeAnswerCard({ askId }: { askId: string }): ReactNode {
+function ChangeAnswerCard({
+  askId,
+  takeFocus,
+}: {
+  askId: string;
+  takeFocus: () => boolean;
+}): ReactNode {
   const thread = useQuery({
     queryFn: () => api.getAsk(askId),
     queryKey: ["ask-thread", askId],
@@ -47,7 +54,14 @@ function ChangeAnswerCard({ askId }: { askId: string }): ReactNode {
       <p className={`text-sm ${dangerText}`}>Could not load the ask: {thread.error.message}</p>
     );
   }
-  return <AskCard ask={thread.data} initialThread={thread.data} mode="change" />;
+  return (
+    <AskCard
+      ask={thread.data}
+      initialThread={thread.data}
+      mode="change"
+      takeInitialChangeFocus={takeFocus}
+    />
+  );
 }
 
 /** Why a current answer offers no Change answer, or undefined when it can be changed: the
@@ -191,13 +205,30 @@ function AnswerRow({
  *  causes, which puts the new answer at the top and marks the old row "Changed since". */
 export function AnswersPage(): ReactNode {
   useDocumentTitle("Answered by you · Dispatch");
-  const [changingAsk, setChangingAsk] = useState<string | null>(null);
+  const [changing, setChanging] = useState<{ askId: string; takeFocus: () => boolean } | null>(
+    null
+  );
   const answers = useInfiniteQuery({
     getNextPageParam: nextOffsetPage,
     initialPageParam: 0,
     queryFn: ({ pageParam }) => api.listMyAnswers({ limit: PAGE_SIZE, offset: pageParam }),
     queryKey: ["me", "answers"],
   });
+
+  const openChange = (askId: string) => {
+    // The thread read can outlast the press. Give its form the focus once, unless the reader
+    // has moved it elsewhere in the meantime.
+    const from = document.activeElement;
+    let taken = false;
+    setChanging({
+      askId,
+      takeFocus: () => {
+        const take = !taken && (focusOnDocument() || document.activeElement === from);
+        taken = true;
+        return take;
+      },
+    });
+  };
 
   if (answers.isPending) return <LoadingSkeleton label="Loading your answers" />;
   if (answers.isError) {
@@ -208,9 +239,9 @@ export function AnswersPage(): ReactNode {
   // the new answer's row, so the card the person is looking at stays mounted where they are. A
   // reply the person wrote on the same ask can sort above it, and is never the card's row.
   const cardRow =
-    changingAsk === null
+    changing === null
       ? -1
-      : rows.findIndex((row) => row.kind === "answer" && row.ask_id === changingAsk);
+      : rows.findIndex((row) => row.kind === "answer" && row.ask_id === changing.askId);
 
   return (
     <section aria-label="Answered by you">
@@ -241,15 +272,15 @@ export function AnswersPage(): ReactNode {
                 key={
                   row.kind === "reply" ? `reply:${row.reply?.id}` : `answer:${row.ask_id}:${row.at}`
                 }
-                onChange={() => setChangingAsk(row.ask_id)}
+                onChange={() => openChange(row.ask_id)}
                 row={row}
               />
             );
-            return index === cardRow
+            return index === cardRow && changing !== null
               ? [
                   item,
                   <li data-answer-card={row.ask_id} key={`card:${row.ask_id}`}>
-                    <ChangeAnswerCard askId={row.ask_id} />
+                    <ChangeAnswerCard askId={row.ask_id} takeFocus={changing.takeFocus} />
                   </li>,
                 ]
               : [item];

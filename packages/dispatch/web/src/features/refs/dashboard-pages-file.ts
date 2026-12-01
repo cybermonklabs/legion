@@ -24,6 +24,7 @@
  * file is written again, and the contracts' `check:go` fails until the copy is.
  */
 import type { ArtifactV2, DocumentRole, IssueDetails } from "../../api/types";
+import { addressPath } from "../../lib/page-address";
 import { issueDocuments } from "../issue/issue-documents";
 import {
   buildDispatchReference,
@@ -162,7 +163,7 @@ export function renderDashboardPages(): string {
     })),
     ...ISSUE_DOCUMENT_SEGMENTS.flatMap((segment) => [
       `/issues/${key}/${segment}/notes-md`,
-      `/issues/${key}/${segment}/notes-md?v=2`,
+      addressPath(`/issues/${key}/${segment}/notes-md`, new URLSearchParams({ v: "2" })),
     ]).map((href) => ({ href, ref: referenceOf(href) })),
   ];
   const file = {

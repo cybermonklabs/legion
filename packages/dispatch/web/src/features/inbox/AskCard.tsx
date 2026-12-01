@@ -86,6 +86,8 @@ export interface AskCardProps {
   onAnswered?: (id: string) => void;
   /** `change` opens the seeded form when the viewer may replace the current answer. */
   mode?: "answer" | "change";
+  /** The pressed row's one chance to give its focus to the form opened in `change` mode. */
+  takeInitialChangeFocus?: () => boolean;
   /** Marks the ask's thread read through the shared thread read mark (`useMarkThreadRead`) once
    *  its newest write (the newest reply, or an answer given after every reply) has been on
    *  screen. Set only on the ask's own pages - its Conversation turn, its margin card, its
@@ -172,6 +174,7 @@ export function AskCard({
   documentLink = true,
   onAnswered,
   mode = "answer",
+  takeInitialChangeFocus,
   markRead = false,
   unread,
   currentReplyId,
@@ -185,6 +188,7 @@ export function AskCard({
     initialThreadUpdatedAt,
     initiallyChanging: mode === "change",
     onAnswered,
+    takeInitialChangeFocus,
   });
   const { completed, displayedAsk, edits, questionReads, threadQuery } = form;
   const [handlesOpen, setHandlesOpen] = useState(false);

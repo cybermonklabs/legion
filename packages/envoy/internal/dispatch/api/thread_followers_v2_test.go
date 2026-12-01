@@ -1,7 +1,7 @@
 package api
 
 // thread_followers_v2_test.go holds PUT and DELETE /api/v2/comments/{id}/followers/{session_id} to
-// the /api/v1 routes they succeed (R12 of dispatch://INFRA-6278/spec, check c-comment-followers):
+// the /api/v1 routes they succeed:
 // the follower state one core leaves for both versions, each /api/v1 refusal answered at its
 // status with a code the /api/v2 document declares on the operation, the PUT's 200 {session_id,
 // since} and the DELETE's 204, and no write for a follow or a leave that changes nothing or that is
@@ -111,7 +111,7 @@ func rootlessComment(t *testing.T, tour *routeTour, issue tourIssue) string {
 // ask's follower route under the version asked), a blank session (400 FOLLOWER_INPUT), a comment
 // that does not exist (404), and a thread that reaches no root (409, INVALID_COMMENT on /api/v1 and
 // COMMENT_THREAD_ROOTLESS on /api/v2). Two conditions take the code another /api/v2 route answers
-// them with (R7 of the root spec): a path id that names no comment (/api/v1 400 COMMENT_ID_INPUT,
+// them with: a path id that names no comment (/api/v1 400 COMMENT_ID_INPUT,
 // /api/v2 404 COMMENT_NOT_FOUND) and a credential without the person scope that sends no body
 // (/api/v1 415, /api/v2 400 ACTOR_KIND). A PUT answers 200 with {session_id, since} and a DELETE
 // 204.

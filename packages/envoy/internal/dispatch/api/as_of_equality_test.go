@@ -12,7 +12,7 @@
 // The rows are one per route of kind answers (asOfEqualityRows), and
 // TestEveryAnswersRouteHasAnEqualityRow holds them to the routes' declarations (routeDecl.Read),
 // so a /api/v1 route that joins the kind later fails there until it has a row here. The rows of
-// the /api/v2 routes that answer at a cut (R7 of dispatch://INFRA-6278/spec) are read the same
+// the /api/v2 routes that answer at a cut are read the same
 // way, and each answer of theirs at the cut is held to dispatch-openapi-v2.json too, each member
 // it leaves out optional there, and to the /api/v1 answer the same caller is given at the same cut
 // by the /api/v1 read it answers for (asOfRead.v1): each member the /api/v2 answer carries from

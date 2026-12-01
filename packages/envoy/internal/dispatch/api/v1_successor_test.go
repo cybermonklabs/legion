@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -21,7 +20,7 @@ func successorLinkOf(target string) string {
 }
 
 // unfilledLinkOf is the Link of an answer that holds no value for its successor's path: /api/v2,
-// with the successor's route in its title (departure 3 of the plan of dispatch://INFRA-4071).
+// with the successor's route in its title.
 func unfilledLinkOf(route string) string {
 	return `</api/v2>; rel="successor-version"; title="` + route + `"`
 }
@@ -58,14 +57,12 @@ func TestAV1AnswerLinksTheV2RouteThatAnswersForIt(t *testing.T) {
 	}
 }
 
-// Each route a merge on main added after /api/v2's freeze, which named no Successor and linked GET
-// /api/v2 until its /api/v2 route landed, links that route on each answer, filled from the
-// request's own path values, a refusal the handler writes included (R3 of
-// dispatch://INFRA-6278/spec): the spec-form read of a document and of an id no artifact holds, a
-// person's follow and leave of a comment thread for a session, the bodies of an issue's handoffs,
-// and #4184's results read with and without its ?commit= and the write's 403
-// RESULTS_SCOPE_REQUIRED to a credential that is no CI job's results token. The router adds
-// Deprecation to each (routes/api_v1_end_test.go).
+// Each of these /api/v1 routes links its /api/v2 route on each answer, filled from the request's
+// own path values, a refusal the handler writes included: the spec-form read of a document and of
+// an id no artifact holds, a person's follow and leave of a comment thread for a session, the
+// bodies of an issue's handoffs, and the results read with and without its ?commit= and the
+// write's 403 RESULTS_SCOPE_REQUIRED to a credential that is no CI job's results token. The
+// router adds Deprecation to each (routes/api_v1_end_test.go).
 func TestEachFormerAwaitingRouteLinksItsV2Route(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -109,7 +106,7 @@ func TestEachFormerAwaitingRouteLinksItsV2Route(t *testing.T) {
 // A slug row's successor is under the artifact the slug names, or the issue the document belongs
 // to, which the v1 request does not carry: its handler records the value it resolved and the
 // answer links that route, a keyed write's included. A request refused before the handler
-// resolves one links /api/v2 and names the route in its title (departure 3).
+// resolves one links /api/v2 and names the route in its title.
 func TestASlugRowLinksTheValueItsHandlerResolved(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -227,10 +224,12 @@ func TestTheV1StreamFlushesThroughItsSuccessorLink(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/going/requests/"+run.ID+"/stream", nil)
 	request.Header.Set("X-Dispatch-User", "alice")
 	rig.handler.ServeHTTP(sink, request)
+	// ServeHTTP has returned on this goroutine, and Flush sends on the buffered channel, when it
+	// has room, before it returns, so the handler's first flush is already there to read.
 	select {
 	case <-sink.flushed:
-	case <-time.After(time.Second):
-		t.Fatal("the stream never flushed the connection through the /api/v1 wrapper")
+	default:
+		t.Fatal("the stream returned without flushing the connection through the /api/v1 wrapper")
 	}
 	if !strings.Contains(sink.text(), `data: {"text":"Everybody."}`) {
 		t.Errorf("the stream wrote %q, want its frame", sink.text())

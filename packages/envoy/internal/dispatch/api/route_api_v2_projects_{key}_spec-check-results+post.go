@@ -24,8 +24,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"of a job of a called workflow `<calling job> / <job>`, so a name is read whole and after each \" / \" " +
 			"(409 CHECK_NOT_THIS_JOBS; 409 WORKFLOW_NOT_SHOWN where GitHub refuses Dispatch that " +
 			"file for good). A read of GitHub that did not answer is 502 GITHUB_UNREADABLE: the result was not " +
-			"judged, and the job writes it again. A results token names one project, so another project's path is " +
-			"403 PROJECT_SCOPE, and a project that does not exist 404 PROJECT_NOT_FOUND. Answers 201 {id, seq, " +
+			"judged, and the job writes it again. A results token names one project and writes that project's results " +
+			"alone, so every other project's path is 403 PROJECT_SCOPE, the path of a project that does not exist " +
+			"included. Any other token scoped to one project gets 403 PROJECT_SCOPE for a project that does not exist " +
+			"and for a private project that it does not name. Any other caller gets 404 PROJECT_NOT_FOUND for a " +
+			"project that does not exist, before it is refused 403 RESULTS_SCOPE_REQUIRED. Answers 201 {id, seq, " +
 			"commit, check, kind, attestation}, the result stored as an in-toto statement of the run: each result is " +
 			"a record of its own, which nothing updates or deletes.",
 		Handler:  s.recordSpecCheckResultV2,

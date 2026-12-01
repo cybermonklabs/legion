@@ -337,15 +337,15 @@ var resolvedShapeExceptions = map[string]struct {
 		reason: "its priority is the facet label (P0 to P3) of the pull request's issue, which reads the priority the issue resolves to, so it carries priority_from alone",
 		fields: []string{"priority_from"},
 	},
-	// The answer of a /api/v2 ask write, which R9 of dispatch://INFRA-6278/spec leaves as it was.
+	// The answer of a /api/v2 ask write, which keeps its issue's own priority alone.
 	"AskWriteV2": v2AskWriteOwnPriority,
 	"AskWriteV2WithWriteAdviceOrSuggestionsOnlyAdvice": v2AskWriteOwnPriority,
 }
 
 // v2AskWriteOwnPriority holds the answer of a /api/v2 ask write (askWriteV2) to its issue's own
-// priority alone: R9 of dispatch://INFRA-6278/spec carries resolved_priority and priority_from to
-// every /api/v2 read whose answer holds an ask (askV2) and leaves the answer of an ask write as it
-// was, so the write's read-back makes no priority walk (writtenAskRowsV2).
+// priority alone: every /api/v2 read whose answer holds an ask (askV2) carries resolved_priority
+// and priority_from, while the answer of an ask write does not, so the write's read-back makes no
+// priority walk (writtenAskRowsV2).
 var v2AskWriteOwnPriority = struct {
 	reason string
 	fields []string
@@ -625,7 +625,7 @@ func TestTheListsPriorityFilterMatchesTheResolvedPriority(t *testing.T) {
 // its thread; the replies route's row of its thread, the open asks of a session, the Legion board's
 // card, the architecture tree's issue and the delivery timeline's row each carry resolved_priority 0
 // and priority_from M0; and the delivery facet counts its pull request under P0. Each /api/v2 read
-// whose answer holds an ask (R9 of dispatch://INFRA-6278/spec) carries, on an ask on X, whose own
+// whose answer holds an ask carries, on an ask on X, whose own
 // priority is none under Q at P1, resolved_priority 1 and priority_from Q, as GET /api/v1/asks/open
 // gives that ask, and on a project document's ask both null; and GET /api/v2/asks orders the asks
 // on M0c, X, M2c and Nc by the priority each resolves to under sort=priority, and the reverse under

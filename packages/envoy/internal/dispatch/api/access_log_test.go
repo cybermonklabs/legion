@@ -701,7 +701,7 @@ func newV2SearchShapeServer(t *testing.T) (http.Handler, *store.Store, *backendS
 
 // A /api/v2 search's request line names the keyed hash of its request as search_key and the
 // statement it chose as search_shape, as a /api/v1 search's does
-// (TestASearchsRequestLineNamesItsKeyAndShape, R8), in each shape the two versions share:
+// (TestASearchsRequestLineNamesItsKeyAndShape), in each shape the two versions share:
 // keywords alone, keywords because no embedder answered, each of the three meaning statements, a
 // broadened run of a keyword and of a meaning search, and none for a query of stop words alone.
 // The line holds no query text and no hash of it a reader could make without the key
@@ -735,7 +735,7 @@ func TestAV2SearchsLineNamesItsKeyAndShape(t *testing.T) {
 	}
 }
 
-// Each member a /api/v2 search adds to the normalized request moves its key (R8). Two searches
+// Each member a /api/v2 search adds to the normalized request moves its key. Two searches
 // that each name two project values and differ in one of them are named by two search_key values,
 // and so are a search of two projects and the same search of one, two that differ only in to,
 // over two projects or over every project, a search with to and the same without it, and two
@@ -817,7 +817,7 @@ func TestEachV2SearchMemberMovesTheKey(t *testing.T) {
 }
 
 // Each statement only /api/v2's search runs, over several projects or with an end to its window,
-// names a search_shape of its own on the request line (R8). A search of two projects and the same
+// names a search_shape of its own on the request line. A search of two projects and the same
 // search of one name two shapes, and so do a search with to and the same without it. The shape is
 // the one the search would name without them followed by -several, -until or -several-until,
 // before +broadened, and each of the ten shapes that makes names one statement, which the tracer

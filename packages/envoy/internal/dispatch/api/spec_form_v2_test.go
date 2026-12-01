@@ -1,7 +1,7 @@
 package api
 
-// spec_form_v2_test.go holds the form of The Spec on /api/v2 to what /api/v1 answers of it (R6 and
-// R11 of dispatch://INFRA-6278/spec). GET /api/v2/artifacts/{id}/spec-form answers the body GET
+// spec_form_v2_test.go holds the form of The Spec on /api/v2 to what /api/v1 answers of it.
+// GET /api/v2/artifacts/{id}/spec-form answers the body GET
 // /api/v1/artifacts/{id}/spec-form answers, and refuses what it refuses, since both read the form
 // through one core (readSpecForm). POST /api/v2/artifacts/{id}/approval-requests answers the
 // spec_form POST /api/v1/artifacts/{id}/approval-requests answers: both routes run requestApproval,
@@ -69,8 +69,8 @@ func approvalSpecFormOf(t *testing.T, what string, response *httptest.ResponseRe
 	return read
 }
 
-// TestTheV2ApprovalRequestAnswersTheSpecFormTheV1RequestAnswers is c-approval-spec-form
-// (dispatch://INFRA-6278's verification document): under a root whose list of terms holds three
+// TestTheV2ApprovalRequestAnswersTheSpecFormTheV1RequestAnswers checks approval requests: under a
+// root whose list of terms holds three
 // terms, the approval request of a spec in the form's scope answers on /api/v2 the spec_form the
 // /api/v1 request answers for the same document and version - the root, the texts read, 3 terms
 // and nothing unread - and the request of a spec out of the scope answers no spec_form on either
@@ -140,8 +140,8 @@ func specFormAnswer(t *testing.T, handler http.Handler, version apiVersion, arti
 	return dispatchRequest(t, handler, http.MethodGet, specFormTarget(version, artifactID, query), nil, "alice")
 }
 
-// TestTheV2SpecFormReadAnswersTheV1Read is c-spec-form (dispatch://INFRA-6278's verification
-// document): under a root where two approved specs define lease, so the one that moved in later
+// TestTheV2SpecFormReadAnswersTheV1Read checks the read: under a root where two approved specs
+// define lease, so the one that moved in later
 // defines it a second time, and where an approved document's version is one Dispatch cannot read,
 // GET /api/v2/artifacts/{id}/spec-form answers for a version that breaks the form of The Spec, and
 // for one that keeps it, the body GET /api/v1/artifacts/{id}/spec-form answers for the same id and
@@ -198,12 +198,15 @@ func TestTheV2SpecFormReadAnswersTheV1Read(t *testing.T) {
 	}
 }
 
-// TestTheV2SpecFormReadRefusesAsTheV1ReadRefuses is the refusals of c-spec-form: each refusal GET
+// TestTheV2SpecFormReadRefusesAsTheV1ReadRefuses checks the refusals: each refusal GET
 // /api/v1/artifacts/{id}/spec-form answers, GET /api/v2/artifacts/{id}/spec-form answers at the same
 // status and with a code its operation lists - an id no artifact has, a file, a version the
-// document does not have, a version below 1, and a document left with no version - while a query
-// key the route does not declare is 400 QUERY_KEY_UNKNOWN on /api/v2 alone, and a person's
-// read-only token reads the form on both.
+// document does not have, a version below 1, a version above 2147483647, and a document left with
+// no version - while a query key the route does not declare is 400 QUERY_KEY_UNKNOWN on /api/v2
+// alone, and a person's read-only token reads the form on both. 2147483647 is the largest number
+// the store's version column holds: it names a version like any other, one the document does not
+// have, and a number above it names none, so it is refused as version 0 is and never reaches the
+// store, which would fail on it.
 func TestTheV2SpecFormReadRefusesAsTheV1ReadRefuses(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -239,7 +242,9 @@ func TestTheV2SpecFormReadRefusesAsTheV1ReadRefuses(t *testing.T) {
 		{name: "an id no artifact has", id: uuid.NewString(), v1: apicode.ArtifactNotFound, v2: apicode.ArtifactNotFound},
 		{name: "a file", id: file.ID, v1: apicode.NotDocument, v2: apicode.NotDocument},
 		{name: "a version the document does not have", id: spec.PrimaryArtifactID, query: "version=999", v1: apicode.VersionNotFound, v2: apicode.VersionNotFound},
+		{name: "the largest version the store holds", id: spec.PrimaryArtifactID, query: "version=2147483647", v1: apicode.VersionNotFound, v2: apicode.VersionNotFound},
 		{name: "version 0", id: spec.PrimaryArtifactID, query: "version=0", v1: apicode.InvalidQuery, v2: apicode.InvalidQuery},
+		{name: "a version above the largest the store holds", id: spec.PrimaryArtifactID, query: "version=2147483648", v1: apicode.InvalidQuery, v2: apicode.InvalidQuery},
 		{name: "a document with no settled version", id: unversioned.ID, v1: apicode.NoVersion, v2: apicode.NoVersion},
 		{name: "a query key the route does not declare", id: spec.PrimaryArtifactID, query: "zz_undeclared=1", v2: apicode.QueryKeyUnknown},
 		{name: "a person's read-only token", id: spec.PrimaryArtifactID, query: "version=1", token: reader},

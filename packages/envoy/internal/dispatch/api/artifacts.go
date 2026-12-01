@@ -1478,8 +1478,10 @@ const maxIntegerColumn = math.MaxInt32
 // in its body (replyComment and replyMessage, each answering it as the delivery it is not, 404),
 // an event list's after and before (parseEventPosition), a result's three counts
 // (checkResultInput.refusal, 400 RESULT_INPUT), the issue read position's last_read_seq
-// (lastReadSeqRefusal, 400 INVALID_STATE), and a going stream's Last-Event-ID header
-// (goingResumeFrom, which reads it as no point to resume from).
+// (lastReadSeqRefusal, 400 INVALID_STATE), a going stream's Last-Event-ID header
+// (goingResumeFrom, which reads it as no point to resume from), and the version that the read of
+// the form of The Spec takes in its query, which parseQueryInt holds to maxIntegerColumn itself
+// (getArtifactSpecForm, 400 INVALID_QUERY).
 // The plan review's body needs no check of its
 // own, since it refuses every version above the plan's latest, which is within the bound
 // (createArtifactPlanReview). A reference's `@v<n>` pin is held to the same bound by its own

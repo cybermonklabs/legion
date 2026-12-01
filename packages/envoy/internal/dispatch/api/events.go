@@ -93,7 +93,7 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 // A page at a cut is read whole every time. It reads no validator of metadata, since the issue's
 // sequence at the cut does not move for a post deleted after the cut, which the page then reads
 // as deleted, and it reads nothing kept, which holds present answers under keys that name no cut.
-// It goes out under an ETag over the cut and its own bytes, and is kept under no key
+// It goes out under an ETag over the cut and the bytes the answer sends, and is kept under no key
 // (writePastListAnswer). It leaves out what the records at the cut do not give
 // (eventPageAtTheCut).
 func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {

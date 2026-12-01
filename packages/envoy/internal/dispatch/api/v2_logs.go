@@ -415,8 +415,8 @@ func (s *server) eventFeedV2ETag(lastSeq int, createdAt time.Time, read ownerEve
 // read every time: the issue's sequence at the cut does not move for a post deleted after the cut,
 // which the page then reads as deleted, and nothing kept names a cut. So it leaves out what the
 // records at the cut do not give (eventPageAtTheCut), and goes out under an ETag over the cut and
-// its own bytes, kept under no key (writePastListAnswer). The issue's row at the cut gives its
-// sequence then, which an after is held to.
+// the bytes the answer sends, kept under no key (writePastListAnswer). The issue's row at the cut
+// gives its sequence then, which an after is held to.
 func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return

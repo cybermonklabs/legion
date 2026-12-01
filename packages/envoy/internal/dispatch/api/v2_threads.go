@@ -703,8 +703,9 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 // it: the page commentPageV2 reads, encoded and, at the present, written and kept under kept, the
 // key the route's validator gave it (writeListAnswer, which keeps nothing where ownerHeld is
 // false). At a cut each comment leaves out what the records at the cut do not give of it
-// (commentsAtTheCut), and the page goes out under an ETag over the cut and its own bytes, kept
-// under no key (writePastListAnswer), as /api/v1's lists at a cut go out (answerCommentList).
+// (commentsAtTheCut), and the page goes out under an ETag over the cut and the bytes the answer
+// sends, kept under no key (writePastListAnswer), as /api/v1's lists at a cut go out
+// (answerCommentList).
 func (s *server) answerCommentPageV2(w http.ResponseWriter, r *http.Request, owner owner, artifactFilter string, query pageQuery,
 	kept listAnswerKey, ownerHeld bool) {
 	trees := wantsDisplayTrees(r)

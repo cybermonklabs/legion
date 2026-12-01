@@ -965,6 +965,24 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	if m.staleRefusesClaim() {
 		return nil
 	}
+	// Nor is a claim whose task the daemon holds back for a reason the claim does not record
+	// (Deps.DeliveryWaits): a reviewer whose process runs in a pod below the contract floor is
+	// handed its task in the pod that replaces it, once its process runs there and is ready.
+	if m.deps.DeliveryWaits != nil && m.deps.DeliveryWaits(m.claim) != nil {
+		return nil
+	}
+	// Nor is a reviewer handed anything by a process launched at another head than the one its
+	// record holds now: its clone stands where that launch made it, and a reviewer would read the
+	// old head's files and fetch the new head's history lazily (reviewHeadHolds). The task waits,
+	// unsent and charged nothing, while the process is replaced at the record's head, and goes to
+	// the process that replacement starts once it is ready. A record that does not answer holds the
+	// task too, and the next decision asks again.
+	if holds, err := m.reviewHeadHolds(ctx); err != nil {
+		m.log.Warn("supervise: the record did not answer which head the reviewer's task is for; the task waits", "delivery", p.ID, "error", err)
+		return nil
+	} else if !holds {
+		return nil
+	}
 	if _, awaiting := m.timers[TimerTurn]; awaiting {
 		return nil
 	}
