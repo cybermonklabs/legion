@@ -24203,6 +24203,16 @@
       },
       "ArtifactReviewV2Input": {
         "properties": {
+          "actor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "reason": {
             "type": [
               "null",

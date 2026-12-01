@@ -9,8 +9,6 @@ import { useIssueUpdateCli } from "./issue-update-cli";
 
 const { run, calls, patchBody } = useIssueUpdateCli("dispatch-clear-parent", { parent: "DSP-9" });
 
-/** A second fake Dispatch, whose answer to the PATCH keeps DSP-1 under DSP-9 whatever it was
- *  sent. */
 const kept = useIssueUpdateCli(
   "dispatch-clear-parent-kept",
   { parent: "DSP-9" },
@@ -35,8 +33,6 @@ describe("dispatch issue-update --clear-parent", () => {
     expect(stdout).toContain("DSP-1: parent cleared");
   });
 
-  // The report reads the server's answer, not what was sent: the same `--clear-parent` the row
-  // above reports cleared prints the parent an answer still names.
   test("reports the parent the answer keeps, though it sent parent null", async () => {
     const { code, stdout, stderr } = await kept.run([
       "issue-update",
