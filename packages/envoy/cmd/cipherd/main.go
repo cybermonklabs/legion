@@ -1592,6 +1592,7 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		SourcePrefix: sourcePrefix, SecondSourcePrefix: secondSourcePrefix,
 		Audience: cfg.PublicURL, EdgeAudience: cfg.EdgeURL, Skew: time.Duration(cfg.ProofSkewSeconds) * time.Second, Replay: replay,
 		ServicesByAccount:   cfg.ServicesByAccount,
+		ServiceEnrollers:    cfg.ServiceEnrollers,
 		VMServicesByAccount: cfg.VMServicesByAccount,
 		PodOperators:        cfg.PodOperators,
 		VMPersonsByAccount:  vmPersonsByAccount(cfg.ExchangeGoogleAccounts),

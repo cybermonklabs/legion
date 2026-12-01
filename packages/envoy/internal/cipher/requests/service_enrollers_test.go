@@ -1,0 +1,71 @@
+package requests
+
+import (
+	"context"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+)
+
+// TestADaemonEnrolledWorkerPodAsksAsItsService pins BROKER_SERVICE_ENROLLERS at a request, on the
+// settings Legion's worker split leaves: the pod's launcher credential logs in as legion-daemon,
+// and BROKER_SERVICES binds the pod's account to legion-worker and no account to legion-daemon.
+// Two shared agent-tier secrets list one service each, so a pod a list names is granted at once:
+// WORKER_KEY lists legion-worker alone and DAEMON_KEY legion-daemon alone. The policy registers
+// both services, since a requesters entry names a registered service. With
+// legion-daemon=legion-worker listed, the pod asks as legion-worker: WORKER_KEY is granted and
+// its request.created audit row names the service legion-worker, while DAEMON_KEY is denied
+// requester-not-listed. With the setting unset, the pod asks as no service, as before, and
+// WORKER_KEY is denied requester-not-listed. The two negative controls it catches: a requester
+// that keeps the rule from before the setting (WORKER_KEY is refused with the setting listed),
+// and one that gives such a pod the service of the login that enrolled it (DAEMON_KEY is served).
+func TestADaemonEnrolledWorkerPodAsksAsItsService(t *testing.T) {
+	t.Parallel()
+	const (
+		daemonService = "legion-daemon"
+		workerService = "legion-worker"
+		workerAccount = "system:serviceaccount:legion:legion-worker"
+		workerKey     = "WORKER_KEY"
+		daemonKey     = "DAEMON_KEY"
+	)
+	ctx := context.Background()
+	m, _, _, _ := newFixture(t)
+	fixtureStore(m).Put(listedSecret(workerKey, policy.OwnerShared, policy.TierAgent, workerService))
+	fixtureStore(m).Put(listedSecret(daemonKey, policy.OwnerShared, policy.TierAgent, daemonService))
+	m.Policy = policytest.Current(t, fixtureStore(m), fixtureService, workerService, daemonService)
+	m.ServicesByAccount = map[string]string{workerAccount: workerService}
+
+	t.Run("legion-daemon=legion-worker listed", func(t *testing.T) {
+		m.ServiceEnrollers = map[string][]string{daemonService: {workerService}}
+		pod, podKey := newServiceEnrollment(t, m.Store, daemonService, workerAccount, "pod-listed-"+t.Name())
+		granted, err := m.Create(ctx, pod, signRequestFor(t, m, podKey, anHour, workerKey), "")
+		if err != nil || granted.State != "granted" || granted.GrantID == nil {
+			t.Fatalf("Create(%s, the setting listing legion-daemon=legion-worker) = %+v, %v; want it granted at once to the pod that asks as legion-worker", workerKey, granted, err)
+		}
+		if state, person, service := createdAudit(t, m, granted.ID); state != "granted" || person != "" || service != workerService {
+			t.Fatalf("request.created audit = state %q person %q service %q; want granted to no person, service %q", state, person, service, workerService)
+		}
+		const want = daemonKey + ": " + policy.ReasonRequesterNotListed
+		denied, err := m.Create(ctx, pod, signRequestFor(t, m, podKey, anHour, daemonKey), "")
+		if err != nil || denied.State != "denied" || denied.GrantID != nil {
+			t.Fatalf("Create(%s, the setting listing legion-daemon=legion-worker) = %+v, %v; want it denied with no grant: the pod asks as legion-worker, never as legion-daemon", daemonKey, denied, err)
+		}
+		if denied.Detail == nil || *denied.Detail != want {
+			t.Fatalf("the denied request's detail = %v, want %q", denied.Detail, want)
+		}
+	})
+
+	t.Run("the setting unset", func(t *testing.T) {
+		m.ServiceEnrollers = nil
+		pod, podKey := newServiceEnrollment(t, m.Store, daemonService, workerAccount, "pod-unset-"+t.Name())
+		const want = workerKey + ": " + policy.ReasonRequesterNotListed
+		denied, err := m.Create(ctx, pod, signRequestFor(t, m, podKey, anHour, workerKey), "")
+		if err != nil || denied.State != "denied" || denied.GrantID != nil {
+			t.Fatalf("Create(%s, the setting unset) = %+v, %v; want it denied with no grant: the pod asks as no service", workerKey, denied, err)
+		}
+		if denied.Detail == nil || *denied.Detail != want {
+			t.Fatalf("the denied request's detail = %v, want %q", denied.Detail, want)
+		}
+	})
+}

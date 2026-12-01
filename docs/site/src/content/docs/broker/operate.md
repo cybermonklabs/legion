@@ -315,10 +315,11 @@ worker pods. A service whose pods run as several accounts gets one entry for eac
 `legion-daemon=system:serviceaccount:legion:legion-worker legion-daemon=system:serviceaccount:legion:legion-controller`.
 
 A pod gets the service's agent-tier secrets at once when two things hold: a machine login for the
-listed service enrolled it, and its projected token proved one of that service's accounts. Every
-other session is denied them. For the same reason each account is bound to one service: the broker
-refuses to start, naming both services, if `BROKER_SERVICES` binds one account to two of them. It
-also refuses, naming the account, an account given twice for the same service.
+listed service, or for a service `BROKER_SERVICE_ENROLLERS` lists it for (below), enrolled it, and
+its projected token proved one of that service's accounts. Every other session is denied them. For
+the same reason each account is bound to one service: the broker refuses to start, naming both
+services, if `BROKER_SERVICES` binds one account to two of them. It also refuses, naming the
+account, an account given twice for the same service.
 
 The account must be one the service's pods name. The broker refuses to start, naming the entry,
 if `BROKER_SERVICES` binds a namespace's `default` account
@@ -390,9 +391,25 @@ which enrolls the pods it launches next, while a pod already running stays witho
 is replaced. To stop a daemon logging in, remove its entry and redeploy the broker: its credential
 stops authenticating at its next call, and its next login is refused.
 
-An account on that list that `BROKER_POD_OPERATORS` does not map (below) may also call
-`POST /v1/oauth/exchange/pod-sessions`, the route that registers which pod may write under which
-session name. It is how a deployment's daemon tells the
+`BROKER_SERVICE_ENROLLERS` lets the login of one service enrol the pods of another,
+whitespace-separated `<enroller service>=<pod service>` entries, for example
+`BROKER_SERVICE_ENROLLERS=legion-daemon=legion-worker`. Without it, a login enrols only the pods of
+an account `BROKER_SERVICES` binds to its own service, and any other pod is refused
+`403 POD_NOT_LAUNCHED`. With `E=S` listed, a login of service `E` also enrols, and ends, the pods of
+every account `BROKER_SERVICES` binds to `S`, and such a pod asks for secrets as `S` and never as
+`E`: it gets `S`'s secrets and none of `E`'s. The broker refuses to start, naming the entry, on an
+entry not of that form, an `E` that no `BROKER_SERVICE_LOGINS` entry logs in as, and an `S` that no
+`BROKER_SERVICES` entry binds an account to. `E` is read from the logins and not from
+`BROKER_SERVICES`, since a launcher's service need own no pod account: after Legion's worker split,
+`BROKER_SERVICES` binds the workers' account to `legion-worker` and no account to `legion-daemon`,
+the service the daemon logs in as. A person's pod login (`BROKER_POD_OPERATORS`, below) enrols its
+own pod alone, whatever the setting lists. The broker reads the setting when it starts, so a change
+is an edit and a redeploy of the broker; a pod whose pair the change takes out asks as no service
+from its next call, and loses `S`'s secrets.
+
+An account on the `BROKER_SERVICE_LOGINS` list that `BROKER_POD_OPERATORS` does not map (below)
+may also call `POST /v1/oauth/exchange/pod-sessions`, the route that registers which pod may write
+under which session name. It is how a deployment's daemon tells the
 broker that a pod it has just started owns an issue's session. The login lets an account call the
 route and does not let it register a pod: `BROKER_POD_REGISTRARS`, not `BROKER_SERVICE_LOGINS`, is
 the registration's authority. A session pod logs in as a service too, and with the login alone it

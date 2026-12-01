@@ -339,8 +339,15 @@ type Machine struct {
 	NarrowingChecks *ratelimit.Limit
 	// ServicesByAccount are the registered services' accounts (BROKER_SERVICES): for each account,
 	// the service a pod whose projected token proved it runs as that account proves, when its
-	// launcher's service is that one (requester).
+	// launcher's service is that one, or a service whose ServiceEnrollers entry lists that one
+	// (requester).
 	ServicesByAccount map[string]string
+	// ServiceEnrollers is BROKER_SERVICE_ENROLLERS: each service a launcher logs in as, answering
+	// the services whose pods it enrols beside its own. A pod whose launcher's service is E asks
+	// as the service S that ServicesByAccount binds its account to where S is E or this lists E=S
+	// (requester), and never as E when S is another service. It is read on every call, as
+	// ServicesByAccount is, so a pod whose pair leaves the setting loses S's secrets at its next one.
+	ServiceEnrollers map[string][]string
 	// PodOperators is BROKER_POD_OPERATORS: each Kubernetes ServiceAccount subject that the
 	// deployment maps to a person, answering that person's login. A pod enrollment's operator
 	// is the person its pod acts for only while this map still names that person for the
@@ -565,12 +572,16 @@ type enrollmentRow struct {
 
 // requester is enrollment e as the policy sees it, read through q: the person it acts for (none
 // for a machine's own session), its service, and the names that person withheld from it
-// (RevokeByApprover's withhold). Its service is its launcher credential's only
-// when the account the enrollment recorded still proves it: `BROKER_SERVICES` for a pod's
-// verified service account, `BROKER_VM_SERVICES` for the Google account a machine's credential
-// subject names (exchange.ReadSubject). A machine login's service name is the machine's own
-// claim, which anyone signed in to Dispatch may approve, so the account is what proves the
-// service. Any other session has none.
+// (RevokeByApprover's withhold). A pod's service is the one `BROKER_SERVICES` binds the verified
+// service account the enrollment recorded to, and only while that service is its launcher
+// credential's, or one `BROKER_SERVICE_ENROLLERS` (ServiceEnrollers) lists for its launcher
+// credential's service: a pod a legion-daemon login enrolled under legion-daemon=legion-worker
+// asks as legion-worker, never as legion-daemon. A machine's session's service is its launcher
+// credential's only while `BROKER_VM_SERVICES` binds the Google account its credential subject
+// names (exchange.ReadSubject) to that service. A machine login's service name is the machine's
+// own claim, which anyone signed in to Dispatch may approve, so the account is what proves the
+// service. Any other session has none, and neither does a pod whose account is bound to no
+// service, or to one that is neither its launcher credential's nor listed for it.
 // A pod acts for its enrollment's operator only while `BROKER_POD_OPERATORS` (PodOperators)
 // still maps the account the enrollment recorded to that same person (unmappedPersonPod).
 // Otherwise the pod acts for no person: it is its account's own, and its service is read as
@@ -609,8 +620,8 @@ func (m *Machine) requester(ctx context.Context, q querier, e enrollmentRow, fac
 	if e.Subject != nil && e.Service != nil {
 		switch e.Kind {
 		case "pod":
-			if bound, ok := m.ServicesByAccount[*e.Subject]; ok && bound == *e.Service {
-				service = *e.Service
+			if bound, ok := m.ServicesByAccount[*e.Subject]; ok && (bound == *e.Service || slices.Contains(m.ServiceEnrollers[*e.Service], bound)) {
+				service = bound
 			}
 		case "session":
 			if read := exchange.ReadSubject(*e.Subject); read.Kind == exchange.SubjectMachine {
@@ -3169,10 +3180,11 @@ func lockLiveEnrollment(ctx context.Context, tx pgx.Tx, id string) error {
 }
 
 // anyServiceOwned reports whether set serves any of granted as a service's secret, whose grant is
-// re-checked on every use: who is a service's own session rests on BROKER_SERVICES' accounts,
-// which the policy's version does not cover (policy.Set.ServiceOwned). The version does not cover
-// BROKER_POD_OPERATORS either, which decides whom a person's pod acts for. personPodGrant opens
-// the same re-check for each grant such a pod holds.
+// re-checked on every use: who is a service's own session rests on BROKER_SERVICES' accounts and
+// BROKER_SERVICE_ENROLLERS' pairs (Machine.requester), which the policy's version does not cover
+// (policy.Set.ServiceOwned). The version does not cover BROKER_POD_OPERATORS either, which decides
+// whom a person's pod acts for. personPodGrant opens the same re-check for each grant such a pod
+// holds.
 func anyServiceOwned(set *policy.Set, granted []requestedSecret) bool {
 	return slices.ContainsFunc(granted, func(g requestedSecret) bool { return set.ServiceOwned(g.name) })
 }

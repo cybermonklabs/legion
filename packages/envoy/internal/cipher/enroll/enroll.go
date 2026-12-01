@@ -83,13 +83,14 @@ var (
 	// as before.
 	ErrPodSelfEnrollNoSession = errors.New("a pod enrolling itself states no session name")
 	// ErrPodNotLaunched refuses a pod enrollment under a token login that neither belongs to that
-	// pod nor launches the pods of the account its token proves: BROKER_SERVICES does not bind
-	// that account to the login's service. Nothing but the deployment's own settings says a
-	// service launches an account's pods, and a token login is authorized by those settings
-	// alone, so a token it was handed proves whose pod it is and never who may enrol it. A
-	// service's login a person approved carries no subject and keeps that person's approval as
-	// its authorization, so this never reaches one. A person's pod login (PersonPodLogin) never
-	// reaches it either: it enrols its own pod alone and never reads BROKER_SERVICES.
+	// pod nor launches the pods of the account its token proves: BROKER_SERVICES binds that
+	// account neither to the login's service nor to a service BROKER_SERVICE_ENROLLERS lists for
+	// it (launches). Nothing but the deployment's own settings says a service launches an
+	// account's pods, and a token login is authorized by those settings alone, so a token it was
+	// handed proves whose pod it is and never who may enrol it. A service's login a person
+	// approved carries no subject and keeps that person's approval as its authorization, so this
+	// never reaches one. A person's pod login (PersonPodLogin) never reaches it either: it enrols
+	// its own pod alone and reads neither setting.
 	ErrPodNotLaunched = errors.New("this machine login does not launch the pods of that service account")
 	// ErrMachineLoginEnded refuses a machine's own session a renewal because the launcher
 	// credential its exchange minted is no longer live: revoked, past the expiry its Google
@@ -357,10 +358,10 @@ type Service struct {
 	// the setting maps no account.
 	PodOperators map[string]string
 	// ServicesByAccount is BROKER_SERVICES: each ServiceAccount a service's pods run as, answering
-	// that service. It is the deployment's own statement of which pods a service launches, and so
-	// of which pods a service's token login may enrol besides its own (Create, ErrPodNotLaunched);
-	// requests.Machine reads the same setting to decide whether an enrolled pod is that service's.
-	// Unset, a token login enrols its own pod alone.
+	// that service. It is the deployment's own statement of which pods a service launches, and so,
+	// with ServiceEnrollers, of which pods a service's token login may enrol besides its own
+	// (Create, launches, ErrPodNotLaunched); requests.Machine reads the same two settings to decide
+	// whether an enrolled pod is that service's. Unset, a token login enrols its own pod alone.
 	ServicesByAccount map[string]string
 	// ServiceEnrollers is BROKER_SERVICE_ENROLLERS: each service a token login logs in as,
 	// answering the services whose pods (BROKER_SERVICES) that login may enrol and end beside its
@@ -777,12 +778,13 @@ func (s *Service) CredentialForKey(ctx context.Context, id, thumbprint string) (
 // not prove this pod is ErrPodIdentity. Under a token login, whose whole authorization is the
 // deployment's settings, the pod must be one of two (podUnderTokenLogin): the login's own pod,
 // when the token proves the login's own account (ErrPodSelfEnrollOnly for any other pod of it),
-// or a pod of an account BROKER_SERVICES binds to the login's service, which is the deployment
-// saying that service launches those pods (ErrPodNotLaunched for anything else). A pod enrolling
-// its own pod states no session name either (ErrPodSelfEnrollNoSession), while a launcher's
-// enrolment of a pod it launches states one as before; podUnderTokenLogin holds both rules and
-// says why. A person's pod login enrols its own pod alone and states no session name. It never
-// reads BROKER_SERVICES, and a pod of any other account is ErrPodSelfEnrollOnly. It enrols no
+// or a pod of an account BROKER_SERVICES binds to the login's service, or to a service
+// BROKER_SERVICE_ENROLLERS lists for it, which is the deployment saying that service launches
+// those pods (launches; ErrPodNotLaunched for anything else). A pod enrolling its own pod states
+// no session name either (ErrPodSelfEnrollNoSession), while a launcher's enrolment of a pod it
+// launches states one as before; podUnderTokenLogin holds both rules and says why. A person's pod
+// login enrols its own pod alone and states no session name. It reads neither BROKER_SERVICES nor
+// BROKER_SERVICE_ENROLLERS, and a pod of any other account is ErrPodSelfEnrollOnly. It enrols no
 // other kind, and it enrols nothing once BROKER_POD_OPERATORS no longer maps its account to its
 // person (authorized, ErrOperatorMismatch). It names its projects as its person's session does
 // (checkProjects). A machine whose
@@ -2269,18 +2271,19 @@ func (s *Service) authorized(cred Credential, kind string, operator *string) boo
 //     and taking what it left (adopt). The pod UID is read first, so a request with both faults —
 //     another pod of the account, under a session name — is ErrPodSelfEnrollOnly.
 //
-//   - a pod of an account BROKER_SERVICES binds to the login's own service, which is the
-//     deployment saying that service launches those pods. That is how the Legion daemon enrols
-//     its workers, and it is the same fact requests.Machine reads to decide an enrolled pod is
-//     that service's, so nothing new has to be configured for a deployment that already serves a
-//     service's secrets to its pods. It states a session name and a claim as before: the
-//     launcher names the session each pod it starts runs, and what it runs for, and both are
-//     the launcher's own to give.
+//   - a pod of an account BROKER_SERVICES binds to the login's own service, or to a service
+//     BROKER_SERVICE_ENROLLERS lists for it (launches), which is the deployment saying that
+//     service launches those pods. That is how the Legion daemon enrols its workers, and it is
+//     the same fact requests.Machine reads, from the same two settings, to decide an enrolled pod
+//     is the service its account is bound to, so nothing new has to be configured for a
+//     deployment that already serves a service's secrets to its pods. It states a session name
+//     and a claim as before: the launcher names the session each pod it starts runs, and what it
+//     runs for, and both are the launcher's own to give.
 //
-// A person's pod login takes the first rule alone, and it never reads BROKER_SERVICES. It reads
-// the pod's account first: a pod of any other account is ErrPodSelfEnrollOnly, which names the
-// login's account and the pod's account. Then it reads the pod UID and the session name, as the
-// first rule does.
+// A person's pod login takes the first rule alone, and it reads neither BROKER_SERVICES nor
+// BROKER_SERVICE_ENROLLERS. It reads the pod's account first: a pod of any other account is
+// ErrPodSelfEnrollOnly, which names the login's account and the pod's account. Then it reads the
+// pod UID and the session name, as the first rule does.
 //
 // A credential a person approved — a person's own machine login, or a service's login approved
 // through a machine-login code, neither of which carries a subject — keeps that person's approval
@@ -2323,21 +2326,25 @@ func (s *Service) podUnderTokenLogin(cred Credential, claims PodClaims, in Enrol
 		if cred.Service != nil {
 			service = *cred.Service
 		}
-		return fmt.Errorf("%w: BROKER_SERVICES does not bind %s to %q, the service %s logs in as", ErrPodNotLaunched, claims.Subject, service, *cred.Subject)
+		return fmt.Errorf("%w: BROKER_SERVICES does not bind %s to %q, the service %s logs in as, nor to a service BROKER_SERVICE_ENROLLERS lists for it", ErrPodNotLaunched, claims.Subject, service, *cred.Subject)
 	}
 	return nil
 }
 
-// launches reports whether BROKER_SERVICES binds podAccount, the ServiceAccount a pod runs as, to
-// service, the one a login logs in as: the deployment's own statement that this service launches
-// that pod. The one lookup, read by Create through podUnderTokenLogin and by Revoke through
-// sameLauncher, so a pod a login may enrol is exactly a pod it may end.
+// launches reports whether service, the one a login logs in as, launches the pods of podAccount,
+// the ServiceAccount a pod runs as: BROKER_SERVICES binds podAccount to service itself, or to a
+// service BROKER_SERVICE_ENROLLERS lists for it (ServiceEnrollers). That is the deployment's own
+// statement that this service launches that pod. The one lookup, read by Create through
+// podUnderTokenLogin and by Revoke through sameLauncher, so a pod a login may enrol is exactly a
+// pod it may end. requests.Machine.requester reads the same two settings, so such a pod asks for
+// secrets as the service BROKER_SERVICES binds its account to, never as the login's when the two
+// differ.
 func (s *Service) launches(service *string, podAccount string) bool {
 	if service == nil {
 		return false
 	}
 	bound, listed := s.ServicesByAccount[podAccount]
-	return listed && bound == *service
+	return listed && (bound == *service || slices.Contains(s.ServiceEnrollers[*service], bound))
 }
 
 // ownPod reports whether podAccount, the ServiceAccount a pod runs as, is cred's own login
@@ -2352,16 +2359,18 @@ func ownPod(cred Credential, podAccount string) bool {
 // sameLauncher reports whether cred is the same launcher as the credential that made a pod
 // enrollment, logging in again from another pod: the same ServiceAccount (both token logins of
 // one subject), the same service, and a pod running as an account BROKER_SERVICES binds to that
-// service — the launcher relation Create already reads (launches). It is what lets a replaced
-// Legion daemon pod end the enrollments its predecessor made, since a machine login is per pod
-// and the new pod holds a credential of its own.
+// service, or to a service BROKER_SERVICE_ENROLLERS lists for it — the launcher relation Create
+// already reads (launches). It is what lets a replaced Legion daemon pod end the enrollments its
+// predecessor made, since a machine login is per pod and the new pod holds a credential of its
+// own.
 //
 // It decides launchers and nothing else. A pod enrollment of the login's own account never
 // reaches it: Revoke's own-account branch answers that case itself (ownPod), whatever
 // BROKER_SERVICES binds the account to, and reads this only for the enrollments that branch
-// leaves. It gives nothing across services either. It gives nothing to a credential a person
-// approved, which carries no subject, and nothing to a credential with an operator. So a
-// person's pod login ends no pod enrollment that another login of its person made (Revoke).
+// leaves. It gives nothing to a login of another service than the one that made the enrollment
+// either. It gives nothing to a credential a person approved, which carries no subject, and
+// nothing to a credential with an operator. So a person's pod login ends no pod enrollment that
+// another login of its person made (Revoke).
 // enrolledLoginSubject, enrolledLoginService and enrolledPodAccount are the enrolling
 // credential's subject and service and the enrollment's own verified pod account, each nil where
 // the row has none.
@@ -2461,8 +2470,8 @@ func (s *Service) heldCredentialEnded(kind string, cred Credential, credLive boo
 //     deploy of the daemon would leave every enrollment its previous pods made with nothing able
 //     to end it. It gives the new credential its predecessor's pods and no others, since it
 //     takes the same ServiceAccount logging in and the pod's own account being one
-//     BROKER_SERVICES binds to that login's service — the launcher relation POD_NOT_LAUNCHED
-//     reads at Create.
+//     BROKER_SERVICES binds to that login's service, or to a service BROKER_SERVICE_ENROLLERS
+//     lists for it — the launcher relation POD_NOT_LAUNCHED reads at Create (launches).
 //
 // A person's pod login (PersonPodLogin) is held to the same two branches. authorized has already
 // refused it every enrollment but a pod enrollment of its own person, and refused a stale one

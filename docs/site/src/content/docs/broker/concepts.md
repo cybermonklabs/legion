@@ -796,7 +796,11 @@ example `legion-daemon=system:serviceaccount:legion:legion-worker`. A service's 
 pods that a launcher logged in as that service enrolled, and whose projected token proved one of
 that service's accounts: the Legion daemon's worker pods, for `legion-daemon`. A launcher logs in
 as a service with its own token, for an account `BROKER_SERVICE_LOGINS` names; the pod's own token
-proving the pods' account is what makes a pod the service's.
+proving the pods' account is what makes a pod the service's. A launcher of a service that
+`BROKER_SERVICE_ENROLLERS` lists with another service, as `legion-daemon=legion-worker` lists
+`legion-worker` for `legion-daemon`, enrols that other service's pods too, and those pods are that
+service's own sessions and not the launcher's service's
+([Operate](/legion/broker/operate/#what-to-run)).
 
 `BROKER_VM_SERVICES` binds a service to the Google service accounts its machines run as, one entry
 per account, each account bound to one service; for each account, `BROKER_VM_PROJECTS` and
