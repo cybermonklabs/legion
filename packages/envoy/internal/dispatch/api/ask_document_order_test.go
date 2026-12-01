@@ -91,7 +91,9 @@ const (
 // (requireTheAsksOfAVersionWhereTheyStoodThen): the walk and the decisions record at that cut
 // answer each pair's first block's ask first, as the blocks stood in the spec at that version, and
 // answer so again once a transaction begun before that cut was read has committed tuples of the
-// asks' places dated before the cut's time, which a read by time alone would take.
+// asks' places dated before the cut's time, which a read by time alone would take. At a cut whose
+// read seq is the seq of the asked_on that stands the first block's ask on its own block, between
+// two that move it onto q-four's, they take that asked_on and neither of the other two.
 //
 // A third case holds three asks of three documents of one issue, the spec's, the Verification
 // document's and the plan's, made at one time by the one settlement of the issue's room
@@ -223,6 +225,22 @@ func TestTheTreeReadAnswersTheAsksOfOneEditInTheirDocumentsOrder(t *testing.T) {
 // transaction begun at <time>, by the cut's time <time>, committed tuples of their places above
 // the cut's seq <seq>: want the order the first read at that cut answered, by the tuples at or
 // below that seq alone`, for each pair and each read.
+//
+// Last, the test holds a record's cut to its own seq, neither below nor past it. One transaction
+// states three asked_on of the ask of the first top-level block, all dated at its one start, so
+// their seqs alone order them: one onto the room's block of q-four, which stands that ask after
+// the second block's, one back onto its own block in the room, and one onto q-four's again. The
+// cut is the head's as that transaction reads it between the second and the third
+// (refs.HeadCut), so its read seq is the seq of the asked_on onto its own block. The test fails
+// unless that read seq is that asked_on's seq, and unless the third took the seq just past it:
+// else the case proves nothing. Once the transaction has committed, the walk and the decisions
+// record at that cut answer the first block's ask before the second's. Else the test fails,
+// printing `<read> at the cut of <key> whose read seq <seq> is the seq of the asked_on that stands
+// the ask <id> of the first block <block> on its own block <block> answers it after the ask <id>
+// of the second block <block>: want the asked_on at the cut's own seq taken, and the ones that move
+// the ask onto the block <block> of q-four, at the seq <seq> below it and at the seq <seq> just
+// past it, left out`: a read that leaves out the tuple at the cut's own seq takes the one below
+// it, and one that takes a tuple past its seq takes the one just past it.
 func requireTheAsksOfAVersionWhereTheyStoodThen(t *testing.T, handler http.Handler, database *store.Store, deps Deps, key string, asked map[string]string, pairs [][2]string, madeAt time.Time) {
 	t.Helper()
 	ctx := context.Background()
@@ -362,6 +380,55 @@ func requireTheAsksOfAVersionWhereTheyStoodThen(t *testing.T, handler http.Handl
 				t.Errorf("%s read again of %s answers the ask %s of the second block %s before the ask %s of the first block %s, after a transaction begun at %s, by the cut's time %s, committed tuples of their places above the cut's seq %d: want the order the first read at that cut answered, by the tuples at or below that seq alone",
 					read.name, key, asked[pair[1]], pair[1], asked[pair[0]], pair[0], began.UTC().Format(time.RFC3339Nano), cut.At.UTC().Format(time.RFC3339Nano), cut.ReadSeq)
 			}
+		}
+	}
+
+	// The edges of a record's cut: three asked_on of the first block's ask in one transaction,
+	// its cut read between the second and the third.
+	home, away := rowBlock(asked[first]), rowBlock(asked["q-four"])
+	edge, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that states the asked_on of the ask %s of %s: %v", asked[first], key, err)
+	}
+	defer edge.Rollback(ctx)
+	state := func(what, to string) int64 {
+		t.Helper()
+		var seq int64
+		if err := edge.QueryRow(ctx, `
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			values ($1, $2, $3, $4, $5, now(), '{"kind":"user","id":"alice"}'::jsonb, 0, true)
+			returning seq`, graphstore.KindAsk, asked[first], graphstore.TupleAskedOn, refs.BlockNodeKind, to).Scan(&seq); err != nil {
+			t.Fatalf("state the asked_on of the ask %s of %s %s: %v", asked[first], key, what, err)
+		}
+		return seq
+	}
+	below := state("onto the block "+away+" of q-four", away)
+	own := state("back onto its own block "+home, home)
+	edgeCut, err := refs.HeadCut(ctx, edge)
+	if err != nil {
+		t.Fatalf("read the head's cut of %s in the transaction that states the asked_on of the ask %s: %v", key, asked[first], err)
+	}
+	past := state("onto the block "+away+" of q-four again", away)
+	if edgeCut.ReadSeq != own || past != own+1 {
+		t.Fatalf("the cut of %s read seq %d, and the asked_on of the ask %s took the seqs %d onto %s, %d onto %s and %d onto %s again: want the cut's read seq that of the asked_on onto %s and the next one just past it, without which this case proves nothing",
+			key, edgeCut.ReadSeq, asked[first], below, away, own, home, past, away, home)
+	}
+	if err := edge.Commit(ctx); err != nil {
+		t.Fatalf("commit the transaction that states the asked_on of the ask %s of %s: %v", asked[first], key, err)
+	}
+	if walk, err = docs.WalkIssueTree(ctx, database.Pool, key, edgeCut); err != nil {
+		t.Fatalf("walk the tree of %s at %s: %v", key, edgeCut, err)
+	}
+	if record, err = docs.ReadQueryRecord(ctx, database.Pool, key, graphstore.QueryDecisions, edgeCut); err != nil {
+		t.Fatalf("read the decisions record of %s at %s: %v", key, edgeCut, err)
+	}
+	for _, read := range []askOrderRead{
+		{"the walk of the tree", walkAddresses(walk.Nodes)},
+		{"the decisions record", walkAddresses(record.Nodes)},
+	} {
+		if at, after := askPositions(t, read, key, asked[first], asked[second]); after < at {
+			t.Errorf("%s at the cut of %s whose read seq %d is the seq of the asked_on that stands the ask %s of the first block %s on its own block %s answers it after the ask %s of the second block %s: want the asked_on at the cut's own seq taken, and the ones that move the ask onto the block %s of q-four, at the seq %d below it and at the seq %d just past it, left out",
+				read.name, key, edgeCut.ReadSeq, asked[first], first, home, asked[second], second, away, below, past)
 		}
 	}
 }
