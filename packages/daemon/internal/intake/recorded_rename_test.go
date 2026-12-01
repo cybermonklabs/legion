@@ -51,7 +51,7 @@ func TestAReviewOfAPullRequestRecordedUnderTheOtherNameOfARenameIsRecorded(t *te
 			// binary's deadline less 30 s (testwait.Remaining), so a read however slow is
 			// waited out and only one that never answers fails the row, by name, before the
 			// binary's own timeout.
-			spec := ConsumerSpec{Project: "LEGION", AckWait: testwait.Remaining(t), Renames: tc.renames}
+			spec := ConsumerSpec{Project: "LEGION", AckWait: testwait.Remaining(t), Renames: tc.renames, ReadDispatchEvent: noDispatchEvents(t, "the rename's spec")}
 			got, err := recordedPullRequest(context.Background(), spec, pool, tc.fact)
 			if err != nil || got != tc.want {
 				t.Fatalf("recordedPullRequest(%#v) = %v, %v; want %v and no error", tc.fact, got, err, tc.want)

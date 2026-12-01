@@ -114,6 +114,7 @@ func TestADeliveryNATSRefusedIsRedeliveredByTheSweepAndApplied(t *testing.T) {
 	consumers, err := intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{
 		Project: redeliveredProject, Repositories: []ghrepo.Repository{repository},
 		AckWait: 30 * time.Second, NakDelay: time.Second, Logger: log,
+		ReadDispatchEvent: noStoredEvents(t, "the redelivery's consumers"),
 	})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)

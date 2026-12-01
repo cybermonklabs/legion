@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -264,7 +265,17 @@ func TestIntakeCommandsReplayAndDiscardRecordedGiveUps(t *testing.T) {
 	records := record.NewStore()
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	engine := workflow.New(records, workflow.Config{Project: project, Repositories: resolvedRepositories{}, Steps: config.DesignGateRootIssues.Steps()}, quiet)
-	giveUps, err := intake.NewGiveUps(intake.Records{Pool: st.Pool(), Spec: intake.ConsumerSpec{Project: project, Logger: quiet},
+	// The fake Dispatch each give-up's event is read back from by its replay
+	// (intake.ConsumerSpec.ReadDispatchEvent): given stores the event as it gives it up.
+	var storedMu sync.Mutex
+	stored := map[string]json.RawMessage{}
+	readBack := func(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+		storedMu.Lock()
+		defer storedMu.Unlock()
+		event, ok := stored[fmt.Sprintf("%s/%d", key, id)]
+		return event, ok, nil
+	}
+	giveUps, err := intake.NewGiveUps(intake.Records{Pool: st.Pool(), Spec: intake.ConsumerSpec{Project: project, Logger: quiet, ReadDispatchEvent: readBack},
 		Repositories: func() []ghrepo.Repository { return nil }},
 		blockers.NewMirror(records, project), engine, admit.New(records, engine, 2, project, quiet))
 	if err != nil {
@@ -276,6 +287,9 @@ func TestIntakeCommandsReplayAndDiscardRecordedGiveUps(t *testing.T) {
 		t.Helper()
 		event := fmt.Sprintf(`{"id":30,"issue_key":%q,"seq":3,"type":"issue.updated","notify":true,"actor":{"kind":"user","id":"a-person"},`+
 			`"payload":{"key":%q,"status":"backlog","title":"an event given up","rank":"A","parent":null,"labels":[],"resolved_repo":"acme/widgets"}}`, key, key)
+		storedMu.Lock()
+		stored[key+"/30"] = json.RawMessage(event)
+		storedMu.Unlock()
 		envelope := fmt.Sprintf(`{"event_id":"dispatch-%s","source":"dispatch","source_event_id":"30","topic":"issue","dedupe_key":"dispatch-%s",`+
 			`"issued_at":1,"payload_summary":"%s issue updated","payload":%s,"trace_id":"dispatch-%s"}`, key, key, key, strconv.Quote(event), key)
 		message := record.IntakeMessage{Project: project, Consumer: "legion-go-LEGION-dispatch", Subject: "notifications.dispatch.issue." + key + ".issue.updated",

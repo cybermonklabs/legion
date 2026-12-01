@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"slices"
@@ -30,6 +31,56 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+// noReadBack is the reader of Dispatch's events (intake.ConsumerSpec.ReadDispatchEvent) of the
+// consumers of a row that publishes no Dispatch event, named rig: a read-back fails t
+// (dispatchtest.NoStoredEvents) and answers a failed read.
+func noReadBack(t testing.TB, rig string) func(context.Context, string, int64) (json.RawMessage, bool, error) {
+	return func(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+		return dispatchtest.NoStoredEvents(t, rig, key, id)
+	}
+}
+
+// shelvedEvents is the event feed of a fake Dispatch that a row fills before it publishes: its
+// reader of Dispatch's events (intake.ConsumerSpec.ReadDispatchEvent) answers the event shelved
+// under the issue key and id asked, and false for none.
+type shelvedEvents struct {
+	mu     sync.Mutex
+	events map[string]json.RawMessage
+}
+
+// shelve stores the event the Envoy envelope carries, as Dispatch stores it, under its issue key
+// and id, and answers the envelope, for the row to publish.
+func (s *shelvedEvents) shelve(t *testing.T, envelope []byte) []byte {
+	t.Helper()
+	var wire struct {
+		Payload string `json:"payload"`
+	}
+	var event struct {
+		ID       int64  `json:"id"`
+		IssueKey string `json:"issue_key"`
+	}
+	if err := json.Unmarshal(envelope, &wire); err != nil {
+		t.Fatalf("read the envelope to shelve its event: %v", err)
+	}
+	if err := json.Unmarshal([]byte(wire.Payload), &event); err != nil {
+		t.Fatalf("read the event to shelve: %v", err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.events == nil {
+		s.events = map[string]json.RawMessage{}
+	}
+	s.events[fmt.Sprintf("%s/%d", event.IssueKey, event.ID)] = json.RawMessage(wire.Payload)
+	return envelope
+}
+
+func (s *shelvedEvents) read(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	event, ok := s.events[fmt.Sprintf("%s/%d", key, id)]
+	return event, ok, nil
+}
+
 // pollHoldRelease is a boot-owned ticker, not a per-delivery hook, precisely because a
 // per-delivery hook depends on a message arriving to trigger its own re-check — and Ack() does not
 // wait for the server, so a check taken immediately after a delivery's own ack can still see the
@@ -49,6 +100,7 @@ func TestPollHoldReleaseClosesAHeldRootOnAQuietStreamWithinABound(t *testing.T) 
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	consumers, err := intake.OpenConsumers(context.Background(), js, pool, intake.ConsumerSpec{
 		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion")}, AckWait: time.Second, NakDelay: time.Millisecond, Logger: log,
+		ReadDispatchEvent: noReadBack(t, "the quiet stream's consumers"),
 	})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
@@ -106,9 +158,12 @@ func TestPollHoldReleaseReleasesOnceTheEventThatPinnedTheFloorIsGivenUp(t *testi
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	const giveUpDeliveries = 3
+	// The fake Dispatch the pinned event is read back from: the row shelves it before it publishes.
+	var events shelvedEvents
 	consumers, err := intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{
 		Project: "LEGION", Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}, AckWait: time.Second, Logger: log,
 		NakDelay: 10 * time.Millisecond, NakDelayCap: 40 * time.Millisecond, GiveUpDeliveries: giveUpDeliveries, GiveUpAfter: 300 * time.Millisecond,
+		ReadDispatchEvent: events.read,
 	})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
@@ -136,7 +191,7 @@ func TestPollHoldReleaseReleasesOnceTheEventThatPinnedTheFloorIsGivenUp(t *testi
 	}
 	repo := "acme/widgets"
 	ack, err := js.Publish(ctx, "notifications.dispatch.issue."+pinned+".issue.updated",
-		retainedIssueEnvelope(t, pinned, 401, 3, "todo", map[string]string{"kind": "user", "id": "a-person"}, &repo))
+		events.shelve(t, retainedIssueEnvelope(t, pinned, 401, 3, "todo", map[string]string{"kind": "user", "id": "a-person"}, &repo)))
 	if err != nil {
 		t.Fatalf("publish the pinned event: %v", err)
 	}
@@ -514,6 +569,7 @@ func TestReconcileHoldsAKeyTheBootListingShowsOutOfTheWorkflowStatusWindow(t *te
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	consumers, err := intake.OpenConsumers(context.Background(), js, pool, intake.ConsumerSpec{
 		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion")}, AckWait: time.Second, NakDelay: time.Millisecond, Logger: log,
+		ReadDispatchEvent: noReadBack(t, "the reconcile's consumers"),
 	})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
@@ -579,6 +635,7 @@ func TestReconcileOnThePilotsShapeAdmitsOnlyTheLabeledTodoRootQuickly(t *testing
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	consumers, err := intake.OpenConsumers(context.Background(), js, pool, intake.ConsumerSpec{
 		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion")}, AckWait: time.Second, NakDelay: time.Millisecond, Logger: log,
+		ReadDispatchEvent: noReadBack(t, "the pilot's consumers"),
 	})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
@@ -901,6 +958,7 @@ func TestAHeldRootKeepsItsPlaceOnTheRuntimeUntilItsOwnReleaseAdmitsIt(t *testing
 	log := slog.New(slog.NewTextHandler(logged, nil))
 	consumers, err := intake.OpenConsumers(context.Background(), js, pool, intake.ConsumerSpec{
 		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion")}, AckWait: time.Second, NakDelay: time.Millisecond, Logger: log,
+		ReadDispatchEvent: noReadBack(t, "the held root's consumers"),
 	})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)

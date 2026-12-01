@@ -4,6 +4,7 @@ package intake
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -2886,8 +2887,10 @@ func LookIDLine(id string) string {
 // in the same transaction (recordStreamPosition), so a consumer found missing is created at the
 // last message it applied (openConsumer). A fact a replay applies (withReplayClose) closes the
 // give-up it was stored in, in the same transaction too, as applied or, for a duplicate, as
-// already applied (closeReplayed). The fact commits through store.Transact, so a fact whose
-// commit's reply is lost is reported by what the store says of it.
+// already applied (closeReplayed). A fact the boot's catch-up applies with a Dispatch mark
+// (WithDispatchMark) marks that event's Dispatch id in the same transaction, after its own. The
+// fact commits through store.Transact, so a fact whose commit's reply is lost is reported by what
+// the store says of it.
 //
 // Facts apply one at a time. Handlers read and rewrite whole records, and admission's slots span
 // every tree, so two facts in flight together would each act on what the other is about to change;
@@ -2952,6 +2955,15 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		firstSeen, err := record.NewStore().MarkProcessed(ctx, tx, source, eventID)
 		if err != nil {
 			return err
+		}
+		// The boot's catch-up marks the event's Dispatch id beside its own (WithDispatchMark), so
+		// a later live delivery of the event is a duplicate. The id is marked already where the
+		// live delivery came first or an earlier generation's catch-up marked it, which is no
+		// error, and the answer is not read.
+		if mark, ok := ctx.Value(dispatchMarkKey{}).(string); ok {
+			if _, err := record.NewStore().MarkProcessed(ctx, tx, "dispatch", storetext.Text(mark)); err != nil {
+				return err
+			}
 		}
 		// A duplicate records its position too: it is acknowledged as applied, so its consumer is
 		// past it either way.
@@ -3082,6 +3094,54 @@ func Applied(ctx context.Context, pool store.TxPool, source string, eventIDs []s
 		}
 	}
 	return applied, nil
+}
+
+// errFoundUnmarked rolls back the transaction of recordDuplicate for an id it finds unmarked.
+var errFoundUnmarked = errors.New("the fact's id was found unmarked")
+
+// recordDuplicate does for a fact of source's eventID that Applied read as applied what ApplyFact
+// does for a duplicate, and runs no handler: no Reader reads the fact and no Apply applies it, so
+// a delivered Dispatch fact already recorded is not read back (readDispatchFact, D-2 of
+// dispatch://INFRA-6845). It takes the pool's turn as ApplyFact does and, in one transaction under
+// the fact lock (SerializeFacts), finds the id marked (MarkProcessed answers it not first seen),
+// records the stream position ctx carries (recordStreamPosition) and closes the replay ctx carries
+// as already applied (closeReplayed). It answers whether it found the id marked. A committed
+// processed_events row goes away only inside the transaction of the fact that marked it
+// (ApplyFact, ForgetProcessed), so an id Applied read is still marked here; one found unmarked all
+// the same rolls the transaction back, its mark with it, and answers false, for the caller to
+// handle the fact as one not applied.
+func recordDuplicate(ctx context.Context, pool store.TxPool, source, eventID string) (bool, error) {
+	source, eventID = storetext.Text(source), storetext.Text(eventID)
+	turn := func() {}
+	if turns, ok := pool.(factTurns); ok {
+		release, err := turns.FactTurn(ctx)
+		if err != nil {
+			return false, fmt.Errorf("wait for the pool's turn to record fact %s/%s as applied already: %w", source, eventID, err)
+		}
+		turn = release
+	}
+	defer turn()
+	err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		store.OnCommit(ctx, turn)
+		if err := SerializeFacts(ctx, tx); err != nil {
+			return fmt.Errorf("serialize fact %s/%s: %w", source, eventID, err)
+		}
+		firstSeen, err := record.NewStore().MarkProcessed(ctx, tx, source, eventID)
+		if err != nil {
+			return err
+		}
+		if firstSeen {
+			return errFoundUnmarked
+		}
+		if err := recordStreamPosition(ctx, tx); err != nil {
+			return err
+		}
+		return closeReplayed(ctx, tx, record.IntakeAlreadyApplied)
+	})
+	if errors.Is(err, errFoundUnmarked) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // settleObserved is the fact ApplyFact applies in fact's place, under the fact lock, and whether it

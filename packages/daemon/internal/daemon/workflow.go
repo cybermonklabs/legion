@@ -1586,13 +1586,20 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	servesNone := len(w.repositories.liveNames()) == 0
 	// The give-up bound takes intake's production values (ConsumerSpec's defaults), and a give-up's
 	// notice wakes its outbox lane through the records' own lane wake once it commits.
-	w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, intake.ConsumerSpec{
+	spec := intake.ConsumerSpec{
 		Project: cfg.Project, Repositories: heard, Renames: cfg.RepositoryRenames,
 		AckWait: cfg.WorkerRPCTimeout, NakDelay: time.Second, Logger: w.log,
 		ReviewPermission: w.reviewerCanWrite, ReviewBody: w.reviewBody,
 		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
 		WakeOutbox: w.wakeOutbox,
-	})
+	}
+	// Every Dispatch fact is read back by the daemon's own Dispatch client before it applies
+	// (intake.ConsumerSpec.ReadDispatchEvent). A workflow with no client sets no reader, and
+	// OpenConsumers refuses it, naming the field.
+	if w.dispatch != nil {
+		spec.ReadDispatchEvent = w.dispatch.IssueEvent
+	}
+	w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, spec)
 	if err != nil {
 		conn.Close()
 		w.conn.Store(nil)

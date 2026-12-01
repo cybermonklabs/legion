@@ -44,6 +44,13 @@ type decodedMessage struct {
 	// head_repo names another repository, or none (decodePullRequest sets it). Fact is nil when it
 	// is set, and the consumer logs the drop (consumeMessage).
 	ForeignHead *foreignHead
+	// IssueKey is the issue key the subject of a Dispatch issue event names
+	// (subjectforms.IssueEventKey), the key the read-back reads the event by
+	// (ConsumerSpec.ReadDispatchEvent); "" for any other message.
+	IssueKey string
+	// ClaimedSeq is the sequence the payload of a delivered Dispatch event claims, which the line
+	// of a fact Dispatch does not store names (DispatchEventNotStoredLine); 0 for any other message.
+	ClaimedSeq int64
 }
 
 // foreignHead is what a dropped pull-request event on an issue's branch gives of itself: the
@@ -146,6 +153,8 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, da
 	var legacy bool
 	var refused *checksRefusal
 	var foreign *foreignHead
+	var issueKey string
+	var claimedSeq int64
 	switch {
 	case subject == legionWakeSubject:
 		if envelope.Source != "envoy" {
@@ -156,7 +165,9 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, da
 		if envelope.Source != "dispatch" {
 			return decodedMessage{}, fmt.Errorf("Dispatch subject has envelope source %q", envelope.Source)
 		}
-		fact, unread, legacy, err = decodeDispatchFact(subject, project, envelope.Payload)
+		var dispatched dispatchDecoded
+		issueKey, legacy, dispatched, err = decodeDispatchFact(subject, project, envelope.Payload)
+		fact, unread, claimedSeq = dispatched.fact, dispatched.unread, dispatched.seq
 	case strings.HasPrefix(subject, "notifications.github."):
 		if envelope.Source != "github" {
 			return decodedMessage{}, fmt.Errorf("GitHub subject has envelope source %q", envelope.Source)
@@ -171,7 +182,7 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, da
 		return decodedMessage{}, err
 	}
 	return decodedMessage{Source: envelope.Source, EventID: envelope.factID(), Fact: fact, Unread: unread, LegacyName: legacy, Refused: refused,
-		ForeignHead: foreign}, nil
+		ForeignHead: foreign, IssueKey: issueKey, ClaimedSeq: claimedSeq}, nil
 }
 
 func (e envoyEnvelope) valid() error {
@@ -208,7 +219,10 @@ func (e envoyEnvelope) valid() error {
 // the trigger is published on its mention topics beside its own, each copy the same fact, decoded
 // from the payload and applied once. A checks settlement keeps its event_id: its dedupe_key names a
 // commit's settlement generation, which Envoy's CI store starts again once the commit's record
-// expires, and processed_events is never pruned. A Dispatch event's event_id is its dedupe_key.
+// expires, and processed_events is never pruned. A Dispatch event's event_id is its dedupe_key,
+// `dispatch-<id>` with the id of the event in Dispatch's feed, and that id is what the read-back
+// reads the event by (ConsumerSpec.ReadDispatchEvent, handleMessage): an event_id of any other
+// form names no event Dispatch stores (dispatchEventNumber).
 func (e envoyEnvelope) factID() string {
 	if e.Source == "github" && e.DedupeKey == "github."+e.SourceEventID {
 		return e.DedupeKey
@@ -332,16 +346,25 @@ func (e dispatchEvent) daemonActor() bool {
 	return e.Actor.Kind == "session" && e.Actor.ID == dispatch.DaemonSession(e.IssueKey)
 }
 
+// dispatchDecoded is one Dispatch event of the daemon's project as the decoder read it: its fact
+// (nil for none), the fields it took as unknown, and the event's id and sequence as its payload
+// gives them (0 for an event of another project, whose payload is not read).
+type dispatchDecoded struct {
+	fact    Fact
+	unread  []string
+	id, seq int64
+}
+
 // decodeDispatchFact decodes one Dispatch issue event of project from its name in either form
-// (subjectforms.IssueEventKey), reporting whether the name was the old one. A name that carries
-// its key in neither form is poison (errIssueNameInNeitherForm).
-func decodeDispatchFact(subject, project, payload string) (Fact, []string, bool, error) {
+// (subjectforms.IssueEventKey), answering the issue key the name carries and whether the name was
+// the old one. A name that carries its key in neither form is poison (errIssueNameInNeitherForm).
+func decodeDispatchFact(subject, project, payload string) (string, bool, dispatchDecoded, error) {
 	key, legacy, ok := subjectforms.IssueEventKey(subject)
 	if !ok {
-		return nil, nil, false, fmt.Errorf("%w: %s", errIssueNameInNeitherForm, subject)
+		return "", false, dispatchDecoded{}, fmt.Errorf("%w: %s", errIssueNameInNeitherForm, subject)
 	}
-	fact, unread, err := decodeDispatchIssueEvent(key, project, payload)
-	return fact, unread, legacy, err
+	decoded, err := decodeDispatchIssueEvent(key, project, payload)
+	return key, legacy, decoded, err
 }
 
 // decodeDispatchIssueEvent decodes one Dispatch event of issue key, for project. The stream carries
@@ -350,26 +373,26 @@ func decodeDispatchFact(subject, project, payload string) (Fact, []string, bool,
 // (an issue's claim, an ask's kind) that cannot be read is taken as unknown and named in unread,
 // rather than making the event poison: an event the workflow acts on is never lost to a field it
 // does not act on.
-func decodeDispatchIssueEvent(key, project, payload string) (Fact, []string, error) {
+func decodeDispatchIssueEvent(key, project, payload string) (dispatchDecoded, error) {
 	if !projectIssueKey(key, project) {
-		return nil, nil, nil
+		return dispatchDecoded{}, nil
 	}
 	var event dispatchEvent
 	if err := json.Unmarshal([]byte(payload), &event); err != nil {
-		return nil, nil, fmt.Errorf("decode Dispatch event: %w", err)
+		return dispatchDecoded{}, fmt.Errorf("decode Dispatch event: %w", err)
 	}
 	if event.ID <= 0 || event.Seq <= 0 || event.Notify == nil || !claim.IsIssueKey(event.IssueKey) || event.Type == "" || !isJSONObject(event.Payload) {
-		return nil, nil, fmt.Errorf("Dispatch durable message payload is not a valid Dispatch event")
+		return dispatchDecoded{}, fmt.Errorf("Dispatch durable message payload is not a valid Dispatch event")
 	}
 	if key != event.IssueKey {
-		return nil, nil, fmt.Errorf("Dispatch durable subject key %s disagrees with event issue_key %s", key, event.IssueKey)
+		return dispatchDecoded{}, fmt.Errorf("Dispatch durable subject key %s disagrees with event issue_key %s", key, event.IssueKey)
 	}
 	var unread []string
 	fact, err := decodeDispatchEvent(event, &unread)
 	if err != nil {
-		return nil, nil, err
+		return dispatchDecoded{}, err
 	}
-	return fact, unread, nil
+	return dispatchDecoded{fact: fact, unread: unread, id: event.ID, seq: event.Seq}, nil
 }
 
 // projectIssueKey says whether key is an issue key of project, which the daemon decodes events
@@ -385,7 +408,8 @@ func projectIssueKey(key, project string) bool {
 // becomes the fact its live delivery would have been. It returns the fields it took as unknown,
 // as the live decoder logs them.
 func DecodeDispatchEvent(project, key string, event []byte) (Fact, []string, error) {
-	return decodeDispatchIssueEvent(key, project, string(event))
+	decoded, err := decodeDispatchIssueEvent(key, project, string(event))
+	return decoded.fact, decoded.unread, err
 }
 
 // issueEventTypes is every type of Dispatch event that is an issue event: one that carries the
@@ -412,8 +436,12 @@ var dispatchFactTypes = slices.Concat(issueEventTypes, []string{
 })
 
 // decodeDispatchEvent decodes a checked Dispatch event of the daemon's project by its type, adding
-// to unread each field it took as unknown.
+// to unread each field it took as unknown. It reads dispatchFactTypes as isIssueEvent reads
+// issueEventTypes: an event of a type outside the list decodes to no fact.
 func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
+	if !slices.Contains(dispatchFactTypes, event.Type) {
+		return nil, nil
+	}
 	if isIssueEvent(event.Type) {
 		var issue struct {
 			Key      string          `json:"key"`

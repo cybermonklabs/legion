@@ -143,7 +143,7 @@ func bootingRepositoryRig(t *testing.T, installs *installations, opts ...func(*w
 	// applied inside its wait was the machine's to decide. hangGuardAckWait is longer than the
 	// rows' waits.
 	if w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, intake.ConsumerSpec{Project: "LEGION", Repositories: heard, Logger: quietLogger(),
-		AckWait: hangGuardAckWait(t), NakDelay: 10 * time.Millisecond, PrepareRepository: w.prepareRepository}); err != nil {
+		AckWait: hangGuardAckWait(t), NakDelay: 10 * time.Millisecond, PrepareRepository: w.prepareRepository, ReadDispatchEvent: w.dispatch.IssueEvent}); err != nil {
 		t.Fatal(err)
 	}
 	return w, client, installs, stream, js

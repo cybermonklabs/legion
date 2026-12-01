@@ -71,12 +71,31 @@ func workflowGiveUps(t *testing.T, h *harness) (giveUps *intake.GiveUps, prepare
 }
 
 // giveUpsApplying is the real replay and discard of the test project's give-ups on h's database at
-// giveUpsNow, applying with handlers.
+// giveUpsNow, applying with handlers. Dispatch stores the event each give-up carries
+// (giveUpEnvelope), which a replay reads back.
 func giveUpsApplying(t *testing.T, h *harness, prepare func(context.Context, intake.DispatchIssue) (intake.DispatchIssue, error),
 	handlers ...intake.Handler) *intake.GiveUps {
 	t.Helper()
+	readBack := func(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+		var envelope struct {
+			Payload string `json:"payload"`
+		}
+		var event struct {
+			ID int64 `json:"id"`
+		}
+		if err := json.Unmarshal(giveUpEnvelope(t, key), &envelope); err != nil {
+			return nil, false, err
+		}
+		if err := json.Unmarshal([]byte(envelope.Payload), &event); err != nil {
+			return nil, false, err
+		}
+		if event.ID != id {
+			return nil, false, nil
+		}
+		return json.RawMessage(envelope.Payload), true, nil
+	}
 	spec := intake.ConsumerSpec{Project: testDispatchProject, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Now: func() time.Time { return giveUpsNow }, PrepareRepository: prepare}
+		Now: func() time.Time { return giveUpsNow }, PrepareRepository: prepare, ReadDispatchEvent: readBack}
 	giveUps, err := intake.NewGiveUps(intake.Records{Pool: h.store.Pool(), Spec: spec, Repositories: func() []ghrepo.Repository { return spec.Repositories }},
 		handlers...)
 	if err != nil {

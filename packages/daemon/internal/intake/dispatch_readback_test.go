@@ -336,6 +336,7 @@ func TestOpenConsumersRefusesASpecWithNoReaderOfDispatchEvents(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
 	defer cancel()
 	spec := consumerSpec(&lockedBuffer{})
+	spec.ReadDispatchEvent = nil
 	if _, err := OpenConsumers(ctx, js, pool, spec); err == nil || !strings.Contains(err.Error(), "ReadDispatchEvent") {
 		t.Errorf("OpenConsumers of a spec with no ReadDispatchEvent = %v, want a refusal that names ReadDispatchEvent", err)
 	}

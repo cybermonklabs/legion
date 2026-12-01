@@ -148,13 +148,15 @@ func (g *GiveUps) Replay(ctx context.Context, selector record.IntakeSelector, ca
 
 // replayOne replays given, which this replay claimed, within HandlerLimit, and answers how it
 // ended. The message is decoded against the repositories GitHub intake hears now, then handled as
-// a live delivery is (handleMessage), with no message and no stream position: the read of whether
-// a review's or a settlement's pull request is recorded, the preparations, each with the view of
-// Dispatch it reads now, and the review's reads all run as they do live, so a late fact is judged
-// against the present. An applied fact and a duplicate
-// close the record inside ApplyFact's own transaction (withReplayClose); a message the handling
-// acknowledges with no transaction, or one that decodes to no fact, closes it in a statement of
-// its own (noFact). A failure keeps its error (failed).
+// a live delivery is (handleMessage), with no message and no stream position: a Dispatch fact's
+// read-back of the event Dispatch stores (readDispatchFact), the read of whether a review's or a
+// settlement's pull request is recorded, the preparations, each with the view of Dispatch it reads
+// now, and the review's reads all run as they do live, so a late fact is judged against the
+// present. An applied fact and a duplicate close the record inside the fact's own transaction
+// (withReplayClose: ApplyFact's, or recordDuplicate's for a Dispatch fact recorded already, which
+// is not read back); a message the handling acknowledges with no transaction, one that decodes to
+// no fact, and a Dispatch fact whose event Dispatch does not store close it in a statement of its
+// own (noFact). A failure, a read-back that failed among them, keeps its error (failed).
 func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, caller string) ReplayedGiveUp {
 	replayed := ReplayedGiveUp{ID: given.ID, Consumer: given.Consumer, StreamSeq: given.StreamSeq}
 	decoded, err := decodeMessage(given.Subject, g.spec.Project, g.repositories(), given.Payload)
@@ -180,7 +182,7 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 	case outcomeDuplicate:
 		logDuplicate(log, decoded, given.Consumer, uint64(given.Deliveries))
 		replayed.Outcome = ReplayAlreadyApplied
-	case outcomeAcked:
+	case outcomeAcked, outcomeNotStored:
 		return g.noFact(ctx, replayed, caller)
 	}
 	return replayed

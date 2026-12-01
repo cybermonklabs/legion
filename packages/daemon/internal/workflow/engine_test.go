@@ -5,8 +5,10 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -908,12 +910,13 @@ func testJetStream(t *testing.T) jetstream.JetStream {
 }
 
 // startConsume runs the consumers on js, applying through engine, with permission as the
-// consumer's ReviewPermission (nil reads none).
+// consumer's ReviewPermission (nil reads none), reading each Dispatch fact back from the captured
+// events (capturedDispatchEvent).
 func startConsume(t *testing.T, js jetstream.JetStream, pool *pgxpool.Pool, engine *Engine, permission func(context.Context, intake.PullRequestReview) (bool, error)) func() {
 	t.Helper()
 	consumers, err := intake.OpenConsumers(t.Context(), js, pool, intake.ConsumerSpec{
 		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion")}, AckWait: time.Second, NakDelay: time.Millisecond,
-		Logger: slog.Default(), ReviewPermission: permission,
+		Logger: slog.Default(), ReviewPermission: permission, ReadDispatchEvent: capturedDispatchEvent,
 	})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
@@ -938,6 +941,36 @@ func publishCaptured(t *testing.T, js jetstream.JetStream, subject, path string)
 	if _, err := js.Publish(t.Context(), subject, captured); err != nil {
 		t.Fatalf("publish captured event %s: %v", path, err)
 	}
+}
+
+// capturedDispatchEvent is startConsume's reader of Dispatch's events
+// (intake.ConsumerSpec.ReadDispatchEvent): the event that the captured envelope of
+// ../intake/testdata/dispatch whose event_id names it (dispatch-<id>) carries, as Dispatch stores
+// it, where that event is key's, and false where none is.
+func capturedDispatchEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	files, err := filepath.Glob(filepath.Join("..", "intake", "testdata", "dispatch", "*.json"))
+	if err != nil {
+		return nil, false, err
+	}
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return nil, false, err
+		}
+		var envelope struct {
+			EventID string `json:"event_id"`
+			Payload string `json:"payload"`
+		}
+		var event struct {
+			IssueKey string `json:"issue_key"`
+		}
+		if json.Unmarshal(data, &envelope) != nil || envelope.EventID != fmt.Sprintf("dispatch-%d", id) ||
+			json.Unmarshal([]byte(envelope.Payload), &event) != nil || event.IssueKey != key {
+			continue
+		}
+		return json.RawMessage(envelope.Payload), true, nil
+	}
+	return nil, false, nil
 }
 
 func sameStrings(got, want []string) bool {

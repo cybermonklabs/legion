@@ -80,10 +80,12 @@ func (d *wakeDelivery) answers() (int, []time.Duration, []string) {
 }
 
 // wakeSpec is the wake durable's specification for project INFRA, logging to logs. HandlerLimit
-// is set because consumeMessage reads it as given, and a zero limit would cut every handler.
+// is set because consumeMessage reads it as given, and a zero limit would cut every handler. The
+// wake durable hears no Dispatch fact, so its reader of Dispatch's events answers every read as
+// failed (noDispatchEvents), with no test to fail: the spec is made with none.
 func wakeSpec(logs *lockedBuffer) ConsumerSpec {
 	return ConsumerSpec{Project: "INFRA", AckWait: time.Second, NakDelay: time.Second, HandlerLimit: time.Minute,
-		Logger: slog.New(slog.NewTextHandler(logs, nil))}
+		Logger: slog.New(slog.NewTextHandler(logs, nil)), ReadDispatchEvent: noDispatchEvents(nil, "the wake durable's spec")}
 }
 
 // consumeWake runs consumeMessage on delivery as consumeConsumer does for the wake durable of

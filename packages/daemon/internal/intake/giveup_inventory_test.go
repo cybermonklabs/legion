@@ -112,8 +112,10 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 	}
 
 	logs := &lockedBuffer{}
+	// The fake Dispatch the Dispatch facts are read back from (ConsumerSpec.ReadDispatchEvent).
+	feed := newDispatchFeed()
 	spec, err := normalizedSpec(ConsumerSpec{Project: "CAPTURE", Repositories: capturedRepositories, NakDelay: time.Second,
-		Logger: slog.New(slog.NewTextHandler(logs, nil))})
+		Logger: slog.New(slog.NewTextHandler(logs, nil)), ReadDispatchEvent: feed.read})
 	if err != nil {
 		t.Fatalf("normalizedSpec: %v", err)
 	}
