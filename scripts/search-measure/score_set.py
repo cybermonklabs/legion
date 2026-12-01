@@ -23,7 +23,7 @@ from quality_gate import (
     aimed_classes, build_record, check_step_name, gate_history, print_aims, print_comparison, save_record, start_check,
 )
 from quality_judge import (
-    JudgingResult, JudgingSetup, add_judge_arguments, check_judging, grade_runs, kappa_text, load_prompt,
+    JudgingResult, JudgingSetup, add_judge_arguments, check_judging, grade_runs, is_set_judge, kappa_text, load_prompt,
     parse_models_under_test, pool_grades, prepare_judgments, read_known_grades, sample_grades,
 )
 from quality_outcome import date_exclusions, later_label, report_outcome
@@ -119,7 +119,7 @@ def _offline(args, local_set):
     """Whether all grading inputs can come from local files, without the set's artifacts."""
     if local_set is None or not args.no_judge or args.judgments:
         return False
-    if args.judge_model and args.judge_model != local_set.meta["judge_model"]:
+    if not is_set_judge(args.set_issue, local_set.meta, args.judge_model or local_set.meta["judge_model"], None):
         return False
     if args.judge_prompt is not None and args.judge_prompt != local_set.meta["judge_prompt"]:
         return False
@@ -165,6 +165,7 @@ def _judging_for(args, query_set, artifacts, *, promptless=False):
         sample = artifacts.read_sample(query_set)
     return check_judging(query_set, None if promptless else artifacts, judge_model=args.judge_model,
                          judge_prompt=args.judge_prompt, second_judge=args.second_judge, sample_data=sample,
+                         set_issue=args.set_issue,
                          models_under_test=args.model_under_test, no_judge=args.no_judge,
                          gateway_url=args.gateway_url, gateway_key_env=args.gateway_key_env, workers=args.judge_workers)
 
@@ -483,8 +484,11 @@ def _gate(args):
     client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
     query_set, artifacts = _scoring_set(args, client)
     # A scratch gate can use stored grades without publishing a prompt.
-    set_prompt = query_set.meta["judge_prompt"]
-    promptless = (args.no_judge and not args.judgments and args.set_issue != REFERENCE_SET_ISSUE
+    meta = query_set.meta
+    set_prompt = meta["judge_prompt"]
+    model = args.judge_model or meta["judge_model"]
+    promptless = (args.no_judge and not args.judgments
+                  and is_set_judge(args.set_issue, meta, model, None)
                   and args.judge_prompt in (None, set_prompt) and set_prompt not in artifacts.documents)
     grading_artifacts = None if promptless else artifacts
     judging = _judging_for(args, query_set, artifacts, promptless=promptless)

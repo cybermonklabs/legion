@@ -89,6 +89,164 @@ class JudgePromptTest(unittest.TestCase):
         self.assertNotEqual(pinned.hash, moved.hash)
 
 
+class SetJudgePathsTest(unittest.TestCase):
+    def test_set_judge_across_commands(self):
+        edited = PROMPT.replace("Give each parcel result a grade.", "Grade the parcel result's usefulness.")
+        other_model = "cohere/parcel-judge"
+        ungraded = "Ungraded items (3):"
+        missing = "no judge-prompt.md document"
+        reference = REFERENCE_SET_ISSUE
+        # P1 scores a published set, P2 scores local files without judging, and P3 gates a scratch set.
+        cases = [
+            ("P1", reference, "set judge", "stored", {}),
+            ("P1", reference, "another model", "regrade", {"model": other_model}),
+            ("P1", reference, "another prompt", "regrade", {"alternate": edited}),
+            ("P1", reference, "edited prompt", "regrade", {"published": edited}),
+            ("P1", reference, "line moved to User", "regrade",
+             {"pinned": TWO_LINE_SYSTEM_PROMPT, "published": MOVED_LINE_PROMPT}),
+            ("P1", reference, "another header model", "regrade", {"header_model": other_model}),
+            ("P1", reference, "no published prompt", missing, {"published": None}),
+            ("P1", ISSUE, "set judge", "stored", {}),
+            ("P1", ISSUE, "same prompt under another name", "stored", {"alternate": PROMPT}),
+            ("P1", ISSUE, "another model", "regrade", {"model": other_model}),
+            ("P1", ISSUE, "another prompt", "regrade", {"alternate": edited}),
+            ("P1", ISSUE, "edited header prompt", "stored", {"published": edited}),
+            ("P1", ISSUE, "line moved in header prompt", "stored",
+             {"pinned": TWO_LINE_SYSTEM_PROMPT, "published": MOVED_LINE_PROMPT}),
+            ("P2", reference, "set judge", "stored", {}),
+            ("P2", reference, "another model", ungraded, {"model": other_model}),
+            ("P2", reference, "another prompt", ungraded, {"alternate": edited}),
+            ("P2", reference, "edited prompt", ungraded, {"published": edited}),
+            ("P2", reference, "line moved to User", ungraded,
+             {"pinned": TWO_LINE_SYSTEM_PROMPT, "published": MOVED_LINE_PROMPT}),
+            ("P2", reference, "another header model", ungraded, {"header_model": other_model}),
+            ("P2", reference, "no published prompt", missing, {"published": None}),
+            ("P2", ISSUE, "set judge", "offline", {"model": SET_MODEL}),
+            ("P2", ISSUE, "same prompt under another name", "stored", {"alternate": PROMPT}),
+            ("P2", ISSUE, "another model", ungraded, {"model": other_model}),
+            ("P2", ISSUE, "another prompt", ungraded, {"alternate": edited}),
+            ("P2", ISSUE, "edited header prompt", "offline", {"published": edited}),
+            ("P2", ISSUE, "line moved in header prompt", "offline",
+             {"pinned": TWO_LINE_SYSTEM_PROMPT, "published": MOVED_LINE_PROMPT}),
+            ("P3", ISSUE, "set judge, no published prompt", "stored", {"published": None}),
+            ("P3", ISSUE, "no published prompt or stored sample", "stored", {"published": None, "has_sample": False}),
+            ("P3", ISSUE, "another model, no published prompt", missing, {"published": None, "model": other_model}),
+            ("P3", ISSUE, "another prompt, no header document", ungraded, {"published": None, "alternate": edited}),
+        ]
+        for path, issue, case, expected, options in cases:
+            with self.subTest(path=path, issue=issue, case=case), tempfile.TemporaryDirectory() as directory:
+                self.check_case(Path(directory), path, issue, expected, **options)
+
+    def check_case(self, directory, path, issue, expected, *, model=None, header_model=SET_MODEL,
+                   published=PROMPT, alternate=None, pinned=PROMPT, has_sample=True):
+        # The gate tests import the shared prompt fixtures from this module.
+        from quality_gate_test import CHANGE, DispatchFixture
+
+        held_id = next(qid for n in range(3, 20) if held_out(qid := f"A{n:03d}"))
+        rows = [agent(qid, pool={ITEM: grade}, opened=[ITEM])
+                for qid, grade in (("A001", 3), ("A002", 1), (held_id, 3))]
+        set_bytes = data(*rows, meta={**header(frozen=issue != REFERENCE_SET_ISSUE), "judge_model": header_model})
+        client = DispatchFixture(rows)
+        index = f"/api/v1/issues/{issue}/artifacts"
+        client.routes[index] = []
+        client.routes[f"/api/v1/issues/{ITEM.split(':', 1)[1]}"] = {"status": "todo", "title": "Parcel"}
+
+        def publish_file(slug, content):
+            client.routes[index].append({"kind": "file", "slug": slug, "versions": [{"number": 1}]})
+            client.routes[f"{index}/{slug}/versions/1"] = content
+
+        def sample(first, second):
+            return json_lines({"pair": f"A001|{ITEM}", "model": OTHER_MODEL, "score": first},
+                              {"pair": f"A002|{ITEM}", "model": OTHER_MODEL, "score": second})
+
+        if path != "P2":
+            publish_file("set-v1-jsonl-gz", set_bytes)
+        if has_sample:
+            publish_file("judge2-sample-v1-jsonl", sample(3, 1))
+        for doc, text in (("judge-prompt", published), ("alternate", alternate)):
+            if text is not None:
+                client.routes[index].append({"kind": "doc", "name": f"{doc}.md", "id": doc})
+                client.routes[f"/api/v1/artifacts/{doc}/text"] = {"markdown": text}
+
+        full = directory / "full.gz"
+        # Only one pooled pair was retrieved. A new judge must still grade the whole pool.
+        lines = [answer(row["id"], *((ITEM,) if row["id"] == held_id else ())) for row in rows]
+        write_saved_run(full, {"mode": "full", "set_version": 1}, lines)
+        if path == "P3":
+            keywords = directory / "keywords.gz"
+            write_saved_run(keywords, {"mode": "keywords_only", "set_version": 1}, lines)
+            args = ["gate", "--issue", CHANGE, "--commit", "deadbeef", "--aim", "short", "--no-judge",
+                    "--main-full", str(full), "--change-full", str(full),
+                    "--main-keywords", str(keywords), "--change-keywords", str(keywords)]
+        else:
+            args = ["score", "--run", f"trial={full}", "--no-save"]
+            if path == "P1":
+                args += ["--set-version", "1"]
+            else:
+                set_file, sample_file = directory / "set.gz", directory / "sample.jsonl"
+                set_file.write_bytes(set_bytes)
+                sample_file.write_bytes(sample(1, 3))
+                args += ["--set-file", str(set_file), "--sample", str(sample_file), "--no-judge"]
+        if model is not None:
+            args += ["--judge-model", model]
+        if alternate is not None:
+            args += ["--judge-prompt", "alternate.md"]
+        args += ["--set-issue", issue, "--model-under-test", "none", "--cache", str(directory / "cache"),
+                 "--gateway-url", "http://127.0.0.1:1", "--gateway-key-env", KEY_ENV]
+
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (unittest.mock.patch.object(quality_judge, "_REFERENCE_PROMPT_HASH", JudgePrompt.parse(pinned).hash),
+              unittest.mock.patch.dict(os.environ, {"DISPATCH_BIN": "fixture-dispatch", KEY_ENV: "fixture-key"}),
+              unittest.mock.patch("score_set.ReadOnlyDispatch", return_value=client),
+              unittest.mock.patch("quality_dispatch.subprocess.run", side_effect=client.dispatch),
+              unittest.mock.patch("quality_judge._gateway_grade", return_value=({"grade": 0}, 1)) as grade,
+              redirect_stdout(stdout), redirect_stderr(stderr)):
+            status = main(args)
+        out, err = stdout.getvalue(), stderr.getvalue()
+
+        if expected not in ("stored", "offline", "regrade"):
+            self.assertEqual(status, 1, (err or out).partition("\n")[0])
+            self.assertEqual(out, "")
+            self.assertIn(expected, err)
+            grade.assert_not_called()
+            self.assertEqual(client.records, {})
+            return
+
+        self.assertEqual((status, err), (0, ""))
+        run_text = alternate if alternate is not None else published
+        prompt = JudgePrompt.parse(run_text) if run_text is not None and expected != "offline" else None
+        prompt_id = prompt.hash if prompt is not None else "judge-prompt.md"
+        self.assertIn(f"Judge {model or header_model}@{prompt_id}: ", out)
+        if expected in ("stored", "offline"):
+            grade.assert_not_called()
+            self.assertIn("0 judge calls; 0 unjudged pairs", out)
+            agreement = "n/a over 0 pairs" if not has_sample else (
+                "-1.000 over 2 pairs" if path == "P2" else "1.000 over 2 pairs")
+            self.assertIn(f"second judge {OTHER_MODEL}: linear weighted kappa {agreement}", out)
+            self.assertIn(("main opened" if path == "P3" else "Opened") + " items graded 2 or 3: 2 of 3 graded", out)
+            if path != "P3":
+                self.assertEqual(client.records, {})
+            if expected == "offline":
+                self.assertNotIn(index, client.reads)
+            elif published is not None:
+                self.assertIn("/api/v1/artifacts/judge-prompt/text", client.reads)
+                if alternate is not None:
+                    self.assertIn("/api/v1/artifacts/alternate/text", client.reads)
+        else:
+            self.assertIn("Opened items graded 2 or 3: 0 of 3 graded", out)
+            self.assertIn(f"second judge {OTHER_MODEL}: linear weighted kappa n/a over 3 pairs", out)
+            self.assertCountEqual([call.args[0].model for call in grade.call_args_list],
+                                  [model or header_model, OTHER_MODEL] * len(rows))
+            for judge_model in (model or header_model, OTHER_MODEL):
+                judge = Judge(judge_model, prompt)
+                saved_bytes, = client.records[client.record_path(issue, judge.filename)]
+                saved = list(map(json.loads, saved_bytes.splitlines()))
+                self.assertCountEqual([(row["query"], row["item"], row["grade"], row["prompt"]) for row in saved],
+                                      [(row["id"], ITEM, 0, judge.prompt.hash) for row in rows])
+        if path == "P2":
+            self.assertNotIn(f"{index}/judge2-sample-v1-jsonl/versions/1", client.reads)
+
+
 class JudgeTest(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -240,78 +398,6 @@ class JudgeTest(unittest.TestCase):
         path = f"/api/v1/artifacts/{doc_id}/text"
         self.routes[path] = {"markdown": markdown}
         return name, path
-
-    def test_default_prompt_uses_version_one_stored_grades(self):
-        out, _ = self.score(line=answer("A001", ITEM))
-        self.assertIn("/api/v1/artifacts/parcel-rubric/text", self.reads)
-        self.assertIn(f"{SET_MODEL}@{JudgePrompt.parse(PROMPT).hash}: 0 judge calls", out)
-        self.assertIn("Opened items graded 2 or 3: 3 of 4 graded", out)
-        self.assertEqual(self.calls, [])
-        self.assertEqual(self.written(), [])
-
-    def score_reference(self, markdown, *, pinned_prompt=PROMPT, judge_model=SET_MODEL):
-        sample = (self.directory / f"{ISSUE}.1.judge2-sample-v1.jsonl").read_bytes()
-        self.issue = REFERENCE_SET_ISSUE
-        set_bytes = self.set_bytes(frozen=False, judge_model=judge_model)
-        self.put("set-v1.jsonl.gz", set_bytes)
-        self.put("judge2-sample-v1.jsonl", sample)
-        self.routes["/api/v1/artifacts/parcel-rubric/text"] = {"markdown": markdown}
-        path = self.directory / "reference.gz"
-        self.write_run(path, answer("A001", ITEM))
-        out, err = io.StringIO(), io.StringIO()
-        # The fixture's prompt stands in for version 1's prompt, whose hash the program pins.
-        with (unittest.mock.patch.object(quality_judge, "_REFERENCE_PROMPT_HASH", JudgePrompt.parse(pinned_prompt).hash),
-              unittest.mock.patch.dict(os.environ, self.env), redirect_stdout(out), redirect_stderr(err)):
-            result = main(["score", "--set-issue", self.issue, "--set-version", "1", "--run", f"trial={path}",
-                           "--cache", str(self.directory / "cache"), "--gateway-key-env", KEY_ENV,
-                           "--model-under-test", "none", "--no-save"])
-        self.assertEqual(result, 0, err.getvalue())
-        self.assertEqual(self.invalid_requests, [])
-        return out.getvalue(), quality_judge.pool_grades(read_set(set_bytes, self.issue))
-
-    def assert_reference_regrades(self, markdown, *, pinned_prompt=PROMPT, judge_model=SET_MODEL):
-        prompt = JudgePrompt.parse(markdown)
-        self.reply = lambda _: '{"score": 0}'
-        out, pool = self.score_reference(markdown, pinned_prompt=pinned_prompt, judge_model=judge_model)
-        self.assertIn(f"{judge_model}@{prompt.hash}: {2 * len(pool)} judge calls", out)
-        self.assertIn("Opened items graded 2 or 3: 0 of 4 graded", out)
-        self.assertIn(f"second judge {OTHER_MODEL}: linear weighted kappa n/a over {len(pool)} pairs", out)
-        self.assertCountEqual([call["model"] for call in self.calls], [judge_model, OTHER_MODEL] * len(pool))
-        for model in judge_model, OTHER_MODEL:
-            judge = Judge(model, prompt)
-            path = self.directory / f"{REFERENCE_SET_ISSUE}.1.{judge.filename}"
-            rows = list(map(json.loads, path.read_bytes().splitlines()))
-            self.assertCountEqual([(row["query"], row["item"], row["grade"], row["prompt"]) for row in rows],
-                                  [(qid, key, 0, prompt.hash) for qid, key in pool])
-
-    def test_reference_prompt_edit_regrades_the_pool_and_second_sample(self):
-        markdown = PROMPT.replace("Give each parcel result a grade.", "Grade the parcel result's usefulness.")
-        self.assert_reference_regrades(markdown)
-
-    def test_reference_prompt_with_moved_line_regrades_the_pool_and_second_sample(self):
-        self.assert_reference_regrades(MOVED_LINE_PROMPT, pinned_prompt=TWO_LINE_SYSTEM_PROMPT)
-
-    def test_reference_header_model_does_not_reuse_stored_grades(self):
-        self.assert_reference_regrades(PROMPT, judge_model="cohere/parcel-judge")
-
-    def test_reference_prompt_matching_pinned_hash_uses_stored_grades_and_sample(self):
-        out, _ = self.score_reference(PROMPT)
-        self.assertIn(f"{SET_MODEL}@{JudgePrompt.parse(PROMPT).hash}: 0 judge calls", out)
-        self.assertIn("Opened items graded 2 or 3: 3 of 4 graded", out)
-        self.assertIn(f"second judge {OTHER_MODEL}: linear weighted kappa 1.000 over 2 pairs", out)
-        self.assertEqual(self.calls, [])
-        self.assertEqual(self.written(), [])
-
-    def test_named_prompt_with_same_text_uses_stored_grades(self):
-        name, path = self.add_prompt(PROMPT)
-        out, _ = self.score("--judge-prompt", name, line=answer("A001", ITEM))
-        self.assertIn(path, self.reads)
-        self.assertIn("/api/v1/artifacts/parcel-rubric/text", self.reads)
-        self.assertIn(f"{SET_MODEL}@{JudgePrompt.parse(PROMPT).hash}: 0 judge calls", out)
-        self.assertIn(f"second judge {OTHER_MODEL}: linear weighted kappa 1.000 over 2 pairs", out)
-        self.assertIn("Opened items graded 2 or 3: 3 of 4 graded", out)
-        self.assertEqual(self.calls, [])
-        self.assertEqual(self.written(), [])
 
     def test_other_model_with_named_prompt_does_not_read_malformed_header_prompt(self):
         header_path = "/api/v1/artifacts/parcel-rubric/text"
@@ -831,12 +917,6 @@ class JudgeTest(unittest.TestCase):
                 _, err = self.local_score("--judgments", path, expected=1, line=line)
                 self.assertIn("judgments line 1: invalid judgment", err)
         self.assertEqual(self.calls, [])
-
-    def test_local_set_can_name_its_own_judge_without_artifacts(self):
-        out, _ = self.local_score("--judge-model", SET_MODEL, line=answer("A001", ITEM))
-        self.assertIn("Opened items graded 2 or 3: 3 of 4 graded", out)
-        self.assertIn(f"second judge {OTHER_MODEL}: linear weighted kappa -1.000 over 2 pairs", out)
-        self.assertNotIn(f"/api/v1/issues/{ISSUE}/artifacts", self.reads)
 
     def test_local_set_can_use_another_judges_stored_grades(self):
         judge = Judge(OTHER_MODEL, JudgePrompt.parse(PROMPT))

@@ -328,19 +328,6 @@ class GateCommandTest(unittest.TestCase):
         self.assertEqual(err, "second judge gemini-pro shares the google family with a model under test\n")
         self.assertEqual(self.client.records, {})
 
-    def test_scratch_gate_reports_kappa_with_or_without_a_stored_sample(self):
-        out, _ = self.gate()
-        self.assertIn(f"second judge {OTHER_MODEL}: linear weighted kappa n/a over 0 pairs", out)
-        slug = "judge2-sample-v2-jsonl"
-        artifacts = f"/api/v1/issues/{ISSUE}/artifacts"
-        self.client.routes[artifacts].append({"kind": "file", "slug": slug, "versions": [{"number": 1}]})
-        self.client.routes[f"{artifacts}/{slug}/versions/1"] = json_lines(
-            {"pair": f"{self.held[0]}|{ITEM}", "score": 3, "model": OTHER_MODEL},
-            {"pair": f"{self.tuning}|{BAD}", "score": 0, "model": OTHER_MODEL},
-        )
-        out, _ = self.gate()
-        self.assertIn(f"second judge {OTHER_MODEL}: linear weighted kappa 1.000 over 2 pairs", out)
-
     def test_ungraded_items_refusal_names_only_tuning_pairs_in_gate_and_dry_run(self):
         full = self.write_run("ungraded-full", "full", {self.tuning: ("issue:ACME-4",)})
         keywords = self.write_run("ungraded-keywords", "keywords_only", {self.held[0]: ("issue:ACME-3",)})
@@ -361,7 +348,6 @@ class GateCommandTest(unittest.TestCase):
         for judge, option, value, message in (
             (True, "--judge-workers", "0", "--judge-workers must be positive"),
             (False, "--judge-workers", "0", "--judge-workers must be positive"),
-            (False, "--judge-model", OTHER_MODEL, "--no-judge without the set's prompt requires the set's judge"),
         ):
             with self.subTest(judge=judge, option=option):
                 out, err = self.gate(option, value, judge=judge, status=1)

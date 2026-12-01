@@ -26,8 +26,9 @@ DEFAULT_KEY_ENV = "LEGION_GATEWAY_KEY_INFRA"
 DEFAULT_WORKERS = 4
 SECOND_JUDGE = "openai/gpt-6.2-sol"
 OPENAI_SECOND_JUDGE = "claude-opus-5-5"
-# JudgePrompt.hash of the System and User blocks parsed from INFRA-4896's judge-prompt.md.
-# It is the same in every published version so far and is pinned like the held-out salt.
+# JudgePrompt.hash of the System and User blocks of the reference set issue's judge-prompt.md,
+# pinned as the held-out salt is. If the model or hash differs on that issue, the run uses
+# neither the stored grades nor the stored sample.
 _REFERENCE_PROMPT_HASH = "6288ad93f06f"
 # The model that produced the reference set's stored pool grades.
 _REFERENCE_JUDGE_MODEL = "claude-opus-5-5"
@@ -157,6 +158,14 @@ class JudgePrompt:
         fields = {"query": query.text, "project": query.filters.get("project") or "none",
                   "context": query.context_text(), "item_text": item_text}
         return _FIELDS.sub(lambda match: fields[match[1]], self.user)
+
+
+def is_set_judge(issue, meta, model, prompt, header_prompt=None) -> bool:
+    """Return whether this model and prompt match the set's judge."""
+    if issue == REFERENCE_SET_ISSUE:
+        return model == _REFERENCE_JUDGE_MODEL and prompt is not None and prompt.hash == _REFERENCE_PROMPT_HASH
+    return model == meta["judge_model"] and (
+        prompt is None or (header_prompt is not None and prompt.hash == header_prompt.hash))
 
 
 @dataclass(frozen=True)
@@ -301,23 +310,23 @@ class JudgingSetup:
 
 def check_judging(query_set, artifacts, *, judge_model=None, judge_prompt=None, second_judge=None, models_under_test,
                   no_judge=False, gateway_url=None, gateway_key_env=DEFAULT_KEY_ENV, workers=DEFAULT_WORKERS,
-                  sample_data=None):
+                  sample_data=None, set_issue=None):
     """Resolve judging before a search, item read, or write.
 
     models_under_test is the tuple from parse_models_under_test.
     Pass artifacts=None only for promptless scoring with no_judge=True.
+    Pass set_issue to identify the set when artifacts is None.
     Pass sample_data for a local sample or a Dispatch sample with no published prompt.
     """
-    set_model = query_set.meta["judge_model"]
+    meta = query_set.meta
+    issue = artifacts.issue if artifacts is not None else set_issue
+    set_model = meta["judge_model"]
     model = judge_model or set_model
-    set_prompt = query_set.meta["judge_prompt"]
+    set_prompt = meta["judge_prompt"]
     prompt_name = set_prompt if judge_prompt is None else judge_prompt
-    reference = artifacts is not None and artifacts.issue == REFERENCE_SET_ISSUE
-    pool_model = _REFERENCE_JUDGE_MODEL if reference else set_model
-    set_judge = model == pool_model
     if artifacts is None and prompt_name != set_prompt:
         raise ScoreRefused(f"cannot use judge prompt {prompt_name!r} without the set's artifacts")
-    if no_judge and artifacts is None and not set_judge:
+    if no_judge and artifacts is None and not is_set_judge(issue, meta, model, None):
         raise ScoreRefused("--no-judge without the set's prompt requires the set's judge")
     if workers < 1:
         raise ScoreRefused("--judge-workers must be positive")
@@ -328,16 +337,14 @@ def check_judging(query_set, artifacts, *, judge_model=None, judge_prompt=None, 
     from_sample = second_judge is None and sample_model is not None
     second_model = _checked_second_judge(model, models_under_test, sample_model if from_sample else second_judge,
                                         from_sample=from_sample)
-    second_uses_pool = second_model == pool_model
-    if reference:
-        matches_pool_prompt = prompt.hash == _REFERENCE_PROMPT_HASH
-    elif prompt is not None and prompt_name != set_prompt and (set_judge or second_uses_pool):
-        original = load_prompt(artifacts, set_prompt) if set_prompt in artifacts.documents else None
-        matches_pool_prompt = original is not None and prompt.hash == original.hash
-    else:
-        matches_pool_prompt = True
-    set_judge = set_judge and matches_pool_prompt
-    second_uses_pool = second_uses_pool and matches_pool_prompt
+    header_prompt = None
+    if prompt_name == set_prompt:
+        header_prompt = prompt
+    elif (artifacts is not None and issue != REFERENCE_SET_ISSUE
+          and set_model in (model, second_model) and set_prompt in artifacts.documents):
+        header_prompt = load_prompt(artifacts, set_prompt)
+    set_judge = is_set_judge(issue, meta, model, prompt, header_prompt)
+    second_uses_pool = is_set_judge(issue, meta, second_model, prompt, header_prompt)
     if not (set_judge and second_model == sample_model):
         sample = {}
     gateway = None if no_judge else _gateway_settings(gateway_url, gateway_key_env)

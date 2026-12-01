@@ -161,7 +161,8 @@ Under `--no-judge`, kappa covers only pairs both judges graded, even if the seco
 
 All four scoring commands validate their set, judge selection, and scoring inputs before reading result items, writing artifacts, or searching.
 They load the prompt for a Dispatch-backed set even with `--no-judge`.
-Local scoring with `--set-file` can skip the prompt.
+On the reference issue, a run always reads its judge prompt from Dispatch, even with `--set-file`.
+Local scoring with `--set-file` on a non-reference issue can skip the prompt.
 For `score` or `outcome`, `--set-file` requires `--sample FILE`, and `--sample` requires `--set-file`.
 With these options the command reads the sample from the file, not from Dispatch.
 Each JSON Lines sample row has the fields `pair` (`"<qid>|<item>"`), `score` (an integer from 0 to 3), and `model` (the second judge).
