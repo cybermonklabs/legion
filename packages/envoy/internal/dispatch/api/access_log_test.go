@@ -346,7 +346,10 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		fakeEmbedder: &fakeEmbedder{vectors: map[string][]float32{broadenedQuery: queryVector()}},
 		refused:      degradedQuery,
 	}
-	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
+	// The query's embedding runs under searchEmbedTimeout on the server's clock (embedQuery),
+	// which a held clock never makes due, so a slow machine cannot end it and turn a meaning
+	// shape into a keyword one.
+	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held()})
 	issue := createInteractionIssue(t, handler, "SHAPE", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
 	processAllPending(t, database, embedder)
@@ -515,13 +518,13 @@ func awaitTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
 //
 // Each search statement runs under Postgres's own statement_timeout (searchStatementBound, 15 s),
 // a timer of another process that no test clock reaches; it bounds statements over the row's few
-// rows and decides no verdict. The query's embedding runs under searchEmbedTimeout on the wall
-// clock.
+// rows and decides no verdict. The query's embedding runs under searchEmbedTimeout on the server's
+// clock (embedQuery), which this row holds, so the bound never ends it.
 func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	const degradedQuery = "lighthouse keeper"
 	embedder := refusingQueryEmbedder{fakeEmbedder: &fakeEmbedder{vectors: map[string][]float32{}}, refused: degradedQuery}
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held()})
 	issue := createInteractionIssue(t, handler, "CUTSHAPE", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
 	processAllPending(t, database, embedder)

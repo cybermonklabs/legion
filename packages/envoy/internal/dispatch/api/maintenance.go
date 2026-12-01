@@ -45,7 +45,7 @@ const maintenanceLease = "suggestion-outcomes"
 // rather than on it, finds that interval served; leases is required, as it is of every leased
 // loop (cmd/dispatch exits at boot if the lease pool cannot be opened). The period is interval
 // itself and not MaintenanceSweepInterval: this loop ticks on what its caller asked for. The
-// ticks are duty.RunLeased's, a ticker's: the first one interval after the call, then one each
+// ticks are duty.RunLeasedOn's, a ticker's: the first one interval after the call, then one each
 // interval; the first tick a pass overran comes at once with the moment it was due, and only the
 // ones after it are dropped. Each pass is maintenancePass. The sweeps fail apart: one's failure is
 // logged and the others still run.

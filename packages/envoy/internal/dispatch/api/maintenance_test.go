@@ -12,12 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// maintenanceTestInterval is the period TestTheMaintenancePassEndsAGoingRunNobodyReads
-// (going_test.go) runs RunMaintenanceSweep at, far shorter than the server's minute so a pass
-// comes inside that test. The two runners below tick at the server's own period instead, on a
-// fake clock the test moves.
-const maintenanceTestInterval = 300 * time.Millisecond
-
 // keySweep is the statement a pass of the key sweep is recognised by (sweepRequestKeys).
 const keySweep = "delete from request_keys"
 

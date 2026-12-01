@@ -228,10 +228,11 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 				envoyURL: listener.url, clock: clock, tracer: fresh,
 			})
 			// The lease of a run that died is not renewed again: this test ages it itself. A keyed
-			// handler renews its lease on a ticker of the wall clock (renewRequestKeyLease), not on
-			// the server's clock, so the row sets its interval past the run rather than moving it.
+			// handler renews its lease on a ticker of the server's clock (renewRequestKeyLease),
+			// which is the fake the row moves through the take-over backoff, so the row sets the
+			// renewal's interval past the run, where no move of the row reaches it.
 			served.requestKeyRenewal = pastTheRun
-			// A broadcast reads its recipient under a budget of the wall clock as well
+			// A broadcast reads its recipient under a budget of the wall clock
 			// (resolveBroadcastSessions), which a loaded machine must not end before the stand-in's
 			// answer: the row sets it past the run too.
 			served.broadcastResolveBudget = pastTheRun
