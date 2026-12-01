@@ -60,7 +60,7 @@ jobs:
     # steps with the containers stopped (5), and the seconds the job's own clock holds over the
     # sum of its steps (5). That is 616 s, 10 m 16 s, with the typecheck and the pack. It is no
     # ceiling: the longest pi-legion job of the record that package.json's test:score note names
-    # (each job that concluded success and started from 2026-11-27T20:47Z to 2026-12-01T01:45Z)
+    # (each job that concluded success and started from 2026-11-27T20:47Z to 2026-12-01T17:48Z)
     # took 653 s (run 46179913803, job 141088164989), its test step 579 s, and that note sizes
     # that command's guard inside 28 minutes less that run and the 20 s that command adds.
     # The test step's first command, the package's `test:main` script, runs the package's files but
