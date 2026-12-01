@@ -2014,8 +2014,20 @@ The runner restricts the socket to its user (mode `0600`, `answerrunner.listen`)
 The engine places its configuration, home, key directory and work directories under `/run/legion-answers/engine` (`answerEngineDir`).
 The engine creates the working directory for each answer.
 The runner uses that directory without creating one.
+The runner creates a private `tmp` directory there and sets `TMPDIR` to its path.
+After the command and its process group end, the runner removes the answer's working directory and its temporary files.
+It removes only direct `answer-*` directories under `engine/work` on the shared volume.
 A relay transfers input, output and exit status through the socket.
 When the daemon closes the relay connection, the runner stops the answering process group (`answerrunner.serveCommand`).
+
+The runner checks its own cgroup memory every 500 ms and excludes inactive file cache from the amount it uses.
+At 90% of its own memory limit, the runner stops the answer process group with the most resident memory.
+The relay reports the signal as the command's exit status.
+Other answers continue, and the runner waits 2 seconds before it can stop another answer.
+
+The watch turns off and logs the reason if it cannot read the cgroup counters or if `memory.max` reads `max`.
+Use `--memory-watch=false` only for A27's second negative control.
+The kernel still enforces the runner's memory limit.
 
 At boot the daemon waits up to 60 seconds for the runner to answer.
 If it does not answer, the daemon logs `answers: off` with the reason and does not start the loop.

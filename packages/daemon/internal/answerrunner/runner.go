@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -24,7 +25,7 @@ const handshakeTimeout = 5 * time.Second
 
 // Serve listens on socket until ctx ends, then closes all connections and waits for their command
 // groups. It holds its direct children in subreaper.Guard so their waits keep their own statuses.
-func Serve(ctx context.Context, socket string, logf func(string, ...any)) error {
+func Serve(ctx context.Context, socket string, logf func(string, ...any), options ...Option) error {
 	guard := subreaper.NewGuard()
 	stopReaping, err := guard.Serve(logf)
 	if err != nil {
@@ -39,6 +40,12 @@ func Serve(ctx context.Context, socket string, logf func(string, ...any)) error 
 	serving, cancel := context.WithCancel(ctx)
 	var connections sync.WaitGroup
 	defer func() { cancel(); connections.Wait() }()
+	watch := newMemoryWatch(logf)
+	for _, option := range options {
+		option(watch)
+	}
+	connections.Go(func() { watch.run(serving) })
+	socketDir := filepath.Dir(socket)
 	stopListening := context.AfterFunc(serving, func() { _ = listener.Close() })
 	defer stopListening()
 	for {
@@ -49,7 +56,7 @@ func Serve(ctx context.Context, socket string, logf func(string, ...any)) error 
 			}
 			return err
 		}
-		connections.Go(func() { serveCommand(serving, conn, guard.Starter()) })
+		connections.Go(func() { serveCommand(serving, conn, guard.Starter(), socketDir, watch) })
 	}
 }
 
@@ -86,7 +93,7 @@ func listen(socket string) (*net.UnixListener, error) {
 
 // serveCommand answers a ping or starts one command and sends its exit after its output. Closing
 // the connection ends the command's context, so procgroup.Configure stops its entire group.
-func serveCommand(parent context.Context, conn *net.UnixConn, start procgroup.Starter) {
+func serveCommand(parent context.Context, conn *net.UnixConn, start procgroup.Starter, socketDir string, watch *memoryWatch) {
 	defer conn.Close()
 	stopClosing := context.AfterFunc(parent, func() { _ = conn.Close() })
 	defer stopClosing()
@@ -117,6 +124,26 @@ func serveCommand(parent context.Context, conn *net.UnixConn, start procgroup.St
 		fail(fmt.Errorf("the command needs an absolute executable path and working directory"))
 		return
 	}
+	// Only an answer's own working directory (the engine's engine/work/answer-*) gets a tmp/ of
+	// its own and is removed at the end. Any other command, such as the engine's version read or
+	// a readiness relay run from /, keeps the environment and directory it asked for: making and
+	// chmodding <dir>/tmp there would change a directory the runner does not own, /tmp itself
+	// for a command run from /.
+	work := openAnswerWork(socketDir, req.Dir)
+	env := req.Env
+	if work != nil {
+		defer syscall.Close(work.engine)
+		tmp, err := commandTempDir(req.Dir)
+		if err != nil {
+			fail(err)
+			return
+		}
+		// os/exec keeps the last value for each name, so the request cannot override TMPDIR.
+		env = append(slices.Clip(env), "TMPDIR="+tmp)
+	}
+	if env == nil {
+		env = []string{} // exec must not inherit the runner's environment.
+	}
 	stdin, feed, err := os.Pipe()
 	if err != nil {
 		fail(err)
@@ -126,13 +153,10 @@ func serveCommand(parent context.Context, conn *net.UnixConn, start procgroup.St
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, req.Argv[0], req.Argv[1:]...)
-	cmd.Dir, cmd.Env = req.Dir, req.Env
-	if cmd.Env == nil {
-		cmd.Env = []string{} // exec must not inherit the runner's environment.
-	}
+	cmd.Dir, cmd.Env = req.Dir, env
 	cmd.Stdin = stdin
 	cmd.Stdout, cmd.Stderr = output{frames, frameStdout}, output{frames, frameStderr}
-	procgroup.Configure(cmd)
+	stopped := procgroup.Configure(cmd)
 	done, err := start(cmd)
 	_ = stdin.Close()
 	if err != nil {
@@ -140,6 +164,7 @@ func serveCommand(parent context.Context, conn *net.UnixConn, start procgroup.St
 		return
 	}
 	defer done()
+	untrack := watch.track(cmd.Process)
 	input := make(chan []byte, 1)
 	var streams sync.WaitGroup
 	streams.Go(func() {
@@ -150,7 +175,17 @@ func serveCommand(parent context.Context, conn *net.UnixConn, start procgroup.St
 	})
 	streams.Go(func() { feedStdin(feed, frames, input) })
 	defer func() { _ = conn.Close(); _ = feed.Close(); streams.Wait() }()
-	if err := cmd.Wait(); ctx.Err() == nil {
+	err = cmd.Wait()
+	groupEnded := work == nil || waitForGroup(cmd, stopped())
+	untrack()
+	if work != nil {
+		if !groupEnded {
+			watch.logf("keep working directory %s: command group %d is still present", req.Dir, cmd.Process.Pid)
+		} else if err := work.remove(); err != nil {
+			watch.logf("remove working directory %s: %v", req.Dir, err)
+		}
+	}
+	if ctx.Err() == nil {
 		if cmd.ProcessState == nil {
 			fail(err)
 		} else if err == nil || procgroup.Ended(err).Exited != nil {

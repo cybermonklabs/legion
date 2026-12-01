@@ -21,6 +21,7 @@ func newAnswerRunnerCommand(stderr io.Writer) *cobra.Command {
 		Hidden: true,
 	}
 	socket := cmd.Flags().String("socket", "", "absolute path of the shared Unix socket")
+	memoryWatch := cmd.Flags().Bool("memory-watch", true, "watch the runner's memory (set false only for A27's second negative control)")
 	cmd.Args = func(cmd *cobra.Command, args []string) error {
 		if err := noArguments(cmd, args); err != nil {
 			return err
@@ -30,7 +31,7 @@ func newAnswerRunnerCommand(stderr io.Writer) *cobra.Command {
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
 		if err := answerrunner.Serve(ctx, *socket, func(format string, args ...any) {
 			fmt.Fprintf(stderr, "legion answer-runner: "+format+"\n", args...)
-		}); err != nil {
+		}, answerrunner.WithMemoryWatch(*memoryWatch)); err != nil {
 			fmt.Fprintf(stderr, "legion answer-runner: %v\n", err)
 			return 1
 		}
