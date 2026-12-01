@@ -1395,7 +1395,7 @@ test("New thread sends a message to an agent, and the agent's reply comes back i
         [...offered].sort(),
         "New thread's chooser lists other parties than the picker"
       ).toEqual(parties.map((one) => one.target).sort());
-      const filter = panel.getByRole("textbox", { exact: true, name: CHOOSER_FILTER });
+      const filter = panel.getByRole("combobox", { exact: true, name: CHOOSER_FILTER });
       await filter.fill(live.title);
       await expect
         .poll(

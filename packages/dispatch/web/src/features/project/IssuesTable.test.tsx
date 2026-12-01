@@ -6723,7 +6723,7 @@ test("merging the last epic group before No epic focuses the No epic heading's t
 });
 
 // The same Merge with the source's group drawn last, as the browser row draws it at 390x664
-// (`e2e/table-controls.e2e.ts`). The read before the close draws the source's issue under the
+// (`e2e/table-controls-interactions.e2e.ts`). The read before the close draws the source's issue under the
 // target's heading line, above the source's line, and the source epic's own row under the
 // source's line. Measured in builds Jobs infra-3135-m33-p09c-l66gj and infra-3135-m33-p09d-wqwm8,
 // that draw took the source's Epic actions, which hold the focus, 153 px down, from 347..391 px to

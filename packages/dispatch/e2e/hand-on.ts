@@ -15,6 +15,7 @@ export async function handTo(control: Locator, login: string): Promise<void> {
     .page()
     .getByRole("listbox", { name: "Hand this question to options" })
     .getByRole("option", { name: new RegExp(`^${login}(?: \\(the issue's assignee\\))?$`) });
+  await expect(person).toHaveCount(1);
   await expect(person).toHaveAttribute("aria-selected", "false");
   await person.click();
 }

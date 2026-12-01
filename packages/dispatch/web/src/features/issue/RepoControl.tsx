@@ -236,9 +236,9 @@ export function RepoControl({
  * the project's default, muted when not its own; "No repository" when none resolves), which is the
  * trigger of the shared list's single pick (`MultiSelect`), laid over the badge as
  * `AssigneeControl`'s is, and ends in the shared chevron, since the control it replaced was a
- * visible text box. Labelled `Repository of <KEY>`. The badge is hidden from assistive technology;
- * the trigger's name goes on from its label to the words that read what it shows: the repository,
- * `, inherited or the project's default` when it is not the issue's own, or `No repository`.
+ * visible text box. Its name is `Repository of <KEY>` followed by the badge's text. The
+ * accessible description says what the box used to describe: the resolved repository (with
+ * `, inherited or the project's default` when it is not the issue's own), or `No repository`.
  *
  * The line is the box's in that row (`REPO_LAYOUTS.today`): as wide as the row, and it wraps, so
  * a refusal moves whole onto the next line under the badge rather than squeezing it. The badge
@@ -285,6 +285,7 @@ function RepositoryList({
   repo: string | null;
   resolvedRepo: string | null;
 }): ReactNode {
+  const descriptionId = useId();
   const [wanted, setWanted] = useState(false);
   const write = useIssueRepo(issueKey, hostRepo);
   // A name that is no `owner/name` is refused in the open list alone, which Details cannot be
@@ -322,12 +323,9 @@ function RepositoryList({
   ];
   const value = repo ?? INHERIT;
   const tone = repo === null ? badgeLow : badgePrimary;
-  const spoken =
-    resolvedRepo === null
-      ? "No repository"
-      : repo === null
-        ? `${resolvedRepo}, inherited or the project's default`
-        : resolvedRepo;
+  const shown = resolvedRepo ?? "No repository";
+  const description =
+    resolvedRepo !== null && repo === null ? `${shown}, inherited or the project's default` : shown;
   // The badge's tooltip says what the badge means, which the picked row's text does not: an
   // issue with no repository of its own has Inherit picked. "No repository" says all there is,
   // so it shows none.
@@ -374,23 +372,24 @@ function RepositoryList({
           open={open}
           optionLabel={(candidate) => (candidate === INHERIT ? "Inherit" : candidate)}
           options={[INHERIT, ...options]}
+          searchInvalid={refused}
           searchLabel="Search repositories"
+          searchPlaceholder="owner/name"
           triggerClassName={badgeSelectPageTrigger}
+          triggerDescribedBy={descriptionId}
           triggerTitle={title}
           value={value}
         >
-          {/* A single pick's trigger is named for its list and then for what it shows, and the
-              badge is hidden from that name: a screen reader hears the words beside it, the
-              target as well as Inherit. */}
           <span
-            aria-hidden="true"
             className={`${badgeSelectTruncatedBadge} font-mono ${tone.bg} ${tone.text}`}
-            title={resolvedRepo === null ? undefined : spoken}
+            title={resolvedRepo === null ? undefined : description}
           >
-            {resolvedRepo ?? "No repository"}
+            {shown}
           </span>
-          <span className="sr-only">{spoken}</span>
         </MultiSelect>
+      </span>
+      <span className="sr-only" id={descriptionId}>
+        {description}
       </span>
       {failure === null ? null : (
         <QueryError

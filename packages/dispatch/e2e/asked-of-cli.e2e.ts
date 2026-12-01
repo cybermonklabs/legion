@@ -140,10 +140,11 @@ test("open-asks names the person each ask waits on, before and after a hand-on",
       .locator(`[data-ask-hand-on="${issueAsk}"]`)
       .getByRole("button", { name: "Hand this question to" })
       .click();
-    await page
+    const bobOption = page
       .getByRole("listbox", { name: "Hand this question to options" })
-      .getByRole("option", { exact: true, name: "bob" })
-      .click();
+      .getByRole("option", { exact: true, name: "bob" });
+    await expect(bobOption).toHaveCount(1);
+    await bobOption.click();
     await expect(card).toContainText("Asked of bob");
     await expect
       .poll(async () => (await getAsk(issueAsk, { login: "bob" })).ask.asked_of)

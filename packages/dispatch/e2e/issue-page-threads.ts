@@ -172,7 +172,8 @@ export const NOT_FOUND_LINE = "This issue holds no thread at this address.";
  *  option carries `aria-selected="true"`. */
 export const CHOOSER = "Agent";
 
-/** The chooser's filter: a `textbox` named exactly this, with the same words as its placeholder.
+/** The chooser's filter: a `combobox` named exactly this (the shared `SearchBox`, which names the
+ *  chooser's list), with the same words as its placeholder.
  *  The chooser lists only the parties whose title or detail holds what it holds. */
 export const CHOOSER_FILTER = "Filter agents";
 

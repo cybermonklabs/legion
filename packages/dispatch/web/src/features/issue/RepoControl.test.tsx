@@ -15,6 +15,7 @@ import { listOf, openList, pick, pickNamed, rows, textBoxes } from "../../__test
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type { Issue, IssueDetails, IssueSummary, Project } from "../../api/types";
+import { NoTooltips } from "../issue-page/NoTooltips";
 import { RepoControl } from "./RepoControl";
 
 const issue: Issue = {
@@ -169,11 +170,13 @@ function renderControl(
   ]);
   const user = userEvent.setup();
   // What the trigger's tooltip names - the issue's own repository, where it holds one - the
-  // repository its badge names, and the words that read the badge.
+  // repository its badge names, and the trigger's accessible description.
   const commits = recordCommits<string | null>(() => {
     const drawn = trigger();
     const title = drawn.querySelector(".truncate")?.getAttribute("title");
-    const spoken = drawn.querySelector(".sr-only")?.textContent;
+    const spoken = document.getElementById(
+      drawn.getAttribute("aria-describedby") ?? ""
+    )?.textContent;
     return `${title} | ${drawn.querySelector(badge)?.textContent} | ${spoken}`;
   });
   const view = render(
@@ -201,8 +204,8 @@ function trigger(): HTMLButtonElement {
   return screen.getByRole("button", { name: pickNamed(REPOSITORY) }) as HTMLButtonElement;
 }
 
-/** The visible badge; the trigger's name repeats its text from a span of its own. */
-const badge = 'span[aria-hidden="true"]';
+/** The visible badge inside the trigger. */
+const badge = "span.font-mono";
 
 /** What the list says under its options about a typed value that is not `owner/name`. */
 const NOT_OWNER_NAME = "Write the repository as owner/name.";
@@ -250,6 +253,9 @@ test("RepoControl lists the project's default repository, shows the resolved one
     // The badge names the repository the issue resolves to; the project list is not read until
     // the reader reaches for the control.
     expect(screen.getByText("acme/widgets", { selector: badge })).toBeTruthy();
+    expect(trigger()).toHaveAccessibleDescription(
+      "acme/widgets, inherited or the project's default"
+    );
     expect(listProjects).not.toHaveBeenCalled();
     // A focus with no press before it: user-event has no form for a bare focus.
     fireEvent.focus(trigger());
@@ -317,8 +323,7 @@ test("RepoControl writes an owner/name that is not the project's default", async
   }
 });
 
-// Inherit clears the issue's own repository, and the issue inherits again: the badge and the
-// trigger's name say what it resolves to now.
+// Inherit clears the issue's own repository, and the trigger describes what it resolves to now.
 test("RepoControl sends null for Inherit", async () => {
   const patchIssue = answerIssuePatches().mockResolvedValue({
     ...issue,
@@ -334,8 +339,9 @@ test("RepoControl sends null for Inherit", async () => {
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: null }, keyedAttempt)
     );
     await waitFor(() => expect(screen.getByText("acme/widgets", { selector: badge })).toBeTruthy());
-    expect(trigger()).toHaveAccessibleName(
-      `${REPOSITORY} acme/widgets, inherited or the project's default`
+    expect(trigger()).toHaveAccessibleName(`${REPOSITORY} acme/widgets`);
+    expect(trigger()).toHaveAccessibleDescription(
+      "acme/widgets, inherited or the project's default"
     );
   } finally {
     unmount();
@@ -365,10 +371,51 @@ test("RepoControl sends the clear alone when a repository was typed first", asyn
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: null }, keyedAttempt)
     );
     await waitFor(() => expect(screen.getByText("acme/widgets", { selector: badge })).toBeTruthy());
+    expect(trigger()).toHaveAccessibleDescription(
+      "acme/widgets, inherited or the project's default"
+    );
     expect(patchIssue.mock.calls.map(([, patch]) => patch)).toEqual([{ repo: null }]);
   } finally {
     unmount();
     patchIssue.mockRestore();
+  }
+});
+
+test("RepoControl's pattern compiles as a browser compiles it", () => {
+  const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <NoTooltips>
+        <RepoControl issueKey="CORE-1" project="CORE" repo={null} resolvedRepo="acme/widgets" />
+      </NoTooltips>
+    </QueryClientProvider>
+  );
+  try {
+    const box = screen.getByLabelText(REPOSITORY);
+    const compiled = new RegExp(`^(?:${box.getAttribute("pattern") ?? ""})$`, "v");
+    // Each list keeps the names the pattern got wrong.
+    const held = [
+      "acme/widgets",
+      "Sjawhar/.knives-ledger",
+      "mona-cat_octo/hello--world",
+      "artofcode-/x",
+    ];
+    const notHeld = [
+      "acme gadgets",
+      "x/..",
+      "x/.",
+      "-bad/x",
+      "own%er/x",
+      `owner/${"a".repeat(101)}`,
+    ];
+    expect(held.filter((name) => !compiled.test(name))).toEqual([]);
+    expect(notHeld.filter((name) => compiled.test(name))).toEqual([]);
+  } finally {
+    view.unmount();
+    listProjects.mockRestore();
   }
 });
 
@@ -381,13 +428,15 @@ test("RepoControl refuses a value that is not owner/name without writing it", as
     const list = await openList(user, REPOSITORY);
     const panel = list.parentElement as HTMLElement;
     await chooseTyped(user, "acme gadgets");
-    expect(within(panel).getByText(NOT_OWNER_NAME)).toBeTruthy();
+    expect(await within(panel).findByRole("alert")).toHaveTextContent(NOT_OWNER_NAME);
     expect(patchIssue).not.toHaveBeenCalled();
     expect(searchBox().value).toBe("acme gadgets");
+    expect(searchBox()).toHaveAttribute("aria-invalid", "true");
     expect(searchBox()).toHaveFocus();
     // Changing the text takes the refusal off; corrected, it writes.
     await user.clear(searchBox());
     expect(within(panel).queryByText(NOT_OWNER_NAME)).not.toBeInTheDocument();
+    expect(searchBox()).not.toHaveAttribute("aria-invalid");
     patchIssue.mockResolvedValue({ ...issue, repo: "zed/gadgets", resolved_repo: "zed/gadgets" });
     await chooseTyped(user, "zed/gadgets");
     await waitFor(() =>
@@ -395,6 +444,7 @@ test("RepoControl refuses a value that is not owner/name without writing it", as
     );
     expect(screen.queryByRole("listbox", { name: `${REPOSITORY} options` })).toBeNull();
     expect(screen.queryByText(NOT_OWNER_NAME)).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   } finally {
     unmount();
     patchIssue.mockRestore();
@@ -441,8 +491,9 @@ test("RepoControl refuses a name GitHub could hold no repository at", async () =
     const panel = list.parentElement as HTMLElement;
     for (const typed of ["x/..", "x/.", "-bad/x", "own%er/x", `owner/${"a".repeat(101)}`]) {
       await chooseTyped(user, typed);
-      expect(within(panel).getByText(NOT_OWNER_NAME)).toBeTruthy();
+      expect(await within(panel).findByRole("alert")).toHaveTextContent(NOT_OWNER_NAME);
       expect(searchBox().value).toBe(typed);
+      expect(searchBox()).toHaveAttribute("aria-invalid", "true");
     }
     expect(patchIssue).not.toHaveBeenCalled();
     patchIssue.mockResolvedValue({
@@ -450,7 +501,10 @@ test("RepoControl refuses a name GitHub could hold no repository at", async () =
       repo: "sjawhar/.knives-ledger",
       resolved_repo: "sjawhar/.knives-ledger",
     });
-    await chooseTyped(user, "Sjawhar/.knives-ledger.git");
+    await user.clear(searchBox());
+    expect(searchBox()).not.toHaveAttribute("aria-invalid");
+    await user.paste("Sjawhar/.knives-ledger.git");
+    await user.keyboard("{Enter}");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith(
         "CORE-1",
@@ -459,6 +513,7 @@ test("RepoControl refuses a name GitHub could hold no repository at", async () =
       )
     );
     expect(screen.queryByText(NOT_OWNER_NAME)).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     // An owner GitHub serves that its sign-up form would refuse a new account - a doubled
     // hyphen, a hyphen at the end, a managed user's `_<shortcode>` - names a repository the
     // server takes, so the list takes it too.
@@ -521,32 +576,29 @@ test("RepoControl writes nothing for a typed repository the issue already holds"
   }
 });
 
-// The badge is decoration for sighted readers (aria-hidden); the trigger's name goes on to the
-// repository the issue resolves to, so a screen reader hears the target as well as Inherit.
-test("RepoControl's name goes on to the repository the issue resolves to", async () => {
-  for (const [own, want] of [
-    [
-      { repo: null, resolvedRepo: "acme/widgets" },
-      "acme/widgets, inherited or the project's default",
-    ],
-    [{ repo: "acme/gadgets", resolvedRepo: "acme/gadgets" }, "acme/gadgets"],
-    [{ repo: null, resolvedRepo: null }, "No repository"],
-  ] as const) {
-    const { unmount } = renderControl({ ...own });
-    try {
-      expect(
-        await screen.findByRole("button", { name: pickNamed("Repository of CORE-1") })
-      ).toHaveAccessibleName(`Repository of CORE-1 ${want}`);
-    } finally {
-      unmount();
-    }
+test.each([
+  [
+    "inherited",
+    { repo: null, resolvedRepo: "acme/widgets" },
+    "acme/widgets, inherited or the project's default",
+  ],
+  ["own", { repo: "acme/gadgets", resolvedRepo: "acme/gadgets" }, "acme/gadgets"],
+  ["unresolved", { repo: null, resolvedRepo: null }, "No repository"],
+] as const)("RepoControl describes the %s repository", async (_state, own, want) => {
+  const { unmount } = renderControl(own);
+  try {
+    await act(async () => {});
+    expect(trigger()).toHaveAccessibleDescription(want);
+    expect(trigger()).toHaveAccessibleName(`${REPOSITORY} ${own.resolvedRepo ?? "No repository"}`);
+  } finally {
+    unmount();
   }
 });
 
 // With nothing resolved the badge says there is no repository, and the project list is read at
 // once: the issue with no repository is the one most likely to be given one.
 test("RepoControl says No repository when nothing resolves", async () => {
-  const { listProjects, unmount } = renderControl(
+  const { listProjects, unmount, user } = renderControl(
     { repo: null, resolvedRepo: null },
     noCoreDefault
   );
@@ -556,6 +608,8 @@ test("RepoControl says No repository when nothing resolves", async () => {
     expect(screen.queryByText("Repository:")).toBeNull();
     expect(trigger()).toHaveAccessibleName(`${REPOSITORY} No repository`);
     await waitFor(() => expect(listProjects).toHaveBeenCalledTimes(1));
+    await openList(user, REPOSITORY);
+    expect(searchBox()).toHaveAttribute("placeholder", "owner/name");
   } finally {
     unmount();
   }
@@ -648,9 +702,10 @@ test("RepoControl rolls back and shows the server's refusal", async () => {
     expect(
       await screen.findByText('repo must be "owner/name" (got "zed/gadgets.git/extra")')
     ).toBeTruthy();
-    expect(trigger()).toHaveAccessibleName(
-      `${REPOSITORY} acme/widgets, inherited or the project's default`
+    expect(trigger()).toHaveAccessibleDescription(
+      "acme/widgets, inherited or the project's default"
     );
+    expect(trigger()).toHaveAccessibleName(`${REPOSITORY} acme/widgets`);
     expect(screen.getByText("acme/widgets", { selector: badge })).toBeTruthy();
   } finally {
     unmount();
@@ -836,7 +891,7 @@ test("the issue header's Repository badge's tooltip says what the badge means, n
 
 // Enter picks the repository typed into the list's text box, and from that press on the control
 // draws it in every commit, with the repository the issue then resolves to: the trigger's
-// tooltip, its badge and the words that read the badge.
+// tooltip, its badge and its accessible description.
 // The pick reaches the issue's cache in a microtask of the press, and the control's host only
 // when TanStack Query tells the cache's observers, in a browser a timer later, which the row
 // holds back: a commit before that timer that drew the repository the pick replaces is a frame

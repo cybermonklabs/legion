@@ -3,9 +3,9 @@ import { type ReactNode, useId, useMemo, useState } from "react";
 
 import { issueCollaboratorsQuery } from "../../../api/queries";
 import type { Message, MessageDeliveryMode } from "../../../api/types";
+import { SearchBox } from "../../../components/SearchBox";
 import {
   focusVisibleRing,
-  pageField,
   pageFocusedRow,
   pageInkText,
   pageMutedText,
@@ -90,13 +90,14 @@ export function NewThread({
         >
           {THREADS_WORDS.chooser}
         </span>
-        <input
-          aria-controls={listId}
-          aria-label={THREADS_WORDS.chooser_filter}
-          className={`w-full min-w-0 rounded-[7px] border px-2 py-1 text-sm outline-none ${pageField}`}
-          onChange={(event) => setFilter(event.target.value)}
+        <SearchBox
+          className="w-full"
+          combobox={{ controls: listId, expanded: true }}
+          label={THREADS_WORDS.chooser_filter}
+          maxLength={null}
+          onChange={setFilter}
           placeholder={THREADS_WORDS.chooser_filter}
-          type="text"
+          size="compact"
           value={filter}
         />
         <div

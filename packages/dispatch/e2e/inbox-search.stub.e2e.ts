@@ -55,6 +55,7 @@ test.describe("inbox search", () => {
     // the server would refuse; the change handler cuts a paste the field takes whole as well
     // (proved by the address row below).
     await expect(box).toHaveAttribute("maxlength", String(SEARCH_QUERY_MAX));
+    await expect(box).toHaveAttribute("title", `At most ${SEARCH_QUERY_MAX} characters`);
 
     // With the assignee popover open both fields are on the page, and they are not the same
     // control: only one of them is the Inbox's searchbox.
@@ -75,6 +76,14 @@ test.describe("inbox search", () => {
     // in. The word is the seed's own, so the narrowing it makes is real too.
     await page.keyboard.type("drift");
     await expect(box).toHaveValue("drift");
+    // The box still tells its cap while it holds words, as main's Inbox box did whatever it held
+    // (its `title`, `At most ${SEARCH_QUERY_MAX} characters`): INFRA-3135 round 35, the goal red
+    // team's R6 (dispatch://INFRA-3135/comment/25d6a48c-77d5-4d11-af19-6f708a1ab2ed). The query
+    // may stand beside the cap, so the title has to hold the cap and need not be only the cap.
+    await expect(box).toHaveAttribute(
+      "title",
+      new RegExp(`At most ${SEARCH_QUERY_MAX} characters`)
+    );
     await expect(box).toBeFocused();
     await expect(rows(page)).toHaveCount(2);
   });

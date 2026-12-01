@@ -1,8 +1,6 @@
 /** The ten pages of INFRA-4948's R8 (eight of them INFRA-3135's R2), as a browser row drives
- *  them, and the readings R1, R2, R4 and R8 are made with. Shared by `table-controls.e2e.ts` and
- *  the rows of that family which run against a recording (`table-controls.stub.e2e.ts`), so the
- *  two files name one page, one first row and one narrowing each, and a page whose controls move
- *  is edited here once.
+ *  them, and the readings R1, R2, R4 and R8 are made with. The real-stack table-controls specs and
+ *  `table-controls.stub.e2e.ts` use them, so a page whose controls move is edited here once.
  *
  *  Nothing here asserts but R8's readings of the bar at the end of the file, which the rows of
  *  `k-one-row`, `k-bar` and `k-no-growth` in both files run page by page, so a page reads one way
