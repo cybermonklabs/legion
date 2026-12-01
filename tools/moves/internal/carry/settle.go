@@ -86,7 +86,7 @@ func settle(ctx context.Context, r *gitx.Repo, moves []manifest.Loaded, merged g
 			}
 			edits = append(edits, gitx.Edit{Path: p, Mode: kept.mode, OID: oid})
 		}
-		fmt.Fprintf(stdout, "legion-carry: SETTLED [%s]: %s: %s (map %s)\n", rule, p, why, m.ID)
+		_, _ = fmt.Fprintf(stdout, "legion-carry: SETTLED [%s]: %s: %s (map %s)\n", rule, p, why, m.ID)
 	}
 	if len(settled) == 0 {
 		return merged, nil

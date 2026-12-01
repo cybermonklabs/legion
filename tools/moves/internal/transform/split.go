@@ -71,9 +71,13 @@ func splitTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manife
 		return "", err
 	}
 
-	byPath := make(map[string]gitx.Entry, len(entries))
+	files := make(map[string]gitx.Entry, len(entries))
+	dirs := map[string]bool{}
 	for _, e := range entries {
-		byPath[e.Path] = e
+		files[e.Path] = e
+		for dir := path.Dir(e.Path); dir != "." && !dirs[dir]; dir = path.Dir(dir) {
+			dirs[dir] = true
+		}
 	}
 	edits := make([]gitx.Edit, 0, len(records))
 	var clashes []string
@@ -85,18 +89,18 @@ func splitTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manife
 		mode := source.Mode
 		if n < len(records)-1 {
 			mode = "100644"
-			if e, ok := byPath[rec.path]; ok {
+			if e, ok := files[rec.path]; ok {
 				if e.OID != oid || e.Mode != mode {
 					clashes = append(clashes, rec.path+": the tree holds other bytes there")
 				}
 				continue
 			}
-			if dir := splitFileAbove(byPath, rec.path); dir != "" {
-				clashes = append(clashes, rec.path+": the tree holds a file at "+dir)
+			if dirs[rec.path] {
+				clashes = append(clashes, rec.path+": the tree holds a directory there")
 				continue
 			}
-			if splitHoldsUnder(entries, rec.path) {
-				clashes = append(clashes, rec.path+": the tree holds a directory there")
+			if dir := splitFileAbove(files, rec.path); dir != "" {
+				clashes = append(clashes, rec.path+": the tree holds a file at "+dir)
 				continue
 			}
 		} else if oid == source.OID {
@@ -202,7 +206,7 @@ func runSplitter(ctx context.Context, r *gitx.Repo, m manifest.Manifest, oid str
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(scratch)
+	defer func() { _ = os.RemoveAll(scratch) }()
 	if err := writeRegistry(ctx, r, m, scratch); err != nil {
 		return nil, err
 	}
@@ -278,7 +282,7 @@ func parseSplit(out []byte, m manifest.Manifest) (records []splitRecord, problem
 	}
 	if out[len(out)-1] != 0 {
 		problems = append(problems, "the output does not end with a NUL byte after the last content")
-		out = append(out, 0)
+		out = append(slices.Clip(out), 0)
 	}
 	fields := bytes.Split(out[:len(out)-1], []byte{0})
 	for i := 0; i < len(fields); i += 2 {
@@ -320,21 +324,14 @@ func parseSplit(out []byte, m manifest.Manifest) (records []splitRecord, problem
 	return records, problems, outside
 }
 
-// splitFileAbove is the path of a file the entries of a tree hold where p needs a directory, or
-// "" for none.
-func splitFileAbove(byPath map[string]gitx.Entry, p string) string {
+// splitFileAbove is the path of a file of files where p needs a directory, or "" for none.
+func splitFileAbove(files map[string]gitx.Entry, p string) string {
 	for dir := path.Dir(p); dir != "."; dir = path.Dir(dir) {
-		if _, ok := byPath[dir]; ok {
+		if _, ok := files[dir]; ok {
 			return dir
 		}
 	}
 	return ""
-}
-
-// splitHoldsUnder reports whether the tree's entries hold a path under p, so that p is a
-// directory.
-func splitHoldsUnder(entries []gitx.Entry, p string) bool {
-	return slices.ContainsFunc(entries, func(e gitx.Entry) bool { return strings.HasPrefix(e.Path, p+"/") })
 }
 
 func splitShort(oid string) string {
