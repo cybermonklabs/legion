@@ -956,13 +956,11 @@ const VIEW_OPENINGS: readonly ViewOpening[] = [
       }
       await outlineControl(page).click();
       await expect(outlineSheet(page), `the Outline control opens no sheet ${at}`).toBeVisible();
+      // The sheet closes itself as the brief row opens the view (R1, `contents-frame.tsx`).
       await briefRow(outlineSheet(page), view).click();
-      await outlineSheet(page)
-        .getByRole("button", { exact: true, name: CONTROL_LABELS.close })
-        .click();
       await expect(
         outlineSheet(page),
-        `the Outline sheet's Close leaves it open ${at}`
+        `the Outline sheet stays open over the view its brief row opened ${at}`
       ).toHaveCount(0);
     },
     views: { desktop: ["plan", "verification"], phone: ["plan", "verification"] },
