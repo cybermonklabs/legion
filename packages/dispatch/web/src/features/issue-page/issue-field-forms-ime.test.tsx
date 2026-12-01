@@ -1,14 +1,9 @@
 import { expect, test } from "bun:test";
-import {
-  // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the Escape that ends an IME composition as Safari sends it, unmarked with keyCode 229, which user-event has no form for
-  fireEvent,
-  type RenderResult,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { type RenderResult, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
+import { KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import type { IssueDetails, UserIssueState } from "../../api/types";
 import { issue as marginIssue } from "../margin/margin-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -85,6 +80,23 @@ interface TypedForm {
   readonly open: (view: RenderResult, user: UserEvent) => Promise<void>;
 }
 
+/** The identity block's two editors, the route's and the parent's. */
+const FIELD_FORMS: readonly TypedForm[] = (
+  [
+    ["route", PROPERTY_LABELS.route, "role:reviewer"],
+    ["parent", PROPERTY_LABELS.parent, "CORE-12"],
+  ] as const
+).map(
+  ([field, box, draft]): TypedForm => ({
+    box,
+    draft,
+    name: `the ${field} editor`,
+    node: <OpenFieldForm field={field} />,
+    open: async () => undefined,
+  })
+);
+
+/** Every form a reader types a draft in: the blocked-by editor and the identity block's two. */
 const TYPED_FORMS: readonly TypedForm[] = [
   {
     box: `Issues ${issue.key} waits on`,
@@ -97,31 +109,19 @@ const TYPED_FORMS: readonly TypedForm[] = [
       );
     },
   },
-  ...(
-    [
-      ["route", PROPERTY_LABELS.route, "role:reviewer"],
-      ["parent", PROPERTY_LABELS.parent, "CORE-12"],
-    ] as const
-  ).map(
-    ([field, box, draft]): TypedForm => ({
-      box,
-      draft,
-      name: `the ${field} editor`,
-      node: <OpenFieldForm field={field} />,
-      open: async () => undefined,
-    })
-  ),
+  ...FIELD_FORMS,
 ];
 
 // An Escape that ends an IME composition gives up what the reader was composing, not the form they
 // compose in. Chromium and Firefox mark that press `isComposing`; Safari sends it after the
-// composition's end, unmarked, with keyCode 229 (`inputMethodKey`). Each form a reader types a
-// draft in stays open on that press, with the draft and the focus in its box, and marks the press
-// taken, so the page's own Escape passes over it too; a plain Escape then closes the form, marked
-// taken. The title is the one the verification's `c-units` names, though the forms are three.
+// composition's end, unmarked, with keyCode 229 (`inputMethodKey`). Each of the identity block's
+// editors stays open on Safari's press, with the draft and the focus in its box, and marks the
+// press taken, so the page's own Escape passes over it too; a plain Escape then closes the editor,
+// marked taken. The blocked-by editor takes the same keys, marked either way, in
+// `IssueMargin.test.tsx`. The title is the one the verification's `c-units` names.
 test("the Escape that ends an input method's composition closes neither form", async () => {
   const user = userEvent.setup();
-  for (const form of TYPED_FORMS) {
+  for (const form of FIELD_FORMS) {
     // Each Escape pressed, read once its press is over for whether a handler marked it taken.
     const presses: KeyboardEvent[] = [];
     const record = (event: KeyboardEvent) => {
@@ -138,8 +138,7 @@ test("the Escape that ends an input method's composition closes neither form", a
       await user.keyboard(form.draft);
       expect(box.value).toBe(form.draft);
 
-      // user-event has no form for this: it cannot send a key with keyCode 229.
-      fireEvent.keyDown(box, { isComposing: false, key: "Escape", keyCode: 229 });
+      pressInputMethodKey(box, "Escape", KEY_CODE_229);
       expect(
         scope.queryByRole("textbox", { name: form.box }),
         `the Escape that ended a composition closed ${form.name}`
@@ -207,8 +206,7 @@ test("the Escape that ends an input method's composition in a dialog closes neit
       await user.clear(box);
       await user.keyboard(form.draft);
 
-      // user-event has no form for this: it cannot send a key with keyCode 229.
-      fireEvent.keyDown(box, { isComposing: false, key: "Escape", keyCode: 229 });
+      pressInputMethodKey(box, "Escape", KEY_CODE_229);
       expect(
         scope.queryByRole("dialog", { name: SHEET }),
         `the Escape that ended a composition in ${form.name} closed the sheet`
