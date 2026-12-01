@@ -115,7 +115,7 @@ func catalogOnlyDatabase(t *testing.T, ctx context.Context, rows int) *pgx.Conn 
 func fixtureDatabase(t *testing.T, ctx context.Context, name, tests, fixture string) *pgx.Conn {
 	t.Helper()
 	server := fixtureServer(t, "DISPATCH_TEST_DATABASE_URL must be set to run the census's "+tests)
-	conn := connect(t, ctx, testdb.DatabaseOn(t, server, name))
+	conn := connect(t, ctx, testdb.DatabaseOn(t, server, "", name))
 	if _, err := conn.Exec(ctx, fixture); err != nil {
 		t.Fatalf("load the fixture: %v", err)
 	}

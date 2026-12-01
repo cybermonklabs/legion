@@ -37,7 +37,8 @@ import (
 )
 
 // rateInstallation is one installation the fake GitHub below lists for the App: its account, the
-// permissions the list names for it, its first repository, the counters GitHub answers its token's
+// permissions the list names for it (metadata at read where nil, as GitHub names that read for
+// every installation), its first repository, the counters GitHub answers its token's
 // calls with, and how GitHub fails its reading, if at all. coreReset and graphQLReset, where set,
 // are this installation's resets in place of the fake's. The repository listing's headers name
 // listingUsed as the core used count, and GET /rate_limit's body names rateLimitUsed for core,
@@ -54,6 +55,14 @@ type rateInstallation struct {
 	listingUsed, rateLimitUsed int
 	tokenLife                  time.Duration
 	failure                    string
+}
+
+// granted is the permissions GitHub names for the installation.
+func (installation rateInstallation) granted() map[string]string {
+	if installation.permissions == nil {
+		return map[string]string{"metadata": "read"}
+	}
+	return installation.permissions
 }
 
 // How GitHub fails an installation's reading in the fake below (rateInstallation.failure).
@@ -157,13 +166,20 @@ func (g *rateReadingGitHub) serve(w http.ResponseWriter, r *http.Request) {
 				if g.listNamesNoApp {
 					delete(entry, "app_id")
 				}
-				if installation.permissions != nil {
-					entry["permissions"] = installation.permissions
-				}
+				entry["permissions"] = installation.granted()
 				listed = append(listed, entry)
 			}
 		}
 		_ = json.NewEncoder(w).Encode(listed)
+		return
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/app/installations/"):
+		id, err := strconv.ParseInt(strings.TrimPrefix(r.URL.Path, "/app/installations/"), 10, 64)
+		installation, listed := g.listed(id)
+		if err != nil || !listed {
+			githubtest.Unexpected(g.t, w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "permissions": installation.granted()})
 		return
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/app/installations/") && strings.HasSuffix(r.URL.Path, "/access_tokens"):
 		id, err := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/app/installations/"), "/access_tokens"), 10, 64)
@@ -306,7 +322,7 @@ func (c *steppedClock) clock() *clocktest.Fake {
 }
 
 // readPasses runs the rate reading with client on clock until its passes are done, its lines as
-// JSON into written, and answers the lines.
+// JSON into written, and answers its reading lines (githubrate.Msg).
 func readPasses(t *testing.T, client *githubapp.Client, written *logtest.Buffer, c *steppedClock) []map[string]any {
 	t.Helper()
 	fake := c.clock()
@@ -357,7 +373,14 @@ func readPasses(t *testing.T, client *githubapp.Client, written *logtest.Buffer,
 	}
 	cancel()
 	testwait.Receive(t, "the rate reading to return after cancellation", done)
-	return logtest.JSONLines(t, written.String())
+	lines := logtest.JSONLines(t, written.String())
+	readings := lines[:0]
+	for _, line := range lines {
+		if line["msg"] == githubrate.Msg {
+			readings = append(readings, line)
+		}
+	}
+	return readings
 }
 
 // installationsOf is the installation ids lines name, in order.
@@ -971,7 +994,7 @@ func TestARateReadingUsesTheListedAppsCurrentSlug(t *testing.T) {
 		rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreLimit: 5000, graphQLLimit: 5000})
 	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/app/installations" {
-			_, _ = fmt.Fprint(w, `[{"id":101,"app_slug":"renamed-app","account":{"login":"acme"}}]`)
+			_, _ = fmt.Fprint(w, `[{"id":101,"app_slug":"renamed-app","account":{"login":"acme"},"permissions":{"metadata":"read"}}]`)
 			return
 		}
 		github.serve(w, r)
@@ -1058,7 +1081,7 @@ func TestASecondaryLimitHoldsItsInstallationsReadingUntilItEnds(t *testing.T) {
 			}
 		}}
 		var written logtest.Buffer
-		lines := readPasses(t, rateReadingClient(t, base, githubapp.WithRateCounter(githubrate.NewCounter())), &written, clock)
+		lines := readPasses(t, rateReadingClient(t, base, githubapp.WithRateCounter(githubrate.NewCounterWithClock(clock.clock().Now))), &written, clock)
 		if want := 70*time.Second - githubrate.BeforeReset; clock.waits[0] != want {
 			t.Fatalf("the second pass was due %s after the first, want %s", clock.waits[0], want)
 		}
@@ -1256,7 +1279,7 @@ func TestARateReadingOfAnInstallationTheSharedLimitHoldsCarriesTheCounterGitHubA
 				case r.URL.Path == "/app/installations":
 					listed := `[]`
 					if r.URL.Query().Get("page") == "1" {
-						listed = `[{"id":101,"app_slug":"example-app","account":{"login":"acme"}}]`
+						listed = `[{"id":101,"app_slug":"example-app","account":{"login":"acme"},"permissions":{"metadata":"read"}}]`
 					}
 					_, _ = fmt.Fprint(w, listed)
 					return
@@ -1343,7 +1366,7 @@ func (h heldInstallation) Strike(context.Context, string, time.Duration) (rateli
 func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	seedCIReconcileDefault(t, database)
+	seedCIReconcileHead(t, database)
 	seedDeliverySettings(t, database)
 	started := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
 	if err := delivery.UpsertRun(t.Context(), database.Pool, delivery.DeliveryRun{
@@ -1661,5 +1684,46 @@ func (g *serverRateGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = fmt.Fprint(w, `{"message":"Not Found"}`)
+	}
+}
+
+func TestRateReadingRejectsConflictingWindows(t *testing.T) {
+	start := time.Now().Truncate(time.Second)
+	reset := start.Add(15 * time.Minute)
+	github, base := newRateReadingGitHub(t, reset, start.Add(time.Hour),
+		rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreUsed: 5076, coreLimit: 15000, graphQLUsed: 10, graphQLLimit: 5000})
+	client := rateReadingClient(t, base, githubapp.WithRateCounter(githubrate.NewCounter()))
+	clock := &steppedClock{at: start, passes: 3, between: func(pass int) {
+		github.change(func(installations []rateInstallation) []rateInstallation {
+			if pass == 1 {
+				installations[0].coreReset = start.Add(70 * time.Minute).Unix()
+				installations[0].coreUsed = 5077
+			} else {
+				installations[0].coreReset = reset.Unix()
+				installations[0].coreUsed = 7868
+			}
+			return installations
+		})
+	}}
+	var written logtest.Buffer
+	lines := readPasses(t, client, &written, clock)
+	if len(lines) != 3 {
+		t.Fatalf("got %d readings, want three: %s", len(lines), written.String())
+	}
+	if lines[1]["error"] != nil || lines[1]["core_used"] != float64(5076) || lines[1]["core_reset"] != reset.UTC().Format(time.RFC3339) {
+		t.Fatalf("the conflicting answer did not produce a normal reading of the held window: %v", lines[1])
+	}
+	if !strings.Contains(written.String(), `"msg":"`+githubrate.ConflictMsg+`"`) {
+		t.Fatalf("the conflict has no separate diagnostic: %s", written.String())
+	}
+	if clock.waits[1] != 4*time.Minute+15*time.Second {
+		t.Errorf("after the conflict, wait = %s, want the established reset's last minute", clock.waits[1])
+	}
+	last := lines[2]
+	if last["error"] != nil || last["core_reset"] != reset.UTC().Format(time.RFC3339) || last["core_used"] != float64(7868) || last["before_reset"] != true {
+		t.Fatalf("the real window did not recover: %v", last)
+	}
+	if own := last["core_own"].(map[string]any); own[rateReadingCaller] != float64(3) {
+		t.Errorf("own calls after the conflict = %v, want the listing and two valid reads", own)
 	}
 }

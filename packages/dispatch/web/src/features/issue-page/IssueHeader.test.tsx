@@ -9,7 +9,7 @@ import {
   test,
 } from "bun:test";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: user-event has no form for the presses and events the title's and the actions group's cases send: a press the browser cancels as it turns into a drag (its pointercancel and dragend, with no mouseup), a right press whose context menu takes its release (its contextmenu, with no pointerup), a tap's order (its pointer up before the mousedown that moves the focus, where user-event moves the focus as its pointer goes down), a blur of the window and its focus as the reader comes back, and a key pressed during an IME composition or, as Safari sends it, just after one.
+// biome-ignore lint/style/noRestrictedImports: user-event has no form for the presses and events the title's and the actions group's cases send: a press the browser cancels as it turns into a drag (its pointercancel and dragend, with no mouseup), a right press whose context menu takes its release (its contextmenu, with no pointerup), a tap's order (its pointer up before the mousedown that moves the focus, where user-event moves the focus as its pointer goes down), and a blur of the window and its focus as the reader comes back.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
@@ -18,6 +18,12 @@ import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-rou
 
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
+import {
+  COMPOSING,
+  KEY_CODE_229,
+  pressAsInputMethod,
+  pressInputMethodKey,
+} from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import {
@@ -3063,13 +3069,7 @@ test.each([
 
     try {
       const { editor, heading } = await editTitle(user, "Review the plan");
-      // user-event has no form for this: it cannot mark a key as an IME composition.
-      fireEvent.keyDown(
-        editor,
-        mark === "isComposing"
-          ? { isComposing: true, key }
-          : { isComposing: false, key, keyCode: 229 }
-      );
+      pressInputMethodKey(editor, key, mark === "isComposing" ? COMPOSING : KEY_CODE_229);
       expect(editor).toBeInTheDocument();
       expect(editor).toHaveValue("Review the plan");
       expect(editor).toHaveFocus();
@@ -3205,6 +3205,45 @@ test("the actions group closes once a focus moved by code goes to a control outs
     act(() => status.focus());
     expect(status).toHaveFocus();
     expect(group.contains(document.activeElement)).toBe(false);
+    await waitFor(() => expect(control).toHaveAttribute("aria-expanded", "false"));
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+// Safari focuses no button a press lands on, so the group can be open with the focus on no
+// control, and a key then puts the focus in a field outside it without closing it: `e` opens the
+// title's editor. A reader typing Chinese, Japanese or Korean there drops a candidate with Escape:
+// that Escape is the input method's, marked `isComposing`, or sent unmarked with keyCode 229 after
+// the composition's end, as Safari sends it (WebKit bug 165004), and the group stays open with the
+// focus in the editor. A plain Escape after it closes the group.
+test("an input method's Escape in the title's editor leaves the actions group open, and a plain Escape closes it", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const view = renderHeader();
+
+  try {
+    const { control, first } = await openIssueActionsByKey(user);
+    // The focus falls to no control, as a press on the control leaves it in Safari.
+    act(() => first.blur());
+    expect(document.activeElement).toBe(document.body);
+    await user.keyboard("e");
+    const editor = await screen.findByRole("textbox", { name: "Issue title" });
+    await waitFor(() => expect(editor).toHaveFocus());
+    expect(control, "the title's editor closed the group").toHaveAttribute("aria-expanded", "true");
+
+    expect(
+      pressAsInputMethod(editor, "Escape", {
+        beforePlain: () => {
+          expect(control, "an input method's Escape closed the group").toHaveAttribute(
+            "aria-expanded",
+            "true"
+          );
+          expect(editor, "an input method's Escape took the focus from the editor").toHaveFocus();
+        },
+      })
+    ).toEqual({ composing: true, plain: false, safari: true });
     await waitFor(() => expect(control).toHaveAttribute("aria-expanded", "false"));
   } finally {
     view.unmount();
@@ -3882,7 +3921,21 @@ function labelGridLine(room: number, box: HTMLElement, narrowWhenDrawn: number):
 
 type LabelGridDrive = "stub" | "depth";
 
+/**
+ * One state of the grid: the header drawn with `labels` at `before` px of room, read, then the
+ * room changed to `after` and the frames after it read. Every drive renders under `client`, which
+ * the row's drives share and which each drive empties as it ends. A client of its own for each
+ * drive gave the row a write store for each of its thousands of drives (`writesOf`), and the
+ * preload clears every store after the row (`setup.ts`), each clear an IndexedDB transaction of
+ * its own (`Writes.clear`'s `keepOnly`). fake-indexeddb runs those one after another, a turn of
+ * the event loop or more each, and until the last has ended every connection that closed queues
+ * its close again on each turn, reading every transaction the database has run: thousands of
+ * turns, each slower than the one before, after the row. Under `--rerun-each` the next run's
+ * drives waited out their frames behind them, and the database keeps every transaction, so each
+ * run's wait was longer than the last.
+ */
 async function driveLabelGrid(
+  client: QueryClient,
   drive: LabelGridDrive,
   labels: readonly string[],
   before: number,
@@ -3896,7 +3949,6 @@ async function driveLabelGrid(
   const layout = layOutLabels(room);
   const nextIssue = { ...issue, labels: [...labels] };
   const restore = stubHeader(nextIssue);
-  const client = headerClient();
   client.setQueryData(["issue", "CORE-1"], nextIssue);
   const view = renderHeader("/issues/CORE-1", client);
   try {
@@ -3955,6 +4007,7 @@ function labelGridBrief(line: LabelGridLine): string {
 }
 
 async function labelGrid(
+  client: QueryClient,
   drive: LabelGridDrive,
   sets: Record<string, readonly string[]>,
   narrowWhenDrawn = 0
@@ -3975,7 +4028,7 @@ async function labelGrid(
     for (const room of rooms) {
       freshFits.set(
         room,
-        (await driveLabelGrid(drive, labels, room, room, true, narrowWhenDrawn)).settled
+        (await driveLabelGrid(client, drive, labels, room, room, true, narrowWhenDrawn)).settled
       );
     }
     for (const before of rooms) {
@@ -3984,7 +4037,7 @@ async function labelGrid(
         for (const ownMove of ownMoves) {
           states += 1;
           const { read, changed, between, settled, breaksRule, afterReading, settledAt, final } =
-            await driveLabelGrid(drive, labels, before, after, ownMove, narrowWhenDrawn);
+            await driveLabelGrid(client, drive, labels, before, after, ownMove, narrowWhenDrawn);
           const fail = (kind: string) => {
             kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
             const variant = ownMove ? "" : " (no own-move notification)";
@@ -4027,15 +4080,15 @@ async function labelGrid(
   return { states, failures, kinds };
 }
 
-async function expectLabelGrid() {
+async function expectLabelGrid(client: QueryClient) {
   const sets = { one: ["api"], three: ["api", "web", "docs"], twenty: TWENTY_LABELS };
   const wide = { wide: WIDE_FIRST_LABELS };
   const failures: string[] = [];
   for (const drive of ["stub", "depth"] as const) {
     const grids = [
-      await labelGrid(drive, sets),
-      await labelGrid(drive, wide),
-      await labelGrid(drive, { ...sets, ...wide }, 40),
+      await labelGrid(client, drive, sets),
+      await labelGrid(client, drive, wide),
+      await labelGrid(client, drive, { ...sets, ...wide }, 40),
     ];
     let states = 0;
     let failureCount = 0;
@@ -4058,9 +4111,10 @@ async function expectLabelGrid() {
   ).toBe(0);
 }
 
-async function expectWideMovedBox() {
+async function expectWideMovedBox(client: QueryClient) {
   for (const width of [30, 45, 60]) {
     const { read, settled, afterReading, final } = await driveLabelGrid(
+      client,
       "depth",
       WIDE_FIRST_LABELS,
       width,
@@ -4310,8 +4364,11 @@ async function expectLabelsFitAfterInFrameChange() {
     sizes.restore();
     performance.clearMeasures(LABELS_MEASURE);
   }
-  await expectWideMovedBox();
-  await expectLabelGrid();
+  // One client for every drive of the grid, which each drive empties as it ends
+  // (`driveLabelGrid` says why).
+  const gridClient = headerClient();
+  await expectWideMovedBox(gridClient);
+  await expectLabelGrid(gridClient);
 }
 
 test(

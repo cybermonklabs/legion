@@ -197,7 +197,7 @@ func (r *rateReading) pass(ctx context.Context) []time.Time {
 			reading.AppSlug = installation.AppSlug
 		}
 		var err error
-		reading.Core, reading.GraphQL, err = r.read(ctx, installation.ID)
+		reading.Core, reading.GraphQL, err = r.read(ctx, installation.ID, &reading)
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -333,7 +333,7 @@ func (r *rateReading) app(ctx context.Context, installations []githubapp.Install
 // ledger's hold on the installation (githubapp.Client.ReadPastHold): the installation the ledger
 // holds is one that spent its budget, and its reading is the one that says so. A secondary limit
 // GitHub answered the installation's token with is the one hold the reading obeys (held).
-func (r *rateReading) read(ctx context.Context, installation int64) (core, graphql githubrate.Bucket, err error) {
+func (r *rateReading) read(ctx context.Context, installation int64, reading *githubrate.Reading) (core, graphql githubrate.Bucket, err error) {
 	if err := r.held(installation); err != nil {
 		return core, graphql, err
 	}
@@ -345,6 +345,9 @@ func (r *rateReading) read(ctx context.Context, installation int64) (core, graph
 	if err != nil {
 		return core, graphql, err
 	}
+	accepted, conflict := r.client.RateBucket(installation, githubrate.Core, core)
+	githubrate.WriteConflict(r.log, reading, githubrate.Core, &core, conflict)
+	core = accepted
 	body, status, header, err := r.pastHold(ctx, installation, token, "/rate_limit")
 	if err == nil {
 		err = githubapp.CheckResponse(status, header, body)
@@ -356,6 +359,9 @@ func (r *rateReading) read(ctx context.Context, installation int64) (core, graph
 	if err != nil {
 		return core, graphql, fmt.Errorf("read the GraphQL counter: %w", err)
 	}
+	accepted, conflict = r.client.RateBucket(installation, githubrate.GraphQL, graphql)
+	githubrate.WriteConflict(r.log, reading, githubrate.GraphQL, &graphql, conflict)
+	graphql = accepted
 	core.Own, graphql.Own = r.client.OwnCalls(installation)
 	if at := r.clock.Now(); !at.Before(core.Reset) || !at.Before(graphql.Reset) {
 		return core, graphql, errors.New("a counter reset before its own-call snapshot; the reading spans two rate windows")

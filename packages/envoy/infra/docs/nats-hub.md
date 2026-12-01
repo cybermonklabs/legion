@@ -164,7 +164,15 @@ It refuses:
   broker's `BROKER_NATS_SERVICES` for machine id `<hostname>`, with the same grant
   ([`gcp:Dispatch`'s inputs](../README.md#inputs-1)).
 - `daemon: true`: the dedicated user of one Legion daemon, granted `DaemonPermissions()` (see
-  [Permission sets](../README.md#permission-sets)). Its seed belongs only to that daemon.
+  [Permission sets](../README.md#permission-sets)). Its seed belongs only to that daemon. The set
+  holds no consumer delete, so the server refuses the delete each daemon start sends for the
+  consumer its earlier releases made,
+  `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server`: the server
+  logs a `Publish Violation` naming it, which an `aws:NatsService`'s `auth-error` filter counts
+  into `AuthErrors`; the daemon logs `NATS refused the daemon a permission` at error and
+  `intake: an earlier release's durable consumer's delete was not answered in time` at warn, and
+  starts. A daemon user that should delete that consumer takes `permissions` instead: the set's
+  entries and that delete, for its project.
 - `permissions`: `{publish, subscribe}`, each a `nats:Rules`, an `allow` list and an optional
   `deny` list of subject patterns, for any other client.
 

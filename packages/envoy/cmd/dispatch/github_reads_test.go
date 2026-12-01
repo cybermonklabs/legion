@@ -136,18 +136,18 @@ func TestHealthzNamesAFailedGitHubReadAndItsCause(t *testing.T) {
 
 // main.go gives each of the four loops that read GitHub under a lease its recorder, and each its
 // own read's name: the real binary, with NATS, the App's settings and a loopback GitHub that
-// answers every request 503, and a database holding what makes each loop send a request (a
-// project's default repository and the CI state bucket, the delivery settings, and one enabled
-// architecture source), names all four failed, each with a cause that names a request of its own
-// loop. A loop left without its recorder leaves its entry no_attempt, and two loops given each
-// other's names put a cause under the wrong key; either fails naming the entry.
+// answers every request 503, and a database holding what makes each loop send a request (an open
+// pull request's head no CI pass has taken up and the CI state bucket, the delivery settings, and
+// one enabled architecture source), names all four failed, each with a cause that names a request
+// of its own loop. A loop left without its recorder leaves its entry no_attempt, and two loops
+// given each other's names put a cause under the wrong key; either fails naming the entry.
 //
 // The test settings shorten the sweep's and CI reconcile's intervals and make the CI reconcile,
 // delivery reconcile and architecture import tick at startup.
 func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	seedCIReconcileDefault(t, database)
+	seedCIReconcileHead(t, database)
 	seedDeliverySettings(t, database)
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into projects (key, name, default_assignee) values ('ARCH', 'ARCH', 'alice');
@@ -186,15 +186,14 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	if answer.status != http.StatusOK || !answer.OK {
 		t.Fatalf("/healthz with every GitHub read failed = %d %s, want 200 with ok true", answer.status, answer.body)
 	}
-	// What a request of each loop names: the sweep's listing, the CI reconcile's default repository
-	// (GitHub-cased where GitHub named it), the delivery settings' deploy repository, and the
-	// architecture source's repository or its installation's token mint, whichever the import's
-	// resolve sends first.
+	// What a request of each loop names: the sweep's listing, the repository of the CI reconcile's
+	// unread head, the delivery settings' deploy repository, and the architecture source's
+	// repository or its installation's token mint, whichever the import's resolve sends first.
 	names := map[githubreads.Read][]string{
 		githubreads.WebhookRedelivery:  {"/app/hook/deliveries"},
 		githubreads.ArchitectureImport: {"acme/arch", "/app/installations/1/access_tokens"},
 		githubreads.DeliveryReconcile:  {"acme/deploy"},
-		githubreads.CIReconcile:        {ciReconcileRow},
+		githubreads.CIReconcile:        {ciReconcileRepository},
 	}
 	for _, read := range githubreads.Reads() {
 		cause := *answer.reads[string(read)].Cause

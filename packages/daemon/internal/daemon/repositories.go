@@ -2784,16 +2784,13 @@ func (w *workflowRuntime) prepareArtifact(ctx context.Context, fact intake.Dispa
 // view. Its Dispatch chain is read up walk, the one cache over the listing (listingAncestry), and
 // no other root's is read again: the listing holds every queued root's own todo.
 //
-// The boot's listing reads GitHub for no repository. It runs inside the boot's
-// bounded reconcile (readinessAttempt(workflow.reconcile, bootTimeout, …), 30 s), and a
-// per-repository installation read can take up to reads().attempt, so the reads of tens of
-// todo issues on such repositories, or two slow ones, used that bound up: every read after it
-// failed at once and left its repository unread, and the boot attempt itself then failed on
-// DispatchTarget. Such a repository is left unread instead (leaveForRecovery), and the
-// refresher's recovery, which runs as soon as the boot is over, reads it outside any boot bound
-// and takes the issue from its own listing (recoverRepositories): the issue waits, and is not
-// dropped. A recorded issue the listing resolves to another repository is left the same way, to
-// the follow the boot asks for (prepareRecorded), since the recovery takes no recorded issue.
+// The boot's listing reads GitHub for no repository. The reconcile has one deadline
+// (admissionReconcileBound), and per-repository installation reads would spend that budget
+// before the admission transaction finishes. The listing leaves the repository unread
+// (leaveForRecovery), and the refresher reads it outside the boot deadline and takes the
+// issue from its own listing (recoverRepositories).
+// A recorded issue the listing resolves to another repository waits for the follow the
+// boot requests (prepareRecorded), since the recovery takes no recorded issue.
 func (w *workflowRuntime) prepareListed(ctx context.Context, records map[string]*record.Issue, walk ancestry, issue intake.DispatchIssue, boot bool) (intake.DispatchIssue, error) {
 	recorded := records[issue.Key]
 	if recorded != nil {

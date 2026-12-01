@@ -67,7 +67,8 @@ func checkBootWithSlowPostgres(t *testing.T, delayEveryDial bool) {
 	migrated := storetest.Open(t)
 	dsn, err := url.Parse(migrated.Pool.Config().ConnString())
 	if err != nil {
-		t.Fatalf("parse the test database URL: %v", err)
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		t.Fatal("the test database URL does not parse")
 	}
 	host, dials := slowPostgres(t, dsn.Host, bootProbeDialDelay, delayEveryDial)
 	dsn.Host = host
