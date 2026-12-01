@@ -302,7 +302,7 @@ jobs:
       # The action installs nothing where it finds an elan, so the one the healthy half left goes.
       # prepush: out-of-scope: behavior
       - name: Take elan away, so the faulted install must read the copy
-        run: rm -rf "$RUNNER_TEMP/elan" "$RUNNER_TEMP/elan-init"
+        run: rm -rf "$RUNNER_TEMP/elan"
 
       # prepush: out-of-scope: behavior
       - timeout-minutes: 11

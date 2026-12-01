@@ -182,7 +182,7 @@ jobs:
       # why: .github/ci-notes/ci-job-tool-fallback.md#why-elan-is-taken-away-before-the-control-installs
       # prepush: out-of-scope: behavior
       - name: Take elan away, so the control installs rather than finds one
-        run: rm -rf "$RUNNER_TEMP/elan" "$RUNNER_TEMP/elan-init"
+        run: rm -rf "$RUNNER_TEMP/elan"
 
       # prepush: out-of-scope: behavior
       - id: mark-base-elan
@@ -294,7 +294,7 @@ jobs:
       # why: .github/ci-notes/ci-job-tool-fallback.md#why-the-faulted-elan-install-must-read-the-copy
       # prepush: out-of-scope: behavior
       - name: Take elan away, so the faulted install must read the copy
-        run: rm -rf "$RUNNER_TEMP/elan" "$RUNNER_TEMP/elan-init"
+        run: rm -rf "$RUNNER_TEMP/elan"
 
       # prepush: out-of-scope: behavior
       - timeout-minutes: 11
@@ -475,7 +475,7 @@ jobs:
       # Case 9 of 20: elan's primary serves one byte changed, and the copy must stay untried.
       # prepush: out-of-scope: behavior
       - name: Take elan away for its primary case
-        run: rm -rf "$RUNNER_TEMP/elan" "$RUNNER_TEMP/elan-init"
+        run: rm -rf "$RUNNER_TEMP/elan"
 
       # prepush: out-of-scope: behavior
       - name: Corrupt elan for its primary case
@@ -498,7 +498,7 @@ jobs:
       # which the fault holds — did not serve them at all.
       # prepush: out-of-scope: behavior
       - name: Take elan away for its second-source case
-        run: rm -rf "$RUNNER_TEMP/elan" "$RUNNER_TEMP/elan-init"
+        run: rm -rf "$RUNNER_TEMP/elan"
 
       # prepush: out-of-scope: behavior
       - name: Corrupt elan for its second-source case
