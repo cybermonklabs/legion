@@ -40,7 +40,9 @@ import (
 // renewalLease is the lease the rig's broker grants: a few seconds, so each test sees several
 // leases pass, and long enough that a renewer on a loaded machine renews well inside it: the
 // renewer has a third of it for each renewal call. At 3 seconds, one run in about ten of these
-// tests together under -race on a loaded dev box failed the grant test, so it is 5.
+// tests together under -race on a loaded dev box failed the grant test, so it is 5. A test's rows
+// each wait several leases on a rig of their own, so they run beside each other, and the test
+// takes about as long as its longest row.
 const renewalLease = 5 * time.Second
 
 // renewalSecretValue is the value the rig's human-tier TEST_SECRET holds; the use command's child
@@ -299,8 +301,10 @@ func (r *renewalRig) killRenewer() int {
 // Before the renewer, the sweep revoked the grant with the enrollment one lease after the
 // enrollment was made, as a dev box showed on 2026-11-24.
 func TestAPersonApprovedGrantOutlivesTheSignInsLease(t *testing.T) {
+	// Not parallel: its renewers renew within a third of renewalLease, which the load of the package's parallel tests could push past; its rows, each a rig of its own, run beside each other.
 	for _, kill := range []bool{false, true} {
 		t.Run(map[bool]string{false: "renewed", true: "renewer killed"}[kill], func(t *testing.T) {
+			t.Parallel()
 			rig := newRenewalRig(t)
 			code, stdout, stderr := rig.machine.run("request", "TEST_SECRET", "--reason", "check the sign-in renewal", "--ttl", "1m", "--json")
 			if code != exitPending {
@@ -352,6 +356,7 @@ func TestAPersonApprovedGrantOutlivesTheSignInsLease(t *testing.T) {
 // the enrollment was made, "the requesting enrollment ended: its lease lapsed", while the command
 // still waited.
 func TestAPendingRequestWaitsAcrossTheSignInsLease(t *testing.T) {
+	// Not parallel: its renewers renew within a third of renewalLease, which the load of the package's parallel tests could push past; its rows, each a rig of its own, run beside each other.
 	for _, row := range []struct {
 		name          string
 		waits, killed bool
@@ -361,6 +366,7 @@ func TestAPendingRequestWaitsAcrossTheSignInsLease(t *testing.T) {
 		{name: "request left pending", waits: false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newRenewalRig(t)
 			var cmd *exec.Cmd
 			var stdout, stderr bytes.Buffer
@@ -424,6 +430,7 @@ func firstOr(rows []requestRow) requestRow {
 // though a grant is still live; and an enrollment the broker refuses for good. In each the renewer
 // stops and the lease lapses.
 func TestASignInsRenewerStopsWhenNothingNeedsTheEnrollment(t *testing.T) {
+	// Not parallel: its renewers renew within a third of renewalLease, and the idle row holds the lapse to two leases and a cycle, which the load of the package's parallel tests could push past; its rows, each a rig of its own, run beside each other.
 	// use runs the agent-tier TEST_AUTO_SECRET, granted at once, for ttl, and waits for the
 	// renewer it started.
 	use := func(t *testing.T, rig *renewalRig, ttl string) time.Time {
@@ -447,6 +454,7 @@ func TestASignInsRenewerStopsWhenNothingNeedsTheEnrollment(t *testing.T) {
 		}
 	}
 	t.Run("idle", func(t *testing.T) {
+		t.Parallel()
 		rig := newRenewalRig(t)
 		// A grant of two seconds: once it ends and a lease has passed since the command, nothing
 		// needs the enrollment.
@@ -465,6 +473,7 @@ func TestASignInsRenewerStopsWhenNothingNeedsTheEnrollment(t *testing.T) {
 		}
 	})
 	t.Run("request cancelled", func(t *testing.T) {
+		t.Parallel()
 		rig := newRenewalRig(t)
 		code, stdout, stderr := rig.machine.run("request", "TEST_SECRET", "--reason", "check the sign-in renewal", "--ttl", "1m", "--json")
 		if code != exitPending {
@@ -487,6 +496,7 @@ func TestASignInsRenewerStopsWhenNothingNeedsTheEnrollment(t *testing.T) {
 		}
 	})
 	t.Run("record removed", func(t *testing.T) {
+		t.Parallel()
 		rig := newRenewalRig(t)
 		use(t, rig, "1m")
 		// use waits for a renewer's process, which is counted from its exec, before it has read
@@ -501,12 +511,14 @@ func TestASignInsRenewerStopsWhenNothingNeedsTheEnrollment(t *testing.T) {
 		ends(t, rig, "stopped: the sign-in is no longer on this machine")
 	})
 	t.Run("no enrollment", func(t *testing.T) {
+		t.Parallel()
 		rig := newRenewalRig(t)
 		use(t, rig, "1m")
 		rig.rewriteRecord(func(record *cipherclient.SignInRecord) { record.EnrollmentID = "" })
 		ends(t, rig, "stopped: the sign-in holds no enrollment")
 	})
 	t.Run("refused", func(t *testing.T) {
+		t.Parallel()
 		rig := newRenewalRig(t)
 		use(t, rig, "1m")
 		// As a person's revoke of the sign-in ends its enrollment.
