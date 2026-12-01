@@ -86,6 +86,33 @@ func TestCarryIgnoresTheCallersGitConfig(t *testing.T) {
 	}
 }
 
+// A global attributes file at git's default location, $XDG_CONFIG_HOME/git/attributes, which git
+// reads with no configuration at all, does not change the carry's merge: it names the built-in
+// binary merge driver for every path, under which plain git merge-tree conflicts on a file both
+// sides edited, and the carry still merges both edits.
+func TestCarryIgnoresTheCallersGlobalAttributes(t *testing.T) {
+	testrepo.Isolate(t)
+	dir := testrepo.Init(t, map[string]string{"f.txt": "a\nb\nc\nd\ne\n"})
+	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+	testrepo.Commit(t, dir, map[string]string{"f.txt": "A\nb\nc\nd\ne\n"}, nil, "main edits line 1")
+	testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", base)
+	testrepo.Commit(t, dir, map[string]string{"f.txt": "a\nb\nc\nd\nE\n"}, nil, "the branch edits line 5")
+	home := t.TempDir()
+	testrepo.Write(t, home, map[string]string{".config/git/attributes": "* merge=binary\n"})
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	if out, err := testrepo.Try(dir, "git", "merge-tree", "--write-tree", "branch", "main"); err == nil {
+		t.Fatalf("plain git merge-tree merged clean under the default-location attributes file, so it changes nothing here:\n%s", out)
+	}
+	o := runCarry(t, carry.Options{Dir: dir, Target: "main"})
+	if o.err != nil || o.code != 0 {
+		t.Fatalf("the carry under a default-location global attributes file did not carry clean:\n%s", o)
+	}
+	if content := testrepo.Show(t, dir, "HEAD", "f.txt"); content != "A\nb\nc\nd\nE" {
+		t.Fatalf("f.txt is %q, want both edits", content)
+	}
+}
+
 // checkCarried holds the tree of rev, in the store dir reads, to the rename carried: nothing left
 // under the old directory, the branch's edit and new file at the new one, every import on the new
 // path, the existing caller keeping both its imports, and the doc rewritten.
