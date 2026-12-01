@@ -711,18 +711,17 @@ func TestMigrateRecordsTheVersionUnderTheValuesResetGives(t *testing.T) {
 }
 
 // openIsolatedStoreWithPool opens a database of its own and a pool to it, built as the shared pool
-// is (scanTimestampsInUTC on each connection), so a test can hold every connection the pool can
-// give and read each one. configure is given the pool's config before it opens, for the size a
-// test needs (MaxConns) or a tracer of its own.
+// is (PoolConfig), so a test can hold every connection the pool can give and read each one.
+// configure is given the pool's config before it opens, for the size a test needs (MaxConns) or a
+// tracer of its own.
 func openIsolatedStoreWithPool(t *testing.T, configure func(*pgxpool.Config)) *Store {
 	t.Helper()
 	ctx := context.Background()
 	adminURL := adminDatabaseURL(t)
-	config, err := pgxpool.ParseConfig(testdb.DatabaseOn(t, adminURL.String(), "", "dispatch_test"))
+	config, err := PoolConfig(testdb.DatabaseOn(t, adminURL.String(), "", "dispatch_test"))
 	if err != nil {
 		t.Fatalf("parse the isolated database's URL: %v", err)
 	}
-	config.AfterConnect = scanTimestampsInUTC
 	configure(config)
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
@@ -748,7 +747,7 @@ const appliedCheck = `select name, checksum, applied_checksum from "schema_migra
 // connectForTest opens one connection of its own to store's database, closed when t ends.
 func connectForTest(t *testing.T, ctx context.Context, store *Store) *pgx.Conn {
 	t.Helper()
-	conn, err := pgx.Connect(ctx, store.Pool.Config().ConnString())
+	conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatalf("connect to the test database: %v", err)
 	}
@@ -892,7 +891,6 @@ func TestMigrateClearsThePgxStatementCacheItReset(t *testing.T) {
 // retry, and the third row fails on the first attempt's timeout.
 func TestMigratePrepareVersionTableBoundsItsAlterLock(t *testing.T) {
 	attempts := time.Duration(pgmigrate.LockTimeoutAttempts)
-	bound := attempts*pgmigrate.LockTimeout + (attempts-1)*pgmigrate.LockTimeoutRetryPause
 	for name, tc := range map[string]struct {
 		versionType string
 		set         []pgmigrate.Migration
@@ -925,7 +923,7 @@ func TestMigratePrepareVersionTableBoundsItsAlterLock(t *testing.T) {
 			}
 			t.Cleanup(func() { <-released })
 
-			ctx, cancel := context.WithTimeout(setup, bound+10*time.Second)
+			ctx, cancel := context.WithTimeout(setup, runnerGivesUpAfter+10*time.Second)
 			defer cancel()
 			started := time.Now()
 			_, err := store.prepareVersionTable(ctx, tc.set)
@@ -946,8 +944,8 @@ func TestMigratePrepareVersionTableBoundsItsAlterLock(t *testing.T) {
 			if pgmigrate.IsRefusal(err) {
 				t.Errorf("prepareVersionTable = %v; a lock timeout reads as a refusal of the recorded rows", err)
 			}
-			if elapsed < attempts*pgmigrate.LockTimeout || elapsed > bound+5*time.Second {
-				t.Errorf("prepareVersionTable returned after %v; want about %v, every attempt's LockTimeout and the pauses between", elapsed, bound)
+			if elapsed < attempts*pgmigrate.LockTimeout || elapsed > runnerGivesUpAfter+5*time.Second {
+				t.Errorf("prepareVersionTable returned after %v; want about %v, every attempt's LockTimeout and the pauses between", elapsed, runnerGivesUpAfter)
 			}
 		})
 	}
