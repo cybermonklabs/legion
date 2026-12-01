@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"maps"
 	"math"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -19,7 +21,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -61,16 +65,6 @@ func searchItemsCommit(t *testing.T, database *store.Store, what string, stateme
 	}); err != nil {
 		t.Fatalf("%s: %v", what, err)
 	}
-}
-
-// newSearchItemsID is a new uuid, as text, for an item whose id a test names before it writes it.
-func newSearchItemsID(t *testing.T, database *store.Store) string {
-	t.Helper()
-	var id string
-	if err := database.Pool.QueryRow(context.Background(), `select gen_random_uuid()::text`).Scan(&id); err != nil {
-		t.Fatalf("draw an item id: %v", err)
-	}
-	return id
 }
 
 // seedSearchItemsParent stores the project every item below belongs to and SRCH-1, the issue the
@@ -149,51 +143,16 @@ type searchItemState struct {
 	nodeKind, nodeID, name, text, search string
 }
 
-// expectedSearchItemsQuery is the row of every searchable item as the design gives its columns,
-// read from the live tables and written apart from the store's own read (store.searchItemSources),
-// so the two do not share a mistake: an issue's spec by its own join of the primary document's
-// latest version, a document's latest version with markdown by a lateral over artifact_versions
-// rather than through document_search. The two name parts come after node_id.
-const expectedSearchItemsQuery = `
-	select 'issue' as kind, i.key as id, 'issue' as node_kind, i.key as node_id, i.key as first, i.title as second,
-	       search_text(i.key) || ' ' || search_text(i.title) || E'\n' || search_document_text(coalesce((
-	         select v.markdown
-	           from artifacts a join artifact_versions v on v.artifact_id = a.id
-	          where a.issue_key = i.key and a.is_primary
-	          order by v.number desc limit 1), '')) as text,
-	       coalesce(i.search, ''::tsvector)::text as search
-	  from issues i
-	union all
-	select 'document', a.id::text, 'artifact', a.ref_key, a.name, a.slug,
-	       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || search_document_text(latest.markdown),
-	       search_vector(search_text(a.name) || ' ' || search_text(a.slug), search_document_text(latest.markdown))::text
-	  from artifacts a
-	  cross join lateral (
-	    select v.markdown from artifact_versions v
-	     where v.artifact_id = a.id and v.markdown is not null
-	     order by v.number desc limit 1) latest
-	 where a.kind = 'doc' and a.project_key is not null
-	union all
-	select 'comment', c.id::text, 'comment', c.id::text, '', '', search_text(c.body), coalesce(c.search, ''::tsvector)::text
-	  from comments c
-	union all
-	select 'ask', k.id::text, 'ask', k.id::text, '', '',
-	       search_text(k.question || ' ' || ask_search_suffix(k.options, k.answer)), coalesce(k.search, ''::tsvector)::text
-	  from asks k
-	union all
-	select 'message', m.id::text, 'message', m.id::text, '', '', search_text(m.body), coalesce(m.search, ''::tsvector)::text
-	  from messages m
-	 where m.issue_key is not null`
-
 // searchItemKey is an item as search_items keys it.
 type searchItemKey struct{ kind, id string }
 
 // expectedSearchItems is the row every searchable item should have, by its key, its name made as
-// the design makes it.
+// the design makes it: read from the live tables apart from the store's own read
+// (searchtest.ExpectedItemsQuery).
 func expectedSearchItems(t *testing.T, database *store.Store, where string, args ...any) map[searchItemKey]searchItemState {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
-		`select kind, id, node_kind, node_id, first, second, text, search from (`+expectedSearchItemsQuery+`) e `+where, args...)
+		`select kind, id, node_kind, node_id, first, second, text, search from (`+searchtest.ExpectedItemsQuery+`) e `+where, args...)
 	if err != nil {
 		t.Fatalf("read the items the design expects: %v", err)
 	}
@@ -244,24 +203,22 @@ func storedSearchItems(t *testing.T, database *store.Store, where string, args .
 	return stored
 }
 
-// awaitSearchItem waits, reading every 10 ms for at most 10 s, until the table's row of the item,
-// or its having none, is what the live tables give it, and answers that row.
+// awaitSearchItem waits until the table's row of the item, or its having none, is what the live
+// tables give it, and answers that row.
 func awaitSearchItem(t *testing.T, database *store.Store, key searchItemKey) (searchItemState, bool) {
 	t.Helper()
 	const where = `where kind = $1 and id = $2`
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		want, wanted := expectedSearchItems(t, database, where, key.kind, key.id)[key]
-		got, held := storedSearchItems(t, database, where, key.kind, key.id)[key]
-		if wanted == held && got == want {
-			return got, held
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s %s: after 10 s search_items holds %v (a row: %v), and the live tables give %v (a row: %v)",
-				key.kind, key.id, got, held, want, wanted)
-		}
-		time.Sleep(10 * time.Millisecond)
+	type reading struct {
+		stored, live searchItemState
+		held, wanted bool
 	}
+	read := testwait.Until(t, fmt.Sprintf("search_items' row of %s %s, or its having none, to be what the live tables give it", key.kind, key.id),
+		func() (reading, bool) {
+			live, wanted := expectedSearchItems(t, database, where, key.kind, key.id)[key]
+			stored, held := storedSearchItems(t, database, where, key.kind, key.id)[key]
+			return reading{stored: stored, live: live, held: held, wanted: wanted}, wanted == held && stored == live
+		})
+	return read.stored, read.held
 }
 
 // searchItemVisibleTo answers whether a read that joins the item's row to the node it names, as
@@ -359,7 +316,7 @@ func startSearchItemsWorker(t *testing.T, database *store.Store) {
 // visibility write leaves a queue row for its item, and the visibility write leaves none. Then,
 // with the real worker loop running, each insert, change and deletion reaches the table as the
 // design gives the row, read from the live tables apart from the store's own read
-// (expectedSearchItemsQuery). After the change of who may see an item its row is as it was, it
+// (searchtest.ExpectedItemsQuery). After the change of who may see an item its row is as it was, it
 // names the item's node, and a read that joins it to that node through refs.VisibleEnd answers it
 // to its author alone.
 //
@@ -380,11 +337,11 @@ func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 	startSearchItemsWorker(t, database)
 
 	issue := searchItemKey{"issue", "SRCH-2"}
-	spec := newSearchItemsID(t, database)
-	document := searchItemKey{"document", newSearchItemsID(t, database)}
-	comment := searchItemKey{"comment", newSearchItemsID(t, database)}
-	ask := searchItemKey{"ask", newSearchItemsID(t, database)}
-	message := searchItemKey{"message", newSearchItemsID(t, database)}
+	spec := uuid.NewString()
+	document := searchItemKey{"document", uuid.NewString()}
+	comment := searchItemKey{"comment", uuid.NewString()}
+	ask := searchItemKey{"ask", uuid.NewString()}
+	message := searchItemKey{"message", uuid.NewString()}
 	statements := func(statements ...searchItemsStatement) func(context.Context, pgx.Tx) error {
 		return func(ctx context.Context, tx pgx.Tx) error { return searchItemsRun(ctx, tx, statements) }
 	}
@@ -491,8 +448,11 @@ func followVisibilityOffTheTable(t *testing.T, database *store.Store, key search
 	}); queued != 0 {
 		t.Errorf("reserving %s %s's node for its author queued %d rows; a change of who may see an item writes nothing to the table", key.kind, key.id, queued)
 	}
-	// Two ticks of the worker, so a row the write had queued would have been written again.
-	time.Sleep(2 * searchItemsWorkerInterval)
+	// One batch of the worker's own: it takes the lock every batch takes, so it returns only once
+	// any batch in flight has committed, and it would take and write a row the write had queued.
+	if _, err := database.DrainSearchItemsQueue(context.Background()); err != nil {
+		t.Fatalf("drain the search items queue after reserving %s %s's node: %v", key.kind, key.id, err)
+	}
 	after, held := storedSearchItems(t, database, `where kind = $1 and id = $2`, key.kind, key.id)[key]
 	if !held || after != before {
 		t.Errorf("%s %s's row after its node was reserved is %v (a row: %v), want it as it was: %v", key.kind, key.id, after, held, before)
@@ -516,8 +476,7 @@ type searchItemsLatencyItem struct {
 }
 
 // searchItemsLatencyItems is n items, the five kinds in turn.
-func searchItemsLatencyItems(t *testing.T, database *store.Store, n int) []searchItemsLatencyItem {
-	t.Helper()
+func searchItemsLatencyItems(n int) []searchItemsLatencyItem {
 	items := make([]searchItemsLatencyItem, 0, n)
 	for i := range n {
 		item := searchItemsLatencyItem{inserted: fmt.Sprintf("inserted%03d", i), changed: fmt.Sprintf("changed%03d", i)}
@@ -529,23 +488,23 @@ func searchItemsLatencyItems(t *testing.T, database *store.Store, n int) []searc
 			item.change = []searchItemsStatement{searchItemsSQL(`update issues set title = $2 where key = $1`, item.key.id, "Issue "+item.changed)}
 			item.deletion = []searchItemsStatement{searchItemsSQL(`delete from issues where key = $1`, item.key.id)}
 		case 1:
-			item.key = searchItemKey{"document", newSearchItemsID(t, database)}
+			item.key = searchItemKey{"document", uuid.NewString()}
 			slug := fmt.Sprintf("latency-%03d", i)
 			item.insert = insertSearchDocument(item.key.id, "", slug, slug+".md", "Notes, "+item.inserted+".")
 			item.change = []searchItemsStatement{insertSearchVersion(item.key.id, 2, "Notes, "+item.changed+".")}
 			item.deletion = deleteSearchDocument(item.key.id)
 		case 2:
-			item.key = searchItemKey{"comment", newSearchItemsID(t, database)}
+			item.key = searchItemKey{"comment", uuid.NewString()}
 			item.insert = []searchItemsStatement{insertSearchComment(item.key.id, "A comment, "+item.inserted+".")}
 			item.change = []searchItemsStatement{searchItemsSQL(`update comments set body = $2, edited_at = now() where id = $1`, item.key.id, "A comment, "+item.changed+".")}
 			item.deletion = []searchItemsStatement{searchItemsSQL(`delete from comments where id = $1`, item.key.id)}
 		case 3:
-			item.key = searchItemKey{"ask", newSearchItemsID(t, database)}
+			item.key = searchItemKey{"ask", uuid.NewString()}
 			item.insert = []searchItemsStatement{insertSearchAsk(item.key.id, "An ask, "+item.inserted+"?")}
 			item.change = []searchItemsStatement{settleSearchAsk(item.key.id, "An answer, "+item.changed+".")}
 			item.deletion = []searchItemsStatement{searchItemsSQL(`delete from asks where id = $1`, item.key.id)}
 		case 4:
-			item.key = searchItemKey{"message", newSearchItemsID(t, database)}
+			item.key = searchItemKey{"message", uuid.NewString()}
 			item.insert = []searchItemsStatement{insertSearchMessage(item.key.id, "A message, "+item.inserted+".")}
 			item.change = []searchItemsStatement{searchItemsSQL(`update messages set body = $2, edited_at = now() where id = $1`, item.key.id, "A message, "+item.changed+".")}
 			item.deletion = []searchItemsStatement{searchItemsSQL(`delete from messages where id = $1`, item.key.id)}
@@ -558,12 +517,15 @@ func searchItemsLatencyItems(t *testing.T, database *store.Store, n int) []searc
 // followWritesWithinTheLatency makes the latency run: every item's insert, then every item's
 // change, then every item's deletion, one write after another with a read of the table every
 // 10 ms between them, so a write of an item comes only once the table shows its write before.
-// Each write is timed from its commit to the first read that shows it, and one the table has not
-// shown after 10 s fails the test.
+// Each write is timed from its commit to the first read that shows it. The reads are the
+// measurement, so they keep their own pace, and the loop has no bound of its own: a write the
+// table has not shown once the moment every testwait wait gives up has passed (testwait.GiveUpAt)
+// fails the test, and a write that is only slow is timed as it is.
 func followWritesWithinTheLatency(t *testing.T, database *store.Store) {
 	t.Helper()
-	const items, poll, giveUp = 70, 10 * time.Millisecond, 10 * time.Second
-	run := searchItemsLatencyItems(t, database, items)
+	const items, poll = 70, 10 * time.Millisecond
+	giveUpAt, bounded := testwait.GiveUpAt(t)
+	run := searchItemsLatencyItems(items)
 	ids := make([]string, 0, len(run))
 	for _, item := range run {
 		ids = append(ids, item.key.id)
@@ -606,8 +568,9 @@ func followWritesWithinTheLatency(t *testing.T, database *store.Store) {
 				switch {
 				case stage.shows(write.item, state, held):
 					latencies = append(latencies, read.Sub(write.committed))
-				case read.Sub(write.committed) > giveUp:
-					t.Fatalf("the %s of %s %s is not in search_items %v after its commit", stage.name, write.item.key.kind, write.item.key.id, giveUp)
+				case bounded && read.After(giveUpAt):
+					t.Fatalf("the %s of %s %s is not in search_items %v after its commit, and the test binary's deadline is near",
+						stage.name, write.item.key.kind, write.item.key.id, read.Sub(write.committed).Round(time.Millisecond))
 				default:
 					kept = append(kept, write)
 				}
@@ -654,15 +617,15 @@ func TestSearchTableFillHoldsItsLease(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedSearchItemsParent(t, database)
-	spec := newSearchItemsID(t, database)
+	spec := uuid.NewString()
 	searchItemsCommit(t, database, "seed an issue with its spec", append([]searchItemsStatement{insertSearchIssue("SRCH-2", 2, "A leased fill")},
 		insertSearchDocument(spec, "SRCH-2", "spec", "spec.md", "The spec of the fill.")...))
 	searchItemsCommit(t, database, "seed a project document",
-		insertSearchDocument(newSearchItemsID(t, database), "", "notes-md", "notes.md", "Notes to fill."))
+		insertSearchDocument(uuid.NewString(), "", "notes-md", "notes.md", "Notes to fill."))
 	searchItemsCommit(t, database, "seed a comment, an ask and a message", []searchItemsStatement{
-		insertSearchComment(newSearchItemsID(t, database), "A comment to fill."),
-		insertSearchAsk(newSearchItemsID(t, database), "An ask to fill?"),
-		insertSearchMessage(newSearchItemsID(t, database), "A message to fill."),
+		insertSearchComment(uuid.NewString(), "A comment to fill."),
+		insertSearchAsk(uuid.NewString(), "An ask to fill?"),
+		insertSearchMessage(uuid.NewString(), "A message to fill."),
 	})
 	// The items were stored before the triggers, as far as the fill can tell: no worker runs here,
 	// the queue the triggers filled is emptied, and the record says no batch has moved.
@@ -757,5 +720,83 @@ func TestSearchTableFillHoldsItsLease(t *testing.T) {
 	}
 	if !done {
 		t.Error("the fill that took the lease did not record itself done, so every process would keep trying for the lease")
+	}
+}
+
+// The fill's loop stops on the one row that says the fill is over (store.SearchItemsFillDone),
+// and a database without that row answers neither the pass nor the loop's own check: nothing in
+// this release deletes it - 20261201082431 creates the table and inserts the row - so such a
+// database was repaired by hand or restored from a dump taken before that migration, and the loop
+// says so once and stops, as the embeddings fill's does
+// (TestTheEmbeddingProjectKeyFillStopsWhenItsProgressRowIsGone).
+//
+// Negative control: a loop that does not read store.ErrSearchItemsFillGone as the record gone
+// (RunSearchItemsFill's gone set to nil) tries again every interval and writes a second error
+// line; seen failing so.
+func TestSearchTableFillStopsWhenItsRecordRowIsGone(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault) and writes the package variable
+	// searchItemsFillRetry (searchItemsFillStopsWhenItsRecordIsGone, searchItemsFillRetryEvery).
+	searchItemsFillStopsWhenItsRecordIsGone(t, "delete from search_items_fill")
+}
+
+// The same stop for the same reason, the table gone rather than the row in it: Postgres answers
+// the whole statement 42P01 there where it answers no row here, and the store names both with one
+// sentinel (store.ErrSearchItemsFillGone).
+//
+// Negative control: as the row's above; seen failing so.
+func TestSearchTableFillStopsWhenItsRecordTableIsGone(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault) and writes the package variable
+	// searchItemsFillRetry (searchItemsFillStopsWhenItsRecordIsGone, searchItemsFillRetryEvery).
+	searchItemsFillStopsWhenItsRecordIsGone(t, "drop table search_items_fill")
+}
+
+// searchItemsFillStopsWhenItsRecordIsGone runs the fill's loop on a database the statement gone
+// has taken the fill's record from, and holds it to the two properties above: it returns, and it
+// writes one error line.
+func searchItemsFillStopsWhenItsRecordIsGone(t *testing.T, gone string) {
+	t.Helper()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, gone); err != nil {
+		t.Fatalf("take the fill's record away with %q: %v", gone, err)
+	}
+	searchItemsFillRetryEvery(t, 50*time.Millisecond)
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+
+	// Cancelled when the test ends, so a loop that did not stop stops with it rather than logging
+	// on against a closed pool for the rest of the package's run.
+	fillCtx, stopFill := context.WithCancel(ctx)
+	defer stopFill()
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		RunSearchItemsFill(fillCtx, database, sweepLeases(t, database))
+	}()
+	// The loop returns, or tries again: a loop that had not stopped writes an error line at each
+	// try, so a second line is the fact that it went on.
+	errorLines := func() []string {
+		var failures []string
+		for _, record := range records.Records() {
+			if record.Level >= slog.LevelError {
+				failures = append(failures, record.Message)
+			}
+		}
+		return failures
+	}
+	stopped := testwait.Until(t, fmt.Sprintf("the fill to return after %q, or to write a second error line as it tries again (whether it returned)", gone), func() (bool, bool) {
+		select {
+		case <-returned:
+			return true, true
+		default:
+			return false, len(errorLines()) > 1
+		}
+	})
+	if !stopped {
+		t.Fatalf("the fill wrote the error lines %v after %q and had not returned, so it takes the lease every interval for the life of the process", errorLines(), gone)
+	}
+	// The loop has returned, so the lines it wrote are every line it will write.
+	if failures := errorLines(); len(failures) != 1 {
+		t.Errorf("the fill logged %d errors after %q, want the one line that says so: %v", len(failures), gone, failures)
 	}
 }

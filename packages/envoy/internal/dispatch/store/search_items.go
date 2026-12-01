@@ -5,12 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // search_items (migration 20261201082431) holds one row for every item today's five keyword
@@ -117,6 +117,15 @@ type searchItemSource struct {
 	// nameParts makes the name from the two parts the statement answers; nil is the empty name
 	// of a comment, an ask and a message.
 	nameParts func(first, second string) string
+
+	// byIDsQuery reads the items of the kind whose key is one of $1, for the worker. firstQuery
+	// reads the first $1 items of the kind in key order, and afterQuery the $2 items after $1, for
+	// the fill. They are two statements rather than one whose predicate tests whether the cursor
+	// is empty or the key is past it, so that each one's plan is a range of the primary key's
+	// index: an `or` the planner cannot resolve at plan time is no index condition, and a generic
+	// plan of that statement would read the kind from its first key in every batch. All three are
+	// built once, from the parts above, as searchItemSources is (withSearchItemStatements).
+	byIDsQuery, firstQuery, afterQuery string
 }
 
 // searchItemSources are the five kinds in the order the fill walks them. Each one's from and
@@ -126,7 +135,7 @@ type searchItemSource struct {
 // search_vector of its name and slug before the markdown document_search holds the vector of,
 // so the name and the slug match too. A strict function is never handed a null: a null spec is
 // the empty spec, a null markdown the empty markdown, and a null vector the empty vector.
-var searchItemSources = []searchItemSource{
+var searchItemSources = withSearchItemStatements([]searchItemSource{
 	{
 		kind: "issue",
 		selected: `
@@ -141,17 +150,22 @@ var searchItemSources = []searchItemSource{
 	},
 	{
 		kind: "document",
+		// t computes the name and slug's text and the markdown's once, for both the text and the
+		// vector; `offset 0` keeps the planner from folding the subquery into the select list,
+		// which would make each function twice again.
 		selected: `
 		select 'document', a.id::text, a.project_key, a.issue_key, a.created_by::text, d.created_at, 'artifact', a.ref_key,
 		       a.name, a.slug,
-		       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' ||
-		         search_document_text(coalesce(v.markdown, '')),
-		       search_vector(search_text(a.name) || ' ' || search_text(a.slug),
-		         search_document_text(coalesce(v.markdown, '')))::text
+		       t.head || E'\n' || t.body,
+		       search_vector(t.head, t.body)::text
 		  from artifacts a
 		  join projects p on p.key = a.project_key
 		  join document_search d on d.artifact_id = a.id
-		  join artifact_versions v on v.artifact_id = a.id and v.number = d.number`,
+		  join artifact_versions v on v.artifact_id = a.id and v.number = d.number
+		  cross join lateral (
+		    select search_text(a.name) || ' ' || search_text(a.slug) as head,
+		           search_document_text(coalesce(v.markdown, '')) as body
+		    offset 0) t`,
 		filter: `a.kind = 'doc'`,
 		key:    "a.id", keyType: "uuid",
 		nameParts: SearchNameOfDocument,
@@ -194,7 +208,7 @@ var searchItemSources = []searchItemSource{
 		  join issues i on i.key = m.issue_key`,
 		key: "m.id", keyType: "uuid",
 	},
-}
+})
 
 // where joins the kind's own filter to predicate.
 func (source searchItemSource) where(predicate string) string {
@@ -204,33 +218,27 @@ func (source searchItemSource) where(predicate string) string {
 	return source.filter + " and " + predicate
 }
 
-// byIDsQuery reads the items of the kind whose key is one of $1, for the worker.
-func (source searchItemSource) byIDsQuery() string {
-	return source.selected + `
+// withSearchItemStatements sets each source's three statements from its parts and answers the
+// sources.
+func withSearchItemStatements(sources []searchItemSource) []searchItemSource {
+	for at := range sources {
+		source := &sources[at]
+		source.byIDsQuery = source.selected + `
 		 where ` + source.where(source.key+` = any($1::`+source.keyType+`[])`)
-}
-
-// firstQuery reads the first $1 items of the kind in key order, and afterQuery the $2 items
-// after $1, for the fill. They are two statements rather than one whose predicate tests whether
-// the cursor is empty or the key is past it, so that each one's plan is a range of the primary
-// key's index: an `or` the planner cannot resolve at plan time is no index condition, and a
-// generic plan of that statement would read the kind from its first key in every batch.
-func (source searchItemSource) firstQuery() string {
-	query := source.selected
-	if source.filter != "" {
-		query += `
+		first := source.selected
+		if source.filter != "" {
+			first += `
 		 where ` + source.filter
-	}
-	return query + `
+		}
+		source.firstQuery = first + `
 		 order by ` + source.key + `
 		 limit $1`
-}
-
-func (source searchItemSource) afterQuery() string {
-	return source.selected + `
+		source.afterQuery = source.selected + `
 		 where ` + source.where(source.key+` > $1::`+source.keyType) + `
 		 order by ` + source.key + `
 		 limit $2`
+	}
+	return sources
 }
 
 // searchItemSourceOf is the source of kind and its place in searchItemSources; the empty kind,
@@ -239,12 +247,11 @@ func searchItemSourceOf(kind string) (searchItemSource, int, error) {
 	if kind == "" {
 		return searchItemSources[0], 0, nil
 	}
-	for at, source := range searchItemSources {
-		if source.kind == kind {
-			return source, at, nil
-		}
+	at := slices.IndexFunc(searchItemSources, func(source searchItemSource) bool { return source.kind == kind })
+	if at < 0 {
+		return searchItemSource{}, 0, fmt.Errorf("the search items fill's cursor names kind %q, which no source reads", kind)
 	}
-	return searchItemSource{}, 0, fmt.Errorf("the search items fill's cursor names kind %q, which no source reads", kind)
+	return searchItemSources[at], at, nil
 }
 
 // searchItem is one row of search_items as a source read it.
@@ -299,13 +306,11 @@ const upsertSearchItemsQuery = `
 	   set project_key = excluded.project_key, issue_key = excluded.issue_key, author = excluded.author,
 	       written_at = excluded.written_at, node_kind = excluded.node_kind, node_id = excluded.node_id,
 	       name = excluded.name, text = excluded.text, search = excluded.search
-	 where (search_items.kind, search_items.id, search_items.project_key, search_items.issue_key, search_items.author,
-	        search_items.written_at, search_items.node_kind, search_items.node_id, search_items.name, search_items.text,
-	        search_items.search)
+	 where (search_items.project_key, search_items.issue_key, search_items.author, search_items.written_at,
+	        search_items.node_kind, search_items.node_id, search_items.name, search_items.text, search_items.search)
 	       is distinct from
-	       (excluded.kind, excluded.id, excluded.project_key, excluded.issue_key, excluded.author,
-	        excluded.written_at, excluded.node_kind, excluded.node_id, excluded.name, excluded.text,
-	        excluded.search)`
+	       (excluded.project_key, excluded.issue_key, excluded.author, excluded.written_at,
+	        excluded.node_kind, excluded.node_id, excluded.name, excluded.text, excluded.search)`
 
 // upsertSearchItems writes items and answers how many rows it inserted or changed.
 func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int64, error) {
@@ -354,8 +359,8 @@ func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int6
 // batch's read queues its own row (20261201082432), which a later worker batch takes and reads
 // again, so the newest state of every item is the last one written.
 //
-// A person's write never takes this lock: the trigger in its transaction writes one queue row
-// and waits on nothing of the table's (INFRA-7142's RT2).
+// A person's write never takes this lock: the trigger in its transaction writes at most one queue
+// row and waits on nothing of the table's (INFRA-7142's RT2).
 const lockSearchItemsQuery = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
 
 // SearchItemsQueueBatch is how many queue rows one batch of DrainSearchItemsQueue takes.
@@ -414,7 +419,6 @@ func (s *Store) DrainSearchItemsQueue(ctx context.Context) (int, error) {
 	}
 	claimed := map[string][]string{}
 	seen := map[searchItemKey]bool{}
-	var keys []searchItemKey
 	taken := 0
 	for rows.Next() {
 		var key searchItemKey
@@ -427,7 +431,6 @@ func (s *Store) DrainSearchItemsQueue(ctx context.Context) (int, error) {
 			continue
 		}
 		seen[key] = true
-		keys = append(keys, key)
 		claimed[key.kind] = append(claimed[key.kind], key.id)
 	}
 	rows.Close()
@@ -443,22 +446,20 @@ func (s *Store) DrainSearchItemsQueue(ctx context.Context) (int, error) {
 		if len(ids) == 0 {
 			continue
 		}
-		read, err := readSearchItems(ctx, tx, source, source.byIDsQuery(), ids)
+		read, err := readSearchItems(ctx, tx, source, source.byIDsQuery, ids)
 		if err != nil {
 			return 0, err
 		}
 		items = append(items, read...)
 	}
-	present := make(map[searchItemKey]bool, len(items))
 	for _, item := range items {
-		present[searchItemKey{item.kind, item.id}] = true
+		delete(seen, searchItemKey{item.kind, item.id})
 	}
+	// What is left of seen is the claimed items no source read.
 	var goneKinds, goneIDs []string
-	for _, key := range keys {
-		if !present[key] {
-			goneKinds = append(goneKinds, key.kind)
-			goneIDs = append(goneIDs, key.id)
-		}
+	for key := range seen {
+		goneKinds = append(goneKinds, key.kind)
+		goneIDs = append(goneIDs, key.id)
 	}
 	if _, err := upsertSearchItems(ctx, tx, items); err != nil {
 		return 0, err
@@ -483,17 +484,6 @@ func (s *Store) DrainSearchItemsQueue(ctx context.Context) (int, error) {
 // dump taken before 20261201082431, and waiting brings neither back.
 var ErrSearchItemsFillGone = errors.New("the search items fill has no progress row to read")
 
-// searchItemsFillGone wraps err in ErrSearchItemsFillGone where it is one of the two absences
-// (42P01, undefined_table; pgx.ErrNoRows, the table with no row), and hands back every other
-// error as it stands.
-func searchItemsFillGone(err error) error {
-	var pgErr *pgconn.PgError
-	if errors.Is(err, pgx.ErrNoRows) || (errors.As(err, &pgErr) && pgErr.Code == "42P01") {
-		return fmt.Errorf("%w: %w", ErrSearchItemsFillGone, err)
-	}
-	return err
-}
-
 // SearchItemsFillBatch is how many items one transaction of FillSearchItems reads and writes.
 //
 // What a batch costs a person is nothing: it reads the live tables and takes no lock of theirs,
@@ -514,9 +504,8 @@ var searchItemsFillBatchSize = SearchItemsFillBatch
 
 // searchItemsFillProgressEvery is how often a running fill says where it has got to: often
 // enough that a reader of a rolling deploy's log sees the rows climbing, and far short of a line
-// for every batch. It is a variable only so a test can see a progress line without writing half
-// a minute of rows, as embeddingProjectKeyProgressEvery is.
-var searchItemsFillProgressEvery = 30 * time.Second
+// for every batch.
+const searchItemsFillProgressEvery = 30 * time.Second
 
 // The lines a fill writes, distinct sentences so that a reader of a stopped deployment's log
 // tells a fill still running from one that finished.
@@ -533,7 +522,7 @@ const (
 func (s *Store) SearchItemsFillDone(ctx context.Context) (bool, error) {
 	var done bool
 	if err := s.Pool.QueryRow(ctx, "select done from search_items_fill").Scan(&done); err != nil {
-		return false, fmt.Errorf("read whether the search items fill is finished: %w", searchItemsFillGone(err))
+		return false, fmt.Errorf("read whether the search items fill is finished: %w", progressRowGone(ErrSearchItemsFillGone, err))
 	}
 	return done, nil
 }
@@ -557,7 +546,7 @@ func (s *Store) FillSearchItems(ctx context.Context) (int64, error) {
 	var done bool
 	if err := s.Pool.QueryRow(ctx, "select kind, id, done from search_items_fill").
 		Scan(&fromKind, &fromID, &done); err != nil {
-		return 0, fmt.Errorf("read the search items fill's progress: %w", searchItemsFillGone(err))
+		return 0, fmt.Errorf("read the search items fill's progress: %w", progressRowGone(ErrSearchItemsFillGone, err))
 	}
 	if done {
 		slog.Info(searchItemsFillNothingLine)
@@ -616,7 +605,7 @@ func (s *Store) fillSearchItemsBatch(ctx context.Context) (int64, bool, error) {
 	var kind, id string
 	var done bool
 	if err := tx.QueryRow(ctx, fillSearchItemsCursorQuery).Scan(&kind, &id, &done); err != nil {
-		return 0, false, fmt.Errorf("take the search items fill's cursor: %w", searchItemsFillGone(err))
+		return 0, false, fmt.Errorf("take the search items fill's cursor: %w", progressRowGone(ErrSearchItemsFillGone, err))
 	}
 	if done {
 		return 0, true, nil
@@ -628,9 +617,9 @@ func (s *Store) fillSearchItemsBatch(ctx context.Context) (int64, bool, error) {
 	limit := searchItemsFillBatchSize
 	var items []searchItem
 	if id == "" {
-		items, err = readSearchItems(ctx, tx, source, source.firstQuery(), limit)
+		items, err = readSearchItems(ctx, tx, source, source.firstQuery, limit)
 	} else {
-		items, err = readSearchItems(ctx, tx, source, source.afterQuery(), id, limit)
+		items, err = readSearchItems(ctx, tx, source, source.afterQuery, id, limit)
 	}
 	if err != nil {
 		return 0, false, err

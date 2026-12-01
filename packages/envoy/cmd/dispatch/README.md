@@ -2159,7 +2159,7 @@ The pass records each try in the database (`doc_settlements_pending.tried_at`), 
 
 **The search table's worker and fill** (`api.RunSearchItemsWorker`, `api.RunSearchItemsFill`, Search below) keep `search_items`, and neither has one of the three shapes above.
 The worker runs in every process with no lease: every second it drains `search_items_queue`, at once again while a batch of 500 queue rows (`store.SearchItemsQueueBatch`) comes back full.
-It polls because nothing notifies: inside a person's transaction a trigger writes one queue row and nothing else.
+It polls because nothing notifies: inside a person's transaction a trigger writes at most one queue row and nothing else.
 Each batch is one transaction that first takes one advisory lock, `pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`, and only then reads the live tables, so two processes' workers and the fill write the table one batch at a time, and no row read earlier lands over a row read later.
 A batch that fails is logged at ERROR and its queue rows wait for the next tick, since they go only with the batch's commit.
 The fill is leased as the embeddings `project_key` fill is (Running more than one process, above): one pass in the background, started at boot, that one process of a roll makes under the lease `search-items-fill` while the other tries for the lease again every five minutes until the record reads done.
@@ -4951,7 +4951,7 @@ The relation's `deleted_at` is the post's own delete mark on every version of a 
 A row holds the item's kind and id, its project, its issue, its author, its own written time, the node `refs.VisibleEnd` reads for the item (a document's by its `ref_key`), its name, its text and that text's vector, made by the functions that make the kind's `search` column, so a row's vector is the item's own for an issue, a comment, an ask and a message.
 The name is an issue's key and title, and a document's name and slug, in `store.SearchNameWords`' words: lower case, with each `-`, `_` and `.` read as a space and a document's extension left out, so `infra-controller.md` and `Infra_Controller` are the one name `infra controller`.
 It holds no issue status, no `updated_at` and nothing of who may see an item, so a change of either writes nothing to it.
-No person's write writes it: the triggers of migration `20261201082432` write one row of `search_items_queue` inside the write, and the worker writes the item's row from the live tables within a second or two (Background loops, above).
+No person's write writes it: the triggers of migration `20261201082432` write at most one row of `search_items_queue` inside the write (none for a message on no issue, which no arm searches), and the worker writes the item's row from the live tables within a second or two (Background loops, above).
 The fill writes the rows of the items stored before those triggers, once, and records itself done in `search_items_fill`; a database with no searchable item at `20261201082431` reads done from the migration.
 No route reads the table in this release: INFRA-5537 builds its indexes on the filled table and moves the keyword arms onto it.
 

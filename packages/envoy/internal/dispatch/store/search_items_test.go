@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
@@ -206,6 +207,13 @@ var searchItemColumns = [11]string{
 	"kind", "id", "project_key", "issue_key", "author", "written_at", "node_kind", "node_id", "name", "text", "search",
 }
 
+// The places in searchItemRow of the columns a test reads by name.
+const (
+	searchItemProjectKey = 2
+	searchItemName       = 8
+	searchItemText       = 9
+)
+
 // storedSearchItems is every row of search_items, by its key.
 func storedSearchItems(t *testing.T, store *Store) map[searchItemKey]searchItemRow {
 	t.Helper()
@@ -214,58 +222,13 @@ func storedSearchItems(t *testing.T, store *Store) map[searchItemKey]searchItemR
 		  from search_items`, func(kind, first, second string) string { return second })
 }
 
-// expectedSearchItemsQuery is the row of every searchable item, read from the live tables as
-// the design gives each kind's columns, and written apart from the store's own read
-// (searchItemSources) so that the two do not share a mistake: an issue's spec by its own join of
-// the primary document's latest version, a document's latest version with markdown by a lateral
-// over artifact_versions rather than through document_search, a project by scalar reads rather
-// than joins. The two name parts come after node_id; the test makes the name of them.
-const expectedSearchItemsQuery = `
-	select 'issue', i.key, i.project_key, i.key, i.created_by::text, i.created_at, 'issue', i.key, i.key, i.title,
-	       search_text(i.key) || ' ' || search_text(i.title) || E'\n' || search_document_text(coalesce((
-	         select v.markdown
-	           from artifacts a join artifact_versions v on v.artifact_id = a.id
-	          where a.issue_key = i.key and a.is_primary
-	          order by v.number desc limit 1), '')),
-	       coalesce(i.search, ''::tsvector)::text
-	  from issues i
-	union all
-	select 'document', a.id::text, a.project_key, a.issue_key, a.created_by::text, latest.created_at, 'artifact', a.ref_key,
-	       a.name, a.slug,
-	       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || search_document_text(latest.markdown),
-	       search_vector(search_text(a.name) || ' ' || search_text(a.slug), search_document_text(latest.markdown))::text
-	  from artifacts a
-	  cross join lateral (
-	    select v.created_at, v.markdown from artifact_versions v
-	     where v.artifact_id = a.id and v.markdown is not null
-	     order by v.number desc limit 1) latest
-	 where a.kind = 'doc' and a.project_key is not null
-	union all
-	select 'comment', c.id::text,
-	       coalesce((select i.project_key from issues i where i.key = c.issue_key),
-	                (select a.project_key from artifacts a where a.id = c.artifact_id)),
-	       c.issue_key, c.author::text, coalesce(c.edited_at, c.created_at), 'comment', c.id::text, '', '',
-	       search_text(c.body), coalesce(c.search, ''::tsvector)::text
-	  from comments c
-	union all
-	select 'ask', k.id::text,
-	       coalesce((select i.project_key from issues i where i.key = k.issue_key),
-	                (select a.project_key from artifacts a where a.id = coalesce(k.artifact_id, k.block_artifact_id))),
-	       k.issue_key, k.author::text, coalesce(k.edited_at, k.created_at), 'ask', k.id::text, '', '',
-	       search_text(k.question || ' ' || ask_search_suffix(k.options, k.answer)),
-	       coalesce(k.search, ''::tsvector)::text
-	  from asks k
-	union all
-	select 'message', m.id::text, (select i.project_key from issues i where i.key = m.issue_key), m.issue_key,
-	       m.author::text, coalesce(m.edited_at, m.created_at), 'message', m.id::text, '', '',
-	       search_text(m.body), coalesce(m.search, ''::tsvector)::text
-	  from messages m
-	 where m.issue_key is not null`
-
-// expectedSearchItems is the row every searchable item should have, from the live tables.
+// expectedSearchItems is the row every searchable item should have, read from the live tables
+// apart from the store's own read (searchtest.ExpectedItemsQuery).
 func expectedSearchItems(t *testing.T, store *Store) map[searchItemKey]searchItemRow {
 	t.Helper()
-	return searchItemRows(t, store, expectedSearchItemsQuery, func(kind, first, second string) string {
+	return searchItemRows(t, store, `
+		select kind, id, project_key, issue_key, author, written_at, node_kind, node_id, first, second, text, search
+		  from (`+searchtest.ExpectedItemsQuery+`) e`, func(kind, first, second string) string {
 		switch kind {
 		case "issue":
 			return SearchNameOfIssue(first, second)
@@ -372,7 +335,7 @@ func TestSearchTableFillCompleteFromTheMigration(t *testing.T) {
 		}
 	})
 
-	before := shippedVersionBefore(t, searchItemsTableVersion)
+	before := migrationBefore(t, searchItemsTableVersion)
 	for _, row := range []struct {
 		name string
 		seed func(t *testing.T, store *Store)
@@ -431,7 +394,7 @@ func TestSearchTableFillCompleteFromTheMigration(t *testing.T) {
 // design's source of its kind gives, and none for what no arm searches - the image, the session's
 // document, the direct message, the project document's first version - and then records itself
 // done with the time. The expectation is read from the live tables apart from the store's own
-// read (expectedSearchItemsQuery), and the names of four items are spelled out here as well.
+// read (searchtest.ExpectedItemsQuery), and the names of four items are spelled out here as well.
 //
 // Negative control: a fill whose sources leave out a kind leaves that kind's items out; seen
 // failing with the ask source taken out of searchItemSources.
@@ -472,13 +435,13 @@ func TestSearchTableFillFillsEveryItem(t *testing.T) {
 			t.Errorf("%s %s has a row, and no arm searches it", key.kind, key.id)
 		case name != "<absent>" && !held:
 			t.Errorf("%s %s has no row", key.kind, key.id)
-		case held && row[8] != name:
-			t.Errorf("%s %s is named %q, want %q", key.kind, key.id, row[8], name)
+		case held && row[searchItemName] != name:
+			t.Errorf("%s %s is named %q, want %q", key.kind, key.id, row[searchItemName], name)
 		}
 	}
 	// A comment on a session's document belongs to no project, as today's arm reads it.
-	if row := stored[searchItemKey{"comment", f.sessionComment}]; row[2] != "<null>" {
-		t.Errorf("the session document's comment holds project %q, want none", row[2])
+	if row := stored[searchItemKey{"comment", f.sessionComment}]; row[searchItemProjectKey] != "<null>" {
+		t.Errorf("the session document's comment holds project %q, want none", row[searchItemProjectKey])
 	}
 	if _, _, done, completed := searchItemsFillRecord(t, store); !done || !completed {
 		t.Errorf("after the fill its record reads done %v, completed_at set %v; want both", done, completed)
@@ -610,8 +573,8 @@ func TestSearchTableFillKeepsWritesDuringTheFill(t *testing.T) {
 		{"issue", "SRCH-3"}:         "renamed ahead of the fill",
 		{"comment", f.issueComment}: "edited",
 	} {
-		if !strings.Contains(stored[key][9], text) {
-			t.Errorf("%s %s holds the text %.200q, want its newest, holding %q", key.kind, key.id, stored[key][9], text)
+		if !strings.Contains(stored[key][searchItemText], text) {
+			t.Errorf("%s %s holds the text %.200q, want its newest, holding %q", key.kind, key.id, stored[key][searchItemText], text)
 		}
 	}
 }
@@ -672,6 +635,68 @@ func TestSearchTableHoldsFixedValuesOnly(t *testing.T) {
 	drainSearchItems(t, store)
 	if is, isTuple := row(); is != was || isTuple != wasTuple {
 		t.Errorf("the issue's row moved from %v at %s to %v at %s, want it as it was", was, wasTuple, is, isTuple)
+	}
+}
+
+// The messages trigger queues a message only where the message arm searches it or searched it: a
+// message on no issue - a direct message, or a broadcast's copy to each recipient, which
+// api/broadcasts.go inserts one per recipient in one transaction - queues nothing when it is
+// written, edited or deleted, while a message on an issue queues its insert and its delete, a
+// message moved off its issue queues the row that takes it out of search_items, and one moved back
+// onto an issue the row that writes it again.
+//
+// Negative control: the trigger that queued every message's write fails the direct message's
+// rows, and one that read only the new row's issue would fail the move off the issue; seen failing
+// with the first.
+func TestSearchTableQueuesOnlyMessagesOnAnIssue(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, latestVersion)
+	seedSearchItemsProject(t, store)
+	seedSearchItemsIssue(t, store, 1, "The messages' issue")
+	drainSearchItems(t, store)
+
+	direct, onIssue := uuid.NewString(), uuid.NewString()
+	for _, row := range []struct {
+		name      string
+		id        string
+		statement string
+		args      []any
+		// queued is how many queue rows the write leaves for the message, and held whether
+		// search_items holds its row once the worker has drained the queue.
+		queued int
+		held   bool
+	}{
+		{"a direct message's insert", direct,
+			`insert into messages (id, author, body, target) values ($1, $2, 'A direct message.', 'session:sess-1')`,
+			[]any{direct, searchItemsAlice}, 0, false},
+		{"a direct message's edit", direct,
+			`update messages set body = 'A direct message, edited.', edited_at = now() where id = $1`, []any{direct}, 0, false},
+		{"a direct message's delete", direct, `delete from messages where id = $1`, []any{direct}, 0, false},
+		{"an issue's message's insert", onIssue,
+			`insert into messages (id, issue_key, author, body) values ($1, 'SRCH-1', $2, 'A message on the issue.')`,
+			[]any{onIssue, searchItemsAlice}, 1, true},
+		{"the message moved off its issue", onIssue,
+			`update messages set issue_key = null, target = 'session:sess-1' where id = $1`, []any{onIssue}, 1, false},
+		{"the message's edit on no issue", onIssue,
+			`update messages set body = 'A message on no issue, edited.', edited_at = now() where id = $1`, []any{onIssue}, 0, false},
+		{"the message moved back onto its issue", onIssue,
+			`update messages set issue_key = 'SRCH-1' where id = $1`, []any{onIssue}, 1, true},
+		{"the issue's message's delete", onIssue, `delete from messages where id = $1`, []any{onIssue}, 1, false},
+	} {
+		seedSearchItemsExec(t, store, row.name, row.statement, row.args...)
+		var queued int
+		if err := store.Pool.QueryRow(ctx,
+			`select count(*) from search_items_queue where kind = 'message' and item_id = $1`, row.id).Scan(&queued); err != nil {
+			t.Fatalf("%s: read the queue: %v", row.name, err)
+		}
+		if queued != row.queued {
+			t.Errorf("%s queued %d rows for the message, want %d", row.name, queued, row.queued)
+		}
+		drainSearchItems(t, store)
+		if _, held := storedSearchItems(t, store)[searchItemKey{"message", row.id}]; held != row.held {
+			t.Errorf("after %s search_items holds a row for the message: %v, want %v", row.name, held, row.held)
+		}
 	}
 }
 
@@ -755,12 +780,12 @@ func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
 	stored := storedSearchItems(t, store)
 	want := expectedSearchItems(t, store)
 	for key, wanted := range want {
-		if got := stored[key][9]; got != wanted[9] {
-			t.Errorf("%s %s: text = %.200q, want %.200q", key.kind, key.id, got, wanted[9])
+		if got := stored[key][searchItemText]; got != wanted[searchItemText] {
+			t.Errorf("%s %s: text = %.200q, want %.200q", key.kind, key.id, got, wanted[searchItemText])
 		}
 	}
 	for _, key := range []searchItemKey{{"issue", f.issue}, {"document", f.spec}, {"document", f.projectDocument}} {
-		text := stored[key][9]
+		text := stored[key][searchItemText]
 		if strings.Contains(text, "hidden question") {
 			t.Errorf("%s %s's text holds the ask block's question: %q", key.kind, key.id, text)
 		}
@@ -768,7 +793,7 @@ func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
 			t.Errorf("%s %s's text does not hold search_text's space after the sixteenth segment: %q", key.kind, key.id, text)
 		}
 	}
-	if ask := stored[searchItemKey{"ask", f.issueAsk}][9]; !strings.Contains(ask, "one index for every kind") || !strings.Contains(ask, "bm25 it is") {
+	if ask := stored[searchItemKey{"ask", f.issueAsk}][searchItemText]; !strings.Contains(ask, "one index for every kind") || !strings.Contains(ask, "bm25 it is") {
 		t.Errorf("the ask's text %q holds neither its options nor its answer", ask)
 	}
 	var opening bool
