@@ -41,8 +41,9 @@ func TestTheConsumerNamingModeIsTheFilesConsumerNames(t *testing.T) {
 
 // A value that is neither mode refuses the load, naming the key and the value, at `legion start`
 // and at `legion config check` (LoadForValidation) alike: a typo is never read as the default.
+// An empty value is such a value too: only an absent key is the default.
 func TestAnUnknownConsumerNamingModeIsRefused(t *testing.T) {
-	for _, value := range []string{"Fresh", `"fresh "`, "on"} {
+	for _, value := range []string{"Fresh", `"fresh "`, "on", `""`} {
 		t.Run(value, func(t *testing.T) {
 			for _, load := range []struct {
 				name string
