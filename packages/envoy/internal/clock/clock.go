@@ -159,9 +159,6 @@ type Timeouts interface {
 // that move.
 func WithShownTimeout(c Timeouts, ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
 	clocked, cancel := c.WithTimeout(ctx, d)
-	shown, cancelShown := WithShownDeadline(clocked)
-	return shown, func() {
-		cancelShown()
-		cancel()
-	}
+	shown, _ := WithShownDeadline(clocked) // the view arms nothing, so its function releases nothing
+	return shown, cancel
 }
