@@ -670,7 +670,7 @@ func TestAReviewCloneIsBroughtToTheCurrentHeadAtEachProvision(t *testing.T) {
 	request := f.request
 	request.Head = ""
 	review := request.Dir
-	abandoned := review + ".review-killed"
+	abandoned := review + ".review_killed"
 	writeFiles(t, abandoned, map[string]string{".git/HEAD": "ref: refs/heads/main\n"})
 	f.provision(t, request)
 	if _, err := os.Lstat(abandoned); !os.IsNotExist(err) {

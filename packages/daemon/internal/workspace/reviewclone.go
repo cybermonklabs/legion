@@ -181,8 +181,11 @@ const reviewUploadPack = "git -c uploadpack.allowFilter=true upload-pack"
 // (`remote.github.gh-resolved base`, the line `gh repo set-default` writes).
 const ReviewGitHubRemote = "github"
 
-// reviewStagingSuffix ends the name of the temporary sibling a review clone is made in.
-const reviewStagingSuffix = ".review-"
+// reviewStagingSuffix ends the name of the temporary sibling a review clone is made in. The review
+// clones of an issue's tasks stand side by side, `<key>` and `<key>.<part>`, and each provision
+// removes every sibling of its clone that begins with this suffix; a slug holds no underscore
+// (claim.IsTaskSlug), so no task's clone is such a sibling.
+const reviewStagingSuffix = ".review_"
 
 // ProvisionReviewClone makes the reviewer's own clone at request.Dir, or brings the one there to
 // the head. A new one is a partial clone of the shared clone over its file:// URL, `git clone

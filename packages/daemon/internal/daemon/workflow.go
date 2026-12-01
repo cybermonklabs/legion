@@ -1484,11 +1484,12 @@ func workflowAdmission(records record.Store, engine *workflow.Engine, cfg config
 // (workflow.WorkingCopy), and at a send the one the claim's process works
 // (supervise.Claim.WorkingRepository), the zero Repository for a launch that named none, and the
 // claim's role. A task on a branch of its own asks it for the name of its working copy,
-// <KEY>.<part>, in place of the key, which each runtime's function places beside the issue's, in
-// the same directory of workspaces (workspace.Location), and the reviewer's beside the issue's
-// clone of it (workspace.ReviewLocation). A record that holds no repository, or one that does not
-// parse, is not asked of the runtime: no launch of it reaches the runtime (specs.workerSpawnSpec
-// refuses it), so its task names the branch alone. The runtime answers the zero Repository as its
+// <KEY>.<part>, in place of the key: every role but the reviewer gets that name's directory
+// beside the issue's workspace, in the same directory of workspaces (workspace.Location), and the
+// reviewer that name's directory beside its own clone of the issue (workspace.ReviewLocation). A
+// record that holds no repository, or one that does not parse, is not asked of the runtime: no
+// launch of it reaches the runtime (specs.workerSpawnSpec refuses it), so its task names the
+// branch alone. The runtime answers the zero Repository as its
 // launch does: tmux places such a pane in `<state_dir>/workspaces/<issue>`, and the Sandbox
 // runtime refuses it (workspace.Location). A repository the runtime refuses names no directory,
 // and the task names the branch alone.

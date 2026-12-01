@@ -209,8 +209,8 @@ type Config struct {
 	// (Engine.WorkingCopyAtSend), the zero Repository for a launch that named none, so a task kept
 	// across a correction of the issue's repository names the workspace that process is in. Asked
 	// for the name of the working copy of a task on a branch of its own, <KEY>.<part> in place of
-	// key (workingCopyName), it is the directory the runtime places that working copy at, beside
-	// the issue's, which each start of that task names (taskWorkingCopy) and each send names again.
+	// key (workingCopyName), it is the directory it gives <KEY>.<part> for that role's process, which
+	// each start of that task names (taskWorkingCopy) and each send names again.
 	// The daemon reads it from the runtime it runs (engineWorkspaceDir in internal/daemon), the one
 	// place each runtime puts that directory. Nil, or "" for a key, a repository and a role, names
 	// no directory, and the task names the branch alone: an API-only daemon and every test that

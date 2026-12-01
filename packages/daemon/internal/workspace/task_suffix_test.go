@@ -21,6 +21,9 @@ var besideWorkingCopies = map[string]bool{
 	// The temporary directory a repository is filled in, beside it: the repository cache's feed or
 	// an issue pod's clone (stageBeside in fetch.go), where no working copy is.
 	"cloneSuffix": false,
+	// A review clone is made in a temporary sibling of its directory and this suffix
+	// (makeReviewClone), beside the review clones of the other tasks of its issue.
+	"reviewStagingSuffix": true,
 }
 
 // The working copy of each task of an issue is a directory beside the issue's own, named for the
