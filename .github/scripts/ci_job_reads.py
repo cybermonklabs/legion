@@ -1506,6 +1506,82 @@ def hold_session_client_left_tests():
 hold_session_client_left_tests()
 
 
+# ---------------------------------------------------------------- the formal models' daemon tests
+# The Go tests of this module that a model of tests/models/manifest.json runs, its go_tests: each
+# replays the model's traces through the daemon's own unexported code with its package's test
+# helpers, so it lives in the package it drives, which a daemon-go leg runs. Each needs the pinned
+# Quint, which no daemon-go leg installs, and fails without it rather than skip, so the daemon-go
+# step that runs its package skips it by name and the models command runs it. The names are read
+# off each go_tests entry's `run` here rather than written a second time, so the manifest is the one
+# list both runs are built from: a daemon test added to a model, or renamed there, changes the
+# -skip check-ci-filters.sh pins, and the step must follow it or the ci-filters job fails naming
+# the test.
+# why: .github/ci-notes/ci-job-daemon-go.md#why-the-legs-skip-the-formal-models-daemon-tests
+MODELS_MANIFEST = "tests/models/manifest.json"
+# The `run` a model's daemon test may have: the anchored alternation of whole test names, `^Name$`
+# or `^(Name|Name)$`. A -skip leaves out names, so any other pattern is refused rather than read:
+# which tests it selects is go's to say, not a reading of its text.
+MODEL_RUN = re.compile(r"^\^(?:(?P<one>[A-Za-z_][A-Za-z0-9_]*)|"
+                       r"\((?P<many>[A-Za-z_][A-Za-z0-9_]*(?:\|[A-Za-z_][A-Za-z0-9_]*)*)\))\$$")
+
+
+def model_go_tests(module: str) -> dict:
+    """Each package of `module` a model's Go test runs in, a directory under the module as
+    go-legs.yaml writes it, to the names of the tests the models run there, in the manifest's order:
+    every go_tests entry of MODELS_MANIFEST whose module is `module`, its names read off its `run`
+    (MODEL_RUN)."""
+    found = {}
+    for model in targets(MODELS_MANIFEST, "models"):
+        for test in model.get("go_tests", []):
+            if test["module"] != module:
+                continue
+            shape = MODEL_RUN.match(test["run"])
+            if shape is None:
+                raise ValueError(f"{MODELS_MANIFEST} gives model {model['id']} the Go test {test['name']} of {module}, "
+                                 f"whose run is {test['run']!r}, and the daemon-go step that runs its package skips a "
+                                 f"model's tests by name: write the run as `^Name$` or `^(Name|Name)$`, each a whole "
+                                 f"test name")
+            names = found.setdefault(test["package"].removeprefix("./").removesuffix("/") or ".", [])
+            names += [name for name in (shape["many"] or shape["one"]).split("|") if name not in names]
+    return found
+
+
+FORMAL_MODELS_DAEMON_TESTS = model_go_tests(DAEMON)
+
+
+def formal_models_tests_of(packages: list) -> list:
+    """The names of the formal models' daemon tests in `packages`, in the manifest's order."""
+    return [name for package, names in FORMAL_MODELS_DAEMON_TESTS.items() if package in packages for name in names]
+
+
+# The skip belongs to the step that would otherwise run each test: the plain legs' step skips the
+# models' tests of the packages those legs run, and the race legs' step those of the race packages.
+FORMAL_MODELS_PLAIN_TESTS = formal_models_tests_of(DAEMON_PLAIN_PACKAGES)
+FORMAL_MODELS_RACE_TESTS = formal_models_tests_of(DAEMON_RACE_PACKAGES)
+
+
+def hold_formal_models_daemon_tests():
+    """Refuse a model's daemon test in a package no daemon-go leg runs - the text checks, which
+    the text-checks job runs - since neither daemon-go step's -skip then leaves it out of the job
+    that runs that package, which installs no Quint either, and the test would fail there. Each
+    package is held to a step here rather than by a reader noticing, as the plugin-pack tests'
+    package is held to the race step.
+    What this does not see is a test renamed in Go and not in the manifest: the models command
+    then reports its entry NORESULT, that it did not run, and the renamed test runs in a daemon-go
+    leg without Quint and fails there, so both fail loudly. Nor does it see a test of one of these
+    names that another package of the module declares, which the step's -skip, the module's, would
+    skip too: go-test-step-expansion.py's unrun verdict is what finds that."""
+    unrun = sorted(set(FORMAL_MODELS_DAEMON_TESTS) - set(DAEMON_PLAIN_PACKAGES) - set(DAEMON_RACE_PACKAGES))
+    if unrun:
+        raise ValueError(f"{MODELS_MANIFEST} gives a model Go tests of {DAEMON} in {', '.join(unrun)}, which no leg of "
+                         f"{DAEMON_PLAIN_JOB} or {DAEMON_RACE_JOB} in {GO_LEGS} runs, so neither daemon-go step's -skip "
+                         f"leaves them out of the job that runs that package, which installs no Quint: skip them in "
+                         f"that job's step and say so here, or move the tests to a package a daemon-go leg runs")
+
+
+hold_formal_models_daemon_tests()
+
+
 # ---------------------------------------------------------------- the supervise table's pure pins
 # The two tests of internal/supervise/table_test.go whose subject is the table itself rather than a
 # claim in motion: TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState, which holds every
@@ -1541,13 +1617,16 @@ if SUPERVISE_TABLE_PACKAGE not in DAEMON_PLAIN_PACKAGES:
     raise ValueError(f"the table pins are in {SUPERVISE_TABLE_PACKAGE}, which no plain leg of {GO_LEGS} runs, so "
                      f"nothing skips them there; name that package's step here, or move the -skip to the step "
                      f"that runs them")
-# The plain legs' step skips both lists' tests, the supervise table's pins and the session client's
-# left-setting test, as one anchored pattern of their names, sorted as each list's own pattern is.
-DAEMON_PLAIN_SKIP = names_pattern(SUPERVISE_TABLE_TESTS + SESSION_CLIENT_LEFT_TESTS)
+# The plain legs' step skips three lists' tests, the supervise table's pins, the session client's
+# left-setting test and the formal models' tests of the plain legs' packages, and the race legs'
+# step two, the plugin-pack tests and the formal models' tests of the race packages: each step's as
+# one anchored pattern of their names, sorted as each list's own pattern is.
+DAEMON_PLAIN_SKIP = names_pattern(SUPERVISE_TABLE_TESTS + SESSION_CLIENT_LEFT_TESTS + FORMAL_MODELS_PLAIN_TESTS)
+DAEMON_RACE_SKIP = names_pattern(PLUGIN_PACK_TESTS + FORMAL_MODELS_RACE_TESTS)
 DAEMON_PLAIN_SCRIPT = legs_script(DAEMON, DAEMON_PLAIN_JOB,
                                   f"{gotestsum_prefix('daemon-unit')} -count=1 -timeout 15m -skip {DAEMON_PLAIN_SKIP}")
 DAEMON_RACE_SCRIPT = legs_script(DAEMON, DAEMON_RACE_JOB,
-                                 f"{gotestsum_prefix('daemon-race')} -count=1 -race -timeout 30m -skip {PLUGIN_PACK_PATTERN}")
+                                 f"{gotestsum_prefix('daemon-race')} -count=1 -race -timeout 30m -skip {DAEMON_RACE_SKIP}")
 
 
 def hold_supervise_table_tests():

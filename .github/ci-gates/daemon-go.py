@@ -21,6 +21,11 @@
 # package the plain step runs there, and starts its servers from PgBouncer, which the plain legs'
 # pull step pulls, and PostgreSQL 16, which a pull step of leg 2 alone pulls, so no read leaves
 # this gate with it.
+# Both steps also leave out the formal models' tests of their packages (FORMAL_MODELS_PLAIN_TESTS
+# and FORMAL_MODELS_RACE_TESTS, read off tests/models/manifest.json), which need the pinned Quint
+# and run under the models command. What they read - each model's directory and the manifest - is
+# declared on no //ci:reads line of their files, which would put it on this filter, so a change to
+# a model alone does not start this job.
 # Every step here is in a job of the file daemon-go calls whose id is not ci.yaml's, so each
 # citation names that file (DAEMON_FILE).
 DAEMON_FILE = job_file("daemon-go")
@@ -57,13 +62,14 @@ GATE = gate("daemon_go_tests", "daemon-go", runs=[
     # way_back_doc_test.go holds those copies to the guide.
     pinned_step(DAEMON_PLAIN_LEGS_JOB, DAEMON_PLAIN_STEP, DAEMON, DAEMON_PLAIN_SCRIPT, [
         (DAEMON, [f"./{p}/" for p in DAEMON_PLAIN_PACKAGES],
-         f"go test over each plain leg's packages of {GO_LEGS}, the supervise table's two pure pins and the "
-         f"session client's left-setting test skipped by name",
+         f"go test over each plain leg's packages of {GO_LEGS}, the supervise table's two pure pins, the "
+         f"session client's left-setting test and the formal models' tests of those packages skipped by name",
          {}),
     ], workflow=DAEMON_FILE),
     pinned_step(DAEMON_RACE_LEGS_JOB, DAEMON_RACE_STEP, DAEMON, DAEMON_RACE_SCRIPT, [
         (DAEMON, [f"./{p}/" for p in DAEMON_RACE_LEG_PACKAGES],
-         f"go test -race over each race leg's packages of {GO_LEGS}, the plugin-pack tests skipped by name",
+         f"go test -race over each race leg's packages of {GO_LEGS}, the plugin-pack tests and the formal "
+         f"models' tests of those packages skipped by name",
          {"race": True}),
     ], workflow=DAEMON_FILE),
     pinned_step(DAEMON_PLAIN_LEGS_JOB, DAEMON_RACE_IMPOSSIBLE_STEP, DAEMON, DAEMON_RACE_IMPOSSIBLE_SCRIPT, [

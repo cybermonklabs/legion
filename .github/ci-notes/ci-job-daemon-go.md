@@ -207,3 +207,34 @@ one `ok` line, not each test's time. A rebalance therefore needs a run made for 
 the legs run on, and the run it came from goes in the file's header, as the current one names
 scratch run 45609991742. Rebalance when a leg's log shows the groups have drifted apart, and when
 the warnings above name tests the placement rule put somewhere arbitrary.
+
+## Why the legs skip the formal models' daemon tests
+
+A model of `tests/models/manifest.json` holds daemon code to itself through Go tests that replay
+the model's traces through that code: the stall-notice model's engine and README tests in
+internal/workflow, and its delivery and reads tests in internal/daemon (dispatch://INFRA-6565).
+Such a test drives unexported code with its package's test helpers, so it lives in that package,
+which a daemon-go leg runs. It needs the pinned Quint, which no daemon-go leg installs, and it fails
+without Quint rather than skip, because a replay that skipped would read as a pass. So the step
+whose legs run its package skips it by name: the plain step for a package of the plain legs, the
+race step for one of the race packages. The `models` command runs it instead, as a `go_tests` entry
+of its model, with the pinned Quint and PostgreSQL (`tests/models/README.md`).
+
+What these tests read, the model's Quint modules, its README and the manifest, is declared on no
+`//ci:reads` line of the test files. Such a line would put those files on daemon_go_tests, since a
+`//ci:reads` line reads for every job that compiles its package, and a change to a model alone
+would then start daemon-go, whose legs skip these tests.
+
+The names come from the manifest, the list the `models` command runs the tests from.
+`.github/scripts/ci_job_reads.py#model_go_tests` reads each `go_tests` entry of `packages/daemon`
+and takes the names off its `run`, which must be an anchored list of whole names (`^Name$` or
+`^(Name|Name)$`). FORMAL_MODELS_PLAIN_TESTS and FORMAL_MODELS_RACE_TESTS join each step's other
+skipped tests in one sorted `-skip`, and check-ci-filters.sh pins each step's whole script. A daemon
+test added to a model, or renamed in the manifest, therefore fails the ci-filters job, naming the
+test, until the step's `-skip` says the same; the ci_filters gate reads the manifest for that
+reason. ci_job_reads.py also refuses a model's daemon test in a package no daemon-go leg runs,
+since no `-skip` here would leave it out of the job that runs that package.
+
+A test renamed in Go but not in the manifest is not held here. The `models` command then reports its
+entry NORESULT (`<name> skipped, did not run or did not complete`), and the renamed test runs in a
+daemon-go leg without Quint and fails there too.
