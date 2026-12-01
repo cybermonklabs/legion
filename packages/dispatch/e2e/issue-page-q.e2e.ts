@@ -1,6 +1,7 @@
 import { isIdPrefix } from "@legion/contracts";
 import type { Page } from "@playwright/test";
 
+import { ASK_RECORD_WORDS, ASK_SHARED_WORDS } from "../web/src/features/ask-body/ask-body-words";
 import { IDENTITY_HEIGHT_PROPERTY } from "../web/src/features/issue-page/identity-block";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
@@ -24,7 +25,6 @@ import {
   nodeRow,
   PHONE,
   parentOfRow,
-  type RowLayout,
   rowBody,
   rowGroups,
   rowLayouts,
@@ -37,7 +37,6 @@ import {
   focusedNodeId,
   focusInside,
   GONE_COMMENT,
-  onScreen,
   openPreset,
   outlineRows,
   tabStopRow,
@@ -60,18 +59,6 @@ import {
 import { openSettledView, verificationBody } from "./issue-page-v";
 import { expect, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
-
-/** A stored text as the renderer draws its paragraphs and `drawnRows` reads them back: the blocks
- *  between its blank lines, each with the up to three spaces of indentation its first line may
- *  carry left out, which markdown reads as no part of the paragraph, and every other character
- *  as stored; joined as `answerText` joins the drawn paragraphs. A word changed, a paragraph
- *  dropped, two paragraphs run together or an inner double space collapsed each still differ. */
-function paragraphForm(stored: string): string {
-  return stored
-    .split(/\n[ \t]*\n/u)
-    .map((paragraph) => paragraph.replace(/^ {1,3}/u, ""))
-    .join("\n\n");
-}
 
 /**
  * The browser rows of the new issue page that read one of its views:
@@ -190,14 +177,15 @@ test("the Decisions filter draws its four parts and quotes the person's answer",
         text: `${headings.open_questions}${headings.review}${headings.yours}${headings.agents}`,
       });
 
-      // A declined ask reads as a question the person declined, never as an answer.
+      // A declined ask reads as a question the person declined, never as an answer. In this
+      // view a question is the ask card (Verification v29 row 21, the owner's finding of
+      // 2026-11-30 22:49Z), so its record says how it closed and holds the note whole; the
+      // row's own margin still says how it stands.
       const declined = nodeRow(page, seeded.declinedAskId).first();
-      await expect(declined.locator("[data-ask-declined] p").first()).toHaveText(
-        `alice ${DECISIONS_WORDS.declined}`
-      );
-      await expect(declined.locator("[data-declined-note]")).toHaveText(
-        "The release owner decides this one."
-      );
+      const declinedCard = declined.locator(`[data-ask-card="${seeded.declinedAskId}"]`).first();
+      await expect(declinedCard, `the declined ask draws no card ${at}`).toBeVisible();
+      await expect(declinedCard).toContainText(ASK_SHARED_WORDS.resolution.declined);
+      await expect(declinedCard).toContainText("The release owner decides this one.");
       expect(rowOf(await drawnRows(page), seeded.declinedAskId)).toMatchObject({
         answerLine: null,
         answerText: null,
@@ -205,28 +193,35 @@ test("the Decisions filter draws its four parts and quotes the person's answer",
         stateWord: NODE_STATE_WORDS.ask.declined,
       });
 
-      // The answered ask draws its question and options; with the focus on it, the person's
-      // answer as the store holds it, by who answered, with no reading under it: the section of
-      // decisions.md that restates it is no row of the filter. The answer is drawn by the
-      // renderer, a paragraph to each block of its words, so it is read paragraph by paragraph
-      // (`drawnRows`' `answerText`): each paragraph's words and inner spaces as stored, and only
-      // the indentation a paragraph's first line may carry, up to three spaces, which markdown
-      // reads as no part of it, left out, as the outline's answer row reads it (part Q's
-      // decision 416).
+      // The answered ask draws its question and options in its card, with the person's answer
+      // as the store holds it and the option they picked marked, and no reading under it: the
+      // section of decisions.md that restates it is no row of the filter. The answer is drawn
+      // by the renderer, a paragraph to each block of its words, so it is read paragraph by
+      // paragraph: each paragraph's words and inner spaces as stored, and only the indentation
+      // a paragraph's first line may carry, up to three spaces, which markdown reads as no
+      // part of it, left out (part Q's decision 416).
       const asked = nodeRow(page, seeded.optionedAskId).first();
-      await asked.focus();
-      await expect
-        .poll(async () => rowOf(await drawnRows(page), seeded.optionedAskId)?.answerText ?? null, {
-          message: `the answered ask does not draw the person's answer as the store holds it ${at}`,
-        })
-        .toBe(paragraphForm(stored?.text ?? ""));
-      await expect(asked.locator('[data-node-option="chosen"]')).toHaveCount(1);
-      await expect(asked.locator('[data-node-option="chosen"]')).toContainText("Rail");
-      await expect(asked.locator("[data-node-option]")).toHaveCount(2);
+      const askedCard = asked.locator(`[data-ask-card="${seeded.optionedAskId}"]`).first();
+      await expect(askedCard, `the answered ask draws no card ${at}`).toBeVisible();
+      const drawnParagraphs = await askedCard.evaluate((card) =>
+        [...card.querySelectorAll("p")].map((paragraph) => paragraph.textContent ?? "")
+      );
+      const storedParagraphs = (stored?.text ?? "")
+        .split(/\n[ \t]*\n/u)
+        .map((paragraph) => paragraph.replace(/^ {1,3}/u, ""));
       expect(
-        rowOf(await drawnRows(page), seeded.optionedAskId)?.answerAuthor,
-        `the answered ask does not name who answered ${at}`
-      ).toBe(stored?.user);
+        drawnParagraphs,
+        `the answered ask does not draw the person's answer as the store holds it ${at}`
+      ).toEqual(expect.arrayContaining(storedParagraphs));
+      const picked = askedCard.locator('[data-selected="true"]');
+      await expect(picked, `the answered ask marks no option it picked ${at}`).toHaveCount(1);
+      await expect(picked).toContainText("Rail");
+      // A settled record draws each option as a row that says whether it was picked
+      // (`ask-body/AskOptionRow.tsx`); only an open question's options are controls.
+      await expect(askedCard.locator("[data-selected]")).toHaveCount(2);
+      await expect(askedCard, `the answered ask does not name who answered ${at}`).toContainText(
+        ASK_RECORD_WORDS.answered_by
+      );
       expect(await nodeRow(page, D(1)).count(), `the reading is a row of the filter ${at}`).toBe(0);
 
       // The three states, as words: waiting for review, kept with the keeper's name, replaced.
@@ -733,7 +728,18 @@ async function expectTdReachesTheList(page: Page, key: string, at: string): Prom
         const focused = await focusedNodeId(page);
         if (focused === null) return { inList: false, onScreen: false };
         const row = nodeRow(page, focused).and(decisionsBody(page).locator("[data-node-row]"));
-        return { inList: (await row.count()) === 1, onScreen: await onScreen(row) };
+        // A question's row in this view is the ask card (Verification v29 row 21), which at
+        // 390 px is taller than the screen, so no such row can stand on it whole: what the
+        // reader must see is where the row begins. A row that fits stands on the screen whole
+        // by the same reading, its top being on it.
+        const starts =
+          (await row.count()) === 0
+            ? false
+            : await row.first().evaluate((element) => {
+                const box = element.getBoundingClientRect();
+                return box.height > 0 && box.top >= -1 && box.top < window.innerHeight;
+              });
+        return { inList: (await row.count()) === 1, onScreen: starts };
       },
       { message: "t d does not put the focus on a row of the list" }
     )
@@ -794,13 +800,22 @@ test("under Decisions a row draws the outline's layout, short names and the six-
         .poll(() => decisionStatementNames(page), { message: `${where} names no statement` })
         .not.toEqual([]);
 
-      expectRowLayouts(await rowLayouts(page, seeded.spec), where, false, size.width);
-      // The seed's linked question draws its link in its words, so the links' colours below are
-      // read on at least one link.
+      // A question in this view is the ask card and no row of words (Verification v29 row 21,
+      // the owner's finding of 2026-11-30 22:49Z), so the outline's layout is read on the rows
+      // that draw words: the decisions and the nodes an address names.
+      const words = (await rowLayouts(page, seeded.spec)).filter((row) => row.type !== "ask");
+      expectRowLayouts(words, where, false, size.width);
+      // The seed's linked question draws its link inside its card, where the card draws it; the
+      // colours of a link in a row's own words are read on the outline's rows
+      // (`issue-page-i.e2e.ts`), which draw them.
       await expect
-        .poll(async () => (await rowGroups(page)).flatMap((row) => row.links).length, {
-          message: `${where} draws no link in a row's words`,
-        })
+        .poll(
+          () =>
+            decisionsBody(page)
+              .locator('[data-ask-card] a[href="https://example.com/notes"]')
+              .count(),
+          { message: `${where} draws no link in a question's card` }
+        )
         .toBeGreaterThan(0);
       expectRowGroups(await rowGroups(page), where, size.width, addresses);
       const names = await decisionStatementNames(page);
@@ -814,46 +829,23 @@ test("under Decisions a row draws the outline's layout, short names and the six-
       ).toEqual([]);
 
       if (size.width === DESKTOP.width) {
-        // Ruling 1 on a question: the long one a person answered is cut, with more than 20
-        // words held back, and the long one that waits on the reader is drawn whole.
-        // The page measures a row's cut once the row stands within a screen of the viewport, in
-        // the frames after it comes there, and draws a far row whole until then, so each cut
-        // read here is of a row brought into view and read two frames later.
-        const cutOf = async (question: string) => {
-          await nodeRow(page, question).first().scrollIntoViewIfNeeded();
+        // Each long question is drawn whole: in this view a question is the ask card, which
+        // cuts nothing (Verification v29 row 21). The page measures a row's cut once the row
+        // stands within a screen of the viewport, in the frames after it comes there, so each
+        // row is brought into view and read two frames later.
+        for (const [what, question] of [
+          ["the long answered question", seeded.answered],
+          ["the long question that waits on the reader", seeded.waiting],
+        ] as const) {
+          const row = nodeRow(page, question).first();
+          await row.scrollIntoViewIfNeeded();
           await nextFrames(page);
-          return (await rowLayouts(page, seeded.spec)).find((row) => row.id === question);
-        };
-        // The control that opens a cut text, in the page's own words: "more · N words".
-        const more = new RegExp(
-          `^${CONTROL_LABELS.read_more} · ([\\d,]+) ${CONTROL_LABELS.read_more_words}$`,
-          "u"
-        );
-        // The cut is waited for, and the words it holds back are read off the very layout the
-        // wait matched, so no later reading of the row stands in for it.
-        const answered: { layout?: RowLayout } = {};
-        await expect
-          .poll(
-            async () => {
-              answered.layout = await cutOf(seeded.answered);
-              return answered.layout;
-            },
-            { message: `${where} does not cut the long answered question` }
-          )
-          .toMatchObject({ more: expect.stringMatching(more) });
-        const hidden = Number(more.exec(answered.layout?.more ?? "")?.[1]?.replace(/,/gu, ""));
-        expect(
-          hidden,
-          `${where} holds back 20 words or fewer of the answered question`
-        ).toBeGreaterThan(20);
-        // A row drawn whole is read once, two frames after it came into view. Two frames are an
-        // assumed bound, not one the page promises: its measurer reads at most one slice of a
-        // batch a frame and carries the rest into later frames (`clamp-measurer.ts`), so a row
-        // it has not reached yet would read as whole here too.
-        expect(
-          await cutOf(seeded.waiting),
-          `${where} cuts the long question that waits on the reader`
-        ).toMatchObject({ more: null, wordsHidden: 0 });
+          await expect(
+            row.locator(`[data-ask-card="${question}"]`),
+            `${where} draws no card for ${what}`
+          ).toHaveCount(1);
+          await expect(row.locator("[data-node-more]"), `${where} cuts ${what}`).toHaveCount(0);
+        }
         const width = (await decisionsBody(page).boundingBox())?.width ?? 0;
         expect(
           Math.abs(width - 960),

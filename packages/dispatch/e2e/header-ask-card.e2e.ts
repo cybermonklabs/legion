@@ -29,6 +29,7 @@ import { getAsk, getIssue } from "./api";
 import { recordClipboard } from "./clipboard";
 import {
   ANCHOR_QUOTE,
+  ANSWER_NOTE,
   CARD_STATES,
   type CardCase,
   type CardShapes,
@@ -39,13 +40,16 @@ import {
   HEADER_STATES,
   type HeaderCase,
   type HeaderStateSeed,
+  LONG_QUESTION,
   LONG_TITLE,
   OPTIONS,
   type OpenAskSeed,
   type R1Seeds,
   retractAsk,
+  SETTLED_NOTE,
   SETTLED_WORDS,
   SHORT_QUESTION,
+  seedAnswerActs,
   seedAnsweredOptions,
   seedAnsweredQuestion,
   seedApprovalOfTwo,
@@ -53,6 +57,7 @@ import {
   seedCardShapes,
   seedCardState,
   seedDecisionBlock,
+  seedDecisionsCards,
   seedEachStatus,
   seedEightOptions,
   seedHeaderState,
@@ -76,7 +81,7 @@ import {
   selectedRow,
   selectRow,
 } from "./inbox-pane";
-import { focusThePage } from "./issue-page-g";
+import { focusRow, focusThePage, nodeRow, nodeRows, rowAct } from "./issue-page-g";
 import { pendingWrites } from "./keyed-writes";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { expect, type Locator, type Page, type Request, type Response, test } from "./test";
@@ -1502,6 +1507,202 @@ test("row 20: an answered question's record keeps each option's description whol
       page.locator(`[data-node-id="${seed.askId}"]`).first(),
       `the new page's Conversation at ${width} px`
     );
+  }
+});
+
+/** Whether anything the card draws is cut: a `line-clamp-*` class, or a box that hides what
+ *  does not fit in it. A box whose overflow is visible hides nothing, so only a box that clips
+ *  is a fault, and each one names its classes so the cut can be found (`inbox-threads.e2e.ts`
+ *  reads a reply the same way). A box drawn one pixel tall is a label for assistive tech alone
+ *  (`sr-only`): no reader sees its words, so it cuts none. */
+async function cutParts(card: Locator): Promise<string[]> {
+  return card.evaluate((node) => {
+    const faults: string[] = [];
+    for (const element of [node, ...node.querySelectorAll("*")]) {
+      if (!(element instanceof HTMLElement)) continue;
+      if (element.clientHeight <= 1) continue;
+      if (/\bline-clamp-/.test(element.className)) faults.push(`clamped: ${element.tagName}`);
+      const clips = getComputedStyle(element).overflowY !== "visible";
+      if (clips && element.scrollHeight > element.clientHeight + 1) {
+        faults.push(
+          `cut: ${element.tagName}.${element.className} ${element.scrollHeight} > ${element.clientHeight}`
+        );
+      }
+    }
+    return faults;
+  });
+}
+
+// Verification v29 row 17 (c-fixes row 17): on the new page both controls wrote nothing - they
+// set the page writer's answer and no control of the page sent it.
+test("row 17: Answer and Change answer on the new page send the answer @phone", async ({
+  page,
+}) => {
+  // Two views at each width, each answering a question of its own: a question closes once it
+  // is answered, so no later pass can answer the same one again.
+  test.slow();
+  const views = ["conversation", "decisions"] as const;
+  const sizes = inboxWidths([1440, 390]);
+  const seed = await seedAnswerActs(sizes.length * views.length);
+  let pass = 0;
+  for (const width of sizes) {
+    await at(page, width);
+    for (const view of views) {
+      const openAskId = seed.openAskIds[pass] ?? "";
+      const answeredAskId = seed.answeredAskIds[pass] ?? "";
+      pass += 1;
+      const named = (what: string) => `${view} at ${width} px: ${what}`;
+      await page.goto(`/issues/${seed.issueKey}/${view}?issue_page=new`);
+      await expect(nodeRows(page).first(), named("the view's rows")).toBeVisible();
+      await page.waitForLoadState("networkidle");
+
+      // Answer opens the card's answer: in Conversation the row's own control opens it, and in
+      // the Decisions view the row is the card already.
+      const openRow = nodeRow(page, openAskId).first();
+      await expect(openRow, named("the open question's row")).toBeVisible();
+      if (view === "conversation") {
+        await focusRow(page, openAskId);
+        await rowAct(openRow, "answer").click();
+      }
+      const openCard = openRow.locator(`[data-ask-card="${openAskId}"]`).first();
+      await expect(openCard, named("the card's answer, open")).toBeVisible();
+      await openCard.getByText(OPTIONS[1], { exact: true }).first().click();
+      await openCard.locator("textarea[data-ask-answer]").first().fill(ANSWER_NOTE);
+      await openCard.getByRole("button", { exact: true, name: ASK_FORM_WORDS.answer }).click();
+      await expect
+        .poll(async () => (await getAsk(openAskId)).ask.answer?.text ?? null, {
+          message: named("the server holds the answer as written"),
+        })
+        .toBe(ANSWER_NOTE);
+      expect(
+        (await getAsk(openAskId)).ask.answer?.selected ?? [],
+        named("the server holds the option picked")
+      ).toEqual([OPTIONS[1]]);
+      await expect(openRow, named("the row draws the answer")).toContainText(ANSWER_NOTE);
+
+      // Change answer opens the settled answer for change, and its save writes it.
+      const answeredRow = nodeRow(page, answeredAskId).first();
+      await expect(answeredRow, named("the answered question's row")).toBeVisible();
+      if (view === "conversation") {
+        await focusRow(page, answeredAskId);
+        await rowAct(answeredRow, "change-answer").click();
+      } else {
+        await answeredRow
+          .getByRole("button", { exact: true, name: ASK_RECORD_WORDS.change_answer })
+          .click();
+      }
+      const answeredCard = answeredRow.locator(`[data-ask-card="${answeredAskId}"]`).first();
+      const save = answeredCard.getByRole("button", {
+        exact: true,
+        name: ASK_FORM_WORDS.save_answer,
+      });
+      await expect(save, named("the settled answer, open for change")).toBeVisible();
+      await expect(
+        answeredCard.locator("textarea[data-ask-answer]").first(),
+        named("the settled note, in the box")
+      ).toHaveValue(SETTLED_NOTE);
+      await answeredCard.getByText(OPTIONS[1], { exact: true }).first().click();
+      await save.click();
+      await expect
+        .poll(async () => (await getAsk(answeredAskId)).ask.answer?.selected ?? [], {
+          message: named("the server holds the other option"),
+        })
+        .toEqual([OPTIONS[1]]);
+      await expect(answeredRow, named("the row draws the changed answer")).toContainText(
+        OPTIONS[1]
+      );
+    }
+  }
+});
+
+// Verification v29 row 21 (the owner's finding of 2026-11-30 22:49Z): "The decisions are all cut
+// off ... I would expect the decisions to be shown the same way that they are, like the same
+// card that you would see in your inbox."
+test("row 21: the Decisions view draws each question as the card, whole @phone", async ({
+  page,
+}) => {
+  // Three cards at two widths, each read whole.
+  test.slow();
+  const seed = await seedDecisionsCards();
+  const paragraphs = LONG_QUESTION.split("\n\n");
+  for (const width of inboxWidths([1440, 390])) {
+    await at(page, width);
+    await page.goto(`/issues/${seed.issueKey}/decisions?issue_page=new`);
+    await expect(nodeRows(page).first()).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    const named = (what: string) => `the Decisions view at ${width} px: ${what}`;
+    for (const [what, askId] of [
+      ["the open question", seed.openAskId],
+      ["the answered question", seed.answeredAskId],
+      ["the long question", seed.longAskId],
+    ] as const) {
+      const row = nodeRow(page, askId).first();
+      const card = row.locator(`[data-ask-card="${askId}"]`).first();
+      await expect(card, named(`${what} is drawn as the card`)).toBeVisible();
+      // The head the Inbox's reading pane draws, without the issue line: the page is that issue
+      // (the design's 9.1).
+      const head = card.locator("[data-ask-card-head]").first();
+      await expect(head.locator("[data-ask-kind]").first(), named(`${what}: its kind`)).toHaveText(
+        /Question/
+      );
+      await expect(
+        head.locator("[data-ask-urgency]").first(),
+        named(`${what}: its urgency`)
+      ).toBeVisible();
+      // Snooze stands in the head wherever the card stands (the design's 9.2 row 1): the new
+      // page's host hands it the same write the Inbox's Snooze makes (`AskRowCard.tsx`).
+      await expect(
+        head.locator("[data-inbox-snooze]").first(),
+        named(`${what}: Snooze`)
+      ).toBeVisible();
+      // The issue's priority in the head needs the priority an Inbox row carries, which an
+      // ask's own read does not hold; the head draws it where its host knows it.
+      await expect(card.locator("[data-issue-unit]"), named(`${what}: no issue line`)).toHaveCount(
+        0
+      );
+      // Nothing of the card is cut: no line clamp, and no box whose text runs past it.
+      expect(await cutParts(card), named(`${what}: what is cut`)).toEqual([]);
+      // The row draws the card and no cut row of its own.
+      await expect(
+        row.locator("[data-node-words]"),
+        named(`${what}: no row of words beside the card`)
+      ).toHaveCount(0);
+    }
+    // The open question: its options, its three replies and the box that answers it.
+    const open = nodeRow(page, seed.openAskId).locator(`[data-ask-card="${seed.openAskId}"]`);
+    await expect(
+      open.locator("[data-ask-options]").first(),
+      named("the open question's options")
+    ).toBeVisible();
+    await expect(
+      open.locator("[data-thread-head]").first(),
+      named('the open question\'s "3 replies"')
+    ).toContainText("3 replies");
+    await expect(
+      open.locator("textarea[data-ask-answer]").first(),
+      named("the open question's box")
+    ).toBeVisible();
+    await expect(
+      open.getByRole("button", { exact: true, name: ASK_FORM_WORDS.answer }),
+      named("the open question's Answer")
+    ).toBeVisible();
+    // The answered question: its record, with the option it picked marked, and Change answer.
+    const answered = nodeRow(page, seed.answeredAskId).locator(
+      `[data-ask-card="${seed.answeredAskId}"]`
+    );
+    await expect(
+      answered.locator('[data-selected="true"]', { hasText: OPTIONS[0] }).first(),
+      named("the answered question's picked option")
+    ).toContainText("✓");
+    await expect(
+      answered.getByRole("button", { exact: true, name: ASK_RECORD_WORDS.change_answer }),
+      named("the answered question's Change answer")
+    ).toBeVisible();
+    // The long question, whole: its first paragraph and its last are both drawn.
+    const long = nodeRow(page, seed.longAskId).locator(`[data-ask-card="${seed.longAskId}"]`);
+    for (const paragraph of [paragraphs[0] ?? "", paragraphs.at(-1) ?? ""]) {
+      await expect(long, named("the long question, whole")).toContainText(paragraph);
+    }
   }
 });
 

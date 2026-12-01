@@ -74,6 +74,10 @@ interface UseAskAnswerFormOptions {
   initialThread?: AskRead;
   /** Timestamp of the Inbox snapshot that supplied initialThread. */
   initialThreadUpdatedAt?: number;
+  /** The options the form opens with picked, by their labels: a host that let the reader pick
+   *  one before it drew the form hands them on, so the pick is not lost when the form opens
+   *  (the new issue page's row, `issue-page/AskRowCard.tsx`). None by default. */
+  initiallySelected?: readonly string[];
   /** Called once the server has recorded the reader's answer from this card. */
   onAnswered?: (id: string) => void;
   /** Opens the form for an answer the viewer may change, instead of its completion record. */
@@ -308,6 +312,7 @@ export function useAskAnswerForm({
   initialThread,
   initialThreadUpdatedAt,
   initiallyChanging = false,
+  initiallySelected,
   onAnswered,
   readThread = true,
 }: UseAskAnswerFormOptions): AskAnswerForm {
@@ -316,7 +321,9 @@ export function useAskAnswerForm({
   // Each AskCard instance owns its answer field label so cards with the same
   // ask id never collide when a responsive transition briefly renders both.
   const answerFieldId = `${useId()}-answer`;
-  const [selected, setSelected] = useState<string[]>([]);
+  // The picks the host opened the form with, taken once: later renders leave the reader's own
+  // picks alone.
+  const [selected, setSelected] = useState<string[]>(() => [...(initiallySelected ?? [])]);
   const [otherSelected, setOtherSelected] = useState(false);
   const [questionChoice, setQuestionChoice] = useState(false);
   const [justAnswered, setJustAnswered] = useState<Ask | null>(null);

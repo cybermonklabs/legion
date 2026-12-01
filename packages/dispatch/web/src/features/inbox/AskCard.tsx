@@ -53,6 +53,10 @@ export interface AskCardProps {
   initialThread?: AskRead;
   /** Timestamp of the Inbox snapshot that supplied initialThread. */
   initialThreadUpdatedAt?: number;
+  /** The options the card's answer form opens with picked, by their labels
+   *  (`useAskAnswerForm`'s `initiallySelected`): the new issue page's row hands on a pick the
+   *  reader made on the row before Answer opened the card. */
+  initialSelected?: readonly string[];
   createReply?: (
     issueKey: string,
     input: CreateCommentInput,
@@ -131,6 +135,7 @@ export function AskCard({
   getAskThread: getThread = getAskThread,
   initialThread,
   initialThreadUpdatedAt,
+  initialSelected,
   documentLink = true,
   onAnswered,
   mode = "answer",
@@ -149,6 +154,7 @@ export function AskCard({
     initialThread,
     initialThreadUpdatedAt,
     initiallyChanging: mode === "change",
+    initiallySelected: initialSelected,
     onAnswered,
   });
   const { completed, displayedAsk, edits, questionReads, threadQuery } = form;

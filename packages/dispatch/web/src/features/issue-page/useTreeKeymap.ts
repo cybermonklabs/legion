@@ -1,6 +1,7 @@
 import { type RefObject, useEffect, useRef } from "react";
 
 import { inputMethodKey } from "../../lib/input-method-key";
+import { outsideAskCard } from "../inbox/ask-card";
 import { type KeyBinding, useKeymap } from "../shell/keymap";
 import { focusOnDocument } from "../shell/roving";
 import { type RowAction, rowActionSelector } from "./DecisionActions";
@@ -231,10 +232,15 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
     rows: tree.rows.filter((row): row is NodeRow => row.kind === "node"),
   });
   /** Which row the reader is on, or -1 when the focus is not on one. A control inside a row
-   *  answers with that row: the keys that move the reader are hers wherever she stands in it. */
+   *  answers with that row: the keys that move the reader are hers wherever she stands in it.
+   *  An ask's own card, which a question's row draws (`AskRowCard.tsx`), is the one thing in a
+   *  row that answers with no row: its options and its actions take single keys of their own,
+   *  and a page whose keys write something says for itself that they are not pressed inside a
+   *  card (`inbox/ask-card.ts`). */
   const at = (elements: readonly HTMLElement[]): number => {
     const active = document.activeElement;
-    return active === null ? -1 : elements.findIndex((row) => row.contains(active));
+    if (active === null || !outsideAskCard()) return -1;
+    return elements.findIndex((row) => row.contains(active));
   };
   /** Which row holds the focus itself, or -1 when a control inside one holds it instead: the
    *  row is the reader's place in the tree, and a control in it - a chip, Keep, Change, the
@@ -243,7 +249,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
     elements.indexOf(document.activeElement as HTMLElement);
   const inTheTree = (): boolean => {
     const active = document.activeElement;
-    return active !== null && tree.container.current?.contains(active) === true;
+    return active !== null && outsideAskCard() && tree.container.current?.contains(active) === true;
   };
   /** Whether the reader is reading: on the page itself, or on a row of the tree. A key that
    *  moves the tree is not taken from a control somewhere else on the page. */

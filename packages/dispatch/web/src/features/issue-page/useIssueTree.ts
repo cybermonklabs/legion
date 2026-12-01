@@ -220,6 +220,17 @@ export const issueAsksQuery = (key: string) =>
     queryFn: () => api.listIssueAsks(key, "all"),
   });
 
+/** The same asks, each carrying its thread (`listIssueAskThreads`), which is what a card drawn
+ *  on a row needs to draw whole without a read of its own (`AskRowCard.tsx`). Its key sits
+ *  beneath the asks read's, as today's Conversation tab reads it (`ConversationTab.tsx`), so
+ *  every `invalidateQueries({ queryKey: ["asks", key] })` already written reaches it too and
+ *  an answer written anywhere refreshes it. Only a page that draws those cards asks for it. */
+export const issueAskThreadsQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["asks", key, "thread"],
+    queryFn: () => api.listIssueAskThreads(key, "all"),
+  });
+
 /** The issue's comments as the tree reads them (`listComments`), under the key the feed's rules
  *  refresh (`["comments", key]`); a view of the same read takes its key from here. */
 export const issueCommentsQuery = (key: string) =>

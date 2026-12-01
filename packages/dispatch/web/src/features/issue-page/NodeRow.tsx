@@ -43,6 +43,7 @@ import { ReferenceHostIs } from "../refs/reference-host";
 import { namesBlockByLine, useKnownReferences } from "../refs/reference-names";
 import { parseNodeReference, referenceHref } from "../refs/routes";
 import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
+import { AskRowCard, useRowAsk } from "./AskRowCard";
 import { agentRoleWord } from "./agent-role";
 import { type Clamp, clampRedrawn, sameClamp, watchClamp } from "./clamp-measurer";
 import type { PointMark } from "./current-point";
@@ -59,7 +60,13 @@ import { DeletedLine, FirstLine, NodeParentLine } from "./node-line";
 import { documentWord } from "./node-row-chip";
 import { shortDay } from "./node-time";
 import { type ThreadMark, ThreadReadMark } from "./outline-thread-read";
-import { type OutlineWriter, replyItemOf, takesAnswer, useOutlineWriter } from "./outline-writer";
+import {
+  answerOf,
+  type OutlineWriter,
+  replyItemOf,
+  takesAnswer,
+  useOutlineWriter,
+} from "./outline-writer";
 import { authorText, freeze, pageChrome } from "./page-structure";
 import {
   ANSWER_LINES,
@@ -224,6 +231,14 @@ export function NodeRow({
   const stage = useDocumentStage(editing);
   // Where the reader writes: a row's Reply and an open question's Answer set it (R16).
   const writer = useOutlineWriter();
+  // The answer the writer holds for this row, and the ask whose card it opened here: Answer
+  // and Change answer open the card, and the card's own controls send the answer
+  // (`AskRowCard.tsx`). While the card stands it draws the question, its options and its
+  // record, so the row draws none of the three a second time; until its read answers the row
+  // stands as it was.
+  const held = answerOf(writer, node.id);
+  const cardAsk = useRowAsk(held?.opened === true ? held.askId : undefined);
+  const cardOpen = cardAsk !== undefined;
   // A comment or a message its author deleted keeps its row, and draws the deleted line where
   // its words stood (INFRA-1523, R3).
   const deleted = postDeletion({ deleted_at: node.deletedAt, deleted_by: node.deletedBy });
@@ -242,6 +257,7 @@ export function NodeRow({
   // are drawn whole.
   const cuttable =
     !oneLine &&
+    !cardOpen &&
     editing === undefined &&
     (node.type === "ask"
       ? node.state === "answered" && !node.waiting
@@ -288,10 +304,65 @@ export function NodeRow({
         {edges ? <NodeEdges node={node} tabStops={tabStops} /> : null}
       </span>
     );
-  const trailInWords = !clamped && editing === undefined;
+  const trailInWords = !clamped && editing === undefined && !cardOpen;
   // "more · N words" opens the rest of a cut text, and closes it again; a body draws the words
   // whole, so a row whose body is open draws no such control (ruling 1).
   const more = clamp !== undefined && !body;
+  // The row's own words, which the card stands in place of once the ask's read has answered
+  // (`useRowAsk`).
+  const rowWords = oneLine ? (
+    <p className={`text-[15px] leading-6 break-words ${context ? pageQuietText : pageWordsText}`}>
+      {deleted === null ? (
+        <FirstLine node={node} />
+      ) : (
+        <span data-node-first-line="" {...authorText}>
+          <DeletedLine deleted={deleted} />
+        </span>
+      )}
+      {count === null ? null : <span className={`ml-1.5 text-xs ${pageQuietText}`}>{count}</span>}
+    </p>
+  ) : (
+    <div
+      className={`relative text-[15px] leading-6 ${
+        context ? pageQuietText : own ? pageInkText : pageWordsText
+      } ${clamped ? "overflow-clip" : ""}`}
+      data-node-words=""
+      ref={words}
+      style={clamped ? { maxHeight: clamp.height } : undefined}
+    >
+      {editing !== undefined ? (
+        <div className="flex min-w-0 flex-col" ref={stage} {...authorText} />
+      ) : deleted !== null ? (
+        <p className="break-words" {...authorText}>
+          <DeletedLine deleted={deleted} />
+        </p>
+      ) : node.child === undefined ? (
+        <RowText
+          focused={focused}
+          markdown={node.text}
+          onRedrawn={redrawn}
+          source={node.source}
+          tabStops={tabStops}
+          tree={node.tree}
+        />
+      ) : (
+        // A child issue's row is one line, as the prototype's `.kr` draws it: its title,
+        // then how it stands, what blocks it and who holds it, small and grey (ruling 5).
+        <p className="break-words">
+          {/* A title holds no markup: the reading list's `node-row-child-title`. */}
+          <span {...authorText}>{node.text}</span>
+          <ChildIssueFacts child={node.child} tabStops={tabStops} />
+        </p>
+      )}
+      {trailInWords ? trail : null}
+      {clamped && !clamp.pictures ? (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-[linear-gradient(transparent,var(--color-page-paper))]"
+        />
+      ) : null}
+    </div>
+  );
   return (
     <div
       // The conversation's current point (R12), named by the screen reader's own words for the
@@ -347,63 +418,7 @@ export function NodeRow({
           data-node-content=""
           data-node-own={own ? "" : undefined}
         >
-          {oneLine ? (
-            <p
-              className={`text-[15px] leading-6 break-words ${context ? pageQuietText : pageWordsText}`}
-            >
-              {deleted === null ? (
-                <FirstLine node={node} />
-              ) : (
-                <span data-node-first-line="" {...authorText}>
-                  <DeletedLine deleted={deleted} />
-                </span>
-              )}
-              {count === null ? null : (
-                <span className={`ml-1.5 text-xs ${pageQuietText}`}>{count}</span>
-              )}
-            </p>
-          ) : (
-            <div
-              className={`relative text-[15px] leading-6 ${
-                context ? pageQuietText : own ? pageInkText : pageWordsText
-              } ${clamped ? "overflow-clip" : ""}`}
-              data-node-words=""
-              ref={words}
-              style={clamped ? { maxHeight: clamp.height } : undefined}
-            >
-              {editing !== undefined ? (
-                <div className="flex min-w-0 flex-col" ref={stage} {...authorText} />
-              ) : deleted !== null ? (
-                <p className="break-words" {...authorText}>
-                  <DeletedLine deleted={deleted} />
-                </p>
-              ) : node.child === undefined ? (
-                <RowText
-                  focused={focused}
-                  markdown={node.text}
-                  onRedrawn={redrawn}
-                  source={node.source}
-                  tabStops={tabStops}
-                  tree={node.tree}
-                />
-              ) : (
-                // A child issue's row is one line, as the prototype's `.kr` draws it: its title,
-                // then how it stands, what blocks it and who holds it, small and grey (ruling 5).
-                <p className="break-words">
-                  {/* A title holds no markup: the reading list's `node-row-child-title`. */}
-                  <span {...authorText}>{node.text}</span>
-                  <ChildIssueFacts child={node.child} tabStops={tabStops} />
-                </p>
-              )}
-              {trailInWords ? trail : null}
-              {clamped && !clamp.pictures ? (
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-[linear-gradient(transparent,var(--color-page-paper))]"
-                />
-              ) : null}
-            </div>
-          )}
+          {cardAsk === undefined ? rowWords : <AskRowCard held={held} read={cardAsk} />}
           {more || (!oneLine && !trailInWords && trail !== null) ? (
             <p className="flex min-w-0 flex-wrap items-baseline">
               {more ? (
@@ -417,10 +432,10 @@ export function NodeRow({
               {trailInWords ? null : trail}
             </p>
           ) : null}
-          {node.options === undefined || oneLine ? null : (
+          {node.options === undefined || oneLine || cardOpen ? null : (
             <NodeOptions node={node} tabStops={tabStops} writer={writer} />
           )}
-          {node.answer === undefined || oneLine ? null : (
+          {node.answer === undefined || oneLine || cardOpen ? null : (
             <AskAnswer
               answerer={answerer ?? ""}
               focused={focused}
@@ -446,7 +461,13 @@ export function NodeRow({
             />
           ) : null}
           {focused ? (
-            <RowActs node={node} ownAnswer={ownAnswer} tabStops={tabStops} writer={writer} />
+            <RowActs
+              answersInCard={cardOpen}
+              node={node}
+              ownAnswer={ownAnswer}
+              tabStops={tabStops}
+              writer={writer}
+            />
           ) : null}
           {report === undefined ? null : (
             <p
@@ -1010,8 +1031,10 @@ export function NodeOptions({
  * is a new comment on it (R16), but never a comment or a message its author deleted, which
  * Dispatch takes no reply to (`replyItemOf`) - Answer on an open question, and Change answer on
  * a question the reader answered. Reply aims the box at the foot of the outline at the row and
- * puts the caret in it; Answer and Change answer set the page's writer to answer the question,
- * which its own row draws, and put no caret in the box (R5). `r` and `a` press Reply and Answer
+ * puts the caret in it; Answer opens the question's own card on its row, with its options and
+ * its note box, and Change answer opens the reader's settled answer there for change, each with
+ * no caret in the box at the foot (R5). The card sends what the reader writes
+ * (`AskRowCard.tsx`). `r` and `a` press Reply and Answer
  * from the keyboard (`useTreeKeymap.ts`). Every other typed node - a check, a decision, a block
  * of a document other than the spec - takes no reply in today's model, which holds no reply to
  * such a block, so it draws none; and with no writer (`OutlineWriterProvider`) the row draws none
@@ -1027,11 +1050,15 @@ export function NodeOptions({
  * order unless `tabStops` holds (`NodeRow`'s).
  */
 export function RowActs({
+  answersInCard = false,
   node,
   ownAnswer,
   tabStops = false,
   writer,
 }: {
+  /** Whether the ask's own card stands on this row, which draws Answer and Change answer
+   *  itself (`AskRowCard.tsx`), so the row draws neither a second time. */
+  answersInCard?: boolean;
   node: TreeNode;
   ownAnswer: boolean;
   tabStops?: boolean;
@@ -1039,10 +1066,16 @@ export function RowActs({
 }): ReactNode {
   const { copy, status } = useCopyFeedback();
   const acts: { readonly act: string; readonly label: string; readonly run: () => void }[] = [];
-  if (writer !== undefined && takesAnswer(node)) {
+  if (writer !== undefined && !answersInCard && takesAnswer(node)) {
     acts.push({ act: "answer", label: CONTROL_LABELS.answer, run: () => writer.answerNode(node) });
   }
-  if (writer !== undefined && ownAnswer && node.type === "ask" && node.state === "answered") {
+  if (
+    writer !== undefined &&
+    !answersInCard &&
+    ownAnswer &&
+    node.type === "ask" &&
+    node.state === "answered"
+  ) {
     acts.push({
       act: "change-answer",
       label: CONTROL_LABELS.change_answer,

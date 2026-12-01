@@ -351,6 +351,9 @@ export function drawBoxPage(
   root: TreeNode = outline()
 ): BoxPage {
   client.setQueryData(["asks", KEY], reads.asks);
+  // The threaded asks a question's card is drawn from (`AskRowCard.tsx`), answered with none,
+  // so a question's row keeps its own words and options, as it does until that read answers.
+  client.setQueryData(["asks", KEY, "thread"], []);
   client.setQueryData(["comments", KEY], reads.comments);
   client.setQueryData(["issue-messages", KEY], []);
   client.setQueryData(["agents"], [plannerAgent()]);

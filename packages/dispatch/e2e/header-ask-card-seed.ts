@@ -133,6 +133,144 @@ export async function seedAnsweredQuestion(replies = 3): Promise<OpenAskSeed> {
   return seed;
 }
 
+/** What the reader writes into the answer box in row 17, so the server read can be told from
+ *  any seeded text. */
+export const ANSWER_NOTE = "The cap holds through the quarter, so we buy it now.";
+
+/** What the reader's settled answer says before row 17 changes it. */
+export const SETTLED_NOTE = "The first floor, while the cap holds.";
+
+export interface AnswerActsSeed {
+  /** The questions the reader has answered, in the order the row changes them. */
+  answeredAskIds: readonly string[];
+  issueKey: string;
+  /** The open questions, in the order the row answers them. */
+  openAskIds: readonly string[];
+}
+
+/**
+ * One issue with `pairs` open questions and `pairs` questions the reader has answered, each
+ * with the two options of `seedOpenAsk` (c-fixes row 17). The row answers one open question
+ * and changes one settled answer in each view at each width, and a question closes once it is
+ * answered, so each pass takes a pair of its own. Both kinds stand on one issue, so one page
+ * draws every one of them in its Conversation and in its Decisions view.
+ */
+export async function seedAnswerActs(pairs: number): Promise<AnswerActsSeed> {
+  const key = await project();
+  const issue = await createIssue({
+    force: true,
+    project: key,
+    title: "Answer the ledger's open questions on the page they were asked on",
+  });
+  await patchIssue(issue.key, { priority: 1 });
+  await patchIssue(issue.key, { status: "backlog" });
+  const openAskIds: string[] = [];
+  const answeredAskIds: string[] = [];
+  for (let index = 0; index < pairs; index += 1) {
+    const open = await createAsk(
+      issue.key,
+      {
+        options: OPTIONS.map((label) => ({ label })),
+        question: `Open question ${index + 1}: do we buy the flat commitment now, or hold until the vendor's offers settle?`,
+        urgency: "high",
+      },
+      asker
+    );
+    await expectWaitsOnReader(open.id);
+    openAskIds.push(open.id);
+    const answered = await createAsk(
+      issue.key,
+      {
+        options: OPTIONS.map((label) => ({ label })),
+        question: `Settled question ${index + 1}: do we buy the second commitment now, or hold it until the floor is measured?`,
+        urgency: "med",
+      },
+      asker
+    );
+    await answerAsk(answered.id, {
+      expected_edited_at: null,
+      selected: [OPTIONS[0]],
+      text: SETTLED_NOTE,
+    });
+    answeredAskIds.push(answered.id);
+  }
+  return { answeredAskIds, issueKey: issue.key, openAskIds };
+}
+
+/** A question of several thousand characters, as the longest questions of R1 are (23 to 21,404
+ *  characters, the design's 9.2 row 5): made-up sentences about the ledger, so no word of it is
+ *  a real person's or company's. */
+export const LONG_QUESTION = Array.from(
+  { length: 40 },
+  (_unused, index) =>
+    `Paragraph ${index + 1}. The ledger's monthly cap was measured again this week, and the floor it was measured against has moved twice since the vendor's first offer. Say whether the cap holds through the quarter, and what the mirror does with the rows the move leaves behind.`
+).join("\n\n");
+
+export interface DecisionsCardsSeed {
+  answeredAskId: string;
+  issueKey: string;
+  /** The question of several thousand characters, which no card cuts. */
+  longAskId: string;
+  /** The open question with options and three replies. */
+  openAskId: string;
+}
+
+/**
+ * The three questions row 21 reads in the new page's Decisions view, on one issue: an open
+ * question with two options and three replies, a question the reader answered, and an open
+ * question of several thousand characters (`LONG_QUESTION`). Each is drawn there as the ask
+ * card, whole.
+ */
+export async function seedDecisionsCards(): Promise<DecisionsCardsSeed> {
+  const key = await project();
+  const issue = await createIssue({
+    force: true,
+    project: key,
+    title: "The ledger's decisions, each drawn as the card it is in the Inbox",
+  });
+  await patchIssue(issue.key, { priority: 1 });
+  await patchIssue(issue.key, { status: "backlog" });
+  const open = await createAsk(
+    issue.key,
+    {
+      options: OPTIONS.map((label) => ({ label })),
+      question: "Do we buy the flat commitment now, or hold until the vendor's offers settle?",
+      urgency: "high",
+    },
+    asker
+  );
+  for (let index = 0; index < 3; index += 1) {
+    await createComment(
+      issue.key,
+      { ask_id: open.id, body: `Reply ${index + 1}: the floor was measured again this week.` },
+      replyAuthor(index, 3)
+    );
+  }
+  await expectWaitsOnReader(open.id);
+  const answered = await createAsk(
+    issue.key,
+    {
+      options: OPTIONS.map((label) => ({ label })),
+      question: "Which floor does the mirror move to first, the second or the third?",
+      urgency: "med",
+    },
+    asker
+  );
+  await answerAsk(answered.id, {
+    expected_edited_at: null,
+    selected: [OPTIONS[0]],
+    text: SETTLED_NOTE,
+  });
+  const long = await createAsk(issue.key, { question: LONG_QUESTION, urgency: "low" }, asker);
+  await expectWaitsOnReader(long.id);
+  return {
+    answeredAskId: answered.id,
+    issueKey: issue.key,
+    longAskId: long.id,
+    openAskId: open.id,
+  };
+}
+
 /** The nine statuses, in lifecycle order. */
 export const STATUSES = [
   "triage",

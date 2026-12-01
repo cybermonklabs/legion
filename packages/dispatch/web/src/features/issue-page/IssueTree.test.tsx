@@ -523,6 +523,10 @@ function renderPageTree(
   client.setQueryData(["whoami"], { kind: "user", login: reader });
   // The writer's own reads, answered, so it asks the network for nothing.
   client.setQueryData(["asks", KEY], []);
+  // The threaded asks a question's card is drawn from (`AskRowCard.tsx`), answered with none:
+  // a row keeps its own words and its own options until that read brings it an ask, which is
+  // the state these rows read.
+  client.setQueryData(["asks", KEY, "thread"], []);
   client.setQueryData(["comments", KEY], [...comments]);
   client.setQueryData(["issue-messages", KEY], [...messages]);
   const held: PageHold = {};
@@ -1394,6 +1398,7 @@ test("an open question's option is reached by f and picked by Enter", async () =
       askId: "ask-1",
       multiple: false,
       nodeId: "ask-1",
+      opened: true,
       selected: [label],
     })
   );
@@ -9001,6 +9006,7 @@ test("r and a on the focused row set the page's writer", async () => {
       askId: "ask-1",
       multiple: false,
       nodeId: "ask-1",
+      opened: true,
       selected: [],
     })
   );
@@ -9270,6 +9276,7 @@ function seedBodyReads(
   client.setQueryData(issueResultsQuery(KEY).queryKey, { checks: [] } as never);
   client.setQueryData(["decisions", KEY], { decisions: [], document: null, open_questions: [] });
   client.setQueryData(["asks", KEY], []);
+  client.setQueryData(["asks", KEY, "thread"], []);
   if (comments !== undefined) client.setQueryData(["comments", KEY], comments);
   client.setQueryData(["issue-messages", KEY], []);
 }

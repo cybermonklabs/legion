@@ -183,9 +183,10 @@ export interface BoxPlace {
  * otherwise only while the reader has asked to write - the writer holds a reply, a statement or
  * an edit, which a row's Reply or Edit sets there or in Details - or holds a send of the line's
  * own that is out or was refused. So a press is never answered by nothing, and a refusal is never
- * out of sight. An answer the writer holds draws nothing here, and the box sends none
- * (`OutlineWriter.answer`). The box reads it for itself, and the slot for the reach its wrapper
- * publishes (`useFootInset`).
+ * out of sight. An answer the writer holds draws nothing here, and the box sends none: the
+ * question's own card, which Answer opens on its row, sends it (`OutlineWriter.answer`,
+ * `AskRowCard.tsx`). The box reads the writer for itself, and the slot for the reach its
+ * wrapper publishes (`useFootInset`).
  */
 export function useComposerShown({ documentOpen, viewOn }: BoxPlace): boolean {
   const writer = useOutlineWriter();
@@ -205,14 +206,15 @@ export function useComposerShown({ documentOpen, viewOn }: BoxPlace): boolean {
  * `#composer`): one line, which Enter sends, while the outline runs on under it. It is the
  * composer every box of the dashboard is (`MentionComposer`), in the look only this page asks for
  * (`OutlineLook`), so no file of the page holds a field of its own. It sends no answer to an ask
- * (`OutlineWriter.answer`).
+ * (`OutlineWriter.answer`): the question's own card does.
  *
  * With no target it writes a comment on the issue, or a question with the Question chip pressed.
  * A row's Reply sets it to reply to that row - a comment, a message, an ask in any state - or to
  * comment on a statement, its target named above the line by its author and its kind; the
  * reader's own comment's Edit sets it to that comment's words, which Save writes back
  * (`outline-writer.tsx`). An open question's Answer, one of its options and a Change answer set
- * nothing here: while the writer holds an answer the box is as it is with no target.
+ * nothing here: while the writer holds an answer the box is as it is with no target, and the
+ * answer is written in the card the row draws (`AskRowCard.tsx`).
  *
  * Once a write lands, the outline takes the reader to it (`Landing`): the row of what they wrote,
  * its branch unfolded, on screen and focused (R4); a reply to a turn of a thread the panel's
