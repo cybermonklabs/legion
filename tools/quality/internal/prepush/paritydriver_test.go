@@ -438,7 +438,7 @@ func overlayLoaderWith(marked run.CIPlan, census map[string]run.Marker, unclassi
 			}
 			*unclassified = append(*unclassified, s.Identity)
 			return run.Marker{Class: run.ClassOutOfScope, Reason: "no step of the marked definitions matches it"}
-		})
+		}, rootEvents)
 	}
 }
 
@@ -912,4 +912,39 @@ func noneRefusedPassed(results []run.StepResult) error {
 		}
 	}
 	return nil
+}
+
+// termTheTreeHolds is a term the private-name scan finds in a few files of the checkout dir: the
+// first require line of packages/daemon/go.mod, its module and version.
+func termTheTreeHolds(ctx context.Context, dir string) (string, error) {
+	mod, err := os.ReadFile(filepath.Join(dir, "packages", "daemon", "go.mod"))
+	if err != nil {
+		return "", fmt.Errorf("UNKNOWN: the checkout holds no packages/daemon/go.mod to take the control's term from: %w", err)
+	}
+	inRequire := false
+	for _, line := range strings.Split(string(mod), "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case line == "require (":
+			inRequire = true
+		case line == ")":
+			inRequire = false
+		case inRequire && line != "" && !strings.HasPrefix(line, "//"):
+			if f := strings.Fields(line); len(f) >= 2 {
+				return f[0] + " " + f[1], nil
+			}
+		}
+	}
+	return "", fmt.Errorf("UNKNOWN: packages/daemon/go.mod holds no require line to take the control's term from")
+}
+
+// verdictFindings are the findings of findings that name a verdict, not an UNKNOWN.
+func verdictFindings(findings []string) []string {
+	var out []string
+	for _, f := range findings {
+		if !strings.Contains(f, "UNKNOWN") {
+			out = append(out, f)
+		}
+	}
+	return out
 }

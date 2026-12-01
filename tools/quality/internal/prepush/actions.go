@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/sjawhar/legion/tools/quality/internal/fetch"
+	"github.com/sjawhar/legion/tools/quality/internal/gitx"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
@@ -297,4 +298,46 @@ func workerNode(tree string) (version, digest string, err error) {
 		return "", "", err
 	}
 	return fetch.NodePin(dockerfile)
+}
+
+// Checkout is actions/checkout into a path of its own, as a pull_request_target workflow checks
+// the target and the head out side by side: a clone of repo, the execution tree, that reads its
+// objects, at the commit ref names (defaultRef, the event's github.sha, with none), into the
+// path under the workspace. A checkout into the workspace itself is the run's tree already and
+// never reaches this action.
+func Checkout(repo, defaultRef string) run.LocalAction {
+	return func(ctx context.Context, call run.ActionCall) (run.ActionEffect, error) {
+		path := call.With["path"]
+		if path == "" {
+			return run.ActionEffect{Incomplete: "actions/checkout names no path, and only a checkout into a path of its own is made here"}, nil
+		}
+		dest := inWorkspace(call, path)
+		if rel, err := filepath.Rel(call.Workspace, dest); err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+			return run.ActionEffect{Failed: fmt.Sprintf("actions/checkout's path %s is not under the workspace", path)}, nil
+		}
+		ref := call.With["ref"]
+		if ref == "" {
+			ref = defaultRef
+		}
+		commit, err := gitx.Run(ctx, repo, nil, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
+		if err != nil {
+			return run.ActionEffect{Failed: fmt.Sprintf("actions/checkout: %s is no commit of the execution tree: %v", ref, err)}, nil
+		}
+		return run.ActionEffect{}, checkoutInto(ctx, repo, strings.TrimSpace(string(commit)), dest)
+	}
+}
+
+// checkoutInto makes dest a clone of repo that reads its objects, checked out at commit.
+func checkoutInto(ctx context.Context, repo, commit, dest string) error {
+	if err := os.RemoveAll(dest); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		return err
+	}
+	if _, err := gitx.Run(ctx, filepath.Dir(dest), nil, "clone", "-q", "--shared", "--no-checkout", repo, dest); err != nil {
+		return err
+	}
+	_, err := gitx.Run(ctx, dest, nil, "checkout", "-q", "--detach", commit)
+	return err
 }

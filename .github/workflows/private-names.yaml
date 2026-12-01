@@ -35,12 +35,14 @@ jobs:
       pull-requests: read
     # why: .github/ci-notes/private-names.md#the-four-steps-and-why-the-heads-files-are-only-read
     steps:
+      # prepush: prepare
       - name: Check out main's commit, whose scripts run
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: trusted
           persist-credentials: false
 
+      # prepush: prepare
       - name: Check out the pull request's head, which is read and never run
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,6 +50,7 @@ jobs:
           path: candidate
           persist-credentials: false
 
+      # prepush: check
       - name: Check no file of the head names the private deployment repository, company, internal host, tailnet host, or a term of the deployment's own list
         env:
           PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
@@ -55,6 +58,7 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/trusted/.github/scripts/check-private-names.sh"
 
+      # prepush: check
       - name: Check the title, body, branch name, commits, comments and reviews
         if: ${{ !cancelled() }}
         env:

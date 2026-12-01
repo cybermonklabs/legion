@@ -27,6 +27,9 @@ type Options struct {
 	Repo string
 	// Target is the branch the change merges into; "" is the open pull request's base, else main.
 	Target string
+	// loadTarget, when set, reads the target's pull_request_target workflows in place of
+	// LoadTarget (the parity driver's overlay of a tree recorded before the markers).
+	loadTarget func(context.Context, string) (run.CIPlan, error)
 	// Out, when set, is where the run's result is written as JSON. It is never read.
 	Out string
 	// Jobs bounds the step processes that run at once; 0 is this machine's CPUs, at most eight.
@@ -298,12 +301,16 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 		jobs = min(runtime.GOMAXPROCS(0), 8)
 	}
 	started = true
-	res, err := run.ExecuteCI(ctx, plan, sel, run.ExecOptions{
+	execOpts := run.ExecOptions{
 		Workspace: tree.Dir, Home: filepath.Join(filepath.Dir(tree.Dir), "home"), Out: inv, Jobs: jobs,
 		Path: []string{bin}, BasePath: basePath, BaseEnv: baseEnv, TempDir: tmp, StepEnv: stepEnv,
 		Actions: actions, Secret: secret, Changed: changed, Log: stderr, RunIncomplete: runIncomplete, SelectOnly: o.selectOnly,
 		RecordGroup: tree.RecordGroup, RunToken: token,
-	})
+	}
+	res, err := run.ExecuteCI(ctx, plan, sel, execOpts)
+	if err == nil {
+		err = runTargetWorkflows(ctx, tree.Dir, checked, sel, execOpts, o.loadTarget, &res)
+	}
 	if endErr := tree.EndRun(); endErr != nil {
 		fmt.Fprintf(stderr, "quality prepush: empty the record of this run's process groups: %v\n", endErr)
 	}
@@ -633,4 +640,64 @@ func runnerTools(ctx context.Context, cache fetch.Cache, tree string) ([]string,
 		bins = append(bins, tool.Bin)
 	}
 	return bins, nil
+}
+
+// runTargetWorkflows runs, after the pull request's own run, each pull_request_target workflow
+// the pull request starts, as GitHub does: from the target's definitions (a checkout of T, read
+// by loadTarget, LoadTarget with none), with github.event_name pull_request_target, github.sha
+// T and github.ref the base branch, in a workspace of its own where actions/checkout makes the
+// checkouts its steps name (T by default). Its steps join res, and its verdict and reasons too.
+func runTargetWorkflows(ctx context.Context, repo string, checked gitx.Checked, sel run.CISelection, opts run.ExecOptions, loadTarget func(context.Context, string) (run.CIPlan, error), res *run.CIResult) error {
+	dir := filepath.Join(opts.Out, "target")
+	defs := filepath.Join(dir, "definitions")
+	if err := checkoutInto(ctx, repo, checked.Target, defs); err != nil {
+		return fmt.Errorf("check out the target %s's definitions: %w", checked.Target, err)
+	}
+	if loadTarget == nil {
+		loadTarget = LoadTarget
+	}
+	plan, err := loadTarget(ctx, defs)
+	if err != nil {
+		// The pull request's own results stand; what the target's workflows would judge is unknown.
+		if res.Verdict != run.StepFailed {
+			res.Verdict = run.StepIncomplete
+		}
+		res.Reasons = append(res.Reasons, fmt.Sprintf("UNKNOWN: the target %s's pull_request_target workflows cannot be run: %v", checked.Target, err))
+		return nil
+	}
+	tsel := targetSelection(sel, checked, filepath.Join(dir, "workspace"))
+	started, err := run.Started(plan, tsel, opts.Changed)
+	if err != nil || len(started) == 0 {
+		return err
+	}
+	if err := os.MkdirAll(tsel.Contexts.Workspace, 0o755); err != nil {
+		return err
+	}
+	opts.Workspace, opts.Out, opts.Unrouted = tsel.Contexts.Workspace, dir, true
+	opts.Actions = maps.Clone(opts.Actions)
+	opts.Actions["actions/checkout"] = Checkout(repo, checked.Target)
+	tres, err := run.ExecuteCI(ctx, plan, tsel, opts)
+	if err != nil {
+		return err
+	}
+	res.Steps = append(res.Steps, tres.Steps...)
+	res.Reasons = append(res.Reasons, tres.Reasons...)
+	switch {
+	case res.Verdict == run.StepFailed || tres.Verdict == run.StepFailed:
+		res.Verdict = run.StepFailed
+	case res.Verdict == run.StepIncomplete || tres.Verdict == run.StepIncomplete:
+		res.Verdict = run.StepIncomplete
+	}
+	return nil
+}
+
+// targetSelection is sel as a pull_request_target run of the same pull request reads it: the
+// event's name, github.sha the target T, github.ref the base branch, and the workspace ws.
+func targetSelection(sel run.CISelection, checked gitx.Checked, ws string) run.CISelection {
+	t := sel
+	t.Event = "pull_request_target"
+	gh := maps.Clone(sel.Contexts.Github)
+	gh["event_name"], gh["sha"], gh["ref"], gh["ref_name"], gh["workspace"] = "pull_request_target", checked.Target, "refs/heads/"+checked.TargetRef, checked.TargetRef, ws
+	t.Contexts.Github, t.Contexts.Workspace = gh, ws
+	return t
 }

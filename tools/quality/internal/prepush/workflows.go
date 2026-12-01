@@ -30,6 +30,10 @@ const markerPrefix = "# prepush:"
 // The events whose runs a pushed head reaches: a workflow that runs on one of them is a root.
 var rootEvents = []string{"pull_request", "merge_group"}
 
+// targetEvents are the events of the workflows a pull request starts from its target's
+// definitions (LoadTarget).
+var targetEvents = []string{"pull_request_target"}
+
 // remoteKind is what a remote action is to the prepush command.
 type remoteKind string
 
@@ -77,12 +81,20 @@ var remoteActions = map[string]remoteKind{
 // duplicate identity, a remote action of no known kind or of a kind its marker cannot name, and
 // an inventory that found no workflow to read.
 func Load(ctx context.Context, root string) (run.CIPlan, error) {
-	return load(ctx, root, nil)
+	return load(ctx, root, nil, rootEvents)
 }
 
-// load is Load, with unmarked, when set, classifying each step that carries no marker (a tree
-// recorded before the markers, for the parity driver's tests) instead of refusing it.
-func load(ctx context.Context, root string, unmarked func(*run.Step) run.Marker) (run.CIPlan, error) {
+// LoadTarget is Load of the workflows that run on pull_request_target, each reusable workflow
+// and local action they reach, and their steps' classes: GitHub runs them from the target's
+// definitions, so root is a checkout of the target. A tree with none is an empty plan.
+func LoadTarget(ctx context.Context, root string) (run.CIPlan, error) {
+	return load(ctx, root, nil, targetEvents)
+}
+
+// load is Load of the workflows that run on one of events, with unmarked, when set, classifying
+// each step that carries no marker (a tree recorded before the markers, for the parity driver's
+// tests) instead of refusing it. Only the pull request's own events refuse a tree with none.
+func load(ctx context.Context, root string, unmarked func(*run.Step) run.Marker, events []string) (run.CIPlan, error) {
 	l := &loader{
 		root: root,
 		plan: run.CIPlan{
@@ -111,12 +123,15 @@ func load(ctx context.Context, root string, unmarked func(*run.Step) run.Marker)
 			l.refuse("%s: %v", rel, err)
 			continue
 		}
-		if slices.ContainsFunc(events(mapGet(doc, "on")), func(e string) bool { return slices.Contains(rootEvents, e) }) {
+		if slices.ContainsFunc(eventsOf(mapGet(doc, "on")), func(e string) bool { return slices.Contains(events, e) }) {
 			roots = append(roots, rel)
 		}
 	}
 	if len(roots) == 0 && len(l.problems) == 0 {
-		l.refuse("UNKNOWN: no workflow under .github/workflows runs on %s, so the inventory read nothing", strings.Join(rootEvents, " or "))
+		if !slices.Equal(events, rootEvents) {
+			return l.plan, nil
+		}
+		l.refuse("UNKNOWN: no workflow under .github/workflows runs on %s, so the inventory read nothing", strings.Join(events, " or "))
 	}
 	for _, rel := range roots {
 		if w := l.workflow(rel); w != nil {
@@ -187,7 +202,7 @@ func (l *loader) workflow(rel string) *run.Workflow {
 	w := &run.Workflow{
 		Path:     rel,
 		Name:     scalar(mapGet(doc, "name")),
-		On:       events(on),
+		On:       eventsOf(on),
 		Triggers: triggers(on),
 		Inputs:   inputs(mapGet(mapGet(on, "workflow_call"), "inputs")),
 		Env:      stringMap(mapGet(doc, "env")),
@@ -370,6 +385,12 @@ func (l *loader) uses(s *run.Step) {
 	}
 	name, _ := run.RemoteName(s.Uses)
 	kind, ok := remoteActions[name]
+	// A checkout into a path of its own puts files where later steps read them, as a
+	// pull_request_target workflow checks the target and the head out side by side: the command
+	// makes that checkout itself.
+	if name == "actions/checkout" && s.With["path"] != "" {
+		kind = remotePrepare
+	}
 	switch {
 	case !ok:
 		l.refuse("%s:%d: step %s: the remote action %s is in no class this command knows", s.File, s.Line, s.Display(), name)
@@ -497,7 +518,7 @@ func list(n *yaml.Node) []string {
 }
 
 // events are the names an `on:` holds: a scalar, a sequence or a mapping's keys.
-func events(n *yaml.Node) []string {
+func eventsOf(n *yaml.Node) []string {
 	if n != nil && n.Kind == yaml.MappingNode {
 		return keys(n)
 	}

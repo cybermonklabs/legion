@@ -55,6 +55,9 @@ type ExecOptions struct {
 	RunToken string
 	// Log receives one line as each step starts and ends.
 	Log io.Writer
+	// Unrouted runs workflows that hold no paths filter, as pull_request_target's do: their own
+	// conditions alone select the work, so a run with no router is no unknown selection.
+	Unrouted bool
 }
 
 // LocalAction is the command's own implementation of a remote action.
@@ -311,6 +314,22 @@ func holdsVerdict(steps []*Step) bool {
 	return false
 }
 
+// Started is each root of plan that selection's event starts, given the change's files.
+func Started(plan CIPlan, selection CISelection, changed []string) ([]*Workflow, error) {
+	e := &executor{sel: selection, opts: ExecOptions{Changed: changed}}
+	var out []*Workflow
+	for _, wf := range plan.Roots {
+		ok, err := e.triggered(wf)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			out = append(out, wf)
+		}
+	}
+	return out, nil
+}
+
 // triggered reports whether the selection's event starts wf: its event, the action's types, the
 // base branch and the changed paths, as the workflow's own `on:` reads them.
 func (e *executor) triggered(wf *Workflow) (bool, error) {
@@ -321,7 +340,7 @@ func (e *executor) triggered(wf *Workflow) (bool, error) {
 	if len(f.Types) > 0 && !slices.Contains(f.Types, e.sel.Action) {
 		return false, nil
 	}
-	if len(f.Types) == 0 && e.sel.Event == "pull_request" && !slices.Contains([]string{"opened", "synchronize", "reopened"}, e.sel.Action) {
+	if len(f.Types) == 0 && (e.sel.Event == "pull_request" || e.sel.Event == "pull_request_target") && !slices.Contains([]string{"opened", "synchronize", "reopened"}, e.sel.Action) {
 		return false, nil
 	}
 	// act's workflowpattern is GitHub's filter pattern reading: Skip is true when no name
@@ -718,7 +737,7 @@ func (e *executor) verdict(ctx context.Context) {
 	if e.res.Filters.Generation != "" {
 		reasons = append(reasons, "the filters fell open, so every job was selected: "+e.res.Filters.Generation)
 	}
-	if e.router == nil {
+	if e.router == nil && !e.opts.Unrouted {
 		reasons = append(reasons, "UNKNOWN: no job the event starts runs the paths filter, so nothing selected the run's work")
 	}
 	failed, incomplete := false, len(reasons) > 0

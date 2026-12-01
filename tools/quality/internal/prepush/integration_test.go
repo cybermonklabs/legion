@@ -314,8 +314,8 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 	t.Logf("run %d (head %s into %s %s): %d checks compared, %d findings", id, head, base, target, countCompared(res), len(findings))
 
 	// The secret mode's controls, each run whole: the broker's list with one more term the tree
-	// holds (the repository's name) must fail a step CI passed, and a broker that refuses the
-	// secret must leave each step incomplete, never passed.
+	// holds in a few files (termTheTreeHolds) must fail a step CI passed, a verdict and not an
+	// UNKNOWN, and a broker that refuses the secret must leave each step incomplete, never passed.
 	if secretName != "" {
 		real, err := exec.LookPath("agent-secrets")
 		if err != nil {
@@ -327,8 +327,12 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 				passedOnCI = true
 			}
 		}
+		term, err := termTheTreeHolds(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
 		added := t.TempDir()
-		if _, err := addedTermBroker(added, real, secretName, strings.Split(repo, "/")[1]); err != nil {
+		if _, err := addedTermBroker(added, real, secretName, term); err != nil {
 			t.Fatal(err)
 		}
 		refusing := t.TempDir()
@@ -338,11 +342,11 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 		path := os.Getenv("PATH")
 		t.Setenv("PATH", added+string(os.PathListSeparator)+path)
 		broken := CompareParity(onlySteps(runAt(false, keepSecret), secretSteps), jobs, full)
-		switch fresh := newFindings(findings, broken); {
+		switch fresh := verdictFindings(newFindings(findings, broken)); {
 		case !passedOnCI:
 			t.Logf("control: no %s step passed on CI, so the added term has no pass to break", secretName)
 		case len(fresh) == 0:
-			t.Errorf("control: with the term %s added to %s, the comparison found nothing new", strings.Split(repo, "/")[1], secretName)
+			t.Errorf("control: with a term the tree holds added to %s, the comparison found no new verdict (all: %q)", secretName, newFindings(findings, broken))
 		default:
 			t.Logf("control: adding a term the tree holds to %s adds %d findings, the first %s", secretName, len(fresh), fresh[0])
 		}

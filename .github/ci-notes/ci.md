@@ -159,8 +159,12 @@ file this computation replaced; what a job reads is its gate's, and the filter f
 
 `go -C tools run ./quality/cmd/quality prepush` runs on a contributor's machine the checks this
 router selects for a change, from these same workflow files, on the merge of HEAD into the fetched
-target. Each step tells it what the step is by a marker, the comment line right above the line
-that starts the step:
+target. It then runs each `pull_request_target` workflow the pull request starts (its types and
+branches), as GitHub does: from the target's copy of the workflow and its scripts, with
+github.event_name `pull_request_target`, github.sha the target and github.ref its branch, in a
+workspace of its own where a checkout with a `path:` is a real checkout of its ref (the target by
+default) and nothing of the head runs. Each step tells it what the step is by a marker, the comment
+line right above the line that starts the step:
 
 * `# prepush: check`: a lint, type, repository-rule, text or document-layout verdict, which it
   runs. The self-test of a check's own script is a check too, and so are the priority-conflict
@@ -175,8 +179,9 @@ that starts the step:
   note beside the step's verdict (a line a step writes to `$QUALITY_PREPUSH_NOTES`).
 * `# prepush: prepare`: a tool setup or an input a check needs, which it runs before its job's
   checks. For a remote action (`actions/setup-go`, `oven-sh/setup-bun`, `actions/setup-node`,
-  `dorny/paths-filter`, `actions/upload-artifact`, `actions/download-artifact`) it runs its own
-  version, with the exact release the step's files name. A setup action is always `prepare`.
+  `dorny/paths-filter`, `actions/upload-artifact`, `actions/download-artifact`, and
+  `actions/checkout` with a `path:`) it runs its own version, with the exact release the step's
+  files name. A setup action is always `prepare`.
 * `# prepush: completion`: a step that joins work earlier steps started in the background and
   reads its verdict, as `harness-pool.sh wait` does.
 * `# prepush: out-of-scope: <reason>`: a step it does not run. The reasons in use are `transport`

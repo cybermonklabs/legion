@@ -545,3 +545,27 @@ func TestNoneRefusedPassedNeedsAResult(t *testing.T) {
 		t.Errorf("an incomplete step gives %v", err)
 	}
 }
+
+// The added term is one the tree holds in a few files: a require line of a go.mod, which the
+// private-name scan reads (it skips go.sum), so the break fails the step quickly rather than
+// matching every file. A tree with no go.mod require line gives none.
+func TestTermTheTreeHolds(t *testing.T) {
+	repo := testgit.Init(t, map[string]string{"packages/daemon/go.mod": "module x\n\ngo 1.27\n\nrequire (\n\tgithub.com/spf13/cobra v1.10.2\n\tgopkg.in/yaml.v3 v3.0.1\n)\n"})
+	term, err := termTheTreeHolds(context.Background(), repo)
+	if err != nil || term != "github.com/spf13/cobra v1.10.2" {
+		t.Fatalf("termTheTreeHolds = %q, %v", term, err)
+	}
+	bare := testgit.Init(t, map[string]string{"a.txt": "a\n"})
+	if term, err := termTheTreeHolds(context.Background(), bare); err == nil {
+		t.Fatalf("a tree with no go.mod gives %q", term)
+	}
+}
+
+// Only a finding that names a verdict shows the break was read: an UNKNOWN one (a step the break
+// slowed past its timeout) does not.
+func TestVerdictFindingsLeaveOutUnknown(t *testing.T) {
+	got := verdictFindings([]string{"a: UNKNOWN: the local run could not complete it (cancelled)", "b: passed here and failure on CI"})
+	if len(got) != 1 || !strings.HasPrefix(got[0], "b:") {
+		t.Fatalf("verdictFindings = %q", got)
+	}
+}

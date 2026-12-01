@@ -173,7 +173,10 @@ CI's workflows from that merge: it runs the `changes` job's filter generation an
 `dorny/paths-filter` to select the jobs, then each selected job's steps as CI writes them, with the
 Go, Bun and Node the steps name, the worker image's yq, and the pinned images' actionlint,
 ShellCheck and sqruff, run from the image's files without Docker. A slow lane CI holds back on the
-pull request runs its checks here too. Every step of a workflow a pull request reaches carries a
+pull request runs its checks here too. Then it runs each `pull_request_target` workflow the pull
+request starts, as GitHub does, from the target's own copy of it and of its scripts, with the
+target and the head checked out beside each other (the private-name check against the deployment's
+list, `private-names.yaml`, is one). Every step of a workflow a pull request reaches carries a
 `# prepush:` marker that says what it is to the command (`.github/ci-notes/ci.md`, "Local runs
 before a push"): the checks' own self-tests and the tools module's tests are checks and run;
 product test suites, builds and publication do not. It needs Linux, Git, Bash with coreutils,

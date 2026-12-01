@@ -93,6 +93,17 @@ func TestInventoryClassifiesEveryWorkflowAndCompositeStep(t *testing.T) {
 		if len(plan.Steps) == 0 {
 			t.Fatal("the inventory holds no step")
 		}
+		// The pull_request_target workflows, which GitHub runs from the target's definitions, carry
+		// markers too: private-names.yaml, which holds the deployment's list, among them.
+		target, err := LoadTarget(context.Background(), repoRoot(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(target.Steps, func(s *run.Step) bool {
+			return s.File == ".github/workflows/private-names.yaml" && s.Marker.Class == run.ClassCheck && strings.HasPrefix(s.Name, "Check no file of the head names")
+		}) {
+			t.Fatal("private-names.yaml's check of the head is no check of the target inventory")
+		}
 		// The checks the first plan review found missing, each by its workflow, job and name, and
 		// the class each must have.
 		for _, want := range []struct{ file, job, name string }{
