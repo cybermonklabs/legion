@@ -34,6 +34,12 @@ import (
 // (NOPE-404), or no project for a route under /projects/{key}, is answered 404 ISSUE_NOT_FOUND or
 // PROJECT_NOT_FOUND by the gate itself, and the stand-in does not run: the gate keeps no record of
 // a missing object from anyone, and no issue made after its read takes the write it refused.
+// On /api/v2, whose handlers read the issue before the writer, a write to that path whose actor
+// does not resolve is answered the actor's own refusal before the gate reads the issue: the
+// broker token acting for its person, whose body names another session as its actor, is answered
+// 403 ACTOR_SESSION_MISMATCH naming the session the token proves, and the same token naming its
+// own session is answered the gate's 404, so the 403 refuses the actor and not the path. The
+// stand-in runs for neither.
 // That holds with DISPATCH_LEGION_STATUS_SCOPE off, where the daemon writes with the shared token
 // naming its session or with its own broker token, and on, where it writes with its own broker
 // token, which holds legion-status and proves its session.
@@ -111,6 +117,14 @@ func TestADaemonRouteRefusesAPersonAheadOfItsHandler(t *testing.T) {
 					return brokerRequest(t, method, path, map[string]any{"actor": daemonSessionOf(brokerTestProject)}, "Bearer agent-token", "")
 				}})
 			}
+			// The broker token acting for its person, which proves the session brokerTestSession,
+			// with a body whose actor names another session, and one whose actor names that session.
+			namingAnother := credential{"a broker token acting for its person, naming another session", func(t *testing.T, method, path string) *http.Request {
+				return caller.presenting(t, method, path, "a-person-scoped-token", map[string]any{"actor": sessionActor()})
+			}}
+			namingItsOwn := credential{"a broker token acting for its person, naming its own session", func(t *testing.T, method, path string) *http.Request {
+				return caller.presenting(t, method, path, "a-person-scoped-token", map[string]any{"actor": map[string]any{"kind": "session", "id": brokerTestSession}})
+			}}
 
 			walked := map[apiVersion]int{}
 			for _, route := range rig.served.routes() {
@@ -169,18 +183,38 @@ func TestADaemonRouteRefusesAPersonAheadOfItsHandler(t *testing.T) {
 					// A path naming no issue, or no project, holds no record the gate keeps: the gate
 					// answers it 404 itself, as the handler would, and the handler does not run, so no
 					// object made after the gate's read takes a write the gate refused.
-					for _, person := range persons {
+					missing := func(person credential) {
 						before := ran
 						response := serve(person.send(t, route.Method, nowhere))
 						if response.Code != http.StatusNotFound || ran != before {
 							t.Errorf("%s at %s, which names nothing: status=%d body=%s with its handler run %d times, want 404 %s and no run",
 								person.name, nowhere, response.Code, response.Body.String(), ran-before, notFound.Name())
-							continue
+							return
 						}
 						if code, text := refusalOf(t, response); code != notFound.Name() {
 							t.Errorf("%s at %s: refused %s (%s), want %s", person.name, nowhere, code, text, notFound.Name())
 						}
 					}
+					for _, person := range persons {
+						missing(person)
+					}
+					if route.Version != apiV2 {
+						return
+					}
+					// An actor that does not resolve is refused before the gate reads the issue: the
+					// token that proves one session, naming another as its actor, is 403
+					// ACTOR_SESSION_MISMATCH at the path that names nothing. The same token naming its
+					// own session is the gate's 404 there, so the 403 answers the actor it names.
+					before := ran
+					response := serve(namingAnother.send(t, route.Method, nowhere))
+					if response.Code != http.StatusForbidden || ran != before {
+						t.Errorf("%s at %s, which names nothing: status=%d body=%s with its handler run %d times, want 403 %s and no run",
+							namingAnother.name, nowhere, response.Code, response.Body.String(), ran-before, apicode.ActorSessionMismatch.Name())
+					} else if code, text := refusalOf(t, response); code != apicode.ActorSessionMismatch.Name() || !strings.Contains(text, brokerTestSession) {
+						t.Errorf("%s at %s: refused %s (%s), want %s naming the session %s, which the token proves",
+							namingAnother.name, nowhere, code, text, apicode.ActorSessionMismatch.Name(), brokerTestSession)
+					}
+					missing(namingItsOwn)
 				})
 			}
 			for _, version := range []apiVersion{apiV1, apiV2} {
