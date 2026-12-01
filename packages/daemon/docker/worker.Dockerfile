@@ -69,24 +69,25 @@
 # and the license of every third-party piece of
 # all that at /usr/share/doc/legion/THIRD_PARTY_NOTICES (the notices stage; its Debian list comes from
 # the image's own dpkg database).
-# Five RUNs of the runtime stage gate the publish, each as the runtime user. The first checks every
-# binary runs on the base, proves jj accepts the image's git with a network-free `jj git clone` of
-# a scratch repository, and links the CodeGraph plugin into the profile, which extracts Oh My Pi's
-# natives from its binary; the second runs every toolchain command, the language servers', Python's
-# and the browser's included; the third prints and checks the marker of the webkit-check stage,
-# which, as the runtime user, downloads the WebKit build of the Playwright packages/dispatch locks
-# into a scratch directory and launches it once, headless, through Playwright's own host
-# validation, so a Playwright whose WebKit needs a library the image lacks fails the build. That
-# download is checked against no hash, so it runs in a stage of its own and only its one-line
-# marker reaches the runtime stage, whose bind mount of it is what makes BuildKit build that
-# stage. The fourth holds /usr/bin/tar: it and the `tar` on PATH are the tar stage's binary, by
-# path and by SHA-256, and dpkg-divert names the diversion; then tar-check.sh's tar commands and
-# its two jail cases pass with openat2 answering and with it answering ENOSYS (openat2-enosys, a
-# seccomp filter the tar stage compiles), and tar-options.sh runs every tar option this repository
-# calls, under ENOSYS. It prints the marker of the tar-control stage, which runs the same checks on
-# Debian's tar in the same build and shows that they can fail, and whose bind mount is what makes
-# BuildKit build that stage; the tar stage itself runs GNU tar's test suite and the same checks on
-# the binary before the runtime stage copies it. The last
+# Five RUNs of the runtime stage gate the publish, each as the runtime user. The first, right after
+# GNU tar's COPY and before the probe layer, holds /usr/bin/tar: it and the `tar` on PATH are the
+# tar stage's binary, by path and by SHA-256, and dpkg-divert names the diversion; then
+# tar-check.sh's tar commands and its two jail cases pass with openat2 answering and with it
+# answering ENOSYS (openat2-enosys, a seccomp filter the tar stage compiles), and tar-options.sh
+# runs every tar option this repository calls, under ENOSYS. It prints the marker of the
+# tar-control stage, which runs the same checks on Debian's tar in the same build and shows that
+# they can fail, and whose bind mount is what makes BuildKit build that stage; the tar stage itself
+# runs GNU tar's test suite and the same checks on the binary before the runtime stage copies it.
+# The second checks every binary runs on the base, proves jj accepts the image's git with a
+# network-free `jj git clone` of a scratch repository, and links the CodeGraph plugin into the
+# profile, which extracts Oh My Pi's natives from its binary; the third runs every toolchain
+# command, the language servers', Python's and the browser's included; the fourth prints and
+# checks the marker of the webkit-check stage, which, as the runtime user, downloads the WebKit
+# build of the Playwright packages/dispatch locks into a scratch directory and launches it once,
+# headless, through Playwright's own host validation, so a Playwright whose WebKit needs a library
+# the image lacks fails the build. That download is checked against no hash, so it runs in a stage
+# of its own and only its one-line marker reaches the runtime stage, whose bind mount of it is what
+# makes BuildKit build that stage. The last
 # runs `legion version` and `legion probe-image`, which makes five launch probes: the pi.agents
 # probe, the contract probe and the plugin load probe (the two the daemon's boot run also makes),
 # the session-storage probe and the Claude lane. With them it holds the Legion plugin to the daemon
@@ -1584,11 +1585,12 @@ FROM runtime-base AS runtime
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 # The toolchain goes in first, on runtime-base. A layer is reused only while every layer before it is,
 # so this stage copies in the order its inputs change, least often first (main commits in the 30
-# days to 2026-11-22): the toolchain pins and gopls (at most two each), GNU tar (its pins and
-# patches move only with an Ubuntu fix), Bun, jj, gh and mise, the CodeGraph tool's lockfiles
-# (two), Oh My Pi (.omp-pin: nine), legion-testpg (nine), the probe layer, the module cache
-# (go.work's module files: 40), the toolchain step, the Claude Code pin, the WebKit marker, the tar
-# gate, the notices, then the plugins (their source: 40 of 180 main commits on 2026-11-21 and 22)
+# days to 2026-11-22): the toolchain pins and gopls (at most two each), GNU tar and the tar gate
+# (tar's pins and patches move only with an Ubuntu fix, the gate's checks with the tar options this
+# repository calls), Bun, jj, gh and mise, the CodeGraph tool's lockfiles (two), Oh My Pi
+# (.omp-pin: nine), legion-testpg (nine), the probe layer, the module cache (go.work's module
+# files: 40), the toolchain step, the Claude Code pin, the WebKit marker, the notices, then the
+# plugins (their source: 40 of 180 main commits on 2026-11-21 and 22)
 # and `legion`, which changes on every commit. A toolchain pin bump reruns the probe layer
 # and its natives, which an Oh My Pi bump reruns anyway; an Oh My Pi, module or plugin change reruns
 # none of the toolchain. It lands outside HOME, in /opt and /usr/local/bin, so no volume a pod
@@ -1619,6 +1621,49 @@ COPY --from=gopls /out/gopls /usr/local/bin/gopls
 # the tar gate's bind mounts below.
 RUN dpkg-divert --local --no-rename --divert /usr/libexec/tar.debian --add /usr/bin/tar
 COPY --from=tar --chmod=0755 /out/tar /usr/bin/tar
+# The tar gate. It binds the tar stage's /out, the tar-control stage's /out and the two tar checks
+# from the context, and writes nothing into the image. It runs as the runtime user, between the
+# USER 1000:1000 and the USER root around it, so every layer after it runs as root, as before, up
+# to the USER before the probe layer. It prints and checks that `readlink -f /usr/bin/tar` and
+# `command -v tar` are /usr/bin/tar, so the tar on the base's PATH is the COPY above (the final
+# step holds the image's own PATH, which the ENV below sets, to that path too); that /usr/bin/tar
+# matches /out/tar.sha256, the SHA-256 of the binary the tar stage built and tested; and that
+# `dpkg-divert --list /usr/bin/tar` names the diversion to /usr/libexec/tar.debian, which keeps a
+# later install of Debian's tar package off it. It then runs tar-check.sh on /usr/bin/tar with
+# openat2 answering (image-kernel) and under openat2-enosys (image-enosys), and tar-options.sh
+# under openat2-enosys: each tar option this repository's code, skills and image call, checked
+# against what its caller relies on (its header says how scripts/e2e/lib/worker-tar.test.ts holds
+# that list to the calls). Last it prints the tar-control stage's `tar-check:` lines and its
+# marker. Any failed check fails the build. It runs here, right after GNU tar's COPY, because all
+# it checks is in place there (the binary, the diversion, and runtime-base's gzip, xz, bzip2, zstd
+# and sha256sum), and it is the first layer of this stage to bind either check. So it reruns only
+# when runtime-base, the toolchain's copies, the tar stages or the two checks change, and a build
+# that changes a later layer (the module cache, the toolchain step, the plugins) leaves it cached
+# and does not rebuild the tar stage; BuildKit reads the bind mounts by content, so a rerun of the
+# tar stages that gives the same files leaves it cached too. A change to either check reruns it and
+# every layer after it. A rerun of it needs the tar stage's /out, which worker-image.yaml's cache
+# (mode=min, the final image's layers alone) does not hold, so in CI a rerun of it still builds
+# the whole tar stage again, its test suite included.
+USER 1000:1000
+RUN --mount=type=bind,from=tar,source=/out,target=/tmp/tar/out \
+    --mount=type=bind,from=tar-control,source=/out,target=/tmp/tar/control \
+    --mount=type=bind,source=packages/daemon/docker/tar/tar-check.sh,target=/tmp/tar/tar-check.sh \
+    --mount=type=bind,source=packages/daemon/docker/tar/tar-options.sh,target=/tmp/tar/tar-options.sh \
+    set -eu; \
+    scratch="$(mktemp -d)"; export TMPDIR="$scratch" OPENAT2_ENOSYS=/tmp/tar/out/openat2-enosys; \
+    resolved="$(readlink -f /usr/bin/tar)"; echo "tar: readlink -f /usr/bin/tar: $resolved"; test "$resolved" = /usr/bin/tar; \
+    found="$(command -v tar)"; echo "tar: command -v tar: $found"; test "$found" = /usr/bin/tar; \
+    image="$(sha256sum /usr/bin/tar)"; echo "tar: sha256sum /usr/bin/tar: $image"; \
+    sha256sum --check --strict /tmp/tar/out/tar.sha256; \
+    diversion="$(dpkg-divert --list /usr/bin/tar)"; echo "tar: dpkg-divert --list /usr/bin/tar: $diversion"; \
+    test "$diversion" = 'local diversion of /usr/bin/tar to /usr/libexec/tar.debian'; \
+    sh /tmp/tar/tar-check.sh /usr/bin/tar kernel image-kernel; \
+    /tmp/tar/out/openat2-enosys run sh /tmp/tar/tar-check.sh /usr/bin/tar enosys image-enosys; \
+    /tmp/tar/out/openat2-enosys run sh /tmp/tar/tar-options.sh /usr/bin/tar; \
+    cat /tmp/tar/control/tar-check; \
+    marker="$(cat /tmp/tar/control/marker)"; echo "tar-control: $marker"; \
+    rm -rf "$scratch"
+USER root
 # Pinned Bun: the bun stage's binary, which the plugin stages build and pack with (the copy of
 # oven/bun:${BUN_VERSION}-slim).
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
@@ -1934,41 +1979,6 @@ RUN --mount=type=bind,from=webkit-check,source=/out,target=/tmp/webkit-check \
       "webkit: Playwright "*) ;; \
       *) echo "the webkit-check stage's marker does not start with 'webkit: Playwright '" >&2; exit 1 ;; \
     esac
-# The tar gate. It binds the tar stage's /out, the tar-control stage's /out and the two tar checks
-# from the context, and writes nothing into the image. As the runtime user it prints and checks
-# that `readlink -f /usr/bin/tar` and `command -v tar` are /usr/bin/tar, so the tar on the image's
-# PATH is the COPY above; that /usr/bin/tar matches /out/tar.sha256, the SHA-256 of the binary the
-# tar stage built and tested; and that `dpkg-divert --list /usr/bin/tar` names the diversion to
-# /usr/libexec/tar.debian, which keeps a later install of Debian's tar package off it. It then runs
-# tar-check.sh on /usr/bin/tar with openat2 answering (image-kernel) and under openat2-enosys
-# (image-enosys), and tar-options.sh under openat2-enosys: each tar option this repository's code,
-# skills and image call, checked against what its caller relies on (its header says how
-# scripts/e2e/lib/worker-tar.test.ts holds that list to the calls). Last it prints the tar-control
-# stage's `tar-check:` lines and its marker. Any failed check fails the build. It follows the
-# toolchain step, the Claude Code pin and the WebKit marker, whose inputs change less often than
-# the tar checks, and it is the first layer of this stage to bind either check; BuildKit reads the
-# bind mounts by content, so a rerun of the tar stages that gives the same files leaves it cached.
-# To run, though, it needs the tar stage's /out, which worker-image.yaml's cache (mode=min, the
-# final image's layers alone) does not hold, so in CI a change that reruns it (to either check, or
-# to any layer before it) first builds the whole tar stage again, its test suite included.
-RUN --mount=type=bind,from=tar,source=/out,target=/tmp/tar/out \
-    --mount=type=bind,from=tar-control,source=/out,target=/tmp/tar/control \
-    --mount=type=bind,source=packages/daemon/docker/tar/tar-check.sh,target=/tmp/tar/tar-check.sh \
-    --mount=type=bind,source=packages/daemon/docker/tar/tar-options.sh,target=/tmp/tar/tar-options.sh \
-    set -eu; \
-    scratch="$(mktemp -d)"; export TMPDIR="$scratch" OPENAT2_ENOSYS=/tmp/tar/out/openat2-enosys; \
-    resolved="$(readlink -f /usr/bin/tar)"; echo "tar: readlink -f /usr/bin/tar: $resolved"; test "$resolved" = /usr/bin/tar; \
-    found="$(command -v tar)"; echo "tar: command -v tar: $found"; test "$found" = /usr/bin/tar; \
-    image="$(sha256sum /usr/bin/tar)"; echo "tar: sha256sum /usr/bin/tar: $image"; \
-    sha256sum --check --strict /tmp/tar/out/tar.sha256; \
-    diversion="$(dpkg-divert --list /usr/bin/tar)"; echo "tar: dpkg-divert --list /usr/bin/tar: $diversion"; \
-    test "$diversion" = 'local diversion of /usr/bin/tar to /usr/libexec/tar.debian'; \
-    sh /tmp/tar/tar-check.sh /usr/bin/tar kernel image-kernel; \
-    /tmp/tar/out/openat2-enosys run sh /tmp/tar/tar-check.sh /usr/bin/tar enosys image-enosys; \
-    /tmp/tar/out/openat2-enosys run sh /tmp/tar/tar-options.sh /usr/bin/tar; \
-    cat /tmp/tar/control/tar-check; \
-    marker="$(cat /tmp/tar/control/marker)"; echo "tar-control: $marker"; \
-    rm -rf "$scratch"
 # The notices stage's file, after the toolchain step so a notices change never reruns it, and before
 # `legion`, which changes on every commit while the notices change only with a dependency, a pin, or
 # runtime-base's package set.
@@ -2093,7 +2103,9 @@ ARG GH_STACK_TOOL
 # nc is pinned for the neighbouring reason: it is the one name here the alternatives system
 # supplies rather than its own package (netcat-openbsd ships /usr/bin/nc.openbsd), so the
 # alternatives link is what the name resolves through and a base that changed it would pass every
-# other gate. The Envoy plugin's `dispatch` shim runs its bundled CLI under
+# other gate. tar is pinned at /usr/bin/tar because the tar gate reads `command -v tar` before the
+# ENV above sets the image PATH: a `tar` that a later PATH entry put first would pass the tar gate
+# and fail here. The Envoy plugin's `dispatch` shim runs its bundled CLI under
 # the image's bun and prints its help, so a pi-envoy packed without bin/ or dist/dispatch.js, or an
 # image without bun, fails here; that the extension puts bin/ first on an agent's PATH is pi-envoy's
 # own test. Then `legion probe-image`, with no LEGION_IMAGE_PROBE_RUN, runs the launch probes of
@@ -2199,6 +2211,7 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     test "$hook" = "0:0 755"; test -x /opt/legion/githooks/pre-push; \
     flock="$(command -v flock)"; echo "flock: $flock"; test "$flock" = /usr/bin/flock; \
     nc="$(command -v nc)"; echo "nc: $nc"; test "$nc" = /usr/bin/nc; \
+    tar="$(command -v tar)"; echo "tar: $tar"; test "$tar" = /usr/bin/tar; \
     legion="$(command -v legion)"; echo "legion: $legion"; test "$legion" = /opt/legion/bin/legion; \
     probe="$(mktemp -d)"; git init -q "$probe"; \
     GIT_AUTHOR_NAME='Image probe' GIT_AUTHOR_EMAIL=image-probe@example.invalid \
