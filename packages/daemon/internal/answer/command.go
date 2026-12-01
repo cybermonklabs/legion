@@ -35,10 +35,17 @@ var offFlags = []string{"--no-tools", "--no-skills", "--no-rules", "--no-context
 // daemon itself does.
 var passed = []string{"PATH", "TMPDIR", "LANG", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy"}
 
-// process is the Oh My Pi that answers req, in work. Its arguments are `--mode rpc --resume <the
-// session's full id>`, the store's `--session-dir <dir>` for a files store, and offFlags; never
-// --model, --max-cost or --max-time, so the session's own model and thinking level answer and the
-// engine keeps the bounds itself.
+// process is the Oh My Pi that answers req, in work. Its arguments are `--mode rpc`, the session it
+// resumes, and offFlags; never --model, --max-cost or --max-time, so the session's own model and
+// thinking level answer and the engine keeps the bounds itself. The session is the store's:
+//
+//   - for a files store, `--resume <the session's full id> --session-dir <dir>`, which Oh My Pi
+//     resolves to the session's file among those of the store's session directory;
+//   - for a database store, `--resume=<the session table's key>` (Store.SessionFile) and no
+//     --session-dir, the role launcher's form (launcher.resumeArgv), so Oh My Pi opens that exact
+//     row. Handed the bare id, it would look the id up among the sessions of the folder of its own
+//     working directory, work, which the engine made empty (Engine.workDir) and where the agent's
+//     row never lies, and exit at its start with `Session "<id>" not found`.
 //
 // Its environment is built from nothing but these names:
 //
@@ -61,9 +68,11 @@ var passed = []string{"PATH", "TMPDIR", "LANG", "HTTPS_PROXY", "HTTP_PROXY", "NO
 // daemon's variables a key command gets passed alone: PATH to find its program, and the proxy
 // variables to reach a secrets endpoint as the daemon does.
 func (e *Engine) process(req Request, work string) process {
-	args := []string{"--mode", "rpc", "--resume", req.Agent.Session}
-	if req.Store.SessionDir != "" {
-		args = append(args, "--session-dir", req.Store.SessionDir)
+	args := []string{"--mode", "rpc"}
+	if req.Store.DSNFile != "" {
+		args = append(args, "--resume="+req.Store.SessionFile)
+	} else {
+		args = append(args, "--resume", req.Agent.Session, "--session-dir", req.Store.SessionDir)
 	}
 	args = append(args, offFlags...)
 	env := []string{}

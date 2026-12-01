@@ -973,7 +973,7 @@ var nestedKeys = []memberGroup{
 		{Name: "providers", Default: "none: the answer loop is then off, as with no `answers`, and the loader warns", RequiredBy: "when the answer loop is to run: it names each model provider the loop may call",
 			Description: "The model providers the loop may call, each keyed by the name `routes_file` gives it, whatever API it uses (`anthropic-messages`, `openai-responses`, `openai-completions`), with the endpoint it is called at and its key; a provider of the routes file with no entry here is one the loop does not call, and a key the routes file does not name is refused."},
 		{Name: "prices", Default: "none: a block that names a provider and prices no model is refused", RequiredBy: "when `providers` names a provider",
-			Description: "The USD price per million tokens of each model the loop may answer on, by the id its conversation names (`<provider>/<model>`), at least one and each a model of a provider `providers` names; a conversation on a model with no price is not answered on."},
+			Description: "The USD price per million tokens of each model the loop may answer on, by the id its conversation names (`<provider>/<model>`), at least one and each a model of a provider `providers` names; a conversation on a model with no price is not answered on (`no_price`)."},
 		{Name: "conversation_store", Default: "none: under `runtime: kubernetes` the answer loop is then off, as with no `answers`, and the loader warns, and under `runtime: tmux` the daemon reads each conversation where its panes keep it", RequiredBy: "when runtime is kubernetes and the answer loop is to run: it names the daemon's own connection to the session database, which the loop reads the conversations through",
 			Description: "The daemon's own way into the database the conversations live in: `dsn_file` under `runtime.kubernetes.session_store: postgres` and `user` under `cloudsql-iam`, each store refusing the key it does not use; `runtime: tmux` refuses the block, since the daemon reads each conversation where its panes keep it."},
 		{Name: "bounds", Default: "every bound at its own default", RequiredBy: "no",
@@ -1027,7 +1027,7 @@ var nestedKeys = []memberGroup{
 		{Name: "concurrent", Default: "`4`", RequiredBy: "no",
 			Description: "How many conversations the project answers at once; the questions to one conversation always run one after another."},
 		{Name: "daily_usd", Default: "`50`", RequiredBy: "no",
-			Description: "How many USD the project spends on answers a UTC day, a positive number; an answer past it is not made. The limit is checked before each answer starts, and the answers already running when the day reaches it can take the day past it, by at most `concurrent` answers' cost."},
+			Description: "How many USD the project spends on answers a UTC day, a positive number; an answer past it is not made (`over_limit`). The limit is checked before each answer starts, and the answers already running when the day reaches it can take the day past it, by at most `concurrent` answers' cost."},
 	}},
 	{Path: kubernetesKey + ".sandbox", Members: []member{
 		{Name: "type", Default: "`gvisor`", RequiredBy: "no",

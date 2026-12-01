@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ghtool"
 	"github.com/sjawhar/legion/daemon/internal/omprpc"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 )
@@ -400,7 +401,8 @@ func agentRoutes(api apiCase, baseURL string) string {
 // that Oh My Pi reads through the route's key command (keyCommand).
 const agentKey = "engine-key-0f3a"
 
-// rig is one test's stand-in, the agent's session it made on a files store, and the engine.
+// rig is one test's stand-in, the agent's session it made on a files store or, with
+// withDatabase, on a database store, and the engine.
 type rig struct {
 	t        *testing.T
 	omp      string
@@ -408,13 +410,18 @@ type rig struct {
 	dir      string
 	routes   string
 	sessions string
-	session  string
-	engine   *Engine
-	answers  config.Answers
-	gh       *fakeGH
+	// dsnFile is the file holding the URL of the session database the agent's Oh My Pi keeps its
+	// session in (withDatabase); "" is the files store under sessions.
+	dsnFile string
+	session string
+	engine  *Engine
+	answers config.Answers
+	gh      *fakeGH
 }
 
-// rigOption changes the engine's settings (rig.answers), or a file they name, before New.
+// rigOption changes the engine's settings (rig.answers), a file they name, or the store the agent
+// keeps its session in (withDatabase), before the agent's session is made (agentSession) and
+// before New.
 type rigOption func(*rig)
 
 func withBounds(change func(*config.AnswerBounds)) rigOption {
@@ -441,6 +448,12 @@ func withRoutes(routes func(api apiCase, baseURL string) string) rigOption {
 	}
 }
 
+// withDatabase has the agent's Oh My Pi keep its session as a row of the session database whose
+// URL dsnFile holds, in place of a file under the rig's sessions directory (agentSession).
+func withDatabase(dsnFile string) rigOption {
+	return func(r *rig) { r.dsnFile = dsnFile }
+}
+
 // withProviders gives the engine answers.providers and answers.prices of its own in place of
 // newRig's, which name the rig's provider alone and price the rig's model alone: each provider of
 // providers at the stand-in's base URL with the rig's provider credential, and each model of prices
@@ -460,14 +473,14 @@ func withProviders(providers []string, prices ...string) rigOption {
 	}
 }
 
-// newRig makes the stand-in, the agent's session (agentSession) and the engine.
+// newRig makes the stand-in, the engine's settings, the agent's session (agentSession) and the
+// engine.
 func newRig(t *testing.T, api apiCase, options ...rigOption) *rig {
 	t.Helper()
 	r := &rig{t: t, omp: testbin.OMP(t), stand: newStandIn(t, api), dir: t.TempDir(), gh: &fakeGH{output: "PR #7 is OPEN; its head is 4f2a9c1."}}
 	r.routes = filepath.Join(r.dir, "agents-models.yml")
 	writeFile(t, r.routes, agentRoutes(api, r.stand.baseURL()))
 	r.sessions = filepath.Join(r.dir, "sessions")
-	r.session = r.agentSession()
 	keyFile := filepath.Join(r.dir, "engine.key")
 	writeFile(t, keyFile, agentKey+"\n")
 	r.answers = config.Answers{
@@ -483,6 +496,7 @@ func newRig(t *testing.T, api apiCase, options ...rigOption) *rig {
 	for _, option := range options {
 		option(r)
 	}
+	r.session = r.agentSession()
 	engineDir := filepath.Join(r.dir, "engine")
 	testbin.OMPHome(t, r.omp, filepath.Join(engineDir, "home"))
 	host, err := ReadHostOMP(context.Background(), "", envOf(map[string]string{"LEGION_OMP_PATH": r.omp, "PATH": "/usr/bin:/bin"}), procgroup.NoReaper)
@@ -496,10 +510,14 @@ func newRig(t *testing.T, api apiCase, options ...rigOption) *rig {
 	return r
 }
 
-// agentSession makes the agent's own session as a pane's Oh My Pi would, on a files store under
-// r.sessions: the pinned Oh My Pi in RPC mode with its built-in tools off, in a home and a working
-// directory of the agent's own, routed to the stand-in by the agents' routes file, given one prompt
-// the stand-in answers. It answers the session's full id.
+// agentSession makes the agent's own session as a pane's Oh My Pi would: the pinned Oh My Pi in RPC
+// mode with its built-in tools off, in a home and a working directory of the agent's own, routed to
+// the stand-in by the agents' routes file, given one prompt the stand-in answers. On a files store
+// it writes the session under r.sessions (--session-dir). On a database store (withDatabase) it
+// runs as a pod's Oh My Pi does, with OMP_SESSION_STORAGE=sql and OMP_SESSION_SQL_DSN_FILE naming
+// r.dsnFile and no --session-dir, so the session is a row of that database's session table keyed
+// by the path its file would have had: in the folder of the agent's working directory under the
+// agent home's sessions directory. It answers the session's full id.
 func (r *rig) agentSession() string {
 	t := r.t
 	t.Helper()
@@ -512,10 +530,15 @@ func (r *rig) agentSession() string {
 	if err := os.MkdirAll(work, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	args := []string{"--mode", "rpc", "--session-dir", r.sessions}
+	env := []string{"HOME=" + home, "PATH=/usr/bin:/bin", "AWS_EC2_METADATA_DISABLED=true"}
+	if r.dsnFile != "" {
+		args = []string{"--mode", "rpc"}
+		env = append(env, ompsessions.StorageVariable+"="+ompsessions.SQLStorage, ompsessions.DSNFileVariable+"="+r.dsnFile)
+	}
 	r.stand.then(step{body: r.stand.api.text("Noted: the code word is plum.", standInUsage)})
 	client, err := omprpc.Start(omprpc.Spec{
-		Path: r.omp, Args: append([]string{"--mode", "rpc", "--session-dir", r.sessions}, offFlags...),
-		Env: []string{"HOME=" + home, "PATH=/usr/bin:/bin", "AWS_EC2_METADATA_DISABLED=true"}, Dir: work, Start: procgroup.NoReaper,
+		Path: r.omp, Args: append(args, offFlags...), Env: env, Dir: work, Start: procgroup.NoReaper,
 	})
 	if err != nil {
 		t.Fatal(err)

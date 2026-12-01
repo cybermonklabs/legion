@@ -455,8 +455,8 @@ jobs:
           --health-retries 5
     env:
       JOB_TIMEOUT_MINUTES: 75 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      # internal/daemon's, internal/launcher's, internal/intake's, internal/answerloop's and
-      # internal/ghtool's store (testpg).
+      # internal/daemon's, internal/launcher's, internal/intake's, internal/answer's,
+      # internal/answerloop's and internal/ghtool's store (testpg).
       LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       # internal/daemon's broker tests (release_broker_test.go, dispatchcredential_test.go) drive
       # ciphertest's broker rig on this same service, and fail rather than skip on GitHub Actions

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf16"
 
 	"github.com/sjawhar/legion/daemon/internal/answer"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghtool"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -110,7 +112,7 @@ func (l *Loop) generate(ctx context.Context, q store.AnswerQuestion, origin Orig
 	if l.cfg.Gate.Running(conv.Token, conv.Session) {
 		return l.forward(ctx, q, origin)
 	}
-	sessionStore, refused, err := l.sessionStore(conv)
+	sessionStore, refused, err := l.sessionStore(ctx, conv)
 	if err != nil {
 		return err
 	}
@@ -282,17 +284,38 @@ func (l *Loop) generate(ctx context.Context, q store.AnswerQuestion, origin Orig
 // know (ReasonUnknownFormat), for which no Oh My Pi starts and no model is called. Under a
 // database store the session is a row of the database the store's DSN file names
 // (answers.conversation_store.dsn_file, or runtime.tmux.session_dsn_file under tmux's database
-// store: config.Answers.ConversationStore), resumed by its id. Under the files store it is the
-// session file at conv.Location, whose directory is the store's session directory: a file that is
-// gone is a conversation no longer kept (ReasonNoConversation), and a location that is no file's
-// path, such as a session table's key under a store the engine cannot open (cloudsql-iam, which
-// names no DSN file), is again a format the daemon does not know.
-func (l *Loop) sessionStore(conv store.AgentConversation) (answer.Store, Reason, error) {
+// store: config.Answers.ConversationStore): the newest row the session table holds under conv's
+// session id, as the role launcher resumes a session named by its id alone (ompsessions.FindByID,
+// launcher.sessionByID), read on a connection of its own within sessionLookupTimeout, closed once
+// it answers. The store names that row's path (answer.Store.SessionFile), which the engine's Oh My
+// Pi opens as it is: handed the bare id, it would look the id up in the folder of its own working
+// directory, where the agent's row never lies. A table that holds no such row is a conversation no
+// longer kept (ReasonNoConversation), and a database that cannot be asked, or does not answer
+// within that bound, is an error. Under the files store it is the session file at conv.Location,
+// whose directory is the store's session directory: a file that is gone is a conversation no
+// longer kept (ReasonNoConversation), and a location that is no file's path, such as a session
+// table's key under a store the engine cannot open (cloudsql-iam, which names no DSN file), is
+// again a format the daemon does not know.
+func (l *Loop) sessionStore(ctx context.Context, conv store.AgentConversation) (answer.Store, Reason, error) {
 	if conv.Harness != runtime.BackendOmp {
 		return answer.Store{}, ReasonUnknownFormat, nil
 	}
 	if dsn := l.cfg.Answers.ConversationStore.DSNFile; dsn != "" {
-		return answer.Store{DSNFile: dsn}, "", nil
+		lookup, cancel := context.WithTimeout(ctx, sessionLookupTimeout)
+		defer cancel()
+		conn, err := ompsessions.Connect(lookup, dsn)
+		if err != nil {
+			return answer.Store{}, "", fmt.Errorf("read the session row of %s: %w", conv.Session, err)
+		}
+		path, found, err := ompsessions.FindByID(lookup, conn, conv.Session)
+		_ = conn.Close(context.Background())
+		switch {
+		case err != nil:
+			return answer.Store{}, "", fmt.Errorf("read the session row of %s: %w", conv.Session, err)
+		case !found:
+			return answer.Store{}, ReasonNoConversation, nil
+		}
+		return answer.Store{DSNFile: dsn, SessionFile: path}, "", nil
 	}
 	if !filepath.IsAbs(conv.Location) {
 		return answer.Store{}, ReasonUnknownFormat, nil
@@ -305,6 +328,12 @@ func (l *Loop) sessionStore(conv store.AgentConversation) (answer.Store, Reason,
 	}
 	return answer.Store{SessionDir: filepath.Dir(conv.Location)}, "", nil
 }
+
+// sessionLookupTimeout bounds sessionStore's read of the session table, its connect included, so
+// a database that does not answer ends that read with an error, which leaves the question for a
+// later pass, rather than holding its conversation's worker: the bound the tmux runtime's
+// database store keeps on its own lookup of a session (tmux's sessionLookupTimeout).
+const sessionLookupTimeout = 30 * time.Second
 
 // errKept is the end of a pass at a question keep left: the question waits for a later pass, and
 // the ones after it in its conversation wait with it (work).

@@ -19,10 +19,14 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/ghtool"
 	"github.com/sjawhar/legion/daemon/internal/omprpc"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
 // unrunCredential is an api_key_command, for the tests that build an engine and run no model call.
@@ -60,12 +64,14 @@ func commandEngine(t *testing.T, credential config.AnswerCredential) (*Engine, s
 }
 
 // TestAnswerCommandForEachStore builds an answer's Oh My Pi for a files store and for a database
-// store: `--mode rpc --resume <the full session id>`, the store, every off flag and no --model,
-// --max-cost or --max-time; OMP_SESSION_EXCLUSIVE=1, the engine's own home and agent directory, an
-// empty working directory, and an environment of the engine's listed names alone, with no
-// OMP_PROFILE, PI_PROFILE, XDG_* or PI_CONFIG_FILES, no variable carrying a provider's key, and
-// nothing else of the daemon's. The agent directory's settings load no project's MCP servers
-// (mcp.enableProjectConfig false).
+// store: `--mode rpc`, the session it resumes, every off flag and no --model, --max-cost or
+// --max-time. A files store's session is `--resume <the full session id> --session-dir <dir>`; a
+// database store's is `--resume=<the session table's key>` alone (Store.SessionFile), the row's
+// path as the role launcher hands it, with no --session-dir. Each has OMP_SESSION_EXCLUSIVE=1, the
+// engine's own home and agent directory, an empty working directory, and an environment of the
+// engine's listed names alone, with no OMP_PROFILE, PI_PROFILE, XDG_* or PI_CONFIG_FILES, no
+// variable carrying a provider's key, and nothing else of the daemon's. The agent directory's
+// settings load no project's MCP servers (mcp.enableProjectConfig false).
 func TestAnswerCommandForEachStore(t *testing.T) {
 	e, engineDir := commandEngine(t, unrunCredential)
 	raw, err := os.ReadFile(filepath.Join(engineDir, "home", ".omp", "agent", "config.yml"))
@@ -84,14 +90,16 @@ func TestAnswerCommandForEachStore(t *testing.T) {
 		t.Errorf("the agent directory's config.yml does not set mcp.enableProjectConfig false:\n%s", raw)
 	}
 	const session = "01a22637-d184-752b-8683-7fca0ee608ad"
+	const row = "/home/legion/.omp/profiles/legion/agent/sessions/--legion-workspaces-cybermonklabs-legion-infra-7--/2026-11-19T22-12-27-829Z_" +
+		session + ".jsonl"
 	for _, tc := range []struct {
-		name      string
-		store     Store
-		storeArgs []string
-		storeEnv  []string
+		name       string
+		store      Store
+		resumeArgs []string
+		storeEnv   []string
 	}{
-		{name: "files", store: Store{SessionDir: "/state/sessions/INFRA-7"}, storeArgs: []string{"--session-dir", "/state/sessions/INFRA-7"}},
-		{name: "database", store: Store{DSNFile: "/run/secrets/session-dsn"},
+		{name: "files", store: Store{SessionDir: "/state/sessions/INFRA-7"}, resumeArgs: []string{"--resume", session, "--session-dir", "/state/sessions/INFRA-7"}},
+		{name: "database", store: Store{DSNFile: "/run/secrets/session-dsn", SessionFile: row}, resumeArgs: []string{"--resume=" + row},
 			storeEnv: []string{"OMP_SESSION_SQL_CREATE_TABLE=0", "OMP_SESSION_SQL_DSN_FILE=/run/secrets/session-dsn", "OMP_SESSION_STORAGE=sql"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -104,7 +112,7 @@ func TestAnswerCommandForEachStore(t *testing.T) {
 				t.Fatalf("working directory %s: %v %v; want a new empty directory under the engine's", work, entries, err)
 			}
 			p := e.process(req, work)
-			want := append([]string{"--mode", "rpc", "--resume", session}, tc.storeArgs...)
+			want := append([]string{"--mode", "rpc"}, tc.resumeArgs...)
 			want = append(want, "--no-tools", "--no-skills", "--no-rules", "--no-context-files", "--no-extensions", "--no-lsp")
 			if !slices.Equal(p.args, want) {
 				t.Errorf("args = %q\nwant %q", p.args, want)
@@ -135,6 +143,48 @@ func TestAnswerCommandForEachStore(t *testing.T) {
 			path, args := e.launch(p)
 			if path != "/bin/sh" || !slices.Equal(args[:3], []string{"-c", `exec /opt/omp/bin/omp "$@"`, "omp"}) || !slices.Equal(args[3:], p.args) {
 				t.Errorf("launch = %s %q; want the host's launch fragment under /bin/sh with the arguments untouched", path, args)
+			}
+		})
+	}
+}
+
+// TestARequestNamesTheRowItsDatabaseStoreResumes refuses a request whose store does not name the
+// session process hands Oh My Pi (Request.validate): a database store with no session table key, a
+// files store that carries one, and a key whose last element does not end in `_<the session's
+// id>.jsonl`, the suffix ompsessions.FindByID matches: a row of another session, a subagent's file
+// under the session's own, and a key ending in a `/`. A database store naming a row of the session,
+// and a files store naming none, are taken.
+func TestARequestNamesTheRowItsDatabaseStoreResumes(t *testing.T) {
+	const session = "01a22637-d184-752b-8683-7fca0ee608ad"
+	const folder = "/home/legion/.omp/profiles/legion/agent/sessions/--legion-workspaces-cybermonklabs-legion-infra-7--"
+	const row = folder + "/2026-11-19T22-12-27-829Z_" + session + ".jsonl"
+	const dsnFile = "/run/secrets/session-dsn"
+	for _, tc := range []struct {
+		name    string
+		store   Store
+		refusal string // "" for a request taken
+	}{
+		{"a files store", Store{SessionDir: "/state/sessions/INFRA-7"}, ""},
+		{"a database store naming a row of the session", Store{DSNFile: dsnFile, SessionFile: row}, ""},
+		{"a database store naming no row", Store{DSNFile: dsnFile}, "names a DSN file and no session table key to resume"},
+		{"a files store naming a row", Store{SessionDir: "/state/sessions/INFRA-7", SessionFile: row}, "names the session table key " + strconv.Quote(row) + " under a files store"},
+		{"a row of another session", Store{DSNFile: dsnFile, SessionFile: folder + "/2026-11-19T22-12-27-829Z_01a22637-d184-752b-8683-7fca0ee608ae.jsonl"}, "is no row of session " + session},
+		{"a subagent's file of the session", Store{DSNFile: dsnFile, SessionFile: strings.TrimSuffix(row, ".jsonl") + "/0-scout.jsonl"}, "is no row of session " + session},
+		{"a key ending in a slash", Store{DSNFile: dsnFile, SessionFile: row + "/"}, "is no row of session " + session},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := Request{
+				Agent:    Agent{Session: session, GHUsage: ghtool.Usage{Repository: ghrepo.MustParse("acme/widgets")}},
+				Store:    tc.store,
+				Question: Question{ID: "q-1", Text: "Is it open?"},
+				GH:       &fakeGH{},
+			}
+			err := req.validate()
+			switch {
+			case tc.refusal == "" && err != nil:
+				t.Fatalf("validate = %v; want the request taken", err)
+			case tc.refusal != "" && (err == nil || !strings.Contains(err.Error(), tc.refusal)):
+				t.Fatalf("validate = %v; want the refusal saying %q", err, tc.refusal)
 			}
 		})
 	}
@@ -475,6 +525,69 @@ func TestAnswerRunsThePinnedOMPOnAFilesStoreSession(t *testing.T) {
 	}
 	if running := processesResuming(t, r.session); len(running) > 0 {
 		t.Errorf("Oh My Pi processes still resume the session after the answer: %v", running)
+	}
+}
+
+// ompFolder is the folder Oh My Pi keeps the sessions of the working directory dir in, under its
+// sessions directory: `--<dir without its leading />--` with each `/` a `-`, as the session table's
+// keys of a pod's agents name one (`--legion-workspaces-cybermonklabs-legion-infra-7--`).
+func ompFolder(dir string) string {
+	return "--" + strings.ReplaceAll(strings.TrimPrefix(dir, "/"), "/", "-") + "--"
+}
+
+// TestAnswerRunsThePinnedOMPOnADatabaseStoreSession runs the pinned Oh My Pi with the engine's
+// command on a database-store session the agent's own Oh My Pi made, under OMP_SESSION_STORAGE=sql
+// in the agent's own working directory, as a pod's agent runs (agentSession): the session is a row
+// of the session table, and the row the test resolves from the session's id, as the role launcher
+// does (ompsessions.FindByID, launcher.sessionByID), lies in the folder of the agent's working
+// directory under the agent's home, not in the engine's. The answer runs from the engine's own
+// empty working directory on Store{DSNFile, SessionFile}: it is the stand-in's reply, the
+// stand-in got the answer's one model request, and that request carries the agent's conversation,
+// so the process resumed that exact row, which holds the question after. Handed the bare id in
+// place of the row, Oh My Pi would look the id up in the folder of the answer's working directory,
+// which holds no row, and exit at its start (Engine.process).
+func TestAnswerRunsThePinnedOMPOnADatabaseStoreSession(t *testing.T) {
+	_, dsnFile := testdb.DSNFile(t, "legion_answer_sessions_test")
+	ctx := context.Background()
+	conn, err := ompsessions.Connect(ctx, dsnFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	if err := ompsessions.CreateTables(ctx, conn); err != nil {
+		t.Fatal(err)
+	}
+	r := newRig(t, anthropicMessages, withDatabase(dsnFile))
+	row, found, err := ompsessions.FindByID(ctx, conn, r.session)
+	if err != nil || !found {
+		t.Fatalf("the session table's row of %s = %q, %v, %v; want the agent's session", r.session, row, found, err)
+	}
+	agentFolder := filepath.Join(r.dir, "agent-home", ".omp", "agent", "sessions", ompFolder(filepath.Join(r.dir, "agent-work")))
+	if filepath.Dir(row) != agentFolder {
+		t.Fatalf("the agent's session is the row %s; want it in the folder of the agent's working directory, %s", row, agentFolder)
+	}
+	before := len(r.stand.requests())
+	r.stand.then(step{body: anthropicMessages.calls(standInUsage, replyPlum)})
+	req := r.request()
+	req.Store = Store{DSNFile: dsnFile, SessionFile: row}
+	reply := r.answer(req)
+	if reply.Fault != "" || reply.Kind != Answered || reply.Text != "The code word is plum." || reply.Model != "anthropic/claude-sonnet-5-5" {
+		t.Fatalf("reply = %+v", reply)
+	}
+	requests := r.stand.requests()[before:]
+	if len(requests) != 1 {
+		t.Fatalf("the stand-in got %d model requests for the answer; want 1", len(requests))
+	}
+	body := requests[0].body
+	if !holds(body, "Remember this: the code word is plum.") || !holds(body, "Noted: the code word is plum.") {
+		t.Errorf("the answer's request does not carry the agent's conversation:\n%.3000s", body)
+	}
+	content, ok, err := ompsessions.Read(ctx, conn, row)
+	if err != nil || !ok || !strings.Contains(string(content), req.Question.Text) {
+		t.Errorf("the agent's session row after the answer: %v, %v; want it to hold the question %q:\n%.3000s", ok, err, req.Question.Text, content)
+	}
+	if entries, err := os.ReadDir(filepath.Join(r.dir, "engine", "work")); err != nil || len(entries) != 0 {
+		t.Errorf("the engine's work directory after the answer holds %v (%v); want the answer's directory removed", entries, err)
 	}
 }
 

@@ -3,8 +3,10 @@
 // (internal/omprpc), one process per answer, and returns the agent's reply in its form and what
 // the answer cost.
 //
-// The process resumes the session by its full id from the store the agent uses, with Oh My Pi's
-// own tools, skills, rules, context files, extensions and language servers off, under
+// The process resumes the session from the store the agent uses (Store): a files store's by its
+// full id among the files of the store's session directory, a database store's by the session
+// table's key of the newest row of its id (Store.SessionFile). It runs with Oh My Pi's own tools,
+// skills, rules, context files, extensions and language servers off, under
 // OMP_SESSION_EXCLUSIVE=1, in a configuration directory of the engine's own that holds the model
 // routes and settings that load no project's MCP servers, and nothing else of the engine's, in an
 // empty working directory, under an environment the engine builds from nothing (command.go). It
@@ -179,10 +181,16 @@ type Agent struct {
 
 // Store is where the agent's session lives, the store the agent itself uses: exactly one of
 // SessionDir, the files store's session directory the agent's Oh My Pi writes its session files
-// in, and DSNFile, the file holding the session database's connection URL.
+// in, and DSNFile, the file holding the session database's connection URL. A database store also
+// names SessionFile, the session table's key the session is resumed from: the path of the newest
+// row of the session's id, as ompsessions.FindByID finds it, whose last element ends in
+// `_<the session's id>.jsonl`. That row lies in the folder of the agent's own working directory,
+// never of the answer's (Engine.workDir), so the answer's Oh My Pi is handed the key itself
+// (Engine.process). A files store names no SessionFile.
 type Store struct {
-	SessionDir string
-	DSNFile    string
+	SessionDir  string
+	DSNFile     string
+	SessionFile string
 }
 
 // Question is what the agent is asked: its id (which the log line names), its text, who asked and
@@ -478,10 +486,26 @@ func (req Request) validate() error {
 		return fmt.Errorf("answer: the session directory %q is not absolute", req.Store.SessionDir)
 	case req.Store.DSNFile != "" && !filepath.IsAbs(req.Store.DSNFile):
 		return fmt.Errorf("answer: the DSN file %q is not absolute", req.Store.DSNFile)
+	case req.Store.SessionDir != "" && req.Store.SessionFile != "":
+		return fmt.Errorf("answer: the request names the session table key %q under a files store", req.Store.SessionFile)
+	case req.Store.DSNFile != "" && req.Store.SessionFile == "":
+		return errors.New("answer: the request names a DSN file and no session table key to resume")
+	case req.Store.DSNFile != "" && !rowOf(req.Store.SessionFile, req.Agent.Session):
+		return fmt.Errorf("answer: the session table key %q is no row of session %s: its last element does not end in _%s.jsonl",
+			req.Store.SessionFile, req.Agent.Session, req.Agent.Session)
 	case len(req.Earlier) > 0 && !req.Again:
 		return errors.New("answer: the request carries an earlier run's tool calls and is not answered again")
 	}
 	return nil
+}
+
+// rowOf is whether key, a session table's key, is a row of the session id session: its last
+// element, what follows its last `/`, ends in `_<session>.jsonl`, the suffix ompsessions.FindByID
+// matches. A key ending in a `/`, whose last element is empty, is none, nor is a subagent's file
+// under the session's own (`<…>_<session>/0-scout.jsonl`).
+func rowOf(key, session string) bool {
+	_, name := filepath.Split(key)
+	return strings.HasSuffix(name, "_"+session+".jsonl")
 }
 
 // costOf is usage's USD at price, each USD per million tokens.
