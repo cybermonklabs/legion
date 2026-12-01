@@ -2002,7 +2002,7 @@ export const dispatchRouteToolSpecs = [
         .describe("How many events a page holds, 1 to 200; 200 by default.")
         .optional(),
     }),
-    narrows: { limit: "page" },
+    narrows: { after: "page", before: "page", limit: "page" },
     validation: crossFieldRule(
       "after takes neither before nor order desc.",
       (input) =>

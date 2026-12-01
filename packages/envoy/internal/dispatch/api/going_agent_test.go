@@ -666,7 +666,7 @@ func TestAClaimsHistoryHoldsNoWholeAnswer(t *testing.T) {
 		}
 	}
 	if kept := rig.count(t, `
-		select count(*) from going_run_steps where run_id = $1::uuid and whole = $2::jsonb and not body ? 'whole'
+		select count(*) from going_run_steps where run_id = $1::uuid and whole::jsonb = $2::jsonb and not body ? 'whole'
 	`, run, string(whole)); kept != 3 {
 		t.Errorf("the run's steps keep %d whole answers in their column whole after the claim, want the 3 saved", kept)
 	}
@@ -702,7 +702,7 @@ func TestAStepSavesTheWholeAnswerOfAReadInAColumnOfItsOwn(t *testing.T) {
 			var body, whole string
 			var bodySaved, wholeSaved bool
 			if err := rig.database.Pool.QueryRow(context.Background(), `
-				select body::text, coalesce(whole::text, 'null'), body = $3::jsonb, whole is not distinct from $4::jsonb
+				select body::text, coalesce(whole::text, 'null'), body = $3::jsonb, whole::jsonb is not distinct from $4::jsonb
 				from going_run_steps where run_id = $1::uuid and step = $2
 			`, run, step, row.saved, row.whole).Scan(&body, &whole, &bodySaved, &wholeSaved); err != nil {
 				t.Fatalf("read the saved step: %v", err)

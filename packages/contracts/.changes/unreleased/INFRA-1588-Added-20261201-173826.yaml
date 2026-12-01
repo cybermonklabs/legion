@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  `DispatchToolSpec` takes `narrows`, which marks each argument that narrows what a read tool
+  answers: `filter` for one that keeps only some of its rows, and `page` for one that picks one
+  page of them (`DISPATCH_TOOL_NARROWINGS`, `DispatchToolNarrowing`). A mark names an argument a
+  call may leave out and that is no boolean: `bun run gen:go` refuses any other, and writes each
+  mark onto its argument in Go as `ToolField.Narrows` (`ToolFieldNarrowsFilter`,
+  `ToolFieldNarrowsPage`). `ToolField` in `schemas/dispatch-openapi.json`,
+  `schemas/dispatch-openapi-v2.json` and their generated types carries it as an optional string,
+  `narrows`, so the action catalogue (`GET /api/v1/going/catalogue`) names it beside each argument
+  its tool's spec marks, and a value typed before it still type-checks. The daemon API's contract
+  number does not move: no plugin reads `ToolField`, and the daemon API holds no part of it.
+time: 2026-12-01T17:38:26Z
+custom:
+  Issue: INFRA-1588

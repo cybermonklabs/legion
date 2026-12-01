@@ -23,9 +23,9 @@ import (
 // Add: the API's tests, the document service's tests and the helpers they share. A cleanup
 // registered there with t.Cleanup is held by testing until the package's last parallel test ends,
 // with all it captured, and in internal/dispatch/docs that took the race binary past the 8 GB
-// envoy-go-race-docs allows it (docs/testing.md, "A test in internal/dispatch/api or
-// internal/dispatch/docs runs beside the others"). Each directory is read with every directory
-// below it.
+// envoy-go-race-docs allows it (docs/testing.md, "A test in internal/dispatch/api,
+// internal/dispatch/docs or the daemon's internal/intake runs beside the others"). Each directory
+// is read with every directory below it.
 var guarded = []string{
 	"internal/dispatch/api",
 	"internal/dispatch/docs",

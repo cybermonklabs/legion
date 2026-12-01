@@ -99,16 +99,17 @@ func (a *AgentListener) blockCall(ctx context.Context, request agentwire.CallReq
 // (agent.ReadSavedResult): the whole answer of its call where the step keeps it, and otherwise
 // what the model was told of it. A step keeps that whole answer in its column whole, which no
 // other read names, and its body without it, so the read puts it back in the body as the agent
-// sent it, its member whole. The whole answers of steps hold at most agentwire.CallBodyLimit
-// bytes in all, counted as Postgres gives them back, as JSON text: the statement adds up their
-// sizes before it gives one back, and past the limit it gives back each body without its whole
-// answer, and the read refuses the block BLOCK_REFUSED, naming a narrower read of each tool whose
-// step keeps one, which answers fewer rows (agent.NarrowerRead). So a block holds at most that
-// many bytes of whole answers, and the calls the server answers at once hold at most that many
-// each. A result the server cut is not whole, and names the narrower read of its tool, which
-// answers fewer rows; nor is one whose step keeps only the first bytes the model was given. A
-// step that holds no call's answer is a result saying why, and a step the run did not save is
-// none. A read that fails is refused as the server's own failure.
+// sent it, its member whole, read as JSON. The column is json, which keeps the bytes the agent
+// sent, so the whole answers of steps hold at most agentwire.CallBodyLimit bytes in all, counted
+// as the agent sent them: the statement adds up the lengths of their text before it gives one
+// back, and past the limit it gives back each body without its whole answer, and the read refuses
+// the block BLOCK_REFUSED, naming a narrower read of each tool whose step keeps one, which answers
+// fewer rows (agent.NarrowerRead). So a block holds at most that many bytes of whole answers, and
+// the calls the server answers at once hold at most that many each. A result the server cut is
+// not whole, and names the narrower read of its tool, which answers fewer rows; nor is one whose
+// step keeps only the first bytes the model was given. A step that holds no call's answer is a
+// result saying why, and a step the run did not save is none. A read that fails is refused as the
+// server's own failure.
 func (s *server) goingRunResults(ctx context.Context, run string, steps []int) ([]going.Result, *agentwire.Error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		with named as (

@@ -3116,8 +3116,10 @@ func TestStructuredOutputRefusedByAMalformedReplyFallsBackForThatRunAlone(t *tes
 // runs with no check, so the run asks for no prose: the reader is shown the server's own sentence
 // beside no block, after a replace frame for each refused reply whose words had streamed, and the
 // run ends as answered after the call that answered the ask. The prose the model would have
-// written, the same number again, is never asked for. A 400 or a reply that does not fit on a
-// run that has not asked again still falls back to prose
+// written, the same number again, is never asked for. A 400 on the ask again whose detail names
+// the structured output is remembered as one on a run that has not asked again is: the next run
+// of the same answerer asks for prose alone. A 400 or a reply that does not fit on a run that has
+// not asked again still falls back to prose
 // (TestStructuredOutputRefusedByA400FallsBackToProse and the rows after it).
 func TestTheShortAnswerAskedAgainThenRefusedIsGivenTheServersSentence(t *testing.T) {
 	t.Parallel()
@@ -3139,12 +3141,22 @@ func TestTheShortAnswerAskedAgainThenRefusedIsGivenTheServersSentence(t *testing
 		again goingtest.Reply
 		// replaces is how many refused replies' words had streamed, each of which the run voids.
 		replaces int
+		// remembered says the 400 names the structured output, so the next run of the same
+		// answerer asks for prose alone.
+		remembered bool
 	}{
 		{
 			name: "a refusal, then a 400, is given the server's sentence",
 			again: goingtest.Reply{Status: http.StatusBadRequest,
 				Message: "The response was filtered due to the prompt triggering the content management policy."},
 			replaces: 1,
+		},
+		{
+			name: "a refusal, then a 400 that names the structured output, is given the server's sentence, and the next run asks for prose",
+			again: goingtest.Reply{Status: http.StatusBadRequest,
+				Message: "response_format is not supported by this model"},
+			replaces:   1,
+			remembered: true,
 		},
 		{
 			name:     "a refusal, then a reply that does not fit and did not stream, is given the server's sentence",
@@ -3195,6 +3207,18 @@ func TestTheShortAnswerAskedAgainThenRefusedIsGivenTheServersSentence(t *testing
 			}
 			if none := (going.FinalBlock{Kind: going.BlockNone}); outcome.Final.Block != none {
 				t.Errorf("the outcome's block is %+v, want none beside the server's sentence", outcome.Final.Block)
+			}
+			if !c.remembered {
+				return
+			}
+			next := &answerStream{}
+			if err := answerer.Run(t.Context(), testReads().request("and how many of them are done", next), next.emit); err != nil {
+				t.Fatalf("the next Run: %v", err)
+			}
+			next.ended(t)
+			if requests := model.Requests(); len(requests) < 4 || requests[3].Structured() {
+				t.Errorf("the next run made %d calls, its first structured: %v; want it to ask for prose, since the 400 named the structured output",
+					len(requests)-3, len(requests) > 3 && requests[3].Structured())
 			}
 		})
 	}

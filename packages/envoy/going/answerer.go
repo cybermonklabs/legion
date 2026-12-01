@@ -477,7 +477,7 @@ type Request struct {
 // and the run asked the model again, such a 400 or such a reply ends the run as a reply the
 // server's own rules refuse does, with the server's sentence beside no block after a replace frame
 // where some of that reply had streamed: prose runs with no check and no rule of a last reply, so
-// the run asks for none (answerRun.refusedAgain). However it ends, the run says the time of each
+// the run asks for none (Answerer.refusedAgain). However it ends, the run says the time of each
 // of its steps in one log line as it returns (answerSteps.log).
 func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) error) error {
 	started := time.Now()
@@ -545,7 +545,7 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 	prose := a.formatRefused.Load()
 	if !prose {
 		result, runErr = run.attempt(answering, call, deadline, calls, filter, true)
-		again := run.refusedAgain(result, runErr)
+		again := a.refusedAgain(run, result, runErr)
 		prose = !again && a.refused(run, result, runErr)
 		switch {
 		case prose:
@@ -650,7 +650,8 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 // process's flag so no later run asks; any other 400 - a context too long, a content filter - is
 // this run's alone. Neither is a refusal once the answer had begun to reach the reader: asked
 // again, the answer would be written twice. Run calls it only for an attempt that did not ask the
-// model again; one that did ends such a reply with the server's own sentence (refusedAgain).
+// model again; one that did ends such a reply with the server's own sentence (refusedAgain), which
+// sets the process's flag for the same 400s.
 func (a *Answerer) refused(run *answerRun, result agentloop.Result, runErr error) bool {
 	if runErr != nil || run.readErr != nil {
 		return false
@@ -682,13 +683,18 @@ func (a *Answerer) refused(run *answerRun, result agentloop.Result, runErr error
 // 400, or a reply that does not fit the schema, whether or not some of that reply's answer had
 // reached the reader. No check reads the reply to that ask, and a prose attempt runs with no check
 // and no rule of a last reply (lastRules), so a number no read returned could reach the reader:
-// Run gives the server's own sentence in its place (uncheckedAnswer) and asks for no prose.
-func (r *answerRun) refusedAgain(result agentloop.Result, runErr error) bool {
-	if !r.askedAgain || runErr != nil || r.readErr != nil {
+// Run gives the server's own sentence in its place (uncheckedAnswer) and asks for no prose. A 400
+// whose detail names the structured output (structuredOutputRefusal) also sets the process's
+// flag, as refused does, so no later run asks for a structured reply.
+func (a *Answerer) refusedAgain(run *answerRun, result agentloop.Result, runErr error) bool {
+	if !run.askedAgain || runErr != nil || run.readErr != nil {
 		return false
 	}
 	switch {
 	case (result.Fault == agentloop.FaultProviderError || result.Fault == agentloop.FaultContentFilter) && result.Status == http.StatusBadRequest:
+		if structuredOutputRefusal(result.Detail) {
+			a.formatRefused.Store(true)
+		}
 		slog.Warn("going: the model service refused the run's ask again with a 400, so the run gives its own sentence in place of an answer no check read",
 			"detail", result.Detail)
 		return true

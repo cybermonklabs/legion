@@ -2379,7 +2379,6 @@ export const dispatchToolSpecs = [
         .optional(),
       images: imagesArgument(z, "the issue (or the project document's project)"),
     }),
-    narrows: { turn: "filter" },
     validation: commentValidation,
   },
   {
@@ -4198,7 +4197,7 @@ export const dispatchToolSpecs = [
         .describe("Optional RFC 3339 time; only issues closed before it.")
         .optional(),
     }),
-    narrows: { until: "filter" },
+    narrows: { since: "filter", until: "filter" },
     validation: projectKeyValidation,
     strict: true,
   },
