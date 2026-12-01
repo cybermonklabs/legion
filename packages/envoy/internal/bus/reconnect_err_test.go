@@ -60,7 +60,7 @@ func (c *reconnectErrClock) Reads() int {
 // comes at once rather than after that wait. The client reads its seed from an environment of its
 // own (WithEnvironment) and logs to a logger of its own (WithLogger).
 func TestAFailedReconnectAttemptLogsOneWarnAMinute(t *testing.T) {
-	t.Parallel()
+	// Not parallel: its quiet check reads every goroutine of the process (callbackLinesWritten).
 	seed, public := testnats.User(t)
 	srv, _ := testnats.StartNkeyAuthorizedServer(t, public)
 	gate := testnats.StartGate(t, srv)
