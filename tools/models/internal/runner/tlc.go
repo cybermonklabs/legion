@@ -94,10 +94,11 @@ func (q *search) jar() string {
 }
 
 // transpiled returns the directory holding the TLA+ of one entry, transpiling it on first use within
-// limit, the bound of the check that needs it. The entry is keyed by its tree, so a fault's patched
-// tree is transpiled on its own. The output of the transpile goes to the one check that ran it, whose
-// bound and time include it. A transpile that reaches that bound ends that check alone: the next
-// check of the entry transpiles it again, within its own bound.
+// limit, the bound of the entry (the largest bound among its checks), so the check that reaches it
+// first decides nothing for the others. The entry is keyed by its tree, so a fault's patched tree is
+// transpiled on its own. The output of the transpile goes to the one check that ran it, whose time
+// includes it. A transpile that reaches the bound ends that check alone: the next check of the entry
+// transpiles it again, within the same bound.
 func (s *session) transpiled(ctx context.Context, q *search, dir, file, module string, limit time.Duration) (*tlaModule, checker.Output, error) {
 	key, cache := tlaKey{dir, file, module}, s.transpiles()
 	cache.mu.Lock()

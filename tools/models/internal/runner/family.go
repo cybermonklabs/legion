@@ -167,8 +167,8 @@ func (q *search) family(ctx context.Context, in manifest.Input, holds []manifest
 		return fail(err)
 	}
 	c := check{flags: groupedFlags([]string{"--invariants"}, holds), tlc: holdCheck(holds)}
-	// A shard's own module is the main module of its one run.
-	out, _ := q.capture(ctx, tree, main, module, c, in.Timeout)
+	// A shard's own module is the main module of its one run, which transpiles the shard alone.
+	out, _ := q.capture(ctx, tree, main, module, c, in.Timeout, limit)
 	row.Verdict, row.Elapsed = verdict.FamilyHolds(out, holds), out.Elapsed
 	return row, nil
 }

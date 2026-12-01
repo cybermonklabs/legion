@@ -75,9 +75,9 @@ A non-temporal `hold` property cannot, because the hold properties share one run
 The `hold` bound applies to one run for all non-temporal `hold` invariants, not to each invariant separately.
 TLC uses the same `hold` bound when it reruns each invariant after a combined violation.
 A run that reaches its bound returns `NORESULT`.
-A check's bound also covers the transpile of its entry to TLA+ when that check runs it: the transpile has the check's bound, and TLC has what remains of it, as one `quint verify` command bounded both.
-A transpile that reaches that bound gives that check `NORESULT`, and the next check of the entry transpiles it again within its own bound.
-So a budget that counts a run at its bound also counts the transpile that run needs.
+The transpile of an entry to TLA+ is bounded by the entry, not by the check that happens to run it: it has the largest bound among the checks of that entry, and each check's TLC run then has the whole of its own bound, so the order the checks reach the transpile in decides no verdict.
+The transpile's time counts once, in the row of the check that ran it, so a budget that counts a run at its bound also counts the transpile that run needs.
+A transpile that reaches that bound gives the check that ran it `NORESULT`, and the next check of the entry transpiles it again within the same bound.
 
 The validator checks the 350-minute `deep` budget separately for each model.
 For a Lean model, the budget counts the fuzz duration once per Go fuzz target.
@@ -360,7 +360,7 @@ Quint starts the Apalache server for a transpile on a separate local port.
 Each TLC run reads a wrapper module that extends the transpiled one and defines the one operator that `quint verify --backend=tlc` would generate for that check (`q_inv`, `q_temporalProps` or `q_noObservation0`), and a config that names it, so TLC prints what it prints under `quint verify`.
 A wrapper is named `<n>_run`, for the entry's nth run. A Quint module name cannot begin with a digit, so a wrapper never replaces the transpiled module.
 An entry is a scratch tree, a main file and a module, so the temporal module and each fault's patched tree get a transpile of their own.
-A failed transpile gives `NORESULT` for each check of that entry, naming the module, and is not retried for the next check, unless it reached the bound of the check that ran it.
+A failed transpile gives `NORESULT` for each check of that entry, naming the module, and is not retried for the next check, unless it reached the entry's bound.
 Without `MODELS_JAVA=1`, each check that still needs TLC reports `NOTRUN`.
 Use that option only in CI or a build Job, not in a development pod.
 

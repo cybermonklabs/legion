@@ -94,29 +94,19 @@ func (q *search) row(prop, kind, own string, v verdict.Verdict) report.Row {
 }
 
 // capture runs one check: `quint run` in the simulate stage, and TLC on the entry's one
-// transpiled TLA+ file in the exhaustive stage. An exhaustive check's timeout bounds the transpile
-// it runs and its TLC run together, as one `quint verify` command bounded both.
-func (q *search) capture(ctx context.Context, cwd, file, module string, c check, timeout string) (checker.Output, string) {
+// transpiled TLA+ file in the exhaustive stage. An exhaustive check's timeout bounds its TLC run;
+// the transpile its entry shares has shared, a bound of the entry and not of the check that
+// happens to run it, and its time is charged to that check alone.
+func (q *search) capture(ctx context.Context, cwd, file, module string, c check, timeout string, shared time.Duration) (checker.Output, string) {
 	if ctx.Err() != nil {
 		return checker.Output{Code: -1, Problem: limitDetail(ctx, "interrupted")}, ""
 	}
 	if q.tlc() {
-		limit, _ := time.ParseDuration(timeout)
-		m, transpile, err := q.session.transpiled(ctx, q, cwd, file, module, limit)
+		m, transpile, err := q.session.transpiled(ctx, q, cwd, file, module, shared)
 		if err != nil {
 			return checker.Output{Code: -1, Problem: limitDetail(ctx, manifest.OneLine(err.Error())), Elapsed: transpile.Elapsed}, ""
 		}
-		left := limit
-		if transpile.Elapsed != nil {
-			left -= *transpile.Elapsed
-		}
-		out := checker.Output{Code: -1}
-		if left > 0 {
-			out = q.runTLC(ctx, m, module, c.tlc, left)
-		}
-		if left <= 0 || out.TimedOut() {
-			out.Problem, out.Timeout = checker.TimedOutAfter(limit), limit
-		}
+		out := q.runTLC(ctx, m, module, c.tlc, parseBound(timeout))
 		out.Elapsed = checker.Elapsed(transpile, out) // The check that transpiled the entry also ran that command.
 		return out, ""
 	}
@@ -135,7 +125,36 @@ func (q *search) capture(ctx context.Context, cwd, file, module string, c check,
 
 func (q *search) run(ctx context.Context, tree string, c check, kind, own string) (checker.Output, string) {
 	dir := filepath.Join(tree, q.model.Dir)
-	return q.capture(ctx, dir, filepath.Join(dir, q.file), q.module, c, q.timeout(kind, own))
+	return q.capture(ctx, dir, filepath.Join(dir, q.file), q.module, c, q.timeout(kind, own), q.entryBound(kind, own))
+}
+
+func parseBound(timeout string) time.Duration {
+	bound, _ := time.ParseDuration(timeout) // The manifest validates every bound it holds.
+	return bound
+}
+
+// entryBound is the bound of the transpile the checks of one entry share: the largest bound among
+// the checks this run makes on it, so which check reaches the transpile first decides none of
+// them. A fault patches a tree of its own, whose entry no other check reads, so its own bound is
+// the bound of its transpile.
+func (q *search) entryBound(kind, own string) time.Duration {
+	bound := parseBound(q.timeout(kind, own))
+	if kind == "fault" {
+		return bound
+	}
+	for _, p := range q.model.Properties {
+		if p.GoTest != "" || !p.ChecksAt(q.options.Depth) || !p.ChecksStage(q.stage) {
+			continue
+		}
+		if entry := q.bounds.Entry(q.model.Quint, q.stage, p); entry.Main != q.file || entry.Module != q.module {
+			continue
+		}
+		bound = max(bound, parseBound(q.timeout(searchKind(p), p.Timeout)))
+		if p.Kind == "hold" && !p.Temporal {
+			bound = max(bound, parseBound(q.timeout("hold", ""))) // The one run of the combined holds.
+		}
+	}
+	return bound
 }
 
 func (q *search) forProperty(p manifest.Property) *search {
