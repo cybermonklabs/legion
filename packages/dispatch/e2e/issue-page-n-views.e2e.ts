@@ -30,17 +30,33 @@ import {
   sentenceCase,
 } from "../web/src/features/issue-page/page-words";
 import { VIEW_LOADING } from "../web/src/features/issue-page/view-loading-line";
+import { MARGIN_WIDTH_STEP, MIN_MARGIN_WIDTH } from "../web/src/features/margin/margin-width";
 import { nextFrames } from "./frames";
 import { seedWholeIssue } from "./issue-layout-seed";
-import { contentsPane, filterRow, gotoIssue, issuePage, openDetails, phase } from "./issue-page";
+import {
+  contentsPane,
+  filterRow,
+  gotoIssue,
+  issuePage,
+  marginResizeHandle,
+  openDetails,
+  openMenu,
+  outlineControl,
+  outlineSheet,
+  phase,
+} from "./issue-page";
 import { DESKTOP, nodeRows, PHONE } from "./issue-page-g";
 import { caretInNode, focusedNodeId, openPreset, outlineRows, pickPreset } from "./issue-page-i";
+import { briefRow } from "./issue-page-j";
 import { focusedNodeFacts } from "./issue-page-m";
 import { holdReads, PHONE_COLUMNS, type PhoneColumn, type PhoneView } from "./issue-page-n";
 import {
+  documentsList,
   expectActiveControl,
   firstDocumentLink,
   identityBlock,
+  moreControl,
+  openedArtifact,
   openedEditor,
   openPageState,
   rowSelector,
@@ -724,5 +740,322 @@ test("a view opens at the top of the page from a scrolled Conversation, by its c
         });
       }
     }
+  });
+});
+
+/**
+ * Scrolls the page up until the view row stands at the top of the screen, under what stays there
+ * (`scrollIntoView`, which the page's scroll padding keeps below the identity block), as a reader
+ * at 1440 px brings the row back to press a control on it: from 761 px up the row scrolls away
+ * with the header, and a press of a control off the screen first scrolls the control into view,
+ * which leaves the page at its top before the press. Fails unless the page still stands below its
+ * top, so the press that follows is one from a scrolled page; `at` names the width for the
+ * failure.
+ */
+async function viewRowAtTop(page: Page, at: string): Promise<void> {
+  await filterRow(page).evaluate((row) =>
+    row.scrollIntoView({ behavior: "instant", block: "start" })
+  );
+  expect(
+    await settledValue(`the page's place with the view row at the top of the screen ${at}`, () =>
+      page.evaluate(() => window.scrollY)
+    ),
+    `the view row brought to the top of the screen leaves the page at its top ${at}`
+  ).toBeGreaterThan(0);
+}
+
+/**
+ * Opens Details, unless it is open, and draws it at its widest, 60 % of the window, by its
+ * handle's arrow key (`margin/Margin.tsx`'s `DetailsResizeHandle`): the drawer then stands over
+ * the view row's end, and from 1280 px the row moves the controls it has no room left for into
+ * More, from its end (`row-fit.ts`). At 1440 px the drawer is then 864 px wide, which leaves the
+ * row 484 px for its controls and More. By the boxes the row of long counts logs with every count
+ * at four digits (`issue-page-n-documents.e2e.ts`), Dashboard, Conversation and Spec take 316 px
+ * of it, More 82 px with its gap, and Verification's 142 px no longer fit. R7's own counts, of one
+ * and two digits, draw narrower controls, about 120 px for Verification, which still does not fit
+ * in the 86 px or so left; the row keeps its controls from its start only while each fits, and
+ * moves the rest into More, so More holds Verification, Plan, Decisions, Threads and Documents.
+ */
+async function widestDetails(page: Page): Promise<void> {
+  await openDetails(page);
+  const handle = marginResizeHandle(page);
+  // 60 % of the window, as `margin-width.ts`'s `maxMarginWidth` clamps Details at 1440 px.
+  const widest = Math.floor(DESKTOP.width * 0.6);
+  await handle.focus();
+  // Each ArrowLeft widens Details by one step (`MARGIN_WIDTH_STEP`) and none past the widest, so
+  // the steps from the narrowest reach it from whatever width the reader's preference keeps.
+  const steps = Math.ceil((widest - MIN_MARGIN_WIDTH) / MARGIN_WIDTH_STEP);
+  for (let step = 0; step < steps; step += 1) await page.keyboard.press("ArrowLeft");
+  await expect(handle, "Details' handle does not draw Details at its widest").toHaveAttribute(
+    "aria-valuenow",
+    String(widest)
+  );
+}
+
+/** Presses the item of More's menu that turns the view `name` on, as a reader does: More, and
+ *  then the item, named by the view's name and its count. Fails, saying `at`, where the row
+ *  draws no More or More's menu holds no such item. */
+async function pickInMore(page: Page, name: string, at: string): Promise<void> {
+  await expect(moreControl(page), `the view row draws no More ${at}`).toBeVisible();
+  await moreControl(page).click();
+  const item = openMenu(page).getByRole("menuitemradio", {
+    name: new RegExp(`^${name}( |$)`, "u"),
+  });
+  await expect(item, `More's menu holds no ${name} ${at}`).toBeVisible();
+  await item.click();
+}
+
+/** Each view but Conversation, in the row's order: the ways a view opens turn each on, and
+ *  Documents' list, which the stage draws in the views' place too (`slots/stage.tsx`). */
+const OPENED_VIEWS = [
+  "dashboard",
+  "spec",
+  "verification",
+  "plan",
+  "decisions",
+  "threads",
+  "documents",
+] as const;
+
+/** A view of `OPENED_VIEWS`. */
+type OpenedView = (typeof OPENED_VIEWS)[number];
+
+/** The chord that turns each view of `OPENED_VIEWS` on (`useIssueKeymap.ts`): `t` and this. */
+const OPENING_CHORDS: Readonly<Record<OpenedView, string>> = {
+  ...VIEW_CHORDS,
+  dashboard: "w",
+  documents: "a",
+  threads: "t",
+};
+
+/** The palette's row of each view's chord, by the label the chord carries (`useIssueKeymap.ts`'s
+ *  `CHORDS` and its `t a`), which the palette lists it by (`shell/keymap.ts`'s `actions`). */
+const PALETTE_ROWS: Readonly<Record<OpenedView, string>> = {
+  dashboard: `Turn ${PRESET_NAMES.dashboard} on or off`,
+  decisions: `Turn the ${PRESET_NAMES.decisions} filter on or off`,
+  documents: CONTROL_LABELS.open_documents,
+  plan: `Turn the ${PRESET_NAMES.plan} filter on or off`,
+  spec: `Turn the ${PRESET_NAMES.spec} filter on or off`,
+  threads: `Turn ${PRESET_NAMES.threads} on or off`,
+  verification: `Turn the ${PRESET_NAMES.verification} filter on or off`,
+};
+
+/** What a way of opening a view is handed: the page, the seeded issue's key, the view it opens,
+ *  whether the row runs on the phone project, at 390 px, and `at`, the width for a failure. */
+interface OpeningAt {
+  readonly at: string;
+  readonly key: string;
+  readonly page: Page;
+  readonly phone: boolean;
+  readonly view: OpenedView;
+}
+
+/** One way a view opens: its name for a failure, the views it turns on at 1440 px and at 390 px
+ *  (none where that width draws no such way), and how a reader opens a view by it from
+ *  Conversation scrolled down. */
+interface ViewOpening {
+  readonly name: string;
+  readonly open: (opening: OpeningAt) => Promise<void>;
+  readonly views: {
+    readonly desktop: readonly OpenedView[];
+    readonly phone: readonly OpenedView[];
+  };
+}
+
+/** A view's name in a failure, Documents' list by its own. */
+function viewName(view: OpenedView): string {
+  return stateName({ kind: "view", preset: view });
+}
+
+/**
+ * Every way a view opens (part N's R1, the plan's INV-14), each a member of the set R1 holds to
+ * 0 px. The ways, with the views each reaches and at which width:
+ * 1. a cold load of the view's address: every view, at both widths;
+ * 2. its toggle on the view row (`IssuePresets.tsx`), from 1280 px: every view, at 1440 px, where
+ *    with Details shut each fits on the row; at 390 px the row is the one control;
+ * 3. the one control below 1280 px and its menu: every view, at 390 px;
+ * 4. its item in More's menu, from 1280 px where the row has moved it into More: with Details at
+ *    its widest (`widestDetails`) More holds Verification, Plan, Decisions, Threads and Documents,
+ *    never Dashboard or Spec, which the row keeps from its start; at 390 px there is no More;
+ * 5. its chord, `t` and the view's key (`OPENING_CHORDS`): every view, at both widths;
+ * 6. the palette's row of that chord (`PALETTE_ROWS`), opened by `Control+k`: every view, at both
+ *    widths;
+ * 7. a brief row of Contents (`IssueThreeThings.tsx`'s `BriefRow`), which turns Plan or
+ *    Verification on, the two views it has a row for: in the Contents pane at 1440 px, and in the
+ *    Outline sheet at 390 px, which the reader closes once the view is on;
+ * 8. Escape back to the view from Documents' list opened from it, through a document opened from
+ *    the list (Escape from the document returns to the list, and from the list to the view, R4):
+ *    every view but Documents' list itself, at both widths.
+ * Not members, so none is read here: the way back to a chip, which lands on the chip (R2,
+ * `document-address.ts`' `escapeWayBack`); an address that names a node, which lands on its node
+ * (R6); Back and Forward, where the browser keeps the page's place; and the header's count of what
+ * waits on the reader, which walks to an item (R5).
+ */
+const VIEW_OPENINGS: readonly ViewOpening[] = [
+  {
+    name: "by a cold load of its address",
+    open: ({ key, page, view }) => openPageState(page, key, { kind: "view", preset: view }),
+    views: { desktop: OPENED_VIEWS, phone: OPENED_VIEWS },
+  },
+  {
+    name: "by its toggle on the view row",
+    open: async ({ at, page, view }) => {
+      await viewRowAtTop(page, at);
+      await pickPreset(page, PRESET_NAMES[view]);
+    },
+    views: { desktop: OPENED_VIEWS, phone: [] },
+  },
+  {
+    name: "by its item in the one control's menu",
+    open: ({ page, view }) => pickPreset(page, PRESET_NAMES[view]),
+    views: { desktop: [], phone: OPENED_VIEWS },
+  },
+  {
+    name: "by its item in More's menu, Details at its widest",
+    open: async ({ at, page, view }) => {
+      const widest = `${at} with Details at its widest`;
+      await widestDetails(page);
+      await viewRowAtTop(page, widest);
+      await pickInMore(page, PRESET_NAMES[view], widest);
+    },
+    views: { desktop: ["verification", "plan", "decisions", "threads", "documents"], phone: [] },
+  },
+  {
+    name: "by its chord",
+    open: async ({ page, view }) => {
+      await page.keyboard.press("t");
+      await page.keyboard.press(OPENING_CHORDS[view]);
+    },
+    views: { desktop: OPENED_VIEWS, phone: OPENED_VIEWS },
+  },
+  {
+    name: "by the palette's row of its chord",
+    open: async ({ at, page, view }) => {
+      const label = PALETTE_ROWS[view];
+      const palette = page.getByRole("dialog", { name: "Search" });
+      await page.keyboard.press("Control+k");
+      await expect(palette, `Control+k opens no palette ${at}`).toBeVisible();
+      await palette.getByRole("combobox", { name: "Search" }).fill(label);
+      const row = palette.getByRole("option", {
+        name: new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}`, "u"),
+      });
+      await expect(row, `the palette lists no row "${label}" ${at}`).toBeVisible();
+      await row.click();
+    },
+    views: { desktop: OPENED_VIEWS, phone: OPENED_VIEWS },
+  },
+  {
+    name: "by its brief row of Contents",
+    open: async ({ at, page, phone, view }) => {
+      if (view !== "plan" && view !== "verification") {
+        throw new Error(`Contents draws no brief row for ${viewName(view)}`);
+      }
+      if (!phone) {
+        await briefRow(contentsPane(page), view).click();
+        return;
+      }
+      await outlineControl(page).click();
+      await expect(outlineSheet(page), `the Outline control opens no sheet ${at}`).toBeVisible();
+      await briefRow(outlineSheet(page), view).click();
+      await outlineSheet(page)
+        .getByRole("button", { exact: true, name: CONTROL_LABELS.close })
+        .click();
+      await expect(
+        outlineSheet(page),
+        `the Outline sheet's Close leaves it open ${at}`
+      ).toHaveCount(0);
+    },
+    views: { desktop: ["plan", "verification"], phone: ["plan", "verification"] },
+  },
+  {
+    name: "by Escape back from Documents' list, reached through a document opened from the list",
+    open: async ({ at, key, page, view }) => {
+      const name = viewName(view);
+      await pickPreset(page, PRESET_NAMES[view]);
+      await expect(page, `${name}'s control ${at} did not open ${name}`).toHaveURL(
+        new RegExp(`${presetPath(key, view)}$`, "u")
+      );
+      // The view, the document and then the list each as far down as 900 px goes, as a reader
+      // who read down them has them.
+      await page.evaluate(() => window.scrollTo(0, 900));
+      await pickPreset(page, PRESET_NAMES.documents);
+      await expect(
+        documentsList(page),
+        `Documents' control on ${name} ${at} opens no Documents' list`
+      ).toBeVisible();
+      await firstDocumentLink(page).focus();
+      await page.keyboard.press("Enter");
+      await expect(
+        openedArtifact(page),
+        `Enter on Documents' first row ${at} opens no document`
+      ).toHaveCount(1);
+      await page.evaluate(() => window.scrollTo(0, 900));
+      await page.keyboard.press("Escape");
+      await expect(
+        documentsList(page),
+        `Escape ${at} does not close the document back to Documents' list`
+      ).toBeVisible();
+      await page.evaluate(() => window.scrollTo(0, 900));
+      await page.keyboard.press("Escape");
+    },
+    views: {
+      desktop: OPENED_VIEWS.filter((view) => view !== "documents"),
+      phone: OPENED_VIEWS.filter((view) => view !== "documents"),
+    },
+  },
+];
+
+// c-view-opens-top (R1 of part N, spec v130): "a cold load of a view's address, or a press that
+// turns a view on, scrolls the page 0 px", read for every way a view opens (`VIEW_OPENINGS`) and
+// every view it turns on, each from Conversation loaded and scrolled 900 px down. Each reading is
+// `expectOpenedAtTop`'s: once the reads have settled the page stands at 0 px, with its title and
+// the view row whole on screen. At 1440 px a press on the row is made with the row brought back to
+// the top of the screen and the page still scrolled (`viewRowAtTop`), since the row scrolls away
+// with the header there; at 390 px the row stays at the top of the screen.
+// SLOW(>=2s): R7's seed with long counts, then at 1440 px 41 openings and at 390 px 36, each from
+// a load of Conversation, and each waited out twice until the page has stopped reading for 1.5 s.
+test("every way a view opens starts it at the top of a scrolled page @phone", async ({
+  browser,
+}) => {
+  // About 12 s an opening - a load of Conversation, a way, two waits of 1.5 s of quiet - and the
+  // ways through Documents' list twice that, so about 10 minutes at 1440 px; twice that bound.
+  test.setTimeout(1_200_000);
+  const phone = test.info().project.name === "iphone";
+  const size = phone ? PHONE : DESKTOP;
+  const width = size.width;
+  const at = `at ${width} px`;
+  await phase(browser, seedLongCounts, async (page, seeded) => {
+    const settling = watchApiRequests(page);
+    await page.setViewportSize(size);
+    // Every way is read for every view it reaches, so one run names each opening that fails, not
+    // only the first: a failed step is kept with its message, and the row fails on the list.
+    const failed: string[] = [];
+    for (const way of VIEW_OPENINGS) {
+      for (const view of phone ? way.views.phone : way.views.desktop) {
+        const name = viewName(view);
+        await test
+          .step(`${name} ${way.name}`, async () => {
+            await openPageState(page, seeded.key, { kind: "view", preset: "conversation" });
+            await expectLoadSettled(settling);
+            await page.evaluate(() => window.scrollTo(0, 900));
+            expect(
+              await settledValue(`Conversation's place ${at}`, () =>
+                page.evaluate(() => window.scrollY)
+              ),
+              `Conversation on R7's seed is too short to scroll 900 px ${at}`
+            ).toBeGreaterThan(0);
+            await way.open({ at, key: seeded.key, page, phone, view });
+            const opened = `${way.name}, from Conversation scrolled 900 px`;
+            await expect(page, `${name} ${opened} ${at} is not on its own address`).toHaveURL(
+              new RegExp(`${presetPath(seeded.key, view)}$`, "u")
+            );
+            await expectOpenedAtTop(page, settling, { name, way: opened, width });
+          })
+          .catch((error: unknown) => {
+            failed.push(error instanceof Error ? error.message.split("\n")[0] : String(error));
+          });
+      }
+    }
+    expect(failed, `${failed.length} openings did not start at the top ${at}`).toEqual([]);
   });
 });
