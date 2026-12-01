@@ -190,8 +190,8 @@ interface AskHeaderAsker {
  * body's first line, the answered record, the resolved record and a document's decision block
  * cannot disagree about them.
  *
- * Each place keeps its own layout. The ask body's first line is root R34's row:
- * the question's words, which the host passes as
+ * Each place keeps its own layout. The ask body's first line is drawn as the new issue page draws
+ * a question's row (`NodeRow.tsx`): the question's words, which the host passes as
  * `children`, and at the right end of their first line the kind, who asked and when, then the
  * state label and the copy control; in a body narrower than 32rem that end stands under the
  * words. A record draws its anchor and the host's parts (`children`) above its one line,
@@ -535,8 +535,8 @@ const NARROW = {
 } as const;
 
 /**
- * The ask body's first line (root R34's row): the
- * question's words (`children`), and at the right end of their first line what the host leads
+ * The ask body's first line, drawn as the new issue page draws a question's row (`NodeRow.tsx`):
+ * the question's words (`children`), and at the right end of their first line what the host leads
  * with (`leading`: an approval request's mark and the urgency word a caller asked for beside the
  * kind, the kind in its colour, `NodeRow.tsx`'s `RowMargin`), then who asked and when, then the
  * state label and the copy control. In a document's ask block the block's frame draws the

@@ -3148,9 +3148,9 @@ test("a document ask links its project and document page", async () => {
   }
 });
 
-// The same copy-link target everywhere. In the Inbox and the reading pane the document is
-// the row's own and the host passes no owner, and the ask read the answer leaves behind carries
-// none either, so the answered card drew no copy control at all.
+// The same copy-link target everywhere. In the Inbox and the reading pane, where the host passes
+// no owner, the answered card names its reference from the row's own document, as the open card
+// does: the ask read the answer leaves behind carries no document of its own.
 test("an answered project-document ask keeps its copy-link control", async () => {
   const user = userEvent.setup();
   const input = ask({
@@ -3178,56 +3178,6 @@ test("an answered project-document ask keeps its copy-link control", async () =>
     expect(view.getByRole("button", { name: `Copy reference ${reference}` })).toBeTruthy();
   } finally {
     view.unmount();
-  }
-});
-
-// The ask's `@` lists the same sessions the Conversation tab's composer lists, by the same
-// rules. It read no collaborators, so the issue's Legion roles nobody is running were missing
-// from it while the composer under it on the same tab offered them.
-test("the ask's @ picker offers the issue's Not running roles", async () => {
-  const user = userEvent.setup();
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
-  const architecture = spyOn(api, "getArchitecture").mockResolvedValue(architectureTree());
-  const collaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue({
-    agents: [
-      {
-        kind: "session",
-        last_at: null,
-        legion: {
-          replaced_at: null,
-          replaced_by: null,
-          role: "reviewer",
-          role_token: "legion-p-core-1-reviewer",
-          started_at: "2026-10-26T02:00:00Z",
-        },
-        reasons: [],
-        session_id: "new-reviewer",
-        title: "New reviewer",
-      },
-    ],
-    issue_key: "CORE-1",
-    legion_registry: "ok",
-    people: [],
-  });
-  const input = ask();
-  const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
-
-  try {
-    const field = await view.findByLabelText("Your answer");
-    await user.click(field);
-    await user.paste("@");
-    const listbox = await screen.findByRole("listbox", { name: "References" });
-    const roles = await within(listbox).findByRole("group", { name: "Roles" });
-    expect(collaborators).toHaveBeenCalledWith("CORE-1");
-    const options = within(roles).getAllByRole("option");
-    expect(options).toHaveLength(1);
-    expect(options[0]?.textContent).toContain("legion-p-core-1-reviewer");
-    expect(options[0]?.textContent).toContain("not running");
-  } finally {
-    view.unmount();
-    architecture.mockRestore();
-    collaborators.mockRestore();
-    listAgents.mockRestore();
   }
 });
 
@@ -3269,8 +3219,10 @@ test("the ask's @ picker says an answer waits for a Not running role and Ask bac
     await user.paste("@");
     const listbox = await screen.findByRole("listbox", { name: "References" });
     const roles = await within(listbox).findByRole("group", { name: "Roles" });
+    expect(collaborators).toHaveBeenCalledWith("CORE-1");
     const options = within(roles).getAllByRole("option");
     expect(options).toHaveLength(1);
+    expect(options[0]?.textContent).toContain("legion-p-core-1-reviewer");
     expect(options[0]?.textContent).toContain(
       "reviewer · not running: an answer waits for it, Ask back does not tell it"
     );

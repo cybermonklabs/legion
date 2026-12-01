@@ -16,18 +16,19 @@ const EMPTY_REPLY_DRAFT: ReplyDraft = { text: "", writtenSettled: false };
  * Reply drafts, to their store (`draftStore`): the tab keeps each reply's own words as its
  * entry's text, as a store of text keeps them, and `writtenSettled` as a field of the entry
  * beside them. A build whose reply store keeps text alone reads the words of an entry this one
- * kept and leaves the field, and an entry that build kept, which has no field, reads as a reply
- * written while the ask was open. Only the text is compared, so a write that changes no text is
- * no write, and the `writtenSettled` a draft carries stays what the last write that changed the
- * text recorded; a draft with no text is empty. Exported for the store's own rows, which make it
- * over a tab of their own.
+ * kept and leaves the field. Only that build keeps an entry with no field, and it draws a reply
+ * composer only under a settled ask (`takesReply` in `AskThread.tsx`), so such an entry reads as
+ * a reply written while the ask was settled. Only the text is compared, so a write that changes
+ * no text is no write, and the `writtenSettled` a draft carries stays what the last write that
+ * changed the text recorded; a draft with no text is empty. Exported for the store's own rows,
+ * which make it over a tab of their own.
  */
 export const REPLY_DRAFTS: DraftKind<ReplyDraft> = {
   empty: EMPTY_REPLY_DRAFT,
   fields: (draft) => ({ writtenSettled: draft.writtenSettled }),
   isEmpty: (draft) => draft.text === "",
   kept: (draft) => draft.text,
-  parse: (text, entry) => ({ text, writtenSettled: entry.writtenSettled === true }),
+  parse: (text, entry) => ({ text, writtenSettled: entry.writtenSettled !== false }),
   same: (left, right) => left.text === right.text,
 };
 

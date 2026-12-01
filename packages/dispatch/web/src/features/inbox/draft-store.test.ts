@@ -100,8 +100,8 @@ test("the first load drops every entry of a store the app no longer has, and non
 // A rolling release runs two builds at once, and a reload can get the page from either, so each
 // reads the reply drafts the other kept: a build whose reply store keeps text alone keeps an
 // entry of the reply's words, and this build's store reads it as a reply written while the ask
-// was open.
-test("the reply store takes up a reply that a store of text kept, as one written while the ask was open", () => {
+// was settled, since that build draws a reply composer only under a settled ask.
+test("the reply store takes up a reply that a store of text kept, as one written while the ask was settled", () => {
   const { storage } = keptTab();
   storage.setItem(
     "dispatch.draft:reply:ask-1",
@@ -109,7 +109,7 @@ test("the reply store takes up a reply that a store of text kept, as one written
   );
   const replies = draftStore("reply", REPLY_DRAFTS, storage);
   replies.signedIn("alice");
-  expect(replies.read("ask-1")).toEqual({ text: "Ship it on Friday", writtenSettled: false });
+  expect(replies.read("ask-1")).toEqual({ text: "Ship it on Friday", writtenSettled: true });
 });
 
 // The other way: the reply this build keeps is the reply's own words in the entry's text, which a

@@ -299,10 +299,6 @@ export function AskBody({
       ? ASK_LINE_WORDS.urgency[urgency]
       : undefined;
   const turnHolder = askTurnHolder(displayedAsk, (threadQuery.data?.replies ?? []).at(-1));
-  // While a write of the form is out, and inside `NoTooltips` the read after it, every send this
-  // body draws is held: `aria-disabled`, its focus kept, and a press of it does nothing. An upload
-  // the draft is waiting on holds a send by its label instead (`RefusableButton`'s `busy`).
-  const sendsHeld = refusing && !uploading;
 
   // Inside `NoTooltips` the actions the body draws itself are the page's (`ON_PAGE`): Ask back
   // instead filled with the ink, and Cancel its header control's rule and muted words. Answer,
@@ -321,11 +317,12 @@ export function AskBody({
     : uploading
       ? answerLabel
       : undefined;
-  // Each send refuses the draft as it stands with its reason, as its accessible description and,
-  // once the reader presses it or its Ctrl/Cmd+Enter, on a line under the box, and keeps the
-  // focus. A write of the form, whichever send it is, and an upload the draft is waiting on hold
-  // it the same way, never `disabled` (`sendsHeld`, `busy`); Ask back instead is the exception
-  // its own comment names.
+  // Each `RefusableButton` send refuses the draft as it stands with its reason, as its accessible
+  // description and, once the reader presses it or its Ctrl/Cmd+Enter, on a line under the box,
+  // and keeps the focus. A write of the form, whichever send it is, and inside `NoTooltips` the
+  // read after it hold each of them the same way (`held`, and `busy` for the send pressed), as
+  // does an upload the draft is waiting on (`busy`): `aria-disabled`, never `disabled`, and a
+  // press does nothing. Ask back instead is the exception its own comment names.
   const answerActions = ({
     reasonId,
     refusedPress,
@@ -358,12 +355,12 @@ export function AskBody({
                 ? ASK_FORM_WORDS.answer_anyway
                 : undefined
           }
+          held={refusing}
           look="secondary"
           onPress={() => sendAnswer(answerText)}
           onRefusedPress={refusedPress.anyway}
           refusal={answerRefusal}
           refusalShownBy={reasonId.anyway}
-          refusedWhileOut={sendsHeld}
           wordsMark={marks?.pageChrome}
         >
           {ASK_FORM_WORDS.answer_anyway}
@@ -374,10 +371,10 @@ export function AskBody({
         <RefusableButton
           busy={answerBusy}
           className="min-h-11"
+          held={refusing}
           onRefusedPress={refusedPress.answer}
           refusal={answerRefusal}
           refusalShownBy={reasonId.answer}
-          refusedWhileOut={sendsHeld}
           type="submit"
           wordsMark={marks?.pageChrome}
         >
@@ -409,12 +406,12 @@ export function AskBody({
                   ? ASK_FORM_WORDS.ask_back
                   : undefined
             }
+            held={refusing}
             look="secondary"
             onPress={sendClarification}
             onRefusedPress={refusedPress.askBack}
             refusal={clarificationRefusal}
             refusalShownBy={reasonId.askBack}
-            refusedWhileOut={sendsHeld}
             wordsMark={marks?.pageChrome}
           >
             {ASK_FORM_WORDS.ask_back}
@@ -571,8 +568,8 @@ export function AskBody({
   );
   const rest = (
     <>
-      {/* The one header every place draws an ask's fields through, on
-          the first line of root R34's row: the question's words, and
+      {/* The one header every place draws an ask's fields through, on the first line of the ask's
+          row, as the new issue page draws a question's (`NodeRow.tsx`): the question's words, and
           at the right end of their first line the kind, who asked and when, the state label and
           the copy control. */}
       <AskHeader

@@ -44,21 +44,21 @@ const PAGE_LOOKS: Record<keyof typeof LOOKS, string> = {
  * `onRefusedPress`. `busy` - a press already in flight, which its label names - holds the button
  * the same way, by `heldPress`'s rule (`held-press.ts`): `aria-disabled`, never `disabled`, so the
  * button the reader pressed keeps the focus, and a press of it does nothing, a submit button's
- * included. A busy press is no refused one: `onRefusedPress` does not hear it. `refusedWhileOut`
- * holds it so too, with its own label.
+ * included. A busy press is no refused one: `onRefusedPress` does not hear it. `held` holds it so
+ * too, with its own label.
  */
 export function RefusableButton({
   busy,
   children,
   className = "",
   describedBy,
+  held = false,
   look = "primary",
   onMouseDown,
   onPress,
   onRefusedPress,
   refusal,
   refusalShownBy,
-  refusedWhileOut = false,
   type = "button",
   wordsMark,
 }: {
@@ -70,6 +70,10 @@ export function RefusableButton({
   readonly className?: string;
   /** The id of a line on screen that bears on the press, read after the reason. */
   readonly describedBy?: string;
+  /** Holds the button as `busy` does, with its own label kept: `aria-disabled`, the focus kept,
+   *  and a press of it does nothing. A host holds it while a write the press must wait for is
+   *  out. */
+  readonly held?: boolean;
   readonly look?: keyof typeof LOOKS;
   /** Told of the press as it starts, before the browser moves the focus; a host that keeps the
    *  focus where it is prevents the event's default. */
@@ -81,10 +85,6 @@ export function RefusableButton({
   readonly refusal: string | null;
   /** The id of the line on screen that already says `refusal`. */
   readonly refusalShownBy?: string;
-  /** A write of the host's form is out, another send's included, or inside `NoTooltips`
-   *  (`components/tooltips.tsx`) the read after it: the button keeps its focus and its label,
-   *  `aria-disabled` as `busy` holds it, and a press of it does nothing. */
-  readonly refusedWhileOut?: boolean;
   readonly type?: "button" | "submit";
   /** The mark of the words the button holds, where its host divides its own words from an
    *  author's (the ask body's `marks.pageChrome`, `features/ask-body/ask-text.tsx`). */
@@ -98,9 +98,7 @@ export function RefusableButton({
     <>
       <button
         aria-describedby={description === "" ? undefined : description}
-        aria-disabled={
-          refusal === null && busy === undefined && !refusedWhileOut ? undefined : true
-        }
+        aria-disabled={refusal === null && busy === undefined && !held ? undefined : true}
         className={`${(tooltips ? LOOKS : PAGE_LOOKS)[look]} ${className}`}
         onClick={(event) => {
           if (busy !== undefined) {
@@ -112,7 +110,7 @@ export function RefusableButton({
             onRefusedPress?.();
             return;
           }
-          if (refusedWhileOut) {
+          if (held) {
             event.preventDefault();
             return;
           }
