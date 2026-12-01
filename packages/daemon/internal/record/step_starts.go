@@ -193,16 +193,10 @@ func (s *Postgres) OpenStep(ctx context.Context, tx pgx.Tx, issue string) (StepE
 // answers false: the run's end was written already, since the settle of an earlier fact ended it.
 // The update locks the row, so two transactions that end one run at one time end it once: the
 // second finds no open run once the first commits.
-func (s *Postgres) EndStepStart(ctx context.Context, tx pgx.Tx, issue string, place StepPlace, endCommit ...string) (StepStart, bool, error) {
-	// Until D1 the end commit is variadic: a caller of the release before gives none, and the
-	// run's end writes the empty commit the column defaults to.
-	commit := ""
-	if len(endCommit) > 0 {
-		commit = endCommit[0]
-	}
+func (s *Postgres) EndStepStart(ctx context.Context, tx pgx.Tx, issue string, place StepPlace, endCommit string) (StepStart, bool, error) {
 	start, err := scanStepStart(tx.QueryRow(ctx, `update step_starts set run = 'ended', end_commit = $5
 		where issue = $1 and task = $2 and kind = $3 and place = $4 and run = 'open'
-		returning `+stepStartColumns, issue, place.Task, place.Kind, place.Place, commit))
+		returning `+stepStartColumns, issue, place.Task, place.Kind, place.Place, endCommit))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return StepStart{}, false, nil
 	}

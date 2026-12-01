@@ -432,15 +432,8 @@ type PodUpdateOpen struct {
 //
 // Another agent reads it, so it follows ASD-STE100: one instruction per sentence, active voice,
 // and no word that has a second reading.
-func UpdateTask(role claim.Role, round, reasons string, endsAt time.Time, pushes ...UpdatePush) string {
+func UpdateTask(role claim.Role, round, reasons string, endsAt time.Time, push UpdatePush) string {
 	ends := endsAt.UTC().Format(time.RFC3339)
-	// Until D1 the push is variadic, so a caller that has not been changed yet still compiles;
-	// with none given the task names no push of its own, as it names none before this release
-	// (updatePushStep's zero push).
-	var push UpdatePush
-	if len(pushes) > 0 {
-		push = pushes[0]
-	}
 	step := updatePushStep(push)
 	made := " Then commit and push what it made."
 	after := "If a subagent or a background job finishes after you answer, commit and push what it made. Then call `ready_for_update` again"

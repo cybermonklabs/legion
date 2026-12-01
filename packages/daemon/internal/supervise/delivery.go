@@ -1746,18 +1746,7 @@ func (m *Machine) phaseHolds(ctx context.Context, d Delivery) (bool, error) {
 	if m.deps.PhaseHolds == nil || d.Phase == "" {
 		return true, nil
 	}
-	// Until D1 the answer is held as any (Deps.PhaseHolds): a caller of the release before gives
-	// the shape that reads no fix, and every task has none while no run is marked.
-	var holds bool
-	var err error
-	switch answer := m.deps.PhaseHolds.(type) {
-	case func(ctx context.Context, issue string, p phase.Phase, generation uint64, fix int) (bool, error):
-		holds, err = answer(ctx, m.claim.Issue, d.Phase, d.Generation, d.Fix)
-	case func(ctx context.Context, issue string, p phase.Phase, generation uint64) (bool, error):
-		holds, err = answer(ctx, m.claim.Issue, d.Phase, d.Generation)
-	default:
-		return true, nil
-	}
+	holds, err := m.deps.PhaseHolds(ctx, m.claim.Issue, d.Phase, d.Generation, d.Fix)
 	if err != nil {
 		return false, fmt.Errorf("read the phase of %s: %w", m.claim.Token, err)
 	}
@@ -2199,15 +2188,7 @@ func (m *Machine) issueInTurn(copies WorkingCopies) (claim.Token, bool) {
 	if m.deps.IssueInTurn == nil || m.claim.Issue == "" {
 		return "", false
 	}
-	// Until D1 the answer is held as any (Deps.IssueInTurn): a caller of the release before gives
-	// the shape that reads no working copies.
-	switch answer := m.deps.IssueInTurn.(type) {
-	case func(issue string, except claim.Token, copies WorkingCopies) (claim.Token, bool):
-		return answer(m.claim.Issue, m.claim.Token, copies)
-	case func(issue string, except claim.Token) (claim.Token, bool):
-		return answer(m.claim.Issue, m.claim.Token)
-	}
-	return "", false
+	return m.deps.IssueInTurn(m.claim.Issue, m.claim.Token, copies)
 }
 
 // adopt hands the working copy the role's App identity before the phase task d reaches the agent,

@@ -871,34 +871,7 @@ func mergedForwardHead(pr record.PullRequest) bool {
 // started at, which the fix's way reads (afterFix). The fence still stands for every merge no fix
 // took, among the earlier landings too, so a completion at a head such a merge replaced is
 // refused as before.
-// Until D1 mergedForwardRefusal takes what it took before and the rest as a variadic, so a caller
-// of the release before — one in a slice above this one — still compiles and reads
-// what it read.
-func mergedForwardRefusal(issue record.Issue, rest ...any) (mergedForwardFence, bool) {
-	var role claim.Role
-	_ = role
-	var reported phase.Phase
-	_ = reported
-	var commit string
-	_ = commit
-	var pr *record.PullRequest
-	_ = pr
-	var task string
-	_ = task
-	_ = rest
-	if len(rest) == 5 {
-		task, _ = rest[0].(string)
-		role, _ = rest[1].(claim.Role)
-		reported, _ = rest[2].(phase.Phase)
-		commit, _ = rest[3].(string)
-		pr, _ = rest[4].(*record.PullRequest)
-	}
-	if len(rest) == 4 {
-		role, _ = rest[0].(claim.Role)
-		reported, _ = rest[1].(phase.Phase)
-		commit, _ = rest[2].(string)
-		pr, _ = rest[3].(*record.PullRequest)
-	}
+func mergedForwardRefusal(issue record.Issue, task string, role claim.Role, reported phase.Phase, commit string, pr *record.PullRequest) (mergedForwardFence, bool) {
 	switch reported {
 	case phase.Planning, phase.Testing, phase.Reviewing, phase.Retro:
 	default:
@@ -993,16 +966,7 @@ func (f mergedForwardFence) Result() intake.Result {
 // forwards that landed before it (record.MergeForward.Earlier) whose head commit is, leaving out
 // each that a fix of the completion's task took as its own (owned). It answers false where no
 // other merge forward the record keeps replaced commit.
-// Until D1 mergedForwardOf takes what it took before and the rest as a variadic, so a caller
-// of the release before — one in a slice above this one — still compiles and reads
-// what it read.
-func mergedForwardOf(asked *record.MergeForward, commit string, rest ...any) (record.LandedMergeForward, bool) {
-	var owned func(*record.MergeForwardFix) bool
-	_ = owned
-	_ = rest
-	if len(rest) == 1 {
-		owned, _ = rest[0].(func(*record.MergeForwardFix) bool)
-	}
+func mergedForwardOf(asked *record.MergeForward, commit string, owned func(*record.MergeForwardFix) bool) (record.LandedMergeForward, bool) {
 	if asked.Landed != "" && asked.Head == commit && !owned(asked.Fix) {
 		return record.LandedMergeForward{Head: asked.Head, Landed: asked.Landed, Fix: asked.Fix}, true
 	}

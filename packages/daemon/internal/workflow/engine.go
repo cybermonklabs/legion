@@ -3531,22 +3531,7 @@ func (e *Engine) queueMovedNews(ctx context.Context, tx pgx.Tx, issue record.Iss
 // so the tester's move back is the testing move's own notice (why.Testing, decideTesting): its
 // reason says what the check states said, each check that does not pass at the tested head, and
 // its fields carry the head and those checks.
-// Until D1 noticeFor takes what it took before and the rest as a variadic, so a caller
-// of the release before — one in a slice above this one — still compiles and reads
-// what it read.
-func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, handoff record.PhaseRow, rest ...any) record.Notice {
-	var why moveWhy
-	_ = why
-	var by mover
-	_ = by
-	_ = rest
-	if len(rest) == 2 {
-		by, _ = rest[0].(mover)
-		why, _ = rest[1].(moveWhy)
-	}
-	if len(rest) == 1 {
-		why, _ = rest[0].(moveWhy)
-	}
+func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, handoff record.PhaseRow, by mover, why moveWhy) record.Notice {
 	switch trigger {
 	case TriggerGateOpened:
 		if !claim.IsTreeRoot(issue.Key, issue.Tree) {

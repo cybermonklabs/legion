@@ -321,22 +321,7 @@ func (e *Engine) status(ctx context.Context, tx pgx.Tx, issue record.Issue, stat
 // nothing: transition also carries a review's whole body, which does not go on the issue a second
 // time. A person reads this text on the issue, so a backward move's names who moved it (by) and
 // gives the mover's words.
-// Until D1 moveReason takes what it took before and the rest as a variadic, so a caller
-// of the release before — one in a slice above this one — still compiles and reads
-// what it read.
-func moveReason(trigger TriggerKind, from, to phase.Phase, rest ...any) string {
-	var reason string
-	_ = reason
-	var by mover
-	_ = by
-	_ = rest
-	if len(rest) == 2 {
-		by, _ = rest[0].(mover)
-		reason, _ = rest[1].(string)
-	}
-	if len(rest) == 1 {
-		reason, _ = rest[0].(string)
-	}
+func moveReason(trigger TriggerKind, from, to phase.Phase, by mover, reason string) string {
 	if trigger != TriggerBackward {
 		return ""
 	}
@@ -376,22 +361,7 @@ func (by mover) words(left claim.Role) string {
 // backwardMoveReason is a backward move as the issue shows it: the phase it left, the one it went
 // to, who moved it (by: the role that asked, the role running the phase left where by names none,
 // or the end of a fix) and the mover's own words, or that it gave none.
-// Until D1 backwardMoveReason takes what it took before and the rest as a variadic, so a caller
-// of the release before — one in a slice above this one — still compiles and reads
-// what it read.
-func backwardMoveReason(from, to phase.Phase, rest ...any) string {
-	var reason string
-	_ = reason
-	var by mover
-	_ = by
-	_ = rest
-	if len(rest) == 2 {
-		by, _ = rest[0].(mover)
-		reason, _ = rest[1].(string)
-	}
-	if len(rest) == 1 {
-		reason, _ = rest[0].(string)
-	}
+func backwardMoveReason(from, to phase.Phase, by mover, reason string) string {
 	asked := fmt.Sprintf("Legion moved this issue from %s back to %s at %s's request", from, to, by.words(phase.RoleFor(from)))
 	if by.fix > 0 {
 		asked = fmt.Sprintf("Legion moved this issue from %s back to %s when fix %d of its task ended", from, to, by.fix)
@@ -414,22 +384,7 @@ func backwardMoveReason(from, to phase.Phase, rest ...any) string {
 // close's reason (api's closeRoot). The text measured is the post the outbox makes, this move's
 // sentence under its marker (record.LongestPost), read by the server's own reader
 // (dispatchbody.Check), so the daemon refuses exactly what Dispatch refuses.
-// Until D1 backwardReasonRefusal takes what it took before and the rest as a variadic, so a caller
-// of the release before — one in a slice above this one — still compiles and reads
-// what it read.
-func backwardReasonRefusal(from, to phase.Phase, rest ...any) (string, string) {
-	var reason string
-	_ = reason
-	var by mover
-	_ = by
-	_ = rest
-	if len(rest) == 2 {
-		by, _ = rest[0].(mover)
-		reason, _ = rest[1].(string)
-	}
-	if len(rest) == 1 {
-		reason, _ = rest[0].(string)
-	}
+func backwardReasonRefusal(from, to phase.Phase, by mover, reason string) (string, string) {
 	over := dispatchbody.Check(record.LongestPost(backwardMoveReason(from, to, by, reason)))
 	if over == nil {
 		return "", ""

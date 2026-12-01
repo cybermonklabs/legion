@@ -1241,12 +1241,7 @@ type Deps struct {
 	// turn's start to its turn's end, and carries a send in flight from the moment its own prompt
 	// and that prompt's adoption go out (ClaimView.SendInFlight) — which is read without waiting on
 	// any decision in flight (Machine.View). nil holds no delivery back.
-	//
-	// Until D1 the field is held as any, so a caller that has not been changed yet sets the
-	// shape before this release, func(issue, except) (claim.Token, bool), which reads no
-	// working copies. issueInTurn reads whichever is set, and D1 writes the type back with
-	// the last caller of the old shape.
-	IssueInTurn any
+	IssueInTurn func(issue string, except claim.Token, copies WorkingCopies) (claim.Token, bool)
 	// IssueBackgroundWork names a live claim holding adoption. nil holds no delivery. A hold that
 	// awaits a turn's report names when it lapses (AdoptionBackgroundHold.RetryAt), read on the
 	// machine's own Clock, and is not answered at or after that moment.
@@ -1265,12 +1260,7 @@ type Deps struct {
 	// only about a delivery that names a phase; a task an operator delivered by hand names none and
 	// is never put to it, which the machine decides rather than this answer. generation is 0 for a
 	// task of no run. nil holds every delivery.
-	//
-	// Until D1 the field is held as any, so a caller that has not been changed yet sets the
-	// shape before this release, func(ctx, issue, p, generation) (bool, error), which reads no
-	// fix, and a caller of this release sets the shape above. phaseHolds reads whichever is
-	// set, and D1 writes the type back with the last caller of the old shape.
-	PhaseHolds any
+	PhaseHolds func(ctx context.Context, issue string, p phase.Phase, generation uint64, fix int) (bool, error)
 	// LookHolds says whether production check look of issue, carrying lookID, still holds: the
 	// check is open, it is the check look names, look is its current look and is open, the issue
 	// is out of the workflow, and lookID is non-empty and equal to the check's current look id
