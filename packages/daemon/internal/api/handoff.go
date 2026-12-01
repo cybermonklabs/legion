@@ -23,9 +23,9 @@ import (
 )
 
 // HandoffCompleteRequest completes a phase, reports a production check's look when
-// CheckOpenedAt names that check, or reports the retro Legion runs after an issue's close when
-// the caller's claim serves that retro (answerCompletion). No state makes a call a check report:
-// only CheckOpenedAt does. A phase with a handoff
+// CheckOpenedAt names that check, or reports a retro Legion runs as a task of no phase, after an
+// issue's close or beside its merge, when the caller's claim serves that retro (answerCompletion).
+// No state makes a call a check report: only CheckOpenedAt does. A phase with a handoff
 // (planning, implementing, testing, reviewing; phase.Handoff) ends with a handoff record on the Dispatch
 // issue, which the worker writes with `dispatch handoff-write` under its own session, and its
 // completion names it: HandoffID and HandoffVersion, which the `legion` tool's handoff_complete
@@ -148,21 +148,22 @@ func (a *completionAnswer) answered() int {
 }
 
 // answerCompletion records a phase completion, a check report when CheckOpenedAt is present, or
-// the report of the retro Legion runs after an issue's close (retroReport). The grant and issue
-// are read first. On the check path, the named open check, its role and the look id are held
-// before any fact is applied (checkReport): the report's look is the look its id names, and
-// nothing of the claim — what it serves, what it holds, whether a turn confirmed it — decides it.
-// A completion that names no check and gives a look id, which only a check report gives, is
-// refused (CHECK_LOOK_ID_UNEXPECTED). A completion that names no check is the retro's report when
-// the caller's own live assignment is the task of the retro after its issue's close
-// (supervise.Claim.ServingRetro, or the retro's own turn that was running at the close:
-// servedRetroRun), since no field of the request names that retro, and a phase completion
-// otherwise. On the phase path, the claim supplies the run and entry, never the meaning of the
-// call. The phase completion is held to its commit, handoff record, role's verdict and entry
-// (intake.EntryFence); the engine takes a late report only where this run's role actually started
-// its step (workflow's ranUnreported). A completion of a done issue, which runs no phase, that
-// names no check and comes from a session working no retro after the close is none of the three:
-// CHECK_LOOK_NOT_SERVED, naming whose report the issue takes (doneNotServed).
+// the report of a retro Legion runs as a task of no phase (retroReport): the retro after an
+// issue's close, or the retro beside the merge. The grant and issue are read first. On the check
+// path, the named open check, its role and the look id are held before any fact is applied
+// (checkReport): the report's look is the look its id names, and nothing of the claim — what it
+// serves, what it holds, whether a turn confirmed it — decides it. A completion that names no
+// check and gives a look id, which only a check report gives, is refused
+// (CHECK_LOOK_ID_UNEXPECTED). A completion that names no check is the retro's report when the
+// caller's own live assignment is the task of that retro (supervise.Claim.ServingRetro, or the
+// retro's own turn that was running at the close: servedRetroRun), since no field of the request
+// names that retro, and a phase completion otherwise. On the phase path, the claim supplies the
+// run and entry, never the meaning of the call. The phase completion is held to its commit,
+// handoff record, role's verdict and entry (intake.EntryFence); the engine takes a late report
+// only where this run's role actually started its step (workflow's ranUnreported). A completion
+// of a done issue, which runs no phase, that names no check and comes from a session working no
+// retro after the close is none of the three: CHECK_LOOK_NOT_SERVED, naming whose report the
+// issue takes (doneNotServed).
 func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant credential.Grant, req HandoffCompleteRequest) {
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"summary", req.Summary}) {
 		return
@@ -221,7 +222,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// retro's route (the doc above).
 	c := machine.Claim()
 	if run := servedRetroRun(c, grant.Claim, position.retro); run > 0 {
-		s.retroReport(w, r, grant, position.retro, run, req)
+		s.retroReport(w, r, grant, *issue, position.retro, run, req)
 		return
 	}
 	// A done issue runs no phase, so a completion that names no check, from a session working no
@@ -876,11 +877,11 @@ func namesCurrentLook(check record.ProductionCheck, lookID string) bool {
 	return current != "" && subtle.ConstantTimeCompare([]byte(lookID), []byte(current)) == 1
 }
 
-// servedRetroRun is the run of the retro Legion runs after an issue's close that a completion from
-// claim c, whose token is caller, reports, and 0 for none. It is the retro whose task the claim's
-// worker took (supervise.Claim.ServingRetro), or the retro's own turn that was running at the
-// close: that turn took the task of the retro phase before the close, which names no retro after
-// a close, and the record of the retro the close kept names its phase entry
+// servedRetroRun is the run of the retro of no phase, after an issue's close or beside its merge,
+// that a completion from claim c, whose token is caller, reports, and 0 for none. It is the retro
+// whose task the claim's worker took (supervise.Claim.ServingRetro), or the retro's own turn that
+// was running at the close: that turn took the task of the retro phase before the close, which
+// names no retro after a close, and the record of the retro the close kept names its phase entry
 // (record.RunRetro.Entry), so a completion of the claim of the retro's agent serving that run and
 // that entry is that retro's report. Without it, the close of an issue in its retro would refuse
 // the very report the close kept the turn for.
@@ -895,12 +896,14 @@ func servedRetroRun(c supervise.Claim, caller claim.Token, retro *record.RunRetr
 	return 0
 }
 
-// retroReport records the report of the retro Legion runs after the close of the issue's run, the
-// retro the caller's own live assignment is (servedRetroRun), as intake.RetroReport: the rating of
-// the plan the run ran, and nothing else. Every refusal below is written before the fact is
-// applied — the apply marks the event processed before any handler runs (intake.ApplyFact) — so a
-// refused report changes nothing, leaves the retro open, and the report sent again, corrected, is
-// recorded:
+// retroReport records the report of the retro of no phase the caller's own live assignment is
+// (servedRetroRun), as intake.RetroReport: the rating of the plan the run ran, and nothing else.
+// That retro is the one Legion runs after the close of the issue's run, or the retro beside the
+// merge, which the pass of its task's last step gives the implementer while issue, the record as
+// the route read it, stands in merging, and which goes on after the merge closes it. Every refusal
+// below is written before the fact is applied — the apply marks the event processed before any
+// handler runs (intake.ApplyFact) — so a refused report changes nothing, leaves the retro open,
+// and the report sent again, corrected, is recorded:
 //
 //   - RETRO_NOT_OPEN: the issue holds no retro after a close of that run — none was opened, or a
 //     later run's replaced it — or that retro ended at its 24-hour bound
@@ -916,7 +919,13 @@ func servedRetroRun(c supervise.Claim, caller claim.Token, retro *record.RunRetr
 //     PLAN_RATING_REQUIRED: no rating at all. The report of a retro is what rates the plan, so it is
 //     required whatever contract the caller's plugin declared: a plugin from before the rating
 //     sends no report of a retro after a close, and that retro ends at its bound.
-//   - RETRO_COMMIT_UNEXPECTED: a commit, since the retro after a close pushes nothing.
+//   - RETRO_COMMIT_UNEXPECTED: a commit on the report of a retro whose issue is out of the
+//     workflow, the retro after a close, which pushes nothing. The report of a retro whose issue
+//     is still in the workflow, the retro beside the merge, is taken with a commit or without
+//     one, and the commit is recorded nowhere: a plugin of the release before reads the
+//     implementer in merging as in its retro and attaches the `@-` its workspace stands on
+//     (handoff-record.ts completedPhase), and the daemon and the plugins do not deploy together,
+//     so a refusal would end that retro at its bound with no rating.
 //   - HANDOFF_RECORD_MISMATCH: a handoff record, which a retro ends without, as the phase path
 //     refuses one for a phase that ends with none.
 //
@@ -928,11 +937,11 @@ func servedRetroRun(c supervise.Claim, caller claim.Token, retro *record.RunRetr
 // its step path before it posts, and sends returnTo only when the agent named return_to), so a
 // refusal that names either asks for a change the agent can make.
 //
-// No GitHub read is made and no status is written: the retro pushed nothing, and the issue stays as
-// its close left it. The event is the issue and the run, so the report sent again is answered
+// No GitHub read is made and no status is written: the retro pushes nothing and moves the issue
+// nowhere. The event is the issue and the run, so the report sent again is answered
 // HANDOFF_ALREADY_RECORDED, and one the workflow refuses under the fact's lock (the retro ended in
 // between, or its agent is another claim) leaves the event unspent.
-func (s *server) retroReport(w http.ResponseWriter, r *http.Request, grant credential.Grant, retro *record.RunRetro, run uint64, req HandoffCompleteRequest) {
+func (s *server) retroReport(w http.ResponseWriter, r *http.Request, grant credential.Grant, issue record.Issue, retro *record.RunRetro, run uint64, req HandoffCompleteRequest) {
 	if retro == nil || retro.Generation != run || (retro.EndedAt != nil && retro.EndedBy != record.RetroEndReport) {
 		s.writeFailure(w, r, http.StatusConflict, "RETRO_NOT_OPEN", retroNotOpen(grant.Issue, run, retro))
 		return
@@ -967,7 +976,7 @@ func (s *server) retroReport(w http.ResponseWriter, r *http.Request, grant crede
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
-	if req.Commit != "" {
+	if req.Commit != "" && !record.InWorkflow(issue) {
 		s.writeFailure(w, r, http.StatusBadRequest, "RETRO_COMMIT_UNEXPECTED", fmt.Sprintf(
 			"%s names commit %s, and the retro after a close pushes nothing; send it again without the commit, and nothing was recorded", what, req.Commit))
 		return

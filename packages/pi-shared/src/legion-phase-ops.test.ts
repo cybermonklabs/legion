@@ -553,34 +553,34 @@ test("the retro's completion sends plan_rating and plan_reason as planRating and
   }
 });
 
-// Which completion ends the retro is the daemon's to say from phase.Of, never from the issue's
-// phase: the implementer's late completion of retro, once the issue has moved on to merging, is
-// still of retro, so the daemon reads its rating (and its workflow then refuses it
-// HANDOFF_NOT_CURRENT_PHASE, since the retro's completion already stands, and writes no rating of
-// it), and a completion of implementing that carries one is the daemon's to refuse
-// (PLAN_RATING_UNEXPECTED). So the tool sends a rating on a completion at any phase, since a filter
-// on the record's phase would drop a rating the agent believes it gave.
-test("a rating is sent on a completion at any phase: the late retro's at merging, and one at implementing that the daemon refuses PLAN_RATING_UNEXPECTED", async () => {
-  // A retro writes no handoff record, so the pane reports the commit alone for it.
-  const lateHead = "b".repeat(40);
-  const late = runtime(implementer, stateAtPhase("merging"), undefined, { commit: lateHead });
-  const lateReason = "The reviewer's two rounds were the test step the plan had left out.";
+// Which completion ends the retro is the daemon's to say from the claim's own assignment and
+// phase.Of, never from the issue's phase alone: the implementer's completion with a rating and no
+// verdict while the issue stands in merging is the report of the retro beside the merge, which
+// the implementer does there as a task of no phase, so it is posted with no commit and no handoff
+// lookup, as the report of the retro after a close is on a done issue; and a completion of
+// implementing that carries one is the daemon's to refuse (PLAN_RATING_UNEXPECTED). So the tool
+// sends a rating on a completion at any phase, since a filter on the record's phase would drop a
+// rating the agent believes it gave.
+test("a rating is sent on a completion at any phase: the retro beside the merge's at merging, with no commit, and one at implementing that the daemon refuses PLAN_RATING_UNEXPECTED", async () => {
+  // The pane would report the commit the workspace stands on for the implementer in merging; the
+  // retro beside the merge's report sends none, so the tool asks the pane nothing.
+  const besideMerge = runtime(implementer, stateAtPhase("merging"), undefined, RETRO_REPORT);
+  const besideReason = "The reviewer's two rounds were the test step the plan had left out.";
   await expect(
-    executePhaseOp(late.ops, {
+    executePhaseOp(besideMerge.ops, {
       op: "handoff_complete",
       summary: "Retro done.",
       plan_rating: 2,
-      plan_reason: lateReason,
+      plan_reason: besideReason,
     })
   ).resolves.toEqual(daemonFixture("handoff-complete.json"));
-  expect(late.lookups).toEqual(["merging implementer"]);
-  expect(late.posted.at(-1)).toEqual({
+  expect(besideMerge.lookups).toEqual([]);
+  expect(besideMerge.posted.at(-1)).toEqual({
     grantId: "grant-for-one-command",
     summary: "Retro done.",
     verdict: "",
-    commit: lateHead,
     planRating: 2,
-    planReason: lateReason,
+    planReason: besideReason,
   });
 
   const early = runtime(implementer, stateAtPhase("implementing"), {
@@ -1170,6 +1170,56 @@ test("a retro report on a done issue with an open check posts the rating and no 
       planReason: reason,
     });
   }
+});
+
+// The retro beside the merge is a task of no phase the implementer does while its issue stands in
+// merging, beside the merger, and goes on once the merge closes the issue. Its report is the
+// implementer's completion with the rating of the plan and its reason and no verdict, as the
+// report of the retro after a close is: the retro writes no handoff and pushes nothing, so the
+// tool looks nothing up and posts no commit, in merging and on the done issue alike, and the
+// daemon says from the claim's own assignment whether it serves that retro. The pane would report
+// the commit the workspace stands on for the implementer in merging (RETRO_REPORT), so a commit in
+// the post would be the pane's. The merger works merging, so its completion there with a rating
+// is no retro's report: it follows the step completion path.
+test("the report of a retro beside the merge posts the rating with no commit and no handoff lookup, in merging and on a done issue", async () => {
+  const reason = "The plan named the tests the change needed.";
+  for (const at of ["merging", "done"]) {
+    const { ops, lookups, posted } = runtime(
+      implementer,
+      stateAtPhase(at),
+      undefined,
+      RETRO_REPORT
+    );
+    await expect(
+      executePhaseOp(ops, {
+        op: "handoff_complete",
+        summary: "Retro beside the merge done.",
+        plan_rating: 4,
+        plan_reason: reason,
+      })
+    ).resolves.toEqual(daemonFixture("handoff-complete.json"));
+    expect(posted.at(-1), at).not.toHaveProperty("commit");
+    expect(posted.at(-1), at).toEqual({
+      grantId: "grant-for-one-command",
+      summary: "Retro beside the merge done.",
+      verdict: "",
+      planRating: 4,
+      planReason: reason,
+    });
+    expect(lookups, at).toEqual([]);
+  }
+
+  const merger = runtime({ ...implementer, role: "merger" }, stateAtPhase("merging"), undefined, {
+    commit: "d".repeat(40),
+  });
+  await executePhaseOp(merger.ops, {
+    op: "handoff_complete",
+    summary: "Merged.",
+    plan_rating: 4,
+    plan_reason: reason,
+  });
+  expect(merger.lookups).toEqual(["merging merger"]);
+  expect(merger.posted.at(-1)).toMatchObject({ commit: "d".repeat(40), planRating: 4 });
 });
 
 // Without check_opened_at, a completion on a done issue with neither a verdict nor a rating is no

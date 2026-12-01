@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+    The `legion` tool's `handoff_complete` posts the implementer's completion that carries
+    `plan_rating` and `plan_reason` and no `verdict`, while the issue stands in `merging`, as the
+    report of the retro beside the merge, with no handoff record and no commit, as it posts the
+    report of the retro after a close on a `done` issue (daemon API contract entry
+    `20261201105125`, `retro-beside-merge`). Install this release with a daemon of the same
+    release: a daemon before it reads that call as the implementer's phase completion and refuses it
+    `MISSING_FIELD` for its commit.
+time: 2026-12-01T11:16:50.053806914Z
+custom:
+    Issue: INFRA-6539

@@ -1,0 +1,131 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+)
+
+// runRetroRow is the run_retros row of key's run, which the test fails without.
+func runRetroRow(t *testing.T, h *harness, key string, run uint64) record.RunRetro {
+	t.Helper()
+	var row *record.RunRetro
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		row, err = record.NewStore().RunRetro(ctx, tx, key, run)
+		return err
+	}); err != nil {
+		t.Fatalf("read the record of %s run %d: %v", key, run, err)
+	}
+	if row == nil {
+		t.Fatalf("the record holds no row of %s run %d", key, run)
+	}
+	return *row
+}
+
+// newRetroBesideMergeClaim records LEGION-208 in merging at generation 1, on an owner's plan of one
+// task whose task stands at its merge, with the retro beside the merge open on its run's record,
+// the implementer's: what the pass of the task's last step leaves on a run that walks the retro
+// beside the merge (workflow's giveRetroBesideMerge), which opens the retro on the records the
+// retro after a close opens on (seedRetroAfterClose). It answers the implementer's live claim
+// working that retro's task, a task of no phase carrying the run (worksRetro), and the run.
+func newRetroBesideMergeClaim(t *testing.T, h *harness) (liveClaim, uint64) {
+	t.Helper()
+	const key = "LEGION-208"
+	seedIssueAt(t, h, key, phase.Merging)
+	seedTaskPlan(t, h, key, taskStanding{task: "a"})
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().MoveTask(ctx, tx, key, 1, "a", record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning)
+	}); err != nil {
+		t.Fatalf("stand the task of %s at its merge: %v", key, err)
+	}
+	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
+	run := seedRetroAfterClose(t, h, key, implementer.token)
+	if retro := runRetroRow(t, h, key, run); !retro.Open() || !retro.RetroBesideMerge {
+		t.Fatalf("the record of %s run %d = %+v, want the retro open on a run of the retro beside the merge: this case proves nothing", key, run, retro)
+	}
+	implementer.worksRetro(t, run)
+	return implementer, run
+}
+
+// The report of the retro beside the merge, which the implementer does as a task of no phase while
+// its issue stands in merging. The claim whose worker took that retro's task completes with the
+// rating of the plan and its reason and no verdict: the route answers 200 and applies the one fact
+// of that report, and the workflow ends the retro passed by its report on the run's record, writes
+// the rating on the retro's step record and moves the issue nowhere. The same report that carries
+// a commit, as a plugin of the release before sends it (its `legion` tool reads the implementer in
+// merging as in its retro and attaches `@-`), is taken too: the fact carries no commit, no phases
+// row and no outbox row records it, and the retro ends with its rating as before. Each case is an
+// issue of its own. The report of a retro after a close, whose issue is done, is still refused
+// RETRO_COMMIT_UNEXPECTED for a commit, with nothing applied and the retro left open.
+func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
+	const key = "LEGION-208"
+	for _, tc := range []struct {
+		name   string
+		commit string
+	}{
+		{name: "the rating and no commit"},
+		{name: "the rating and the commit a plugin of the release before sends", commit: headSHA},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _, facts := newEntryHarness(t)
+			implementer, run := newRetroBesideMergeClaim(t, h)
+
+			req := retroReportBy(implementer.grant(t))
+			req.Commit = tc.commit
+			completion(t, h.complete(req))
+			want := intake.RetroReport{Issue: key, Claim: implementer.token, Generation: run,
+				PlanRating: record.PlanRating{Rating: retroRating, Reason: retroReason}}
+			if got := facts.recorded(); len(got) != 1 || got[0] != want {
+				t.Fatalf("facts = %#v, want the one report %#v", got, want)
+			}
+			if retro := runRetroRow(t, h, key, run); retro.EndedAt == nil || retro.Outcome != record.RetroOutcomePassed || retro.EndedBy != record.RetroEndReport {
+				t.Fatalf("the record of %s run %d after the report = %+v, want the retro ended passed by its report", key, run, retro)
+			}
+			if got := ratedStepRecords(t, h, key); got != 1 {
+				t.Fatalf("%s has %d rated step records after the report, want the retro's one: %v", key, got, stepRecordPayloads(t, h, key))
+			}
+			assertIssuePhase(t, h, phase.Merging)
+			if row := phaseRowOf(t, h, key, claim.RoleImplementer); row != nil && (row.Completed() || row.HandoffCommit != "") {
+				t.Fatalf("the implementer's row after the report = %+v, want no completion and no commit: the report moves nothing", *row)
+			}
+			if tc.commit == "" {
+				return
+			}
+			var recorded int
+			if err := h.store.Pool().QueryRow(context.Background(), "select count(*) from outbox where issue = $1 and position($2 in payload::text) > 0",
+				key, tc.commit).Scan(&recorded); err != nil {
+				t.Fatalf("read the outbox of %s: %v", key, err)
+			}
+			if recorded != 0 {
+				t.Fatalf("%d outbox rows of %s carry the report's commit %s, want none: it is recorded nowhere", recorded, key, tc.commit)
+			}
+		})
+	}
+
+	t.Run("a commit in the report of a retro after a close", func(t *testing.T) {
+		h, _, facts := newEntryHarness(t)
+		implementer, run := newRetroAfterCloseClaim(t, h)
+
+		req := retroReportBy(implementer.grant(t))
+		req.Commit = headSHA
+		if message := refused(t, h.complete(req), http.StatusBadRequest, "RETRO_COMMIT_UNEXPECTED"); !strings.Contains(message, "commit") {
+			t.Fatalf("the RETRO_COMMIT_UNEXPECTED refusal is %q, want it to name the commit", message)
+		}
+		if got := facts.recorded(); len(got) != 0 {
+			t.Fatalf("facts = %#v, want none: the refusal is written before any fact is applied", got)
+		}
+		if retro := runRetroRow(t, h, key, run); !retro.Open() {
+			t.Fatalf("the record of %s run %d after the refusal = %+v, want the retro after the close still open", key, run, retro)
+		}
+	})
+}
