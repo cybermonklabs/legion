@@ -565,12 +565,11 @@ type ErrInsertDoesNotFit struct {
 	// Op is the operation, "insert" or "move", Field the anchor's field, "after" or "before", and
 	// Anchor the anchor it names.
 	Op, Field, Anchor string
-	// RuleBreak is the block the insert or the move lands in, its content rule, and what of the
-	// markdown or the moved block breaks that rule there (pmdoc.BreakOf).
+	// RuleBreak is the block the insert or the move lands in, its content rule, and what breaks
+	// that rule there (pmdoc.BreakOf); OuterBlock is the block holding that one, where it admits
+	// that block after its own content: the decision or the ask holding a reading (pmdoc.OuterOf).
 	pmdoc.RuleBreak
-	// OuterType and OuterID are the block holding that one, where it admits that block after its
-	// own content: the decision or the ask holding a reading.
-	OuterType, OuterID string
+	pmdoc.OuterBlock
 }
 
 func (e *ErrInsertDoesNotFit) Error() string {
@@ -625,14 +624,11 @@ func insertDoesNotFit(boundary pmdoc.Boundary, fragment *pmdoc.Node, field, anch
 	if broken == "" {
 		return nil
 	}
-	refusal := &ErrInsertDoesNotFit{
+	return &ErrInsertDoesNotFit{
 		Op: "insert", Field: field, Anchor: anchor,
-		RuleBreak: pmdoc.BreakOf(holder, rule, broken, holder.Children[:boundary.Index], fragment.Children, holder.Children[boundary.Index:]),
+		RuleBreak:  pmdoc.BreakOf(holder, rule, broken, holder.Children[:boundary.Index], fragment.Children, holder.Children[boundary.Index:]),
+		OuterBlock: pmdoc.OuterOf(boundary),
 	}
-	if pmdoc.AdmitsAfterContent(boundary.Parent.Type, holder.Type) {
-		refusal.OuterType, refusal.OuterID = boundary.Parent.Type, blockID(boundary.Parent)
-	}
-	return refusal
 }
 
 // stampOperation gives index to an error that renders its own operation, and falls back to
@@ -2355,8 +2351,7 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget)
 		var doesNotFit *pmdoc.MoveDoesNotFitError
 		if errors.As(err, &doesNotFit) {
 			return nil, &ErrInsertDoesNotFit{
-				Op: "move", Field: field, Anchor: anchor, RuleBreak: doesNotFit.RuleBreak,
-				OuterType: doesNotFit.OuterType, OuterID: doesNotFit.OuterID,
+				Op: "move", Field: field, Anchor: anchor, RuleBreak: doesNotFit.RuleBreak, OuterBlock: doesNotFit.OuterBlock,
 			}
 		}
 		if errors.Is(err, pmdoc.ErrMoveInsideItself) {

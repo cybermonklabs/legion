@@ -844,11 +844,10 @@ func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Nod
 	}
 	children := slices.Concat(holder.Children[:index], []*Node{block}, holder.Children[index:])
 	if rule, broken := IntroducedContentBreak(boundary.Holder, func() []*Node { return children }); broken != "" {
-		refusal := &MoveDoesNotFitError{RuleBreak: BreakOf(holder, rule, broken, holder.Children[:index], []*Node{block}, holder.Children[index:])}
-		if AdmitsAfterContent(boundary.Parent.Type, holder.Type) {
-			refusal.OuterType, refusal.OuterID = boundary.Parent.Type, blockIDOf(boundary.Parent)
+		return nil, &MoveDoesNotFitError{
+			RuleBreak:  BreakOf(holder, rule, broken, holder.Children[:index], []*Node{block}, holder.Children[index:]),
+			OuterBlock: OuterOf(boundary),
 		}
-		return nil, refusal
 	}
 	holder.Children = children
 	if err := out.Validate(); err != nil {
@@ -889,14 +888,12 @@ func agreeAtTops(doc, out *Node, tops ...*Node) *Node {
 }
 
 // MoveDoesNotFitError is a move whose block the parent it lands in cannot hold where it lands: the
-// RuleBreak names that parent, its content rule and what breaks it (BreakOf). It is ErrSchema.
+// RuleBreak names that parent, its content rule and what breaks it (BreakOf), and the OuterBlock
+// the block holding that parent, where it admits the parent after its own content (OuterOf). It is
+// ErrSchema.
 type MoveDoesNotFitError struct {
 	RuleBreak
-	// OuterType and OuterID are the block holding that parent, where it admits the parent after its
-	// own content - a reading's decision or ask: an anchor on the reading's own block lands among
-	// the readings that block closes with, so the anchor that lands the block outside the reading
-	// is that block's. Both are empty for any other parent.
-	OuterType, OuterID string
+	OuterBlock
 }
 
 func (e *MoveDoesNotFitError) Error() string {

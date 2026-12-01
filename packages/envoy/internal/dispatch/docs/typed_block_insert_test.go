@@ -202,6 +202,14 @@ const readingFixture = "Moved.\n\n::::decision{#d1}\nWe ship on Friday.\n\n" +
 	"::::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich day?\n\n- Friday\n- Monday\n\n:::reading{#r3}\nThe agent reads it as Sunday.\n:::\n::::\n\n" +
 	"After.\n"
 
+// readingHeadingFixture holds a heading the row moves and a decision closing with two readings.
+const readingHeadingFixture = "## Latency\n\n::::decision{#d1}\nWe ship on Friday.\n\n" +
+	":::reading{#r1}\nThe agent reads it as Friday.\n:::\n\n:::reading{#r2}\nThe agent reads it as Monday.\n:::\n::::\n"
+
+// freeTextAskFixture holds an ask with a question and no options, closing with two readings.
+const freeTextAskFixture = "::::ask{#a2 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich day?\n\n" +
+	":::reading{#r4}\nThe agent reads it as Friday.\n:::\n\n:::reading{#r5}\nThe agent reads it as Monday.\n:::\n::::\n"
+
 // readingOutline is blocks as the rows of TestAWriteIntoABlockClosingWithReadingsIsWeighedOverItsContent
 // write a document, joined by " | ": a paragraph as its text, a heading as "# " and its text, a
 // bullet list as each item's text after "- ", and any other block, a typed block, as its id and
@@ -252,15 +260,19 @@ var namedAnchor = regexp.MustCompile(`\((after|before): "block:([^"]*)"\)`)
 // before them. In the decision, whose rule holds any block, a paragraph or a moved block lands
 // ahead of the readings, and one that would stand after a reading, between the readings or after
 // the last, is refused naming the first reading, before which it fits, and the decision itself; a
-// heading inside a reading is refused naming the decision, since an anchor on the reading's own
-// block lands among the readings. In the ask, whose rule holds no paragraph and no second list
-// after its options, such a write is refused before its reading and after it alike, naming the
-// rule, what breaks it and the ask itself. Each anchor a refusal names is followed: the edit sent
-// again with its last op on that anchor is taken, and the row says where that op lands. A delete
-// of a reading keeping a paragraph an earlier insert wrote into it is taken where the paragraph
-// then stands ahead of the decision's other reading, and refused where it would stand after a
-// reading or after the ask's options; a move of a reading is refused naming the block holding it.
-// Each row says main's answer, and why the edit's answer differs where it does.
+// heading inserted or moved inside a reading is refused naming the decision, since an anchor on
+// the reading's own block lands among the readings. In the ask, whose rule holds no paragraph and
+// no second list after its options, such a write is refused before its reading and after it
+// alike, naming the rule, what breaks it and the ask itself; in an ask with no options, whose rule
+// holds a paragraph ahead of its readings, a paragraph after its last reading is refused naming
+// its first reading and the ask itself, as in the decision. Each anchor a refusal names is
+// followed: the edit sent again with its last op on that anchor is taken, by the batch and by the
+// ask check the route runs over the tree the batch writes (validateEditedAskBlocks), and the row
+// says where that op lands. A delete of a reading keeping a paragraph an earlier insert wrote into
+// it is taken where the paragraph then stands ahead of the decision's other reading, and refused
+// where it would stand after a reading or after the ask's options; a move of a reading is refused
+// naming the block holding it. Each row says main's answer, and why the edit's answer differs
+// where it does.
 func TestAWriteIntoABlockClosingWithReadingsIsWeighedOverItsContent(t *testing.T) {
 	t.Parallel()
 	tree, err := pmdoc.ParseRendering(readingFixture)
@@ -273,16 +285,28 @@ func TestAWriteIntoABlockClosingWithReadingsIsWeighedOverItsContent(t *testing.T
 	askReadingText := "block:" + blockIDOfText(t, tree, "The agent reads it as Sunday.")
 	question := "block:" + blockIDOfText(t, tree, "Which day?")
 	movedBlock := blockIDOfText(t, tree, "Moved.")
+	headed, err := pmdoc.ParseRendering(readingHeadingFixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	headingBlock := blockIDOfText(t, headed, "Latency")
+	headedReadingText := "block:" + blockIDOfText(t, headed, "The agent reads it as Monday.")
+	freeText, err := pmdoc.ParseRendering(freeTextAskFixture)
+	if err != nil {
+		t.Fatal(err)
+	}
 	const (
 		moved, decided, asked, options, closing = "Moved.", "We ship on Friday.", "Which day?", "- Friday - Monday", "After."
 		r1, r2, r3                              = "r1[The agent reads it as Friday.]", "r2[The agent reads it as Monday.]", "r3[The agent reads it as Sunday.]"
+		r4, r5                                  = "r4[The agent reads it as Friday.]", "r5[The agent reads it as Monday.]"
 		said, kept, heading, sunday             = "And say so.", "Kept.", "# Latency", "- Sunday"
 		askRule                                 = pmdoc.BlockContentParagraphsOptionalBulletList
 	)
 	outline := func(blocks ...string) string { return strings.Join(blocks, " | ") }
 	d1 := func(children ...string) string { return "d1[" + outline(children...) + "]" }
 	a1 := func(children ...string) string { return "a1[" + outline(children...) + "]" }
-	decision, theAsk := d1(decided, r1, r2), a1(asked, options, r3)
+	a2 := func(children ...string) string { return "a2[" + outline(children...) + "]" }
+	decision, theAsk, freeTextAsk := d1(decided, r1, r2), a1(asked, options, r3), a2(asked, r4, r5)
 	type followed struct {
 		// field and block are an anchor the refusal names, and want the edit's answer once its last
 		// op is sent again on that anchor.
@@ -290,6 +314,8 @@ func TestAWriteIntoABlockClosingWithReadingsIsWeighedOverItsContent(t *testing.T
 	}
 	for _, test := range []struct {
 		name string
+		// tree is the document the edit is sent to, readingFixture's where it is nil.
+		tree *pmdoc.Node
 		ops  []model.EditOp
 		// want is the edit's answer (readingAnswer) and main main's, written as want is; why says
 		// what makes want better where the two differ.
@@ -353,6 +379,16 @@ func TestAWriteIntoABlockClosingWithReadingsIsWeighedOverItsContent(t *testing.T
 			holder: "r2", rule: pmdoc.BlockContentParagraphs, broken: "a heading",
 			says:   `lands inside the reading block "r2", whose content rule, paragraph+, cannot hold a heading there; write what that rule holds there, or anchor the insert on the decision block holding it (after: "block:d1") to write the markdown beside that block`,
 			follow: []followed{{field: "after", block: "d1", want: outline(moved, decision, heading, theAsk, closing)}},
+		},
+		{
+			name: "a heading moved into the decision's last reading",
+			tree: headed,
+			ops:  []model.EditOp{{Op: "move", Block: headingBlock, After: headedReadingText}},
+			want: "INSERT_DOES_NOT_FIT", main: outline(decision, heading),
+			why:    "main lands the heading beside the decision, where the anchor the refusal names lands it too; R3 lands it in the reading, which holds paragraphs alone",
+			holder: "r2", rule: pmdoc.BlockContentParagraphs, broken: "a heading",
+			says:   `lands inside the reading block "r2", whose content rule, paragraph+, cannot hold a heading there; anchor the move on the decision block holding it (after: "block:d1") to land the block beside that block`,
+			follow: []followed{{field: "after", block: "d1", want: outline(decision, heading)}},
 		},
 		{
 			name: "a block moved before the decision's first reading",
@@ -449,6 +485,19 @@ func TestAWriteIntoABlockClosingWithReadingsIsWeighedOverItsContent(t *testing.T
 			follow: []followed{{field: "before", block: "a1", want: outline(moved, decision, sunday, theAsk, closing)}},
 		},
 		{
+			name: "a paragraph after the last reading of an ask with no options",
+			tree: freeText,
+			ops:  []model.EditOp{{Op: "insert", After: "block:r5", Markdown: said}},
+			want: "INSERT_DOES_NOT_FIT", main: outline(freeTextAsk, said),
+			why:    "main writes the paragraph beside the ask, where the anchor on the ask the refusal names writes it too; R3 lands it in the ask, whose rule cannot hold it after a reading",
+			holder: "a2", rule: askRule, broken: "a reading",
+			says: `insert after "block:r5" lands inside the ask block "a2", after its reading "r4", and the readings it closes with stand last, after its content; anchor the insert on that reading (before: "block:r4") to write the markdown ahead of them, or anchor the insert on the ask block itself (after: "block:a2") to write the markdown beside it`,
+			follow: []followed{
+				{field: "before", block: "r4", want: a2(asked, said, r4, r5)},
+				{field: "after", block: "a2", want: outline(freeTextAsk, said)},
+			},
+		},
+		{
 			name: "a block moved before the ask's reading",
 			ops:  []model.EditOp{{Op: "move", Block: movedBlock, Before: "block:r3"}},
 			want: "INSERT_DOES_NOT_FIT", main: outline(decision, moved, theAsk, closing),
@@ -481,6 +530,7 @@ func TestAWriteIntoABlockClosingWithReadingsIsWeighedOverItsContent(t *testing.T
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			tree := cmp.Or(test.tree, tree)
 			if test.want != test.main && test.why == "" {
 				t.Fatalf("want %q is not main's answer %q, and the row says no why", test.want, test.main)
 			}
@@ -502,6 +552,9 @@ func TestAWriteIntoABlockClosingWithReadingsIsWeighedOverItsContent(t *testing.T
 					last.Before = "block:" + anchor[2]
 				}
 				again, refused := applyOperations(tree, ops)
+				if refused == nil {
+					refused = validateEditedAskBlocks(tree, again.tree)
+				}
 				if refused != nil {
 					t.Errorf("the refusal names %s: %q, and the edit sent again on it is refused: %v", anchor[1], "block:"+anchor[2], refused)
 				}

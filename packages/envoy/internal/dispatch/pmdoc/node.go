@@ -548,8 +548,9 @@ func IntroducedContentBreak(parent *Node, children func() []*Node) (rule BlockCo
 
 // RuleBreak is a write the content rule of the block it lands in cannot hold where it lands: an
 // insert's markdown, a moved block, or the blocks a delete keeps. HolderType and HolderID are the
-// type and id of that block, Rule its content rule, and Broken what of the write breaks the rule
-// (BreakOf).
+// type and id of that block, Rule its content rule, and Broken what breaks the rule there
+// (BreakOf): what of the write breaks it, or, where ReadingType is set, the reading the write
+// stands after ("a reading"), which is no part of the write.
 type RuleBreak struct {
 	HolderType, HolderID string
 	Rule                 BlockContentRule
@@ -561,6 +562,24 @@ type RuleBreak struct {
 	// Both are empty where the write lands ahead of those blocks, and where the rule cannot hold it
 	// ahead of them either.
 	ReadingType, ReadingID string
+}
+
+// OuterBlock is the block holding the one a write lands in, where it admits that block after its
+// own content (AdmitsAfterContent): the decision or the ask holding a reading. An anchor on the
+// reading's own block lands among the readings that block closes with, so the anchor that writes
+// outside the reading is the one on the outer block. OuterType and OuterID are its type and id,
+// both empty where the write lands in any other block (OuterOf).
+type OuterBlock struct {
+	OuterType, OuterID string
+}
+
+// OuterOf is the OuterBlock of a write landing at boundary: boundary's Parent where it admits
+// boundary's Holder after its own content, and none for any other Holder or for the document.
+func OuterOf(boundary Boundary) OuterBlock {
+	if boundary.Holder == nil || !AdmitsAfterContent(boundary.Parent.Type, boundary.Holder.Type) {
+		return OuterBlock{}
+	}
+	return OuterBlock{OuterType: boundary.Parent.Type, OuterID: blockIDOf(boundary.Parent)}
 }
 
 // BreakOf is the RuleBreak of written, the blocks a write puts into holder between before and

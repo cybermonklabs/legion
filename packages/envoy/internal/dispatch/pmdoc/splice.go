@@ -64,7 +64,7 @@ var ErrJoinEmptiesTypedBlock = errors.New("the range runs into a typed block fro
 // list for list content, or the document (Holder nil); Index, the place among those children
 // the inserted blocks take; and Parent, the block whose children hold Holder, the document for a
 // Holder at its level (nil with Holder), whose anchor a refusal of the write names where Parent
-// admits Holder after its content (MoveDoesNotFitError's OuterType).
+// admits Holder after its content (OuterOf).
 type Boundary struct {
 	Position int
 	Index    int
