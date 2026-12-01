@@ -304,16 +304,19 @@ func next(t *testing.T, pull *SessionPull) SessionMessage {
 // pastTheDeadline is a span that ends after the test binary's deadline: the time left to that
 // deadline plus an hour, or a year when the binary has none (-timeout 0). The helpers that build
 // the session consumers of these rows (sessionConsumersOnStream, cutClients,
-// sessionConsumersLogging) set it as the consumers' ack wait before any consumer is made: the
-// server sends a message nobody answered again once its ack wait has passed since it delivered
-// it, as delivery 2, the same count a nak gives, and on these consumers that cannot happen while
-// the test runs. The server's own 60 s is a timer a correct row needs never to fire, between a
-// delivery and its ack, or while the row holds a delivery unacked and waits for a later one or
-// reads a delivery count; a value that only far exceeds the row's work does not put it out of
-// reach. So a delivery again read within the shared wait (next) came by the row's own cause -- a
-// nak, a Release, a restart -- and a cause that returned nothing fails the row at the shared
-// wait's give-up; a row that relies on it checks it (requireAckWait). A row that needs each
-// pull's one request to wait at the server while it runs sets it as the consumers' pullExpires
+// sessionConsumersLogging) set it as the consumers' ack wait before any consumer is made, and a
+// row that builds its own consumers and takes deliveries on them sets it itself
+// (TestASessionConsumerKeepsANarrowedFilterSubjectOnAThreeCopyStream): the server sends a message
+// nobody answered again once its ack wait has passed since it delivered it, as delivery 2, the
+// same count a nak gives, and on these consumers that cannot happen while the test runs. The
+// server's own 60 s is a timer a correct row needs never to fire, between a delivery and its ack,
+// or while the row holds a delivery unacked and waits for a later one or reads a delivery count;
+// a value that only far exceeds the row's work does not put it out of reach. So a delivery again
+// read within the shared wait (next) came by the row's own cause -- a nak, a Release, a restart --
+// and a cause that returned nothing fails the row at the shared wait's give-up. A row whose doc
+// names its reliance on the ack wait checks that the server holds it (requireAckWait); the others,
+// the cut rows among them, take it from their helper. A row that needs each pull's one request to
+// wait at the server while it runs sets it as the consumers' pullExpires
 // (TestInProgressExtendsTheAckWait). The time left is read only to set a configuration; no
 // verdict reads a clock.
 func pastTheDeadline(t *testing.T) time.Duration {

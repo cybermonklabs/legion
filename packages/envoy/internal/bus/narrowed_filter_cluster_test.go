@@ -97,6 +97,11 @@ func TestASessionConsumerKeepsANarrowedFilterSubjectOnAThreeCopyStream(t *testin
 		t.Fatalf("connect session consumers: %v", err)
 	}
 	t.Cleanup(consumers.Close)
+	// The consumers are the row's own, on the cluster, not a helper's, so the row gives them the
+	// helpers' ack wait past the test binary's deadline (pastTheDeadline) itself: it takes three
+	// messages in one pull and acks them one at a time while it holds the others, and on the
+	// server's 60 s a message held past it would be handed over again ahead of the marker.
+	consumers.ackWait = pastTheDeadline(t)
 	// The create and the update go through the stream's Raft group, and the Info that follows one
 	// can reach a member that has not applied it yet: a read of the filter waits for the group to
 	// hold what the call sent (a run beside 11 others read the filter without notifications.team.u
@@ -132,6 +137,7 @@ func TestASessionConsumerKeepsANarrowedFilterSubjectOnAThreeCopyStream(t *testin
 		t.Fatalf("create the consumer of %s with %v while narrowed: %v", session, created, err)
 	}
 	requireFilters("after the create", created)
+	requireAckWait(t, consumers, session, consumers.ackWait)
 	updated := []string{agent, teamT, teamU}
 	if err := consumers.UpdateFilter(ctx, session, updated); err != nil {
 		t.Fatalf("update the consumer of %s to %v while narrowed: %v", session, updated, err)
