@@ -47,6 +47,13 @@ func (c *retryClock) Sleep(ctx context.Context, wait time.Duration) error {
 	return nil
 }
 
+// advance moves the clock on by d, as an upstream that takes d to answer does.
+func (c *retryClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
 // slept is every wait the Retry waited, in order.
 func (c *retryClock) slept() []time.Duration {
 	c.mu.Lock()
@@ -575,6 +582,97 @@ func TestMintCallEndsWhenTheDeadlineIsShorterThanTheWait(t *testing.T) {
 	}
 	if waits := clock.slept(); len(waits) != 0 {
 		t.Fatalf("the mint waited %v; want no wait", waits)
+	}
+}
+
+// TestMintCallMakesItsFirstAttemptWhateverTheDeadlineLeaves: a call whose caller's deadline
+// leaves less than an attempt's 5 s timeout still makes its first attempt, and makes no retry:
+// the draw gives no wait at all, which the deadline holds, but not a whole attempt after it. The
+// call fails upstream after that one attempt. The deadline is read on the Retry's clock, moved a
+// century past the wall clock as in TestMintCallEndsWhenTheDeadlineIsShorterThanTheWait, so the
+// fake alone decides, and real time never reaches the deadline while the test runs.
+func TestMintCallMakesItsFirstAttemptWhateverTheDeadlineLeaves(t *testing.T) {
+	retry, clock, registry := testRetry(atTheBottom)
+	clock.now = clock.now.AddDate(100, 0, 0)
+	ctx, cancel := context.WithDeadline(t.Context(), clock.Now().Add(secrets.MintAttemptTimeoutForTest-time.Second))
+	defer cancel()
+	up := newScripted(t, answered(http.StatusServiceUnavailable, nil))
+	_, err := secrets.GoogleLogin{TokenURL: up.server.URL, HTTP: up.server.Client(), Retry: retry}.
+		Mint(ctx, secrets.MintRequest{Type: "google-login", Value: googleLoginValue()})
+	if len(up.requests()) != 1 || secrets.MintErrorClass(err) != "upstream" || secrets.MintAttempts(err) != 1 {
+		t.Fatalf("Mint with 4 s left = %v after %d requests (%d attempts); want one upstream attempt", err, len(up.requests()), secrets.MintAttempts(err))
+	}
+	if waits := clock.slept(); len(waits) != 0 {
+		t.Fatalf("the mint waited %v; want no wait", waits)
+	}
+	if samples := attemptSamples(registry); !strings.Contains(samples, `broker_mint_attempts_total{type="google-login",outcome="upstream",attempt="1"} 1`+"\n") || strings.Contains(samples, `attempt="2"`) {
+		t.Fatalf("the attempts counter holds\n%s\nwant attempt 1 counted upstream and no attempt 2", samples)
+	}
+}
+
+// TestMintCallRetriesOnlyWhenTheDeadlineHoldsTheWaitAndAnAttempt: a retry is made only when the
+// caller's deadline leaves more than its wait plus a whole attempt's 5 s. Google answers each
+// refresh 503 once 5 s have passed on the Retry's clock, the longest an attempt runs, and the draw
+// is at the top, so the waits are 2 s and then 4 s. Under a deadline 20 s off, the first attempt
+// ends at 5 s, leaving 15 s, more than the 2 s wait and an attempt; the second ends at 12 s,
+// leaving 8 s, which holds the 4 s wait and not a whole attempt after it, so the call ends there:
+// two attempts, one wait, upstream. A third attempt would have run from 16 s to 21 s, past the
+// deadline. With no deadline the same call makes all three attempts. The clock is moved a century
+// past the wall clock, so real time never reaches the deadline while the test runs.
+func TestMintCallRetriesOnlyWhenTheDeadlineHoldsTheWaitAndAnAttempt(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// deadline is how far off the caller's deadline is, 0 for none.
+		deadline time.Duration
+		attempts int
+		waits    []time.Duration
+	}{
+		{"a deadline 20 s off", 20 * time.Second, 2, []time.Duration{2 * time.Second}},
+		{"no deadline", 0, 3, []time.Duration{2 * time.Second, 4 * time.Second}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			retry, clock, registry := testRetry(atTheTop)
+			clock.now = clock.now.AddDate(100, 0, 0)
+			start := clock.Now()
+			ctx := t.Context()
+			if tc.deadline > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithDeadline(ctx, start.Add(tc.deadline))
+				defer cancel()
+			}
+			// began is when each attempt reached Google, from the start on the Retry's clock.
+			var mu sync.Mutex
+			var began []time.Duration
+			google := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				mu.Lock()
+				began = append(began, clock.Now().Sub(start))
+				mu.Unlock()
+				clock.advance(secrets.MintAttemptTimeoutForTest)
+				http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			}))
+			defer google.Close()
+			_, err := secrets.GoogleLogin{TokenURL: google.URL, HTTP: google.Client(), Retry: retry}.
+				Mint(ctx, secrets.MintRequest{Type: "google-login", Value: googleLoginValue()})
+			mu.Lock()
+			attempts := slices.Clone(began)
+			mu.Unlock()
+			if len(attempts) != tc.attempts || secrets.MintErrorClass(err) != "upstream" || secrets.MintAttempts(err) != tc.attempts {
+				t.Fatalf("Mint = %v after attempts begun at %v (%d attempts); want class upstream after %d attempts", err, attempts, secrets.MintAttempts(err), tc.attempts)
+			}
+			if waits := clock.slept(); !slices.Equal(waits, tc.waits) {
+				t.Fatalf("the mint waited %v; want %v", waits, tc.waits)
+			}
+			for _, at := range attempts {
+				if tc.deadline > 0 && at+secrets.MintAttemptTimeoutForTest > tc.deadline {
+					t.Fatalf("an attempt began at %v, too late to end its %v by the deadline at %v", at, secrets.MintAttemptTimeoutForTest, tc.deadline)
+				}
+			}
+			samples := attemptSamples(registry)
+			last := `broker_mint_attempts_total{type="google-login",outcome="upstream",attempt="` + strconv.Itoa(tc.attempts) + `"} 1`
+			if !strings.Contains(samples, last+"\n") || strings.Contains(samples, `attempt="`+strconv.Itoa(tc.attempts+1)+`"`) {
+				t.Fatalf("the attempts counter holds\n%s\nwant the sample %s and no later attempt", samples, last)
+			}
+		})
 	}
 }
 

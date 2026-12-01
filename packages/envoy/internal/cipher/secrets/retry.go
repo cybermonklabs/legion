@@ -19,7 +19,13 @@ import (
 // lists installation pages, asks for a token for each owner, perhaps revokes one). Each attempt
 // runs under mintAttemptTimeout, since the production minters' own client (ownClient) has none
 // and the airlock mints under a caller's request that has no deadline: without it a hung attempt
-// would spend the whole release and leave no time to retry.
+// would spend the whole release and leave no time to retry. A retry, its wait and the attempt
+// after it, is made only when the caller's deadline leaves more than the wait plus
+// mintAttemptTimeout (retryFits), so no retry starts that the deadline would cut short. The first
+// attempt of each call is made whatever the deadline leaves: a caller whose whole bound is
+// mintAttemptTimeout or less, as the check before an approval gives each of its mints (requests'
+// DefaultNarrowingCheckMint), could otherwise never mint at all; a first attempt the deadline cuts
+// fails as upstream (classify).
 const (
 	mintAttemptsPerCall = 3
 	mintWaitBudget      = 10 * time.Second
@@ -65,7 +71,7 @@ const (
 // so a test sets all three and never sleeps.
 type Retry struct {
 	// Now is the clock the budget refills by, and the one a server's HTTP date or rate-limit reset
-	// and a context's deadline are read against (waitable); time.Now when nil.
+	// and a context's deadline are read against (retryFits); time.Now when nil.
 	Now func() time.Time
 	// Sleep waits wait, or until ctx ends, when it answers ctx's error; a timer when nil.
 	Sleep func(ctx context.Context, wait time.Duration) error
@@ -195,9 +201,11 @@ func (m *mintRetry) count(outcome string, attempt int) {
 
 // again reports whether a call whose attempt numbered attempt failed with err, a failure classify
 // retries, is made once more, having waited first. A wait the server named (mintStatusError) is
-// waited in full or not at all: when it is past what is left of the mint's wait budget, or past
-// the context's deadline, the call ends with no further attempt. Otherwise the wait is full
-// jitter under its backoffCeilings entry, which never draws past what is left of the budget. A
+// waited in full or not at all: when it is past what is left of the mint's wait budget, the call
+// ends with no further attempt. Otherwise the wait is full jitter under its backoffCeilings entry,
+// which never draws past what is left of the budget. Either wait is waited only when the caller's
+// deadline leaves the time for it and a whole attempt after it (retryFits); otherwise the call
+// ends with its last attempt's error and the attempts it made, as a spent wait budget ends it. A
 // retry draws one from the process-wide budget once its wait fits, and a spent budget ends the
 // call; so does a context that ends during the wait.
 func (m *mintRetry) again(ctx context.Context, attempt int, err error) bool {
@@ -211,20 +219,22 @@ func (m *mintRetry) again(ctx context.Context, attempt int, err error) bool {
 	} else {
 		wait = m.retry.draw(min(backoffCeilings[attempt-1], m.waitLeft))
 	}
-	if wait > m.waitLeft || !waitable(ctx, wait, m.retry.now()) || !m.retry.take() {
+	if wait > m.waitLeft || !retryFits(ctx, wait, m.retry.now()) || !m.retry.take() {
 		return false
 	}
 	m.waitLeft -= wait
 	return m.retry.sleep(ctx, wait) == nil
 }
 
-// waitable is whether the context has the time to wait out a retry: it is not already done, and
-// it either carries no deadline or has more than wait left (agentloop's transport reads it so),
-// as read at now on the Retry's clock.
-func waitable(ctx context.Context, wait time.Duration, now time.Time) bool {
+// retryFits is the one rule for whether the caller's deadline leaves the time for a retry: the
+// context is not already done, and it either carries no deadline or has more than wait plus
+// mintAttemptTimeout left, as read at now on the Retry's clock, so the wait and a whole attempt
+// after it both end before the deadline. wait is never past mintWaitBudget here (again), so the
+// sum cannot overflow.
+func retryFits(ctx context.Context, wait time.Duration, now time.Time) bool {
 	if ctx.Err() != nil {
 		return false
 	}
 	deadline, ok := ctx.Deadline()
-	return !ok || deadline.Sub(now) > wait
+	return !ok || deadline.Sub(now) > wait+mintAttemptTimeout
 }
