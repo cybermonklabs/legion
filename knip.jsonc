@@ -30,14 +30,11 @@
         // scripts/dispatch/README.md gives its command.
         "scripts/dispatch/comment-delivery/report.ts",
         // Each proof of scripts/e2e runs its client: handoff-records.sh, dispatch-broker.sh,
-        // dispatch-claimant-delivery.sh, owner-steps-client.sh, plan-pointer-drive.sh and
-        // verification-results.sh.
+        // owner-steps-client.sh and plan-pointer-drive.sh.
         "scripts/e2e/completion-head.ts",
         "scripts/e2e/dispatch-broker-clients.ts",
-        "scripts/e2e/dispatch-claimant-delivery.ts",
         "scripts/e2e/owner-steps-client.ts",
         "scripts/e2e/plan-pointer-drive.ts",
-        "scripts/e2e/verification-results.ts",
         // scripts/e2e/dispatch-session-settings.sh and scripts/e2e/dispatch-user-turns.sh.
         "scripts/e2e/lib/dispatch-session-settings.ts",
         "scripts/e2e/lib/dispatch-user-turns.ts",
@@ -64,8 +61,6 @@
         // packages/daemon/internal/daemon/bootgate.go embeds and runs both.
         "packages/daemon/internal/daemon/probe.mjs",
         "packages/daemon/internal/daemon/agents-probe.mjs",
-        // packages/envoy/scripts/airlock-check.sh.
-        "packages/envoy/scripts/airlock/slack.ts",
         // .github/workflows/ci-job-envoy-go-checks.yaml runs `bun test scripts/approve/` there.
         "packages/envoy/scripts/approve/*.test.ts",
         // packages/envoy/scripts/approve-check.sh.
@@ -96,17 +91,13 @@
     },
     "packages/dispatch": {
       "entry": [
-        // e2e/acceptance/graph-store.sh.
-        "e2e/acceptance/broker-session.ts",
-        // e2e/acceptance/ci-check.sh.
-        "e2e/acceptance/socket-scope.ts",
+        // docs/site/media/broker/rig.sh.
         "e2e/fake-github.ts",
         // e2e/visual-run.sh.
         "e2e/harness-up.ts",
         "e2e/visual-seed.ts",
         // packages/envoy/scripts/dev-broker.sh.
         "e2e/job-token-live.ts",
-        "e2e/read-token-live.ts",
         // e2e/served-addresses.e2e.ts runs it as a process.
         "e2e/served-hosts-proxy.ts",
         // .github/scripts/dispatch-browser-reading-rows.sh.
