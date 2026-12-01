@@ -80,15 +80,11 @@ func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) 
 		if e.cfg.ReadBaseMergeStates == nil {
 			continue
 		}
-		read, err := e.mergeStateOwed(ctx, tx, own, true)
+		read, issue, err := e.mergeStateOwed(ctx, tx, own, true)
 		if err != nil {
 			return intake.Result{}, err
 		}
 		if read {
-			issue, err := e.store.Issue(ctx, tx, own.Issue)
-			if err != nil {
-				return intake.Result{}, err
-			}
 			owed = append(owed, BaseRead{Issue: own.Issue, Once: classify.MergeStateReadOnce(*issue)})
 		}
 	}

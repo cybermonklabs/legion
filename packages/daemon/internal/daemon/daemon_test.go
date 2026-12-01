@@ -1496,11 +1496,10 @@ func (d *daemon) request(method, path string, body any, operator bool) (int, []b
 	return response.StatusCode, answered
 }
 
-// reportActivity posts the activity a worker's plugin reports at the end of each turn. Post it
-// before agent_end so the daemon does not hold a task that adopts the shared working copy while
-// it waits for the finished turn's report. The report is best effort, as the plugin's is
-// (packages/pi-shared/src/session-activity.ts): the daemon refuses it once it no longer holds the
-// claim, as after the issue's close, so a fake agent logs a refusal and fails nothing on it.
+// reportActivity posts the activity a worker's plugin reports at the end of each turn. It
+// returns an error if encoding or transport fails or if the daemon answers with anything but
+// 204. Posting before agent_end lets the daemon use the report without holding a task that
+// adopts the shared working copy while it waits for the finished turn's report.
 func (d *daemon) reportActivity(token claim.Token, session, secret string, background claim.BackgroundWork) error {
 	encoded, err := json.Marshal(claim.ActivityRequest{
 		ClaimToken: token,
@@ -1620,6 +1619,64 @@ type shim struct {
 	// serving counts the goroutines answering the daemon on conn (serve), each of which end waits
 	// for before it closes conn.
 	serving sync.WaitGroup
+}
+
+// aloneTurnQueue serializes the turns an architect works alone. The caller holds the agent's
+// mutex when it queues a turn or reads the queue. The mutex also protects the streaming count.
+type aloneTurnQueue struct {
+	last  chan struct{}
+	turns int
+}
+
+// queue runs turn on a goroutine counted by sh.serving after the preceding turn writes its
+// frames. It skips the turn if sh is stopping. The turn calls beforeEnd before writing
+// agent_end so a state probe after that frame does not count the ended turn. If the turn is
+// skipped or returns early, the queue stops counting it when the goroutine returns.
+func (q *aloneTurnQueue) queue(sh *shim, mu *sync.Mutex, turn func(beforeEnd func())) {
+	before, done := q.last, make(chan struct{})
+	q.last = done
+	q.turns++
+	sh.serving.Add(1)
+	go func() {
+		defer sh.serving.Done()
+		defer close(done)
+		beforeEnd := sync.OnceFunc(func() {
+			mu.Lock()
+			q.turns--
+			mu.Unlock()
+		})
+		defer beforeEnd()
+		if before != nil {
+			select {
+			case <-before:
+			case <-sh.stopping:
+				return
+			}
+		}
+		if !sh.ending() {
+			turn(beforeEnd)
+		}
+	}()
+}
+
+// open returns the channel that closes when the last queued turn finishes writing its frames
+// or is cut short. While the shim is serving, nil means all queued turns have written their
+// frames or returned early.
+func (q *aloneTurnQueue) open() <-chan struct{} {
+	if q.last == nil {
+		return nil
+	}
+	select {
+	case <-q.last:
+		return nil
+	default:
+		return q.last
+	}
+}
+
+// streaming reports whether any queued or running turn has not yet reached its agent_end.
+func (q *aloneTurnQueue) streaming() bool {
+	return q.turns > 0
 }
 
 // dialShim connects to the worker stream at address and says hello with bootToken, returning

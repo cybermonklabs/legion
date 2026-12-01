@@ -1116,8 +1116,7 @@ type retroAgent struct {
 	// openSince is the time before the first pending prompt's agent_start was written.
 	openSince  time.Time
 	inTurn     bool
-	aloneTurns int
-	aloneLast  chan struct{}
+	aloneTurns aloneTurnQueue
 	closed     bool
 	taken      int
 }
@@ -1191,7 +1190,7 @@ func (r *retroLive) bring(issue, tree string, role claim.Role, session string, s
 
 // serve reads the shim connection and answers protocol negotiations and state probes. It
 // acknowledges prompts and starts the turns the driver ends. It runs each prompt an idle
-// architect takes (workAlone) on a goroutine of its own, so the reader can still answer
+// architect takes (turnAlone) on a goroutine of its own, so the reader can still answer
 // while an activity report waits on the daemon.
 func (a *retroAgent) serve() {
 	reader := a.sh.lines
@@ -1211,7 +1210,7 @@ func (a *retroAgent) serve() {
 			}
 		case shimwire.GetState:
 			a.mu.Lock()
-			streaming := len(a.open) > 0 || a.inTurn || a.aloneTurns > 0
+			streaming := len(a.open) > 0 || a.inTurn || a.aloneTurns.streaming()
 			a.mu.Unlock()
 			data, _ := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
 			if !a.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data}) {
@@ -1224,7 +1223,9 @@ func (a *retroAgent) serve() {
 			a.mu.Lock()
 			a.prompts = append(a.prompts, f)
 			if a.role == claim.RoleArchitect && !a.inTurn {
-				a.workAlone(f)
+				a.aloneTurns.queue(a.sh, &a.mu, func(beforeEnd func()) {
+					a.turnAlone(f, beforeEnd)
+				})
 				a.mu.Unlock()
 				continue
 			}
@@ -1241,36 +1242,10 @@ func (a *retroAgent) serve() {
 	}
 }
 
-// workAlone queues the architect's prompt turn behind any earlier one. The caller holds a.mu.
-func (a *retroAgent) workAlone(prompt shimwire.Prompt) {
-	before, done := a.aloneLast, make(chan struct{})
-	a.aloneLast = done
-	a.aloneTurns++
-	a.sh.serving.Add(1)
-	go func() {
-		defer a.sh.serving.Done()
-		defer close(done)
-		a.turnAlone(before, prompt)
-	}()
-}
-
 // turnAlone plays one architect turn. Its report waits until the daemon records the start. The
 // state probe stops reading the turn streaming before its agent_end is written, so a probe the
 // daemon sends once it has read that end does not find a turn it never sees end.
-func (a *retroAgent) turnAlone(before <-chan struct{}, prompt shimwire.Prompt) {
-	uncount := sync.OnceFunc(func() {
-		a.mu.Lock()
-		a.aloneTurns--
-		a.mu.Unlock()
-	})
-	defer uncount()
-	if before != nil {
-		select {
-		case <-before:
-		case <-a.sh.stopping:
-			return
-		}
-	}
+func (a *retroAgent) turnAlone(prompt shimwire.Prompt, beforeEnd func()) {
 	if a.connectionEnded() {
 		return
 	}
@@ -1280,7 +1255,7 @@ func (a *retroAgent) turnAlone(before <-chan struct{}, prompt shimwire.Prompt) {
 		return
 	}
 	a.reportActivity()
-	uncount()
+	beforeEnd()
 	a.send(shimwire.AgentEnd{})
 	a.send(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
 }
@@ -1293,8 +1268,7 @@ func (a *retroAgent) awaitTurnStart(since time.Time) bool {
 		if a.connectionEnded() {
 			return true
 		}
-		c, found, err := a.r.st.ReadClaim(context.Background(), a.token)
-		return err == nil && found && !c.LastTurnStart.Before(since)
+		return a.r.turnStartRecorded(a.token, since)
 	}) {
 		a.r.t.Errorf("the daemon did not record the start of %s's turn within %s", a.token, retroWait)
 		return false
@@ -1302,8 +1276,9 @@ func (a *retroAgent) awaitTurnStart(since time.Time) bool {
 	return !a.connectionEnded()
 }
 
-// reportActivity posts the turn-end report unless the connection has ended (connectionEnded). A
-// report the daemon refuses is logged, as the plugin logs one (daemon.reportActivity).
+// reportActivity posts the turn-end report unless the connection has ended (connectionEnded).
+// It logs a refused report and continues because the plugin reports activity on a best-effort
+// basis.
 func (a *retroAgent) reportActivity() {
 	if a.connectionEnded() {
 		return
@@ -1446,23 +1421,16 @@ func (a *retroAgent) ownTurn() {
 	a.r.waitState(a.token, supervise.StateIdle)
 }
 
-// beginOwnTurn waits for every prompt turn the architect works alone (workAlone) to finish
-// writing its frames. It starts a turn no prompt of the daemon's started and returns once the
+// beginOwnTurn waits for every prompt turn the architect works alone to finish writing its
+// frames. It starts a turn no prompt of the daemon's started and returns once the
 // store records its start. The agent reports it streaming until endOwnTurn.
 func (a *retroAgent) beginOwnTurn() {
 	a.r.t.Helper()
 	a.r.until("no prompt turn running on "+string(a.token), retroWait, func() bool {
 		a.mu.Lock()
 		defer a.mu.Unlock()
-		if a.aloneTurns > 0 {
+		if a.aloneTurns.open() != nil {
 			return false
-		}
-		if a.aloneLast != nil {
-			select {
-			case <-a.aloneLast:
-			default:
-				return false
-			}
 		}
 		a.inTurn = true
 		return true

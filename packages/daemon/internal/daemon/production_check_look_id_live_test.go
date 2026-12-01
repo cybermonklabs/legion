@@ -368,8 +368,9 @@ type lookIDFixture struct {
 	r *lookIDLive
 	// where names the fixture in the record of the step `id hidden` and in its notes: the step
 	// and the part.
-	where string
-	root  string
+	where    string
+	root     string
+	rootGate record.DesignGate
 	// issues is each issue of the fixture as Dispatch's board holds it, by key.
 	issues map[string]*lookIDIssue
 	// logged is the running daemon's own log, kept in memory as it is written.
@@ -433,7 +434,8 @@ func (r *lookIDLive) fixtureOf(where string, rootChecked bool, tune func(*overri
 	g.t, g.key, g.number, g.base = f.t, f.key, f.number, f.base
 	g.url = githubtest.Server(f.t, githubtest.Spec{Handle: lookIDGitHub{g}.ServeHTTP})
 	f.github = g
-	board := httptest.NewServer(lookIDDispatch{liveDispatch: f.board, root: f.root})
+	f.rootGate = openSpecGate(f.root, 1)
+	board := httptest.NewServer(lookIDDispatch{liveDispatch: f.board, gate: f.rootGate})
 	r.t.Cleanup(board.Close)
 	f.cfg.DispatchURL = board.URL
 	// Registered before the boot, so it runs after the daemon's stop.
@@ -446,13 +448,14 @@ func (r *lookIDLive) fixtureOf(where string, rootChecked bool, tune func(*overri
 // The embedded board serves the other routes.
 type lookIDDispatch struct {
 	*liveDispatch
-	root string
+	gate record.DesignGate
 }
 
 func (b lookIDDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	if req.Method == http.MethodGet && req.URL.Path == "/api/v1/artifacts/artifact-"+b.root {
+	if req.Method == http.MethodGet && req.URL.Path == "/api/v1/artifacts/"+b.gate.ArtifactID {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"approval":{"state":"approved","version":1,"latest_version":1}}`)
+		_, _ = fmt.Fprintf(w, `{"approval":{"state":"approved","version":%d,"latest_version":%d}}`,
+			*b.gate.ApprovedVersion, b.gate.LatestVersion)
 		return
 	}
 	if req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/api/v1/artifacts/") && strings.HasSuffix(req.URL.Path, "/reviews") {
@@ -537,7 +540,7 @@ func (f *lookIDFixture) seedRoot(ctx context.Context, tx pgx.Tx) error {
 	}); err != nil {
 		return err
 	}
-	if err := f.records.PutGate(ctx, tx, openSpecGate(f.root, 1)); err != nil {
+	if err := f.records.PutGate(ctx, tx, f.rootGate); err != nil {
 		return err
 	}
 	return f.admit(ctx, tx, f.root)

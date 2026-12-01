@@ -80,12 +80,11 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 	}
 	attributes := []any{"row", row.ID, "issue", row.Issue, "role", payload.Role, "step", payload.Step, "head", payload.Head}
 	var end func(context.Context, bool, uint64) error
-	var sentLaunch uint64
-	if payload.Step == record.MergeForwardAsk {
+	ask := payload.Step == record.MergeForwardAsk
+	if ask {
 		end = func(ctx context.Context, delivered bool, told uint64) error {
 			return r.endMergeForwardAsk(ctx, row, payload, token, delivered, told, attributes)
 		}
-		sentLaunch = payload.SentLaunch
 	}
 	if left != "" {
 		if err := r.endUndelivered(ctx, row, end); err != nil {
@@ -98,8 +97,8 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 		what: fmt.Sprintf("the merge-forward %s of %s", payload.Step, row.Issue), message: payload.Message(row.Issue, pr.Repo),
 		attributes: attributes,
 		claimEnded: "outbox merge-forward message finished undelivered: the role's claim has failed or retired",
-		delivered:  "outbox merge-forward message delivered", end: end, sentLaunch: sentLaunch,
-		creditUnnamedHolder: payload.Step == record.MergeForwardAsk,
+		delivered:  "outbox merge-forward message delivered", end: end, sentLaunch: payload.SentLaunch,
+		creditUnnamedHolder: ask,
 		toldAlready:         "outbox merge-forward ask finished undelivered: the launch that holds the role was told it already"})
 }
 

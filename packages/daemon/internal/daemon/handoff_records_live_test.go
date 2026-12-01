@@ -907,15 +907,15 @@ func digest(b []byte) string {
 // boot token, the session registered and ready, and a reader that answers what the daemon asks of
 // the shim and hands each prompt to the step, starting its turn as the agent would.
 type handoffClaimant struct {
-	r       *handoffRecordsLive
-	token   claim.Token
-	issue   string
-	session string
-	secret  string
-	sh      *shim
-	mu      sync.Mutex
-	turn    bool
-	prompts chan shimwire.Prompt
+	r         *handoffRecordsLive
+	token     claim.Token
+	issue     string
+	session   string
+	secret    string
+	sh        *shim
+	mu        sync.Mutex
+	turnSince time.Time
+	prompts   chan shimwire.Prompt
 }
 
 // claimant waits for the daemon to launch role's claim on issue and brings it to ready as session.
@@ -983,14 +983,14 @@ func (c *handoffClaimant) serve() {
 			c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
 		case shimwire.GetState:
 			c.mu.Lock()
-			streaming := c.turn
+			streaming := !c.turnSince.IsZero()
 			c.mu.Unlock()
 			data, _ := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
 			c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
 		case shimwire.Prompt:
 			c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true})
 			c.mu.Lock()
-			c.turn = true
+			c.turnSince = time.Now()
 			c.mu.Unlock()
 			c.send(shimwire.AgentStart{DeliveryID: f.DeliveryID})
 			select {
@@ -1011,23 +1011,26 @@ func (c *handoffClaimant) send(frame shimwire.Frame) {
 	}
 }
 
-// endTurn reports that no background work remains before ending the running turn. A report the
-// daemon refuses is logged, as the plugin logs one (daemon.reportActivity).
+// endTurn waits for the daemon to record the turn's start before posting its report. It logs
+// a refused report and still sends agent_end because the plugin reports activity on a
+// best-effort basis.
 func (c *handoffClaimant) endTurn() {
+	c.r.t.Helper()
 	c.mu.Lock()
-	running := c.turn
+	since := c.turnSince
 	c.mu.Unlock()
-	if !running {
+	if since.IsZero() {
 		return
 	}
+	bound := testwait.Bounded(c.r.t, 2*time.Minute, time.Second)
+	testwait.WithinPolling(c.r.t, bound, testwait.Poll, "the daemon to record the start of "+string(c.token)+"'s turn", func() bool {
+		return c.r.turnStartRecorded(c.token, since)
+	})
 	if err := c.r.d.reportActivity(c.token, c.session, c.secret, claim.BackgroundWork{}); err != nil {
-		if c.sh.ending() {
-			return
-		}
 		c.r.t.Logf("the turn-end report of %s was not sent: %v", c.token, err)
 	}
 	c.mu.Lock()
-	c.turn = false
+	c.turnSince = time.Time{}
 	c.mu.Unlock()
 	c.send(shimwire.AgentEnd{})
 }

@@ -337,37 +337,10 @@ func TestASequenceWhoseStartWasNotOnTheStreamIsDroppedOnce(t *testing.T) {
 	}
 }
 
-// A missing chunk drops the sequence once. Its remaining chunks must not report a missing start.
-func TestASequenceWithAMissingMiddleChunkIsDroppedOnce(t *testing.T) {
-	chunks := mustSplit(t, "agent-end-1", agentEnd(t, 3<<20))
-	var reassembler Reassembler
-	for _, chunk := range chunks[:5] {
-		if frame, err := reassembler.Push(chunk); frame != nil || err != nil {
-			t.Fatalf("Push(chunk %d) = %d bytes, %v, want nil, nil", chunk.Index, len(frame), err)
-		}
-	}
-	if frame, err := reassembler.Push(chunks[6]); frame != nil || !errors.Is(err, ErrChunkSequence) ||
-		!strings.Contains(err.Error(), `expected chunk 5 of "agent-end-1"`) {
-		t.Fatalf("Push(chunk 6) = %d bytes, %v, want ErrChunkSequence naming the missing chunk 5", len(frame), err)
-	}
-	for _, chunk := range chunks[7:] {
-		if frame, err := reassembler.Push(chunk); frame != nil || err != nil {
-			t.Fatalf("Push(chunk %d of the dropped sequence) = %d bytes, %v, want nil, nil", chunk.Index, len(frame), err)
-		}
-	}
-	next := agentEnd(t, MaxFrameBytes+5)
-	following := mustSplit(t, "agent-end-2", next)
-	if got := pushSequence(t, &reassembler, following); !bytes.Equal(got, next) {
-		t.Fatalf("the sequence after the skip reassembled to %d bytes, want the %d sent", len(got), len(next))
-	}
-}
-
-// A chunk of the sequence being built that Push refuses on its own - a payload that is not
-// canonical base64, an empty or oversized payload, or numbers no chunk may carry - breaks that
-// sequence as a gap does (TestASequenceWithAMissingMiddleChunkIsDroppedOnce): the sequence is
-// dropped and named once, at that chunk. The rest of its chunks pass over quietly, since their
-// sequence's start was on the stream and none of them may be named as a sequence joined after
-// its start, and the next sequence reassembles whole.
+// A missing chunk, a payload that is not canonical base64, an empty or oversized payload,
+// or numbers no chunk may carry break the sequence being built. Push drops and names it once
+// at that chunk. The rest of its chunks pass over quietly, since their sequence's start was
+// on the stream, and the next sequence reassembles whole.
 func TestASequenceWhoseOwnChunkIsRefusedIsDroppedOnce(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -382,6 +355,7 @@ func TestASequenceWhoseOwnChunkIsRefusedIsDroppedOnce(t *testing.T) {
 		}, ErrChunkData},
 		{"a count of one", func(c RPCChunk) RPCChunk { c.Count = 1; return c }, ErrChunkMetadata},
 		{"an index at its count", func(c RPCChunk) RPCChunk { c.Index = c.Count; return c }, ErrChunkMetadata},
+		{"a missing chunk", func(c RPCChunk) RPCChunk { c.Index++; return c }, ErrChunkSequence},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			chunks := mustSplit(t, "agent-end-1", agentEnd(t, 3<<20))
