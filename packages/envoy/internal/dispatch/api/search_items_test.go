@@ -320,7 +320,7 @@ func startSearchItemsWorker(t *testing.T, database *store.Store) {
 // names the item's node, and a read that joins it to that node through refs.VisibleEnd answers it
 // to its author alone.
 //
-// Last, the latency RT2 holds the worker to: 210 writes one after another, cycling through the
+// Last, the latency the worker is held to: 210 writes one after another, cycling through the
 // five kinds and through an insert, a change of text and a deletion of each item, each timed
 // from its commit to the moment a read of the table every 10 ms shows it. The 95th percentile,
 // nearest rank, is at most 2 s.
@@ -331,7 +331,7 @@ func startSearchItemsWorker(t *testing.T, database *store.Store) {
 // row naming its uuid) fails the visibility row; and a worker that drained every 5 s
 // (searchItemsWorkerInterval) fails the latency, its p95 near 5 s. Each seen failing so.
 func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
-	// Not parallel: the latency below is the measurement RT2 states, and a parallel test's load would be in it.
+	// Not parallel: the latency below is the two seconds at p95 the worker is held to, and a parallel test's load would be in it.
 	database := storetest.Open(t)
 	seedSearchItemsParent(t, database)
 	startSearchItemsWorker(t, database)
@@ -587,7 +587,7 @@ func followWritesWithinTheLatency(t *testing.T, database *store.Store) {
 	t.Logf("%d writes from commit to search_items, with the worker draining every %v: p50 %v, p95 %v, max %v",
 		len(latencies), searchItemsWorkerInterval, p50, p95, worst)
 	if p95 > 2*time.Second {
-		t.Errorf("the 95th percentile of a write's way to search_items is %v, past RT2's 2 s", p95)
+		t.Errorf("the 95th percentile of a write's way to search_items is %v, past the bound of 2 s", p95)
 	}
 }
 

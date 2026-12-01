@@ -1,13 +1,13 @@
 -- 20261201082431_search_items.up.sql — one row for every item today's five keyword arms search
 -- (api/search.go, searchKeywordLegsIn and searchDocumentKeywordLegIn), and the one row that
--- records how far the fill of them has got (INFRA-7142).
+-- records how far the fill of them has got.
 --
--- INFRA-5537 ranks every kind of item with one bm25 index over one table, and that index has to
--- be built on the filled table: built before the fill it was 4,101 MB on the copy of production,
--- against 470 MB built after it (INFRA-6563). So this release ships the table, the worker that
+-- A later release ranks every kind of item with one bm25 index over one table, and that index has
+-- to be built on the filled table: built before the fill it was 4,101 MB on the copy of
+-- production, against 470 MB built after it. So this release ships the table, the worker that
 -- keeps it current (20261201082432's queue, store.DrainSearchItemsQueue) and the fill
--- (store.FillSearchItems), and nothing that reads them. INFRA-5537 adds the indexes and the
--- statement that reads the table, in a later release.
+-- (store.FillSearchItems), and nothing that reads them. That later release adds the indexes and
+-- the statement that reads the table.
 --
 -- search_items. One row per item, keyed by its kind and the id today's arm answers for it: an
 -- issue's key, and the uuid of a document's artifact, a comment, an ask or a message, as text.
@@ -24,24 +24,26 @@
 -- latest version's markdown, so a document's name and slug are in its text and its name and not
 -- in its vector. So a match on this table is a match today's arm makes, and an item whose vector
 -- would pass Postgres's 1 MB limit holds the bounded vector 0087 gave its search column. The name
--- is an issue's key and title, or a document's name and slug, in the words
+-- is an issue's key and title (store.SearchNameOfIssue), or a document's name and slug, with the
+-- name's extension left out of each (store.SearchNameOfDocument), in the words
 -- store.SearchNameWords makes of them, and empty for the other three kinds.
 --
 -- It holds no issue status, no issue updated_at, and no copy of graph_nodes' visibility or
--- made_by: INFRA-5537 reads those live, so a status change, and a change of who may see an
--- item, write nothing here.
+-- made_by: a search of this table is to read those live, so a status change, and a change of who
+-- may see an item, write nothing here.
 --
 -- No foreign key, to any table. A `references` makes the pre-deploy census size the table it
 -- points at (internal/pgmigrate/touched.go), and a row here is derived from the live tables,
 -- which stay the source of truth: an item's delete must not wait for, or be refused by, the row
 -- the worker deletes after it. No index but the primary key, which the worker's upsert and the
--- fill's keyset need; INFRA-5537 builds its indexes on the filled table.
+-- fill's keyset need; a later release builds its indexes on the filled table.
 --
 -- search_items_fill. One row, in embeddings_project_key_backfill's shape (20261109120100): the
 -- kind the fill is walking and the last id it wrote of that kind, whether it has finished, and
 -- when. The pass is store.FillSearchItems, which the server runs in the background in committed
 -- batches under a lease, so that no migration holds the hours a fill of production's items
--- takes and no person runs a command for it. INFRA-5537 reads done before it builds its indexes.
+-- takes and no person runs a command for it. The release that builds the indexes reads done
+-- first.
 --
 -- A database that holds no searchable item has nothing to fill, so this migration records the
 -- fill done itself, and a new database - CI's, testpg's, an issue pod's - reads complete before

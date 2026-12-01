@@ -6,9 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"time"
-
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // ErrEmbeddingProjectKeyProgressGone is the row 20261109120100 creates for the fill to record
@@ -24,20 +21,6 @@ import (
 // every one of them the pass has no cursor to start from and no done to record. Waiting brings
 // neither back.
 var ErrEmbeddingProjectKeyProgressGone = errors.New("the embeddings project_key fill has no progress row to read")
-
-// progressRowGone wraps err in sentinel where it is one of the two absences of a fill's progress
-// row, and hands back every other error as it stands. 42P01 is undefined_table, which is what
-// Postgres answers for the whole statement when the table is not there; pgx.ErrNoRows is what a
-// `select` of the one row answers when the table is there and the row is not. Both fills answer
-// through it, each with its own sentinel (ErrEmbeddingProjectKeyProgressGone,
-// ErrSearchItemsFillGone).
-func progressRowGone(sentinel, err error) error {
-	var pgErr *pgconn.PgError
-	if errors.Is(err, pgx.ErrNoRows) || (errors.As(err, &pgErr) && pgErr.Code == "42P01") {
-		return fmt.Errorf("%w: %w", sentinel, err)
-	}
-	return err
-}
 
 // EmbeddingProjectKeyBatch is how many embeddings rows one transaction of
 // FillEmbeddingProjectKeys labels, and this is the one passage that says what a label costs and
