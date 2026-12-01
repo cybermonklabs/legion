@@ -3097,13 +3097,12 @@ A failed build leaves an INVALID index of that name on `block_refs`, which the r
 Its census answers `0` (`select 0;`): an ordinary, non-unique index refuses and rewrites no row.
 "Pre-deploy census" (below) admits it at any size of `block_refs` as a marked single non-unique `create index concurrently if not exists`, whose scans hold off no ordinary write, and still reports the table's size and refuses it while a session has held a lock on `block_refs` in a transaction open a minute or more, or one whose age the census cannot see, or while an earlier pending migration or an enabled event trigger takes that exception away.
 
-Migration `20261201003559_block_refs_link_dependencies` creates the statistics object `block_refs_link_dependencies`, functional dependencies over the probe's five columns of `block_refs`, and analyzes `block_refs` so the object holds them at once.
-The tuple arm's probe binds its five equalities from the tuple, and the planner prices it before it knows their values: an equality bound from a parameter finds the column's rows over its distinct values, and several such equalities the product of those shares, as though the columns were independent.
-Where `block_refs` links thousands of targets once or twice each, that is one row for `block_refs_to_source` as for `block_refs_node_link`, and the planner takes the shallower B-tree, `block_refs_to_source`: a preview holding a copy of production's largest issue read each of 3,158 probes through it, each reading the issue's 1,578 block links to keep one, 802 ms of the count's 851 ms.
-Functional dependencies are the one extended statistic the planner applies to an equality bound from a parameter (an MCV list serves only an equality on a constant, an ndistinct statistic only a grouping): the object records that a target names its kind, so `block_refs_to_source`'s estimate is the rows of one target, not that times the share of the target's kind.
-Where every target is of one kind, or the targets average fewer than 1.5 rows each, the estimate stays one row and the plan does not change (`refs.TestTheTupleArmsProbeReadsTheNodeLinkIndexWhereTheTargetsAreMany`).
-It changes no answer, and no constraint and no later migration depends on it.
-`create statistics` and `analyze` each take `SHARE UPDATE EXCLUSIVE` on `block_refs`, which no ordinary read or write waits on, and `analyze` reads a sample of 30,000 rows at the default statistics target, whatever the table's size; "Pre-deploy census" (below) reads both forms as touching `block_refs` and holds the table to `CensusTableLimit`, and its census answers `0`.
+Migration `20261201004437_block_refs_node_key` creates the unique index `block_refs_node_key` on the columns of `block_refs_node_link`, `block_refs (node_kind, node_address, kind, to_kind, to_id)`.
+The five columns are unique among the rows that name a node: the primary key is `(artifact_id, block_id, to_kind, to_id, kind)`, a row names its node only as `artifacts.ref_key || '#' || block_id`, `ref_key` is unique and no rename moves it, and a row that names no node holds two nulls, which a unique index never compares equal.
+Where every column of a unique B-tree has an equality, the planner counts one index entry for a probe without estimating it; where `block_refs` links thousands of targets once or twice each, it already estimates one entry for `block_refs_to_source` too, so both price one row, and the shallower B-tree, `block_refs_to_source`, still wins (`refs.TestTheTupleArmsProbeReadsTheNodeLinkIndexWhereTheTargetsAreMany`).
+It changes no answer, and no constraint and no later migration depends on it; `block_refs_node_link` stays until a later release drops it.
+The build is plain, in the runner's transaction, since the concurrent mode takes only a non-unique index: it holds `SHARE` on `block_refs`, which holds off every write of a document's block index for one scan of the table, and the census admits it only while `block_refs` is under `CensusTableLimit`.
+Its census counts the groups of rows that name a node and share all five columns, which the build would refuse, and must answer `0`.
 
 Migration `20261101030537_server_processes_schema` adds four columns to `server_processes`:
 `schema_version` and `schema_creatable`, the document schema numbers each process reads and creates, which the document socket's admission reads (Two builds at once, above);
@@ -4027,7 +4026,7 @@ The transaction gives `session_authorization`, `role` and `search_path` the valu
 Those tables are:
 
 - the ones its statements name (`pgmigrate.TouchedTables`:
-  the targets of `alter table`, `create index … on`, `create statistics … from`, `analyze`, `drop table`, `truncate`, `create trigger … on`, `drop trigger … on`, `update` with or without an alias, `delete from`, `insert into`, `lock table`, and a foreign key's `references`), read as Postgres's lexer reads the migration:
+  the targets of `alter table`, `create index … on`, `drop table`, `truncate`, `create trigger … on`, `drop trigger … on`, `update` with or without an alias, `delete from`, `insert into`, `lock table`, and a foreign key's `references`), read as Postgres's lexer reads the migration:
   not in its comments, its string literals or the body of a function it defines, and in a `DO` block's body, which it runs;
 
 - the table behind each index it drops or alters;

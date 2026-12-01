@@ -29,9 +29,6 @@ func TestTouchedTablesFindsEveryStatementFormTheMigrationsUse(t *testing.T) {
 		"create index on events (id);":                                                                                            {"events"},
 		"create unique index on only events (id);":                                                                                {"events"},
 		"create trigger trg before insert on comments for each row execute function f();":                                         {"comments"},
-		"create statistics if not exists s (dependencies) on a, b from public.block_refs;":                                        {"block_refs"},
-		"analyze block_refs;":     {"block_refs"},
-		"ANALYZE VERBOSE t1, t2;": {"t1", "t2"},
 		// A trigger that fires on truncate names its event and then its table: `on` is a reserved
 		// word, so no table is named by it unquoted.
 		"create trigger snap after insert or update or delete or truncate on route_roster for each statement execute function f();": {"route_roster"},
