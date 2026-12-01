@@ -821,7 +821,9 @@ open children, the dashboard asks whether to close them with it or to unlink the
 keeps is the conversation and whatever was pushed to the issue's branch: a
 workspace lives as long as the pod it was provisioned in, and the next pod provisions it again
 from that branch. When Dispatch shows the issue in work again, it stands in the line among the
-work that came back and resumes the phase it stood in at a new phase entry. Three returns start a
+work that came back and resumes the phase it stood in at a new phase entry. A parent that waited
+in `awaiting_children` comes back to that wait at a new phase entry, holding the start it held,
+and goes back to that start once no child under it is open. Three returns start a
 new run from the issue's first phase instead: a `todo` on an issue the daemon closed, a reopen of
 an issue its merge closed, and the architect's `rerun_child` on a child Dispatch shows in
 `backlog` or `icebox`.

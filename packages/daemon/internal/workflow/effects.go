@@ -715,9 +715,10 @@ func (e *Engine) restart(ctx context.Context, tx pgx.Tx, issue record.Issue, rol
 // goes to works (WorkingCopyAtSend).
 //
 // A row carrying no task is sent the phase's resume task instead (ResumeTask), which says to
-// carry the work on rather than beginning it. Two rows are in that state: one the upgrade to the
-// entry left with no task, since the release before it recorded none, and one a new run's clear of
-// its generation reset (Engine.ClearGeneration).
+// carry the work on rather than beginning it. Three rows are in that state: one the upgrade to the
+// entry left with no task, since the release before it recorded none, one a new run's clear of
+// its generation reset (Engine.ClearGeneration), and one a return raised with no start
+// (raiseReturnEntry), which no send reaches while its issue stands in the phase the return left it.
 //
 // It is exported for admission, which repairs a slot whose worker has no task with it
 // (resumeSlottedWorkers) and sweeps the claims left behind their role's entry: every other way
@@ -1200,8 +1201,7 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, issue record.Issue, w *Wa
 	if err != nil {
 		return 0, "", err
 	}
-	row.Entry++
-	row.EntryAwaiting, row.EntryRaisedAt, row.EntryMovedBack, row.EntryFrom = awaiting, e.now(), movedBack, from
+	raiseEntry(&row, e.now(), from, movedBack, awaiting)
 	sent := work
 	worker := role != claim.RoleArchitect
 	if worker {
@@ -1249,6 +1249,16 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, issue record.Issue, w *Wa
 		}
 	}
 	return row.Entry, row.EntryTask, nil
+}
+
+// raiseEntry moves row onto its next phase entry, raised at now by a move out of from, which went
+// back to an earlier phase or not (movedBack), on the wait a person answered (awaiting, nil for
+// every raise but a resume's): the one write of a raise, which enter makes for each start that
+// hands its role the entry, and raiseReturnEntry for a return to work that hands the entry to no
+// role.
+func raiseEntry(row *record.PhaseRow, now time.Time, from phase.Phase, movedBack bool, awaiting *record.Awaiting) {
+	row.Entry++
+	row.EntryAwaiting, row.EntryRaisedAt, row.EntryMovedBack, row.EntryFrom = awaiting, now, movedBack, from
 }
 
 // EnterArchitect raises the phase entry a root's architect is handed on root, writes task as the
