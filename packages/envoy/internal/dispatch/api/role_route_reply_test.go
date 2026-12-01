@@ -626,7 +626,6 @@ func TestAnAuthorizedControllerCanReadItsRoleCommentAfterTheAttemptSettles(t *te
 	listener.claim(role, original, true)
 	comment := rig.mention(t, role, original, "Please check the board.")
 	listener.claim(role, current, true)
-	listener.replaceAs(original, current, "named:"+brokerTestProject+":"+brokerTestPerson)
 
 	caller := newBrokerCaller(t)
 	const token = "controller-replacement-token"
@@ -652,6 +651,20 @@ func TestAnAuthorizedControllerCanReadItsRoleCommentAfterTheAttemptSettles(t *te
 	}
 
 	setState("sent")
+	// The kept role lane can reach this holder before the listener records its handover.
+	notRecorded := brokered.serve(caller.presenting(t, http.MethodGet, path, token, nil))
+	if notRecorded.Code != http.StatusServiceUnavailable {
+		t.Errorf("the controller's read before the handover record returned %d, want a retryable 503", notRecorded.Code)
+	}
+
+	// A claim can move again after the listener selects the session for this frame.
+	listener.claim(role, "ses_role_later", true)
+	moved := brokered.serve(caller.presenting(t, http.MethodGet, path, token, nil))
+	if moved.Code != http.StatusServiceUnavailable {
+		t.Errorf("the controller's read during a second claim returned %d, want a retryable 503", moved.Code)
+	}
+	listener.claim(role, current, true)
+	listener.replaceAs(original, current, "named:"+brokerTestProject+":"+brokerTestPerson)
 	ready := brokered.serve(caller.presenting(t, http.MethodGet, path, token, nil))
 	if ready.Code != http.StatusOK {
 		t.Fatalf("the controller's read after settlement returned %d: %s", ready.Code, ready.Body)

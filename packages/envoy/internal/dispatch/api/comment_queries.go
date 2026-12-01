@@ -344,15 +344,24 @@ func (s *server) commentDeliveryPredecessor(r *http.Request, comment shapedComme
 			return "", nil
 		}
 		holder, err := s.lookUpRoleHolderReply(r.Context(), target, old, actor, principal)
-		if err != nil || !holder.allows(target) {
+		if err != nil {
 			return "", err
+		}
+		if !holder.allows(target) {
+			// The role may have moved after the relay chose this session. Retry so the
+			// relay can send the kept frame to the new holder.
+			return "", errorf(apicode.EnvoyUnavailable, "the listener does not name this session as the current role holder")
 		}
 		successors, err := s.deps.Envoy.Successors(r.Context(), *old)
 		if errors.Is(err, dispatchenvoy.ErrUnavailable) || successors.ReadPending {
 			return "", errorf(apicode.EnvoyUnavailable, "the listener could not yet confirm the role delivery handover")
 		}
-		if err != nil || !slices.Contains(successors.Successors, session) || successors.Principal != principal {
+		if err != nil || (successors.Principal != "" && successors.Principal != principal) {
 			return "", nil
+		}
+		if !slices.Contains(successors.Successors, session) || successors.Principal == "" {
+			// A role's kept frames may arrive before the same-principal handover record.
+			return "", errorf(apicode.EnvoyUnavailable, "the listener has not confirmed the role delivery handover")
 		}
 		return *old, nil
 	}

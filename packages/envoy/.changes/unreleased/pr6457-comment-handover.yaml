@@ -1,5 +1,5 @@
 kind: Fixed
-body: A replacement controller can read which session first received a role-directed comment after the listener confirms the handover.
+body: Keep a role-directed comment pending while its controller handover settles. The authenticated replacement can then read the original recipient without changing the stored attempt.
 time: 2026-12-01T08:16:49Z
 custom:
   Issue: pr6457
