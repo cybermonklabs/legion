@@ -93,11 +93,12 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { ArtifactBlock } from "@legion/contracts";
-import type { Actor, AskOption, AskV2 } from "@legion/contracts/dispatch-api-v2";
+import type { Actor, AskOption } from "@legion/contracts/dispatch-api-v2";
 import { z } from "zod";
 import {
   answerAsk,
   baseUrl,
+  type CreatedAsk,
   createAsk,
   createComment,
   createHandoff,
@@ -111,6 +112,7 @@ import {
   getIssue,
   getIssueEvents,
   getMessage,
+  type ListedAsk,
   listArtifactVersions,
   listComments,
   listIssueAsks,
@@ -217,7 +219,7 @@ function sourceEntries(file: string): { kind: string; at: bigint; body: string }
 /** The asks Dispatch opened for the ask blocks of the spec `spec` of `issue`, once its settlement
  * opened one for every block: the spec's blocks of type `ask` (`GET …/blocks`, as the agent bearer),
  * then the issue's asks, read again until each such block has its ask. */
-async function specBlockAsks(issue: string, spec: string): Promise<AskV2[]> {
+async function specBlockAsks(issue: string, spec: string): Promise<ListedAsk[]> {
   const response = await fetch(
     new URL(`/api/v1/artifacts/${encodeURIComponent(spec)}/blocks`, baseUrl),
     {
@@ -236,7 +238,7 @@ async function specBlockAsks(issue: string, spec: string): Promise<AskV2[]> {
   for (;;) {
     const asks = await listIssueAsks(issue, { as: "agent" });
     const opened = blocks.map((block) => asks.find((ask) => ask.block_id === block.id));
-    if (opened.every((ask) => ask !== undefined)) return opened as AskV2[];
+    if (opened.every((ask) => ask !== undefined)) return opened as ListedAsk[];
     if (Date.now() > deadline) {
       const missing = blocks.filter((_, index) => opened[index] === undefined);
       throw new Error(
@@ -308,7 +310,7 @@ async function seedSpecIssue(file: string, source: string, spec?: string): Promi
     const answer = ask.answer;
     if (ask.kind !== "question" || ask.state !== "answered" || answer === null) continue;
     if (inSpec.has(ask.id)) continue;
-    let opened: AskV2 | undefined;
+    let opened: CreatedAsk | undefined;
     steps.push({
       at: time(ask.created_at, asksFile),
       write: async () => {
@@ -370,7 +372,7 @@ function loadSpecFixture(file: string): SpecFixture & { seeded: Set<string> } {
 }
 
 /** The spec's open approval request among `asks`: the open approval ask on the primary spec. */
-function openSpecApproval(asks: AskV2[], fixture: SpecFixture): AskV2 | undefined {
+function openSpecApproval(asks: ListedAsk[], fixture: SpecFixture): ListedAsk | undefined {
   return asks.find(
     (ask) =>
       ask.kind === "approval" &&

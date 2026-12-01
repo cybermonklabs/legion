@@ -9,7 +9,6 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
 import { primarySpec } from "../../api/issue-cache";
 import { issueQuery, userStateQuery } from "../../api/queries";
-import { referencesRead } from "../refs/reference-fixture";
 import type { GraphEdgeWithTrees, IssueDetails, Marks } from "../../api/types";
 import {
   borderDefault,
@@ -24,6 +23,7 @@ import { issue as marginIssue } from "../margin/margin-fixture";
 import type { BlockItemKind } from "../refs/block-reference";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferencedBy } from "../refs/ReferencedBy";
+import { referencesRead } from "../refs/reference-fixture";
 import { buildDispatchReference } from "../refs/routes";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { referencedByControlName } from "./details-names";

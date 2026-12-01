@@ -114,7 +114,9 @@ LISTED = [
      '`packages/dispatch/web/vite.config.ts#"@legion/contracts/dispatch-tools"`, `packages/dispatch/web/vite.config.ts#"@legion/contracts/http-status"` '
      'and `packages/dispatch/web/vite.config.ts#"@legion/contracts"` alias four of the entries the dashboard imports to the same sources, '
      "and the dashboard imports a fifth, ./legion-api, which its tsc program compiles: the SPA's sources take its types alone, "
-     "and the e2e seed takes `packages/dispatch/e2e/dashboard-seed.ts#LEGION_CLAIM_STATES` as a value, which Playwright's Node run reads from dist/legion-api.js"),
+     "and the e2e seed takes `packages/dispatch/e2e/dashboard-seed.ts#LEGION_CLAIM_STATES` as a value, which Playwright's Node run reads from dist/legion-api.js, "
+     "and a sixth, ./dispatch-api-v2, the `/api/v2` types entry, which its tsc program compiles with the generated module it re-exports: "
+     "the SPA's sources (web/src/api/paths.ts, web/src/api/types.ts) and the e2e helpers (e2e/api.ts) import it as types alone"),
     # The browser suite has no tsc program of its own. Its rows drive the SPA built from
     # packages/dispatch, which bundles the proof editor, and the Playwright config and the e2e
     # helpers it loads are packages/dispatch/e2e, which the dashboard's program compiles: that

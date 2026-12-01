@@ -49,7 +49,7 @@ opening a thread uses a full-height view with a bottom-pinned composer. Controls
 minimum touch targets.
 
 An upload replaces whatever document the owner already holds under the name being uploaded, so it names the token of the version it replaces.
-It reads that document's token when the person chooses the file to upload (`GET /api/v1/issues/{key}/artifacts/{slug}/text`, which resolves a slug or a filename) and sends it as the upload's `precondition`, so a write landing between that choice and the upload is refused `409 PRECONDITION_FAILED` instead of writing over the text it left.
+It reads that document's token when the person chooses the file to upload, from the owner's list of documents read at that name (`GET /api/v2/issues/{key}/artifacts?include=text&slug=<name>` or, for a project's own document, `GET /api/v2/projects/{key}/artifacts?issue=none&include=text&slug=<name>`, whose `slug` takes a slug or a filename), and sends it as the upload's `precondition`, so a write landing between that choice and the upload is refused `409 PRECONDITION_FAILED` instead of writing over the text it left.
 That is the whole window the dashboard guards: a change made before the file was chosen is replaced without a refusal, since the upload names the token the document held at the choice.
 Every attempt of one press sends that one token, because the idempotency key covers the whole request body.
 A first upload of a name replaces no version and names no token, and neither does a document whose tree is outside the Proof schema: it renders no markdown and so has no token, and an upload is how it is repaired.

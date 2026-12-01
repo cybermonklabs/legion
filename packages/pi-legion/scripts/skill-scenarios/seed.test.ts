@@ -126,7 +126,7 @@ class FakeDispatch {
     body: string;
   }[] = [];
   results: Record<string, unknown>[] = [];
-  /** The role holders of each issue, the whole set the last `PUT …/role-holders` published. */
+  /** The role holders of each issue, the whole set the last `PUT …/role-holder-set` published. */
   roleHolders = new Map<string, { role: string; session: string }[]>();
   /** A seeded spec's ask blocks no settlement has indexed yet, by issue. Dispatch settles a
    * seeded document a moment after the issue is created; here the issue's second read of its asks
@@ -448,7 +448,7 @@ class FakeDispatch {
         },
       ],
       [
-        /^PUT \/api\/v1\/issues\/([^/]+)\/role-holders$/,
+        /^PUT \/api\/v2\/issues\/([^/]+)\/role-holder-set$/,
         (issue) => {
           const holders = (body?.holders ?? []) as { role: string; session: string }[];
           this.roleHolders.set(issue, holders);
@@ -1224,7 +1224,7 @@ describe("tester-proof", () => {
     expect(dispatch.calls.filter((call) => call.method === "PUT")).toEqual([
       {
         method: "PUT",
-        path: "/api/v1/issues/LWEVAL-2/role-holders",
+        path: "/api/v2/issues/LWEVAL-2/role-holder-set",
         who: "agent",
         body: {
           holders: [{ role: "implementer", session: seed.IMPLEMENTER.id }],
@@ -1275,7 +1275,7 @@ describe("tester-proof", () => {
     await seed.testerRole(file, runSession.id);
     expect(dispatch.calls.filter((call) => call.method === "PUT").at(-1)).toEqual({
       method: "PUT",
-      path: "/api/v1/issues/LWEVAL-2/role-holders",
+      path: "/api/v2/issues/LWEVAL-2/role-holder-set",
       who: "agent",
       body: {
         holders: [{ role: "tester", session: runSession.id }],

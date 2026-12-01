@@ -2,7 +2,8 @@
 // `DRIVER_WHOLE_LIST_CENSUS`, `e2e/__tests__/driver-whole-lists.test.ts`), as the web client's is
 // (`INSTANT_READS`, `web/src/api/whole-list-census.ts`): for each function of `e2e/api.ts` that
 // reads a list route whole at one instant, the route it reads and the members of its rows that a
-// read at a past time can leave out and that its callers - the rows of the browser suite - read.
+// read at a past time can leave out and that its callers - the rows of the browser suite and the
+// programs outside this package that import the driver - read.
 //
 // The driver reads through the shared algorithm (`readWhole`) and types its rows as the web client
 // does (`DrawnRow`), so a row of the suite that starts to read another such member fails the type
@@ -32,7 +33,13 @@ export const DRIVER_INSTANT_READS = {
   listArtifactComments: { drawn: COMMENT, route: "/api/v2/artifacts/{id}/comments" },
   listComments: { drawn: COMMENT, route: "/api/v2/issues/{key}/comments" },
   listIssueArtifacts: { drawn: [], route: "/api/v2/issues/{key}/artifacts" },
-  listIssueAsks: { drawn: ["question"], route: "/api/v2/issues/{key}/asks" },
+  // The question of an ask, which a row of the suite reads, and its options (each with its id) and
+  // whether it takes more than one answer, which
+  // `packages/pi-legion/scripts/skill-scenarios/seed.ts` reads of the asks it lists.
+  listIssueAsks: {
+    drawn: ["multiple", "options", "options/*/id", "question"],
+    route: "/api/v2/issues/{key}/asks",
+  },
   // A message thread's root and each of its replies, whose bodies a row of the suite reads.
   listIssueMessages: { drawn: ["body", "replies/*/body"], route: "/api/v2/issues/{key}/messages" },
   // A row of the suite reads what a session was sent (`kind`, `id`, `text`), not the question of

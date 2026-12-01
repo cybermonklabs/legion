@@ -422,6 +422,13 @@ export type ListedComment = DrawnRow<
   (typeof DRIVER_INSTANT_READS)["listComments"]["drawn"][number]
 >;
 
+/** One ask as `listIssueAsks` answers it: the document's row with, of the members a cut can leave
+ *  out, those the callers read (`DRIVER_INSTANT_READS`). */
+export type ListedAsk = DrawnRow<
+  (typeof DRIVER_INSTANT_READS)["listIssueAsks"]["route"],
+  (typeof DRIVER_INSTANT_READS)["listIssueAsks"]["drawn"][number]
+>;
+
 /** The key of a row that carries its own `id`, as a read that keeps each row once by key takes
  *  it (`by key`, `instant`): the most common key a list has. */
 const byId = { how: "by key", key: ({ id }: { readonly id: string }) => id } as const;
@@ -917,6 +924,10 @@ export function createAsk(
 ) {
   return post("/api/v2/issues/{key}/asks", { body: input, params: { key: issue } }, options);
 }
+
+/** What `POST /api/v2/issues/{key}/asks` answers: the ask as the write stored it, which is not a
+ *  row of `listIssueAsks`. */
+export type CreatedAsk = Result<"/api/v2/issues/{key}/asks", "post">;
 
 /** Every ask on the issue, whatever its state (the route's default `state=all`), every page. */
 export async function listIssueAsks(issue: string, options: ApiOptions = {}) {
