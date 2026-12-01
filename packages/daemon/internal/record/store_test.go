@@ -3433,9 +3433,7 @@ func TestEveryClearKeepsTheMergeSnapshot(t *testing.T) {
 // because only the current generation's pull request has a merged row (PutMergeSnapshot's one
 // case). The row is the issue's own (pull_requests has one row per issue), so the repository the
 // merge names decides nothing: under a configured rename the fact spells the repository's new name
-// while the row still holds the old one. Compared by repository, the snapshot was refused there,
-// merged returned the refusal as an error, and the GitHub fact retried until it was given up,
-// though GitHub never sends a merge again.
+// while the row still holds the old one.
 func TestTheCurrentPullRequestsMergeIsTakenUnderARenamedRepository(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)

@@ -17,17 +17,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// mainsNewestAtTheChainsMerge is the newest migration main carried at the last forward merge of
-// the branch this census ships on: the reviewer's launch head on the claim's row. Main's schema,
-// which a deployment runs until this release, is every embedded migration up to it. The migrations
-// above it are this branch's, the merge snapshot's columns among them.
-const mainsNewestAtTheChainsMerge = 20261130050204
+// thisReleasesNewMigrations are the versions that add what the census reads beyond the release
+// before them: the merge snapshot's columns (done_by_checks) and the never-merged confirmation with
+// the merge-read outbox kind (merged_new_work). The release before's schema, the one the test calls
+// main's, is every other embedded migration.
+var thisReleasesNewMigrations = map[int]bool{
+	20261130081101: true,
+	20261130081102: true,
+}
 
 // mergeHistoryDatabase is a database of its own, as a URL a daemon's postgres_dsn takes, and a
-// store open on it. With main it holds main's schema, every embedded migration up to
-// mainsNewestAtTheChainsMerge, each applied and its version recorded as Migrate records it, so a
-// Migrate of it would apply this branch's own migrations alone, as it would on a deployment's
-// database; without it, every migration, as a clone of the package's migrated template holds it.
+// store open on it. With main it holds main's schema, every embedded migration but the ones this
+// release adds (thisReleasesNewMigrations), each applied and its version recorded as Migrate
+// records it, so a Migrate of it would apply this release's own migrations alone, as it would on a
+// deployment's database; without it, every migration, as a clone of the package's migrated template
+// holds it.
 func mergeHistoryDatabase(t *testing.T, main bool) (string, *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -51,8 +55,10 @@ func mergeHistoryDatabase(t *testing.T, main bool) (string, *store.Store) {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	var versions []int64
+	skipped := 0
 	for _, migration := range all {
-		if migration.Version > mainsNewestAtTheChainsMerge {
+		if thisReleasesNewMigrations[migration.Version] {
+			skipped++
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -63,8 +69,11 @@ func mergeHistoryDatabase(t *testing.T, main bool) (string, *store.Store) {
 		}
 		versions = append(versions, int64(migration.Version))
 	}
+	if skipped != len(thisReleasesNewMigrations) {
+		t.Fatalf("thisReleasesNewMigrations names %d versions, %d of them embedded", len(thisReleasesNewMigrations), skipped)
+	}
 	if len(versions) == 0 {
-		t.Fatalf("no embedded migration stands at or below %d, so this database is not main's", mainsNewestAtTheChainsMerge)
+		t.Fatalf("every embedded migration is one this release adds, so this database is not main's")
 	}
 	// A timestamp version is past int4, so Migrate widens the column at the first one it records.
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
