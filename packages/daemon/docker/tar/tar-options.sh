@@ -242,6 +242,21 @@ t --exclude=.git -cf ex-case.tar -C ex . || fail "tar --exclude=.git -cf exited 
 t -tf ex-case.tar | grep -q '^\./\.GIT/' || fail "without --ignore-case, --exclude=.git dropped .GIT too: the control shows nothing"
 pass "the excluded names are absent, with the case folded (without --ignore-case, .GIT stays)"
 
+# --anchored --no-wildcards, with --exclude: packages/envoy/scripts/legacy-subjects-gate.test.sh
+# (`tar -C "$FAKE" … --anchored --no-wildcards --exclude=./calls … -cf - .`).
+option '--anchored'
+option '--no-wildcards'
+mkdir -p lit/sub
+printf 'x\n' | tee lit/calls lit/sub/calls 'lit/a*' lit/ab > /dev/null
+# Anchored, a pattern matches from the start of the name: sub/calls does not match ./sub/calls
+# (unanchored it does; ./calls matches only ./calls either way). Without wildcards, a* matches
+# only the file of that name, not ab.
+t -C lit --anchored --no-wildcards --exclude=./calls --exclude=sub/calls '--exclude=./a*' -cf lit.tar . || fail "tar --anchored --no-wildcards --exclude -cf exited $?"
+t -tf lit.tar > lit.list || fail "tar -tf lit.tar exited $?"
+{ grep -qx '\./sub/calls' lit.list && grep -qx '\./ab' lit.list; } || fail "lit.tar lacks ./sub/calls or ./ab: $(tr '\n' ' ' < lit.list)"
+grep -Eqx '\./calls|\./a\*' lit.list && fail "lit.tar holds an excluded name: $(tr '\n' ' ' < lit.list)"
+pass "./calls and the file named a* are absent, and ./sub/calls and ./ab stay (without --anchored, sub/calls drops ./sub/calls)"
+
 # --hard-dereference: docs/kubernetes.md, packages/pi-legion/scripts/skill-scenarios/rig.sh.
 option '--hard-dereference'
 mkdir hard hout
