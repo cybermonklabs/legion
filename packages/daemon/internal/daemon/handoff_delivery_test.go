@@ -29,8 +29,9 @@ import (
 // answered 200 naming the session as its recipient and no holder, and a body that opts out is
 // answered 404 unclaimed, as for a role nobody holds. No daemon reads a hand-off
 // (listenerwire.LegionHandoff), so such a 200 would end the row delivered while no turn of the
-// session heard it. The row stays queued through two drains and credits no launch; the live
-// holder that comes back takes it once, and the same launch's ready then sends nothing again.
+// session heard it. The same row stays queued through two drains, its attempts counted, and credits
+// no launch; the live holder that comes back takes it once, under that row's dedupe key, and the
+// same launch's ready then sends nothing again.
 func TestConflictMessageToAStoppedSessionWaitsForALiveHolder(t *testing.T) {
 	t.Parallel()
 	for _, role := range []claim.Role{claim.RoleTester, claim.RoleMerger} {
@@ -118,14 +119,42 @@ func TestConflictMessageToAStoppedSessionWaitsForALiveHolder(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			for _, ahead := range []time.Duration{0, 4 * time.Minute} {
-				drainAt(t, runner, ahead, "the registered session is stopped, so the notice waits")
-				var waiting int
-				if err := pool.QueryRow(ctx, "select count(*) from outbox where issue = $1 and kind = $2", key, kind).Scan(&waiting); err != nil {
+			// queued reads the issue's notice rows, and fails unless there is exactly one: its id and
+			// its attempts so far. A refusal that ended the row and queued a new one would show a new
+			// id with no attempts, which a count of rows cannot tell from the row waiting.
+			queued := func(when string) (int64, int) {
+				t.Helper()
+				rows, err := pool.Query(ctx, "select id, attempts from outbox where issue = $1 and kind = $2", key, kind)
+				if err != nil {
 					t.Fatal(err)
 				}
-				if waiting != 1 {
-					t.Fatalf("stopped session: %d notice rows remain, want 1 waiting for a live holder", waiting)
+				defer rows.Close()
+				var ids []int64
+				var attempts int
+				for rows.Next() {
+					var id int64
+					if err := rows.Scan(&id, &attempts); err != nil {
+						t.Fatal(err)
+					}
+					ids = append(ids, id)
+				}
+				if err := rows.Err(); err != nil {
+					t.Fatal(err)
+				}
+				if len(ids) != 1 {
+					t.Fatalf("%s: notice rows %v, want one", when, ids)
+				}
+				return ids[0], attempts
+			}
+			waiting, attempts := queued("before the first drain")
+			if attempts != 0 {
+				t.Fatalf("before the first drain: notice row %d has %d attempts, want 0", waiting, attempts)
+			}
+			for i, ahead := range []time.Duration{0, 4 * time.Minute} {
+				drainAt(t, runner, ahead, "the registered session is stopped, so the notice waits")
+				if id, attempts := queued("stopped session"); id != waiting || attempts != i+1 {
+					t.Fatalf("stopped session: notice row %d with %d attempts remains, want row %d waiting for a live holder with %d",
+						id, attempts, waiting, i+1)
 				}
 				credited(0)
 			}
@@ -144,6 +173,9 @@ func TestConflictMessageToAStoppedSessionWaitsForALiveHolder(t *testing.T) {
 			for _, sent := range publishes {
 				if sent.Topic != notify.RoleTopicPrefix+string(token) || sent.Handoff == nil || *sent.Handoff {
 					t.Errorf("publish %+v, want this role's topic with handoff: false", sent)
+				}
+				if sent.DedupeKey != record.OutboxKey(waiting) {
+					t.Errorf("publish carried dedupe key %q, want %q, the waiting row's, on every attempt", sent.DedupeKey, record.OutboxKey(waiting))
 				}
 			}
 		})
