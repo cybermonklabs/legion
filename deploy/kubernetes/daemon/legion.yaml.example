@@ -328,16 +328,17 @@ github_apps:
 #   prices:
 #     openai/gpt-6.1: {input: 1, output: 1, cache_write: 1, cache_read: 1}
 # worker_backends:                     # a phase worker's role (planner, implementer, tester, reviewer,
-#   implementer: claude                # merger) on omp, the default, or claude: Claude Code under
-#                                      # `legion claude-bridge`, which runs under either runtime. In a pod,
-#                                      # as in this file, the worker image carries the claude-envoy plugin
-#                                      # and Claude Code's pin, not Claude Code. Each launch there installs
-#                                      # the pinned release. Under runtime: tmux it needs
-#                                      # LEGION_CLAUDE_PLUGIN_DIR (and LEGION_CLAUDE_PATH,
-#                                      # LEGION_BUN_PATH, else PATH) in the daemon's environment. Legion
-#                                      # holds no model route for it either: put ANTHROPIC_API_KEY in
-#                                      # provider_keys (pod.env refuses a credential-shaped name) and
-#                                      # ANTHROPIC_BASE_URL and ANTHROPIC_MODEL in runtime.kubernetes.pod.env.
+#   implementer: claude                # merger, or a role of roles) on omp, the default, or claude:
+#                                      # Claude Code under `legion claude-bridge`, which runs under either
+#                                      # runtime. In a pod, as in this file, the worker image carries the
+#                                      # claude-envoy plugin and Claude Code's pin, not Claude Code. Each
+#                                      # launch there installs the pinned release. Under runtime: tmux it
+#                                      # needs LEGION_CLAUDE_PLUGIN_DIR (and
+#                                      # LEGION_CLAUDE_PATH, LEGION_BUN_PATH, else PATH) in the daemon's
+#                                      # environment. Legion holds no model route for it either: put
+#                                      # ANTHROPIC_API_KEY in provider_keys (pod.env refuses a
+#                                      # credential-shaped name) and ANTHROPIC_BASE_URL and
+#                                      # ANTHROPIC_MODEL in runtime.kubernetes.pod.env.
 # role_config_files:                   # Oh My Pi overlays one role names and no other: here a model
 #   implementer: [/etc/legion-operator-roles/fallback.yml] # fallback chain (retry.modelFallback and
 #   tester: [/etc/legion-operator-roles/fallback.yml]      # retry.fallbackChains) for the roles whose
@@ -358,9 +359,10 @@ github_apps:
 #                                      # turn was serving goes back to waiting and the session comes
 #                                      # back and is sent it again, with nothing charged to the
 #                                      # claim. Keys: an issue role (architect, planner, implementer,
-#                                      # tester, reviewer, merger), or controller; values: a decimal
-#                                      # number of hours, and 0 the backstop off for that role, which
-#                                      # nothing else does. A role left out runs on twice the bound
+#                                      # tester, reviewer, merger, or a role of roles), or controller;
+#                                      # values: a decimal number of hours, and 0 the backstop off for
+#                                      # that role, which nothing else does. A role left out runs on
+#                                      # twice the bound
 #                                      # that worker's plugin holds a tool call no deadline judges
 #                                      # to — 8 hours for an implementer and a reviewer, 2 for every
 #                                      # other role and the controller — so the worker's own
