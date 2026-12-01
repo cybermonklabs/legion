@@ -31,6 +31,9 @@
 #   - proxy mutants are caught only if their named test fails in both protocol runs;
 #   - a pass or a timeout with no verdict in the patched h2 run is a hole, even if HTTP/1.1
 #     caught the mutant;
+#   - a named test that skips, or a test binary that crashes, in the patched h2 run is a hole too,
+#     and its line says the test was skipped, or that the binary ended with no verdict, and never
+#     that a deadline or a kill ended it, which did not happen;
 #   - a failure in the unpatched h2 run leaves the mutant UNKNOWN;
 #   - the unpatched and patched tests have separate processes for each protocol, each with
 #     the default deadline of 90s;
@@ -127,6 +130,8 @@ proxy_mutant proxy-fixture-broken-baseline fail
 proxy_mutant proxy-fixture-http-only pass http/1.1
 proxy_mutant proxy-fixture-invalid pass h3
 proxy_mutant proxy-fixture-duplicate pass http/1.1 http/1.1
+proxy_mutant proxy-fixture-skips skips
+proxy_mutant proxy-fixture-crashes crashes
 
 export FIXTURE_RUNS="$work/runs"
 unset AIRLOCK_MUTANT_RUN_TIMEOUT AIRLOCK_PROXY_TEST_PROTOCOL
@@ -165,6 +170,15 @@ for protocol in "${protocols[@]}"; do
 		if [[ -n "$protocol" ]]; then
 			if grep -Fxq "// $protocol=hangs" fixture.go; then
 				printf 'panic: test timed out after %s\n\trunning tests:\n\t\t%s (%s)\n' "$deadline" "$test" "$deadline"
+				exit 2
+			fi
+			if grep -Fxq "// $protocol=skips" fixture.go; then
+				echo "    fixture_test.go:1: the stand-in skips in the $protocol run"
+				echo "--- SKIP: $test (0.00s)"
+				continue
+			fi
+			if grep -Fxq "// $protocol=crashes" fixture.go; then
+				printf 'panic: the stand-in crashed in a goroutine of its own\n\ngoroutine 7 [running]:\n'
 				exit 2
 			fi
 			pattern="// $protocol=pass"
@@ -276,6 +290,23 @@ check "a proxy mutant missed in h2 fails the run" 1 \
 out="$(run "" proxy-fixture-hangs)"
 check "a proxy mutant with no verdict in h2 fails the run" 1 \
 	"FAIL: proxy-fixture-hangs — a test it names did not run to a verdict: TestFixtureProxy (no verdict in the h2 run: its deadline or a kill ended it)" "$out" $?
+
+out="$(run "" proxy-fixture-skips)"
+status=$?
+check "a proxy mutant whose named test skips in h2 fails the run" 1 "FAIL: proxy-fixture-skips — " "$out" $status
+check "the line of a named test that skips in h2 says it was skipped in the h2 run" 1 \
+	"TestFixtureProxy (skipped in the h2 run" "$out" $status
+lied=0
+[[ "$out" != *"its deadline or a kill ended it"* ]] || lied=1
+check "the line of a skipped named test does not say a deadline or a kill ended it" 0 "" "$out" $lied
+
+out="$(run "" proxy-fixture-crashes)"
+status=$?
+check "a proxy mutant whose test binary crashes in h2 fails the run, with no verdict in the h2 run" 1 \
+	"TestFixtureProxy (no verdict in the h2 run" "$out" $status
+lied=0
+[[ "$out" != *"its deadline or a kill ended it"* ]] || lied=1
+check "the line of a binary that crashed does not say a deadline or a kill ended it" 0 "" "$out" $lied
 
 printf 'package proxy\n\n// http/1.1=pass\n// h2=fail\n' >"$proxy/fixture.go"
 out="$(run "" proxy-fixture-broken-baseline)"
