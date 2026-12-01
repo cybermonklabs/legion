@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -111,13 +113,15 @@ func writtenAll(t *testing.T, got []Issue) []Issue {
 	return bare
 }
 
-// An issue's repository, its default branch and GitHub's spelling of the repository are taken when
-// the daemon first records the issue, and PutIssue never changes them after (only the one-time
-// rename pass, RenameIssueRepository, writes another repository name): the store refuses a record
-// without any of them, or whose GitHub spelling names another repository, and a write that would
-// change any of them on a recorded issue, so no path that forgot them or rebuilt the record from a
-// later observation writes over what was recorded.
-func TestPutIssueRefusesAMissingOrChangedRepository(t *testing.T) {
+// An issue's repository, its default branch and GitHub's spelling of the repository are taken
+// when the daemon first records the issue: the store refuses a record without any of them, or
+// whose GitHub spelling names another repository. A later record of the issue moves none of the
+// three, whatever it carries, because PutIssue names them nowhere in its update: a path that
+// rebuilt the record from an observation prepared before a correction writes the old repository
+// over nothing. CorrectIssueRepository is the one writer that moves an issue onto another
+// repository, and the one-time rename pass writes a pair's new name beside it
+// (RenameIssueRepository).
+func TestPutIssueRefusesAMissingRepositoryAndMovesNoRecordedOne(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -155,10 +159,8 @@ func TestPutIssueRefusesAMissingOrChangedRepository(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			moved := recorded
 			tc.change(&moved)
-			err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error { return records.PutIssue(ctx, tx, moved) })
-			want := "record issue LEGION-302: it is recorded on acme/widgets@release/v7.1 (GitHub's Acme/Widgets), and a record keeps its repository and default branch: only the one-time rename pass writes another repository name on it"
-			if err == nil || err.Error() != want {
-				t.Fatalf("PutIssue = %v, want %q", err, want)
+			if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error { return records.PutIssue(ctx, tx, moved) }); err != nil {
+				t.Fatalf("PutIssue carrying %s = %v, want it recorded: no write of an issue is refused for its repository", tc.name, err)
 			}
 		})
 	}
@@ -166,7 +168,197 @@ func TestPutIssueRefusesAMissingOrChangedRepository(t *testing.T) {
 		got, err := records.Issue(ctx, tx, recorded.Key)
 		must(t, err)
 		if !reflect.DeepEqual(written(t, got), &recorded) {
-			t.Fatalf("issue after refused moves = %#v, want %#v", got, recorded)
+			t.Fatalf("issue after writes carrying another repository = %#v, want the recorded one standing: %#v", got, recorded)
+		}
+	})
+}
+
+// Dispatch owns an issue's repository, so a correction of it reaches the record:
+// one statement writes the new repository, its default branch and GitHub's spelling of it, and
+// keeps the repository the record held with the moment the daemon applied it, which is what lets
+// the worker's next task name both and what says that work saved before that moment is of the
+// repository the issue has left. The statement matches only a record on another repository, so a
+// second pass reading the same correction writes nothing, answers that it wrote nothing, and
+// leaves the first correction's two marks where they are. It refuses an incomplete repository and
+// a GitHub spelling of another repository as FillIssueRepository does, since the record's two
+// repository columns must name one repository whoever writes them.
+func TestCorrectIssueRepositoryWritesTheCorrectionAndKeepsTheRepositoryTheIssueLeft(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	at := time.Date(2026, 11, 12, 1, 21, 23, 0, time.UTC)
+	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, issueFixture("LEGION-601"))) })
+	inTx(t, st, func(tx pgx.Tx) {
+		corrected, err := records.CorrectIssueRepository(ctx, tx, "LEGION-601", "zeta/tools", "main", "Zeta/Tools", at)
+		must(t, err)
+		if !corrected {
+			t.Fatal("CorrectIssueRepository = false, want true: the record was on another repository")
+		}
+		got, err := records.Issue(ctx, tx, "LEGION-601")
+		must(t, err)
+		if got.Repo != "zeta/tools" || got.DefaultBranch != "main" || got.GitHubRepo != "Zeta/Tools" {
+			t.Fatalf("corrected issue = %s@%s (GitHub's %s), want zeta/tools@main (GitHub's Zeta/Tools)", got.Repo, got.DefaultBranch, got.GitHubRepo)
+		}
+		if c := got.RepoCorrection; c == nil || c.Before != "acme/widgets" || !c.At.Equal(at) {
+			t.Fatalf("the correction = %+v, want acme/widgets left at %v: the repository the issue left, at the moment of the correction", c, at)
+		}
+
+		again, err := records.CorrectIssueRepository(ctx, tx, "LEGION-601", "zeta/tools", "release/v9", "Zeta/Tools", at.Add(time.Hour))
+		must(t, err)
+		if again {
+			t.Fatal("a second correction onto the same repository = true, want false: there was nothing to correct")
+		}
+		unmoved, err := records.Issue(ctx, tx, "LEGION-601")
+		must(t, err)
+		if !reflect.DeepEqual(unmoved, got) {
+			t.Fatalf("issue after the repeated correction = %#v, want it unmoved: %#v", unmoved, got)
+		}
+	})
+	for _, tc := range []struct {
+		name, repo, branch, github, want string
+	}{
+		{"no repository", "", "main", "Zeta/Tools",
+			"correct the repository of LEGION-601: the repository, its default branch and GitHub's spelling of it are required"},
+		{"no default branch", "zeta/tools", "", "Zeta/Tools",
+			"correct the repository of LEGION-601: the repository, its default branch and GitHub's spelling of it are required"},
+		{"no GitHub spelling", "zeta/tools", "main", "",
+			"correct the repository of LEGION-601: the repository, its default branch and GitHub's spelling of it are required"},
+		{"a GitHub spelling of another repository", "zeta/tools", "main", "acme/gadgets",
+			"correct the repository of LEGION-601: GitHub's spelling acme/gadgets names another repository than zeta/tools"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inTx(t, st, func(tx pgx.Tx) {
+				corrected, err := records.CorrectIssueRepository(ctx, tx, "LEGION-601", tc.repo, tc.branch, tc.github, at)
+				if err == nil || err.Error() != tc.want {
+					t.Fatalf("CorrectIssueRepository = %v, want %q", err, tc.want)
+				}
+				if corrected {
+					t.Fatal("a refused correction answers true, want false: it wrote nothing")
+				}
+			})
+		})
+	}
+}
+
+// A record that holds no repository (Issue.Unfilled) is the backfill's to fill, and the
+// correction's statement writes nothing on it: it answers false, and the record stands as it was,
+// with no repository, no repository it left, no moment of a correction and nothing waiting. The
+// daemon asks for no such correction, so the statement is driven here by hand over a record
+// emptied as the migration that added the repository columns left every earlier row.
+func TestCorrectIssueRepositoryWritesNothingOnARecordWithNoRepository(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	at := time.Date(2026, 11, 12, 1, 21, 23, 0, time.UTC)
+	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, issueFixture("LEGION-605"))) })
+	inTx(t, st, func(tx pgx.Tx) {
+		if _, err := tx.Exec(ctx, "update issues set repo = '', default_branch = '', github_repo = '' where key = $1", "LEGION-605"); err != nil {
+			t.Fatal(err)
+		}
+		unfilled, err := records.Issue(ctx, tx, "LEGION-605")
+		must(t, err)
+		corrected, err := records.CorrectIssueRepository(ctx, tx, "LEGION-605", "zeta/tools", "main", "Zeta/Tools", at)
+		must(t, err)
+		if corrected {
+			t.Fatal("CorrectIssueRepository = true, want false: a record with no repository is the backfill's to fill")
+		}
+		got, err := records.Issue(ctx, tx, "LEGION-605")
+		must(t, err)
+		if got.Repo != "" || got.RepoCorrection != nil || !reflect.DeepEqual(got, unfilled) {
+			t.Fatalf("the record after the correction = %#v, want it as it was, with no repository and no correction: %#v", got, unfilled)
+		}
+	})
+}
+
+// A copy of the issue read before a correction is acted on after it — every observation the
+// daemon prepares is one — and the pass that records it must neither be refused nor undo the
+// correction. So the write goes through, everything it carries but the repository is recorded,
+// and the corrected repository stands with the marks of its correction. A refusal of this write
+// would keep a repository a person corrected in Dispatch from ever reaching a running tree.
+func TestPutIssueCarryingTheOldRepositoryLeavesTheCorrectedRepositoryStanding(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	at := time.Date(2026, 11, 12, 1, 21, 23, 0, time.UTC)
+	stale := issueFixture("LEGION-602")
+	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, stale)) })
+	inTx(t, st, func(tx pgx.Tx) {
+		corrected, err := records.CorrectIssueRepository(ctx, tx, "LEGION-602", "zeta/tools", "main", "Zeta/Tools", at)
+		must(t, err)
+		if !corrected {
+			t.Fatal("CorrectIssueRepository = false, want true")
+		}
+	})
+	stale.Title, stale.LastDispatchSeq = "Persist every workflow fact, corrected", 42
+	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, stale)) })
+	inTx(t, st, func(tx pgx.Tx) {
+		got, err := records.Issue(ctx, tx, "LEGION-602")
+		must(t, err)
+		if got.Repo != "zeta/tools" || got.DefaultBranch != "main" || got.GitHubRepo != "Zeta/Tools" {
+			t.Fatalf("issue after a stale write = %s@%s (GitHub's %s), want the corrected zeta/tools@main (GitHub's Zeta/Tools)", got.Repo, got.DefaultBranch, got.GitHubRepo)
+		}
+		if c := got.RepoCorrection; c == nil || c.Before != "acme/widgets" || !c.At.Equal(at) {
+			t.Fatalf("the correction after a stale write = %+v, want acme/widgets left at %v", c, at)
+		}
+		if got.Title != stale.Title || got.LastDispatchSeq != stale.LastDispatchSeq {
+			t.Fatalf("issue after a stale write = %q at seq %d, want the write's own %q at seq %d: only the repository is kept from it", got.Title, got.LastDispatchSeq, stale.Title, stale.LastDispatchSeq)
+		}
+	})
+}
+
+// A repository Dispatch names that the daemon has not applied is written on the record with the
+// reason it waits, so the next pass and a person reading the record see what is pending rather
+// than silence. The note writes that change and nothing else — the recorded repository is the
+// one the issue still runs on until a correction moves it — and nil clears it, which is how a
+// pass that finds the change gone says so.
+func TestNoteIssueRepositoryChangeWritesTheWaitingChangeAndClearsIt(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	waiting := RepositoryChange{Pending: "zeta/tools", Reason: "GitHub has not answered for zeta/tools yet"}
+	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, issueFixture("LEGION-603"))) })
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.NoteIssueRepositoryChange(ctx, tx, "LEGION-603", &waiting))
+		got, err := records.Issue(ctx, tx, "LEGION-603")
+		must(t, err)
+		if got.RepoChange == nil || *got.RepoChange != waiting {
+			t.Fatalf("the waiting change = %+v, want %+v", got.RepoChange, waiting)
+		}
+		if got.Repo != "acme/widgets" || got.RepoCorrection != nil {
+			t.Fatalf("the record after a note = %s, corrected %+v, want the recorded repository and no correction: a note applies nothing", got.Repo, got.RepoCorrection)
+		}
+		must(t, records.NoteIssueRepositoryChange(ctx, tx, "LEGION-603", nil))
+		cleared, err := records.Issue(ctx, tx, "LEGION-603")
+		must(t, err)
+		if cleared.RepoChange != nil {
+			t.Fatalf("the change after a clear = %+v, want none", cleared.RepoChange)
+		}
+	})
+}
+
+// The correction clears the change it applies, in the one statement that applies it: a change
+// still noted beside a record already on that repository would be read by the next pass as work
+// to do, and it would correct nothing for ever.
+func TestCorrectIssueRepositoryClearsTheWaitingRepositoryChange(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	at := time.Date(2026, 11, 12, 1, 21, 23, 0, time.UTC)
+	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, issueFixture("LEGION-604"))) })
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.NoteIssueRepositoryChange(ctx, tx, "LEGION-604", &RepositoryChange{Pending: "zeta/tools", Reason: "GitHub has not answered for zeta/tools yet"}))
+		corrected, err := records.CorrectIssueRepository(ctx, tx, "LEGION-604", "zeta/tools", "main", "Zeta/Tools", at)
+		must(t, err)
+		if !corrected {
+			t.Fatal("CorrectIssueRepository = false, want true")
+		}
+		got, err := records.Issue(ctx, tx, "LEGION-604")
+		must(t, err)
+		if got.RepoChange != nil {
+			t.Fatalf("the change after the correction = %+v, want none: the correction applied it", got.RepoChange)
+		}
+		if got.Repo != "zeta/tools" || got.RepoCorrection == nil || got.RepoCorrection.Before != "acme/widgets" {
+			t.Fatalf("the corrected record = %s, corrected %+v, want zeta/tools after acme/widgets", got.Repo, got.RepoCorrection)
 		}
 	})
 }
@@ -382,7 +574,9 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		// merge forwards that landed before the ask among them.
 		ConflictRead: &ConflictRead{Head: "b1c2d3", Base: "main", At: updatedAt.Add(2 * time.Minute)},
 		MergeForward: &MergeForward{Head: "a0b1c2", Base: "main", Phase: phase.Accepting, Why: ConflictCheckNotGreen,
-			AskedAt: updatedAt.Add(-time.Hour), Landed: "b1c2d3", ReviewAsked: true, Earlier: []LandedMergeForward{{Head: "8e7d6c", Landed: "9f8e7d"}}},
+			AskedAt: updatedAt.Add(-time.Hour), Landed: "b1c2d3", Earlier: []LandedMergeForward{{Head: "8e7d6c", Landed: "9f8e7d"}}},
+		ConflictNotice: &ConflictNoticeState{Head: "b1c2d3", Generation: 1, Phase: phase.Reviewing,
+			Owner: "legion-legion-208-reviewer", Delivered: true, SentLaunch: 4},
 		// The moment of the last read that answered is read back as it was written, so the column
 		// the daemon tells a head read a minute ago from one nothing has read for a day by is
 		// carried by the write and the read rather than lost between them.
@@ -749,44 +943,80 @@ func TestClaimSessionAnswersTheSeededSessionOrEmpty(t *testing.T) {
 	})
 }
 
-// SessionClaimsTree and SessionClaimsAnywhere together separate the three answers a claim
-// release stands on (the outbox's releaseClaim): a session the daemon records in the tree being
-// asked about, a session it records only in another tree — which owns its own issue, not this
-// one — and a session it holds no claim row for at all, which it cannot attribute.
+// SessionOfTree and SessionClaim together separate the answers a claim release stands on (the
+// outbox's releaseClaim), which a root waiting on a person reads too (workflow.Unresumable): a
+// session a claim of the asked tree names now; one a claim of that tree recorded and left behind,
+// which claim_sessions still holds for it; the same two of another tree's claim and of the project
+// controller's, which own no issue of this tree; and a name the daemon cannot attribute to any
+// claim: one claim_sessions holds for no claim (a name two claims recorded, which the boot logs),
+// one only another project's claim holds, and one nobody holds. SessionClaim names the claim with
+// the session it names now, so a caller tells a left session from a current one. SessionClaimsTree
+// reads claims.session alone, so it finds the current session of the asked tree and no left one.
 func TestSessionClaimsSeparateTheAskedTreeFromAnotherAndFromNoClaimAtAll(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
-	seed := func(tx pgx.Tx, token, tree, session string) {
+	controller := string(claim.ControllerToken("legion"))
+	// seed records a claim of project in tree (the controller's on none), naming session now, and
+	// holds each of held for it in claim_sessions, as supervise's holdRecorded does at each
+	// registration.
+	seed := func(tx pgx.Tx, project, token, tree string, role claim.Role, session string, held ...string) {
 		t.Helper()
 		_, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-			values ($1, 'LEGION', $2, $2, $3, 0, $4, '', $5, 0, 0, 0, 0)`,
-			token, tree, string(claim.RoleArchitect), session, string(supervise.StateWorking))
+			values ($1, $2, $3, $3, $4, 0, $5, '', $6, 0, 0, 0, 0)`,
+			token, project, tree, string(role), session, string(supervise.StateWorking))
 		must(t, err)
+		for _, name := range held {
+			_, err := tx.Exec(ctx, `insert into claim_sessions (project, kind, name, claim) values ($1, 'session', $2, $3)`,
+				project, name, token)
+			must(t, err)
+		}
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		seed(tx, "here", "LEGION-208", "ses-here")
-		seed(tx, "elsewhere", "LEGION-209", "ses-elsewhere")
+		seed(tx, "LEGION", "here", "LEGION-208", claim.RoleArchitect, "ses-here", "ses-here", "ses-here-left")
+		seed(tx, "LEGION", "elsewhere", "LEGION-209", claim.RoleArchitect, "ses-elsewhere", "ses-elsewhere", "ses-elsewhere-left")
+		seed(tx, "LEGION", controller, "", claim.RoleController, "ses-controller", "ses-controller", "ses-controller-left")
+		seed(tx, "OTHER", "theirs", "OTHER-5", claim.RoleArchitect, "ses-theirs", "ses-theirs")
+		_, err := tx.Exec(ctx, `insert into claim_sessions (project, kind, name, claim) values ('LEGION', 'session', 'ses-conflict', '')`)
+		must(t, err)
 	})
+	here := SessionClaim{Token: "here", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleArchitect, Session: "ses-here"}
+	elsewhere := SessionClaim{Token: "elsewhere", Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleArchitect, Session: "ses-elsewhere"}
+	controlling := SessionClaim{Token: controller, Role: claim.RoleController, Session: "ses-controller"}
 	for _, tc := range []struct {
-		name            string
-		session         string
-		inTree, claimed bool
+		name    string
+		session string
+		// inTree is SessionClaimsTree's answer, ofTree SessionOfTree's, both for LEGION-208.
+		inTree bool
+		ofTree bool
+		// claimed is the claim SessionClaim finds in project LEGION, and found whether it finds one.
+		claimed SessionClaim
+		found   bool
 	}{
-		{name: "claims the asked tree", session: "ses-here", inTree: true, claimed: true},
-		{name: "claims only another tree", session: "ses-elsewhere", claimed: true},
-		{name: "claims nothing anywhere", session: "ses-unknown"},
+		{name: "the current session of the asked tree", session: "ses-here", inTree: true, ofTree: true, claimed: here, found: true},
+		{name: "a session the asked tree left behind", session: "ses-here-left", ofTree: true, claimed: here, found: true},
+		{name: "the current session of another tree", session: "ses-elsewhere", claimed: elsewhere, found: true},
+		{name: "a session another tree left behind", session: "ses-elsewhere-left", claimed: elsewhere, found: true},
+		{name: "the project controller's session", session: "ses-controller", claimed: controlling, found: true},
+		{name: "a session the project controller left behind", session: "ses-controller-left", claimed: controlling, found: true},
+		{name: "a name held for no claim", session: "ses-conflict"},
+		{name: "a name only another project's claim holds", session: "ses-theirs"},
+		{name: "a name nobody holds", session: "ses-unknown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			inTx(t, st, func(tx pgx.Tx) {
 				inTree, err := records.SessionClaimsTree(ctx, tx, "LEGION-208", tc.session)
 				must(t, err)
-				claimed, err := records.SessionClaimsAnywhere(ctx, tx, tc.session)
+				ofTree, err := records.SessionOfTree(ctx, tx, "LEGION-208", tc.session)
 				must(t, err)
-				if inTree != tc.inTree || claimed != tc.claimed {
-					t.Fatalf("%s claims LEGION-208 = %t and anywhere = %t, want %t and %t",
-						tc.session, inTree, claimed, tc.inTree, tc.claimed)
+				claimed, found, err := records.SessionClaim(ctx, tx, "LEGION", tc.session)
+				must(t, err)
+				if inTree != tc.inTree || ofTree != tc.ofTree {
+					t.Fatalf("%s claims LEGION-208 = %t and is one of its sessions = %t, want %t and %t", tc.session, inTree, ofTree, tc.inTree, tc.ofTree)
+				}
+				if found != tc.found || (found && claimed != tc.claimed) {
+					t.Fatalf("SessionClaim(LEGION, %s) = %+v, %t, want %+v, %t", tc.session, claimed, found, tc.claimed, tc.found)
 				}
 			})
 		})
@@ -888,14 +1118,17 @@ func samePullRequest(got, want PullRequest) bool {
 		got.ConflictingHead == want.ConflictingHead &&
 		got.StateReadAt.Equal(want.StateReadAt) &&
 		reflect.DeepEqual(got.ConflictRead, want.ConflictRead) && reflect.DeepEqual(got.MergeForward, want.MergeForward) &&
+		reflect.DeepEqual(got.ConflictNotice, want.ConflictNotice) &&
 		reflect.DeepEqual(got.SettledHeads, want.SettledHeads)
 }
 
 // A production check is one record per closed issue, every field read back as written — the role
-// that works it and the wake it named among them — with its null columns (the wake times, the
-// close and the outcome) absent until written; it is keyed by its issue, so a second write of the
-// same issue replaces the first. The open lists leave a closed check out,
-// OpenProductionChecksOfTree those of other trees too, and both order by the open.
+// that works it, the wake it named, and the look id of its current look with the look and the
+// check instance that id was made for, and the generation it opened in, among them — with its null
+// columns (the wake times, the close, the outcome, the look id's and the generation) absent until
+// written; it is keyed by its issue, so a second write of the same issue replaces the first. The
+// open lists leave a closed check out, OpenProductionChecksOfTree those of other trees too, and
+// both order by the open.
 func TestStoreRoundTripsProductionChecksAndListsTheOpenOnesByTree(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -904,16 +1137,19 @@ func TestStoreRoundTripsProductionChecksAndListsTheOpenOnesByTree(t *testing.T) 
 	woke, lastWoke, wakeAt, closed := opened.Add(time.Minute), opened.Add(2*time.Hour), opened.Add(4*time.Hour), opened.Add(3*time.Hour)
 	root, child, other := issueFixture("LEGION-300"), issueFixture("LEGION-301"), issueFixture("LEGION-310")
 	child.Tree, other.Tree = root.Key, other.Key
-	// fresh carries no wake: nothing has named one and no look has gone unreported.
+	// fresh carries no wake: nothing has named one and no look has gone unreported. It opened in
+	// its issue's generation 2, and it has no look id yet.
 	fresh := ProductionCheck{
 		Issue: child.Key, Project: "LEGION", Tree: root.Key, Repo: "sjawhar/legion", Number: 1301, Role: claim.RoleImplementer,
-		OpenedAt: opened.Add(time.Hour), BoundAt: opened.Add(337 * time.Hour),
+		OpenedAt: opened.Add(time.Hour), BoundAt: opened.Add(337 * time.Hour), OpenedGeneration: 2,
 	}
+	// woken is at its second look, whose look id it holds for look 2 of this check.
 	woken := ProductionCheck{
 		Issue: root.Key, Project: "LEGION", Tree: root.Key, Repo: "sjawhar/legion", Number: 1300, MergeSHA: "d4e5f6", Role: claim.RoleTester,
 		OpenedAt: opened, BoundAt: opened.Add(336 * time.Hour), Looks: 2, LookOpen: true, LookWakeAt: &woke,
 		LastWakeKind: "check wake", LastWakeDetail: "the tester's own wake", LastWakeAt: &lastWoke,
-		WakeAt: &wakeAt, Last: true,
+		WakeAt: &wakeAt, Last: true, FailedLooks: 1,
+		LookID: "LOOKIDOFLOOKTWOOFTHECHECK", LookIDLook: 2, LookIDOpenedAt: opened, OpenedGeneration: 5,
 	}
 	done := ProductionCheck{
 		Issue: other.Key, Project: "LEGION", Tree: other.Key, Repo: "sjawhar/legion", Number: 1310, MergeSHA: "e5f6a7", Role: claim.RoleImplementer,
@@ -924,7 +1160,8 @@ func TestStoreRoundTripsProductionChecksAndListsTheOpenOnesByTree(t *testing.T) 
 		for _, issue := range []Issue{root, child, other} {
 			must(t, records.PutIssue(ctx, tx, issue))
 		}
-		must(t, records.PutProductionCheck(ctx, tx, ProductionCheck{Issue: root.Key, Project: "LEGION", Tree: root.Key, Repo: "sjawhar/legion", Number: 1300, Role: claim.RoleImplementer, OpenedAt: opened, BoundAt: opened}))
+		must(t, records.PutProductionCheck(ctx, tx, ProductionCheck{Issue: root.Key, Project: "LEGION", Tree: root.Key, Repo: "sjawhar/legion", Number: 1300, Role: claim.RoleImplementer, OpenedAt: opened, BoundAt: opened,
+			LookID: "LOOKIDOFTHEFIRSTWRITE", LookIDLook: 1, LookIDOpenedAt: opened.Add(-time.Hour), OpenedGeneration: 4}))
 		for _, check := range []ProductionCheck{fresh, woken, done} {
 			must(t, records.PutProductionCheck(ctx, tx, check))
 		}
@@ -974,7 +1211,9 @@ func sameProductionCheck(got *ProductionCheck, want ProductionCheck) bool {
 		got.Role == want.Role && got.Looks == want.Looks && got.LookOpen == want.LookOpen && sameInstant(got.LookWakeAt, want.LookWakeAt) &&
 		got.LastWakeKind == want.LastWakeKind && got.LastWakeDetail == want.LastWakeDetail && sameInstant(got.LastWakeAt, want.LastWakeAt) &&
 		sameInstant(got.WakeAt, want.WakeAt) && got.Last == want.Last &&
-		sameInstant(got.ClosedAt, want.ClosedAt) && got.Outcome == want.Outcome
+		sameInstant(got.ClosedAt, want.ClosedAt) && got.Outcome == want.Outcome && got.FailedLooks == want.FailedLooks &&
+		got.LookID == want.LookID && got.LookIDLook == want.LookIDLook && got.LookIDOpenedAt.Equal(want.LookIDOpenedAt) &&
+		got.OpenedGeneration == want.OpenedGeneration
 }
 
 // sameInstant is whether two optional times are both absent or name the same instant.
@@ -985,116 +1224,17 @@ func sameInstant(got, want *time.Time) bool {
 	return got.Equal(*want)
 }
 
-// A new generation keeps an open pull request but none of the old generation's reading of its CI:
-// the settlement it recorded is of a head nobody has judged since, with the commit statuses it
-// named, and its head run would replay the old generation's judgement. The old run's ask to merge
-// the base forward goes with it, and a first conflicting read still waiting for its second stays:
-// that is GitHub's answer about the head and the base, which the new generation does not change.
-func TestClearGenerationResetsAnOpenPullRequestsCheckSettlement(t *testing.T) {
-	ctx := context.Background()
-	st := migratedStore(t)
-	records := NewStore()
-	issue := issueFixture("LEGION-285")
-	pr := PullRequest{
-		Issue: issue.Key, Repo: "sjawhar/legion", Number: 1359, Branch: "legion/LEGION-285",
-		HeadSHA: "red-tests", HeadUpdatedAt: time.Date(2026, 9, 25, 21, 0, 0, 0, time.UTC),
-		CheckedHead: "red-tests", Failing: []string{"test"}, CheckRuns: []AttemptRun{},
-		Statuses:     []CommitStatus{{Context: "ci", State: CommitStatusFailure, CreatedAt: time.Date(2026, 9, 25, 20, 59, 0, 0, time.UTC), Head: "red-tests"}},
-		Run:          &HeadRun{Anchor: Judgement{HeadSHA: "fix"}, Steps: []RunStep{{Head: "red-tests"}}},
-		State:        PullRequestOpen,
-		ConflictRead: &ConflictRead{Head: "red-tests", Base: "main", At: time.Date(2026, 9, 25, 21, 1, 0, 0, time.UTC)},
-		MergeForward: &MergeForward{Head: "fix", Base: "main", Phase: phase.Reviewing, Why: ConflictRequiresCurrent,
-			AskedAt: time.Date(2026, 9, 25, 20, 58, 0, 0, time.UTC), Landed: "red-tests"},
-	}
-	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
-		must(t, records.PutPullRequest(ctx, tx, pr))
-		must(t, records.ClearGeneration(ctx, tx, issue.Key, time.Now().UTC()))
-	})
-	inTx(t, st, func(tx pgx.Tx) {
-		got, err := records.PullRequest(ctx, tx, issue.Key)
-		must(t, err)
-		if got == nil {
-			t.Fatal("the open pull request is gone, want it kept")
-		}
-		if got.CheckedHead != "" || len(got.Failing) != 0 || len(got.Statuses) != 0 || got.Run != nil {
-			t.Fatalf("after ClearGeneration: checkedHead=%q failing=%v statuses=%v run=%+v, want \"\", none, none and nil",
-				got.CheckedHead, got.Failing, got.Statuses, got.Run)
-		}
-		if got.MergeForward != nil {
-			t.Fatalf("after ClearGeneration: the ask to merge forward = %+v, want none: it was the old run's", *got.MergeForward)
-		}
-		if !reflect.DeepEqual(got.ConflictRead, pr.ConflictRead) {
-			t.Fatalf("after ClearGeneration: the first conflicting read = %+v, want %+v kept", got.ConflictRead, pr.ConflictRead)
-		}
-	})
-}
-
-// A new generation's phase row keeps its pass and loses its rounds. The rounds are the last
-// generation's reviews, which review_round_cap bounds within one run; the pass is what tells one
-// pass through a phase from the last in the handoff completion key, so the new run's completion at
-// a commit the old run already reported has to take a key of its own.
-func TestClearGenerationKeepsThePassAndResetsTheRounds(t *testing.T) {
-	ctx := context.Background()
-	st := migratedStore(t)
-	records := NewStore()
-	issue := issueFixture("LEGION-286")
-	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
-		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "legion-286-implementer",
-			HandoffCommit: "handoff-4", Pass: 4, Rounds: 2, Verdict: "pass"}))
-		must(t, records.ClearGeneration(ctx, tx, issue.Key, time.Now().UTC()))
-	})
-	inTx(t, st, func(tx pgx.Tx) {
-		phases, err := records.Phases(ctx, tx, issue.Key)
-		must(t, err)
-		if len(phases) != 1 || phases[0].Pass != 4 || phases[0].Rounds != 0 || phases[0].HandoffCommit != "" {
-			t.Fatalf("phases after ClearGeneration = %#v, want one row with pass 4, no rounds and no handoff", phases)
-		}
-	})
-}
-
-// A new generation clears each role's handoff of its current phase — the commit it reported and the
-// Dispatch handoff record it named — so no role of the new generation reads as having completed,
-// and keeps the record each role last named, which a completion naming it again is refused against.
-// It clears the implementer's counts of the moves back as well, and the cap value the row told
-// for, so the new generation counts and tells from its own first crossing.
-func TestClearGenerationClearsTheHandoffRecordAndKeepsTheLastNamed(t *testing.T) {
-	ctx := context.Background()
-	st := migratedStore(t)
-	records := NewStore()
-	issue := issueFixture("LEGION-286")
-	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
-		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: "tester", HandoffRecord: "test-record", HandoffVersion: 2, LastHandoff: "test-record", Verdict: "pass"}))
-		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "implementer", HandoffCommit: "head", HandoffRecord: "implement-record", HandoffVersion: 1, LastHandoff: "implement-record", Rounds: 1,
-			BackwardMoves: map[string]int{"testing-implementing": 1}, CapTold: 3}))
-		must(t, records.ClearGeneration(ctx, tx, issue.Key, time.Now().UTC()))
-	})
-	inTx(t, st, func(tx pgx.Tx) {
-		rows, err := records.Phases(ctx, tx, issue.Key)
-		must(t, err)
-		want := map[claim.Role]string{claim.RoleImplementer: "implement-record", claim.RoleTester: "test-record"}
-		if len(rows) != len(want) {
-			t.Fatalf("phases after ClearGeneration = %#v, want both rows kept", rows)
-		}
-		for _, row := range rows {
-			if row.Completed() || row.HandoffVersion != 0 || row.LastHandoff != want[row.Role] {
-				t.Fatalf("the %s row after ClearGeneration = %#v, want no commit, record or version, and %q kept as the record it last named", row.Role, row, want[row.Role])
-			}
-			if len(row.BackwardMoves) != 0 || row.CapTold != 0 {
-				t.Fatalf("the %s row after ClearGeneration counts %#v moves back and told cap %d, want no count and no cap told", row.Role, row.BackwardMoves, row.CapTold)
-			}
-		}
-	})
-}
+// forgetNothing is the forget a clear of a generation is required to be handed (KeptForget),
+// for a test whose issues keep no decision and queue no request: it has nothing to delete.
+var forgetNothing KeptForget = func(context.Context, pgx.Tx, string, KeptDecisions, []QueuedChanges) error { return nil }
 
 // The reviewer's row keeps the commit its newest recorded review read (PhaseRow.ReviewedHead),
 // which the task of a later review round names. A row the release before wrote names no such
 // column and reads back with none. A new generation clears it with the rest of the generation's
 // facts, for one issue (ClearGeneration: the rerun of a child, an adoption) and for a whole tree
 // (ClearTreeGeneration: the re-admission of a root), so the first review of a new generation is
-// told no commit.
+// told no commit. The issue keeps no decision, so the forget each clear is required to be handed
+// (KeptForget) is run over nothing.
 func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 	ctx := context.Background()
 	const reviewed = "aaa111"
@@ -1154,10 +1294,12 @@ func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 		clear func(tx pgx.Tx, issue Issue) error
 	}{
 		{name: "a new generation of the issue clears it", key: "LEGION-290", clear: func(tx pgx.Tx, issue Issue) error {
-			return NewStore().ClearGeneration(ctx, tx, issue.Key, time.Now().UTC())
+			_, err := NewStore().ClearGeneration(ctx, tx, issue, forgetNothing)
+			return err
 		}},
 		{name: "a new generation of the tree clears it", key: "LEGION-291", clear: func(tx pgx.Tx, issue Issue) error {
-			return NewStore().ClearTreeGeneration(ctx, tx, issue.Tree, time.Now().UTC())
+			_, err := NewStore().ClearTreeGeneration(ctx, tx, issue.Tree, forgetNothing)
+			return err
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1813,7 +1955,7 @@ func TestTwoDaemonsClaimingDifferentLifecycleRowsOfOneIssueAtOnceLeaseOnlyOne(t 
 		}
 		var waiting int
 		err := st.Pool().QueryRow(ctx, `select count(*) from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock'`).Scan(&waiting)
+			where datname = current_database() and `+lockwaittest.Waiting).Scan(&waiting)
 		return err == nil && waiting > 0
 	})
 	must(t, txA.Commit(ctx))
@@ -1903,7 +2045,7 @@ func TestABoardRowClaimedWhileItsIssuesLifecycleClaimIsUncommittedIsLeasedAtOnce
 		}
 		var waiting int
 		err := st.Pool().QueryRow(ctx, `select count(*) from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock'`).Scan(&waiting)
+			where datname = current_database() and `+lockwaittest.Waiting).Scan(&waiting)
 		return err == nil && waiting > 0
 	})
 	if !returned {
@@ -1932,17 +2074,16 @@ func TestABoardRowClaimedWhileItsIssuesLifecycleClaimIsUncommittedIsLeasedAtOnce
 	}
 }
 
-// A lane's lease of a catch-up and a ready's drop of the root's queued catch-ups (DropCatchUps)
+// A lane's claim of a catch-up and a ready's drop of the root's queued catch-ups (DropCatchUps)
 // meet on the row. The drop keeps a catch-up that carries kept decisions while a row of its telling
-// is under a live lease, but that check is a subquery over the outbox: Postgres rechecks a
-// concurrently updated row's new version against the where clause, never a subquery over other
-// rows, so a drop whose delete read the row before the lease committed would delete it after. The
-// lane then publishes the row from memory, its re-hold copies the text naming the decisions the
-// drop released, and the fresh catch-up the drop's transaction wrote names them too: told twice
-// (the kept-decision model's seed 262). So a claim of one of the issue's catch-ups and the drop
-// take one advisory lock, keyed by the issue: a lease a moment from committing is waited for and
-// seen, and a claim taken after the lock waits for the drop and claims nothing when its row is
-// gone.
+// holds a claim, but that check is a subquery over the outbox: Postgres rechecks a concurrently
+// updated row's new version against the where clause, never a subquery over other rows, so a drop
+// whose delete read the row before the claim committed would delete it after. The lane then
+// publishes the row from memory, its re-hold copies the text naming the decisions the drop
+// released, and the fresh catch-up the drop's transaction wrote names them too: told twice (the
+// kept-decision model's seed 262). So a claim of one of the issue's catch-ups and the drop take
+// one advisory lock, keyed by the issue: a claim a moment from committing is waited for and seen,
+// and a claim taken after the lock waits for the drop and claims nothing when its row is gone.
 func TestDroppingCatchUpsLeavesTheRowALaneIsLeasing(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -1977,7 +2118,7 @@ func TestDroppingCatchUpsLeavesTheRowALaneIsLeasing(t *testing.T) {
 	dropped := make(chan error, 1)
 	go func() {
 		dropped <- store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.DropCatchUps(ctx, tx, "LEGION-1", now)
+			_, err := records.DropCatchUps(ctx, tx, "LEGION-1")
 			return err
 		})
 	}()
@@ -1991,7 +2132,7 @@ func TestDroppingCatchUpsLeavesTheRowALaneIsLeasing(t *testing.T) {
 		}
 		var waiting int
 		err := st.Pool().QueryRow(ctx, `select count(*) from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'`).Scan(&waiting)
+			where datname = current_database() and `+lockwaittest.WaitingOn("advisory")).Scan(&waiting)
 		return err == nil && waiting > 0
 	})
 	must(t, txLane.Commit(ctx))
@@ -2067,7 +2208,7 @@ func TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting(t *testing.T) {
 	testwait.Eventually(t, "the finish to wait on the decisions the adoption locked", func() bool {
 		var waiting int
 		err := st.Pool().QueryRow(ctx, `select count(*) from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock'`).Scan(&waiting)
+			where datname = current_database() and `+lockwaittest.Waiting).Scan(&waiting)
 		return err == nil && waiting > 0
 	})
 	select {
@@ -2077,7 +2218,7 @@ func TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting(t *testing.T) {
 	}
 
 	// The adoption then drops the root's catch-ups, and both commit.
-	if _, err := records.DropCatchUps(ctx, txAdopt, "LEGION-1", now); err != nil {
+	if _, err := records.DropCatchUps(ctx, txAdopt, "LEGION-1"); err != nil {
 		t.Fatalf("drop the catch-ups of LEGION-1 while a lane finishes one: %v; want no wait on the finishing row", err)
 	}
 	must(t, txAdopt.Commit(ctx))
@@ -2099,7 +2240,7 @@ func TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting(t *testing.T) {
 
 // A re-hold queues a copy of a catch-up and moves the row's claims onto it (reholdNotice,
 // MoveKeptClaims) while a drop of the root's catch-ups runs, and a lane then claims that copy. The
-// drop's lease check reads the outbox in a subquery, which its delete does not recheck against a
+// drop's claim check reads the outbox in a subquery, which its delete does not recheck against a
 // lease committed after the statement began, so a claim of a copy made after the drop's own reads
 // would leave the copy deleted and its lane publishing it from memory, beside the fresh catch-up
 // naming the decisions the deletion released: told twice. The claim takes the drop's advisory lock,
@@ -2140,7 +2281,7 @@ func TestDroppingCatchUpsWaitsForTheClaimOfACopyAReholdQueued(t *testing.T) {
 	txDrop, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 	must(t, err)
 	defer func() { _ = txDrop.Rollback(ctx) }()
-	_, err = records.DropCatchUps(ctx, txDrop, "LEGION-1", now)
+	_, err = records.DropCatchUps(ctx, txDrop, "LEGION-1")
 	must(t, err)
 
 	// The lane's claim of the copy, which must wait for the drop and take nothing.
@@ -2164,7 +2305,7 @@ func TestDroppingCatchUpsWaitsForTheClaimOfACopyAReholdQueued(t *testing.T) {
 		}
 		var waiting int
 		err := st.Pool().QueryRow(ctx, `select count(*) from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'`).Scan(&waiting)
+			where datname = current_database() and `+lockwaittest.WaitingOn("advisory")).Scan(&waiting)
 		return err == nil && waiting > 0
 	})
 	must(t, txDrop.Commit(ctx))
@@ -2183,6 +2324,171 @@ func TestDroppingCatchUpsWaitsForTheClaimOfACopyAReholdQueued(t *testing.T) {
 	if left != 0 || claimedBy != 0 {
 		t.Fatalf("after the drop %d of the catch-up and its copy are in the outbox and %s is claimed by row %d; want both gone and the "+
 			"decision unclaimed, for the fresh catch-up to name", left, ref, claimedBy)
+	}
+}
+
+// catchUpDrop is the catch-ups of LEGION-1, the root that keeps one decision, as a drop of them
+// meets them: each row a case queues is written at claimedAt, and each claim it takes is taken
+// then, for lease.
+type catchUpDrop struct {
+	t         *testing.T
+	st        *store.Store
+	records   *Postgres
+	kept      KeptDecisions
+	claimedAt time.Time
+	lease     time.Duration
+}
+
+// catchUp queues a catch-up of LEGION-1 and answers its row: one that names the kept decision and
+// claims it when kept is true, one that names none otherwise, and, when copies is not 0, a re-held
+// copy of row copies, which claims nothing itself (moveClaims carries the original's claims onto
+// it).
+func (r *catchUpDrop) catchUp(kept bool, copies int64) int64 {
+	r.t.Helper()
+	ctx := context.Background()
+	catchUp := &CatchUp{Generation: 1, Launch: 1}
+	if kept {
+		catchUp.Decided, catchUp.Kept = r.kept.Decisions[0].Ref, &r.kept
+	}
+	notice := Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "the tree of LEGION-1", CatchUp: catchUp}
+	if copies != 0 {
+		notice.Resends, notice.ResendOf = 1, copies
+	}
+	var id int64
+	inTx(r.t, r.st, func(tx pgx.Tx) {
+		row, err := NewOutboxRow("LEGION-1", notice, r.claimedAt)
+		must(r.t, err)
+		id, err = r.records.EnqueueID(ctx, tx, row)
+		must(r.t, err)
+		if kept && copies == 0 {
+			must(r.t, r.records.ClaimKeptDecisions(ctx, tx, "LEGION-1", r.kept, id))
+		}
+	})
+	return id
+}
+
+// claim takes row id's claim as a lane does before it runs the row (ClaimRow).
+func (r *catchUpDrop) claim(id int64) OutboxRow {
+	r.t.Helper()
+	var leased OutboxRow
+	inTx(r.t, r.st, func(tx pgx.Tx) {
+		var ok bool
+		var err error
+		if leased, ok, err = r.records.ClaimRow(context.Background(), tx, id, r.claimedAt, r.lease); err != nil || !ok {
+			r.t.Fatalf("the lane's claim of the catch-up %d = %v, %v; want it leased", id, ok, err)
+		}
+	})
+	return leased
+}
+
+// retry records the claimed row's run as retried (RetryOutbox), which clears its claim.
+func (r *catchUpDrop) retry(row OutboxRow) {
+	r.t.Helper()
+	inTx(r.t, r.st, func(tx pgx.Tx) {
+		must(r.t, r.records.RetryOutbox(context.Background(), tx, row.ID, row.LeaseToken, r.claimedAt, "the listener did not answer"))
+	})
+}
+
+// moveClaims carries the claims of row from onto row to, as a re-hold does for the copy it queues.
+func (r *catchUpDrop) moveClaims(from, to int64) {
+	r.t.Helper()
+	inTx(r.t, r.st, func(tx pgx.Tx) {
+		must(r.t, r.records.MoveKeptClaims(context.Background(), tx, from, to))
+	})
+}
+
+// told marks row id's telling told, as a publish of it does (KeptToldSource, under its key).
+func (r *catchUpDrop) told(id int64) {
+	r.t.Helper()
+	inTx(r.t, r.st, func(tx pgx.Tx) {
+		_, err := r.records.MarkProcessed(context.Background(), tx, KeptToldSource, OutboxKey(id))
+		must(r.t, err)
+	})
+}
+
+// A drop of the root's queued catch-ups (DropCatchUps) keeps a catch-up that carries kept decisions
+// while any row of its telling — itself, the row it copies, or a copy of either — holds a claim,
+// whatever the clock says: a lane runs the row it claimed to its settle, past its lease or not, and
+// what that row tells is its to settle, so a drop after the lapse that deleted it would release the
+// decisions to the fresh catch-up the drop's transaction writes, which would tell them again. A
+// copy a re-hold queued and moved the claims onto (MoveKeptClaims) is kept beside its claimed
+// original. A catch-up on which no row of its telling holds a claim is dropped, and its
+// decisions released: its run was retried (RetryOutbox clears the claim), it was never claimed, or
+// it carries no kept decision. A telling already told is kept by its told mark. Every claim is
+// taken an hour before the drop, with a lease of a minute, so the drop meets each claim with its
+// lease lapsed by the clock of the daemon and of the database alike.
+func TestDroppingCatchUpsKeepsATellingWhileARowOfItHoldsAClaim(t *testing.T) {
+	at := time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)
+	ref := "dispatch://LEGION-1/ask/ask-1"
+	for _, tc := range []struct {
+		name string
+		// queue writes the case's catch-ups and claims, and answers the catch-ups the drop keeps,
+		// oldest first, and the row that still claims the decision after it (0 for none).
+		queue func(r *catchUpDrop) (keeps []int64, claimedBy int64)
+	}{
+		{name: "its own row claimed and lapsed: kept", queue: func(r *catchUpDrop) ([]int64, int64) {
+			row := r.catchUp(true, 0)
+			r.claim(row)
+			return []int64{row}, row
+		}},
+		{name: "an unclaimed copy beside its claimed and lapsed original: both kept", queue: func(r *catchUpDrop) ([]int64, int64) {
+			original := r.catchUp(true, 0)
+			r.claim(original)
+			copied := r.catchUp(true, original)
+			r.moveClaims(original, copied)
+			return []int64{original, copied}, copied
+		}},
+		{name: "its row retried: dropped", queue: func(r *catchUpDrop) ([]int64, int64) {
+			r.retry(r.claim(r.catchUp(true, 0)))
+			return nil, 0
+		}},
+		{name: "claimed and lapsed with no kept decisions: dropped", queue: func(r *catchUpDrop) ([]int64, int64) {
+			r.claim(r.catchUp(false, 0))
+			return nil, 0
+		}},
+		{name: "unclaimed, with no claim on any row of its telling: dropped", queue: func(r *catchUpDrop) ([]int64, int64) {
+			r.catchUp(true, 0)
+			return nil, 0
+		}},
+		{name: "told: kept", queue: func(r *catchUpDrop) ([]int64, int64) {
+			row := r.catchUp(true, 0)
+			r.told(row)
+			return []int64{row}, row
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			st := migratedStore(t)
+			records := NewStore()
+			r := &catchUpDrop{t: t, st: st, records: records, kept: KeptDecisions{Decisions: []DecisionMark{{Ref: ref, At: at, Issue: "LEGION-1"}}},
+				claimedAt: time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond), lease: time.Minute}
+			inTx(t, st, func(tx pgx.Tx) {
+				putRoot(t, ctx, records, tx, "LEGION-1")
+				must(t, records.AddParkedDecision(ctx, tx, ParkedDecision{Issue: "LEGION-1", Ref: ref, Decision: DecisionAskAnswered,
+					Actor: "user:alice", At: at}))
+			})
+			keeps, claimedBy := tc.queue(r)
+
+			inTx(t, st, func(tx pgx.Tx) {
+				_, err := records.DropCatchUps(ctx, tx, "LEGION-1")
+				must(t, err)
+			})
+
+			var left []int64
+			var claimed int64
+			inTx(t, st, func(tx pgx.Tx) {
+				rows, err := tx.Query(ctx, "select id from outbox where kind = 'notice' and issue = 'LEGION-1' order by id")
+				must(t, err)
+				left, err = pgx.CollectRows(rows, pgx.RowTo[int64])
+				must(t, err)
+				must(t, tx.QueryRow(ctx, "select coalesce(claimed_by, 0) from parked_decisions where issue = 'LEGION-1' and ref = $1", ref).Scan(&claimed))
+			})
+			if !slices.Equal(left, keeps) || claimed != claimedBy {
+				t.Fatalf("after a drop past the lease of each claim taken at %s, the catch-ups %v are in the outbox and %s is "+
+					"claimed by row %d; want %v kept and the decision claimed by row %d",
+					r.claimedAt.Format(time.RFC3339Nano), left, ref, claimed, keeps, claimedBy)
+			}
+		})
 	}
 }
 
@@ -2427,19 +2733,22 @@ func TestRecordMigrationCreatesTheRequiredColumns(t *testing.T) {
 	want := map[string][]string{
 		"issues": {"key", "tree", "project", "title", "parent", "phase", "generation", "status", "rank", "handed_over", "taken_back",
 			"linger_until", "held_from", "last_dispatch_seq", "ready_pending_version", "ready_pending_step", "hold_reason", "dispatch_status", "repo",
-			"default_branch", "github_repo", "awaiting_ask", "awaiting_gate_version", "awaiting_artifact", "awaiting_answered_at", "awaiting_answered_by",
-			"awaiting_answered_detail", "awaiting_since_seq", "awaiting_since", "handout_seq", "declared_seq", "declared_at", "caught_up_seq",
+			"default_branch", "github_repo", "repo_before", "repo_corrected_at", "repo_change_pending", "repo_change_reason",
+			"awaiting_ask", "awaiting_gate_version", "awaiting_artifact", "awaiting_answered_at", "awaiting_answered_by",
+			"awaiting_answered_detail", "awaiting_answered_version", "awaiting_answered_document_at", "awaiting_answered_artifact",
+			"awaiting_answered_step", "awaiting_since_seq", "awaiting_since",
+			"handout_seq", "declared_seq", "declared_at", "caught_up_seq",
 			"ancestry", "handed_over_from", "told_parent", "memory_group", "memory_draw_mode", "memory_drawn_at", "memory_carried",
 			"moved_at", "tree_stalled_told_at", "released_for_wait_at", "view_of",
 			"children_wait_start", "children_wait_task", "children_wait_reason", "children_wait_since", "children_wait_children", "children_waited_at",
-			"members_owed", "priority", "resolved_known", "resolved_priority", "priority_from"},
-		"phases":            {"issue", "role", "claim", "handoff_commit", "pass", "rounds", "conflict_rounds", "backward_moves", "cap_told", "verdict", "summary", "last_handoff", "decision", "completed_at", "merge_note", "entry", "entry_task", "entry_verbatim", "entry_raised_at", "entry_moved_back", "entry_from", "entry_given_task", "entry_given_entry", "entry_given_generation", "handoff_record", "handoff_version", "reviewed_head", "step_task", "step_place"},
-		"pull_requests":     {"issue", "repo", "number", "branch", "base", "base_moved", "head_sha", "head_updated_at", "failing", "cancelled", "fix_attempts", "blocked_attempts", "check_runs", "generation", "snapshot", "statuses", "pushes", "head_moves", "head_counted", "head_run", "planned_red", "review_seen", "review_seen_at", "state", "checked_head", "required", "required_workflows", "required_workflows_head", "mergeability", "merge_state", "reviews_requested", "head_checks", "null_mergeable_reads", "null_mergeable_since", "evidence_read_at", "state_read_at", "conflicting_head", "merge_sha", "conflict_read", "merge_forward"},
+			"members_owed", "priority", "resolved_known", "resolved_priority", "priority_from", "claim_left"},
+		"phases":            {"issue", "role", "claim", "handoff_commit", "pass", "rounds", "conflict_rounds", "backward_moves", "cap_told", "verdict", "summary", "last_handoff", "decision", "completed_at", "merge_note", "entry", "entry_task", "entry_awaiting", "entry_raised_at", "entry_moved_back", "entry_from", "entry_given_task", "entry_given_entry", "entry_given_generation", "handoff_record", "handoff_version", "reviewed_head", "step_task", "step_place"},
+		"pull_requests":     {"issue", "repo", "number", "branch", "base", "base_moved", "head_sha", "head_updated_at", "failing", "cancelled", "fix_attempts", "blocked_attempts", "check_runs", "generation", "snapshot", "statuses", "pushes", "head_moves", "head_counted", "head_run", "planned_red", "review_seen", "review_seen_at", "state", "checked_head", "required", "required_workflows", "required_workflows_head", "mergeability", "merge_state", "reviews_requested", "head_checks", "null_mergeable_reads", "null_mergeable_since", "evidence_read_at", "state_read_at", "conflicting_head", "merge_sha", "conflict_read", "merge_forward", "conflict_notice"},
 		"issue_plans":       {"issue", "generation", "version", "source", "artifact_id", "given_by", "given_at", "earlier_givers"},
-		"plan_tasks":        {"issue", "generation", "task", "plan_version", "block_text", "needs", "part_of", "owner_role", "merges", "steps_by_default", "state", "stopped_reason", "running_kind", "position", "pass", "rounds", "conflict_rounds", "backward_moves", "cap_told"},
+		"plan_tasks":        {"issue", "generation", "task", "plan_version", "block_text", "needs", "part_of", "parent_ref", "owner_role", "merges", "steps_by_default", "state", "stopped_reason", "running_kind", "position", "pass", "rounds", "conflict_rounds", "backward_moves", "cap_told"},
 		"plan_steps":        {"issue", "generation", "task", "position", "role", "type", "agent_key"},
-		"production_checks": {"issue", "project", "tree", "repo", "pr_number", "merge_sha", "opened_at", "bound_at", "role", "looks", "look_open", "look_wake_at", "last_wake_kind", "last_wake_detail", "last_wake_at", "wake_at", "last", "closed_at", "outcome", "failed_looks"},
-		"design_gates":      {"issue", "step", "artifact_id", "latest_version", "approved_version", "approved_seq", "approved_at", "told_changes_version", "told_changes_reason", "told_changes_seq", "told_changes_at", "ever_opened", "basis_issue", "basis_artifact_id", "basis_version", "basis_approved_seq", "basis_approved_at", "basis_approver", "basis_serves", "basis_reason", "basis_session", "basis_registered_at", "basis_pending_ask", "kept_person_version", "kept_person_seq", "kept_person_at", "rests_on", "basis_moves"},
+		"production_checks": {"issue", "project", "tree", "repo", "pr_number", "merge_sha", "opened_at", "bound_at", "role", "looks", "look_open", "look_wake_at", "last_wake_kind", "last_wake_detail", "last_wake_at", "wake_at", "last", "closed_at", "outcome", "failed_looks", "look_id", "look_id_look", "look_id_opened_at", "opened_generation"},
+		"design_gates":      {"issue", "step", "artifact_id", "latest_version", "approved_version", "approved_seq", "approved_at", "told_changes_version", "told_changes_reason", "told_changes_seq", "told_changes_at", "ever_opened", "basis_issue", "basis_artifact_id", "basis_version", "basis_approved_seq", "basis_approved_at", "basis_approver", "basis_serves", "basis_reason", "basis_session", "basis_registered_at", "basis_pending_ask", "kept_person_version", "kept_person_seq", "kept_person_at", "rests_on", "basis_moves", "latest_digest_version", "approval_current", "latest_digest", "latest_digest_seq", "latest_digest_at", "approved_digest", "digest_owed", "told_open", "basis_root_version", "carried"},
 		"root_asks":         {"issue", "ask", "kind", "artifact", "open", "seq", "waiting_on", "waiting_on_seq", "closed_by", "closed_seq", "by_tree", "person_seq", "person_answer_seq", "declined", "declined_note", "declined_words"},
 		"dispatch_issues": {"key", "project", "status", "blockers", "dispatch_seq", "parent", "labels", "rank",
 			"status_seq", "parent_seq", "blockers_seq", "labels_seq", "rank_seq", "applied_seq"},
@@ -2772,9 +3081,11 @@ func TestRoleClaimsReadsTheClaimsAloneOfTheTokensItIsGiven(t *testing.T) {
 
 // A root keeps one relayed decision per Dispatch reference, the newest by its time: a later one
 // replaces it (an approval after a changes request of the same spec), an older one arriving late
-// does not. A read names them all, newest first and ties by reference, and leaves them; the forget
-// of what a delivered start named deletes exactly those, so a decision kept on a named reference
-// since stays for the next start to name.
+// does not. A read names them all, newest first and ties by reference, each with Dispatch's mark
+// of it, the document reviewed and its version, and leaves them; the forget of what a delivered
+// start named deletes exactly those, so a decision kept on a named reference since stays for the
+// next start to name, with the document and the version it was kept with, none where it was kept
+// with none.
 func TestAParkedDecisionKeepsTheNewestPerRefAndIsForgottenOnlyWhereItWasNamed(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -2787,7 +3098,8 @@ func TestAParkedDecisionKeepsTheNewestPerRefAndIsForgottenOnlyWhereItWasNamed(t 
 	for _, decision := range []ParkedDecision{
 		{Issue: "LEGION-210", Ref: ask, Decision: DecisionAskAnswered, Actor: "user:alice", At: t0},
 		{Issue: "LEGION-210", Ref: spec, Decision: DecisionDesignChangesRequested, Actor: "user:alice", At: t0},
-		{Issue: "LEGION-210", Ref: spec, Decision: DecisionDesignApproved, Actor: "user:alice", At: t0.Add(2 * time.Second)},
+		{Issue: "LEGION-210", Ref: spec, Decision: DecisionDesignApproved, Actor: "user:alice", At: t0.Add(2 * time.Second), Seq: 12,
+			Artifact: "artifact-210", Version: 3},
 		{Issue: "LEGION-210", Ref: ask, Decision: DecisionAskResolved, Actor: "user:bob", At: t0.Add(time.Second)},
 		{Issue: "LEGION-210", Ref: ask, Decision: DecisionAskAnswered, Actor: "user:carol", At: t0.Add(-time.Second)},
 	} {
@@ -2802,7 +3114,8 @@ func TestAParkedDecisionKeepsTheNewestPerRefAndIsForgottenOnlyWhereItWasNamed(t 
 		must(t, err)
 	})
 	want := []ParkedDecision{
-		{Issue: "LEGION-210", Ref: spec, Decision: DecisionDesignApproved, Actor: "user:alice", At: t0.Add(2 * time.Second)},
+		{Issue: "LEGION-210", Ref: spec, Decision: DecisionDesignApproved, Actor: "user:alice", At: t0.Add(2 * time.Second), Seq: 12,
+			Artifact: "artifact-210", Version: 3},
 		{Issue: "LEGION-210", Ref: ask, Decision: DecisionAskResolved, Actor: "user:bob", At: t0.Add(time.Second)},
 	}
 	if len(named) != len(want) {
@@ -2810,7 +3123,10 @@ func TestAParkedDecisionKeepsTheNewestPerRefAndIsForgottenOnlyWhereItWasNamed(t 
 	}
 	for i := range want {
 		got := named[i]
-		if got.Issue != want[i].Issue || got.Ref != want[i].Ref || got.Decision != want[i].Decision || got.Actor != want[i].Actor || !got.At.Equal(want[i].At) {
+		if got.Issue != want[i].Issue || got.Ref != want[i].Ref ||
+			got.Decision != want[i].Decision || got.Actor != want[i].Actor ||
+			!got.At.Equal(want[i].At) || got.Seq != want[i].Seq || got.Artifact != want[i].Artifact ||
+			got.Version != want[i].Version {
 			t.Fatalf("read[%d] = %#v, want %#v: each ref keeps its newest decision", i, got, want[i])
 		}
 	}
@@ -2831,8 +3147,10 @@ func TestAParkedDecisionKeepsTheNewestPerRefAndIsForgottenOnlyWhereItWasNamed(t 
 	inTx(t, st, func(tx pgx.Tx) {
 		left, err := records.ParkedDecisions(ctx, tx, "LEGION-210")
 		must(t, err)
-		if len(left) != 1 || left[0].Ref != spec || left[0].Decision != DecisionDesignChangesRequested || left[0].Actor != "user:carol" {
-			t.Fatalf("after the forget %#v, want only the decision kept since it was named", left)
+		if len(left) != 1 || left[0].Ref != spec || left[0].Decision != DecisionDesignChangesRequested || left[0].Actor != "user:carol" ||
+			left[0].Artifact != "" || left[0].Version != 0 {
+			t.Fatalf("after the forget %#v, want only the decision kept since it was named, with no document and no version, "+
+				"as it was kept", left)
 		}
 	})
 }

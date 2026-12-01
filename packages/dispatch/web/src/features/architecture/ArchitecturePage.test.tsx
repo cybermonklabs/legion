@@ -49,6 +49,8 @@ function issue(overrides: Partial<ArchitectureTreeIssue> & { key: string }): Arc
     external_links: [],
     parent: null,
     priority: null,
+    priority_from: null,
+    resolved_priority: null,
     status: "todo",
     title: `Title of ${overrides.key}`,
     updated_at: "2026-09-17T00:00:00Z",
@@ -210,6 +212,19 @@ test("the header reads the source and scope, and root rows carry bars, counts, a
     expect(legion.classList.contains("border-dashed")).toBe(false);
   } finally {
     pane.restore();
+  }
+});
+
+test("?view=toString opens the default view, as an unknown view does", async () => {
+  for (const search of ["?view=nonsense", "?view=toString"]) {
+    const pane = renderPane(fixture(), search);
+    try {
+      await screen.findByTestId("architecture-scope");
+      expect(screen.queryByText("Pointing at retired components"), search).not.toBeInTheDocument();
+      expect(screen.getByRole("list", { name: "Components" })).toBeInTheDocument();
+    } finally {
+      pane.restore();
+    }
   }
 });
 

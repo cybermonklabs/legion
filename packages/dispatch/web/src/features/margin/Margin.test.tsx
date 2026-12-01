@@ -10,12 +10,14 @@ import { RegisterRouteDocument } from "../../__tests__/draft-matrix-fixture";
 import { realClock } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
 import type { Ask, AskRead, Comment, IssueAskRow, IssueDetails } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
 import { SendMovedError } from "../conversation/send-request";
 import type { RetypeOutcome } from "../doc/editor";
+import { issueAsk } from "../inbox/inbox-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, buildProjectPath } from "../refs/routes";
 import { SendStoppedError } from "../writes/keyed-write";
@@ -583,10 +585,11 @@ test("Margin puts an unanchored open ask under Needs you and sends its answer", 
     const needsYou = await marginAskCard(unanchoredAsk.id, "needs-you");
     expect(await within(needsYou).findByText(unanchoredAsk.question)).toBeTruthy();
     expect(within(needsYou).getAllByRole("time")).toHaveLength(1);
-    expect(within(needsYou).queryByLabelText("Your answer")).not.toBeInTheDocument();
+    // The answer box stands in place: no disclosure folds it.
+    expect(within(needsYou).getByLabelText("Your answer")).toBeInTheDocument();
     expect(
-      within(needsYou).getByText("Add a note or answer in your own words", { exact: true })
-    ).toBeTruthy();
+      within(needsYou).queryByText("Add a note or answer in your own words", { exact: true })
+    ).not.toBeInTheDocument();
     const shipOption = await within(needsYou).findByRole("radio", { name: "Ship" });
     await user.click(shipOption);
     expect((shipOption as HTMLInputElement).checked).toBe(true);
@@ -601,6 +604,78 @@ test("Margin puts an unanchored open ask under Needs you and sends its answer", 
         keyedAttempt
       )
     );
+  } finally {
+    view.unmount();
+    answerAsk.mockRestore();
+    getAsk.mockRestore();
+    getIssue.mockRestore();
+    getInbox.mockRestore();
+    listIssueAsks.mockRestore();
+  }
+});
+
+// Dispatch refuses a person's Approve when the document breaks the form of The Spec. The card in
+// the issue page's Needs you shows that refusal, picks Request changes with the reason Dispatch
+// wrote for the author, and gives the focus back to Answer, so one more press sends the findings.
+// The answer takes the ask's row out of the Inbox read while it is out, and the refusal puts the
+// row back, which draws the card again: the refusal, the pick and the focus survive that redraw.
+test("Margin's Needs you card keeps Dispatch's form refusal of Approve through its redraw, with Request changes picked and the reason filled", async () => {
+  const user = userEvent.setup();
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      mutations: { retry: false },
+      queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
+    },
+  });
+  const approval = issueAsk({
+    ...unanchoredAsk,
+    id: "ask-approval",
+    kind: "approval",
+    options: [{ label: "Approve" }, { label: "Request changes" }],
+    question: "Approve spec.md (version 12)?",
+  });
+  queryClient.setQueryData(["issue", issue.key], issue);
+  queryClient.setQueryData(["inbox"], [approval]);
+  queryClient.setQueryData(["asks", issue.key], []);
+  queryClient.setQueryData(["user-state"], {});
+  queryClient.setQueryData(["comments", issue.key], []);
+  const getAsk = answerAskThreads(approval);
+  const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
+  // The refusal reads the Inbox again, and the request is still open in it.
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([approval]);
+  const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
+  const answerAsk = spyOn(api, "answerAsk").mockRejectedValue(specFormRefusal());
+  const view = render(
+    <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
+      <QueryClientProvider client={queryClient}>
+        <MarginProvider>
+          <Margin />
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+
+  try {
+    const before = await marginAskCard(approval.id, "needs-you");
+    await user.click(await within(before).findByRole("radio", { name: "Approve" }));
+    await user.click(within(before).getByRole("button", { name: "Answer" }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+
+    const card = await marginAskCard(approval.id, "needs-you");
+    const alert = await within(card).findByRole("alert");
+    expect(alert.textContent).toBe(
+      specFormRefusalBody.error.replace(
+        "To send these findings to the author, choose Request changes.",
+        "To send these findings to the author, choose Answer."
+      )
+    );
+    expect(
+      (within(card).getByRole("radio", { name: "Request changes" }) as HTMLInputElement).checked
+    ).toBe(true);
+    expect((within(card).getByLabelText("Reason (required)") as HTMLTextAreaElement).value).toBe(
+      specFormRefusalBody.changes_reason
+    );
+    await waitFor(() => expect(within(card).getByRole("button", { name: "Answer" })).toHaveFocus());
   } finally {
     view.unmount();
     answerAsk.mockRestore();
@@ -2073,7 +2148,7 @@ test("a suggestion compose that offers a draft when its issue closes stays with 
   }
 });
 
-test("Margin links an orphaned ask to its original document version", async () => {
+async function orphanedAskHref(id: string): Promise<string> {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
@@ -2087,6 +2162,7 @@ test("Margin links an orphaned ask to its original document version", async () =
       quote: "Review",
       version: 1,
     },
+    id,
   };
   queryClient.setQueryData(["issue", issue.key], issue);
   queryClient.setQueryData(["inbox"], [orphanedAsk]);
@@ -2105,12 +2181,26 @@ test("Margin links an orphaned ask to its original document version", async () =
   );
 
   try {
-    const link = await screen.findByRole("link", { name: "View original text" });
-    expect(link).toHaveAttribute("href", "/issues/CORE-1/artifacts/spec?v=1&ask=ask-1");
+    const link = await screen.findByRole<HTMLAnchorElement>("link", { name: "View original text" });
+    return link.href;
   } finally {
     view.unmount();
     getAsk.mockRestore();
   }
+}
+
+test("Margin links an orphaned ask to its original document version", async () => {
+  const url = new URL(await orphanedAskHref("ask-1"));
+  expect(`${url.pathname}${url.search}${url.hash}`).toBe(
+    "/issues/CORE-1/artifacts/spec?v=1&ask=ask-1"
+  );
+});
+
+test("View original keeps an ask id that holds an ampersand or a number sign whole", async () => {
+  const id = "a&b#c?d e";
+  const { searchParams } = new URL(await orphanedAskHref(id));
+  expect(searchParams.get("v")).toBe("1");
+  expect(searchParams.get("ask")).toBe(id);
 });
 
 test("the desktop margin takes no width on a route that has no margin", async () => {

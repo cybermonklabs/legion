@@ -3,8 +3,7 @@ import { ROLE_TOPIC_PREFIX } from "./subject";
 /** A Legion issue key: a Dispatch key (`^[A-Z][A-Z0-9]*-[0-9]+$`, e.g. `LEGION-7`). Owner/repo
  * comes from `DaemonConfig`, never from this key — GitHub issues are never part of Legion's
  * lifecycle (see the T20 design). Not a template-literal union so it stays ergonomic as a plain
- * string through roles/state; every value at runtime matches `ISSUE_KEY_PATTERN`
- * (`legion-state.ts`). */
+ * string through roles/state; every value at runtime matches `DISPATCH_KEY_PATTERN` (below). */
 export type IssueKey = string;
 
 export const LEGION_ROLES = [
@@ -17,6 +16,9 @@ export const LEGION_ROLES = [
 ] as const;
 
 export type LegionRole = (typeof LEGION_ROLES)[number];
+
+/** A phase worker's claim role. This is a string; `isStepRole` checks the grammar at runtime. */
+export type LegionStepRole = string;
 
 /** The design-gate steps a Legion deployment can gate, each naming one document of a root issue
  * a person must approve before the tree's work runs: `decisions` names the issue's decisions
@@ -46,47 +48,30 @@ export const LEGION_PLAN_REASON_MAX = 2000;
 export interface ParsedRoleToken {
   project: string;
   issue: IssueKey;
-  role: LegionRole;
+  role: LegionStepRole;
 }
 
 const ENVOY_ROLE_TOKEN = /^[a-z0-9][a-z0-9_-]*$/;
 const PROJECT_TOKEN = /^[a-z0-9]+$/;
 /** A Dispatch issue key: uppercase project, then a numeric suffix — `IssueKey`'s sole shape. */
 export const DISPATCH_KEY_PATTERN = /^([A-Z][A-Z0-9]*)-([0-9]+)$/;
-const DISPATCH_ROLE_PART =
-  /^([a-z0-9]+)-([0-9]+)-(architect|planner|implementer|tester|reviewer|merger)$/;
+/** The issue part of a role token, `<issue project>-<number>`, and its role after it. Neither part
+ * of the issue holds a `-`, so the role is everything after the second one, and may hold a `-` of
+ * its own (`code-checker`); the Go daemon's `claim.Token.Cut` reads it by the same fields. */
+const DISPATCH_ROLE_PART = /^([a-z0-9]+)-([0-9]+)-(.+)$/;
+/** The role grammar of Dispatch's step record, which each of Legion's six matches; the Go daemon's
+ * `claim.IsRole` reads the same. */
+const STEP_ROLE = /^[a-z][a-z0-9-]{0,31}$/;
 
 export function isLegionRole(role: string): role is LegionRole {
   return LEGION_ROLES.some((candidate) => candidate === role);
 }
 
-/**
- * The role that works a phase, the TypeScript mirror of the daemon's own table
- * (`packages/daemon/internal/phase/phase.go`, `RoleFor`). A phase no role works —
- * `awaiting_person`, `awaiting_children`, `done`, `held`, `unrecorded` — has none, and so has any
- * value that is not a phase; `admitted` and `accepting` are the architect's, and `retro` is the
- * implementer's second turn on the issue it developed. The one reader here, the phase reminder,
- * runs for a phase worker alone, so the architect's two phases never remind anyone.
- */
-export function roleForPhase(phase: string): LegionRole | undefined {
-  switch (phase) {
-    case "planning":
-      return "planner";
-    case "implementing":
-    case "retro":
-      return "implementer";
-    case "testing":
-      return "tester";
-    case "reviewing":
-      return "reviewer";
-    case "admitted":
-    case "accepting":
-      return "architect";
-    case "merging":
-      return "merger";
-    default:
-      return undefined;
-  }
+/** Whether a claim of an issue can be on `role`: each of Legion's six, and each role a deployment
+ * defines, a name of `^[a-z][a-z0-9-]{0,31}$`. The controller is none: its claim holds no issue.
+ * The one definition of a role of the step grammar; the Go daemon's `claim.IsRole` is its twin. */
+export function isStepRole(role: string): boolean {
+  return role !== "controller" && STEP_ROLE.test(role);
 }
 
 export function isLegionProjectToken(project: string): boolean {
@@ -112,11 +97,15 @@ export function assertLegionProjectToken(project: string): void {
   }
 }
 
-export function roleToken(project: string, issue: IssueKey, role: LegionRole): string {
+/** The token of the claim on `role` of `issue`, byte for byte the Go daemon's `claim.NewToken`; a
+ * role outside the step grammar (`isStepRole`), the controller's among them, is refused as Go
+ * refuses it. */
+export function roleToken(project: string, issue: IssueKey, role: LegionStepRole): string {
   assertLegionProjectToken(project);
 
   const dispatchMatch = DISPATCH_KEY_PATTERN.exec(issue);
   if (!dispatchMatch) throw new Error(`Invalid IssueKey: ${issue}`);
+  if (!isStepRole(role)) throw new Error(`Invalid Legion role: ${role}`);
   const [, dispatchProject, number] = dispatchMatch;
   return `legion-${project}-${dispatchProject?.toLowerCase()}-${number}-${role}`;
 }
@@ -140,7 +129,8 @@ export function roleTopic(token: string): string {
 }
 
 /** A Dispatch issue key encodes as `<project>-<number>-<role>`; its project component is already
- * `[A-Z][A-Z0-9]*`, so lowercasing it needs no further escaping. */
+ * `[A-Z][A-Z0-9]*`, so lowercasing it needs no further escaping. The role is read by its fields
+ * (`DISPATCH_ROLE_PART`), and a role outside the step grammar parses as no claim's. */
 export function parseRoleToken(
   project: string,
   token: string
@@ -156,7 +146,7 @@ export function parseRoleToken(
   const dispatchMatch = DISPATCH_ROLE_PART.exec(rest);
   if (!dispatchMatch) return undefined;
   const [, dispatchProject, numberPart, role] = dispatchMatch;
-  if (!dispatchProject || !numberPart || !role || !isLegionRole(role)) return undefined;
+  if (!dispatchProject || !numberPart || !role || !isStepRole(role)) return undefined;
   return {
     project,
     issue: `${dispatchProject.toUpperCase()}-${numberPart}`,

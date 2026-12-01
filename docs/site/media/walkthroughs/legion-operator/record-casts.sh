@@ -284,7 +284,7 @@ stop_recording() {
   cp "$work/$name.cast" "$here/$name.cast"
   note "wrote $here/$name.cast ($(wc -l <"$here/$name.cast") lines)"
 }
-new_shell() { # new_shell SESSION: a clean interactive shell in the operator's directory
+new_shell() {
   cast_tmux new-session -d -s "$1" -x 100 -y 28 -c "$operator" \
     "${shell_env[*]} PS1='\$ ' bash --noprofile --norc"
   cast_tmux set -g status off

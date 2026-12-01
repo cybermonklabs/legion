@@ -1,13 +1,19 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useMemo } from "react";
-import { useSearchParams } from "react-router-dom";
+import { type ReactNode, useEffect, useMemo, useRef } from "react";
 import { prioritiesQuery } from "../../api/queries";
 import { EmptyState } from "../../components/EmptyState";
+import { focusLost, landWhole } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
 import { Tabs, tabButtonId } from "../../components/Tabs";
 import { useIsHuman } from "../../hooks/useIsHuman";
-import { useSearchParamsUpdate } from "../../lib/url-array-params";
+import {
+  addressWithParam,
+  useAddressNavigate,
+  useAddressParams,
+  useAddressUpdate,
+  usePageAddress,
+} from "../../lib/page-address";
 import { textPrimaryOnCanvas } from "../../theme/classes";
 import { IssuesTable } from "../project/IssuesTable";
 import type { IssueListing } from "../project/issues-table-data";
@@ -157,8 +163,10 @@ const isTab = (value: string): value is PrioritiesTab => Object.hasOwn(TAB_LABEL
  */
 export function PrioritiesPage(): ReactNode {
   const priorities = useQuery(prioritiesQuery());
-  const [params] = useSearchParams();
-  const update = useSearchParamsUpdate();
+  const params = useAddressParams();
+  const update = useAddressUpdate();
+  const address = usePageAddress();
+  const navigate = useAddressNavigate();
   const asked = params.get(TAB_PARAM);
   const tab: PrioritiesTab = asked !== null && isTab(asked) ? asked : "order";
   // An address naming a tab the page does not have, such as an older name of one, opens on the
@@ -167,13 +175,17 @@ export function PrioritiesPage(): ReactNode {
   // as it was.
   const unknownTab = asked !== null && asked !== tab;
   useEffect(() => {
-    if (unknownTab) update((changed) => changed.delete(TAB_PARAM));
+    if (unknownTab)
+      update((changed) => {
+        changed.delete(TAB_PARAM);
+        return changed;
+      });
   }, [unknownTab, update]);
-  // The keys every table of the application is walked with (`j`, `k`, `x`, `o`, Enter), which
-  // each table registers in the `project` scope. The registry holds one table's per page
-  // (`features/project/issues-table-keys.ts`), and each tab draws exactly one table, so the keys
-  // are that table's: the priorities, or a fault list. The work under a priority is on its own
-  // page, which turns the scope on for that table alone.
+  // The keys this page's tables are walked with (`j`, `k`, `o`, Enter, and `x` in a table that
+  // selects rows), which each of them registers in the `project` scope. The registry holds one
+  // table's per page (`components/table-keys.ts`), and each tab draws exactly one table, so the
+  // keys are that table's: the priorities, or a fault list. The work under a priority is on its
+  // own page, which turns the scope on for that table alone.
   useKeymapScope("project");
   // Each priority's title by its id, which the backlog-or-icebox list's Advances column names a
   // priority by, with its place in the order: the map holds them in the order the read answers
@@ -187,6 +199,58 @@ export function PrioritiesPage(): ReactNode {
   );
   // Whether this reader may write the first priority, which the empty tab then offers.
   const canWrite = useIsHuman();
+  // The landings the reader's own Adds of the first priority from the empty state still owe, one
+  // share for each press (`owedLandings`). Add priority lands the focus on that state's New
+  // priority (`NewPriority`), and the read that brings the priority takes the state away with
+  // that button as the table takes its place.
+  // Each press takes its own share back once its write ends without landing, as that press's own
+  // promise says (`NewPriority`'s `onAdd`): Dispatch refused it, or it ended with no verdict (the
+  // reader's Stop trying, a spent key, or a refusal after an unanswered attempt), which owes no
+  // landing either, though Dispatch may still land it. That promise settles for every press, the
+  // newest or not, so a refusal of a later press leaves the share an earlier press still owes.
+  // The read that brings a priority ends every share as it takes the empty state away, and lands
+  // the New priority the table's control row draws, the one in the order panel then, with no
+  // scroll of the engine's own (`landWhole`), only where a share was owed, the empty state's New
+  // priority or its form held the focus as the state went (`NewPriority`'s `onGone`,
+  // `emptyHeldFocus`), and the focus still stands where that going left it: on the body, or on
+  // the button that has left the page (`focusLost`). So a click on a blank spot, or a Tab off the
+  // page, which put the focus on the body before the state goes, a Tab or a Shift+Tab to another
+  // control, which leave it there, and a click or a key that moves it between the commit that
+  // takes the state away and this effect, are followed by no landing; a click or a Tab that keeps
+  // the focus on the empty state's New priority or in its form is followed by the landing still.
+  // Any other going of the empty state ends every share (`onGone`): a tab of the page chosen, Back
+  // or Forward between its tabs, the read's error screen drawn in the page's place, whose Retry
+  // then reads the priority with no share owed, and a reload or Back off the page, which takes
+  // the page away with its plan, so the page drawn again owes none. In development React's
+  // StrictMode runs the empty state's cleanup once more as the state is first drawn (`main.tsx`),
+  // before any press, so that going ends no share.
+  // Each end of every share, by that read or by any other going, is counted (`landingDrops`), so a
+  // press whose write ends without landing after its share was ended takes nothing back: taken
+  // back again, the count went below zero, so the next first Add owed no landing, or another
+  // person's first priority was landed. With no share owed, a read of a priority no Add of this
+  // reader's brought - another person's, one written in another browser tab, a live update -
+  // moves nothing. The plan is the page's own, the one place that draws both the empty state and
+  // the table, as the Board keeps one across a card's remount (`IssueBoard`'s `focusAfterMove`).
+  const owedLandings = useRef(0);
+  const landingDrops = useRef(0);
+  const emptyHeldFocus = useRef(false);
+  const orderPanel = useRef<HTMLDivElement>(null);
+  const written = (priorities.data?.priorities?.length ?? 0) > 0;
+  // `written` as the page last rendered, which the empty state's going reads to tell the read
+  // that brings a priority from every other going: set as the page renders, as `NewPriority`
+  // keeps its newest `onGone`, since React runs the cleanup of a removed child before any effect
+  // of the commit, so the going reads the render React commits.
+  const writtenNow = useRef(written);
+  writtenNow.current = written;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `written` is the trigger, not a read; a change to false finds no share owed, since the change to true ended them all and the table's New priority adds none
+  useEffect(() => {
+    if (owedLandings.current === 0) return;
+    owedLandings.current = 0;
+    landingDrops.current += 1;
+    if (!emptyHeldFocus.current || !focusLost()) return;
+    const opener = orderPanel.current?.querySelector<HTMLElement>("[data-new-priority]") ?? null;
+    if (opener !== null) landWhole(opener);
+  }, [written]);
   if (priorities.isPending) return <LoadingSkeleton label="Loading priorities" />;
   if (priorities.isError)
     return (
@@ -207,6 +271,7 @@ export function PrioritiesPage(): ReactNode {
       className="mt-3"
       hidden={tab !== id}
       id={`${TABS_ID}-${id}-panel`}
+      ref={id === "order" ? orderPanel : undefined}
       role="tabpanel"
     >
       {tab === id ? content : null}
@@ -233,7 +298,7 @@ export function PrioritiesPage(): ReactNode {
             // writes nothing, so Back does not stay on it once for each.
             onSelect={(next) => {
               if (next !== tab)
-                update((changed) => changed.set(TAB_PARAM, next), { replace: false });
+                navigate(addressWithParam(address, TAB_PARAM, next), { replace: false });
             }}
             tabs={[
               { id: "order", label: TAB_LABELS.order, count: rows.length },
@@ -251,7 +316,21 @@ export function PrioritiesPage(): ReactNode {
             action={
               canWrite ? (
                 <div className="flex flex-wrap items-center justify-center gap-2">
-                  <NewPriority />
+                  <NewPriority
+                    onAdd={(landed) => {
+                      owedLandings.current += 1;
+                      const since = landingDrops.current;
+                      void landed.then((took) => {
+                        if (!took && landingDrops.current === since) owedLandings.current -= 1;
+                      });
+                    }}
+                    onGone={(heldFocus) => {
+                      emptyHeldFocus.current = heldFocus;
+                      if (writtenNow.current) return;
+                      owedLandings.current = 0;
+                      landingDrops.current += 1;
+                    }}
+                  />
                 </div>
               ) : undefined
             }

@@ -32,11 +32,6 @@ func ASCII(s string) string {
 	return s
 }
 
-// Login is a login in the form every login comparison of the module reads: trimmed of the white
-// space around it and with its ASCII letters lowered (ASCII) and nothing else folded. It is the
-// one spelling of that rule: Dispatch's model.CanonicalLogin and the broker's
-// record.CanonicalLogin both read it, and so does internal/ciphertoken, which Dispatch, the
-// broker and the listener all link and which imports neither of the two.
 func Login(login string) string {
 	return ASCII(strings.TrimSpace(login))
 }

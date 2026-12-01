@@ -40,17 +40,22 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
+// testApprover owns DEEL_API_KEY, a human-tier secret, so every request for it is an approval
+// request to them; they are also every machine login's login_hint below.
 const (
-	// testApprover owns DEEL_API_KEY, a human-tier secret, so every request for it is an approval
-	// request to them; they are also every machine login's login_hint below.
 	testApprover = "sami@example.com"
 	// dispatchAccount is the ServiceAccount BROKER_API_ACCOUNTS names as the caller "dispatch",
 	// the one that reaches the routes Dispatch's server calls; unlistedAccount is a real account
@@ -62,13 +67,13 @@ const (
 
 // testServer is a live broker HTTP server (real handlers, real Postgres) plus a direct handle to
 // its store — needed to seed fixtures (an enrollment, a launcher credential) the API itself has
-// no route to create directly — the secrets.Local standing in for Secrets Manager, which a test
+// no route to create directly — the memory.Store standing in for Secrets Manager, which a test
 // writes to as a person would, and the local OIDC issuer its pod verifier trusts, which mints the
 // projected service-account tokens a pod enrollment presents.
 type testServer struct {
 	URL       string
 	Store     *store.Store
-	Secrets   *secrets.Local
+	Secrets   *memory.Store
 	podIssuer *oidctest.Issuer
 	podKey    *oidctest.Key
 	// machine is the broker's requests.Machine, which reads a record as the approval page does.
@@ -130,9 +135,18 @@ func newTestServerWith(t *testing.T, adjust func(*api.Deps)) *testServer {
 // none for "", as the broker's BROKER_PROFILES_FILE is set or not.
 func newProfiledTestServer(t *testing.T, file string, adjust func(*api.Deps)) *testServer {
 	t.Helper()
+	return newTestServerOf(t, file, nil, adjust)
+}
+
+// newTestServerOf is newProfiledTestServer on clk: the clock the answer recorder reads each
+// request's arrival on (answer.MiddlewareOn) and the server counts a held read's wait on
+// (api.Deps.Clock), nil for clock.Real(). A test of the hold hands it a clocktest.Fake
+// (newHoldServer).
+func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*api.Deps)) *testServer {
+	t.Helper()
 	st := storetest.Open(t)
 
-	local := secrets.NewLocal(
+	local := memory.New(
 		policytest.Secret("DEEL_API_KEY", testApprover, policy.TierHuman, "deel-v1"),
 		policytest.Secret("WORKER_TOKEN", policy.OwnerShared, policy.TierAgent, "worker-v1"),
 		policytest.Secret("SHARED_KEY", policy.OwnerShared, policy.TierHuman, "shared-v1"),
@@ -149,7 +163,7 @@ func newProfiledTestServer(t *testing.T, file string, adjust func(*api.Deps)) *t
 	// withRequestDeadline, counting on a registry of the server's own, so every answer a test reads
 	// is the one a deployment sends.
 	registry := metrics.New()
-	handler := answer.Middleware(mux, answer.NewAnswers(registry))
+	handler := answer.MiddlewareOn(mux, answer.NewAnswers(registry), clk)
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 
@@ -191,7 +205,7 @@ func newProfiledTestServer(t *testing.T, file string, adjust func(*api.Deps)) *t
 	}
 
 	reqMachine := &requests.Machine{
-		Store: st, Policy: cur, Secrets: policytest.Store(local),
+		Store: st, Policy: cur, Secrets: local,
 		PendingTTL: 12 * time.Hour,
 		Audience:   srv.URL, Skew: time.Minute, Replay: enr.Replay,
 	}
@@ -212,9 +226,11 @@ func newProfiledTestServer(t *testing.T, file string, adjust func(*api.Deps)) *t
 		PodRegistrars: podRegistrars, PodRegistrationTokens: enroll.K8sPodVerifier{Verifier: registrationVerifier},
 		OAuth: provider, DeviceLogin: mach.LoginDevice, TokenHooks: mach.TokenHooks(),
 		Proof:  &proof.Verifier{Skew: time.Minute, Lookup: enr.Lookup, LookupLauncher: enr.AuthenticateLauncher, Replay: enr.Replay},
-		Policy: cur, SecretsStore: secrets.StoreAWS, SecretsPrefix: policytest.Prefix, SecretsKMSKey: policytest.KeyARN,
+		Policy: cur, SecretsStore: aws.Name, SecretsPrefix: policytest.Prefix, SettingsFields: awsSettings(t),
 		// The page signs people in at the same local issuer, which stands in for every provider.
 		Approval: ciphertest.NewApprovalPage(t, ciphertest.SignIn(issuer, podKey), srv.URL, st, reqMachine),
+		// The recorder above reads each arrival on the same clock.
+		Clock: clk,
 	}
 	adjust(&deps)
 	api.Register(mux, deps)
@@ -400,6 +416,7 @@ type wireRecord struct {
 	ExpiresAt       time.Time           `json:"expires_at"`
 	RequestedAt     time.Time           `json:"requested_at"`
 	Decided         *wireDecided        `json:"decided"`
+	DispatchScopes  *[]string           `json:"dispatch_scopes"`
 }
 
 type wireCreateRequestResponse struct {
@@ -438,6 +455,10 @@ type wirePendingEntry struct {
 	State       string      `json:"state"`
 	// ExpiresAt is nil for a row that carries no expires_at.
 	ExpiresAt *time.Time `json:"expires_at"`
+	// DispatchScopes is what a Dispatch sign-in asks for, nil for every other row.
+	DispatchScopes *[]string `json:"dispatch_scopes"`
+	// Reason is the reason the record's request object signed.
+	Reason string `json:"reason"`
 }
 
 // wirePageRefusal is a refusal naming the record's approval page.
@@ -506,6 +527,7 @@ func signMachineLoginRequest(t *testing.T, key *ecdsa.PrivateKey, audience, logi
 // and every in-process rig leaves it: a process that never stops is never draining, so the ping
 // alone decides.
 func TestHealthzIsPublic(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	status, _ := ts.req(t, http.MethodGet, "/healthz", nil, nil)
 	if status != http.StatusOK {
@@ -520,6 +542,7 @@ func TestHealthzIsPublic(t *testing.T) {
 // pod goes on serving the requests still being routed to it: GET /v1/settings, a public route of
 // the same mux, must answer exactly as it always does while /healthz is refusing.
 func TestHealthzFailsWhileDrainingAndNothingElseDoes(t *testing.T) {
+	t.Parallel()
 	var draining atomic.Bool
 	ts := newTestServerWith(t, func(d *api.Deps) { d.Draining = draining.Load })
 
@@ -541,6 +564,7 @@ func TestHealthzFailsWhileDrainingAndNothingElseDoes(t *testing.T) {
 // a roll keeps the old pods, while every other route answers as it always does; once the proxy
 // is ready again so is the pod. The reason the proxy gives is in the body.
 func TestHealthzFailsWhileTheProxyHoldsNoIntermediate(t *testing.T) {
+	t.Parallel()
 	var holds atomic.Bool
 	ts := newTestServerWith(t, func(d *api.Deps) {
 		d.ProxyReady = func() error {
@@ -568,6 +592,7 @@ func TestHealthzFailsWhileTheProxyHoldsNoIntermediate(t *testing.T) {
 // does not name are each refused — never silently open. An expired token and one that lives
 // longer than an hour from its issue are refused too, each by its own code.
 func TestARouteDispatchCallsRefusesAnyOtherCredential(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	longLived := ts.podIssuer.Claims(dispatchAccount, podAudience)
 	longLived["iat"] = time.Now().Add(-time.Hour).Unix()
@@ -601,6 +626,7 @@ func TestARouteDispatchCallsRefusesAnyOtherCredential(t *testing.T) {
 // longer authenticates the enrollment routes at all: only a launcher proof (Proof header, "lid"
 // claim) does now.
 func TestEnrollmentRouteWithOldBearerHeaderIsLauncherInvalid(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	status, body := ts.req(t, http.MethodPost, "/v1/enrollments",
 		map[string]string{"Authorization": "Bearer " + "some-v8-style-launcher-token", "Content-Type": "application/json"},
@@ -678,6 +704,7 @@ func (ts *testServer) mintLauncherCredential(t *testing.T, loginHint, host strin
 // proof merely because it verifies. Without this guard the handler would receive an empty
 // enroll.Credential and either fail differently downstream or, worse, succeed with the zero value.
 func TestSessionProofRejectedOnLauncherAuthRoute(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), "sjawhar")
 
@@ -697,6 +724,7 @@ func TestSessionProofRejectedOnLauncherAuthRoute(t *testing.T) {
 // launcher proof (an "lid" claim, signed by a live launcher credential's own key) is refused with
 // 401 PROOF_INVALID — it must never be treated as a session proof merely because it verifies.
 func TestLauncherProofRejectedOnSessionAuthRoute(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	credentialID, machineKey := ts.mintLauncherCredential(t, "sjawhar", "example-host-devbox")
 
@@ -718,7 +746,11 @@ func TestLauncherProofRejectedOnSessionAuthRoute(t *testing.T) {
 // approveRecord dispatching to the machine kind (refusing any login but the record's approver),
 // createEnrollment, and deleteEnrollment.
 func TestMachineLoginApprovalMintsAKeyBoundLauncherCredentialForEnrollment(t *testing.T) {
-	ts := newTestServer(t)
+	t.Parallel()
+	// The approval stamps the credential's expiry from the machine-login service's clock, a fake
+	// standing at a moment Postgres keeps whole (microseconds), so the expiry is read exactly.
+	approvals := clocktest.New(time.Now().Truncate(time.Microsecond))
+	ts := newTestServerWith(t, func(d *api.Deps) { d.MachineLogin.Clock = approvals })
 	machineKey := newSigningKey(t)
 	login := struct{ Code string }{ts.openMachineLogin(t, machineKey, testApprover, "example-host-devbox")}
 
@@ -763,8 +795,8 @@ func TestMachineLoginApprovalMintsAKeyBoundLauncherCredentialForEnrollment(t *te
 	if err := ts.Store.Pool.QueryRow(context.Background(), `select expires_at from launcher_credentials where id=$1`, credentialID).Scan(&minted); err != nil {
 		t.Fatalf("read the minted credential's expiry: %v", err)
 	}
-	if want := time.Now().Add(7 * 24 * time.Hour); minted.Before(want.Add(-time.Minute)) || minted.After(want) {
-		t.Fatalf("minted credential expires %s, want CredentialLifetime from the approval, about %s", minted, want)
+	if want := approvals.Now().Add(7 * 24 * time.Hour); !minted.Equal(want) {
+		t.Fatalf("minted credential expires %s, want CredentialLifetime from the approval on the service's clock, %s", minted, want)
 	}
 	if decided := ts.record(t, looked.RecordID).Decided; decided == nil || decided.CredentialID != credentialID {
 		t.Fatalf("decided machine record = %+v, want its decision to name credential %s", decided, credentialID)
@@ -802,6 +834,7 @@ func TestMachineLoginApprovalMintsAKeyBoundLauncherCredentialForEnrollment(t *te
 // while the routes Dispatch and the Legion daemon call under the same prefix still answer as they
 // did.
 func TestTheHandBuiltMachineLoginRoutesAreGone(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	request := signMachineLoginRequest(t, newSigningKey(t), ts.URL, testApprover, "example-host-devbox", "")
 	if status, body := ts.req(t, http.MethodPost, "/v1/launcher-credentials", nil, map[string]any{"request": request}); status != http.StatusMethodNotAllowed {
@@ -829,6 +862,7 @@ func TestTheHandBuiltMachineLoginRoutesAreGone(t *testing.T) {
 // TestMachineLoginLookupUnknownCodeIsNoSuchCode pins the 404 NO_SUCH_CODE contract for a code that
 // names no pending machine login.
 func TestMachineLoginLookupUnknownCodeIsNoSuchCode(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	status, body := ts.ui(t, http.MethodPost, "/v1/machine-logins/lookup", map[string]any{"code": "ZZZZ-ZZZZ"})
 	if status != http.StatusNotFound {
@@ -843,6 +877,7 @@ func TestMachineLoginLookupUnknownCodeIsNoSuchCode(t *testing.T) {
 // TestApproveMachineRecordWithoutCodeIsCodeRequired pins the 400 CODE_REQUIRED contract: a machine
 // record cannot be decided without the confirmation code, even by its own approver.
 func TestApproveMachineRecordWithoutCodeIsCodeRequired(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	login := struct{ Code string }{ts.openMachineLogin(t, newSigningKey(t), testApprover, "example-host-devbox")}
 
@@ -867,6 +902,7 @@ func TestApproveMachineRecordWithoutCodeIsCodeRequired(t *testing.T) {
 // session's own status/values reads, the UI's grant list, and human revocation, refused for any
 // login but the approver's.
 func TestAgentSecretRequestLifecycle(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), testApprover)
 
@@ -990,8 +1026,10 @@ func TestAgentSecretRequestLifecycle(t *testing.T) {
 	if listed.DecidedBy == nil || *listed.DecidedBy != testApprover {
 		t.Fatalf("listed grant decided_by = %v, want %s, who approved it", listed.DecidedBy, testApprover)
 	}
-	if listed.ExpiresAt == nil || listed.ExpiresAt.Sub(time.Now()) > 15*time.Minute || listed.ExpiresAt.Sub(time.Now()) < 13*time.Minute {
-		t.Fatalf("listed grant expires_at = %v, want about 15 minutes from now, the default for a human-tier request naming no lifetime", listed.ExpiresAt)
+	// Judged on the clock that stamped it: the grant's created_at and expires_at come from one
+	// now() of the transaction that wrote it (requests' insertGrant), and the listing carries both.
+	if listed.ExpiresAt == nil || !listed.ExpiresAt.Equal(listed.CreatedAt.Add(15*time.Minute)) {
+		t.Fatalf("listed grant expires_at = %v, want 15 minutes after the grant was made at %s, the default for a human-tier request naming no lifetime", listed.ExpiresAt, listed.CreatedAt)
 	}
 
 	// Revoking by approver takes the grant's approver or its enrollment's operator (both
@@ -1033,6 +1071,7 @@ func TestAgentSecretRequestLifecycle(t *testing.T) {
 // TestCreateRequestWithProofTypJWSIs400 pins that a proof (not a request object) in the "request"
 // field is refused: the two are disjoint JWS typ values by design.
 func TestCreateRequestWithProofTypJWSIs400(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), "sjawhar")
 
@@ -1051,6 +1090,7 @@ func TestCreateRequestWithProofTypJWSIs400(t *testing.T) {
 // naming a secret the policy does not serve is 400 UNKNOWN_SECRET at record time, not folded into
 // an ordinary deny decision.
 func TestCreateRequestWithUnknownSecretNameIs400UnknownSecret(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), "sjawhar")
 	compact := signAgentSecretRequest(t, sessionKey, ts.URL, "need it", "NOT_A_REAL_SECRET")
@@ -1071,6 +1111,7 @@ func TestCreateRequestWithUnknownSecretNameIs400UnknownSecret(t *testing.T) {
 // SERVED_ONLY_AS_PROFILES, naming that profile; and a profile that fails against its source, or a
 // github-app secret no profile names, is PROFILE_REFUSED, giving the reason and its detail.
 func TestCreateRequestForASourceOrARefusedProfileIs403(t *testing.T) {
+	t.Parallel()
 	ts := newProfiledTestServer(t, policytest.ProfilesFile(
 		`{"name": "GITHUB_READ", "source": "APP_KEY", "github": {"accounts": ["acme"], "permissions": {"metadata": "read"}}}`,
 		`{"name": "GHOST_READ", "source": "NO_SUCH_APP", "github": {"accounts": ["acme"], "permissions": {"metadata": "read"}}}`,
@@ -1112,9 +1153,10 @@ func TestCreateRequestForASourceOrARefusedProfileIs403(t *testing.T) {
 // PENDING_VALUE, whose message names the secret and says to ask again once its owner stores the
 // value, never UNKNOWN_SECRET, which an agent reads as final.
 func TestCreateRequestForASecretWaitingForItsValueIs400PendingValue(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	waiting := policytest.Secret("TYPED_KEY", testApprover, policy.TierAgent, "")
-	waiting.Tags[secrets.CreateLabel] = "0123456789abcdef0123456789abcdef"
+	waiting.Tags[secretstore.CreateLabel] = "0123456789abcdef0123456789abcdef"
 	created := time.Now()
 	waiting.CreatedAt = &created
 	ts.Secrets.Put(waiting)
@@ -1129,6 +1171,7 @@ func TestCreateRequestForASecretWaitingForItsValueIs400PendingValue(t *testing.T
 }
 
 func TestCreateRequestWithMaxGrantNeedsLifetime(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	limited := policytest.TypeSecret("LIMITED_KEY", testApprover, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin))
 	limited.Tags[policy.TagMaxGrant] = "1h"
@@ -1155,6 +1198,7 @@ func TestCreateRequestWithMaxGrantNeedsLifetime(t *testing.T) {
 // operator, naming the secret and the error's class, never the stored value: the refresh token
 // it holds, a canary no JSON or log quoting changes, is in neither.
 func TestAFailedMintIs502MintFailed(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 	logged := policytest.CaptureLog(t)
 	ts := newTestServerWith(t, func(d *api.Deps) {
 		d.Machine.Minters = map[string]requests.Minter{
@@ -1201,6 +1245,7 @@ func TestAFailedMintIs502MintFailed(t *testing.T) {
 // testApprover's human-tier secret beside a shared human-tier one, whose approver is anyone, is
 // refused 400 MIXED_APPROVERS rather than recorded as one decision.
 func TestCreateRequestNeedingTwoApproversIs400MixedApprovers(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), testApprover)
 	compact := signAgentSecretRequest(t, sessionKey, ts.URL, "need both", "DEEL_API_KEY", "SHARED_KEY")
@@ -1214,6 +1259,7 @@ func TestCreateRequestNeedingTwoApproversIs400MixedApprovers(t *testing.T) {
 // TestCreateRequestWithAnotherLifetimeWhilePendingIs409RequestPending pins one pending request
 // per session and secret: changing --ttl cannot create another approver Inbox card.
 func TestCreateRequestWithAnotherLifetimeWhilePendingIs409RequestPending(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), "sjawhar")
 	first := signAgentSecretRequestFor(t, sessionKey, ts.URL, "two minutes", 120, "DEEL_API_KEY")
@@ -1242,6 +1288,7 @@ func TestCreateRequestWithAnotherLifetimeWhilePendingIs409RequestPending(t *test
 // control-character, and the exact-128 boundary); this pins the same bound at the HTTP handler
 // boundary, the way UNKNOWN_SECRET and MIXED_APPROVERS are already covered above.
 func TestCreateRequestWithInvalidSessionIDIs400SessionIDInput(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), "sjawhar")
 	compact := signAgentSecretRequest(t, sessionKey, ts.URL, "need it", "DEEL_API_KEY")
@@ -1267,6 +1314,7 @@ func TestCreateRequestWithInvalidSessionIDIs400SessionIDInput(t *testing.T) {
 // routes still decide a machine login with its code, and the secret request is decided on the
 // broker's page, after which the routes still refuse it.
 func TestAListedCallerDecidingASecretRequestGetsDecideOnBrokerPage(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), "sjawhar")
 	compact := signAgentSecretRequest(t, sessionKey, ts.URL, "checking who may decide this request", "DEEL_API_KEY")
@@ -1338,6 +1386,7 @@ func TestAListedCallerDecidingASecretRequestGetsDecideOnBrokerPage(t *testing.T)
 // until its sweep denies it. The code is still DECIDE_ON_BROKER_PAGE, which Dispatch relays, the
 // record stays pending, and a machine login is still decided with its code.
 func TestDecidingASecretRequestOnABrokerWithNoPageNamesTheSwitch(t *testing.T) {
+	t.Parallel()
 	ts := newTestServerWith(t, func(d *api.Deps) { d.Approval = nil })
 	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), testApprover)
 	compact := signAgentSecretRequest(t, sessionKey, ts.URL, "a request an earlier run left", "DEEL_API_KEY")
@@ -1374,6 +1423,7 @@ func TestDecidingASecretRequestOnABrokerWithNoPageNamesTheSwitch(t *testing.T) {
 // /v1/requests/{id} carry it while the request is pending with a record, and neither does for a
 // request granted at once, one denied at once, or one no longer pending.
 func TestEveryAnswerNamingAPendingSecretRequestLinksItsPage(t *testing.T) {
+	t.Parallel()
 	// SERVICE_KEY is a service's own secret, which a person's session is denied at once.
 	ts := newApproverTestServer(t)
 	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), testApprover)
@@ -1430,12 +1480,12 @@ func TestEveryAnswerNamingAPendingSecretRequestLinksItsPage(t *testing.T) {
 	for _, row := range rows {
 		switch row.RecordID {
 		case *pending.RecordID:
-			if row.ApproveURL == nil || *row.ApproveURL != page {
-				t.Errorf("the secret request's row = %+v, want approve_url %s", row, page)
+			if row.ApproveURL == nil || *row.ApproveURL != page || row.DispatchScopes != nil {
+				t.Errorf("the secret request's row = %+v, want approve_url %s and no dispatch_scopes", row, page)
 			}
 		case login:
-			if row.ApproveURL != nil {
-				t.Errorf("the machine login's row has approve_url %q, want none", *row.ApproveURL)
+			if row.ApproveURL != nil || row.DispatchScopes != nil {
+				t.Errorf("the machine login's row = %+v, want no approve_url and no dispatch_scopes", row)
 			}
 		}
 	}
@@ -1454,6 +1504,7 @@ func TestEveryAnswerNamingAPendingSecretRequestLinksItsPage(t *testing.T) {
 // pending and listed. TestEveryAnswerNamingAPendingSecretRequestLinksItsPage is the control: the
 // same answers with a page carry the link.
 func TestABrokerWithNoPageLinksNoPageForAPendingRequest(t *testing.T) {
+	t.Parallel()
 	ts := newTestServerWith(t, func(d *api.Deps) { d.Approval = nil })
 	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), testApprover)
 	status, body := ts.session(t, sessionKey, enrollmentID, http.MethodPost, "/v1/requests",
@@ -1481,6 +1532,7 @@ func TestABrokerWithNoPageLinksNoPageForAPendingRequest(t *testing.T) {
 // The record this test reads back is one the store holds and the old route answered 200 for, so
 // what the 404 says is that the mux has no such route, not that the record is missing.
 func TestTheRecordReadRouteIsGone(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), "sjawhar")
 	_, body := ts.session(t, sessionKey, enrollmentID, http.MethodPost, "/v1/requests",
@@ -1500,6 +1552,7 @@ func TestTheRecordReadRouteIsGone(t *testing.T) {
 // request's record and a pending machine login are both still listed and a denied machine login
 // is not.
 func TestRecordCancelledWithNoEventLeavesThePendingList(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), "sjawhar")
 	create := func(reason string) wireCreateRequestResponse {
@@ -1558,6 +1611,7 @@ func TestRecordCancelledWithNoEventLeavesThePendingList(t *testing.T) {
 // TestCancelRequestThenCancelAgainIsTerminal covers POST /v1/requests/{id}/cancel's happy path and
 // its own terminal guard.
 func TestCancelRequestThenCancelAgainIsTerminal(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), "sjawhar")
 	compact := signAgentSecretRequest(t, sessionKey, ts.URL, "checking a session cancels its own request once", "DEEL_API_KEY")
@@ -1587,6 +1641,7 @@ func TestCancelRequestThenCancelAgainIsTerminal(t *testing.T) {
 // TestRevokeGrantBySession covers session-authenticated POST /v1/grants/{id}/revoke — a session
 // ending its own grant, distinct from the UI's human revoke-by-approver route.
 func TestRevokeGrantBySession(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), "sjawhar")
 	compact := signAgentSecretRequest(t, sessionKey, ts.URL, "checking a session revokes its own grant", "DEEL_API_KEY")
@@ -1613,6 +1668,7 @@ func TestRevokeGrantBySession(t *testing.T) {
 // TestRenewAndReadSelf covers the two remaining session routes: renewing the caller's own lease
 // and reading its own enrollment plus live grants.
 func TestRenewAndReadSelf(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), "sjawhar")
 
@@ -1623,7 +1679,13 @@ func TestRenewAndReadSelf(t *testing.T) {
 	renewed := decode[struct {
 		LeaseExpiresAt time.Time `json:"lease_expires_at"`
 	}](t, body)
-	if renewed.LeaseExpiresAt.Before(time.Now()) {
+	// Judged by the clock that decides whether a lease is live, which is the database's own
+	// now() and never this process's.
+	var live bool
+	if err := ts.Store.Pool.QueryRow(context.Background(), `select $1::timestamptz > now()`, renewed.LeaseExpiresAt).Scan(&live); err != nil {
+		t.Fatalf("read the renewed lease against the database's clock: %v", err)
+	}
+	if !live {
 		t.Fatalf("renewed lease %v is not in the future", renewed.LeaseExpiresAt)
 	}
 
@@ -1644,6 +1706,7 @@ func TestRenewAndReadSelf(t *testing.T) {
 // TestPathValidation pins that a record id must be a lowercase-hex sha256 hash (never a UUID) and
 // a grant id must be a UUID, each refused before any store read.
 func TestPathValidation(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 
 	status, body := ts.ui(t, http.MethodPost, "/v1/credential-requests/not-a-valid-record-id/approve", map[string]any{"approver": testApprover})
@@ -1672,6 +1735,7 @@ func TestPathValidation(t *testing.T) {
 // With one login per bucket, each person's first login is accepted and only a second login naming
 // the same person is refused.
 func TestEachPersonsMachineLoginSpendsTheirOwnBucket(t *testing.T) {
+	t.Parallel()
 	ts := newTestServerWith(t, func(d *api.Deps) {
 		d.LauncherLimits = &api.LauncherLimits{
 			PerAddress: ratelimit.Limit{Every: time.Hour, Burst: 100},
@@ -1703,6 +1767,7 @@ func TestEachPersonsMachineLoginSpendsTheirOwnBucket(t *testing.T) {
 // person who decides it: one with no login_hint, or one naming the sentinel, is refused 400
 // invalid_request REQUEST_INVALID before any record opens.
 func TestAPersonsMachineLoginNamingNoOneIsRefused(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	for _, hint := range []string{"", record.AnyoneApprover} {
 		status, body := ts.deviceLogin(t, newSigningKey(t), hint, "example-host-devbox", "")

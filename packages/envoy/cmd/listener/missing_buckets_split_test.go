@@ -31,19 +31,13 @@ func TestAMissingRoleBucketLeavesTheInterestWatcherInEveryCheck(t *testing.T) {
 	client := setupTestNATS(t)
 	const consumer = "listener-split-caches"
 	bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("open interest registry: %v", err)
-	}
-	t.Cleanup(registry.StopWatch)
-	readyCtx, readyCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer readyCancel()
-	if err := registry.WaitForCacheReady(readyCtx); err != nil {
-		t.Fatalf("wait for interest cache: %v", err)
-	}
+	registry, conn := openInterestRegistryAlone(t, client)
 	// The interest watcher ends first, alone, so the wait reads its end and not the role
 	// watcher's.
-	endInterestWatcherWhileConnected(t, client, registry)
+	endInterestWatcherWhileConnected(t, client, registry, conn)
+	if err := client.JS().DeleteKeyValue(bus.InterestBucket); err != nil {
+		t.Fatalf("delete the interest bucket: %v", err)
+	}
 	interestConfig, _ := bus.CopiedBucketConfig(bus.InterestBucket, 1)
 	if _, err := client.JS().CreateKeyValue(&interestConfig); err != nil {
 		t.Fatalf("create the interest bucket again: %v", err)

@@ -23,14 +23,11 @@
 //	  a check of production or of the graph is judged only at a deploy, and one of the graph reads
 //	  unknown there when no result read the subject's graph_tx; a run of a check of the code counts
 //	  only at the commit that it read, and a failing example at the commit that it counts from, its
-//	  planted_on for a program check of the code; <dir>/ties.json holds each check's tie by commit,
-//	  and a failing example that the test caught, or a run of the test of a program check of
-//	  production or of the graph, counts at another commit only when the check's tie is known at both
-//	  and no path that changed between them reaches the tie at either (a path reaches a tie that
-//	  covers it or holds a path under it); one that the test missed never counts at another commit)
-//	spec-check citations --dir <dir> --repo <root> --workflow <file> (--changed <file> | --all-changed)
+//	  planted_on for a program check of the code; nothing counts at another commit, and
+//	  <dir>/ties.json holds each check's tie by commit, which says which paths a planted fault may
+//	  change)
+//	spec-check citations --dir <dir> --repo <root> --workflow <file>
 //	    --reports <dir> --needs <file> [--json <file>] [--allow-empty]
-//	spec-check changed --repo <root> --base <commit> [--head <commit>]
 //
 // tree judges one directory. It exits 0 for a valid tree, with the count line "spec-check: <dir>:
 // 3 statements, 4 checks, 2 components, 1 interface, 1 term; the tree is valid" on standard output.
@@ -190,24 +187,20 @@
 // graph_tx of no letter and no digit, and a result that names two of commit, deploy and graph_tx.
 // ties.json holds the tie of each check at each commit. A run of a check of the code counts only at
 // the commit that it read, and a failing example at the commit that it counts from, its planted_on
-// for a program check of the code; a failing example that its test caught, or a run of the test of
-// a program check of production or of the graph, counts at another commit only when the check's tie
-// is known at both commits and no path that changed between them reaches the tie at either commit
-// (a path reaches a tie that covers it or holds a path under it), and one that its test missed
-// never counts at another commit; the reader refuses a commit of ties.json of no letter and no
+// for a program check of the code; a run of the test of a program check of production or of the
+// graph counts only where its test commit is the subject's commit. Nothing counts at another
+// commit: Dispatch carries no result and no failing example, and reads no file to decide it (R8). The tie says which paths a planted fault may change.
+// The reader refuses a commit of ties.json of no letter and no
 // digit, as it refuses such a commit of a subject, and names the form that ties.json needs when a
 // value in it is of another type, such as ties by check alone.
 //
 // citations names each program check that CI must refuse at the commit of --repo
 // (specgraph.Citations, R48): its test is not in the code, its selector picks two tests, its job is
-// not in the workflow or the citations job does not wait for it, or code that its test reads
-// changed and the job's report does not show the test run. A report counts a run only after the
-// run's package ends, and a run that go test replayed from its cache did not run. changed writes
-// the line "base <commit>" and then each path that differs between two commits, the list that
-// citations --changed reads. Both refuse a --repo that is not the top of its git clone. citations
-// runs go list and .github/scripts/go-test-reads.sh in <root>, and for a tie at the base the
-// base's own script in a temporary checkout; changed runs git. runCitations and runChanged give
-// each exit status.
+// not in the workflow or the citations job does not wait for it, or the job's report does not show
+// the test run. A report counts a run only after the run's package ends, and a run that go test
+// replayed from its cache is a run at the commit (R48). No file of the change enters the rule.
+// citations refuses a --repo that is not the top of its git clone, and runs go list in <root>.
+// runCitations gives the exit status.
 //
 // Every subcommand exits 2 for a directory it cannot read, a file it cannot read or arguments it
 // does not take, with one line naming the case, or the usage, and for a file or a device on
@@ -261,14 +254,11 @@ const usage = `usage: spec-check tree --dir <dir> [--allow-empty] [--retired <fi
          a check of production or of the graph is judged only at a deploy, and one of the graph reads
          unknown there when no result read the subject's graph_tx; a run of a check of the code counts
          only at the commit that it read, and a failing example at the commit that it counts from, its
-         planted_on for a program check of the code; <dir>/ties.json holds each check's tie by commit,
-         and a failing example that the test caught, or a run of the test of a program check of
-         production or of the graph, counts at another commit only when the check's tie is known at both
-         and no path that changed between them reaches the tie at either (a path reaches a tie that
-         covers it or holds a path under it); one that the test missed never counts at another commit)
-       spec-check citations --dir <dir> --repo <root> --workflow <file> (--changed <file> | --all-changed)
-           --reports <dir> --needs <file> [--json <file>] [--allow-empty]
-       spec-check changed --repo <root> --base <commit> [--head <commit>]`
+         planted_on for a program check of the code; nothing counts at another commit, and
+         <dir>/ties.json holds each check's tie by commit, which says which paths a planted fault
+         may change)
+       spec-check citations --dir <dir> --repo <root> --workflow <file>
+           --reports <dir> --needs <file> [--json <file>] [--allow-empty]`
 
 // prefix is the fixed text that starts every line the command prints but the usage, the JSON of
 // checks and of state, the blocks of print, and the statement, check and wait lines of state.
@@ -285,7 +275,6 @@ var subcommands = map[string]func(args []string, stdout, stderr io.Writer) int{
 	"guard":     runGuard,
 	"state":     runState,
 	"citations": runCitations,
-	"changed":   runChanged,
 }
 
 func main() {
@@ -401,7 +390,8 @@ type judged struct {
 	oversize []error
 }
 
-// judge reads dir with readFiles and judges its files with judgeFiles.
+// judge reads dir with readFiles and judges its files with judgeFiles, as every reader of spec
+// files judges them (specgraph.Judge).
 func judge(stderr io.Writer, dir string, o specgraph.Options) (judged, error) {
 	files, err := readFiles(stderr, dir)
 	if err != nil {
@@ -410,9 +400,10 @@ func judge(stderr io.Writer, dir string, o specgraph.Options) (judged, error) {
 	return judgeFiles(dir, files, o), nil
 }
 
-// judgeFiles is the judgment of tree over files in memory: notes.CheckSize of each file, Parse,
-// and Validate with o, its problems sorted. A file above the bound is in oversize, and then no file
-// is parsed, as the importer refuses a set before it parses any. print judges the files that a run
+// judgeFiles is the judgment of tree over files in memory: notes.CheckSize of each file, then the
+// one reading of spec files that each of their readers shares, Parse and Validate with o, its
+// problems sorted (specgraph.Judge). A file above the bound is in oversize, and then no file is
+// parsed, as the importer refuses a set before it parses any. print judges the files that a run
 // would leave with it, so print and tree judge by one rule.
 func judgeFiles(dir string, files map[string][]byte, o specgraph.Options) judged {
 	j := judged{dir: dir, files: len(files)}
@@ -424,9 +415,7 @@ func judgeFiles(dir string, files map[string][]byte, o specgraph.Options) judged
 	if len(j.oversize) > 0 {
 		return j
 	}
-	j.tree, j.problems = specgraph.Parse(files)
-	j.problems = append(j.problems, specgraph.Validate(j.tree, o)...)
-	specgraph.SortProblems(j.problems)
+	j.tree, j.problems = specgraph.Judge(files, o)
 	return j
 }
 

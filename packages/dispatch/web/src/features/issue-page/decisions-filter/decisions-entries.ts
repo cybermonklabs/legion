@@ -2,16 +2,16 @@ import { useQuery } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 
 import { roleDocument } from "../../../api/issue-cache";
-import { artifactBlocksQuery } from "../../../api/queries";
+import { artifactBlocksQuery, issueAsksQuery } from "../../../api/queries";
 import type { IssueDetails } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { EVENT_FRESH, standsFailed } from "../../refs/reference-target";
 import { decisionChanges } from "../decision-review";
 import type { DocumentBlocks, TreeNode } from "../issue-tree";
-import { treeContext } from "../tree-drafts";
+import { treeContext } from "../target-naming";
 import { nodesInOrder } from "../tree-keys";
-import { issueAsksQuery, issueCommentsQuery } from "../useIssueTree";
+import { issueCommentsQuery } from "../useIssueTree";
 import {
   askIdOf,
   type DecisionsEntry,

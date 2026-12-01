@@ -29,6 +29,17 @@
       "jj": true
     },
     {
+      "script": "production-check-look-id.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "PRODUCTION_CHECK_LOOK_ID_EVIDENCE_DIR",
+      "timeout_minutes": 25,
+      "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/production-check-look-id.sh; CI's service satisfies it, and the script starts no container, installing the nats-server it needs with go install. The driver posts each report's request body itself, so it needs no bun.",
+      "jj": true
+    },
+    {
       "script": "behind-entry-fence.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -51,6 +62,17 @@
       "jj": true
     },
     {
+      "script": "conflict-accepting.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "CONFLICT_ACCEPTING_EVIDENCE_DIR",
+      "timeout_minutes": 25,
+      "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/conflict-accepting.sh; CI's service satisfies it, and the script starts no container, installing the nats-server it needs with go install",
+      "jj": true
+    },
+    {
       "script": "conflict-merger.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -70,6 +92,17 @@
       "evidence_variable": "CONFLICT_NO_TAKEOVER_EVIDENCE_DIR",
       "timeout_minutes": 25,
       "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/conflict-no-takeover.sh; CI's service satisfies it, and the script starts no container, installing the nats-server it needs with go install",
+      "jj": true
+    },
+    {
+      "script": "conflict-retro.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "CONFLICT_RETRO_EVIDENCE_DIR",
+      "timeout_minutes": 25,
+      "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/conflict-retro.sh; CI's service satisfies it, and the script starts no container, installing the nats-server it needs with go install",
       "jj": true
     },
     {
@@ -103,6 +136,17 @@
       "evidence_variable": "HANDOFF_RECORDS_EVIDENCE_DIR",
       "timeout_minutes": 25,
       "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, bun (after bun install), awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/handoff-records.sh; CI's pgvector service is the server it needs, its role creates Dispatch's database there, it builds and starts Dispatch and the daemon itself, and it reaches no outside service; a run takes two to four minutes",
+      "jj": true
+    },
+    {
+      "script": "left-session-claims.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "LEFT_SESSION_CLAIMS_EVIDENCE_DIR",
+      "timeout_minutes": 25,
+      "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, bun (after bun install), awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/left-session-claims.sh; CI's pgvector service is the server it needs, its role creates Dispatch's database there, it builds and starts Dispatch, the Envoy listener and the daemon itself as handoff-records.sh does, and it reaches no outside service; most of a run is building Dispatch, the listener and the driver. The job runs the proof without --base-commit: its negative control takes a commit of this repository's own history with git archive, which a shallow CI checkout carries none of, so it is run by hand from a full checkout",
       "jj": true
     },
     {
@@ -169,6 +213,17 @@
       "evidence_variable": "PHASE_ENTRY_CONVERGE_EVIDENCE_DIR",
       "timeout_minutes": 20,
       "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/phase-entry-converge.sh; the proof needs a real PostgreSQL, which CI's service is, and a real nats-server, which it installs with go install, and it starts no container; a measured run took 45 seconds",
+      "jj": true
+    },
+    {
+      "script": "retro-after-close.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "RETRO_AFTER_CLOSE_EVIDENCE_DIR",
+      "timeout_minutes": 25,
+      "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/retro-after-close.sh; CI's service satisfies it, and the script starts no container, installing the nats-server it needs with go install and building the Envoy listener with the Go toolchain it already has",
       "jj": true
     },
     {
@@ -325,6 +380,30 @@
       "why_hosted": "Run it from a checkout on an amd64 Linux host with docker, go, kubectl, curl, jq, zstd and a tar that supports --zstd, all on a GitHub-hosted ubuntu-24.04 runner, as bash scripts/e2e/shared-clone-kind.sh; it installs kind v0.33.0 by sha256, makes its own kind cluster with gVisor on the node image and busybox .github/ci-images.yaml copies by digest, which a GKE Autopilot cluster cannot (autogke-disallow-privilege refuses its privileged node container), and runs the worker image ghcr.io/cybermonklabs/legion-worker publishes for the checkout's own commit (sha-<12 hex of HEAD>), which needs no secret. It is dispatch_only: worker-image.yaml publishes that image for a pull request's head, and `gh workflow run e2e.yaml --ref <branch> -f script=shared-clone-kind` checks that head out, where a label run checks out the merge commit, for which no image is built, and the nightly main's head, whose image release.yaml builds only for a push whose paths call it, so the nightly cannot rely on the tag existing yet",
       "jj": false,
       "dispatch_only": true
+    },
+    {
+      "script": "issue-pod-start-kind.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "ISSUE_POD_START_EVIDENCE_DIR",
+      "timeout_minutes": 120,
+      "why_hosted": "Run it from a checkout on an amd64 Linux host with docker, go, git, kubectl, curl, jq, zstd and a tar that supports --zstd, all on a GitHub-hosted ubuntu-24.04 runner, as bash scripts/e2e/issue-pod-start-kind.sh; as shared-clone-kind.sh does, it installs kind v0.33.0 by sha256 and makes its kind clusters with gVisor on the node image and busybox .github/ci-images.yaml copies by digest, which a GKE Autopilot cluster cannot. It runs two arms in turn on the one runner, each a cluster of its own starting two issue pods of rust-lang/crates.io-index: the base, its merge base with main, which it reads from GitHub's anonymous compare answer, and the head, each on the worker image ghcr.io/cybermonklabs/legion-worker publishes for that commit (sha-<12 hex>), which needs no secret; the volumes go to /mnt/legion-e2e, the runner's disk with room for them. It is dispatch_only, as shared-clone-kind.sh is: worker-image.yaml publishes the head's image for a pull request's head, and `gh workflow run e2e.yaml --ref <branch> -f script=issue-pod-start-kind` checks that head out, where a label run checks out the merge commit, for which no image is built, and the nightly main's head, whose image release.yaml builds only for a push whose paths call it",
+      "jj": false,
+      "dispatch_only": true
+    },
+    {
+      "script": "issue-pod-start-small-kind.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "ISSUE_POD_START_SMALL_EVIDENCE_DIR",
+      "timeout_minutes": 120,
+      "why_hosted": "issue-pod-start-kind.sh --small: the same two arms, base and head, on the same runner and with the same tools, starting two issue pods of tmux/tmux in each, so a GitHub-hosted ubuntu-24.04 runner runs it as it runs that script, as bash scripts/e2e/issue-pod-start-small-kind.sh. It is dispatch_only for that script's reason: `gh workflow run e2e.yaml --ref <branch> -f script=issue-pod-start-small-kind` checks out the branch's head, for which worker-image.yaml publishes the head's image",
+      "jj": false,
+      "dispatch_only": true
     }
   ],
   "elsewhere": [
@@ -369,6 +448,10 @@
       "needs": "a commit of this repository's own history to build the base from, which it takes with `git archive` from `--base-commit`: a CI checkout is shallow and carries none but its own head, and the commit this proof needs is the release before the five narrowing members, legion-envoy-v29.47.1, which no job can pick for it. It is the live proof that a search carrying one of those members reaches an older build as 404 no route rather than as unnarrowed rows, through two real `envoy-dispatch` binaries, run by hand from a full checkout with go, bun, curl, psql, git, tar, openssl and python3 (which the shared harness runs the loopback guard with) and a loopback PostgreSQL carrying pgvector (DATABASE_URL)"
     },
     {
+      "script": "dispatch-served-addresses.sh",
+      "needs": "a commit of this repository's own history to build the base commit's envoy-dispatch from, which it takes with `git archive` from BASE_COMMIT (by default the script's BASE_COMMIT default, the main commit the branch's latest merge of main took) unless BASE_BIN names a build of it: a CI checkout is shallow and carries none but its own head, and c-l-served (6) holds this build's answers with no served or former list equal to that build's. It is the live proof of INFRA-5491's c-l-served, c-l-record, c-l-proxy, the API half of c-l-refs and c-l-cli through the real envoy-dispatch, dev-oidc-issuer and the dispatch command, run by hand from a full checkout with go, bun and this repository's node_modules, python3 (which runs the loopback guard), git and tar, and a loopback PostgreSQL carrying pgvector (LEGION_TEST_PG_DSN)"
+    },
+    {
       "script": "hook-prompt-two-builds.sh",
       "needs": "a commit of this repository's own history to build the earlier daemon from, which it takes with `git archive` from `--base-commit`: a CI checkout is shallow and carries none but its own head, and the commit this proof needs is the daemon release before hook prompts wait for their role, legion-v23.21.0, which no job can pick for it. It is the proof that the daemon that keeps a hook prompt's row waiting ships before the listener that refuses to keep a role publish naming no source session: the earlier daemon's own test loses a released role's hook prompts against this checkout's listener and delivers them against its own. The property this checkout's daemon holds is covered in CI by the Go tests of internal/daemon that run the same test against this checkout's listener (idle_release_just_released_test.go, hook_prompt_undelivered_test.go); the script is run by hand from a full checkout with go, git, tar and docker and a loopback PostgreSQL (LEGION_TEST_PG_DSN)"
     },
@@ -402,7 +485,7 @@
     },
     {
       "script": "pack-memory-probe.sh",
-      "needs": "the worker image and the Job pack-memory-job.sh creates: it is that measurement's probe, not a proof of its own, and the harness writes it and lib/pack-memory-peak.py into the Job's command because a Job holds no checkout to read them from; it runs the image's own cache, fetch and provision on the Job's disk volume and judges nothing a runner could give it"
+      "needs": "the worker image and the Job pack-memory-job.sh creates: it is that measurement's probe, not a proof of its own, and the harness writes it and lib/pack-memory-peak.py into the Job's command because a Job holds no checkout to read them from; it runs the image's own cache and provision on the Job's disk volume and judges nothing a runner could give it"
     },
     {
       "script": "repository-cache-burst-job.sh",
@@ -451,6 +534,10 @@
     {
       "script": "stage4b-sandbox-tree.sh",
       "needs": "the production cluster from the devbox, against production Dispatch, the production Envoy listener and production NATS, with real agents in the smoke repository"
+    },
+    {
+      "script": "step-models-check.sh",
+      "needs": "a deployed Dispatch and the operator's own credential. It runs the dispatch command on PATH in the operator's own shell. That shell names the session (DISPATCH_HOST, DISPATCH_SESSION_ID) and the Dispatch and token (envoy.json, or DISPATCH_URL and DISPATCH_TOKEN). It also needs bun on PATH and the keys of issues a deployed Legion ran after the release that counts each step's models. It needs the daemon's JSON log of those runs, and each agent's transcript and set model. It reads those issues' step records and starts nothing"
     },
     {
       "script": "step-records-read.sh",

@@ -254,11 +254,11 @@ func displaced(v view, loc runtime.Locator, obs observation) bool {
 // that predate the update round's contract and have no way to signal. Every role of such a pod
 // reads so, so each is relaunched uncharged and they move into one new pod together, rather than
 // the first relaunch for some other reason replacing the pod under the rest. A pod that has merely
-// drifted from the configuration is never StaleAddress (PodDrift): its roles keep running until
-// its update round replaces it, once every worker of the pod has answered, no turn runs and no
-// claim's activity report holds it (internal/daemon's roundEnd.holding), or at the round's
-// bound, which is the whole point of the round — repointing one of them would end the pod's turns
-// mid-flight, which this verdict must never do.
+// drifted from the configuration is never StaleAddress (PodDrift): its roles keep running, until
+// a release of the pod where its drift only drains, and until its update round replaces it where
+// a kind of it breaks the pod, once every worker of the pod has answered, no turn runs and no
+// claim's activity report holds it (internal/daemon's roundEnd.holding), or at the round's bound
+// — repointing one of them would end the pod's turns mid-flight, which this verdict must never do.
 // In a pod no update round covers (roundCovers, today the project controller's) movedInPod holds
 // every facet, so each of those reads StaleAddress there and its launch replaces the pod, which is
 // what keeps such a pod from being left behind by a configuration it cannot carry.
@@ -501,7 +501,9 @@ func (r *Runtime) fetchCacheState(pod *corev1.Pod) string {
 	}
 	status, found := r.RepositoryCache(repo)
 	if !found {
-		return fmt.Sprintf("; %s has no repository cache, so workspace-init clones from GitHub alone", repo)
+		// Every issue pod is given its repository's cache address (prepare), so a pod whose cache
+		// the runtime cannot find waits for one that never answers and fails at CacheWaitTimeout.
+		return fmt.Sprintf("; the runtime knows no repository cache of %s, which workspace-init waits for", repo)
 	}
 	state := fmt.Sprintf("; the repository cache of %s, which workspace-init fills the clone from, is %s", repo, status.State)
 	if status.Reason != "" {
@@ -520,6 +522,17 @@ func fetchRepository(pod *corev1.Pod) (ghrepo.Repository, bool) {
 		}
 	}
 	return ghrepo.Repository{}, false
+}
+
+// fetchRepositoryName is the repository pod's fetch container names (fetchRepository) as
+// `<owner>/<name>`, and "" for a pod whose fetch names none that parses: an unknown, which its one
+// reader, PodRepository, answers as no name at all.
+func fetchRepositoryName(pod *corev1.Pod) string {
+	repo, named := fetchRepository(pod)
+	if !named {
+		return ""
+	}
+	return repo.String()
 }
 
 func containerStatus(pod *corev1.Pod, name string) *corev1.ContainerStatus {

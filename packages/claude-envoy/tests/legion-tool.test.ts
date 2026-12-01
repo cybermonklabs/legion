@@ -13,8 +13,7 @@ import {
 import { stateAtPhase } from "@legion/pi-shared/test/daemon-state"
 import { withImageManifest } from "@legion/pi-shared/test/image-manifest"
 import pkg, { name, version } from "../package.json" with { type: "json" }
-import * as legionTool from "../src/legion-tool"
-import { executeLegionTool, legionToolDefinition } from "../src/legion-tool"
+import { answerLegionTool, executeLegionTool, legionToolDefinition } from "../src/legion-tool"
 
 /** The contract this build speaks, as `legion-tool.ts` reads it (`daemonContract`): this
  * checkout's. */
@@ -177,7 +176,7 @@ const grantRequest = {
   },
 }
 
-test("answerLegionTool closes only a step and answers an update without closing a look", async () => {
+test("answerLegionTool tells the host an update answered and nothing of a completion or a look", async () => {
   const { client } = await daemon({ state: stateAtPhase("testing") })
   const calls: string[] = []
   const runtime = {
@@ -187,35 +186,32 @@ test("answerLegionTool closes only a step and answers an update without closing 
     branchHead: async () => "",
   }
   const hook = {
-    phaseClosed: () => {
-      calls.push("closed")
-    },
     updateAnswered: () => {
       calls.push("update")
     },
   }
-  await legionTool.answerLegionTool(
+  await answerLegionTool(
     runtime,
     {
       op: "handoff_complete",
       summary: "looked",
       verdict: "pass",
       check_opened_at: "2026-10-19T06:00:00.123456Z",
+      look_id: "AW4FVNJMOMMYLHJQ7XVPHX5RIA",
     },
     hook,
   )
-  expect(calls).toEqual([])
-  await legionTool.answerLegionTool(
+  await answerLegionTool(
     runtime,
     { op: "handoff_complete", summary: "tested", verdict: "pass" },
     hook,
   )
-  expect(calls).toEqual(["closed"])
-  await legionTool.answerLegionTool(runtime, { op: "ready_for_update", round: "update-1" }, hook)
-  expect(calls).toEqual(["closed", "update"])
+  expect(calls).toEqual([])
+  await answerLegionTool(runtime, { op: "ready_for_update", round: "update-1" }, hook)
+  expect(calls).toEqual(["update"])
 })
 
-test("a named look of a running issue reaches the daemon through executeLegionTool", async () => {
+test("a named look of a running issue reaches the daemon through executeLegionTool, with its look id", async () => {
   const { client, requests } = await daemon({ state: stateAtPhase("implementing") })
   const runtime = {
     daemon: client,
@@ -232,13 +228,21 @@ test("a named look of a running issue reaches the daemon through executeLegionTo
       verdict: "pending",
       wake_at: "2026-10-19T09:00:00Z",
       check_opened_at: "2026-10-19T06:00:00.123456Z",
+      look_id: "AW4FVNJMOMMYLHJQ7XVPHX5RIA",
     }),
   ).resolves.toEqual({})
   expect(requests.map(({ path }) => path)).toEqual([
     "/legion/v1/grants",
     "/legion/v1/handoff/complete",
   ])
-  expect(requests.at(-1)?.body).toMatchObject({ checkOpenedAt: "2026-10-19T06:00:00.123456Z" })
+  expect(requests.at(-1)?.body).toEqual({
+    grantId: "grant-for-one-command",
+    summary: "checking",
+    verdict: "pending",
+    checkOpenedAt: "2026-10-19T06:00:00.123456Z",
+    lookId: "AW4FVNJMOMMYLHJQ7XVPHX5RIA",
+    wakeAt: "2026-10-19T09:00:00Z",
+  })
 })
 
 test("declares the six phase-worker operations under one op, and names the Envoy publish tool as Claude Code shows it", () => {

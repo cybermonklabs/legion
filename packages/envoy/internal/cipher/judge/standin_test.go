@@ -26,7 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
@@ -66,7 +66,7 @@ func judgedPolicy(t *testing.T, guidance string) *policy.Current {
 // shortJudgeSecret's. Both keys are testApprover's own.
 func guidedPolicy(t *testing.T, first, second string) *policy.Current {
 	t.Helper()
-	return policytest.Current(t, secrets.NewLocal(
+	return policytest.Current(t, memory.New(
 		policytest.Judged(policytest.Secret(testSecret, testApprover, policy.TierHuman, "v"), 900, first),
 		policytest.Judged(policytest.Secret(shortJudgeSecret, testApprover, policy.TierHuman, "v"), shortJudgeSeconds, second),
 		policytest.Secret("NO_JUDGE_KEY", testApprover, policy.TierHuman, "v"),
@@ -832,19 +832,6 @@ func testOptions(t *testing.T, d *dispatchStandIn, m *modelStandIn, r *fakeReque
 		},
 		Requests: r,
 	}
-}
-
-// waitFor blocks until done answers true, which is how a test reads the work Consider put on a
-// goroutine of its own. within is how long it waits: a run that spends its bounds takes most of
-// runBudget, and a run against stand-ins that answer at once takes milliseconds.
-func waitFor(t *testing.T, what string, within time.Duration, done func() bool) {
-	t.Helper()
-	for deadline := time.Now().Add(within); time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
-		if done() {
-			return
-		}
-	}
-	t.Fatalf("waited %s for %s", within, what)
 }
 
 // theOneRow is the single detail object a run wrote through LogJudged — a run that decided

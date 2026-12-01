@@ -11,6 +11,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -236,12 +237,19 @@ func TestCreateMissingCopiedBucketUpdatesNoStreamItsCreateFindsInUse(t *testing.
 // create never reaches the server, so the bucket is the second create's, and the handle on it reads
 // the bucket's stream.
 func TestAnUnansweredCreateOfAMissingCopiedBucketIsSentAgain(t *testing.T) {
+	start := time.Now()
+	fake := clocktest.New(start)
 	relay := startUnansweredRelayOn(t, testnats.URL(t), createSubject(SessionBucket))
-	conn, js := relayedJetStream(t, relay)
+	conn, js := relayedJetStream(t, relay, fake)
 	t.Cleanup(func() { _ = js.DeleteKeyValue(SessionBucket) })
 
 	relay.arm(1)
-	kv, err := CreateMissingCopiedBucket(t.Context(), conn, js, SessionBucket, 1)
+	opened := runCall(func() (KeyValue, error) {
+		return CreateMissingCopiedBucket(t.Context(), conn, js, SessionBucket, 1)
+	})
+	relay.awaitSent(t, 1, "the create-only open's first create, which the relay drops")
+	moveTo(t, fake, start.Add(RequestTimeout), "the lost create's wait")
+	kv, err := opened.await(t, "the create-only open to go on once the lost create's wait passed")
 	if err != nil {
 		t.Fatalf("a create-only open whose first create drew no answer = %v, want the bucket created", err)
 	}
@@ -270,7 +278,7 @@ func TestACreateMissingCopiedBucketCancelledWithItsAccountInfoInFlightSendsNoCre
 	// A server of the test's own, so no other test's account info rides the relay's subject.
 	_, uri := testnats.Start(t)
 	relay := startUnansweredRelayOn(t, uri, accountInfoSubject())
-	conn, js := relayedJetStream(t, relay)
+	conn, js := relayedJetStream(t, relay, clocktest.New(time.Now()))
 	writes := testnats.WatchStreamWrites(t, uri)
 	watch := testnats.Connect(t, uri)
 	t.Cleanup(watch.Close)
@@ -363,8 +371,9 @@ const createInBus = "github.com/sjawhar/envoy/internal/bus.addBucketStream("
 // answer. A real cluster cannot stand in here: its member catches up before the lookup asks, run
 // after run.
 func TestCreateMissingCopiedBucketWaitsForTheMemberToApplyItsCreate(t *testing.T) {
+	fake := clocktest.New(time.Now())
 	relay := startUnansweredRelayOn(t, testnats.URL(t), openSubject(SessionBucket))
-	conn, js := relayedJetStream(t, relay)
+	conn, js := relayedJetStream(t, relay, fake)
 	t.Cleanup(func() { _ = js.DeleteKeyValue(SessionBucket) })
 
 	relay.misdirect(1, 1, openSubject("envoy_not_applied_yet"))

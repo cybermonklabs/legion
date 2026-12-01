@@ -30,11 +30,18 @@ import * as Y from "yjs";
 import { correction } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock } from "../../__tests__/fake-clock";
+import { COMPOSING, KEY_CODE_229 } from "../../__tests__/input-method-keys";
+import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
 import { primarySpec } from "../../api/issue-cache";
-import { issueCoverageQuery, issueResultsQuery, referenceTargetsQuery } from "../../api/queries";
+import {
+  issueAsksQuery,
+  issueCoverageQuery,
+  issueResultsQuery,
+  referenceTargetsQuery,
+} from "../../api/queries";
 import type {
   Artifact,
   Comment,
@@ -43,6 +50,7 @@ import type {
   IDCandidate,
   IssueDecisions,
   IssueDetails,
+  MessageRead,
 } from "../../api/types";
 import { pageFocusedRow } from "../../theme/classes";
 import { bindRemoteMarks, createEditor, type EditorHandle } from "../doc/editor";
@@ -67,8 +75,14 @@ import {
 } from "./document-admission";
 import { DocumentStage, DocumentStages } from "./document-stage";
 import { type FocusedNode, FocusedNodeProvider, useFocusedNode } from "./focused-node";
-import { IssueTree, LANDING_WAIT_MS, ZOOMED_TREE_QUERY } from "./IssueTree";
-import { CLEARANCE, FOOT_HEIGHT_PROPERTY, IDENTITY_HEIGHT_PROPERTY } from "./identity-block";
+import { IssueTree, ZOOMED_TREE_QUERY } from "./IssueTree";
+import {
+  CLEARANCE,
+  FOOT_BOX_ATTRIBUTE,
+  FOOT_BOX_TEST_ID,
+  FOOT_HEIGHT_PROPERTY,
+  IDENTITY_HEIGHT_PROPERTY,
+} from "./identity-block";
 import { issueAddress, presetPath } from "./issue-address";
 import type { NodeChip, TreeNode } from "./issue-tree";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
@@ -83,6 +97,7 @@ import {
   useOutlineRequest,
 } from "./outline-request";
 import {
+  LANDING_WAIT_MS,
   type Landing,
   type OutlineWriter,
   OutlineWriterProvider,
@@ -106,7 +121,6 @@ import { FAILED_READ_RETRY } from "./slots/failed-read-line";
 import { ProvidersSlot } from "./slots/providers";
 import { SLOT_FILLED, StageSlot, VIEW_SLOTS, type ViewSlots } from "./slots/stage";
 import { TAB_STOP_ROW } from "./tree-focus";
-import { issueAsksQuery } from "./useIssueTree";
 import type { OnEditing, OnEditor } from "./useNodeEditing";
 import { overflowing } from "./words-scroll-fixtures";
 
@@ -494,25 +508,35 @@ function PageBody({ drawn, held }: { drawn: TreeNode; held: PageHold }): ReactNo
 
 /**
  * The tree under the providers the page's `slots/providers.tsx` draws around its body - the row
- * writer and the Contents list's requests - with `reader` signed in. It hands back the list's
- * ask and its Focus branch toggle, the writer's landing, a switch that takes the tree off the
- * page and draws it again (a view drawn in its place and turned off), and a redraw over another
- * tree (a read answering).
+ * writer and the Contents list's requests - with `reader` signed in, and the writer's reads of the
+ * issue's comments and messages answering `comments` and `messages`, none unless given. It hands
+ * back the list's ask and its Focus branch toggle, the writer's landing, a switch that takes the
+ * tree off the page and draws it again (a view drawn in its place and turned off), and a redraw
+ * over another tree (a read answering).
  */
-function renderPageTree(root: TreeNode, reader = "alice") {
+function renderPageTree(
+  root: TreeNode,
+  reader = "alice",
+  {
+    comments = [],
+    messages = [],
+  }: { readonly comments?: readonly Comment[]; readonly messages?: readonly MessageRead[] } = {}
+) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(["whoami"], { kind: "user", login: reader });
-  // The writer's own reads, answered empty, so it asks the network for nothing.
-  for (const read of ["asks", "comments", "issue-messages"]) client.setQueryData([read, KEY], []);
+  // The writer's own reads, answered, so it asks the network for nothing.
+  client.setQueryData(["asks", KEY], []);
+  client.setQueryData(["comments", KEY], [...comments]);
+  client.setQueryData(["issue-messages", KEY], [...messages]);
   const held: PageHold = {};
   const draw = (drawn: TreeNode) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
         <KeymapProvider>
           <MarginProvider>
-            <OutlineWriterProvider issueKey={KEY}>
+            <OutlineWriterProvider issueKey={KEY} openAsks={[]}>
               <OutlineRequestProvider>
                 <IssueScope />
                 <PageBody drawn={drawn} held={held} />
@@ -618,6 +642,21 @@ function cardInDetails(): HTMLElement {
       <button type="button">{thread}</button>
     </aside>
   ).getByRole("button", { name: thread });
+}
+
+/** The box at the page's foot (`IssueComposer.tsx`), drawn after the tree, as at 1440 px where
+ *  it stands between the outline and Details in the order Tab goes: its field and its Send. */
+function boxAtFoot(): { readonly field: HTMLElement; readonly send: HTMLElement } {
+  const drawn = render(
+    <section {...{ [FOOT_BOX_ATTRIBUTE]: "" }} data-testid={FOOT_BOX_TEST_ID}>
+      <textarea aria-label="Comment" />
+      <button type="button">Send</button>
+    </section>
+  );
+  return {
+    field: drawn.getByRole("textbox", { name: "Comment" }),
+    send: drawn.getByRole("button", { name: "Send" }),
+  };
 }
 
 /** Lets the next frame come, and React draw what it changed. */
@@ -793,6 +832,7 @@ function readDecisionsText() {
     markdown: decision.text,
     token: "sha256:decisions-text",
     version: null,
+    unsettled: true,
   });
 }
 
@@ -1052,6 +1092,86 @@ test("Tab out of the outline lets go of the row at once: no body, no focused loo
   ).not.toContain(pageFocusedRow);
   expect(first.querySelector("[data-node-body]")).toBeNull();
   expect(first.querySelector("[data-row-acts]")).toBeNull();
+});
+
+// Decision 570: where Details stands beside the outline, the first Tab stop after a row is the
+// box at the page's foot, and Details comes after the box. The outline let go of the row's facts
+// as the focus went into the box, so Details drew the issue's by the time Tab reached it, and its
+// controls for the row - "What references this row" among them - could not be reached by Tab.
+// The facts stay while the focus is in the box, through each of its stops and on into Details.
+test("Tab from a row into the box at the page's foot, through it and on into Details keeps the row's facts", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const view = renderTree(
+    node({
+      children: [
+        addressedComment("comment-1", "The first words."),
+        addressedComment("comment-2", "The second words."),
+      ],
+      id: KEY,
+      type: "issue",
+    })
+  );
+  const box = boxAtFoot();
+  const card = cardInDetails();
+  await waitFor(() => expect(focusedRow(view.container)).toBe("comment-1"));
+  expect(view.focusedNode()?.id, "the panel holds no facts of the focused row").toBe("comment-1");
+
+  await user.tab();
+  expect(document.activeElement === box.field, "Tab from the row did not go to the box").toBe(true);
+  expect(
+    view.focusedNode()?.id,
+    "the focus going from the row into the box at the page's foot let go of the row's facts"
+  ).toBe("comment-1");
+  await user.tab();
+  expect(document.activeElement === box.send, "Tab did not go on to the box's Send").toBe(true);
+  expect(
+    view.focusedNode()?.id,
+    "the focus moving inside the box at the page's foot let go of the row's facts"
+  ).toBe("comment-1");
+  await user.tab();
+  expect(document.activeElement === card, "Tab from the box did not go on to Details").toBe(true);
+  expect(
+    view.focusedNode()?.id,
+    "the focus going on from the box at the page's foot into Details let go of the row's facts"
+  ).toBe("comment-1");
+});
+
+// The focus going on from the box at the page's foot to anywhere but Details or the outline is
+// the reader leaving the row, as the focus going there from the row is.
+test("the focus leaving the box at the page's foot for a control outside Details lets go of the row's facts", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const view = renderTree(
+    node({
+      children: [
+        addressedComment("comment-1", "The first words."),
+        addressedComment("comment-2", "The second words."),
+      ],
+      id: KEY,
+      type: "issue",
+    })
+  );
+  const box = boxAtFoot();
+  const outside = controlOutside();
+  await waitFor(() => expect(focusedRow(view.container)).toBe("comment-1"));
+
+  await user.tab();
+  expect(document.activeElement === box.field, "Tab from the row did not go to the box").toBe(true);
+  expect(
+    view.focusedNode()?.id,
+    "the focus going from the row into the box at the page's foot let go of the row's facts"
+  ).toBe("comment-1");
+  await user.tab();
+  await user.tab();
+  expect(
+    document.activeElement === outside.control,
+    "Tab from the box did not go on to the control outside Details"
+  ).toBe(true);
+  expect(
+    view.focusedNode(),
+    "the focus leaving the box at the page's foot for a control outside Details kept the row's facts"
+  ).toBeUndefined();
 });
 
 // Escape anywhere on the page closes at once the body a press outside the outline keeps, with
@@ -1637,12 +1757,7 @@ test("Escape leaves the caret for the placement it was taken from, not the node'
 /** An Escape that ends an input-method composition, as the browser sends it to `target`. */
 function composingEscape(target: Element): void {
   target.dispatchEvent(
-    new KeyboardEvent("keydown", {
-      bubbles: true,
-      cancelable: true,
-      isComposing: true,
-      key: "Escape",
-    })
+    new KeyboardEvent("keydown", { ...COMPOSING, bubbles: true, cancelable: true, key: "Escape" })
   );
 }
 
@@ -1650,8 +1765,9 @@ function composingEscape(target: Element): void {
 // composition acts on nothing: a reader typing in Japanese, Chinese or Korean in a row's editor
 // presses Escape to drop the candidate the input method shows, and that Escape is the input
 // method's. At 2ff6850a the editor's own Escape (`useNodeEditing.ts`'s `leave`) reads the key
-// alone, so it ends the editing and takes the caret out mid-word.
-test("an Escape that ends an input-method composition in a row's editor leaves the editing as it was", async () => {
+// alone, so it ends the editing and takes the caret out mid-word. A plain Escape after it ends the
+// editing, with the focus back on the row.
+test("an Escape that ends an input-method composition in a row's editor leaves the editing as it was, and a plain Escape ends it", async () => {
   setViewport(1440);
   const user = userEvent.setup();
   const root = node({
@@ -1680,18 +1796,25 @@ test("an Escape that ends an input-method composition in a row's editor leaves t
   expect(document.activeElement, "an Escape that ended a composition moved the focus").toBe(
     focused
   );
+  await user.keyboard("{Escape}");
+  await waitFor(() =>
+    expect(view.edited.at(-1), "a plain Escape did not end the editing").toBeUndefined()
+  );
+  expect(document.activeElement === row, "a plain Escape left the focus off the row").toBe(true);
 });
 
 // Safari sends the Escape that ends a composition after the composition's end, unmarked -
 // `isComposing` false - with keyCode 229 (WebKit bug 165004), as the title's editor reads it
 // (`IssueTitleRow.tsx`): that Escape is the input method's as well, and leaves the editing and
-// the focus as they were.
-test("an Escape that ends an input-method composition in a row's editor, sent unmarked with keyCode 229, leaves the editing as it was", async () => {
+// the focus as they were. A plain Escape after it ends the editing, with the focus on the row.
+test("an Escape that ends an input-method composition in a row's editor, sent unmarked with keyCode 229, leaves the editing as it was, and a plain Escape ends it", async () => {
   setViewport(1440);
   const user = userEvent.setup();
   const { editable, view } = await caretInStatement(user);
+  const row = editable.closest<HTMLElement>("[data-node-row]");
+  if (row === null) throw new Error("the statement's row does not hold the editor");
   await act(async () => {
-    pressIn(editable, "Escape", { isComposing: false, keyCode: 229 });
+    pressIn(editable, "Escape", KEY_CODE_229);
   });
   await nextFrame();
   expect(view.edited.at(-1), "an Escape that ended a composition ended the editing").toBe(
@@ -1701,6 +1824,11 @@ test("an Escape that ends an input-method composition in a row's editor, sent un
     document.activeElement === editable,
     "an Escape that ended a composition moved the focus"
   ).toBe(true);
+  await user.keyboard("{Escape}");
+  await waitFor(() =>
+    expect(view.edited.at(-1), "a plain Escape did not end the editing").toBeUndefined()
+  );
+  expect(document.activeElement === row, "a plain Escape left the focus off the row").toBe(true);
 });
 
 // A press on another row while a row is edited ends the editing once the press is over, as Tab
@@ -3976,11 +4104,11 @@ test("Ctrl+B right after Shift+ArrowRight in the node's paragraph bolds the lett
 
 // While the reader composes with an input method, the input method holds the caret, and
 // ProseMirror reads the page itself as the composition starts and as it ends: the row has the
-// editor read no caret for a key pressed in a composition - the `Process` a browser sends for a key
-// the input method takes, or any key with `isComposing` - and reads it first for a key pressed
-// after, as for Backspace. The case makes the move and the delete the browser would, as the
-// Backspace case above does.
-test("a key pressed in a composition has the row's editor read no caret, and Backspace after it does", async () => {
+// editor read no caret for an input method's key (`inputMethodKey`) - any key with `isComposing`,
+// or one sent unmarked with keyCode 229, as Safari sends the key that ends a composition (WebKit
+// bug 165004) - and reads it first for a plain key pressed after, as for Backspace. The case makes
+// the move and the delete the browser would, as the Backspace case above does.
+test("an input method's key has the row's editor read no caret, and a plain Backspace after it does", async () => {
   setViewport(1440);
   const user = userEvent.setup();
   const { editable, view } = await editLive(user, liveBlocks(heading("r1", 2, "YA heading")));
@@ -4002,8 +4130,10 @@ test("a key pressed in a composition has the row's editor read no caret, and Bac
     window.getSelection()?.collapse(words, 1);
     expect(ownOffset(), "the editor read the move before the browser reported it").toBe(0);
     for (const [key, modifiers] of [
-      ["Process", { keyCode: 229 }],
-      ["a", { isComposing: true }],
+      ["Process", KEY_CODE_229],
+      ["a", COMPOSING],
+      ["Backspace", COMPOSING],
+      ["Backspace", KEY_CODE_229],
     ] as const) {
       reports = 0;
       pressIn(editable, key, modifiers);
@@ -4299,17 +4429,18 @@ test("Shift+Tab from the row's editor goes to the row past a control another blo
 
 // A Tab pressed in an input method's composition is the input method's - marked `isComposing`,
 // or unmarked with keyCode 229 as Safari sends the key that ends one - and ends no editing: the
-// focus stays in the row's editor, and the row keeps its editing.
+// focus stays in the row's editor, and the row keeps its editing. A plain Tab after it leaves the
+// editor's box for the first tab stop after it, and ends the editing.
 test.each([
-  ["isComposing", { isComposing: true }],
-  ["keyCode 229", { isComposing: false, keyCode: 229 }],
+  ["isComposing", COMPOSING],
+  ["keyCode 229", KEY_CODE_229],
 ] as const)(
-  "a Tab pressed in an input-method composition in the row's editor, marked by %s, leaves the editing and the focus as they were",
+  "a Tab pressed in an input-method composition in the row's editor, marked by %s, leaves the editing and the focus as they were, and a plain Tab ends the editing",
   async (_mark, modifiers) => {
     setViewport(1440);
     const user = userEvent.setup();
     const { editable, view } = await caretInStatement(user);
-    controlOutside();
+    const outside = controlOutside();
     await act(async () => {
       pressIn(editable, "Tab", modifiers);
     });
@@ -4320,6 +4451,16 @@ test.each([
     ).toBe(true);
     expect(view.edited.at(-1), "a Tab pressed in a composition ended the editing").toBe(
       "artifact-spec"
+    );
+    await act(async () => {
+      pressIn(editable, "Tab");
+    });
+    expect(
+      document.activeElement === outside.control,
+      "a plain Tab did not leave the row's editor for the first tab stop after its box"
+    ).toBe(true);
+    await waitFor(() =>
+      expect(view.edited.at(-1), "a plain Tab did not end the editing").toBeUndefined()
     );
   }
 );
@@ -8615,6 +8756,214 @@ test("a landing's late fallback leaves the focus where the reader moved it", asy
   }
 });
 
+// A write from the line at the foot that answered a turn of a thread the panel's history holds -
+// here the Legion daemon's message, whose thread the history draws whole (`agents-only.ts`) - is
+// the history's to land (`HeldLanding.in`). The outline draws no row of that turn, and it leaves
+// the landing alone: it ends nothing and moves no focus, through a read that draws the tree again
+// too. A write under a row of the outline is still the outline's, which takes the reader to their
+// new row once a read draws it.
+test("a landing under a turn of the history is left to the history, and one under a row of the outline is still the outline's", async () => {
+  setViewport(1440);
+  const daemon: MessageRead = {
+    message: {
+      author: { id: "legion-daemon:CORE", kind: "session" },
+      body: "The planner's session was replaced; its claim moves to the new one.",
+      broadcast_id: null,
+      created_at: "2026-11-16T08:00:00Z",
+      deliveries: [],
+      ...messageCorrectionFields(),
+      id: "m-daemon",
+      in_reply_to: null,
+      issue_key: KEY,
+      reply_block: null,
+      target: null,
+    },
+    replies: [],
+  };
+  const thread = (replies: TreeNode[]) =>
+    node({
+      children: [
+        node({
+          children: replies,
+          held: replies.length,
+          id: "comment-1",
+          text: "A thread.",
+          type: "comment",
+        }),
+        node({ id: "comment-9", text: "After the thread.", type: "comment" }),
+      ],
+      id: KEY,
+      type: "issue",
+    });
+  const mine = node({
+    at: "2026-11-16T09:00:00Z",
+    author: { id: "alice", kind: "user" },
+    id: "comment-3",
+    text: "My reply.",
+    type: "comment",
+  });
+  const tree = renderPageTree(thread([]), "alice", { messages: [daemon] });
+  const { container } = tree.view;
+  await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
+
+  await act(async () =>
+    tree.writer()?.land({ to: "newest", under: { id: "m-daemon", kind: "message" } })
+  );
+  tree.redraw(thread([]));
+  expect(
+    tree.writer()?.landing,
+    "the outline took a landing under a turn of the history"
+  ).toMatchObject({ in: "history", under: { id: "m-daemon" } });
+  expect(
+    focusedRow(container),
+    "a landing under a turn of the history moved the outline's focus"
+  ).toBe("comment-1");
+
+  await tree.land("comment-1");
+  expect(
+    tree.writer()?.landing?.in,
+    "a landing under a row of the outline is not the outline's"
+  ).toBe("outline");
+  tree.redraw(thread([mine]));
+  await waitFor(() =>
+    expect(focusedRow(container), "the outline did not take the reader to their new row").toBe(
+      "comment-3"
+    )
+  );
+  expect(tree.writer()?.landing).toBeUndefined();
+});
+
+// Decision 573: a person's reply to an agents' comment tied to no text takes that thread out of
+// the history (`agents-only.ts`), so its landing is the outline's. The outline draws no row of the
+// comment until the read that brings the reply answers, which draws the comment and the reply
+// together. The tree looked for the comment once, as the landing was asked, and gave the landing
+// up where it drew no row of it. The writer marks the landing as one that takes the comment out of
+// the history (`HeldLanding.leavesHistory`), and the tree waits for that row as it waits for the
+// reply's, through a read that draws neither, and takes the reader to the reply under the comment
+// once a read draws both.
+test("a reply that takes an agents' comment thread out of the history lands on the reply's row under the comment, once a read draws both", async () => {
+  setViewport(1440);
+  const planner = { id: "planner", kind: "session" } as const;
+  const agent = {
+    anchor: null,
+    ask_id: null,
+    author: planner,
+    id: "comment-agent",
+    reply_to: null,
+  } as Comment;
+  const issue = (thread: TreeNode[]) =>
+    node({
+      children: [node({ id: "comment-1", text: "The first words.", type: "comment" }), ...thread],
+      id: KEY,
+      type: "issue",
+    });
+  const mine = node({
+    at: "2026-11-16T09:00:00Z",
+    author: { id: "alice", kind: "user" },
+    id: "comment-mine",
+    text: "My reply.",
+    type: "comment",
+  });
+  const tree = renderPageTree(issue([]), "alice", { comments: [agent] });
+  const { container } = tree.view;
+  await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
+
+  await tree.land(agent.id);
+  // Another read draws the tree again, still with no row of the agent's comment.
+  tree.redraw(issue([]));
+  expect(
+    tree.writer()?.landing,
+    "the outline gave up the landing before a read drew the comment it answers"
+  ).toBeDefined();
+  expect(
+    tree.writer()?.landing?.in,
+    "a person's reply to an agents' comment thread is not the outline's to land"
+  ).toBe("outline");
+  expect(
+    tree.writer()?.landing?.leavesHistory,
+    "the writer did not mark the reply as taking the agent's comment out of the history"
+  ).toBe(true);
+
+  tree.redraw(
+    issue([
+      node({
+        author: planner,
+        children: [mine],
+        held: 1,
+        id: agent.id,
+        text: "Status: the plan is drafted and waits on its review.",
+        type: "comment",
+      }),
+    ])
+  );
+  await waitFor(() =>
+    expect(
+      focusedRow(container),
+      "the outline did not take the reader to their reply under the agent's comment"
+    ).toBe("comment-mine")
+  );
+  expect(rowsFor(container, agent.id), "the agent's comment is not drawn").toHaveLength(1);
+  expect(tree.writer()?.landing).toBeUndefined();
+});
+
+// A landing under a node the outline draws no row of ends at once with the focus where it was,
+// unless the writer marks it as a reply that takes that node out of the history (decision 573,
+// above), whose row comes with the read that brings the reply. A reply to a comment of a person's
+// is no such reply: the outline draws no row of the comment only while a filter's view holds
+// none. The tree waited for that row with none of the reader's nodes under it noted, so the row
+// drawn again as the filter was cleared took the reader to an earlier reply of theirs under it.
+test("a landing under a node the outline draws no row of, which the reply does not take out of the history, ends at once with the focus where it was", async () => {
+  setViewport(1440);
+  const bob = { id: "bob", kind: "user" } as const;
+  const alice = { id: "alice", kind: "user" } as const;
+  const theirs = { anchor: null, ask_id: null, author: bob, id: "comment-2", reply_to: null };
+  const earlier = { ...theirs, author: alice, id: "comment-3", reply_to: theirs.id };
+  const issue = (thread: TreeNode[]) =>
+    node({
+      children: [node({ id: "comment-1", text: "The first words.", type: "comment" }), ...thread],
+      id: KEY,
+      type: "issue",
+    });
+  const tree = renderPageTree(issue([]), "alice", { comments: [theirs, earlier] as Comment[] });
+  const { container } = tree.view;
+  await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
+
+  // The reader replies to Bob's comment under a filter's view that draws no row of it.
+  await tree.land(theirs.id);
+  expect(
+    tree.writer()?.landing,
+    "the outline did not end a landing under a node it draws no row of"
+  ).toBeUndefined();
+  expect(focusedRow(container), "the landing moved the focus").toBe("comment-1");
+
+  // The filter is cleared: Bob's comment is drawn again, the reader's earlier reply under it.
+  tree.redraw(
+    issue([
+      node({
+        author: bob,
+        children: [
+          node({
+            at: "2026-11-15T09:00:00Z",
+            author: alice,
+            id: earlier.id,
+            text: "My earlier reply.",
+            type: "comment",
+          }),
+        ],
+        held: 1,
+        id: theirs.id,
+        text: "Bob's words.",
+        type: "comment",
+      }),
+    ])
+  );
+  await waitFor(() => expect(rowsFor(container, theirs.id)).toHaveLength(1));
+  expect(
+    focusedRow(container),
+    "the row drawn again took the reader to their earlier reply under it"
+  ).toBe("comment-1");
+});
+
 // `r` sets the line at the foot to reply to the focused row, and `a` the writer's answer to the
 // focused open question (`useTreeKeymap.ts`'s `tree-reply` and `tree-answer`). A comment takes
 // no answer, so `a` on one leaves the line as it was and says nothing at the row.
@@ -9522,11 +9871,11 @@ test("an item's failed line stays drawn, with the focus on it and the same alert
   }
 });
 
-// A turn of a thread only agents wrote in is no node of the outline, on purpose (`agents-only.ts`):
+// A turn of a thread the history holds is no node of the outline, on purpose (`agents-only.ts`):
 // its address is no missing item. It lands on the turn's nearest drawn ancestor - the issue here,
-// which is no row, so the outline's tab stop - and says at that row that the thread is the agents'
-// alone. The item is not read as the old page reads one: it is named as a kind of its own.
-test("an address naming a turn only agents wrote in lands on its nearest drawn ancestor and says there the thread is the agents' alone", async () => {
+// which is no row, so the outline's tab stop - and says at that row that the thread is in the
+// history. The item is not read as the old page reads one: it is named as a kind of its own.
+test("an address naming a turn of a thread the history holds lands on its nearest drawn ancestor and says there the thread is in the history", async () => {
   setViewport(1440);
   const agent = { id: "session-1", kind: "session" } as const;
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
@@ -9538,7 +9887,7 @@ test("an address naming a turn only agents wrote in lands on its nearest drawn a
     );
     const { container } = body.view;
     await waitFor(() =>
-      expect(rowReport(container), "no row says the thread is the agents' alone").toBe(
+      expect(rowReport(container), "no row says the thread is in the history").toBe(
         KEY_REPORTS.agents_thread
       )
     );
@@ -9560,24 +9909,26 @@ test("an address naming a turn only agents wrote in lands on its nearest drawn a
 });
 
 // The class search of #4205's 6586a4be, on the class of the landing's line held while a document
-// is read: the landing on the nearest drawn ancestor of a turn only agents wrote in was dropped
-// while a document added to the issue had its blocks read, which holds the tree's reads out
-// again (`readsHeld`), since its following settles on no landing of the old page's. The tree was
-// drawn with no address to land on, and once the reads answered the landing's key came back as
-// a new landing's would: a zoom the reader had made after the landing was left, as a following
-// leaves a zoom its node is outside of. The landing stays while the reads are out, so the
-// reader's zoom stands, with the focus where they put it.
+// is read: the landing on the nearest drawn ancestor of a turn of a thread the history holds
+// (`agents-only.ts`) was dropped while a document added to the issue had its blocks read, which
+// holds the tree's reads out again (`readsHeld`), since its following settles on no landing of
+// the old page's. The tree was drawn with no address to land on, and once the reads answered the
+// landing's key came back as a new landing's would: a zoom the reader had made after the landing
+// was left, as a following leaves a zoom its node is outside of. The landing stays while the
+// reads are out, so the reader's zoom stands, with the focus where they put it.
 //
 // The ancestor is the issue, the outline's tab stop, as it is for every agents-only turn the
-// server stores (`agents-only.ts`'s `agentsOnlyIds`). A comment thread is agents-only only where
-// no turn of it is under a question (`underQuestion`) and none is a person's, and the tree draws
+// server stores (`agents-only.ts`'s `historyIds`). A comment thread is agents-only only where
+// no turn of it is under a question (`underQuestion`), none is a person's and its head is tied to
+// no text, and the tree draws
 // an ask only where it is a question (`tree-drafts.ts`'s `addAsks`): no agents-only comment hangs
 // under a drawn ask, and the walk up from one (`address-target.ts`'s `agentsOnlyAncestor`) meets
 // turns of its own thread, then an approval request, which is no node, or nothing, and ends at
-// the issue. A message thread is agents-only only where no turn of it is a person's, and the
-// server lists each root - `in_reply_to` null - with every message transitively replying to it
-// (`api/messages.go`'s `listIssueRootMessagesQuery` and `hydrateMessageThreads`): a message
-// answering a drawn message is a turn of that message's thread, which a person wrote in.
+// the issue. A message thread is agents-only only where the Legion daemon wrote its root, and
+// then every message of it is, and the server lists each root - `in_reply_to` null - with every
+// message transitively replying to it (`api/messages.go`'s `listIssueRootMessagesQuery` and
+// `hydrateMessageThreads`): a message answering a drawn message is a turn of that message's
+// thread, which the daemon did not begin.
 test("an agents-only turn's landing on the issue, kept while a document added to the issue has its blocks read, leaves the reader's zoom after it standing", async () => {
   setViewport(1440);
   const user = userEvent.setup();
@@ -9592,7 +9943,7 @@ test("an agents-only turn's landing on the issue, kept while a document added to
     );
     const { container } = body.view;
     await waitFor(() =>
-      expect(rowReport(container), "no row says the thread is the agents' alone").toBe(
+      expect(rowReport(container), "no row says the thread is in the history").toBe(
         KEY_REPORTS.agents_thread
       )
     );
@@ -10159,6 +10510,43 @@ test("a failed names read draws its line over the tree with every row drawn, and
   }
 });
 
+// A names line that stands again for a failure it already counted has said it, and is drawn
+// without speaking. The names read of the tree's set is refused; a comment goes, the names read of
+// the smaller set answers, and the line leaves. The comment comes back: the names read is back on
+// the first set, which holds no answer and the refusal the line counted, and runs again, so the
+// line stands again, its words and its Retry drawn with no live role.
+test("a names line that stands again for a failure it counted is drawn without speaking", async () => {
+  setViewport(1440);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  names.mockRejectedValueOnce(serverDown());
+  const out = Promise.withResolvers<never>();
+  try {
+    const body = renderAddressedBody(`/issues/${KEY}`, TWO_THREADS);
+    const { container } = body.view;
+    await failedLines(container, 1, "names");
+    await act(async () => {
+      body.client.setQueryData(
+        ["comments", KEY],
+        TWO_THREADS.filter((comment) => comment.id !== "reply-b")
+      );
+    });
+    await failedLinesGone(container, "names");
+    names.mockReturnValueOnce(out.promise as never);
+    await act(async () => {
+      body.client.setQueryData(["comments", KEY], TWO_THREADS);
+    });
+    await failedLines(container, 1, "names");
+    expect(
+      body.view.getByText(STATE_LINES.names_unreadable),
+      "the names' line said again a failure it had counted"
+    ).not.toHaveAttribute("role");
+    expect(body.view.queryByRole("alert"), "a line standing again spoke").toBeNull();
+  } finally {
+    await act(async () => out.resolve({ targets: [] } as never));
+    names.mockRestore();
+  }
+});
+
 // A failed read of the outline's own was silent too: with the asks' read failed the reads settled,
 // no question's node was built, and the page opened on the first row as if nothing waited on the
 // reader, with nothing said. The read's line is drawn over the tree, the rows the other reads hold
@@ -10173,9 +10561,13 @@ test("a failed asks read draws its line over the tree and opens the page on its 
   asks.mockRejectedValueOnce(serverDown());
   const messages = spyOn(api, "listIssueMessages").mockResolvedValue([] as never);
   try {
-    const { view } = renderAddressedBody(`/issues/${KEY}`, TWO_THREADS, StageSlot, undefined, [
-      ["asks", KEY],
-    ]);
+    const { view } = renderAddressedBody(
+      `/issues/${KEY}/conversation`,
+      TWO_THREADS,
+      StageSlot,
+      undefined,
+      [["asks", KEY]]
+    );
     const { container } = view;
     const { inTree, line, overTree, retry } = await failedLines(container, 1, "asks");
     expect(line.querySelector('[role="alert"]')?.textContent).toBe(STATE_LINES.asks_unreadable);
@@ -10293,9 +10685,13 @@ test("a failed read's line stays drawn, busy, with the focus on its Retry while 
   asks.mockRejectedValueOnce(serverDown());
   const messages = spyOn(api, "listIssueMessages").mockResolvedValue([] as never);
   try {
-    const { view } = renderAddressedBody(`/issues/${KEY}`, TWO_THREADS, StageSlot, undefined, [
-      ["asks", KEY],
-    ]);
+    const { view } = renderAddressedBody(
+      `/issues/${KEY}/conversation`,
+      TWO_THREADS,
+      StageSlot,
+      undefined,
+      [["asks", KEY]]
+    );
     const { container } = view;
     const { line, retry } = await failedLines(container, 1, "asks");
     await waitFor(
@@ -10384,9 +10780,13 @@ test("a read whose refresh failed while it holds its answer draws no line, and a
   const asks = spyOn(api, "listIssueAsks").mockResolvedValue([WAITING_QUESTION] as never);
   const messages = spyOn(api, "listIssueMessages").mockResolvedValue([] as never);
   try {
-    const body = renderAddressedBody(`/issues/${KEY}`, TWO_THREADS, StageSlot, undefined, [
-      ["asks", KEY],
-    ]);
+    const body = renderAddressedBody(
+      `/issues/${KEY}/conversation`,
+      TWO_THREADS,
+      StageSlot,
+      undefined,
+      [["asks", KEY]]
+    );
     await waitFor(
       () =>
         expect(focusPlace(body.view.container), "the page did not open on the question").toBe(
@@ -10455,10 +10855,13 @@ test("a failed results read draws its line over the tree, and the page opens on 
   const asks = spyOn(api, "listIssueAsks").mockResolvedValue([WAITING_QUESTION] as never);
   const results = spyOn(api, "getIssueResults").mockRejectedValue(serverDown());
   try {
-    const { view } = renderAddressedBody(`/issues/${KEY}`, TWO_THREADS, StageSlot, undefined, [
-      ["asks", KEY],
-      issueResultsQuery(KEY).queryKey,
-    ]);
+    const { view } = renderAddressedBody(
+      `/issues/${KEY}/conversation`,
+      TWO_THREADS,
+      StageSlot,
+      undefined,
+      [["asks", KEY], issueResultsQuery(KEY).queryKey]
+    );
     const { container } = view;
     const { inTree, line, overTree } = await failedLines(container, 1, "results");
     expect(line.querySelector('[role="alert"]')?.textContent).toBe(STATE_LINES.results_unreadable);
@@ -10497,10 +10900,13 @@ test("with the asks and the results reads failed, the page opens on the asks' Re
   const asks = spyOn(api, "listIssueAsks").mockRejectedValue(serverDown());
   const results = spyOn(api, "getIssueResults").mockRejectedValue(serverDown());
   try {
-    const { view } = renderAddressedBody(`/issues/${KEY}`, TWO_THREADS, StageSlot, undefined, [
-      ["asks", KEY],
-      issueResultsQuery(KEY).queryKey,
-    ]);
+    const { view } = renderAddressedBody(
+      `/issues/${KEY}/conversation`,
+      TWO_THREADS,
+      StageSlot,
+      undefined,
+      [["asks", KEY], issueResultsQuery(KEY).queryKey]
+    );
     const { container } = view;
     await failedLines(container, 2, "asks and results");
     expect(
@@ -10542,9 +10948,13 @@ test("with the asks read failed, the page opens on a question that waits on the 
     open_asks: [{ ...WAITING_QUESTION, last_reply: null, options: [] }],
   };
   try {
-    const { view } = renderAddressedBody(`/issues/${KEY}`, TWO_THREADS, StageSlot, issue, [
-      ["asks", KEY],
-    ]);
+    const { view } = renderAddressedBody(
+      `/issues/${KEY}/conversation`,
+      TWO_THREADS,
+      StageSlot,
+      issue,
+      [["asks", KEY]]
+    );
     const { container } = view;
     const { line } = await failedLines(container, 1, "asks");
     expect(line.querySelector('[role="alert"]')?.textContent).toBe(STATE_LINES.asks_unreadable);
@@ -10579,10 +10989,13 @@ test("a failed asks read that answers with a question that waits before its Retr
   const results = spyOn(api, "getIssueResults").mockRejectedValue(serverDown());
   const frames = framesByHand();
   try {
-    const body = renderAddressedBody(`/issues/${KEY}`, TWO_THREADS, StageSlot, undefined, [
-      ["asks", KEY],
-      issueResultsQuery(KEY).queryKey,
-    ]);
+    const body = renderAddressedBody(
+      `/issues/${KEY}/conversation`,
+      TWO_THREADS,
+      StageSlot,
+      undefined,
+      [["asks", KEY], issueResultsQuery(KEY).queryKey]
+    );
     const { container } = body.view;
     await failedLines(container, 2, "asks and results");
     expect(
@@ -10632,9 +11045,13 @@ test("a failed comments read opens the page on its Retry where no question waits
   const asks = spyOn(api, "listIssueAsks").mockResolvedValue([elsewhere] as never);
   const comments = spyOn(api, "listComments").mockRejectedValue(serverDown());
   try {
-    const { view } = renderAddressedBody(`/issues/${KEY}`, undefined, StageSlot, undefined, [
-      ["asks", KEY],
-    ]);
+    const { view } = renderAddressedBody(
+      `/issues/${KEY}/conversation`,
+      undefined,
+      StageSlot,
+      undefined,
+      [["asks", KEY]]
+    );
     const { container } = view;
     const { line } = await failedLines(container, 1, "comments");
     expect(line.querySelector('[role="alert"]')?.textContent).toBe(STATE_LINES.comments_unreadable);
@@ -10678,9 +11095,13 @@ test("a failed names read's line stays drawn, with the focus on its Retry, while
   const asks = spyOn(api, "listIssueAsks").mockRejectedValueOnce(serverDown());
   const out = Promise.withResolvers<never>();
   try {
-    const body = renderAddressedBody(`/issues/${KEY}`, TWO_THREADS, StageSlot, undefined, [
-      ["asks", KEY],
-    ]);
+    const body = renderAddressedBody(
+      `/issues/${KEY}/conversation`,
+      TWO_THREADS,
+      StageSlot,
+      undefined,
+      [["asks", KEY]]
+    );
     const { container } = body.view;
     await failedLines(container, 2, "asks and names");
     await waitFor(
@@ -10752,9 +11173,13 @@ test("a failed names read's line stays drawn, with the focus on its Retry, while
   const asksOut = Promise.withResolvers<never>();
   const namesOut = Promise.withResolvers<never>();
   try {
-    const body = renderAddressedBody(`/issues/${KEY}`, TWO_THREADS, StageSlot, undefined, [
-      ["asks", KEY],
-    ]);
+    const body = renderAddressedBody(
+      `/issues/${KEY}/conversation`,
+      TWO_THREADS,
+      StageSlot,
+      undefined,
+      [["asks", KEY]]
+    );
     const { container } = body.view;
     await failedLines(container, 2, "asks and names");
     await waitFor(
@@ -10850,7 +11275,7 @@ test("a failed one more names read's line stays drawn, with the focus on its Ret
     }) as never;
   });
   try {
-    const body = renderAddressedBody(`/issues/${KEY}`, [], StageSlot, issueDetails());
+    const body = renderAddressedBody(`/issues/${KEY}/conversation`, [], StageSlot, issueDetails());
     const { container } = body.view;
     await failedLines(container, 1, "one more names");
     expect(
@@ -10943,7 +11368,7 @@ test("a failed one more names read's line stays drawn, with the focus on its Ret
     return Promise.resolve(stepNamed(`Hang the lanterns as ${cited} asks.`)) as never;
   });
   try {
-    const body = renderAddressedBody(`/issues/${KEY}`, [], StageSlot, issueDetails());
+    const body = renderAddressedBody(`/issues/${KEY}/conversation`, [], StageSlot, issueDetails());
     const { container } = body.view;
     await failedLines(container, 1, "one more names");
     expect(
@@ -11022,7 +11447,7 @@ test("a failed one more names read's line stays drawn, with the focus on its Ret
   const asks = spyOn(api, "listIssueAsks").mockRejectedValueOnce(serverDown());
   const asksOut = Promise.withResolvers<never>();
   try {
-    const body = renderAddressedBody(`/issues/${KEY}`, [], StageSlot, issueDetails(), [
+    const body = renderAddressedBody(`/issues/${KEY}/conversation`, [], StageSlot, issueDetails(), [
       issueAsksQuery(KEY).queryKey,
     ]);
     const { container } = body.view;
@@ -11108,7 +11533,7 @@ test("a names line both names reads stand failed by keeps its alert and the focu
     return Promise.resolve(stepNamed(`Hang the lanterns as ${cited} asks.`)) as never;
   });
   try {
-    const body = renderAddressedBody(`/issues/${KEY}`, [], StageSlot, issueDetails());
+    const body = renderAddressedBody(`/issues/${KEY}/conversation`, [], StageSlot, issueDetails());
     const { container } = body.view;
     await failedLines(container, 1, "one more names");
     await framesPass();

@@ -17,7 +17,7 @@ import (
 // heads a `before_merge` check compares with are results_head_bases.go's (headBases), and the merge
 // of the work a branch check's commit must hold is results_merge.go's (mergeOn, holds). It holds
 // no policy about GitHub: what is asked, how long an answer is believed and what is written back
-// are delivery's (delivery/branch.go, delivery/merge_holds.go, delivery/commit_pull_reads.go,
+// are delivery's (delivery/branch.go, delivery/merges.go, delivery/commit_pull_reads.go,
 // delivery.Attributor.HeadsAttributedTo, delivery.Attributor.ReadThroughCommitPulls). What lives
 // here is the choice of bases (comparedWith, branchBases, branchesIn) and one memo per read, so a
 // tab listing twenty results against a handful of commits costs a handful of round trips.
@@ -138,7 +138,7 @@ type comparisonReader struct {
 	server *server
 	// readOnly is whether the request the reader reads for was made with a read-only credential
 	// (model.Credential.ReadOnly), read once when the reader is made from the caller the read-only
-	// gate put on the request's context (refuseReadOnlyToken): the gate puts every caller that can
+	// gate put on the request's context (refuseLimitedToken): the gate puts every caller that can
 	// be read-only there, a broker-issued token and a personal token alike, and a cookie, the
 	// shared token and a service-account token never are. optionalActor answers the handler the
 	// same caller, and it cannot change within one read.
@@ -333,13 +333,21 @@ func (c *comparisonReader) answer(ctx context.Context, check *model.CheckBlock) 
 	check.ComparedNothing = compared.reason
 	for index := range check.Results {
 		result := &check.Results[index]
-		moved := check.SHA256 != result.CheckSHA256 && check.Version != result.CheckVersion
+		moved := checkWordsMoved(check, result)
 		result.CheckWordsMoved = &moved
 		stands := c.commitStands(ctx, *check, compared, *result)
 		result.CommitStands = &stands
 	}
 	markNotCounted(check, compared)
 	check.PassStands = passStandsOf(*check, compared)
+}
+
+// checkWordsMoved reports whether check's words moved after result was recorded: both the digest
+// and the changed version differ, so a check that another renderer version spelled and whose
+// version stayed (refs.BlockIndexing.KeepRespelled) reads false. A read at a cut leaves it out
+// (checksAtTheCut).
+func checkWordsMoved(check *model.CheckBlock, result *model.CheckResult) bool {
+	return check.SHA256 != result.CheckSHA256 && check.Version != result.CheckVersion
 }
 
 // comparedWith is the bases of one check, read once per issue and `when`: two `before_merge`
@@ -762,11 +770,10 @@ func (c *comparisonReader) onNamedBranch(
 // answered:
 //
 //   - The commit heads an open or merged pull request Dispatch holds (headStoredAt), whatever
-//     issue that row is attributed to and whether it is attributed at all. Such a commit is one
-//     Dispatch's own passes keep reading — the reconcile re-reads an open row at every pass of
-//     one process, each starting at most five minutes after the one before it ended
-//     (delivery.PullRequestHeadStaleAfter), and offers a merged one once per attribution rule
-//     (delivery.ListStalePullRequestHeads) —
+//     issue that row is attributed to and whether it is attributed at all. Such a row is one
+//     Dispatch keeps current itself — the pull request's own `pull_request` events write it, the
+//     reconcile reads it whenever a write leaves it unread, and offers it once per attribution
+//     rule (delivery.ListStalePullRequestHeads) —
 //     so a read from here repairs nothing. This is a child's result on its parent's tab: the row
 //     is the child's own pull request, attributed to the child, and no answer of GitHub's puts
 //     that commit among the parent's heads, since the issue a result was recorded on counts for

@@ -227,9 +227,10 @@ func (e *Engine) reparentRead(ctx context.Context, tx pgx.Tx, fact intake.Repare
 // reparentedWords is what a root that ran is told when a person makes it a child of parent, in
 // the live tree of tree, and what that tree's architect is told: it stays a tree of its own, for
 // the reason ran. Where version is set, R1's path is open on parent at that version of its
-// primary document, and the words name that path: the root can be written as a view on parent and
-// register its design gate on that approval. Otherwise the root's work reaches the tree only
-// through that tree's own issues.
+// primary document, its latest, which a person's approval stands for (dispatch.Approval.Stands,
+// whatever version the person approved, dispatch://INFRA-6065 R5), and the words name that path:
+// the root can be written as a view on parent and register its design gate on that approval.
+// Otherwise the root's work reaches the tree only through that tree's own issues.
 func reparentedWords(issue, parent, tree, ran string, version int) string {
 	stays := fmt.Sprintf("%s is now a child of %s in Dispatch, and it stays a tree of its own in Legion: %s, so the tree of %s cannot take it in and no architect of that tree can release it.",
 		issue, parent, ran, tree)
@@ -237,7 +238,7 @@ func reparentedWords(issue, parent, tree, ran string, version int) string {
 		return stays + fmt.Sprintf(" It runs under its own architect, and its work reaches the tree of %s only through that tree's own issues.", tree)
 	}
 	return stays + fmt.Sprintf(" It runs under its own architect. %s carries the legion label and marks requirement blocks in its primary document. "+
-		"A person approved version %d of that document, which is its latest version. So the architect of %s can write it as a view on %s. "+
+		"A person's approval of that document stands for its version %d, which is its latest version. So the architect of %s can write it as a view on %s. "+
 		"Then that architect can register the design gate of %s on that approval, with no approval of its own, "+
 		"with register_gate's basis.", parent, version, issue, parent, issue)
 }
@@ -324,7 +325,7 @@ func (e *Engine) moveIntoTree(ctx context.Context, tx pgx.Tx, member, root recor
 	if err := e.store.DeleteHandover(ctx, tx, member.Key); err != nil {
 		return err
 	}
-	if err := e.store.ClearGeneration(ctx, tx, member.Key, e.now()); err != nil {
+	if err := e.ClearGeneration(ctx, tx, member, e.now()); err != nil {
 		return err
 	}
 	if member.Status == "todo" {
@@ -345,7 +346,7 @@ func (e *Engine) moveIntoTree(ctx context.Context, tx pgx.Tx, member, root recor
 // already finished without acting. The outbox decides whether a claim still stands in the old tree
 // when it executes the request.
 func (e *Engine) StopLeftTree(ctx context.Context, tx pgx.Tx, left record.Issue) error {
-	return e.everyClaim(ctx, tx, left, "suspend", fmt.Sprintf("%s left tree %s", left.Key, left.Tree), "")
+	return e.everyClaim(ctx, tx, left, "suspend", fmt.Sprintf("%s left tree %s", left.Key, left.Tree))
 }
 
 // joinedTheTree is the child-status notice an adoption sends about an issue a tree takes: the owner
@@ -378,7 +379,7 @@ func (e *Engine) catchUpOnWhatTheTreeIsOwed(ctx context.Context, tx pgx.Tx, root
 	if len(decisions) == 0 && approval.Approved == 0 {
 		return nil
 	}
-	return CatchUpTheTreesOwed(ctx, tx, e.store, e.cfg.Steps, []string{root.Tree}, e.now())
+	return e.CatchUpTheTreesOwed(ctx, tx, []string{root.Tree}, e.now())
 }
 
 // AdoptMember moves member, a member of a closed tree AdoptionRefusal found adoptable

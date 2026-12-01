@@ -4,8 +4,10 @@ import { truncateSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { DISPATCH_BLOCK_UNITS, DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { keyedLayer } from "../../test/keyed-layer";
+import { routeAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
-import { type DispatchToolResult, executeDispatchTool } from "../dispatch-execute";
+import type { DispatchToolResult } from "../dispatch-execute";
 import { DISPATCH_WRITE_RETRY, DispatchClient, DispatchServiceError } from "../dispatch-http";
 import {
   forgetShownPictures,
@@ -16,6 +18,7 @@ import {
 } from "../dispatch-picture-tools";
 import { pictureAddresses } from "../dispatch-pictures";
 import { ToolInputError } from "../tool-input-errors";
+import { executeDispatchTool } from "./whoami-stand-in";
 
 const config = {
   enabled: true,
@@ -45,6 +48,27 @@ function json(body: unknown, status = 200): Response {
   });
 }
 
+/** The upload route of each owner a picture goes to, as the OpenAPI document writes it. */
+const UPLOAD_ROUTES: Readonly<Record<string, string>> = {
+  issues: "POST /api/v1/issues/{key}/artifacts",
+  projects: "POST /api/v1/projects/{key}/artifacts",
+  agents: "POST /api/v1/agents/{session_id}/artifacts",
+};
+
+/** The answer of an upload to `pathname` (`/api/v1/<owner>/<key>/artifacts`): the document
+ *  `artifact` and the version `number` Dispatch gave it, as the owner's route answers them. */
+function uploaded(pathname: string, artifact: Record<string, unknown>, number: number) {
+  const [, , , owner = "", key] = pathname.split("/");
+  const route = UPLOAD_ROUTES[owner];
+  if (route === undefined) throw new Error(`no upload route for ${pathname}`);
+  const where =
+    owner === "projects" ? { project: key } : owner === "issues" ? { issue_key: key } : {};
+  return routeAnswer(route, {
+    artifact: { id: `artifact-${artifact.slug}`, ...where, ...artifact },
+    version: { number },
+  });
+}
+
 interface Upload {
   readonly path: string;
   readonly name: string;
@@ -53,8 +77,9 @@ interface Upload {
 }
 
 /**
- * A Dispatch that records every request. An upload answers the slug the server gives `name` and the
- * next version of it; a write answers its own body back; anything `routes` does not answer fails.
+ * A Dispatch that records every request, behind its keyed layer (each 2xx to a write names the
+ * write's key back). An upload answers the slug the server gives `name` and the next version of
+ * it; a write answers its own body back; anything `routes` does not answer fails.
  */
 function dispatch(
   routes: (pathname: string, init: RequestInit) => Response | undefined = () => undefined
@@ -93,11 +118,11 @@ function dispatch(
       const number = (versions.get(slug) ?? 0) + 1;
       versions.set(slug, number);
       uploads.push({ path: target.pathname, name, type: partType?.[1] ?? "", size: upload.size });
-      return json({ artifact: { slug, name }, version: { number } });
+      return json(uploaded(target.pathname, { slug, name }, number));
     }
     throw new Error(`unexpected request: ${method} ${target.pathname}`);
   };
-  return { requests, uploads, posted, fetchImpl: fetchImpl as typeof fetch };
+  return { requests, uploads, posted, fetchImpl: keyedLayer(fetchImpl) as typeof fetch };
 }
 
 /**
@@ -302,11 +327,10 @@ describe("sending pictures", () => {
     expect(server.posted.map((posted) => posted.body)).toEqual([`${body}\n\n${line}`]);
   });
 
-  // The 30 s limit is a hang guard, not a budget: the row uploads 25 MiB, the most one Dispatch
-  // upload takes, and bun's unwritten 5,000 ms per-test default is a limit on moving those bytes
-  // rather than on a hang. Measured in a 2-CPU pod: 0.94 s idle; under 16 busy loops (8 x nproc),
-  // 5.05 s at most in a whole-suite run and 5.13 s with this file alone, which passes that
-  // default. It fires only if the upload never answers.
+  // The row uploads 25 MiB, the most one Dispatch upload takes, and bun's unwritten 5,000 ms
+  // per-test default is a limit on moving those bytes rather than on a hang. Measured in a 2-CPU
+  // pod: 0.94 s idle; under 16 busy loops (8 x nproc), 5.05 s at most in a whole-suite run and 5.13
+  // s with this file alone, which passes that default; the command's one guard covers it.
   test("a picture of exactly 25 MiB, the most one Dispatch upload takes, is uploaded and posted", async () => {
     const server = dispatch();
     const largest = file("largest.png", PNG, 25 * MiB);
@@ -321,7 +345,7 @@ describe("sending pictures", () => {
     expect(server.posted.map((body) => body.body)).toEqual([
       "Full size.\n\n![largest.png](dispatch://DSP-41/artifact/largest-png@v1)",
     ]);
-  }, 30_000);
+  });
 
   test("a file name holding brackets or a backslash still reads back as its picture", async () => {
     const server = dispatch();
@@ -441,8 +465,14 @@ describe("sending pictures", () => {
     expect(server.posted).toEqual([]);
   });
 
+  /** What a picture upload that may have landed says after what it got: once, and what to do. */
+  const checkFirst =
+    ". Nothing was posted: check whether the picture was uploaded before you run the call again, " +
+    "which uploads it again.";
+
   // An upload that ends with no definitive answer may still land, so it is not said to have
-  // failed, and the write's own message, which ends its sentence, is not given a second period.
+  // failed, and it says so once: what the write got leads, in place of the client's own words on
+  // a write that may have taken effect.
   test("an upload that may have reached Dispatch is not said to have failed", async () => {
     let uploads = 0;
     const server = dispatch((pathname, init) => {
@@ -474,15 +504,18 @@ describe("sending pictures", () => {
     );
 
     expect(uploads).toBe(2);
-    expect(failure.message).toStartWith(`images: ${shot} may or may not have been uploaded: `);
-    expect(failure.message).toEndWith(
-      "a new command sends it under a new key. Nothing was posted."
+    expect(failure.message).toBe(
+      `images: ${shot} may or may not have been uploaded: POST ` +
+        "http://dispatch.test/api/v1/issues/DSP-41/artifacts answered 429 with a body that is not " +
+        `Dispatch's error JSON ("429"), which looks like a proxy or gateway page rather than ` +
+        `Dispatch's own answer${checkFirst}`
     );
     expect(server.posted).toEqual([]);
   });
 
   // A gateway's 502 can come after Dispatch stored the upload, so it is no refusal either, once the
-  // write's attempts are spent.
+  // write's attempts are spent: the upload is unsettled, and what it got is the gateway's page, as
+  // for the 429 above.
   test("an upload a gateway answered 502 is not said to have failed", async () => {
     const server = dispatch((pathname, init) =>
       pathname === "/api/v1/issues/DSP-41/artifacts" && init.method === "POST"
@@ -498,20 +531,63 @@ describe("sending pictures", () => {
       run("dispatch_message", { issue: "DSP-41", body: "Look.", images: [shot] }, server.fetchImpl)
     );
 
-    expect(failure.message).toStartWith(`images: ${shot} may or may not have been uploaded: `);
-    expect(failure.message).toEndWith(". Nothing was posted.");
-    expect(failure.message).not.toContain("..");
+    expect(failure.message).toBe(
+      `images: ${shot} may or may not have been uploaded: POST ` +
+        "http://dispatch.test/api/v1/issues/DSP-41/artifacts answered 502 with a body that is not " +
+        `Dispatch's error JSON ("502 Bad Gateway"), which looks like a proxy or gateway page ` +
+        `rather than Dispatch's own answer${checkFirst}`
+    );
     expect(server.posted).toEqual([]);
+  });
+
+  // Dispatch's own 5xx can come after it stored the upload, and a transport failure may have
+  // reached it: each says once that the upload may or may not have landed, and what to check. A
+  // transport failure is quoted in the client's line for it, its advice for a moved URL with it.
+  test("an upload Dispatch answered 500, or that failed in transport, says once that it may have landed", async () => {
+    const shot = file("failed.png", PNG);
+    for (const [answer, got] of [
+      [
+        (): Response => json({ code: "INTERNAL", error: "the upload failed" }, 500),
+        "INTERNAL: the upload failed",
+      ],
+      [
+        (): Response => {
+          throw new TypeError("Unable to connect. Is the computer able to access the url?");
+        },
+        "POST http://dispatch.test/api/v1/issues/DSP-41/artifacts failed on its last attempt " +
+          "(Dispatch at http://dispatch.test is unreachable: TypeError (message withheld). If the " +
+          "Dispatch URL changed, restart this agent process so it picks up the new configuration.)",
+      ],
+    ] as const) {
+      const server = dispatch((pathname, init) =>
+        pathname === "/api/v1/issues/DSP-41/artifacts" && init.method === "POST"
+          ? answer()
+          : undefined
+      );
+
+      const failure = await refusal(
+        run(
+          "dispatch_message",
+          { issue: "DSP-41", body: "Look.", images: [shot] },
+          server.fetchImpl
+        )
+      );
+
+      expect(failure.message).toBe(
+        `images: ${shot} may or may not have been uploaded: ${got}${checkFirst}`
+      );
+      expect(server.posted).toEqual([]);
+    }
   });
 
   // Whether a refusal says the upload never took effect is the one rule of whether a request may
   // have reached the server (`mayHaveReachedServer`), as `writeMayHaveLanded` reads it: Dispatch's
   // own 408 may come after it stored the upload, as its 5xx may, and its 413 may not.
   test.each([
-    [408, "may or may not have been uploaded"],
-    [503, "may or may not have been uploaded"],
-    [413, "was not uploaded"],
-  ] as const)("an upload Dispatch answered %i %s", async (status, outcome) => {
+    [408, "may or may not have been uploaded", checkFirst],
+    [503, "may or may not have been uploaded", checkFirst],
+    [413, "was not uploaded", ". Nothing was posted."],
+  ] as const)("an upload Dispatch answered %i %s", async (status, outcome, tail) => {
     const shot = file(`status-${status}.png`, PNG);
     const failure = await refusal(
       textWithPictures(
@@ -526,7 +602,7 @@ describe("sending pictures", () => {
     );
 
     expect(failure.message).toBe(
-      `images: ${shot} ${outcome}: REFUSED: the upload was answered so. Nothing was posted.`
+      `images: ${shot} ${outcome}: REFUSED: the upload was answered so${tail}`
     );
   });
 
@@ -559,8 +635,15 @@ describe("sending pictures", () => {
       ],
       [
         "KEY_COMMITTED",
-        () =>
-          json({ code: "KEY_COMMITTED", error: "the write landed and its answer was lost" }, 409),
+        // The layer's own refusal of a repeat whose write committed names the key back too.
+        (key: string) =>
+          new Response(
+            JSON.stringify({
+              code: "KEY_COMMITTED",
+              error: "the write landed and its answer was lost",
+            }),
+            { status: 409, headers: { "Content-Type": "application/json", "Idempotency-Key": key } }
+          ),
       ],
     ] as const) {
       let uploads = 0;
@@ -609,7 +692,7 @@ describe("sending pictures", () => {
     const over = `body block 1 (paragraph) is 1 characters over the ${DISPATCH_BLOCK_UNITS}-character block limit (${DISPATCH_BLOCK_UNITS + 1}/${DISPATCH_BLOCK_UNITS})`;
     const server = dispatch((pathname, init) => {
       if (pathname === "/api/v1/issues/DSP-41/artifacts" && init.method === "POST") {
-        return json({ artifact: { slug: "shot-png" }, version: { number: 12 } });
+        return json(uploaded(pathname, { slug: "shot-png", name: "shot.png" }, 12));
       }
       return pathname === "/api/v1/issues/DSP-41/messages" && init.method === "POST"
         ? json({ code: "CAP_EXCEEDED", error: over }, 400)

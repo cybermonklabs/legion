@@ -31,13 +31,13 @@ const releasedPodUID = "pod-being-released"
 // answers no work for an issue nothing set), and the issue-level teardown that takes the pod down
 // — the release's (ReleaseIssue), and the close's (SuspendIssue), which a test reaches through the
 // same lane. It also answers what the daemon reads of the pod outside the transaction (issuePods):
-// whether it runs the configured image, and whether the runtime still holds the issue's Sandbox.
-// The rest of issuePods, which pod the Sandbox holds and whether the runtime keeps the issue's
-// volume, is the embedded fake's.
+// which image it runs, and whether the runtime still holds the issue's Sandbox. The rest of
+// issuePods, which pod the Sandbox holds and whether the runtime keeps the issue's volume, is the
+// embedded fake's.
 type releaseRuntime struct {
 	*fake.Runtime
 	mu        sync.Mutex
-	onImage   bool
+	image     runtime.PodImage
 	suspended int
 	refused   int
 	// teardowns are the issue-level teardowns the daemon asked for, by method and in order,
@@ -71,10 +71,10 @@ type releaseRuntime struct {
 	afterPodRead func()
 }
 
-func (r *releaseRuntime) IssuePodRunsConfiguredImage(string) bool {
+func (r *releaseRuntime) IssuePodImage(string) runtime.PodImage {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.onImage
+	return r.image
 }
 
 // PodWorkspaceWork is the embedded fake's read through the pod's launcher, with afterPodRead run
@@ -215,9 +215,6 @@ func newIdleRig(t *testing.T) *idleRig {
 // daemon's plugin contract and the configured image.
 func newIdleRigIn(t *testing.T, at phase.Phase) *idleRig {
 	t.Helper()
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: at, Generation: 1,
 		Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
@@ -227,8 +224,23 @@ func newIdleRigIn(t *testing.T, at phase.Phase) *idleRig {
 			Reason: endedTheImplementersPhase.Reason, Since: waited}
 		issue.ChildrenWaitedAt = &waited
 	}
+	return newIdleRigOf(t, issue)
+}
+
+// newIdleRigOf is the rig over issue, its implementer at the issue's generation and holding the
+// implementing phase's task unless the issue waits on its children, as newIdleRigIn's does, with
+// each of above recorded before it: where issue is a child, its tree's root. The rig admits
+// issue's tree as admission admits one (outboxTreeStore).
+func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idleRig {
+	t.Helper()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	for _, other := range above {
+		putOutboxIssue(t, pool, records, other)
+	}
 	putOutboxIssue(t, pool, records, issue)
-	st := outboxTreeStore(t, pool, issue.Key)
+	st := outboxTreeStore(t, pool, issue.Tree)
 	// The store of a daemon with a workflow, which an idle release needs: its claim writes queue
 	// the role-holder publication (store.PublishRoleHolders), so the seeded idle implementer
 	// leaves one queued row of that kind before any release is decided, and a test reads what a
@@ -237,7 +249,7 @@ func newIdleRigIn(t *testing.T, at phase.Phase) *idleRig {
 
 	// The workspace holds nothing that origin does not hold until a test scripts work into it
 	// (ScriptWorkspaceWork), so the release's check lets it go on.
-	rt := &releaseRuntime{Runtime: fake.NewRuntime(), onImage: true}
+	rt := &releaseRuntime{Runtime: fake.NewRuntime(), image: runtime.PodImageConfigured}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Runtime, sup.deps.Store, sup.deps.PluginContract = rt, st, api.DaemonAPIVersion()
 	// The teardown records the release through the supervisor's store, as the daemon's does.
@@ -253,12 +265,13 @@ func newIdleRigIn(t *testing.T, at phase.Phase) *idleRig {
 	// issue share one Sandbox, so the implementer's token names the pod's.
 	rt.sandboxName = sandbox.SandboxName(token)
 	pending := supervise.Delivery{ID: "outbox:7", Task: "implement it", Phase: phase.Implementing,
-		Generation: 1, QueuedAt: time.Now().UTC().Add(-time.Hour)}
+		Generation: issue.Generation, QueuedAt: time.Now().UTC().Add(-time.Hour)}
 	stored := supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, ServingGeneration: 1,
+		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: issue.Generation, ServingGeneration: issue.Generation,
 		State: supervise.StateIdle, Locator: &locator, Session: "ses-implementer",
 		SessionFile: "/tmp/implementer.jsonl", PluginContract: api.DaemonAPIVersion(), Pending: &pending}
-	if at == phase.AwaitingChildren {
+	waits := issue.Phase == phase.AwaitingChildren
+	if waits {
 		stored.Pending = nil
 		if err := st.PutClaim(ctx, stored); err != nil {
 			t.Fatalf("seed the idle implementer: %v", err)
@@ -273,7 +286,7 @@ func newIdleRigIn(t *testing.T, at phase.Phase) *idleRig {
 	if !ok {
 		t.Fatalf("no machine for %s", token)
 	}
-	if got := machine.Claim(); got.State != supervise.StateIdle || (got.Pending == nil) != (at == phase.AwaitingChildren) {
+	if got := machine.Claim(); got.State != supervise.StateIdle || (got.Pending == nil) != waits {
 		t.Fatalf("the restored claim = %+v, want it idle, holding its phase's task where its phase runs", got)
 	}
 	// The pod last did something half an hour ago, and its session reported five minutes later
@@ -303,8 +316,16 @@ func newIdleRigIn(t *testing.T, at phase.Phase) *idleRig {
 	// spelling, as a deployment's do, and the two passes read the two: the candidate answer of
 	// the rule for a pod no claim owns reads issues.project (dispatchProject), everything else
 	// reads the claims' (projectID).
-	w := &workflowRuntime{pool: pool, projectID: "legion", dispatchProject: "LEGION", log: quietLogger(),
+	w := &workflowRuntime{pool: pool, records: records, projectID: "legion", dispatchProject: "LEGION", log: quietLogger(),
 		idleStore: st, idleRuntime: rt, idlePeriod: 10 * time.Minute}
+	// The repository hold reads what the daemon's own attach wires it to read
+	// (attachIdleRelease): the pod through the runtime the supervisor holds, and the record
+	// through the workflow's own read of it. The rig's pod names the repository its record holds,
+	// as a Sandbox pod names the one its fetch cloned (runtime.Runtime.PodRepository), so it is on
+	// that repository until a test says otherwise (idleRig.podBuiltFrom).
+	rt.ScriptPodRepository(token, issue.Repo)
+	s := &supervision{log: quietLogger(), supervisor: sup, plan: plan{recordedRepository: recordedRepositoryOf(w.recordedIssue)}}
+	w.idleRepositoryDrifted = s.podRepositoryDrifted
 	return &idleRig{pool: pool, st: st, issues: records, runner: runner, sup: sup, rt: rt, w: w,
 		issue: issue, token: token, machine: machine}
 }

@@ -51,10 +51,10 @@ func aWorkerWithItsPhasesTask(t *testing.T) (*podUpdateRig, string) {
 	return rig, task
 }
 
-// answersInsideItsTask is role's turn taking the task it holds, the round opening over its pod, the
-// worker answering the round from inside that turn, and the turn's end, which retires the task
-// though the phase is not complete.
-func (r *podUpdateRig) answersInsideItsTask(role claim.Role) {
+// answersInsideItsTask is role's turn taking the task it holds, the round opening over its pod
+// (open, then the sweep), the worker answering the round from inside that turn, and the turn's end,
+// which retires the task though the phase is not complete.
+func (r *podUpdateRig) answersInsideItsTask(role claim.Role, open func()) {
 	r.t.Helper()
 	token := r.tokens[role]
 	delivery := r.workers[role].Prompts()[0].DeliveryID
@@ -62,6 +62,7 @@ func (r *podUpdateRig) answersInsideItsTask(role claim.Role) {
 	r.awaitClaim(role, "the turn to take the task", func(c supervise.Claim) bool {
 		return c.Pending != nil && !c.Pending.ConfirmedAt.IsZero()
 	})
+	open()
 	r.tick()
 	r.awaitRound(role, podUpdateRound)
 	r.signal(role, "a1b2c3d")
@@ -98,8 +99,7 @@ func TestAReplacedPhaseWorkerGetsItsUnfinishedTaskOnceWhenItsNewProcessIsReady(t
 	t.Parallel()
 	rig, task := aWorkerWithItsPhasesTask(t)
 	worker := claim.RoleImplementer
-	rig.drifts(podUpdateDrift)
-	rig.answersInsideItsTask(worker)
+	rig.answersInsideItsTask(worker, func() { rig.drifts(podUpdateDrift) })
 	rig.replacedAndBack(worker)
 	conn := rig.workers[worker]
 
@@ -128,8 +128,7 @@ func TestAReplacedPhaseWorkerWhosePhaseIsOverIsSentNothing(t *testing.T) {
 	t.Parallel()
 	rig, _ := aWorkerWithItsPhasesTask(t)
 	worker := claim.RoleImplementer
-	rig.drifts(podUpdateDrift)
-	rig.answersInsideItsTask(worker)
+	rig.answersInsideItsTask(worker, func() { rig.drifts(podUpdateDrift) })
 	// The worker's phase is over: the workflow moves the issue on to testing, which the tester
 	// works, while the round replaces the pod.
 	rig.movesTo(phase.Testing)
@@ -151,11 +150,13 @@ func TestAnUpdateThatKeepsItsPodSendsItsWorkerNothing(t *testing.T) {
 	rig, _ := aWorkerWithItsPhasesTask(t)
 	worker := claim.RoleImplementer
 	conn := rig.workers[worker]
-	// The read before the replacement finds a commit that no branch or tag on origin holds, over a
-	// drift the pod's roles can keep working under: the round keeps the pod (roundKeeps).
+	// The read before the replacement finds a commit that no branch or tag on origin holds, in the
+	// round the project's controller asks for, the one round that does not break the pod: the round
+	// keeps the pod (roundKeeps).
 	rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
-	rig.drifts(podUpdateDrift)
-	rig.answersInsideItsTask(worker)
+	rig.answersInsideItsTask(worker, func() {
+		newPodUpdateRoute(t, rig.s, rig.sup, quietLogger()).answered(podUpdateIssue, requestedRound)
+	})
 	rig.roundEndsKept("over the unpushed commit", worker)
 
 	rig.drain()

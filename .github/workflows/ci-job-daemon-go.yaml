@@ -10,6 +10,7 @@ name: CI job daemon-go
 # What runs here is the Go daemon's own tests — the plain step over every package of
 # packages/daemon but the five concurrent ones and the text checks, less the two pure table
 # pins of internal/supervise, which the text-check job runs by name and this step skips by name,
+# internal/ompsessions' left-setting test, which a step of its own runs by name with -v,
 # the shape gate of internal/api a second time, stamped with HEAD's merge order, the race step
 # over those five packages, the forced-order step over the daemon's TestForcedOrder
 # tests on a hooked nats-server, and the Stage 1 live proof, which builds ./cmd/legion
@@ -24,10 +25,11 @@ name: CI job daemon-go
 # and the `test` job's is what its remaining steps read.
 #
 # Each step runs in legs, all at the same time: daemon-go-legs runs the plain step, the race-
-# impossible step, the forced-order tests and Stage 1, and daemon-go-race-legs the race step. Each
-# leg runs its step over the packages .github/go-legs.yaml lists for it, with the step's one text,
-# so every leg of a kind runs in the same mode, and .github/scripts/go_legs.py fails the step when
-# that file does not run each package of the module exactly once. The two steps share no package,
+# impossible step, the session client's left-setting test, the forced-order tests and Stage 1,
+# and daemon-go-race-legs the race step. Each leg runs its step over the packages
+# .github/go-legs.yaml lists for it, with the step's one text, so every leg of a kind runs in the
+# same mode, and .github/scripts/go_legs.py fails the step when that file does not run each
+# package of the module exactly once. The two steps share no package,
 # so nothing orders the legs. The jobs daemon-go and daemon-go-race wait for their kind's legs and
 # pass only when every leg passed: they carry the check-run names, `daemon-go / daemon-go` and
 # `daemon-go / daemon-go-race`, that the two steps' jobs had before the legs.
@@ -42,9 +44,15 @@ name: CI job daemon-go
 #   * LEGION_RUN_FUZZ_ITERS in daemon-go-legs, read by classify's fuzz tests; and
 #     LEGION_KEPT_PROPERTY_RUNS in daemon-go-race-legs, read by internal/daemon's keptPropertyEnv;
 #   * tmux, jj and Oh My Pi in both, and uv in daemon-go-legs, each refused-without by a test the
-#     job runs (the comment on each step says which), and the NATS images those tests start;
-#   * the user-namespace sysctl internal/launcher's role-namespace tests need, in
-#     daemon-go-race-legs, which runs them;
+#     job runs (the comment on each step says which), and the images those tests start: NATS in
+#     both, PgBouncer in daemon-go-legs, and PostgreSQL 16 in leg 2 of daemon-go-legs, which runs
+#     the one test that starts it;
+#   * the user-namespace sysctl internal/launcher's role-namespace tests and its tests of a
+#     process of another mount namespace (requireUserNamespaces) need, in daemon-go-race-legs,
+#     which runs them;
+#   * PostgreSQL 18 and its pgvector, from apt.postgresql.org, in leg 4 of daemon-go-race-legs, the
+#     leg that runs internal/launcher's TestPGDisk tests, each of which serves a cluster of its own
+#     from that server with the worker image's legion-testpg;
 #   * setup-go and the go-daemon cache restore in both, this module's build cache. The `test`
 #     job keeps a setup-go of its own — its held-port, CI-filter and build-tag-lister steps still
 #     run go — but no restore: the entry holds what compiling packages/daemon leaves behind, and
@@ -104,9 +112,11 @@ jobs:
     # link, under 1 minute (a whole blobless clone of this repository from GitHub took about 30 s
     # on 2026-11-24), and its 1-minute -timeout. That is under 45 minutes. The forced-order step
     # adds its compile of a hooked nats-server under the detector, up to 5 minutes, and
-    # forced-order.sh's 10-minute -timeout, so 60. A leg runs a share of the plain step, so no leg
+    # forced-order.sh's 10-minute -timeout, so 60. The session client's left-setting step adds its
+    # run, 2.7 minutes (161 s in run 46069045387, its first green run), its pull of PostgreSQL 16,
+    # 13 s there, and its 10-minute -timeout, so 73. A leg runs a share of the plain step, so no leg
     # needs more.
-    timeout-minutes: 60
+    timeout-minutes: 73
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -125,7 +135,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 60 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 73 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # One service for all three: the Go daemon's unit tests' Postgres, the broker rig its
       # cipher contract tests drive (ciphertest.NewRig skips without
       # BROKER_TEST_DATABASE_URL; internal/cipher runs in the plain step), and the Stage 1
@@ -156,8 +166,10 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      - name: Install gotestsum
+        uses: ./.github/actions/install-gotestsum
 
-      # go-daemon, shared with typecheck and pi-legion.
+      # go-daemon, shared with typecheck, plugin-pack, step-models-chain and pi-legion.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -193,7 +205,8 @@ jobs:
       # internal/workflow and the testnats package itself) start testnats.Image, the hub's 2.15.1,
       # and internal/ompsessions' TestEveryPoolPinsItsSearchPath starts PoolImage, PgBouncer
       # 1.25.2, with docker; each is pulled first for the reason the action gives. The two other
-      # NATS images the module's tests start are the race packages' (daemon-go-race-legs below).
+      # NATS images the module's tests start are the race packages' (daemon-go-race-legs below),
+      # and PostgreSQL 16 is pulled in leg 2 alone, by the step before the one test that starts it.
       - name: Pull the NATS and PgBouncer test container images
         uses: ./.github/actions/pull-test-images
         with:
@@ -224,10 +237,46 @@ jobs:
       # .github/scripts/ci_job_reads.py (SUPERVISE_TABLE_TESTS), which builds this step's text
       # and the other job's from the one list and holds each step to it, so the skip and the run
       # cannot come to name different tests.
+      #
+      # It skips internal/ompsessions' TestTheClientHoldsUnderEveryLeftSetting too, which the step
+      # "Test the session client under left settings" below runs by name with -v: ci_job_reads.py's
+      # SESSION_CLIENT_LEFT_TESTS builds both steps' texts and joins its name and the two pins into
+      # this one -skip, sorted.
       - name: Test the Go daemon
         run: |
           set -o pipefail
-          python3 ../../.github/scripts/go_legs.py packages/daemon daemon-go ${{ matrix.leg }} ${{ strategy.job-total }} | xargs -r go test -count=1 -timeout 15m -skip '^(TestNoTwoEventTypesShareAKind|TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState)$'
+          python3 ../../.github/scripts/go_legs.py packages/daemon daemon-go ${{ matrix.leg }} ${{ strategy.job-total }} | xargs -r gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/daemon-unit.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 15m -skip '^(TestNoTwoEventTypesShareAKind|TestTheClientHoldsUnderEveryLeftSetting|TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState)$'
+        working-directory: packages/daemon
+
+      # internal/ompsessions' TestTheClientHoldsUnderEveryLeftSetting, which the next step runs,
+      # starts Postgres16Image, PostgreSQL 16.16, with docker, directly and behind PoolImage, which
+      # the pull step above pulled. No other test of the module starts it, so it is pulled here, in
+      # leg 2 alone, the leg that runs that step, for the reason the action gives.
+      - name: Pull the PostgreSQL 16 test container image
+        if: matrix.leg == 2
+        uses: ./.github/actions/pull-test-images
+        with:
+          consts: |
+            packages/daemon/internal/ompsessions/searchpath_test.go Postgres16Image
+
+      # internal/ompsessions' TestTheClientHoldsUnderEveryLeftSetting, by name: the session client
+      # under each setting another client can leave on a server connection, on a PostgreSQL 16
+      # server directly and through a PgBouncer in front of it, which the test starts itself with
+      # docker from the two images the pull steps above pulled, so the step needs none of the job's
+      # services. It is a step of its own for its job log: gotestsum's standard-quiet format keeps
+      # passing tests' output in the events file but not in the log. The verbose step prints
+      # `left-setting summary …`, which counts each server's cases and the client's logged
+      # statements, without printing every test of every package the plain step runs.
+      # The plain step skips the test by name, and
+      # .github/scripts/ci_job_reads.py builds both steps' texts from its SESSION_CLIENT_LEFT_TESTS,
+      # so the skip and the run cannot come to name different tests. It runs in leg 2 alone, the
+      # leg .github/go-legs.yaml lists internal/ompsessions in, so its build is the test build that
+      # leg's plain step compiled, and ci_job_reads.py refuses the list when that file moves the
+      # package out of leg 2. The 10-minute -timeout is Go's own default written out, so that the
+      # job's timeout-minutes counts it.
+      - name: Test the session client under left settings
+        if: matrix.leg == 2
+        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/session-client-left-settings.jsonl" --format standard-verbose --raw-command -- go test -json -count=1 -v -timeout 10m -run '^(TestTheClientHoldsUnderEveryLeftSetting)$' ./internal/ompsessions/
         working-directory: packages/daemon
 
       # The shape gate of internal/api again, stamped with HEAD's contract entries in main's merge
@@ -259,7 +308,7 @@ jobs:
 
       - name: Test the shape gate in main's merge order
         if: matrix.leg == 3
-        run: go test -count=1 -timeout 1m ./internal/api/ "-ldflags=-X=github.com/sjawhar/legion/daemon/internal/api.contractOrder=${{ steps.contract-order.outputs.stamp }}" -run '^(TestEveryAnswerAtEveryContractIsTheShapeItsRecordDescribes|TestTheRecordSetIsOneRecordPerAnswerPerContract)$'
+        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/shape-gate-merge-order.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 1m ./internal/api/ "-ldflags=-X=github.com/sjawhar/legion/daemon/internal/api.contractOrder=${{ steps.contract-order.outputs.stamp }}" -run '^(TestEveryAnswerAtEveryContractIsTheShapeItsRecordDescribes|TestTheRecordSetIsOneRecordPerAnswerPerContract)$'
         working-directory: packages/daemon
 
       # What the race step's packages hold that the race build cannot run, run plain by name, one
@@ -273,7 +322,7 @@ jobs:
       - name: Test what the race build cannot run
         if: matrix.leg == 2
         run: |
-          go test -count=1 -timeout 10m -run '^(TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt)$' ./internal/launcher
+          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-internal-launcher.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 10m -run '^(TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt)$' ./internal/launcher
         working-directory: packages/daemon
 
       # The daemon's forced-order tests (packages/envoy/scripts/forced-order.sh -C packages/daemon):
@@ -299,6 +348,14 @@ jobs:
       - name: Stage 1 live proof
         if: matrix.leg == 2
         run: bash scripts/e2e/stage1-skeleton.sh
+
+      # Keep each Go run's test2json events, including on failure.
+      # why: docs/testing.md#which-tests-a-ci-job-ran
+      - name: Upload the go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
@@ -357,7 +414,8 @@ jobs:
   # why: .github/ci-notes/ci-job-daemon-go.md#why-internaldaemons-tests-run-in-three-legs
   # Its setup is the plain legs', less what only the plain step and Stage 1 read: no uv
   # (internal/runtime/sandbox's), no LEGION_E2E_PG_DSN (Stage 1's) and no LEGION_RUN_FUZZ_ITERS
-  # (internal/classify's). The comment
+  # (internal/classify's), and with what only internal/launcher's tests read: the user-namespace
+  # sysctl and, in leg 4, PostgreSQL 18 with pgvector. The comment
   # on each step of daemon-go-legs' says why it is there; the ones below say what of the five
   # packages reads it.
   daemon-go-race-legs:
@@ -371,10 +429,13 @@ jobs:
     # daemon-go's says: over the same 158 green daemon-go jobs, the setup's 1.7 min
     # at most, then the Postgres ceiling step's 19 s (its cold build of the connections command
     # and, before the service took its settings on its command line, the service's restart, as
-    # envoy-go-race's job 137890840698 took them), then the race
-    # step's 36.3 and its 30 minutes, then the report. That is under 69 minutes, and 70 is the
-    # limit.
-    timeout-minutes: 70
+    # envoy-go-race's job 137890840698 took them), then, in leg 4 alone, the PostgreSQL 18
+    # install's own timeout-minutes of 5, then the race step's 36.3 and its 30 minutes, then the
+    # connections report's own minute. That is under 75 minutes, and 75 is the limit. Leg 4's
+    # race step also runs the TestPGDisk tests that install lets run: in job 141467141200 of run
+    # 46299134442, internal/launcher took 195.9 s under the race detector with them, far below the
+    # race step's 36.3 minutes.
+    timeout-minutes: 75
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -393,7 +454,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 70 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 75 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # internal/daemon's, internal/launcher's and internal/intake's store (testpg).
       LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       # internal/daemon's broker tests (release_broker_test.go, dispatchcredential_test.go) drive
@@ -418,6 +479,8 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      - name: Install gotestsum
+        uses: ./.github/actions/install-gotestsum
 
       # go-daemon, which holds the race build of these five packages too (ci-caches.yaml).
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
@@ -451,6 +514,45 @@ jobs:
       - name: Install tmux
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tmux
 
+      # internal/launcher's TestPGDisk tests run the worker image's real legion-testpg, each on a
+      # cluster of its own (newPGDiskRig), and t.Fatal rather than skip under GITHUB_ACTIONS where
+      # the runner has no server for it. The runner image's own PostgreSQL is 16 with no pgvector,
+      # and the worker image and CI's databases run 18
+      # (packages/daemon/internal/testpg/testdb/testdb.go), so this installs postgresql-18 and
+      # postgresql-18-pgvector from apt.postgresql.org, as the worker image's runtime-base RUN
+      # does: it holds apt.postgresql.org's signing key to the SHA-256 the image pins, read from
+      # `packages/daemon/docker/worker.Dockerfile#ARG PGDG_KEY_SHA256`, before apt reads one index
+      # that key signs, and writes the source list itself, since the runner image deletes its own
+      # pgdg.list once it has installed 16. No main cluster is made (createcluster.conf): the
+      # tests make theirs with initdb, and a main cluster would be one more server, beside the
+      # service, that nothing here reads. legion-testpg picks the newest major under
+      # /usr/lib/postgresql, so its check, which prints the server's version and pgvector's, is
+      # the step's verdict that 18 with pgvector is the server the tests run on. It runs in leg 4
+      # alone, the race leg .github/go-legs.yaml gives internal/launcher. It took 15 s in job
+      # 141467141200 of run 46299134442, and its 5-minute bound holds the key's fetch, the update
+      # and the install.
+      - name: Install PostgreSQL 18 and pgvector (the launcher's TestPGDisk tests)
+        if: matrix.leg == 4
+        timeout-minutes: 5
+        run: |
+          dockerfile=packages/daemon/docker/worker.Dockerfile
+          sha256=$(sed -n 's/^ARG PGDG_KEY_SHA256=//p' "$dockerfile")
+          if ! [[ $sha256 =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error file=$dockerfile::$dockerfile holds no ARG PGDG_KEY_SHA256=<64 hex>, the SHA-256 of apt.postgresql.org's signing key (it read '$sha256')" >&2
+            exit 1
+          fi
+          sudo install -d -m 0755 /etc/apt/keyrings /etc/postgresql-common
+          sudo curl -fsSL --retry 3 --retry-all-errors -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          if ! echo "$sha256  /etc/apt/keyrings/pgdg.asc" | sha256sum --check --strict; then
+            echo "::error file=$dockerfile::apt.postgresql.org's signing key is not the one ARG PGDG_KEY_SHA256 of $dockerfile pins, so apt reads nothing it signs" >&2
+            exit 1
+          fi
+          echo "deb [signed-by=/etc/apt/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+          echo 'create_main_cluster = false' | sudo tee -a /etc/postgresql-common/createcluster.conf
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-18 postgresql-18-pgvector
+          bash packages/daemon/docker/legion-testpg check
+
       # internal/launcher's workspace-bundle and git-lock tests drive the real jj and its
       # working-copy filters (testbin.RequireJJFilters).
       - uses: ./.github/actions/install-jj
@@ -472,10 +574,12 @@ jobs:
 
       # internal/launcher's role-namespace tests start each role generation in unprivileged user,
       # mount, PID and IPC namespaces, as an issue pod's launcher does, and t.Fatal rather than
-      # skip under GITHUB_ACTIONS. Ubuntu 24.04 restricts unprivileged user namespaces with an
-      # AppArmor sysctl, so the job turns it off on its throwaway runner (`|| true`: a runner
-      # image without the key restricts nothing), and the unshare after it is the verdict that
-      # the restriction is gone.
+      # skip under GITHUB_ACTIONS. Its tests of a process of another mount namespace, in leg 4,
+      # need unprivileged user and mount namespaces too: each starts a holder with `unshare -Urm`,
+      # and requireUserNamespaces fails it rather than skips it under GITHUB_ACTIONS. Ubuntu 24.04
+      # restricts unprivileged user namespaces with an AppArmor sysctl, so the job turns it off on
+      # its throwaway runner (`|| true`: a runner image without the key restricts nothing), and
+      # the unshare after it is the verdict that the restriction is gone.
       - name: Allow unprivileged user namespaces (the launcher's role-namespace tests)
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
@@ -485,8 +589,9 @@ jobs:
       # process and a database of their own, beside the step's other packages, so this samples the
       # service's client connections every 2 s while the next step runs and the step after it prints
       # the peak against max_connections: a change that makes the tests open more at once shows here
-      # before it shows as a 53300 refusal. Postgres's own background processes are not counted. The
-      # loop runs in the background past its own step, until the runner ends the job.
+      # before it shows as a 53300 refusal. Postgres's own background processes are not counted, and
+      # each sample counts one connection of the sampler's own. The loop runs in the background past
+      # its own step, until the runner ends the job.
       - name: Sample the service's connections while the race tests run
         run: |
           # shellcheck disable=SC2016 # $1 and $2 are the inner bash's arguments, expanded there
@@ -506,9 +611,9 @@ jobs:
       # read is put back on the shared handle, which a run without the detector passes. The shim's
       # wire, internal/shimwire, runs here too: the shim's two pumps (internal/shim reads the
       # daemon's stream and the wrapped process's stdout on goroutines of their own) share its
-      # dedupe's delivery record under Dedupe.mu, and its Writer writes each frame whole under
-      # Writer.mu; here, TestTheDedupeIsSafeForTheShimsTwoPumps fails when the dedupe's lock is
-      # taken out, which a run without the detector passes.
+      # dedupe's delivery record under Dedupe.mu, and its Writer writes each frame whole while the
+      # frame holds the writer's slot (Writer.slot); here, TestTheDedupeIsSafeForTheShimsTwoPumps
+      # fails when the dedupe's lock is taken out, which a run without the detector passes.
       # internal/record is not here: the lanes' store is the package's subject, but its product
       # code starts no goroutine and uses no sync, so the detector had only the package's own test
       # goroutines to watch, and that cover is what leaving it out gives up. It runs in the plain
@@ -534,18 +639,33 @@ jobs:
       - name: Test the concurrent packages under the race detector
         run: |
           set -o pipefail
-          python3 ../../.github/scripts/go_legs.py packages/daemon daemon-go-race ${{ matrix.leg }} ${{ strategy.job-total }} -race | xargs -r go test -count=1 -race -timeout 30m -skip '^(TestTheAgentModelCheckOnTheRealOhMyPi|TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName|TestTheRealPluginsOnTheRealOhMyPi)$'
+          python3 ../../.github/scripts/go_legs.py packages/daemon daemon-go-race ${{ matrix.leg }} ${{ strategy.job-total }} -race | xargs -r gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/daemon-race.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -race -timeout 30m -skip '^(TestTheAgentModelCheckOnTheRealOhMyPi|TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName|TestTheRealPluginsOnTheRealOhMyPi)$'
         working-directory: packages/daemon
 
       - name: Report the service's peak connections
         if: always()
+        # It only measures, so it may neither fail nor hold the job: each read falls back to
+        # UNKNOWN; the read of max_connections gets TERM after 10 s and KILL 5 s later; and a step
+        # that still reaches its minute shows red without failing the job (continue-on-error).
+        timeout-minutes: 1
+        continue-on-error: true
         run: |
-          allowed=$(docker exec "${{ job.services.postgres.id }}" psql -U postgres -Atc "show max_connections")
-          if [ -s "$RUNNER_TEMP/pg-connections.txt" ]; then
-            echo "pg connections: the peak of $(sort -n "$RUNNER_TEMP/pg-connections.txt" | tail -n 1) over $(wc -l < "$RUNNER_TEMP/pg-connections.txt") samples, max_connections ${allowed}"
+          allowed=$(timeout -k 5 10 docker exec "${{ job.services.postgres.id }}" psql -U postgres -Atc "show max_connections" 2>/dev/null) || allowed=""
+          peak=$(sort -n "$RUNNER_TEMP/pg-connections.txt" 2>/dev/null | tail -n 1) || peak=""
+          samples=$(wc -l 2>/dev/null < "$RUNNER_TEMP/pg-connections.txt") || samples=0
+          if [ -n "$peak" ]; then
+            echo "pg connections: the peak of ${peak} over ${samples} samples, max_connections ${allowed:-UNKNOWN}"
           else
-            echo "pg connections: UNKNOWN, no sample was taken (max_connections ${allowed})"
+            echo "pg connections: UNKNOWN, no sample was taken (max_connections ${allowed:-UNKNOWN})"
           fi
+
+      # Keep each Go run's test2json events, including on failure.
+      # why: docs/testing.md#which-tests-a-ci-job-ran
+      - name: Upload the go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

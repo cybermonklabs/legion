@@ -1,7 +1,8 @@
-// legion_board.go serves GET /api/v1/projects/{key}/legion/board, one project's Legion board from
+// legion_board.go serves GET /api/v1/projects/{key}/legion/board, served at the same path under
+// /api/v2 too as a row of the INFRA-979 tree (OfINFRA979), one project's Legion board from
 // what Dispatch recorded of its daemon (dispatch://INFRA-1077, dispatch://INFRA-3931), and the
 // body the `legion` live view kind sends (live_frames.go's legionBoardView). No dashboard page
-// draws it: the route and the live view kind are all there is of it.
+// draws it: the routes and the live view kind are all there is of it.
 //
 // The answer is read from what Dispatch holds, never from the daemon: the Legion intake
 // (internal/dispatch/legion) records each value that moved, from the daemon's state events and
@@ -37,7 +38,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -51,6 +54,7 @@ var legionBoardColumnLabels = map[string]string{
 	legion.ColumnImplementing:     "Implementing",
 	legion.ColumnTesting:          "Testing",
 	legion.ColumnReviewing:        "Reviewing",
+	legion.ColumnStep:             "Deployment step",
 	legion.ColumnAccepting:        "Accepting",
 	legion.ColumnRetro:            "Retro",
 	legion.ColumnMerging:          "Merging",
@@ -59,16 +63,19 @@ var legionBoardColumnLabels = map[string]string{
 	legion.ColumnHeld:             "Held",
 }
 
-// legionNotConfiguredCode and legionNotConfiguredMessage are the one refusal a project with no
-// Legion daemon gets, whichever route or live view asked (getLegionBoard, the live hub's worker).
-const (
-	legionNotConfiguredCode    = "LEGION_NOT_CONFIGURED"
-	legionNotConfiguredMessage = "this project has no Legion daemon; set one through PUT /api/v1/projects/{key}/legion/daemon"
-)
+// legionNotConfigured is the refusal of a Legion board read for a project that names no daemon,
+// whichever route or live view asked (getLegionBoard, the live hub's worker), naming the write
+// of the version that answers: PUT <version>/projects/{key}/legion/daemon. The live socket,
+// which no version serves, names /api/v2's, the version that outlives /api/v1, as
+// deliveryNotConfigured does.
+func legionNotConfigured(version apiVersion) string {
+	return "this project has no Legion daemon; set one through PUT " + versionPrefix(version) + "/projects/{key}/legion/daemon"
+}
 
-// legionBoardResponse is GET /api/v1/projects/{key}/legion/board: the project the board shows, its header, its
-// columns, the settings its daemon reports, and when it was computed.
-// Mirrors packages/contracts/src/dispatch-api.ts's LegionBoardResponse exactly.
+// legionBoardResponse is GET /api/v1/projects/{key}/legion/board and GET
+// /api/v2/projects/{key}/legion/board, one row served in both versions (OfINFRA979): the
+// project the board shows, its header, its columns, the settings its daemon reports, and when it
+// was computed. Mirrors packages/contracts/src/dispatch-api.ts's LegionBoardResponse exactly.
 type legionBoardResponse struct {
 	Project string              `json:"project"`
 	Header  legionBoardHeader   `json:"header"`
@@ -105,35 +112,40 @@ type legionBoardHeader struct {
 }
 
 // legionBoardColumn is one column: its id, the label the view shows, and its cards in the order
-// the view draws them. ID is one of the twelve columns, in the order legion.Columns lists them;
+// the view draws them. ID is one of the thirteen columns, in the order legion.Columns lists them;
 // the enum is what makes the generated type carry that set rather than a bare string.
 type legionBoardColumn struct {
-	ID    string            `json:"id" enum:"queue,design,planning,implementing,testing,reviewing,accepting,retro,merging,awaiting_children,awaiting_person,held"`
+	ID    string            `json:"id" enum:"queue,design,planning,implementing,testing,reviewing,step,accepting,retro,merging,awaiting_children,awaiting_person,held"`
 	Label string            `json:"label"`
 	Cards []legionBoardCard `json:"cards"`
 }
 
 // legionBoardCard is one issue on the board. Key, Title and Priority come from Dispatch's own
 // issues table, joined on the daemon's key (the plan's D13; the daemon's state carries none of the
-// three). Phase, PhaseSince, Slot, Roles and WaitingOn are the newest observations of that issue,
-// PhaseSince being when the phase it is in was first recorded — the time in the phase the card
-// shows. BlockedBy names the issues a blocker link holds it on; for a parent in
+// three), and so do ResolvedPriority and PriorityFrom, as the issue read resolves them. Phase,
+// PhaseSince, Slot, Roles and WaitingOn are the newest observations of that issue, PhaseSince
+// being when the phase it is in was first recorded — the time in the phase the card shows.
+// BlockedBy names the issues a blocker link holds it on; for a parent in
 // `awaiting_children` it names the open children the daemon lists it as blocked on, not blocker
 // links. Children counts the issues of its tree that its tree has not started, which are on no
 // card of their own. The card carries no CI verdict: the daemon's state has none since
 // cybermonklabs/legion#2539, and a verdict row a read wrote before then is read by nothing.
 type legionBoardCard struct {
-	Key        string           `json:"key"`
-	Title      string           `json:"title"`
-	Priority   *int             `json:"priority"`
-	Phase      string           `json:"phase"`
-	PhaseSince *time.Time       `json:"phase_since"`
-	Slot       *int             `json:"slot"`
-	Roles      []string         `json:"roles"`
-	BlockedBy  []string         `json:"blocked_by"`
-	WaitingOn  *legionBoardWait `json:"waiting_on"`
-	Tree       string           `json:"tree"`
-	Children   int              `json:"children"`
+	Key      string `json:"key"`
+	Title    string `json:"title"`
+	Priority *int   `json:"priority"`
+	// ResolvedPriority and PriorityFrom are the issue's (model.Issue's), null for an issue
+	// Dispatch does not hold.
+	ResolvedPriority *int             `json:"resolved_priority"`
+	PriorityFrom     *string          `json:"priority_from"`
+	Phase            string           `json:"phase"`
+	PhaseSince       *time.Time       `json:"phase_since"`
+	Slot             *int             `json:"slot"`
+	Roles            []string         `json:"roles"`
+	BlockedBy        []string         `json:"blocked_by"`
+	WaitingOn        *legionBoardWait `json:"waiting_on"`
+	Tree             string           `json:"tree"`
+	Children         int              `json:"children"`
 }
 
 // legionBoardWait is what a root in `awaiting_person` waits on, as the daemon recorded it: the
@@ -146,11 +158,12 @@ type legionBoardWait struct {
 	AnsweredAt *time.Time `json:"answered_at"`
 }
 
-// getLegionBoard answers GET /api/v1/projects/{key}/legion/board, the project its path names
-// (R2, R26: everything of one project under a path). A project that names no daemon is 404
-// LEGION_NOT_CONFIGURED; a project whose daemon has never answered is answered the board with
-// empty columns and the read's failure in its header; a project that does not exist is 404
-// PROJECT_NOT_FOUND, and a malformed key 400 INVALID_PROJECT (legionProject).
+// getLegionBoard answers GET /api/v1/projects/{key}/legion/board and GET
+// /api/v2/projects/{key}/legion/board, the project its path names (R2, R26: everything of one
+// project under a path). A project that names no daemon is 404 LEGION_NOT_CONFIGURED; a project
+// whose daemon has never answered is answered the board with empty columns and the read's failure
+// in its header; a project that does not exist is 404 PROJECT_NOT_FOUND, and a malformed key 400
+// INVALID_PROJECT (legionProject).
 func (s *server) getLegionBoard(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -162,10 +175,10 @@ func (s *server) getLegionBoard(w http.ResponseWriter, r *http.Request) {
 	population, err := s.readLegionBoard(r.Context(), project)
 	if err != nil {
 		if errors.Is(err, legion.ErrNoSettings) {
-			writeError(w, legionNotConfiguredCode, http.StatusNotFound, legionNotConfiguredMessage)
+			writeError(w, r, apicode.LegionNotConfigured, legionNotConfigured(requestAPIVersion(r)))
 			return
 		}
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, legionBoardCompute(population, time.Now().UTC()))
@@ -221,11 +234,14 @@ type legionBoardIssue struct {
 	// own read takes them through (legion.IssueState), so a card and that read agree on the
 	// issue's phase, its slot and the roles in a turn.
 	state legion.IssueState
-	// title and priority are Dispatch's, empty for an issue Dispatch does not hold; the parent
-	// Dispatch records is p.parents, which holds every issue of the project and not only the
-	// ones the daemon reports, and the daemon's `tree` is p.reported's.
-	title    string
-	priority *int
+	// title, priority, resolvedPriority and priorityFrom are Dispatch's, empty for an issue
+	// Dispatch does not hold; the parent Dispatch records is p.parents, which holds every issue of
+	// the project and not only the ones the daemon reports, and the daemon's `tree` is
+	// p.reported's.
+	title            string
+	priority         *int
+	resolvedPriority *int
+	priorityFrom     *string
 }
 
 // readLegionBoard reads one project's board. A project with no Legion setting is legion's
@@ -353,30 +369,36 @@ func (p *legionBoardPopulation) observeProject(field string, value []byte) {
 
 // readIssues reads the project's issues in Dispatch's rank order, records the parent of every one
 // of them — the chain the tree walk climbs, whatever the daemon reports of each — and fills the
-// title, priority and parent of every issue the daemon reported. An issue the daemon reports that
-// Dispatch does not hold keeps an empty title: the board shows what the daemon says, and a card
-// with no title is better than a card the reader never sees.
+// title, priority and parent of every issue the daemon reported, with the priority that issue
+// resolves to and its source (refs.IssuePriorityTerms), climbed from the reported issues alone
+// (`subjects`), since only they carry a card. An issue the daemon reports that Dispatch does not
+// hold keeps an empty title: the board shows what the daemon says, and a card with no title is
+// better than a card the reader never sees.
 func (p *legionBoardPopulation) readIssues(ctx context.Context, pool *store.Pool) error {
 	rows, err := pool.Query(ctx, `
-		select key, title, priority, coalesce(parent_key, '')
-		from issues
-		where project_key = $1
-		order by rank asc, created_at asc, key asc
-	`, p.project)
+		with recursive subjects as (select unnest($2::text[]) as key), `+refs.IssuePriorityTerms+`
+		select i.key, i.title, i.priority, `+refs.IssuePriorityColumns+`, coalesce(i.parent_key, '')
+		from issues i
+		`+refs.IssuePriorityJoin+`
+		where i.project_key = $1
+		order by i.rank asc, i.created_at asc, i.key asc
+	`, p.project, slices.Collect(maps.Keys(p.issues)))
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var key, title, parent string
-		var priority *int
-		if err := rows.Scan(&key, &title, &priority, &parent); err != nil {
+		var priority, resolvedPriority *int
+		var priorityFrom *string
+		if err := rows.Scan(&key, &title, &priority, &resolvedPriority, &priorityFrom, &parent); err != nil {
 			return err
 		}
 		p.ranked = append(p.ranked, key)
 		p.parents[key] = parent
 		if issue := p.issues[key]; issue != nil {
 			issue.title, issue.priority = title, priority
+			issue.resolvedPriority, issue.priorityFrom = resolvedPriority, priorityFrom
 		}
 	}
 	return rows.Err()
@@ -504,9 +526,9 @@ func (c *legionBoardCards) nearestCard(key string) string {
 	return ""
 }
 
-// legionBoardCompute is GET /api/v1/projects/{key}/legion/board's body for a population read for it. It reads
-// nothing: the live hub answers the same body from the population it already holds, and now is
-// only computed_at.
+// legionBoardCompute is the body of GET /api/v1/projects/{key}/legion/board and GET
+// /api/v2/projects/{key}/legion/board for a population read for it. It reads nothing: the live
+// hub answers the same body from the population it already holds, and now is only computed_at.
 //
 // A card's column is the first of these that holds: the daemon's waiting line, in its own order,
 // which the view does not re-sort (the spec's "Rule details": that order puts answered roots
@@ -662,7 +684,8 @@ func legionBoardCompute(p *legionBoardPopulation, now time.Time) legionBoardResp
 // of its tree that are on no card of their own.
 func (p *legionBoardPopulation) card(issue *legionBoardIssue, blockedBy []string, children int) legionBoardCard {
 	card := legionBoardCard{
-		Key: issue.key, Title: issue.title, Priority: issue.priority, Phase: issue.state.Phase,
+		Key: issue.key, Title: issue.title, Priority: issue.priority,
+		ResolvedPriority: issue.resolvedPriority, PriorityFrom: issue.priorityFrom, Phase: issue.state.Phase,
 		Slot: issue.state.Slot, Roles: issue.state.Working(), BlockedBy: blockedBy,
 		WaitingOn: legionBoardWaitOf(issue.state.WaitingOn), Tree: p.treeRoot(issue.key), Children: children,
 	}
@@ -678,8 +701,9 @@ func (p *legionBoardPopulation) card(issue *legionBoardIssue, blockedBy []string
 
 // legionBoardWaitOf is the card's reading of the wait an issue's state holds, the daemon's object
 // as stored: its kind, when it began and when a person answered it, and nil where the wait names
-// no kind or one of the three is not the shape it is read as. An issue's own read carries the
-// whole object; a card shows these three.
+// no kind or one of the three is not the shape it is read as. An issue's own read
+// (legionIssueWaitOf) sends seven named members of the object and drops the rest; a card shows
+// these three.
 func legionBoardWaitOf(raw json.RawMessage) *legionBoardWait {
 	if raw == nil {
 		return nil

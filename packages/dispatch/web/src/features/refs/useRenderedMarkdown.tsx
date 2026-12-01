@@ -99,8 +99,8 @@ export interface RenderedMarkdown {
 }
 
 /** A surface's last pass over its rendered element, after the link pass has found each
- *  reference anchor and emptied it for its portal: it may style the element or add to it, and it
- *  leaves every anchor where the link pass put it. */
+ *  reference anchor and readied it for its portal (`collectReferenceAnchors`): it may style the
+ *  element or add to it, and it leaves every anchor where the link pass put it. */
 export type DecorateMarkdown = (element: HTMLElement) => void;
 
 /**
@@ -297,11 +297,15 @@ function inertLinks(
     if (!(reference.anchor instanceof HTMLAnchorElement)) {
       return reference;
     }
-    const host = replaced.get(reference.anchor);
-    if (host === undefined) {
+    const span = replaced.get(reference.anchor);
+    if (span === undefined) {
       throw new Error("A reference anchor is not a link of the body it was found in.");
     }
-    return { ...reference, anchor: host };
+    return {
+      ...reference,
+      anchor: span,
+      host: reference.host === reference.anchor ? span : reference.host,
+    };
   });
 }
 
@@ -451,9 +455,10 @@ function keepTheReadersPlace(element: HTMLElement): ReadersPlace {
  * a tree the schema refuses or a parse the engine refuses, `markdown` is written into the
  * element as literal text with `isFallback` set. A dispatch:// reference stays literal text to
  * Markdown (it isn't a scheme GFM autolinks), so bare refs then get wrapped into real links; a
- * same-origin dashboard URL is already a real link by then (GFM autolinked it, or the author
- * wrote it as Markdown link syntax). Either way, every reference anchor gets its href rewritten
- * to the SPA route and its text handed to a portal-mounted `RefLink` for the resolved title.
+ * Dispatch dashboard URL, at any of its origins, is already a real link by then (GFM autolinked
+ * it, or the author wrote it as Markdown link syntax). Either way, every reference anchor gets its
+ * href rewritten to the SPA route and its text handed to a portal-mounted `RefLink` for the
+ * resolved title.
  * `decorate` runs last, on the fallback text as on a painted element, so a plain lead it
  * prepends is never read as a reference; it leaves every anchor where the link pass put it. Each
  * Dispatch picture's placeholder is found after it, wherever the paint left one, and gets a
@@ -761,10 +766,17 @@ export function useRenderedMarkdown(
     isFallback,
     isPending,
     portals: [
-      ...referenceAnchors.map(({ anchor, key, marked, reads, route, text }) =>
+      ...referenceAnchors.map(({ anchor, host, key, marked, reads, route, text, wordsKept }) =>
         createPortal(
-          <RefLink anchor={anchor} marked={marked} reads={reads} route={route} text={text} />,
-          anchor,
+          <RefLink
+            anchor={anchor}
+            marked={marked}
+            reads={reads}
+            route={route}
+            text={text}
+            wordsKept={wordsKept}
+          />,
+          host,
           key
         )
       ),

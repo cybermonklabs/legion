@@ -11,7 +11,8 @@ import {
   getIssueEvents,
   listMyAnswers,
 } from "./api";
-import { documentEditor } from "./editor";
+import { documentEditor, holdFirstRequest } from "./editor";
+import { focusLabel } from "./focus";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -40,6 +41,75 @@ async function expectFocusedAskTurn(page: Page, id: string): Promise<void> {
   await expect(turn).toBeVisible();
   await expect(turn).toBeInViewport();
 }
+
+// SLOW(>=2s): Seed 51 recorded answers through the server to cross the real page boundary.
+test("Show more keeps the focus while the next page of answers is read", async ({ page }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Paged answers" });
+  const oldest = await createAsk(
+    issue.key,
+    { options: shipOrHold, question: "Oldest ask?" },
+    session
+  );
+  await answerAsk(oldest.id, { expected_edited_at: null, selected: ["Ship"] });
+  for (let index = 0; index < 50; index += 1) {
+    const ask = await createAsk(
+      issue.key,
+      { options: shipOrHold, question: `Ship batch ${index}?` },
+      session
+    );
+    await answerAsk(ask.id, { expected_edited_at: null, selected: ["Ship"] });
+  }
+
+  const { held } = await holdFirstRequest(
+    page,
+    /\/api\/v1\/me\/answers\?(?:[^#]*&)?offset=50(?:&|$)/u,
+    {
+      method: "GET",
+    }
+  );
+  await page.goto("/answers");
+  const older = answerRows(page).filter({ hasText: "Oldest ask?" });
+  const more = page.getByRole("button", { name: /^(?:Show more|Loading…)$/u });
+  await expect(answerRows(page)).toHaveCount(50);
+  await expect(older).toHaveCount(0);
+  await answerRows(page).last().getByRole("button", { name: "Change answer" }).focus();
+  await page.keyboard.press("Tab");
+  await expect(more).toHaveText("Show more");
+  await expect(more).toBeFocused();
+  await page.keyboard.press("Enter");
+
+  const read = await held;
+  await expect(more).toHaveText("Loading…");
+  await expect.poll(() => focusLabel(more, "Show more")).toBe("Show more");
+  await expect(more).toHaveAttribute("aria-disabled", "true");
+  await read.continue();
+  await expect(answerRows(page)).toHaveCount(51);
+  await expect(older).toHaveAttribute("data-answer-row", oldest.id);
+});
+
+// SLOW(>=2s): Open the change form through a cold thread read after loading the Answers page.
+test("a row Change answer puts the focus on the form it opens", async ({ page }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Changeable answer" });
+  const ask = await createAsk(issue.key, { options: shipOrHold, question: "Ship it?" }, session);
+  await answerAsk(ask.id, { expected_edited_at: null, selected: ["Hold"] });
+
+  await page.goto("/answers");
+  const row = answerRows(page).filter({ hasText: "Ship it?" });
+  await expect(row).toHaveAttribute("data-answer-row", ask.id);
+  const change = row.getByRole("button", { name: "Change answer", exact: true });
+  const card = page.locator(`[data-answer-card="${ask.id}"]`);
+  await expect(card).toHaveCount(0);
+  await row.getByRole("link", { name: "Open", exact: true }).focus();
+  await page.keyboard.press("Tab");
+  await expect(change).toBeFocused();
+  await page.keyboard.press("Enter");
+
+  const first = card.getByRole("radio", { name: "Ship", exact: true });
+  await expect(card.getByRole("radio", { name: "Hold", exact: true })).toBeChecked();
+  await expect.poll(() => focusLabel(first, "Ship")).toBe("Ship");
+});
 
 // SLOW(>=2s): Two people need two contexts: alice's answers page and bob's empty one are the same
 // claim from both sides, and each context pays its own sign-in and first load.
@@ -273,7 +343,13 @@ test("changing a decision block's answer rewrites the block in the document", as
       { intervals: [50, 50, 100, 200, 500] }
     )
     .toBe(true);
-  const documentText = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
+  // The text routes answer the decision's answer in their asks, read from the ask; their markdown
+  // holds none of it.
+  const shipAnswer = async () => {
+    const text = await getArtifactText(issue.primary_artifact_id);
+    expect(text.markdown).not.toMatch(/\s(state|answered_by|answered_at|selected|answer)="/);
+    return text.asks?.find((entry) => entry.block_id === "ship-decision");
+  };
 
   const alice = await asUser(browser, "alice");
   try {
@@ -282,16 +358,15 @@ test("changing a decision block's answer rewrites the block in the document", as
     const block = documentEditor(page).locator('[data-dispatch-ask-block="ship-decision"]');
     const hosted = block.locator("article[data-testid^=ask-]");
     await expect(hosted).toBeVisible();
-    await hosted.getByRole("button", { name: "Add a note or answer in your own words" }).click();
     await hosted.getByLabel("Your answer").fill("Release tonight.");
     await hosted.getByRole("radio", { name: "Ship Release it" }).check();
     await hosted.getByRole("button", { exact: true, name: "Answer" }).click();
     await expect(block).toContainText("Answered by alice");
 
-    await expect.poll(documentText).toContain('selected="[&#x22;Ship&#x22;]"');
-    const first = await documentText();
-    expect(first).toContain('answer="Release tonight."');
-    const firstAnsweredAt = /answered_at="([^"]+)"/.exec(first)?.[1];
+    await expect.poll(async () => (await shipAnswer())?.selected).toEqual(["Ship"]);
+    const first = await shipAnswer();
+    expect(first?.answer).toBe("Release tonight.");
+    const firstAnsweredAt = first?.answered_at;
     expect(firstAnsweredAt).toBeDefined();
 
     // The compact card shows the note the change seeds, so it is cleared on purpose, not sent
@@ -306,10 +381,10 @@ test("changing a decision block's answer rewrites the block in the document", as
     );
     await expect(block.getByText("Show 1 earlier answer")).toBeVisible();
 
-    await expect.poll(documentText).toContain('selected="[&#x22;Hold&#x22;]"');
-    const second = await documentText();
-    expect(second).not.toMatch(/\sanswer="/);
-    const secondAnsweredAt = /answered_at="([^"]+)"/.exec(second)?.[1];
+    await expect.poll(async () => (await shipAnswer())?.selected).toEqual(["Hold"]);
+    const second = await shipAnswer();
+    expect(second?.answer).toBeUndefined();
+    const secondAnsweredAt = second?.answered_at;
     expect(secondAnsweredAt).toBeDefined();
     expect(Date.parse(secondAnsweredAt ?? "")).toBeGreaterThan(Date.parse(firstAnsweredAt ?? ""));
   } finally {

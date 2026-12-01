@@ -11,7 +11,7 @@ import {
 } from "./api";
 import { documentEditor } from "./editor";
 import { handTo } from "./hand-on";
-import { inboxList, inboxPane, selectedRow, selectRow } from "./inbox-pane";
+import { headControls, inboxList, inboxPane, selectedRow, selectRow } from "./inbox-pane";
 import {
   ADDED_WORD,
   ANCHORED_QUESTION,
@@ -37,6 +37,7 @@ import {
   session,
   WINDOW_ANCHOR,
 } from "./inbox-reading-pane";
+import { answerTo, pendingWrites } from "./keyed-writes";
 import {
   expectReadWhileHeld,
   holdIssuePatches,
@@ -107,15 +108,14 @@ test("the Inbox shows a decision block in the reading pane and answers it in two
       })
       .toBe(true);
 
-    // Two taps answer it: the option, then Answer. The note disclosure stays shut - a reader who
-    // picks an option is done - and nothing else is pressed.
+    // Two taps answer it: the option, then Answer. The answer box stands in place and keeps
+    // nothing the reader did not type - a reader who picks an option is done - and nothing else
+    // is pressed.
     const card = block.locator("article[data-testid^=ask-]");
-    const disclosure = card.getByRole("button", {
-      name: "Add a note or answer in your own words",
-    });
-    await expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    const answerBox = card.locator("[data-ask-answer]");
+    await expect(answerBox).toHaveValue("");
     await card.getByRole("radio", { exact: true, name: "Ledger first" }).click();
-    await expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    await expect(answerBox).toHaveValue("");
     await card.getByRole("button", { exact: true, name: "Answer" }).click();
 
     // The answered row leaves the list and the Inbox read behind it, and the next row is shown.
@@ -347,9 +347,7 @@ test("an options-only answer the server refuses keeps its question in the column
   }
 });
 
-test("Enter opens the selected decision block's note field and puts the focus in it", async ({
-  browser,
-}) => {
+test("Enter puts the focus in the selected decision block's answer field", async ({ browser }) => {
   const seed = await seedInbox();
   const alice = await asUser(browser, "alice");
   try {
@@ -361,18 +359,16 @@ test("Enter opens the selected decision block's note field and puts the focus in
     const card = pane
       .locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`)
       .locator("article[data-testid^=ask-]");
-    const disclosure = card.getByRole("button", {
-      name: "Add a note or answer in your own words",
-    });
-    await expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    const answerBox = card.locator("[data-ask-answer]");
+    await expect(answerBox).toBeVisible();
+    await expect(answerBox).not.toBeFocused();
 
-    // One Enter, the key the Inbox offers for answering the selected question: the note field
-    // opens AND the reader is in it. A field that opens without the focus leaves every later
+    // One Enter, the key the Inbox offers for answering the selected question: the reader is in
+    // the answer field, which stands in place. A field without the focus leaves every later
     // keystroke to the Inbox's own keys - `j` walks the list while the reader believes they are
     // writing an answer.
     await page.keyboard.press("Enter");
-    await expect(disclosure).toHaveAttribute("aria-expanded", "true");
-    await expect(card.locator("[data-ask-answer]")).toBeFocused();
+    await expect(answerBox).toBeFocused();
 
     // What the reader types then reaches the answer, and the selection stays where it was.
     await page.keyboard.type("Ledger first, for the lease.");
@@ -435,6 +431,123 @@ test("picker keeps a pick on screen: the priority on an Inbox row, over a read t
     ]);
     expect(await getIssue(issue.key)).toMatchObject({ priority: 1 });
     await expect(picker).toHaveValue("1");
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): two questions seeded, a held refusal delivered after a selection change, and a retry read back.
+test("a priority pick from the column head that Dispatch refuses after the reader selects the next row still shows its refusal", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const nextQuestion = "Should the flag default to off?";
+  const nextIssue = await createIssue({ project: "CORE", title: "Flag default" });
+  const nextAsk = await createAsk(nextIssue.key, { question: nextQuestion }, session);
+  const issue = await createIssue({ project: "CORE", title: "Flag rollout" });
+  await patchIssue(issue.key, { priority: 3 });
+  // The newer question comes first, irrespective of the priority the reader picks.
+  const ask = await createAsk(issue.key, { question: "Should we roll out the flag?" }, session);
+  const reason = "The rollout priority could not be saved.";
+  const release = Promise.withResolvers<void>();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const path = `/api/v1/issues/${issue.key}`;
+    let firstPatch: unknown;
+    await page.route(`**${path}`, async (route) => {
+      const request = route.request();
+      if (request.method() !== "PATCH" || firstPatch !== undefined) return route.fallback();
+      firstPatch = request.postDataJSON();
+      await release.promise;
+      await route.fulfill({ json: { code: "ISSUE_INPUT", error: reason }, status: 422 });
+    });
+
+    await page.goto(`${INBOX}&group=none&sort=newest`);
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", ask.id);
+    const head = await headControls(page);
+    const picker = head.getByRole("combobox", { name: `Priority of ${issue.key}` });
+    await expect(picker).toHaveValue("3");
+    await picker.selectOption("1");
+    await expect.poll(() => firstPatch).toMatchObject({ priority: 1 });
+
+    await page.keyboard.press("j");
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", nextAsk.id);
+    await expect(
+      head.getByRole("combobox", { name: `Priority of ${nextIssue.key}` })
+    ).toBeVisible();
+    await expect(inboxPane(page).getByText(nextQuestion, { exact: true })).toBeVisible();
+    await expect(picker).toHaveCount(0);
+
+    const refusal = answerTo(page, "PATCH", path);
+    release.resolve();
+    expect((await refusal).status()).toBe(422);
+
+    // The refusal belongs to the pick that went out, not to the question now in the column.
+    await expect(page.getByText(reason)).toBeVisible();
+    const failed = pendingWrites(page).getByRole("listitem").filter({ hasText: reason });
+    await expect(failed).toContainText(`${issue.key} set to P1`);
+    await failed.getByRole("button", { exact: true, name: "Retry" }).click();
+    await expect.poll(async () => (await getIssue(issue.key)).priority).toBe(1);
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", nextAsk.id);
+  } finally {
+    release.resolve();
+    await alice.close();
+  }
+});
+
+// The same pick, refused while its question is still in the column: the head shows the refusal,
+// and the reader then selects the next row. The control goes with its question, so the refusal
+// must stay where the reader can see it after the control closes, as it does for a refusal that
+// lands after the selection moved.
+// SLOW(>=2s): two questions seeded, a refusal shown in the head, a selection change and a retry read back.
+test("a priority pick from the column head that Dispatch refuses before the reader selects the next row still shows its refusal after the selection moves", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const nextIssue = await createIssue({ project: "CORE", title: "Flag default" });
+  const nextAsk = await createAsk(
+    nextIssue.key,
+    { question: "Should the flag default to off?" },
+    session
+  );
+  const issue = await createIssue({ project: "CORE", title: "Flag rollout" });
+  await patchIssue(issue.key, { priority: 3 });
+  // The newer question comes first, irrespective of the priority the reader picks.
+  const ask = await createAsk(issue.key, { question: "Should we roll out the flag?" }, session);
+  const reason = "The rollout priority could not be saved.";
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const path = `/api/v1/issues/${issue.key}`;
+    let refused = false;
+    await page.route(`**${path}`, (route) => {
+      if (route.request().method() !== "PATCH" || refused) return route.fallback();
+      refused = true;
+      return route.fulfill({ json: { code: "ISSUE_INPUT", error: reason }, status: 422 });
+    });
+
+    await page.goto(`${INBOX}&group=none&sort=newest`);
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", ask.id);
+    const head = await headControls(page);
+    const refusal = answerTo(page, "PATCH", path);
+    await head.getByRole("combobox", { name: `Priority of ${issue.key}` }).selectOption("1");
+    expect((await refusal).status()).toBe(422);
+    await expect(head.getByText(`Could not update the priority of ${issue.key}.`)).toBeVisible();
+
+    await page.keyboard.press("j");
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", nextAsk.id);
+    await expect(head.getByRole("combobox", { name: `Priority of ${issue.key}` })).toHaveCount(0);
+    expect((await getIssue(issue.key)).priority).toBe(3);
+
+    // The refused pick is still on the page once its control has left the head.
+    const failed = pendingWrites(page).getByRole("listitem").filter({ hasText: reason });
+    await expect(failed).toContainText(`${issue.key} set to P1`);
+    await failed.getByRole("button", { exact: true, name: "Retry" }).click();
+    await expect.poll(async () => (await getIssue(issue.key)).priority).toBe(1);
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", nextAsk.id);
   } finally {
     await alice.close();
   }
@@ -625,18 +738,17 @@ test("on a phone the reading view answers a decision block, steps and approves a
   try {
     const page = await alice.newPage();
     const pane = inboxPane(page);
-    const head = pane.locator("header").first();
     await page.goto(INBOX);
     await expect(inboxList(page).locator("[data-inbox-row]")).toHaveCount(6);
     await expect(pane).toHaveCount(0);
     await assertPageFits(page);
 
-    // A decision block opens as its document; Skip to the answer brings the block into the view,
-    // and two taps answer it.
+    // A decision block opens as its document; Skip to the answer, under the view's More, brings
+    // the block into the view, and two taps answer it.
     await selectRow(page, seed.decisionAskId);
     const block = pane.locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`);
     await expect(block).toContainText(DECISION_QUESTION);
-    await pane.getByRole("button", { name: "Skip to the answer" }).click();
+    await (await headControls(page)).getByRole("button", { name: "Skip to the answer" }).click();
     await expect(block).toBeInViewport();
     const card = block.locator("article[data-testid^=ask-]");
     await card.getByRole("radio", { exact: true, name: "Ledger first" }).click();
@@ -650,17 +762,22 @@ test("on a phone the reading view answers a decision block, steps and approves a
     await expect(page.locator(`[data-inbox-reading-row="${seed.approvalAskId}"]`)).toBeVisible();
     await expect(pane.getByRole("region", { name: "Document version 4" })).toBeVisible();
     await expect(pane.locator(".dispatch-change-block")).toHaveCount(CHANGED_BLOCKS);
-    await head.getByRole("button", { exact: true, name: "Next change" }).click();
+    await (await headControls(page))
+      .getByRole("button", { exact: true, name: "Next change" })
+      .click();
     await expect(pane.locator(".dispatch-change-block").first()).toBeInViewport();
     await assertPageFits(page);
-    await head.getByRole("button", { exact: true, name: "Approve" }).click();
+    // Next change closed More, which lies over the item: Approve is under it again.
+    await (await headControls(page)).getByRole("button", { exact: true, name: "Approve" }).click();
     await expect
       .poll(async () => (await getArtifact(seed.approvalArtifactId, { login: "alice" })).approval)
       .toMatchObject({ state: "approved", version: 4 });
 
     // Request changes on the first request asks for a reason, and sends it.
     await selectRow(page, seed.firstApprovalAskId);
-    await head.getByRole("button", { exact: true, name: "Request changes" }).click();
+    await (await headControls(page))
+      .getByRole("button", { exact: true, name: "Request changes" })
+      .click();
     const reason = page.getByRole("dialog", { name: "Request changes" });
     await reason.getByLabel("Reason").fill("Name the rollback path.");
     await reason.getByRole("button", { exact: true, name: "Request changes" }).click();

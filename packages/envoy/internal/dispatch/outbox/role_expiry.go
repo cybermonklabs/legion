@@ -60,11 +60,12 @@ const (
 //
 // A Deps with no kept-lane reader reads no notice and keeps nothing again: the outbox has no
 // stream to read the notices or the copies from, as it makes no keep's handover then
-// (Deps.KeptLanes).
+// (Deps.KeptLanes). Each read through that reader is bounded at probeTimeout, as New bounds every
+// read of it, the scan's batches' handovers among them (boundedKeptLanes).
 func (o *Outbox) passKeptExpiries(ctx context.Context, hold fence) (full, failed bool) {
-	readFull, readFailed := readKeptExpiries(ctx, o.deps, hold, o.instance, &o.keptStream)
-	keepFull, keepFailed := keepExpiredCopiesAgain(ctx, o.deps, hold, o.instance)
-	postFull, postFailed := postUndeliveredNotes(ctx, o.deps, hold, o.instance)
+	readFull, readFailed := o.readKeptExpiries(ctx, hold)
+	keepFull, keepFailed := o.keepExpiredCopiesAgain(ctx, hold)
+	postFull, postFailed := o.postUndeliveredNotes(ctx, hold)
 	return readFull || keepFull || postFull, readFailed || keepFailed || postFailed
 }
 
@@ -190,12 +191,15 @@ func endRoleDelivery(ctx context.Context, deps Deps, tx pgx.Tx, record model.Rol
 // has committed.
 //
 // An event the log does not hold records nothing but an Error line, and so does one that names no
-// owner. Every event the outbox keeps a copy of for a role is of an issue or of an issue's
-// document: a role destination is the route (addRoute), which is read from the event's issue or
-// from the issue of its document (readBatchSQL, coalesce(i.route, ai.route)), and a role topic's
-// fallback row holds that route's copy (fallbackCopy.ofASessionsOwnTopic). So no write makes an
-// expiry of a project's own event or of a project document's, and none of those owners has a
-// place to post a message on (TestAProjectDocumentsEventReachesNoRole).
+// owner. A role an event's route names (addRoute) is kept a copy of only for an event of an issue
+// or of an issue's document: the route is read from the event's issue or from the issue of its
+// document (readBatchSQL, coalesce(i.route, ai.route)), and a role topic's fallback row holds that
+// route's copy (fallbackCopy.ofASessionsOwnTopic), so no route makes an expiry of a project's own
+// event or of a project document's (TestAProjectDocumentsEventReachesNoRole). A role an answer's
+// text names (addAnswerParties) is read from no route, so an answer to an ask on a project
+// document that names a role no session holds ends here too. A project document has no place to
+// post a message on, so this record in the document's history is that event's only notice
+// (noteUndelivered). No write makes an expiry of a project's own event.
 func appendUndelivered(ctx context.Context, deps Deps, tx pgx.Tx, record model.RoleUndeliveredEventPayload) (*model.Event, error) {
 	event := model.Event{Type: model.RoleUndeliveredEventType, Actor: graphWriter}
 	var about undeliveredEvent
@@ -295,8 +299,9 @@ type expiryRecord struct {
 // falls due once that lapses, and the holder's next pass keeps the copy again under the same
 // message id, which the stream holds once, or forwards it under the same one, which the stream
 // and the holder each take once. It reports what the holder does next, as the fallback pass does.
-func keepExpiredCopiesAgain(ctx context.Context, deps Deps, hold fence, instance uuid.UUID) (full, failed bool) {
-	if deps.KeptLanes == nil || ctx.Err() != nil || !time.Now().Before(hold.Deadline()) {
+func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, failed bool) {
+	deps, instance := o.deps, o.instance
+	if deps.KeptLanes == nil || ctx.Err() != nil || o.pastDeadline(hold) {
 		return false, false
 	}
 	claimed, err := claimExpiredCopies(ctx, deps, instance)
