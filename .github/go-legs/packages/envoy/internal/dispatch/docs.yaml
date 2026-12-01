@@ -902,6 +902,7 @@
   - TestASettlementsSecondRepairDoesNotWaitOnAWorkerWaitingOnItsStamp
   - TestAShareHoldsEveryQueuedUpdateOfAPendingBatch  # 1.1 s
   - TestAShareReturnsTheOtherProcessesInFlightAppend  # 0.9 s
+  - TestAShutdownThatLeavesOwedSettlementsRunsNoneAndKeepsTheirRows
   - TestAStaleExcerptLeftByABuildThatStoresNoneIsMarkedAndCutAgain  # 0.5 s
   - TestAStaleWriteCannotAssertAParentANewerEditReplaced  # 26.0 s
   - TestAStampIsStoredAfterTwoWritersCommittedOutOfTheirSlotsOrder

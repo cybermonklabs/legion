@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -29,6 +28,94 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// A test server whose database is dropped when its test ends sets ShutdownLeavesOwedSettlements,
+// and its Shutdown then runs no owed settlement and keeps its pending row, after it has drained
+// the room's appends; with the field unset Shutdown settles the document.
+func TestAShutdownThatLeavesOwedSettlementsRunsNoneAndKeepsTheirRows(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		leaveOwed bool
+		hold      bool
+	}{
+		{name: "the field set and a document owing a settlement", leaveOwed: true},
+		{name: "an append still landing as Shutdown begins", leaveOwed: true, hold: true},
+		{name: "the field unset"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, "before")
+			deps := Deps{Store: database, Clock: clocktest.Held(), ShutdownLeavesOwedSettlements: row.leaveOwed}
+			var appends *heldStore
+			if row.hold {
+				appends = &heldStore{VersionedStore: NewPgVersioned(database), room: artifactID, entered: make(chan struct{}), release: make(chan struct{})}
+				defer appends.let()
+				deps.Persistence = appends
+			}
+			service := newShutdownTestServiceWithDeps(t, deps)
+			seedServiceText(t, service, artifactID, "before")
+			settleCurrentGeneration(t, service, artifactID)
+			ctx := testwait.Context(t)
+
+			if appends == nil {
+				closeDocumentRoom(t, service, artifactID)
+				alice := model.Actor{Kind: "user", ID: "alice"}
+				if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "before", With: "after"}}, alice, nil); err != nil {
+					t.Fatalf("apply the cold write: %v", err)
+				}
+				waitForSettlementOwed(t, service, artifactID)
+				if err := service.Shutdown(ctx); err != nil {
+					t.Fatalf("shutdown with a cold write's settlement owed: %v", err)
+				}
+			} else {
+				appends.armed.Store(true)
+				editLiveTree(t, service, artifactID, replaceRun("before", "after"))
+				testwait.Receive(t, "the append to reach its hold", appends.entered)
+
+				state := service.room(artifactID)
+				var shutdownErr error
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					shutdownErr = service.Shutdown(ctx)
+				}()
+				testcleanup.Add(t, func() { testwait.Receive(t, "Shutdown to return before cleanup", done) })
+				testwait.Until(t, "Shutdown to wait for the held append", func() (int, bool) {
+					select {
+					case <-done:
+						t.Fatalf("Shutdown returned (%v) before draining the held append", shutdownErr)
+					default:
+					}
+					state.mu.Lock()
+					waiters := state.appendWaiters
+					state.mu.Unlock()
+					return waiters, service.shuttingDown(artifactID) && waiters > 0
+				})
+				appends.let()
+				testwait.Receive(t, "Shutdown to return after draining the held append", done)
+				if shutdownErr != nil {
+					t.Fatalf("shutdown with an append in flight: %v", shutdownErr)
+				}
+				markdown, err := renderTree(persistedProofTree(t, database, artifactID))
+				if err != nil || markdown != "after\n" {
+					t.Errorf("stored document after shutdown = %q (%v), want the drained append", markdown, err)
+				}
+			}
+
+			if owed, err := settlementPending(ctx, database.Pool, artifactID); err != nil || owed != row.leaveOwed {
+				t.Errorf("pending settlement after shutdown = %t (%v), want %t", owed, err, row.leaveOwed)
+			}
+			wantNumber, wantMarkdown := 2, "after\n"
+			if row.leaveOwed {
+				wantNumber, wantMarkdown = 1, "before\n"
+			}
+			if number, markdown, _ := latestDocumentVersion(t, database, artifactID); number != wantNumber || markdown != wantMarkdown {
+				t.Errorf("latest version after shutdown = %d holding %q, want %d holding %q", number, markdown, wantNumber, wantMarkdown)
+			}
+		})
+	}
+}
 
 // A deploy usually finds someone with a document open, its tab connected to the room with what it
 // last typed owed a settlement. Shutdown settles the room while it is still loaded and only then
@@ -461,13 +548,15 @@ func newShutdownTestService(t *testing.T, database *store.Store, appends Version
 // (Deps.Logger), or where the default logger points when nil.
 func newShutdownTestServiceOn(t *testing.T, database *store.Store, appends VersionedStore, serviceClock clock.Clock, logger *slog.Logger) *Service {
 	t.Helper()
-	service := New(Deps{
-		Store: database, Persistence: appends, Events: events.NewBroker(),
-		Identity: identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
-		Settle:   time.Hour,
-		Clock:    serviceClock,
-		Logger:   logger,
-	})
+	return newShutdownTestServiceWithDeps(t, Deps{Store: database, Persistence: appends, Clock: serviceClock, Logger: logger})
+}
+
+func newShutdownTestServiceWithDeps(t *testing.T, deps Deps) *Service {
+	t.Helper()
+	deps.Events = events.NewBroker()
+	deps.Identity = headerIdentity(deps.Store)
+	deps.Settle = time.Hour
+	service := New(deps)
 	// A test that already called Shutdown runs this one a second time; it logs its own
 	// "left to resume" line but does no second settlement attempt (settleRoomWithin's
 	// s.stopping guard returns it almost instantly), so it is a harmless no-op, not a race.

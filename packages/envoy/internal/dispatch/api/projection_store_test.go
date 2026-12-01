@@ -1034,10 +1034,11 @@ type projectionRun struct {
 func newProjectionRun(t *testing.T) *projectionRun {
 	t.Helper()
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["btw","steer"]}]`
+	clock := clocktest.Held()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-			writeSessionRecord(t, w, sessions, "s1")
+			writeSessionRecordAt(t, w, sessions, "s1", clock.Now())
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
 			_, _ = w.Write([]byte(sessions))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
@@ -1051,7 +1052,7 @@ func newProjectionRun(t *testing.T) *projectionRun {
 	// are read on the connection each of them ran on, the ones a helper ran outside the
 	// transaction it was handed among them.
 	handler, database, _ := newTestServer(t, testServerOptions{
-		envoyURL: listener.URL, clock: clocktest.Held(), store: storetest.TracedStore(t, storetest.Open(t), connectionWatch{}),
+		envoyURL: listener.URL, clock: clock, store: storetest.TracedStore(t, storetest.Open(t), connectionWatch{}),
 	})
 	issue := createInteractionIssue(t, handler, "PROJ", "A projection of its node",
 		"# Spec\n\nA passage the anchor names.\n")

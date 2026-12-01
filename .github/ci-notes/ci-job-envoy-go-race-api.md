@@ -3,6 +3,8 @@
 The derivations and the history of `.github/workflows/ci-job-envoy-go-race-api.yaml`, which points
 into this file. Each `# why:` line of that workflow names the section below that holds the
 derivation or the record its job or step rests on. A value's own arithmetic stays beside the value.
+The SCRAM section also serves the `envoy-go` and `envoy-go-claim-model` workflows, whose steps
+point to it.
 
 ## Why the API's tests run in three legs
 
@@ -59,3 +61,22 @@ fail these legs: every leg warns, and envoy-go's last leg runs the package, once
 that removes or renames a package the entry still names does fail them: `go_legs.py` refuses a
 name `go list ./...` no longer prints, in every leg of every job that reads the entry, until the
 line goes with the package.
+
+## Why the test login uses one SCRAM iteration
+
+On each new Postgres connection, pgx derives a SCRAM-SHA-256 key with PBKDF2 using the iteration
+count stored with the login's password. Each `internal/dispatch/api` test opens three connections,
+plus those it opens during shutdown. With eight tests running at once under `-race`, a connection
+took 15–23 ms at the image's default 4,096 iterations and 3–4 ms at one iteration. Setup and
+cleanup for one measured iteration took 246 ms at 4,096, 186 ms at one, and 195 ms with `trust`.
+See the [build-cluster measurements](dispatch://INFRA-6408/artifact/setup-measure-md).
+
+The API race legs, `envoy-go-alone`, `envoy-go-race-impossible`, and `envoy-go-claim-model` use
+one iteration for the `postgres` login on their throwaway servers. `envoy-go-race-impossible`
+does this on both servers, including the one on port 5433. The login still uses SCRAM, not
+`trust`, so tests that need the server to ask for a password still have one. The setting changes
+only for the session that stores the CI password. Roles the tests create keep the server's
+default, and no test of `internal/dispatch/api` reads the login's iteration count.
+
+`envoy-go-skips` runs the package only to test `packages/envoy/scripts/database-skips.test.sh`,
+which checks the skip counter. Two of its runs open no database, so that job is unchanged.

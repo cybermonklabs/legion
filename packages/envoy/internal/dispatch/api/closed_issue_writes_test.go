@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -20,12 +21,17 @@ import (
 // and counts them.
 func closedIssueListener(t *testing.T) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
+	return closedIssueListenerOn(t, time.Now)
+}
+
+func closedIssueListenerOn(t *testing.T, now func() time.Time) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["aside","btw","steer"]}]`
 	var sends atomic.Int32
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-			writeSessionRecord(t, w, sessions, "s1")
+			writeSessionRecordAt(t, w, sessions, "s1", now())
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
 			_, _ = w.Write([]byte(sessions))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
@@ -110,10 +116,11 @@ func TestClosedIssueTakesCommentsAndMessagesFromPeopleAndAgents(t *testing.T) {
 
 func TestClosedIssueDeliversACommentMentionItsRetryAndTheAgentsReply(t *testing.T) {
 	t.Parallel()
-	listener, sends := closedIssueListener(t)
+	clock := clocktest.Held()
+	listener, sends := closedIssueListenerOn(t, clock.Now)
 	// This tests delivery on a closed issue, not the lookup timeout. The listener must answer
 	// the creation lookup even when the scheduler takes longer than that timeout's wall span.
-	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clock)
 	issue := createInteractionIssue(t, handler, "TEST", "Closed mention", "before")
 	closeIssue(t, handler, issue.Key)
 

@@ -31,9 +31,10 @@ func TestTheAPIsMentionWaitsForARoleRouteItsSessionHoldsNow(t *testing.T) {
 	t.Parallel()
 	t.Logf("start %s", time.Now().UTC().Format(time.RFC3339Nano))
 	ctx := context.Background()
-	listener, _ := newMentionListener(t)
+	clock := clocktest.Held()
+	listener, _ := newMentionListenerOn(t, clock.Now)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, envoyTimeout: 30 * time.Second, outboxPublishes: true, clock: clocktest.Held(),
+		envoyURL: listener.URL, envoyTimeout: 30 * time.Second, outboxPublishes: true, clock: clock,
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "A role route owed before a mention", "before")
 	earlier := decodeMentionedComment(t, sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{

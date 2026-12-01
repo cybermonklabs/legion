@@ -528,7 +528,7 @@ func shapeRules() []shapeRule {
 				if err != nil {
 					return nil
 				}
-				return decoder.authorityFaults()
+				return decoder.authorityFaults(route)
 			},
 			breaks: func() []routeRow {
 				undeclared := row(http.MethodPatch, "/widgets/{id}", "widgets", kindItem)

@@ -884,6 +884,16 @@ def service_settings_reads(job, workflow="", step=SERVICE_SETTINGS_STEP):
     return reads((SERVICE_SETTINGS, f"{at(job, step, workflow)} runs it"))
 
 
+SCRAM_ONE_ITERATION = ".github/scripts/postgres-scram-one-iteration.sh"
+SCRAM_ONE_ITERATION_STEP = "Store the test login's password with one SCRAM iteration"
+SCRAM_ONE_ITERATION_STAT_STEP = "Store the pg_stat_statements login's password with one SCRAM iteration"
+
+
+def scram_one_iteration_reads(job, workflow="", step=SCRAM_ONE_ITERATION_STEP):
+    """The script `job` runs to store and verify the test login's SCRAM password."""
+    return reads((SCRAM_ONE_ITERATION, f"{at(job, step, workflow)} runs it"))
+
+
 # The forced-order steps run packages/envoy/scripts/forced-order.sh, whose go test builds each
 # package's TestForcedOrder tests under -tags odatrace and -race against a copy of nats-server
 # that the script hooks with internal/testnats/testdata/hooked/v<version>, and replaces through a

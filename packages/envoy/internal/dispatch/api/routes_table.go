@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -358,7 +359,7 @@ type routeDecl struct {
 }
 
 // routeRegistry is every route a route file declares, in the order the files were initialized.
-// Nothing appends to it once the package is initialized: routes() and declaredRoute read it.
+// Nothing appends to it once the package is initialized: routes() and declaredRoutesByName read it.
 var routeRegistry []routeDecl
 
 // declareRoute adds one route to routeRegistry and answers it. Each route file calls it once,
@@ -385,14 +386,32 @@ func declareRow(row func(*server) routeRow) bool {
 	return true
 }
 
+// declaredRoutesByName indexes only the route files' declarations, not Deps or options.
+// It builds the index once per process. The first declaration of a name wins.
+// Nothing writes the index after it is built. A test that plants its own registry builds
+// its own index (withRouteRegistry).
+var declaredRoutesByName = sync.OnceValue(func() map[string]*routeDecl {
+	return indexRouteDeclarations(routeRegistry)
+})
+
+func indexRouteDeclarations(routes []routeDecl) map[string]*routeDecl {
+	index := make(map[string]*routeDecl, len(routes))
+	for i := range routes {
+		route := &routes[i]
+		name := route.Method + " " + route.Pattern
+		if _, exists := index[name]; !exists {
+			index[name] = route
+		}
+	}
+	return index
+}
+
 // declaredRoute is the declaration of one route, by "<method> <pattern>", test hooks included,
 // and false where no route file declares it: a routeRow that shares a core with a /api/v1 route
 // copies a fact of that route's declaration through it (declaredRead).
 func declaredRoute(name string) (routeDecl, bool) {
-	for _, route := range routeRegistry {
-		if route.Method+" "+route.Pattern == name {
-			return route, true
-		}
+	if route := declaredRoutesByName()[name]; route != nil {
+		return *route, true
 	}
 	return routeDecl{}, false
 }

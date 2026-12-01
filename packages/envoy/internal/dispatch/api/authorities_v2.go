@@ -194,17 +194,17 @@ func (rule authorityRule) String() string {
 	return "the member " + rule.Where.Name
 }
 
-// authorityFaults names every rule of the decoder's route that could never hold, or that names
+// authorityFaults names every rule of the route that could never hold, or that names
 // what the route does not read, so a misspelt rule fails the server's start rather than leaving a
 // value unguarded: a rule with no member or key, or no scope; a rule holding a key's absence on
 // anything but a query key with no Value; a query rule on a key the route's query does not
 // declare, or on a value its enum does not list; a rule on a part other than the body or the
 // query; a body rule on a route with no JSON body, on a member no arm and no type declares, or
 // naming a state or kind no arm of the union is.
-func (d *v2Decoder) authorityFaults() []string {
+func (d *v2Decoder) authorityFaults(route apiRoute) []string {
 	var faults []string
-	body := d.route.Body
-	for _, rule := range d.route.Authorities {
+	body := route.Body
+	for _, rule := range route.Authorities {
 		fault := ""
 		switch {
 		case rule.Where.Name == "" || len(rule.Scopes) == 0:

@@ -249,6 +249,11 @@ jobs:
       - name: Read the service's settings back
         timeout-minutes: 2
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      # Keep password authentication but make each API test connection cheaper.
+      # why: .github/ci-notes/ci-job-envoy-go-race-api.md#why-the-test-login-uses-one-scram-iteration
+      - name: Store the test login's password with one SCRAM iteration
+        timeout-minutes: 2
+        run: .github/scripts/postgres-scram-one-iteration.sh "${{ job.services.postgres.id }}"
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # The server's version and the pgvector version it offers, read from the service itself, so
@@ -373,6 +378,11 @@ jobs:
       - name: Read the service's settings back
         timeout-minutes: 2
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      # Keep password authentication but make each API test connection cheaper.
+      # why: .github/ci-notes/ci-job-envoy-go-race-api.md#why-the-test-login-uses-one-scram-iteration
+      - name: Store the test login's password with one SCRAM iteration
+        timeout-minutes: 2
+        run: .github/scripts/postgres-scram-one-iteration.sh "${{ job.services.postgres.id }}"
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # The server's version and the pgvector version it offers, read from the service itself, so
@@ -380,16 +390,7 @@ jobs:
       - name: Postgres service version
         run: |
           docker exec "${{ job.services.postgres.id }}" psql -U postgres -Atc "select current_setting('server_version_num'), coalesce((select default_version from pg_available_extensions where name = 'vector'), 'no vector')"
-      # The priorities read's four tests over its corpus of production's counts run on a Postgres
-      # that preloads pg_stat_statements (PG_STAT_STATEMENTS_TESTS in
-      # .github/scripts/ci_job_reads.py): the bound's test reads each statement's database time from
-      # it, and INFRA-5791's checks run the four on such a server. A server loads that module only
-      # at its start, and the service above starts on the one command line
-      # .github/scripts/postgres-service-settings.sh --command prints, which check-workflow-files.sh's
-      # rule 7 holds every Postgres service to and which preloads nothing, so this step starts one
-      # more Postgres, from the service's own image, which the runner already holds, on port 5433,
-      # with the settings those checks name, and holds it to preloading the module before the step
-      # below, "Test what the race build cannot run at all or at full size", runs the four on it.
+      # why: .github/ci-notes/ci-job-envoy-go.md#why-envoy-go-race-impossible-starts-a-second-postgres
       # Its 3 minutes bound the seconds a server takes to start.
       - name: Start a Postgres that preloads pg_stat_statements
         timeout-minutes: 3
@@ -397,6 +398,11 @@ jobs:
           docker run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11 -c shared_preload_libraries=pg_stat_statements -c max_connections=200
           for _ in $(seq 1 60); do docker exec pg-stat-statements pg_isready -q -U postgres -h 127.0.0.1 && break; sleep 2; done
           docker exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc 'show shared_preload_libraries' | grep -qx pg_stat_statements
+      # The API tests on port 5433 also open new connections with this login.
+      # why: .github/ci-notes/ci-job-envoy-go-race-api.md#why-the-test-login-uses-one-scram-iteration
+      - name: Store the pg_stat_statements login's password with one SCRAM iteration
+        timeout-minutes: 2
+        run: .github/scripts/postgres-scram-one-iteration.sh pg-stat-statements
       # The tests the race detector makes impossible that measure no time, which the race job of
       # each of these packages therefore cannot make, so envoy-go keeps a plain run of exactly
       # them: internal/bus counts HoldsSeed's allocations, which the race runtime's own

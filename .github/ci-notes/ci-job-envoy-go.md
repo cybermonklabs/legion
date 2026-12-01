@@ -1,10 +1,13 @@
 # Notes for the envoy-go job's steps
 
-Derivations of `.github/workflows/ci-job-envoy-go.yaml`. Two of its steps, the unit step and the
-backend count, point here: each one's `# why:` line names the section below that holds the
-derivation it rests on. The workflow's other `# why:` lines name `.github/ci-notes/ci.md` or
-`docs/testing.md`. A value's own arithmetic stays beside the value. The legs themselves, and the
-rows that run alone, are `.github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs`.
+Derivations of `.github/workflows/ci-job-envoy-go.yaml`. Three steps point here: the unit step,
+the backend count and the step that starts a second Postgres for envoy-go-race-impossible.
+Each step's `# why:` line names its section below. Of the workflow's other `# why:` lines, those
+of its SCRAM steps name `.github/ci-notes/ci-job-envoy-go-race-api.md`, and the rest name
+`.github/ci-notes/ci.md` or `docs/testing.md`.
+A value's own arithmetic stays beside the value.
+The legs themselves, and the rows that run alone, are
+`.github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs`.
 
 ## What the unit step counts and skips
 
@@ -48,3 +51,14 @@ that names its store's kind (`source.withSettings`), all in `./cmd/cipher/`; and
 passes of each on every store the registry's files name, so a test whose half on one store was
 skipped or removed, or that lives in neither package, reads 0 there and fails, as the
 verification's check c8 requires.
+
+## Why envoy-go-race-impossible starts a second Postgres
+
+The priorities read's four tests over a corpus of production's counts
+(`.github/scripts/ci_job_reads.py#PG_STAT_STATEMENTS_TESTS`) need `pg_stat_statements`.
+The bound's test uses the extension to read each statement's database time, and INFRA-5791's
+checks run all four on a server that preloads it. Postgres can only preload the extension
+at startup. The command from `.github/scripts/postgres-service-settings.sh --command`, which
+rule 7 of `check-workflow-files.sh` requires for every Postgres service, preloads nothing.
+The job starts another server from the same image on port 5433. It checks that the server
+preloads the extension before the race-impossible test step runs the four tests on it.

@@ -54,6 +54,7 @@
   - TestAConfigurationWarningIsLoggedOnceAcrossServers  # 0.2 s
   - TestACreateRacingItsParentsCloseIsRefusedEitherWay  # 0.5 s
   - TestACreateThatWaitedOnARemovalDatesItsDocumentAfterIt  # 1.0 s
+  - TestADatabaseFingerprintHashesEveryTableAndTellsAWriteApart
   - TestADecisionAfterAQuotedHeadingOfItsNameStaysKeptAcrossARendererChange  # 0.4 s
   - TestADecisionKeptBeforeARendererChangeWaitsOnceItsContentChanges  # 0.4 s
   - TestADecisionKeptInsideOrOutsideATypedBlockStaysKeptAcrossARendererChange  # 1.1 s
@@ -867,6 +868,7 @@
   - TestTheEventFeedSaysWhenItsReplayCoversTheGap  # 0.7 s
   - TestTheEventsRouteIsGone  # 0.1 s
   - TestTheFactsOfAnEdgesOtherEndAreTheNodesOwn  # 1.6 s
+  - TestTheFakeDocumentClock
   - TestTheFillCoversEveryDocumentOverMoreThanOneBatch  # 1.0 s
   - TestTheFirstPassOfAJustStartedProcessStartsAtTheNewestEvent  # 0.6 s
   - TestTheFixWritesEventsTheDaemonReads  # 0.4 s
@@ -905,6 +907,7 @@
   - TestTheRoleHoldersTableChecksTheLegionRoles  # 0.2 s
   - TestTheRuleJudgesOnlyThePairsAWriteChanges  # 0.3 s
   - TestTheScopedMeaningStatementReadsTheProjectIndex  # 2.2 s
+  - TestTheSettleWaitNeverSetsAHeldClockBehindWhatItsTimerSaw
   - TestTheSlowWriteHookDelaysEveryKeyedRunOfItsPath  # 2.3 s
   - TestTheStatusChangeRouteTakesThePatchFence  # 4.4 s
   - TestTheSuggestionSweepTrailsTheSafeHorizon  # 0.9 s

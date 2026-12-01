@@ -25,12 +25,13 @@ func TestMentionRepliesAddressEachDeliveredTarget(t *testing.T) {
 	t.Run("different sessions", func(t *testing.T) {
 		const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]},` +
 			`{"session_id":"s2","title":"reviewer","capabilities":["steer"]}]`
+		clock := clocktest.Held()
 		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-				writeSessionRecord(t, w, sessions, "s1")
+				writeSessionRecordAt(t, w, sessions, "s1", clock.Now())
 			case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s2":
-				writeSessionRecord(t, w, sessions, "s2")
+				writeSessionRecordAt(t, w, sessions, "s2", clock.Now())
 			case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
 				_, _ = w.Write([]byte(sessions))
 			case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
@@ -40,7 +41,7 @@ func TestMentionRepliesAddressEachDeliveredTarget(t *testing.T) {
 			}
 		}))
 		defer listener.Close()
-		handler, _ := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+		handler, _ := newTargetedMessageHandlerOn(t, listener.URL, clock)
 		issue := createInteractionIssue(t, handler, "TEST", "Mention reply targets", "before")
 		comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 			"body":     "Both reviewers need to answer.",
@@ -60,10 +61,11 @@ func TestMentionRepliesAddressEachDeliveredTarget(t *testing.T) {
 
 	t.Run("role and direct mention share a session", func(t *testing.T) {
 		const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`
+		clock := clocktest.Held()
 		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-				writeSessionRecord(t, w, sessions, "s1")
+				writeSessionRecordAt(t, w, sessions, "s1", clock.Now())
 			case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
 				_, _ = w.Write([]byte(sessions))
 			case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/reviewer":
@@ -75,7 +77,7 @@ func TestMentionRepliesAddressEachDeliveredTarget(t *testing.T) {
 			}
 		}))
 		defer listener.Close()
-		handler, _ := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+		handler, _ := newTargetedMessageHandlerOn(t, listener.URL, clock)
 		issue := createInteractionIssue(t, handler, "TEST", "Same-session mention reply targets", "before")
 		comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 			"body":     "One session received two mention targets.",

@@ -118,6 +118,11 @@ type Deps struct {
 	// row's own. It is a wall-clock moment (clock.Deadline), so Shutdown measures and arms
 	// it on the wall clock whatever Clock is.
 	ShutdownDrainDeadline clock.Deadline
+	// ShutdownLeavesOwedSettlements is for tests whose database is dropped when the test ends.
+	// Deployments leave it false. With it set, Shutdown neither runs nor reports owed settlements.
+	// They stay in doc_settlements_pending, like a settlement the drain budget cuts short, to
+	// resume on a later room load or settlement resumption.
+	ShutdownLeavesOwedSettlements bool
 	// PeerWriteDeadline is the end a test gives ygo's deadline on each write to a document socket
 	// (Server.PeerWriteTimeout), in place of the fork's ten seconds from the write's start; the
 	// zero value is production's, and a deployment leaves it zero. ygo counts the deadline from
@@ -233,6 +238,8 @@ type Service struct {
 	editNoticeQuiet time.Duration
 	// shutdownDrain is Deps.ShutdownDrainDeadline.
 	shutdownDrain clock.Deadline
+	// leaveOwedOnStop is Deps.ShutdownLeavesOwedSettlements.
+	leaveOwedOnStop bool
 	// clock is Deps.Clock, the real clock when that is nil: what every bound and timer Deps.Clock
 	// names runs on, each room's settlement timer among them (scheduleSettleAfterLocked), so on a
 	// fake every settlement waits until the test moves the fake past its delay.
@@ -1117,6 +1124,7 @@ func New(deps Deps) *Service {
 		clock:             serviceClock,
 		excerptClock:      deps.Clock,
 		shutdownDrain:     deps.ShutdownDrainDeadline,
+		leaveOwedOnStop:   deps.ShutdownLeavesOwedSettlements,
 		buildCommit:       deps.BuildCommit,
 		markingRule:       refs.BlockIndexMarkingRule,
 		reads:             newDocumentReads(readBudget),
@@ -1411,6 +1419,10 @@ const ShutdownDrainBudget = 9 * time.Second
 // whether it settled or was left to resume; once the caller's deadline has passed it cannot read
 // that back, and its error names those documents.
 //
+// With Deps.ShutdownLeavesOwedSettlements set, Shutdown does not read, run or report owed
+// settlements. It still drains appends, closes editors, waits for work already running and
+// shuts down persistence. Each settlement left owed resumes from its pending-settlement row.
+//
 // The compaction queue takes no note and starts no compaction once Shutdown begins, and drops the
 // documents it held, which a later process compacts. A compaction already running finishes within
 // ctx, and is cancelled once ctx ends; either way Shutdown returns only after the queue's worker
@@ -1464,15 +1476,21 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	}
 	drainCtx, cancelDrain := s.shutdownDrain.WithTimeout(drainClock, ctx, ShutdownDrainBudget)
 	defer cancelDrain()
-	rooms := make([]string, 0, len(loaded))
-	for _, room := range loaded {
-		rooms = append(rooms, room.name)
+	// With leaveOwedOnStop set, rooms stays empty. Neither a context error (settlementsUnconfirmed)
+	// nor the shutdown report (reportShutdownSettlements) names a document. Filling rooms under
+	// that flag would make the report log a document in a database the test drops as left to resume.
+	var rooms []string
+	if !s.leaveOwedOnStop {
+		rooms = make([]string, 0, len(loaded))
+		for _, room := range loaded {
+			rooms = append(rooms, room.name)
+		}
 	}
+	// owed is whether each room's document owed a settlement; a room missing from it could
+	// not read that.
+	owed := make(map[string]bool, len(rooms))
 	var (
 		mu sync.Mutex
-		// owed is whether each room's document owed a settlement; a room missing from it could
-		// not read that.
-		owed = make(map[string]bool, len(loaded))
 		// drainErr is a durable append the budget did not see through, which Shutdown cannot
 		// leave to a later load; a settlement it cuts short it can.
 		drainErr error
@@ -1482,26 +1500,27 @@ func (s *Service) Shutdown(ctx context.Context) error {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
-			settles := false
 			if err := s.waitForDurableAppends(drainCtx, room.name); err != nil {
 				s.log().Warn("dispatch: stop document settlement before durable append drain", "room", room.name, "error", err)
 				mu.Lock()
 				drainErr = err
 				mu.Unlock()
-			} else if owes, err := settlementPending(drainCtx, s.store.Pool, room.name); err != nil {
-				// Nothing says the settlement can be skipped, so it runs.
-				s.log().Warn("dispatch: read whether the document owes a settlement before shutdown", "room", room.name, "error", err)
-				settles = true
-			} else {
-				// A document whose updates have all been settled would spend the budget
-				// repeating that work - a 1 MiB document's for seconds, holding the issue's lock.
-				mu.Lock()
-				owed[room.name] = owes
-				mu.Unlock()
-				settles = owes
-			}
-			if settles {
-				s.followUpSettlement(room.name, s.settleRoomWithin(drainCtx, room.name, room.generation, room.armed))
+			} else if !s.leaveOwedOnStop {
+				owes, err := settlementPending(drainCtx, s.store.Pool, room.name)
+				if err != nil {
+					// Nothing says the settlement can be skipped, so it runs.
+					s.log().Warn("dispatch: read whether the document owes a settlement before shutdown", "room", room.name, "error", err)
+					owes = true
+				} else {
+					// A document whose updates have all been settled would spend the budget
+					// repeating that work - a 1 MiB document's for seconds, holding the issue's lock.
+					mu.Lock()
+					owed[room.name] = owes
+					mu.Unlock()
+				}
+				if owes {
+					s.followUpSettlement(room.name, s.settleRoomWithin(drainCtx, room.name, room.generation, room.armed))
+				}
 			}
 			if room.connected {
 				if err := s.srv.closeRoom(ctx, room.name, true); err != nil && !errors.Is(err, websocket.ErrRoomNotFound) {

@@ -521,14 +521,20 @@ func registerRefusal(t *testing.T) (refusal string) {
 	return ""
 }
 
-// withRouteRegistry replaces the package's route declarations for the length of a test, so a
-// negative control can mount a table no route file declares. It is not parallel with anything
-// that reads the registry.
+// withRouteRegistry replaces the package's route declarations and their index for the length
+// of a test, so a negative control can mount a table no route file declares. The test does not
+// run in parallel with anything that reads the registry or index.
 func withRouteRegistry(t *testing.T, routes []routeDecl) {
 	t.Helper()
-	kept := routeRegistry
+	keptRegistry, keptIndex := routeRegistry, declaredRoutesByName
 	routeRegistry = routes
-	t.Cleanup(func() { routeRegistry = kept })
+	declaredRoutesByName = sync.OnceValue(func() map[string]*routeDecl {
+		return indexRouteDeclarations(routes)
+	})
+	t.Cleanup(func() {
+		routeRegistry = keptRegistry
+		declaredRoutesByName = keptIndex
+	})
 }
 
 // routeChange is one change a negative control makes to the declaration of route, named

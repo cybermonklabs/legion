@@ -25,6 +25,8 @@ import (
 func TestTheFleetReadPauseRoleLeavesNoRoleWhenItsGrantsCannotBeDroppedFirst(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	// The server's maintenance database, under the shared wait's connect deadline
+	// (adminDatabaseURL), where the package's own fixture creates and drops databases.
 	admin := adminDatabaseURL(t)
 	checkDatabase := testdb.DatabaseOn(t, admin.String(), "", "dispatch_pause_role_check")
 	var role string
@@ -32,7 +34,12 @@ func TestTheFleetReadPauseRoleLeavesNoRoleWhenItsGrantsCannotBeDroppedFirst(t *t
 		if role == "" {
 			return
 		}
-		conn, err := pgx.Connect(context.Background(), checkDatabase)
+		config, err := ConnConfig(checkDatabase)
+		if err != nil {
+			t.Errorf("configure the connection to look for the role %s: %v", role, err)
+			return
+		}
+		conn, err := pgx.ConnectConfig(context.Background(), config)
 		if err != nil {
 			t.Errorf("connect to the test server to look for the role %s: %v", role, err)
 			return
