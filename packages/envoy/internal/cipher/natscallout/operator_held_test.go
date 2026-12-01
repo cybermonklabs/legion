@@ -222,7 +222,7 @@ func TestTheHeldOperatorGetsTheFullList(t *testing.T) {
 	measure := map[string]any{"name": "ENVOY_MEASURE", "subjects": []string{"envoy.measure.>"}, "storage": "file", "num_replicas": 1}
 
 	// The fourth token lives heldLife, so the held user's expiry closes the connection below; every
-	// other one lives an hour. unsignedServiceToken writes the expiry in whole seconds, so the
+	// other one lives an hour. The reader writes each token's expiry in whole seconds, so the held
 	// user expires 1 to 2 s after its token is read, and the steps between the decision and the
 	// row turning released take tens of milliseconds.
 	const heldLife = 2 * time.Second
@@ -289,10 +289,16 @@ func TestTheHeldOperatorGetsTheFullList(t *testing.T) {
 	operator.reconnect(t)
 	short := r.decisions.after(t, operatorName, seen)
 	requireOperatorDecision(t, short, natsgrant.OperatorPhaseHeld)
-	// The bound is heldLife and a 1 s margin: a user that outlives its token by a second fails it.
-	// A correct run stays under heldLife: unsignedServiceToken cuts the expiry to whole seconds
-	// when the token is read, the decision's Expires is the token's, and done comes after that read.
-	require.Less(t, short.Expires.Sub(short.done), heldLife+time.Second, "the held user outlived its token")
+	// The pin fails any held user whose expiry is past its token's, by however little. A correct
+	// run meets it exactly, since the operator's Expires is the token's exp (readUnsignedToken),
+	// which decideOperator only lowers, to operatorLife after the decision. Its token is the one of
+	// read 3, the reader's fourth: the reader is read once at each CONNECT, and the connect, the
+	// prepare reconnect and the held reconnect each end before the next step. A CONNECT refused and
+	// tried again would read once more and leave this reconnect an hour-long token, which fails the
+	// pin too.
+	heldExpiry := reader.expiry(t, 3)
+	require.False(t, short.Expires.After(heldExpiry),
+		"the held user expires at %s, past its token's expiry at %s", short.Expires, heldExpiry)
 	r.setPhase(t, natsgrant.OperatorPhaseReleased)
 	drain(operator.reconnected)
 	testwait.Receive(t, "the held connection closed and reconnected at its user's expiry", operator.reconnected)

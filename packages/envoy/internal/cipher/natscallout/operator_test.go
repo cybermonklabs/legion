@@ -63,12 +63,16 @@ func readUnsignedToken(_ context.Context, raw string) (string, bool, time.Time, 
 
 // tokenLives is a natscred.TokenReader that answers a fresh unsigned token of account at each
 // CONNECT, living the next of lives, and the last of lives at every read past them, so a test sets
-// the expiry of each decision a connection's reconnects ask for.
+// the expiry of each decision a connection's reconnects ask for. reads indexes lives alone, and a
+// test may set it back to 0 to start them again. expiries is the expiry each read's token carries,
+// one for every read since the reader was made, in order, cut to whole seconds as the token's exp
+// is, so a test can pin a decision to the token it answered (expiry).
 type tokenLives struct {
-	account string
-	mu      sync.Mutex
-	lives   []time.Duration
-	reads   int
+	account  string
+	mu       sync.Mutex
+	lives    []time.Duration
+	reads    int
+	expiries []time.Time
 }
 
 func (r *tokenLives) Read() (string, error) {
@@ -76,7 +80,19 @@ func (r *tokenLives) Read() (string, error) {
 	defer r.mu.Unlock()
 	life := r.lives[min(r.reads, len(r.lives)-1)]
 	r.reads++
-	return unsignedServiceToken(r.account, life), nil
+	exp := time.Now().Add(life)
+	r.expiries = append(r.expiries, time.Unix(exp.Unix(), 0))
+	return unsignedServiceTokenUntil(r.account, exp), nil
+}
+
+// expiry is the expiry the token of read i carries, counting from 0 at the reader's first read. It
+// fails the test when the reader has not made read i.
+func (r *tokenLives) expiry(t *testing.T, i int) time.Time {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	require.Less(t, i, len(r.expiries), "the token reader has made %d reads, so it has no read %d", len(r.expiries), i)
+	return r.expiries[i]
 }
 
 // hourLong is a reader whose every token lives an hour.

@@ -111,14 +111,19 @@ func TestTheServiceAnswersInsideTheGoClientsConnectDeadline(t *testing.T) {
 // unsignedServiceToken is a platform identity token naming account and lapsing after life, which
 // the stubs above read without verifying.
 func unsignedServiceToken(account string, life time.Duration) string {
+	return unsignedServiceTokenUntil(account, time.Now().Add(life))
+}
+
+// unsignedServiceTokenUntil is a platform identity token naming account, issued now and lapsing at
+// exp, which its exp claim names in whole seconds (exp.Unix()).
+func unsignedServiceTokenUntil(account string, exp time.Time) string {
 	encode := func(value any) string {
 		raw, _ := json.Marshal(value)
 		return base64.RawURLEncoding.EncodeToString(raw)
 	}
-	now := time.Now()
 	return strings.Join([]string{
 		encode(map[string]string{"alg": "none"}),
-		encode(map[string]any{"sub": account, "iat": now.Unix(), "exp": now.Add(life).Unix()}),
+		encode(map[string]any{"sub": account, "iat": time.Now().Unix(), "exp": exp.Unix()}),
 		"unsigned",
 	}, ".")
 }
