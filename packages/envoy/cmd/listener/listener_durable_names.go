@@ -143,6 +143,11 @@ func durableNames(client *bus.Client, durable string) (*consumernames.Names, *du
 			}
 			return err
 		},
+		// The durable's first create keeps deliver policy new whatever the cutover boundary, as
+		// the fixed mode's create does (ensureFixedDurable, ensureFreshDurable): a boundary would
+		// turn it into a create by start sequence at B, which hands the new durable every message
+		// stored since the cutover. A saved start and replay_from still win.
+		NativeFirstCreate: true,
 	}), server
 }
 
@@ -264,9 +269,14 @@ func natsInfo(info *jetstream.ConsumerInfo) (*nats.ConsumerInfo, error) {
 // ensureFreshDurable is startListenerSubscription's create in the fresh mode: the durable's current
 // through its record, brought in place to the whole configuration the durable's create gives, or a
 // fresh <durable>~<random> at the record's start, and for a durable with no record at deliver policy
-// all, today's first create. A current the server no longer holds is created again at the start its
-// record proves. A current Names adopted rather than this call created (Step 0, a create whose
-// outcome was unknown) is corrected in place like any other before it is bound
+// new, as the fixed mode's create (ensureFixedDurable): a create happens only for a machine with no
+// durable or one whose durable was deleted, so every message stored before it is one this listener
+// never held, and a durable that delivered them would decide each again (a wake report of a session
+// with no record among them). Its record saves the sequence after the stream's last at the
+// reservation as its start, the one a recovery creates it at by start sequence, no later than the
+// one deliver policy new gives it. A current the server no longer holds is created again at the
+// start its record proves. A current Names adopted rather than this call created (Step 0, a create
+// whose outcome was unknown) is corrected in place like any other before it is bound
 // (bus.CorrectedConfig): so one adopted with headers only, or updated so since, delivers only as
 // the listener creates it. It answers the physical name to bind and the connection its generation
 // is granted on, on which every call on it is made.
@@ -311,7 +321,7 @@ func ensureFreshDurable(ctx context.Context, client *bus.Client, durable string,
 			if err != nil {
 				return consumernames.Start{}, err
 			}
-			return consumernames.Start{Seq: max(info.State.FirstSeq, 1), Native: consumernames.NativeAll}, nil
+			return consumernames.Start{Seq: info.State.LastSeq + 1, Native: consumernames.NativeNew}, nil
 		},
 	})
 	if err != nil {

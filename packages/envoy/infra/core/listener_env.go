@@ -239,7 +239,8 @@ func CheckSenderLimit(prefix string, perMinute, burst *int) (int, int, error) {
 
 // Check refuses a config the listener cannot run on. Each refusal is an InputError.
 //
-// CheckMachineID owns the machine-id rule and CheckAllowedHosts the allowed-host rule.
+// CheckMachineIDInMode owns the machine-id rule, in the config's own consumer-name mode
+// (ConsumerNames), and CheckAllowedHosts the allowed-host rule.
 // Port is always given, since a health check calls it. No value may hold a control
 // character: a watchdog writes the environment, one variable per line, into a heredoc of a script
 // that runs as root on the host, where a line break would end the heredoc and run what follows it.
@@ -258,7 +259,7 @@ func (c ListenerConfig) Check() error {
 	if bus.HoldsSeed(c.MachineID) {
 		return InputErrorf("machineId", "%w", SeedRefusal("machineId"))
 	}
-	if err := CheckMachineID("machineId", c.MachineID); err != nil {
+	if err := CheckMachineIDInMode("machineId", c.MachineID, c.ConsumerNames); err != nil {
 		return err
 	}
 	if c.Port < 1 || c.Port > 65535 {

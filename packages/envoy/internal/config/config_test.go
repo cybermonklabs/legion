@@ -47,6 +47,48 @@ func TestLoadReadsTheConsumerNamingMode(t *testing.T) {
 	}
 }
 
+// ENVOY_MACHINE_ID is held to the durable name of the listener's naming mode. With
+// ENVOY_CONSUMER_NAMES unset or fixed it is listener-<id>, as always: a plain id of 246 bytes
+// starts and one of 247 is refused as before. In the fresh mode it is listener-<id>~ and a fresh
+// suffix (consumernames.FreshName), 23 bytes longer: an id of 223 bytes starts, and one of 224 is
+// refused naming the mode.
+func TestLoadHoldsTheMachineIDToItsModesDurableName(t *testing.T) {
+	const fixedTooLong = "makes the durable name listener-<id> 256 bytes long, over NATS's 255-byte limit for a consumer name"
+	for _, test := range []struct {
+		names string
+		bytes int
+		want  string
+	}{
+		{names: "", bytes: 246},
+		{names: "fixed", bytes: 246},
+		{names: "", bytes: 247, want: fixedTooLong},
+		{names: "fixed", bytes: 247, want: fixedTooLong},
+		{names: "fresh", bytes: 223},
+		{names: "fresh", bytes: 224, want: "makes the fresh durable name listener-<id>~<22 characters> 256 bytes long in the fresh naming mode (ENVOY_CONSUMER_NAMES=fresh), over NATS's 255-byte limit for a consumer name"},
+	} {
+		t.Run(fmt.Sprintf("names %q id of %d bytes", test.names, test.bytes), func(t *testing.T) {
+			machine := strings.Repeat("a", test.bytes)
+			t.Setenv("ENVOY_MACHINE_ID", machine)
+			t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
+			if test.names == "" {
+				fixtureenv.Unset(t, consumernames.ModeEnvVar)
+			} else {
+				t.Setenv(consumernames.ModeEnvVar, test.names)
+			}
+			service, err := Load(9020)
+			if test.want == "" {
+				if err != nil || service.MachineID != machine {
+					t.Fatalf("Load with an id of %d bytes and %s=%q = %q, %v; want it started", test.bytes, consumernames.ModeEnvVar, test.names, service.MachineID, err)
+				}
+				return
+			}
+			if want := fmt.Sprintf("ENVOY_MACHINE_ID %q %s", machine, test.want); err == nil || err.Error() != want {
+				t.Fatalf("Load with an id of %d bytes and %s=%q = %v; want %q", test.bytes, consumernames.ModeEnvVar, test.names, err, want)
+			}
+		})
+	}
+}
+
 // ENVOY_LISTENER_ROLE says whether the listener is a host's, connecting as the NATS user that
 // host's sessions share (natsgrant.Host): unset is not, host is, and any other value refuses the
 // start, naming the variable and the value. A host listener runs fixed names for good, so the
