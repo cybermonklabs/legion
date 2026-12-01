@@ -262,6 +262,10 @@ func checkRefusedCreateFailsAtOnce(t *testing.T, cluster *testnats.Cluster) {
 // the earliest deadline is the start's hang guard. Then the row waits for the stream to serve.
 // It advances fake once before the guard to retry any pending reads the group may have left
 // unanswered during its election (retryReadsOnceServing). No verdict reads how long anything took.
+// The move fires every wait pending before the guard, including the second create's wait if
+// it is still pending when the stream first serves. Firing it makes a third create, which is
+// allowed by the verdict below. If a later change of leader loses a read, the start does not
+// resend it and the row fails at the test's give-up.
 //
 // The relay must see the dropped create and at least one more. It cannot tell which sends got an
 // answer.
@@ -281,14 +285,7 @@ func checkDroppedCreateIsSentAgain(t *testing.T, cluster *testnats.Cluster) {
 		return EnsureKeyValue(t.Context(), client.Conn, client.JS(), cfg)
 	})
 	relay.awaitSent(t, 1, "the start's first create, which the relay drops")
-	if _, moved := fake.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
-		if len(armed) == 0 {
-			return time.Time{}, false
-		}
-		return armed[0], true
-	}); !moved {
-		t.Fatal("the start's fake clock has no pending deadline after the relay dropped the first create")
-	}
+	moveToEarliest(t, fake, "the start's fake clock has no pending deadline after the relay dropped the first create")
 	guard := time.Unix(0, 0).Add(startHangGuard)
 	retryReadsOnceServing(t, fake, guard, ensured.ended, cluster, "KV_"+bucket, cfg.Replicas)
 
@@ -316,6 +313,9 @@ func checkDroppedCreateIsSentAgain(t *testing.T, cluster *testnats.Cluster) {
 // the earliest deadline is the start's hang guard. Then the row waits for the stream to serve.
 // It advances fake once before the guard to retry any pending reads the group may have left
 // unanswered during its election (retryReadsOnceServing).
+// The move fires every wait pending before the guard, including any resent write's wait.
+// If a later change of leader loses a read, the start does not resend it and the row fails at the
+// test's give-up.
 //
 // The relay must see the dropped update and at least one more. It cannot tell which sends got an
 // answer. No verdict depends on how long anything took or on an exact count of update tries.
@@ -344,15 +344,7 @@ func checkDroppedRaiseIsSentAgain(t *testing.T, cluster *testnats.Cluster) {
 		return EnsureKeyValue(t.Context(), client.Conn, client.JS(), cfg)
 	})
 	relay.awaitSent(t, 1, "the start's first raise, which the relay drops")
-	deadlines, moved := fake.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
-		if len(armed) == 0 {
-			return time.Time{}, false
-		}
-		return armed[0], true
-	})
-	if !moved {
-		t.Fatal("the start's fake clock has no pending deadline after the relay dropped the first raise")
-	}
+	deadline := moveToEarliest(t, fake, "the start's fake clock has no pending deadline after the relay dropped the first raise")
 	guard := time.Unix(0, 0).Add(startHangGuard)
 	retryReadsOnceServing(t, fake, guard, raised.ended, cluster, "KV_"+bucket, cfg.Replicas)
 
@@ -360,8 +352,8 @@ func checkDroppedRaiseIsSentAgain(t *testing.T, cluster *testnats.Cluster) {
 	if err != nil {
 		t.Fatalf("the start whose first raise was dropped could not raise the bucket: %v", err)
 	}
-	if want := time.Unix(0, 0).Add(RequestTimeout); !deadlines[0].Equal(want) {
-		t.Fatalf("the earliest pending deadline was %v, want the update's own wait at %v", deadlines[0], want)
+	if want := time.Unix(0, 0).Add(RequestTimeout); !deadline.Equal(want) {
+		t.Fatalf("the earliest pending deadline was %v, want the update's own wait at %v", deadline, want)
 	}
 	if sends := relay.sent(); sends < 2 {
 		t.Fatalf("raises sent = %d, want the dropped raise and at least one more", sends)

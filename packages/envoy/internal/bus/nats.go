@@ -422,7 +422,7 @@ func WithStartClock(c clock.Clock) ConnectOption {
 // of each step of the keeper's passes (hangGuard), whose reads keep their limits on the wall clock;
 // the RequestTimeout deadlines of the bucket calls made on the client's connection (a handle's
 // open, ReadStreamState, GetFromLeader, and the read of a bucket's largest value behind an
-// ErrTooLarge); the RequestTimeout of each send of a write the bus sends again (resentWriteWait);
+// ErrTooLarge); the wait of each send of a write the bus sends again (resentWriteWait);
 // the bound of a publish that names no deadline (PublishReportingDuplicate, Publish)
 // and of a core publish (PublishCoreContext), each through clock.WithShownTimeout, so nats.go's
 // flush still sees a deadline; the back-off between two attempts of a recovery

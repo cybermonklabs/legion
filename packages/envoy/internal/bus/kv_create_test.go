@@ -208,22 +208,14 @@ func TestACreateStepWhoseStreamReadDrawsNoAnswerGoesOn(t *testing.T) {
 		return EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, History: 1})
 	})
 	relay.awaitSent(t, 1, "the create step's stream read, which the relay drops")
-	pending, moved := fake.SetWhen(func(_ time.Time, pending []time.Time) (time.Time, bool) {
-		if len(pending) == 0 {
-			return time.Time{}, false
-		}
-		return pending[0], true
-	})
-	if !moved {
-		t.Fatal("the relay dropped the create step's stream read, but the start's clock has no pending deadline")
-	}
+	deadline := moveToEarliest(t, fake, "the relay dropped the create step's stream read, but the start's clock has no pending deadline")
 
 	handle, err := opened.await(t, "the start to go on after the create step's stream read drew no answer")
 	if err != nil {
 		t.Fatalf("the start did not go on after the create step's stream read drew no answer: %v", err)
 	}
-	if want := start.Add(RequestTimeout); !pending[0].Equal(want) {
-		t.Fatalf("earliest deadline on the start's clock = %v, want the stream read's %v", pending[0], want)
+	if want := start.Add(RequestTimeout); !deadline.Equal(want) {
+		t.Fatalf("earliest deadline on the start's clock = %v, want the stream read's %v", deadline, want)
 	}
 	if reads := relay.sent(); reads <= 1 {
 		t.Fatalf("stream reads sent = %d, want the dropped read and at least one more", reads)

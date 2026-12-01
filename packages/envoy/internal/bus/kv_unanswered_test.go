@@ -339,6 +339,24 @@ func moveTo(t *testing.T, fake *clocktest.Fake, at time.Time, what string) {
 	fake.Set(at)
 }
 
+// moveToEarliest moves fake to its earliest pending deadline and returns that deadline.
+// If none is pending, it fails the test at once with what as the failure message.
+// It does not wait for a timer to be armed, as moveTo does: at the comparison commit the earliest
+// deadline of these rows is the start's hang guard, and the row fails at once on its verdict.
+func moveToEarliest(t *testing.T, fake *clocktest.Fake, what string) time.Time {
+	t.Helper()
+	pending, moved := fake.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
+		if len(armed) == 0 {
+			return time.Time{}, false
+		}
+		return armed[0], true
+	})
+	if !moved {
+		t.Fatal(what)
+	}
+	return pending[0]
+}
+
 // running is a call made on a goroutine of its own (runCall), which the row reads while it moves
 // the clock the call waits on: done closes once the call has returned value and err.
 type running[T any] struct {
@@ -400,6 +418,9 @@ func moveToUnlessEnded(t *testing.T, fake *clocktest.Fake, at time.Time, what st
 // retryReadsOnceServing waits for the stream group to serve because it can leave reads
 // unanswered during its election. It advances fake once so the start retries any still
 // pending reads. Reads sent while the group serves get answers without advancing fake again.
+// The move fires every wait pending before the guard, including any resent write's wait.
+// If a later change of leader loses a read, the start does not resend it and the row fails at the
+// test's give-up.
 func retryReadsOnceServing(t *testing.T, fake *clocktest.Fake, guard time.Time, ended func() bool, cluster *testnats.Cluster, stream string, want int) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -646,6 +667,10 @@ func TestAnUnansweredBucketCreateIsSentAgainAndTheStartGoesOn(t *testing.T) {
 // answer, and the start would send the raise a third time. Then the row waits for the raised
 // stream to serve and advances the clock once, before the guard, to retry any pending reads
 // the group may have left unanswered during its election (retryReadsOnceServing).
+// The move fires every wait pending before the guard, including any resent write's wait.
+// The row requires exactly two raises, so it waits for the second raise's wait to be released
+// before this move. If a later change of leader loses a read, the start does not resend it and
+// the row fails at the test's give-up.
 func TestAnUnansweredRaiseIsSentAgainAndTheStartGoesOn(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_unanswered_raise"
