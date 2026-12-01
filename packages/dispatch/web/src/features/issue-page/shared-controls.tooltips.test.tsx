@@ -33,6 +33,7 @@ import {
   secondaryButtonCompact,
   textMutedOnSurface,
 } from "../../theme/classes";
+import { isRawColorUtility } from "../../theme/raw-color-pattern";
 import { ComponentPicker } from "../architecture/ComponentPicker";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { ConnectionDot } from "../doc/ConnectionDot";
@@ -78,7 +79,6 @@ import {
   openAsk,
   priorities,
   proofDocument,
-  RAW_COLOR_PATTERN,
   SPEC_ID,
   STALLED_SESSION,
   type Surface,
@@ -2319,7 +2319,7 @@ function pageLook(className: string): PageLook | undefined {
   for (const token of tokens(className)) {
     const { utility, variants } = splitToken(token);
     if (variants.some((variant) => FOCUS_VARIANTS.includes(variant))) continue;
-    if (RAW_COLOR_PATTERN.test(utility)) return undefined;
+    if (isRawColorUtility(utility)) return undefined;
     const colour = /^(bg|text)-(.+)$/.exec(utility);
     if (colour?.[2] === undefined || !Object.hasOwn(PAGE_COLORS, colour[2])) continue;
     (colour[1] === "bg" ? bg : text).set(variants.join(":"), colour[2]);
