@@ -912,8 +912,6 @@ for declined_ask in "$noted_ask" "$silent_ask"; do
 done
 conversation_view_present declined "$work/tree-declined.json" \
   "the read with no view answers the agent's reply under the ask the person declined with a note as a node of the tree" comment "$noted_reply" tree
-# That reply stands under the ask it was written in (ask_id): its parent in the read is that ask,
-# and not the issue or any other node.
 noted_parent="$(jq -c --arg r "$noted_reply" '[.nodes[] | select(.kind == "comment" and .id == $r) | .parent | {kind, id}]' \
   "$work/tree-declined.json")"
 [[ "$noted_parent" == "$(jq -cn --arg a "$noted_ask" '[{kind: "ask", id: $a}]')" ]] ||
