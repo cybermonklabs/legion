@@ -2745,7 +2745,7 @@ An ask of the merger that has landed stays: the earlier release reads it as a la
 This release removes the project merge holds (dispatch://INFRA-6534 R15).
 Its daemon reads no project's merge holds document, its Dispatch consumer no longer hears that document's events, and no role prompt or skill reads the document before a sign-off, an enqueue or a merge.
 Its migration `20261129041016_drop_merge_holds` deletes each queued `merge_holds_changed` row and each queued `notice` row of the kind `merge-holds-changed`, which this release decodes as neither, and writes the outbox's kind check (`outbox_kind_check`) again without `merge_holds_changed`: the list of `20261126164240_run_retros` with that kind taken out.
-Its version stands above every list that names the kind, so it writes the check last on any database.
+Its version stands above every list that names the kind.
 A Dispatch document event that the release before received and had not acknowledged, or had given up, is no fact of this release: its decoder refuses the subject, so the intake gives such a message up, and `legion intake discard` ends it.
 
 **Every daemon of one database moves to this release, and back from it, together.**

@@ -4609,8 +4609,7 @@ const (
 	// wayFile is a Resume of the session file the claim records.
 	wayFile resumeWay = "file"
 	// wayID is a Resume of the session the claim records, by its id alone, which the pod's
-	// launcher found in its session table, and the tmux runtime in the pane's sessions directory
-	// or, under runtime.tmux.session_store postgres, in its session table.
+	// launcher found in its session table, and the tmux runtime in the pane's sessions directory.
 	wayID resumeWay = "id"
 	// wayAgentLookup is a Resume of that session through a pod launcher that cannot look a
 	// session up by its id, whose agent's own command resolves the id (runtime.SpawnSpec's
@@ -4637,10 +4636,8 @@ const (
 // A Resume the runtime answers with runtime.ErrSessionFileMissing found the recorded session
 // nowhere it could be resumed: no store holds it any more. Both runtimes answer that way for that
 // one fact, of a file and of an id — the tmux runtime when no folder it searched holds the
-// session, or, under its session database (runtime.tmux.session_store: postgres), when the table
-// holds no row of a session recorded by its id alone, and the Kubernetes launcher when the session
-// table does not hold the row (internal/shimwire's LauncherStartResult) — and neither has started
-// anything when it does.
+// session, and the Kubernetes launcher when the session table does not hold the row
+// (internal/shimwire's LauncherStartResult) — and neither has started anything when it does.
 // Resuming would fail the same way on every try and wedge the claim until its launch budget ran
 // out, so the claim forgets the session and the same try spawns a fresh agent, which registers a
 // session of its own (startFresh, SessionLossGone). It is charged nothing: a store that lost a
@@ -5375,7 +5372,8 @@ func (m *Machine) forgetSession(why string) {
 // the record of one that release forgot during a rollback after it. A session abandoned before the
 // failure was not the one refused, and one beside a failure whose moment the claim does not record
 // (a zero FailedAt, which the store reads a null failed_at as) is not known to be, since nothing
-// says it was abandoned after the failure: neither is recorded, as the migration records neither.
+// says it was abandoned after the failure: neither is recorded, as the migration's leg for a held
+// claim with no session records neither.
 // The list is clipped first, so the append never writes into an array a copy of the claim still
 // holds.
 func (m *Machine) holdCyberPolicySession() {

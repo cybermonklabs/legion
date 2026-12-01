@@ -53,21 +53,20 @@ func TestMigrationOutboxKindsWithTheAgentMessage(t *testing.T) {
 }
 
 // A rollback past 20261126164240_run_retros also passes 20261129041016_drop_merge_holds, and runs
-// each migration's way back in newest-first order: 20261130084008, then 20261129041016, then
-// 20261126164240. The way back of 20261130084008, the last paragraph of its header
-// (migrations.WayBack), deletes each queued agent_message row, writes the kind check again as
-// 20261129041016 wrote it, and deletes this version's row; 20261129041016's writes the check again
-// with merge_holds_changed and deletes its version row; and 20261126164240's deletes its version
-// row, so the roll forward applies 20261126164240, 20261129041016 and then 20261130084008 again,
-// and the check ends naming agent_message and refusing merge_holds_changed. The database stands at
-// the newest embedded migration with a queued row of every kind its check admits. Right after
-// 20261130084008's way back alone, the kind check equals 20261129041016's list. After all three
-// ways back and Migrate, every row run_retros's way back does not delete stands but the
-// agent_message row, the outbox takes an agent_message row and a retro_bound row, and it refuses a
-// merge_holds_changed row.
+// each migration's way back in newest-first order. The way back of 20261130084008, the
+// last paragraph of its header (migrations.WayBack), deletes each queued agent_message row,
+// writes the kind check again as 20261129041016 wrote it, and deletes this version's row;
+// 20261129041016's writes the check again with merge_holds_changed and deletes its version row;
+// and 20261126164240's deletes its version row, so the roll forward applies 20261126164240,
+// 20261129041016 and then 20261130084008 again, and the check ends naming agent_message and
+// refusing merge_holds_changed. The database stands at the newest embedded migration with a queued
+// row of every kind its check admits. Right after 20261130084008's way back alone, the kind check
+// equals 20261129041016's list. After all three ways back and Migrate, every row run_retros's way
+// back does not delete stands but the agent_message row, the outbox takes an agent_message row and
+// a retro_bound row, and it refuses a merge_holds_changed row.
 //
-// The negative control: without 20261130084008's way back, Migrate fails on the queued
-// agent_message row, as 20261126164240's ADD CONSTRAINT refuses it (SQLSTATE 23514).
+// The negative control: without 20261130084008's way back, 20261129041016's way back fails on the
+// queued agent_message row, as its ADD CONSTRAINT refuses it (SQLSTATE 23514).
 func TestTheAgentMessageKindsWayBackLetsARollbackPastTheRunRetrosRollForward(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

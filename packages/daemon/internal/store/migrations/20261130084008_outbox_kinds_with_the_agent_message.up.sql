@@ -4,21 +4,18 @@
 -- An agent_message row (record.AgentMessage) gives such an agent what the answer loop does not
 -- answer for it: the row wakes the claim and delivers the message once the woken session holds its
 -- role (20261130084005_released_agent_messages). It runs on the role-message lane, a project's
--- pause holds it, and it holds the issue's pod (the store's idleWaitingKinds), as the other
--- messages to one role do.
+-- pause holds it, and it holds the issue's pod (the store's idleWaitingKinds).
 --
 -- The outbox's kind check is one list, so it is rewritten whole naming every kind: the list of
 -- 20261129041016_drop_merge_holds.up.sql, its thirty-six kinds in its order, with agent_message
 -- added, thirty-seven in all, which are the kinds of every outbox lane (record.LaneKinds). Its
--- version stands above 20261129041016, and so above every list that list stands above
--- (20261126164240, 20261126163320, 20261126110259, 20261122154643, 20261119203047, 20261119003157,
--- 20261117023932 and 20261117000528): Migrate applies every unrecorded migration in version order,
--- so a fresh database and an upgrade write this list after each of those, none of which names
--- agent_message. This list must name retro_bound, the three state kinds (state_change,
--- state_admission, state_boot) and every other kind of 20261129041016's list, because a database
--- main's release migrated can hold a queued row of each of those kinds when this migration is
--- applied over it, and a list without the kind would fail its ADD CONSTRAINT on that row (SQLSTATE
--- 23514), and Migrate with it (store's
+-- version stands above 20261129041016, and so above every list that list stands above: Migrate
+-- applies every unrecorded migration in version order, so a fresh database and an upgrade write
+-- this list after each of those, none of which names agent_message. This list must name
+-- retro_bound, the three state kinds (state_change, state_admission, state_boot) and every other
+-- kind of 20261129041016's list, because a database main's release migrated can hold a queued row
+-- of each of those kinds when this migration is applied over it, and a list without the kind would
+-- fail its ADD CONSTRAINT on that row (SQLSTATE 23514), and Migrate with it (store's
 -- TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations). It names no
 -- merge_holds_changed, which main's release no longer queues or decodes.
 --

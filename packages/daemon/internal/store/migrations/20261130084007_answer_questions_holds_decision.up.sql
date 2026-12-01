@@ -2,16 +2,15 @@
 -- carries a person's decision it holds for the agent's wake, and whether the parked-decision relay
 -- carries that decision.
 --
--- A person's decision on the ask of an agent whose claim the daemon released goes to that agent
--- alone, through the outbox row that wakes its claim (agent_message), and the architect and the
--- controller are told nothing of it. A decision that also asks is recorded as a question, held
--- there, and given with the row the loop writes once the question is answered or given unanswered
--- (answer_questions.wake, 20261130084005_released_agent_messages). If the claim fails or retires
--- before that row wakes it, no session of the claim takes the message again, so the row passes the
--- decision on as the agent-decision notice an unreleased agent's decision is, to the architect
--- that owns the issue or the controller. For that the row carries the decision
--- (record.AgentMessageDecision), and the loop reads whether a question holds one from
--- holds_decision, which the loop writes where it records the question and never changes
+-- A person's decision on the ask of an agent whose claim the daemon released goes to that agent,
+-- through the outbox row that wakes its claim (agent_message). A decision that also asks is
+-- recorded as a question, held there, and given with the row the loop writes once the question is
+-- answered or given unanswered (answer_questions.wake, 20261130084005_released_agent_messages). If
+-- the claim fails or retires before that row wakes it, no session of the claim takes the message
+-- again, so the row passes the decision on as the agent-decision notice an unreleased agent's
+-- decision is, to the architect that owns the issue or the controller. For that the row carries
+-- the decision (record.AgentMessageDecision), and the loop reads whether a question holds one
+-- from holds_decision, which the loop writes where it records the question and never changes
 -- (store.AnswerQuestion.HoldsDecision). wake alone does not say it: the loop also sets wake for a
 -- released agent's question whose reply it does not post, decision or none.
 --

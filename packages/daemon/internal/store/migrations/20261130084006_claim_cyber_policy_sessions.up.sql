@@ -38,9 +38,9 @@
 -- is null, as 20261111212544_claim_failure_cause left each claim it backfilled.
 --
 -- A claim records one abandoned session, its last, so of a claim that release held and retried
--- twice the second session alone is recorded. One claim stays unrecorded: a claim whose session
--- that release forgot after such a refusal and that it then retried, `legion claims retry
--- --fresh-session` and the controller's fresh_session among them. The retry ended its hold, and
+-- twice the second session alone is recorded. A claim whose session that release forgot after
+-- such a refusal and that it then retried, `legion claims retry --fresh-session` and the
+-- controller's fresh_session among them, stays unrecorded. The retry ended its hold, and
 -- its abandoned session carries the asker's sentence, which does not name the refusal, so no text
 -- marks that session as refused, and the loop answers from its conversation.
 --

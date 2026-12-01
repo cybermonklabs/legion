@@ -117,8 +117,8 @@ type ompCase struct {
 	skip                             string
 }
 
-// ompCases holds a tester's session forked and one moved to a sibling file, each with the
-// parentSession Oh My Pi gives it and the tester's title and role claim, and a subagent's session
+// ompCases holds a tester's session forked and one moved to a sibling file, each with a
+// parentSession and the tester's title and role claim, and a subagent's session
 // that carries the same title, role claim and a parentSession, as a seance consult of the tester's
 // session does (backfill_seance_test.go): each test's pathOf lays it inside the tester's session
 // directory, as Oh My Pi lays out a subagent's session, and only that tells it from the tester's own.
@@ -257,7 +257,7 @@ func TestBackfillRecordsTitledOMPSessionsOfTheTableAndSkipsTheRest(t *testing.T)
 	for _, c := range cases {
 		title := c.title
 		if c.name == "tester" {
-			// Oh My Pi under SQL storage keeps its title in the column, not the content.
+			// Oh My Pi under SQL storage keeps its title in the column.
 			title = ""
 		}
 		if _, err := ompsessions.Import(ctx, conn, pathOf(c), []byte(ompSession(c.id, title, c.parent, c.claimed)), time.Now()); err != nil {

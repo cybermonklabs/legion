@@ -316,8 +316,8 @@ func TestAStoredEntryTheListenerCannotDecodeIsRefusedLoggedOnceAndCounted(t *tes
 		}
 	}
 
-	// The batch's bad entry sent alone, as the mirror sends it: its line counts it third, after
-	// ses-bad and ses-worse, so neither the batch of two nor any control was counted.
+	// The batch's bad entry sent alone: its line counts it third, after ses-bad and ses-worse, so
+	// neither the batch of two nor any control was counted.
 	l.set("/v1/legion/agents/sessions/ses-third", listenerwire.FaultStatus, answer(listenerwire.CodeMalformedRecord, head+cause("ses-third")))
 	if got := writer.Entry(ctx, entry("ses-third")); got != Refused {
 		t.Fatalf("ses-third's write answered 500 %s came to %v, want Refused", listenerwire.CodeMalformedRecord, got)

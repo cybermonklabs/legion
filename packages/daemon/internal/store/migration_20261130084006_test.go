@@ -52,12 +52,12 @@ func TestAClaimsCyberPolicySessionsOutliveEveryWrite(t *testing.T) {
 // or retired, that records no session, which that release's forget-session left behind under the
 // asker's sentence after the failure: the retry that ends the hold forgets no session then. It
 // reads that hold as supervise.DecodeCause does, so a held_for a rollback left beside another
-// cause holds nothing, and it takes only a session abandoned after the failure, as supervise's
-// holdCyberPolicySession does, so a session abandoned before it, or beside a failure whose moment
-// no row recorded, records none. A session abandoned for another cause by a claim held for none, a
-// claim that abandoned none, and a claim held now that still records its session record none: the
-// hold covers every conversation of the held claim until the retry that ends it records the
-// session it forgets (supervise's forgetSession).
+// cause holds nothing, and of such a claim it takes only a session abandoned after the failure, as
+// supervise's holdCyberPolicySession does, so a session abandoned before it, or beside a failure
+// whose moment no row recorded, records none. A session abandoned for another cause by a claim
+// held for none, a claim that abandoned none, and a claim held now that still records its session
+// record none: the hold covers every conversation of the held claim until the retry that ends it
+// records the session it forgets (supervise's forgetSession).
 func TestTheMigrationRecordsTheSessionAnEarlierRetryForgotAfterACyberPolicyRefusal(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

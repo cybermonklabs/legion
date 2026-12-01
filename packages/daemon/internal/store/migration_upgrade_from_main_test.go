@@ -723,7 +723,6 @@ func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing
 			if !slices.Contains(seeded, "retro_bound") {
 				t.Fatalf("main's kind check admits %v, want retro_bound among them: the check is not 20261129041016's list", seeded)
 			}
-			// Main's daemon names these columns of the claim and leaves the rest to their defaults.
 			if _, err := store.pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation,
 				session, session_file, state, failure, launch_failures, prompt_failures, prompt_retires, uncertain_streak,
 				failure_cause, held_for, abandoned_session)

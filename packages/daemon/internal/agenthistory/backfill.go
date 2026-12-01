@@ -25,10 +25,10 @@ import (
 // were recorded, each found by the title its session gave itself (Title). A conversation is
 // recorded, as a scanned one, only when neither of two marks tells its session a subagent's (where
 // it lies: inside a session's directory; or a header that names a seanceSource), its title names
-// an issue role and issue (never the controller's), and the session itself claimed that role's
-// token for this project in its last envoy-role-claim entry. Every other conversation is skipped
-// with one log line naming its path and why, a subagent's that either mark tells whatever its title
-// and role claim say. A conversation already recorded is never rewritten
+// an issue role and issue (never the controller's), and its last envoy-role-claim entry names that
+// role's token for this project. Every other conversation is skipped with one log line naming its
+// path and why, a subagent's that either mark tells whatever its title and role claim say. A
+// conversation already recorded is never rewritten
 // (store.Store.ScanConversation). Both marks are read under session files (Files) and in Oh My
 // Pi's session table (Table) alike.
 //
@@ -133,20 +133,19 @@ func (b Backfill) Table(ctx context.Context, conn *ompsessions.Conn) error {
 	return nil
 }
 
-// Files backfills from the Oh My Pi session files under dir, the pane home's sessions directory
-// (`<profile root>/agent/sessions`, ompdirs.ProfileRoot over the pane environment), at any depth. A
-// file whose directory's path plus `.jsonl` is a regular file lies in that session's directory,
-// where Oh My Pi lays out a subagent's session (resolveBreadcrumbToInteractiveRoot; pi-shared's
-// transcriptSaysSubagent reads the same layout), so it is a subagent's session (Backfill) and is
-// skipped before its title is read, whatever its title and role claim would say; a file for which
-// that could not be checked is skipped too. A /tan clone lies in its parent's directory, and this
-// skips it (Backfill). A file whose title qualifies and whose header names a seanceSource is a
-// subagent's session too (Backfill), skipped before its role claim is read, and so is one whose
-// header could not be read. A fork of an agent's session lies in the sessions directory beside it,
-// a move to another working directory in that directory's sessions folder, and a move off a lost
-// lease beside the file it left (Backfill): none of them lies in a session's directory, and their
-// headers name no seanceSource, so their titles and role claims decide them as they decide any
-// agent's own session. A dir that does not exist holds nothing.
+// Files backfills from the Oh My Pi session files under dir, the pane home's sessions directory, at
+// any depth. A file whose directory's path plus `.jsonl` is a regular file lies in that session's
+// directory, where Oh My Pi lays out a subagent's session (resolveBreadcrumbToInteractiveRoot;
+// pi-shared's transcriptSaysSubagent reads the same layout), so it is a subagent's session
+// (Backfill) and is skipped before its title is read, whatever its title and role claim would say;
+// a file for which that could not be checked is skipped too. A /tan clone lies in its parent's
+// directory, and this skips it (Backfill). A file whose title qualifies and whose header names
+// a seanceSource is a subagent's session too (Backfill), skipped before its role claim is read,
+// and so is one whose header could not be read. A fork of an agent's session lies in the sessions
+// directory beside it, a move to another working directory in that directory's sessions folder,
+// and a move off a lost lease beside the file it left (Backfill): none of them lies in a session's
+// directory, and their headers name no seanceSource, so their titles and role claims decide them as
+// they decide any agent's own session. A dir that does not exist holds nothing.
 func (b Backfill) Files(ctx context.Context, dir string) error {
 	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {

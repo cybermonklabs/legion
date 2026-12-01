@@ -41,7 +41,7 @@ const (
 	registryTime = "2006-01-02T15:04:05.000Z07:00"
 )
 
-// keySafe is a session id the registry takes (legionagents.sessionIDPattern on the listener):
+// keySafe is the registry's session id pattern (legionagents.sessionIDPattern on the listener):
 // one NATS key token, so no `.`, and nothing a URL path would need to escape.
 var keySafe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
@@ -102,14 +102,13 @@ type MirrorConfig struct {
 
 // Mirror writes the project's `answering` key to the listener's Legion agent registry every
 // minute, and, with a Store, the history: once Run starts, every recorded conversation of the
-// project in batches (each at most 256 entries and 1 MiB), then one PUT for each registration Put
-// hands it, in the order handed. Nothing it does blocks the boot or a registration. Its writes go
-// through a registrywrite.Writer: a route an older listener answers 404 is logged once and tried
-// again each minute; any other failure is tried again on a backoff. A write the listener refuses
-// (400 or 409: an entry it will never take; or a 500 with the code
-// listenerwire.CodeMalformedRecord: a stored entry of the session it cannot decode, which the
-// writer logs once at ERROR and counts) is logged and dropped; a refused batch is sent again an
-// entry at a time, so one bad entry costs only itself.
+// project in batches (each at most 256 entries and 1 MiB), then the registrations Put hands it.
+// Nothing it does blocks the boot or a registration. Its writes go through a registrywrite.Writer:
+// a route an older listener answers 404 is logged once and tried again each minute; any other
+// failure is tried again on a backoff. A write the listener refuses (400 or 409: an entry it
+// will never take; or a 500 with the code listenerwire.CodeMalformedRecord: a stored entry of the
+// session it cannot decode, which the writer logs once at ERROR and counts) is logged and dropped;
+// a refused batch is sent again an entry at a time, so one bad entry costs only itself.
 type Mirror struct {
 	cfg  MirrorConfig
 	wake chan struct{}

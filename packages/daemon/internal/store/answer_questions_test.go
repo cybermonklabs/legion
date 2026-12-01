@@ -20,9 +20,8 @@ func testerQuestion(id, identity, session string, received time.Time) AnswerQues
 }
 
 // A question handed off again — across a restart too, since the row is the record — is the same
-// question: its deliveries count up and nothing else changes, so it is answered once. A newer
-// conversation of the same agent is still that question; the same identity for another agent is a
-// question of its own.
+// question: its deliveries count up, so it is answered once. A newer conversation of the same
+// agent is still that question; the same identity for another agent is a question of its own.
 func TestAQuestionHandedOffAgainIsRecordedOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -146,8 +145,7 @@ func TestAQuestionsGHCallsReadBackInOrder(t *testing.T) {
 
 // The read a gh write is taken from (AnswerToolCallArgsTx) holds each call's question, seq, tool,
 // arguments, owner and exit, by question and in seq order, and never its result, which a call's
-// output fills to gh_output_chars: what `legion state` lists of a question is its writes, not the
-// output the model read. A question with no recorded call has none.
+// output fills to gh_output_chars. A question with no recorded call has none.
 func TestTheWritesReadOfTheGHCallsHoldsNoResult(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -253,8 +253,8 @@ func (s *standIn) answerUnreadable(w http.ResponseWriter) {
 	_, _ = w.Write(body)
 }
 
-// entry is raw as the contract's entry: exactly its eight fields, the role one of the six, the
-// token the one claim.NewToken builds from legion_project, issue and role, the time RFC 3339 UTC.
+// entry is raw as the contract's entry: exactly its eight fields, the token the one claim.NewToken
+// builds from legion_project, issue and role, the time RFC 3339 UTC.
 func (s *standIn) entry(raw []byte) (Entry, error) {
 	var fields map[string]any
 	if err := json.Unmarshal(raw, &fields); err != nil {
@@ -299,7 +299,7 @@ func (s *standIn) snapshot() (batches [][]Entry, puts []Entry, beats []beat) {
 }
 
 // testerRow is a registered conversation of LEGION-7's tester (in the Dispatch project LEGION,
-// under the Legion project token sjawharlegion), started minute minutes after the clock's start.
+// under the Legion project token sjawharlegion).
 func testerRow(t *testing.T, session string, minute int) store.AgentConversation {
 	t.Helper()
 	return store.AgentConversation{
@@ -564,8 +564,8 @@ func TestTheHeartbeatIsWrittenEveryMinute(t *testing.T) {
 }
 
 // A daemon whose answer loop does not run says so at boot and every minute, so the listener stops
-// handing its project's messages off at once rather than when the last answering key ages out. With
-// `answers` set it still writes the history; without, it writes no entry at all.
+// handing its project's messages off. With `answers` set it still writes the history; without, it
+// writes no entry at all.
 func TestTheHeartbeatSaysNotAnsweringWhileTheLoopDoesNotRun(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

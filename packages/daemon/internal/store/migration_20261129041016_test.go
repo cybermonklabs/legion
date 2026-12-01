@@ -84,7 +84,7 @@ func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 	var lanes []string
 	for _, lane := range record.OutboxLanes() {
 		for _, kind := range record.LaneKinds(lane) {
-			// 20261130084008 adds agent_message to its lane and to outbox_kind_check above this migration.
+			// 20261130084008 adds agent_message to outbox_kind_check above this migration.
 			if kind == record.OutboxKindAgentMessage {
 				continue
 			}

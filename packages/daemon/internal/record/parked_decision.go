@@ -160,8 +160,7 @@ func RelayParkedDecision(ctx context.Context, tx pgx.Tx, store Store, issue stri
 // (WaitsForSlot, nobodyHears, ParkedTree, PersonActor). RelayKept and RelaySent are the two
 // outcomes that carry the decision somewhere — kept for the root's next architect start, and
 // kept and relayed to the controller — so they are what a reader asks for: the answer loop passes
-// a decision on itself exactly when this answers neither, and so no decision reaches nobody and
-// none reaches the controller twice (workflow.RelaysDecision).
+// a decision on itself when this answers neither (workflow.RelaysDecision).
 func RelayDecisionOutcome(ctx context.Context, tx pgx.Tx, store Store, root Issue, nobodyHears bool, actor string,
 	steps []DesignStep) (RelayOutcome, error) {
 	waiting, err := WaitsForSlot(ctx, tx, store, root, steps)

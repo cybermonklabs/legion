@@ -460,9 +460,8 @@ func TestSendPostsADirectMessageInTheAgentsName(t *testing.T) {
 }
 
 // A send's answer that is a 4xx is ErrRefused, a refusal a second send meets again, unless it is an
-// outage (listenerwire.Outage): a 408 or a 429, which only something in front of the listener
-// sends, as a load balancer at envoy_url does, and which a later send may outlast, as RoleHolder
-// reads them. A 5xx is no refusal either. Each is an error naming the status.
+// outage (listenerwire.Outage): a 408 or a 429, which a later send may outlast, as RoleHolder reads
+// them. A 5xx is no refusal either. Each is an error naming the status.
 func TestSendRefusesForGoodOnlyA4xxThatIsNoOutage(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -495,9 +494,8 @@ func TestSendRefusesForGoodOnlyA4xxThatIsNoOutage(t *testing.T) {
 }
 
 // A message for a session that is running now and for nobody else carries `"handoff": false`, so
-// a listener that finds no live session refuses it (ErrRefused) rather than handing it to that
-// agent's daemon: the answer loop sends one when the agent it has an answer for started again,
-// and answers the refusal itself.
+// a listener that finds no live session does not hand it to that agent's daemon: the answer loop
+// sends one when the agent it has an answer for started again.
 func TestSendForALiveSessionOnlyCarriesHandoffFalse(t *testing.T) {
 	var body map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
