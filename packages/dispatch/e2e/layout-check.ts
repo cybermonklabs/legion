@@ -629,6 +629,10 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
     let stage = "the page";
     try {
       await page.setViewportSize({ height: HEIGHT, width });
+      // A resize can start reads of the document it resizes, which the load below would cut: the
+      // row of today's Verification tab kept `GET /api/v1/references` with no body in three of
+      // four recording runs. A recording waits for those reads as well.
+      await drainLayoutRequests(inFlight);
       await loadSettled(page, route, address, inFlight);
       if (detailsOpen) {
         // The outline lands on its row a frame after it draws it, and a press in between ends
@@ -667,6 +671,7 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
 
       stage = `the Details-closed reference at ${reference.width} px`;
       await page.setViewportSize({ height: HEIGHT, width: reference.width });
+      await drainLayoutRequests(inFlight);
       await loadSettled(page, route, address, inFlight);
       if (reference.style !== "") await page.addStyleTag({ content: reference.style });
       await expect(page.locator('[data-testid="desktop-margin-shell"][data-details]')).toBeHidden();
