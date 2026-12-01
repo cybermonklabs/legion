@@ -338,21 +338,19 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
   // always enabled, so each ends in an answer or an error and none of them holds the names for
   // good. Nothing waits on the names: until they land the tree draws with each chip naming its
   // target's address.
-  // The results read is the one read the gate does not wait on: it reads GitHub, which can take
-  // seconds, and the addresses its checks bring are the Verification document's own check
-  // blocks, which the blocks read below names already (`tree-drafts.ts`'s `addDocumentBlocks`
-  // and `addChecks` give a check one node under one address). What it adds is what a check's
-  // words and a result's cite, which reaches the names as one more read of the tree's set when it
-  // lands, as a comment that lands later does. The issue page's landing answers it too, unless
-  // GitHub did not answer within its bound, and every other read here as well (`api/queries.ts`,
-  // `seedIssuePage`), so on a cold load the names read goes out with the page's first reads, the
-  // results already in the tree, rather than after one of them has answered.
+  // The results read adds nodes only for the checks of the issue's Verification document
+  // (`tree-drafts.ts`'s `addChecks`), so the gate waits on it only where the issue holds one: for
+  // an issue that holds none, its answer adds no address. The issue page's landing answers it
+  // too, unless GitHub did not answer within the landing's bound, as it answers every other read
+  // here (`api/queries.ts`, `seedIssuePage`), so on a cold load this wait is met at once, and the
+  // names read goes out with the page's first reads rather than after one of them has answered.
   const treeRead =
     !asks.isPending &&
     !comments.isPending &&
     !coverage.isPending &&
     !decisions.isPending &&
     !messages.isPending &&
+    (roleDocument(issue, "verification") === undefined || !results.isPending) &&
     !who.isPending &&
     !documents.pending;
   // The last answer stands while the next one loads and after it fails, because the key is the

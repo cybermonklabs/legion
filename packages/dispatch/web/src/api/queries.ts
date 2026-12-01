@@ -1133,11 +1133,11 @@ function seedIssuePage(client: QueryClient, key: string, page: LandingIssuePage)
   if (changes !== null && changes.comments !== null) {
     client.setQueryData(decisionChangesQuery(key, changes.artifact_id).queryKey, changes.comments);
   }
-  // The checks of the Verification document with their results (`issueResultsQuery`). The new
-  // page's outline names every address its nodes cite in one batched read, and a check's words
-  // and a result's cite what no other read holds, so seeded, that read is not asked again once
-  // the results land. Null where GitHub did not answer within the landing's bound, and the page
-  // then reads them from their route.
+  // The checks of the Verification document with their results (`issueResultsQuery`), which the
+  // new page's outline waits on before its batched names read where the issue holds that document
+  // (`useIssueTree.ts`): seeded, that read goes out with the page's first reads, given what a
+  // check's words and a result's cite. Null where GitHub did not answer within the landing's
+  // bound, and the page then reads them from their route.
   if (page.results !== null) client.setQueryData(issueResultsQuery(key).queryKey, page.results);
   // The blocks of the plan, Verification and decisions documents (`artifactBlocksQuery`), which
   // the new page's outline waits on before its batched names read (`treeDocumentIds`), and from

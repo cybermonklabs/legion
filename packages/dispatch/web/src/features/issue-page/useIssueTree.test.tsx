@@ -460,26 +460,42 @@ function issueDocument(id: string, slug: string, extra: Partial<Artifact> = {}):
   };
 }
 
-/** Every read the names wait on, in the order the test holds each one open: every read of the
- *  tree but the results (the row after it). */
+/** The Verification and decisions documents the rows below give an issue, beside its plan and
+ *  its spec. */
+const verification = issueDocument("artifact-verification", VERIFICATION_SLUG, {
+  role: "verification",
+});
+const decisionsDocument = issueDocument("artifact-decisions", "decisions-md", {
+  role: "decisions",
+});
+
+/** Every read the tree is built from, in the order the test holds each one open. */
 const TREE_READS: readonly TreeRead[] = [
   "comments",
   "asks",
   "coverage",
   "decisions",
   "messages",
+  "results",
   "blocks",
   "login",
 ];
 
-// The names come last and all at once. While any one read the names wait on is still out - the
-// comments, the asks, the coverage, the decisions, the messages, the plan's blocks or the
-// reader's login - the addresses known so far are not read; once it answers, every address the
-// tree holds - a block's own, and one a comment's words cite - is read in one request, and the
-// page publishes the answer to every surface beside it (`reference-names.tsx`).
+// The names come last and all at once. While any one read of the tree is still
+// out - the comments, the asks, the coverage, the decisions, the messages, the results, the
+// plan's blocks or the reader's login - the addresses known so far are not read; once it
+// answers, every address the tree holds - a block's own, and one a comment's words cite - is
+// read in one request, and the page publishes the answer to every surface beside it
+// (`reference-names.tsx`). The results read adds nodes only for the checks of the issue's
+// Verification document, so its turn is held over an issue that holds one: over an issue that
+// holds none, the names wait on no results read (the cold landing's row below).
 test("The names are read in one batched request, after every other read has answered", async () => {
   const cited = "dispatch://CORE-7";
   for (const read of TREE_READS) {
+    const turnIssue: IssueDetails =
+      read === "results"
+        ? { ...issue, artifacts: [plan, verification], verification_artifact_id: verification.id }
+        : issue;
     const asked: string[][] = [];
     const out = Promise.withResolvers<void>();
     const stubs = stubTreeReads(
@@ -505,7 +521,7 @@ test("The names are read in one batched request, after every other read has answ
           // How many reads were out when the hook last drew.
           fetching: client.isFetching(),
           name: useKnownReferenceName(TASK_REF),
-          root: useIssueTree(issue).root,
+          root: useIssueTree(turnIssue).root,
         }),
         { wrapper }
       );
@@ -532,20 +548,11 @@ test("The names are read in one batched request, after every other read has answ
   }
 });
 
-/** The Verification and decisions documents the rows below give an issue, beside its plan and
- *  its spec. */
-const verification = issueDocument("artifact-verification", VERIFICATION_SLUG, {
-  role: "verification",
-});
-const decisionsDocument = issueDocument("artifact-decisions", "decisions-md", {
-  role: "decisions",
-});
-
-// The results read is the one read of the tree the names do not wait on: it reads GitHub, and the
-// address of each check it answers is the check block's own, which the Verification document's
-// blocks name already. So the names read goes out while it is still out, naming the check, and
-// what a result's words cite is read once the results land, as one more read of the tree's set.
-test("the names do not wait on the results read, and read what a result cites once it lands", async () => {
+// The results read of an issue with a Verification document adds a node for each check and each
+// result, and a result's words cite what no other read of the tree names. So the names read waits
+// on it and goes out once, given the check and what the result cites: a names read sent while the
+// results read was out would be asked again for what the result cites once it landed.
+test("the names wait on the results read of an issue with a Verification document, and read what a result cites in that one read", async () => {
   const cited = "dispatch://CORE-9";
   const checkRef = `dispatch://${KEY}/artifact/${VERIFICATION_SLUG}#b-c1`;
   const withChecks: IssueDetails = {
@@ -582,19 +589,27 @@ test("the names do not wait on the results read, and read what a result cites on
     </QueryClientProvider>
   );
   try {
-    const view = renderHook(() => useIssueTree(withChecks).namesHeld, { wrapper });
-    await waitFor(() => expect(view.result.current).toBe(true));
-    expect(asked, "one names read while the results read is out").toHaveLength(1);
-    expect(asked[0]).toContain(checkRef);
-    expect(asked[0]).not.toContain(cited);
+    const view = renderHook(
+      () => ({
+        // How many reads were out when the hook last drew.
+        fetching: client.isFetching(),
+        held: useIssueTree(withChecks).namesHeld,
+      }),
+      { wrapper }
+    );
+    // The hook has drawn with every other read answered, the results read the only one still
+    // out: no name is read yet.
+    await waitFor(() => expect(view.result.current.fetching).toBe(1));
+    expect(asked, "no names read while the results read is out").toEqual([]);
 
     await act(async () => {
       out.resolve();
       await out.promise;
     });
-    await waitFor(() => expect(asked).toHaveLength(2));
-    expect(asked[1]).toContain(checkRef);
-    expect(asked[1]).toContain(cited);
+    await waitFor(() => expect(view.result.current.held).toBe(true));
+    expect(asked, "one names read once the results read answers").toHaveLength(1);
+    expect(asked[0]).toContain(checkRef);
+    expect(asked[0]).toContain(cited);
     view.unmount();
   } finally {
     out.resolve();
@@ -710,11 +725,11 @@ const specOnlyLanding: LandingResponse = {
 };
 
 // The outline reader's cold issue page: the landing answers every read the tree waits on before
-// its names, so the one batched names read goes out with the page's first reads - here while the
-// results read, which this landing does not carry, is still out - and never after one of them has
-// answered. A names read that waited on the messages read or on the results read was the third
-// wave of that page (`e2e/landing-reads.e2e.ts`). Every read but the landing and the names is held
-// unanswered.
+// its names, and the issue holds no Verification document, so the one batched names read goes out
+// with the page's first reads - here while the results read, which this landing does not carry, is
+// still out - and never after one of them has answered. A names read that waited on the messages
+// read or on the results read was the third wave of that page (`e2e/landing-reads.e2e.ts`). Every
+// read but the landing and the names is held unanswered.
 test("on a cold landing of an issue with no Verification document, the names are read with the page's first reads", async () => {
   const asked: string[][] = [];
   const held = () => new Promise<never>(() => undefined);
@@ -771,11 +786,12 @@ const whole: IssueDetails = {
 
 // The outline reader's cold page of an issue whose outline draws a plan, a Verification document
 // and a decisions document: the landing carries each one's blocks and the results, whose result
-// cites an issue no other read of the page names. So the one batched names read goes out with
-// the page's first reads, given the plan's task, the check and what the result cites, and is not
-// asked again: a names read that waited on those blocks or on the results, or one asked again
-// once the results landed, was the third wave of that page (`e2e/landing-reads.e2e.ts`). Every
-// read but the landing and the names is held unanswered.
+// cites an issue no other read of the page names. So the names read's wait on the results is met
+// at once, and the one batched names read goes out with the page's first reads, given the plan's
+// task, the check and what the result cites, and is not asked again: a names read that waited on
+// those blocks or on the results from their own routes, or one asked again once the results
+// landed, was the third wave of that page (`e2e/landing-reads.e2e.ts`). Every read but the
+// landing and the names is held unanswered.
 test("on a cold landing of an issue with a plan, a Verification and a decisions document, the names are read once with the page's first reads", async () => {
   const cited = "dispatch://CORE-9";
   const checkRef = `dispatch://${KEY}/artifact/${VERIFICATION_SLUG}#b-c1`;

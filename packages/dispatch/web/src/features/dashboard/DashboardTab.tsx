@@ -57,8 +57,7 @@ function threadReads(
  * is drawn with `RowText`, and the names of what that text cites come from its own batched read,
  * which it publishes into the provider the app mounts (`useDashboardNames`). It is the default
  * export a `lazy` import loads, a chunk of its own that the browser fetches only when the reader
- * opens it, or, where the reader chose the new page, beside that page's own chunk
- * (`issue-page/IssuePage.tsx`), since Dashboard is the view it opens on.
+ * opens it.
  */
 export default function DashboardTab({ issueKey, page }: DashboardTabProps): ReactNode {
   const issue = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH });
