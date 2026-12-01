@@ -640,9 +640,11 @@ func writesTextHoldingAt(before, after *pmdoc.Node) bool {
 // for an `@` first (pmdoc.TextHoldsAt), with no query, wherever they hold one, so a document whose
 // text holds none pays nothing for the repair, and one that does pays the record's read and at
 // most one indexed query, where the record says nothing; only then is the tree rendered and parsed
-// (fallBackEmailLinks). A version or an edit with no operation over a document no room here holds
-// has no tree to walk before it opens the write that reads one (repairUnjoinedEmailLinks), and
-// pays the query alone.
+// (fallBackEmailLinks). A version or an edit with no operation in a transaction that holds no
+// write to the document (repairUnjoinedEmailLinks) reads the stored head first where a room is
+// resident here (readStoredHead), one indexed query, since a room behind it is not the document,
+// and walks the stored document then (storedWithUpdates); over a document no room here holds it
+// has no tree to walk before it opens the write that reads one, and pays this gate's query alone.
 func (s *Service) settlementOwed(ctx context.Context, room string, state *roomState) (bool, error) {
 	if state != nil {
 		if s.owesSettlementOn(state) {
@@ -2368,8 +2370,11 @@ func (s *Service) answerTree(ctx context.Context, artifactID string) (*pmdoc.Nod
 // (writeOwedEmailLinks) before an answer that writes nothing of its own takes the document inside
 // a transaction holding no write to it yet - a version, an edit with no operation - so the answer
 // is taken from the write that repair opens. Where a room of the document is resident here, the
-// write is opened only where that room's tree holds an `@` in its text, the document owes a
-// settlement (settlementOwed) and the tree's email links do not read back (fallBackEmailLinks).
+// write is opened only where the tree the answer reads holds an `@` in its text, the document owes
+// a settlement (settlementOwed) and the tree's email links do not read back (fallBackEmailLinks):
+// the room's tree, or, where the room stands behind the stored head, the stored document with the
+// room's own updates merged in, which the answer reads then (docTree, heldTree) and which holds
+// what the other process stored, such as an address its person typed (unjoinedRepairNeeded).
 // Where none is, nothing here holds a tree to tell from, and the write is opened wherever the
 // document owes a settlement: its fork is the stored document (coldFork), whose repair before
 // mutate decides from that tree and writes nothing where it reads back - a document another
@@ -2390,14 +2395,30 @@ func (s *Service) repairUnjoinedEmailLinks(ctx context.Context, artifactID strin
 }
 
 // unjoinedRepairNeeded is whether repairUnjoinedEmailLinks opens a write for artifactID: for a
-// room resident here, whether its tree holds an `@`, the document owes a settlement and its email
-// links do not read back; for none, whether the document owes a settlement.
+// room resident here, whether the tree the answer reads holds an `@`, the document owes a
+// settlement and that tree's email links do not read back; for none, whether the document owes a
+// settlement. The tree is the room's where it holds the stored head (readStoredHead,
+// roomHoldsHead), and otherwise the stored document with the room's unstored updates merged in
+// (unstoredShare, storedWithUpdates), as heldTree reads it; none of these reads takes a lock of
+// the document's.
 func (s *Service) unjoinedRepairNeeded(ctx context.Context, artifactID string) (bool, error) {
 	live := s.srv.GetDoc(artifactID)
 	if live == nil {
 		return s.settlementOwed(ctx, artifactID, nil)
 	}
-	tree, err := s.liveTree(artifactID, live)
+	head, err := s.readStoredHead(ctx, artifactID)
+	if err != nil {
+		return false, err
+	}
+	var tree *pmdoc.Node
+	if s.roomHoldsHead(live, head) {
+		tree, err = s.liveTree(artifactID, live)
+	} else {
+		var unstored []byte
+		if unstored, err = s.unstoredShare(artifactID, live); err == nil {
+			tree, err = s.storedWithUpdates(ctx, artifactID, unstored)
+		}
+	}
 	if err != nil || !pmdoc.TextHoldsAt(tree) {
 		// A tree this read cannot read is the answer's own refusal, which it reads for itself.
 		return false, nil
@@ -3101,9 +3122,11 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 		// reads it, typed into a room of another process (or of this one before its room fell
 		// behind) whose settlement has not run, and no write of this transaction gave it the
 		// repair: this capture learned it reads the store only under the document's advisory
-		// lock, after which no write opens (repairUnjoinedEmailLinks decided from the room it
-		// found, which is behind). So the version holds the stored tree as the repair would leave
-		// it (versionedEmailLinks), as the settlement versions a tree its repair could not write
+		// lock, after which no write opens. repairUnjoinedEmailLinks opens that repair's write
+		// where it found the room behind the head already, judging the stored document, but a
+		// room can fall behind after it judged the room, and an address can be stored after it
+		// read. So the version holds the stored tree as the repair would leave it
+		// (versionedEmailLinks), as the settlement versions a tree its repair could not write
 		// (commitVersion): its markdown, token and index name one tree. That is the tree every
 		// other answer leaves the document in - a later write's cold fork takes the same repair
 		// before it applies (applyLiveOperation), a read runs the settlement first
