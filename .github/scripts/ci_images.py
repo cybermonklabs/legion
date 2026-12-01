@@ -79,7 +79,11 @@ def upstream_parts(upstream: str) -> tuple[str, str, str, str]:
 UPSTREAM = "upstream"
 BUILT = "built"
 
+
 class BuiltImage(NamedTuple):
+    """A Dockerfile's row: the image label its build writes the recipe hash into, and the
+    platforms the image is built for, each on a runner of its own architecture."""
+
     label: str
     platforms: tuple[str, ...]
 

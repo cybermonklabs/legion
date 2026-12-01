@@ -2356,10 +2356,11 @@ def by_name_job(path: Path) -> str:
 # rows that measure no time, in envoy-go-race-impossible (RACE_IMPOSSIBLE_STEP). The bound's test
 # reads each statement's database time from pg_stat_statements and stops where the server does not
 # preload it, and the four are checks whose server is a Postgres of the image CI pins started with
-# shared_preload_libraries=pg_stat_statements and max_connections=200 (INFRA-5791's verification). A
-# server loads that module only at its start, and every Postgres service starts on the one command
-# line postgres-service-settings.sh --command prints (check-workflow-files.sh's rule 7), which
-# preloads nothing, so the job's service cannot be that server. So that step runs these tests in a
+# shared_preload_libraries=pg_stat_statements,pg_textsearch and max_connections=200 (INFRA-5791's
+# verification; the image's own preload of pg_textsearch is replaced by that argument, so it names
+# both). A server loads that module only at its start, and every Postgres service starts on the one
+# command line postgres-service-settings.sh --command prints (check-workflow-files.sh's rule 7),
+# which does not preload pg_stat_statements, so the job's service cannot be that server. So that step runs these tests in a
 # go test of their own on PG_STAT_STATEMENTS_URL, a Postgres of the service's own image that the
 # job's step before it starts so (PG_STAT_STATEMENTS_STEP), and any other row of their package it
 # holds on the service. They are held to the files they are about as TEXT_CHECK_TESTS' are: a file
