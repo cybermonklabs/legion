@@ -518,6 +518,50 @@ func TestASearchSnippetThatWouldDrawNewCodeIsWholeLinesOfItsSource(t *testing.T)
 	}
 }
 
+// A search snippet keeps the match marked where the cut ends inside a link's destination that
+// nothing closes and that holds the match: the text-search parser reads `zqai` after `#` or a
+// backtick as a word of its own, so ts_headline marks it there and ends its headline with it. A
+// mend of that cut link to its words would drop the destination, and with it the matched word
+// and its marks, so the hit would show no match at all; with a tag in the cut it would keep the
+// tag and lose the match. Each headline is what PostgreSQL 18.7 answered for zqai with
+// headlineOptions in a C.utf8 database.
+func TestASearchSnippetKeepsAMatchACutLinksDestinationHolds(t *testing.T) {
+	t.Parallel()
+	const (
+		words = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen " +
+			"sixteen seventeen eighteen nineteen twenty twentyone twentytwo twentythree twentyfour twentyfive twentysix"
+		window = "nineteen twenty twentyone twentytwo twentythree twentyfour twentyfive twentysix"
+	)
+	for _, test := range []struct{ name, source, headline, kept string }{
+		{
+			name:     "a destination with a fragment",
+			source:   words + " see [docs](a.md#zqai",
+			headline: window + " see [docs](a.md#" + snippetStart + "zqai" + snippetStop,
+		},
+		{
+			name:     "a destination with a backtick",
+			source:   words + " see [x](y`zqai",
+			headline: window + " see [x](y`" + snippetStart + "zqai" + snippetStop,
+		},
+		{
+			name:     "a tag beside the link",
+			source:   words + " <b>see</b> [docs](a.md#zqai",
+			headline: window + "  see  [docs](a.md#" + snippetStart + "zqai" + snippetStop,
+			kept:     "<b>see</b>",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got := SearchSnippet(test.headline, test.source, snippetStart, snippetStop)
+			if !strings.Contains(got, snippetStart+"zqai"+snippetStop) {
+				t.Errorf("SearchSnippet(%q, %q) = %q, which does not mark zqai", test.headline, test.source, got)
+			}
+			if !strings.Contains(got, test.kept) {
+				t.Errorf("SearchSnippet(%q, %q) = %q, which lacks %q as written", test.headline, test.source, got, test.kept)
+			}
+		})
+	}
+}
+
 // A search snippet draws as code only a text its source draws as code, in every branch of
 // SearchSnippet, the one for a cut inside a code block included. CommonMark reads each source
 // below with its fence line inside an HTML block, which runs to the next blank line (an HTML
