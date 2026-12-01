@@ -94,8 +94,9 @@ test("review event validation preserves approved byte hashes and their provenanc
   });
 });
 
-// A review's carries_version is the version of the review Dispatch carried it from, null on every
-// other review; the payload of a Dispatch released before it holds no such key.
+// A review's carries_version is the version of the person's approval that Dispatch carried to it,
+// however many carries stand between, null on every other review; the payload of a Dispatch
+// released before it holds no such key.
 test("a review's carries_version is a version or null, and a payload of an earlier Dispatch may lack it", () => {
   const payload = {
     artifact_id: "doc-1",

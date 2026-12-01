@@ -29,8 +29,8 @@ import {
 // its decisions, the decisions document's comments after one Change, its coverage and the
 // reader's unread threads of the issue.
 const READER = "alice";
-// Captured from a server of the release before `carries_version` (dispatch://INFRA-6844); each
-// approval reads as the seed's do, its latest review no carry.
+// Captured from a server of the release before `carries_version`; each approval reads as the
+// seed's do, its latest review no carry.
 const ISSUE: WaitingIssue = {
   ...issueBody,
   artifacts: issueBody.artifacts.map((artifact) => ({

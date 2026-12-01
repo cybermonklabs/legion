@@ -2235,7 +2235,7 @@
     },
     "/api/v1/artifacts/{id}/reviews": {
       "get": {
-        "description": "List a document's approval reviews. Each holds carries_version, the version of the review Dispatch carried to it, null on every review that is no carry, whatever its reason says. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "description": "List a document's approval reviews. Each holds carries_version, the version of the person's approval that Dispatch carried to it (the version the carry's reason names, however many carries stand between), null on every review that is no carry, whatever its reason says. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
         "operationId": "getApiV1ArtifactsByIdReviews",
         "parameters": [
           {
