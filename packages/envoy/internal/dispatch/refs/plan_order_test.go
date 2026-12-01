@@ -924,8 +924,6 @@ func TestTheOrderedReadHangsAnAskUnderItsIssueAsTheTreeDoes(t *testing.T) {
 			"the ask stands under its issue, whatever the overtaken document %s its part_of names", key, order, namesOf(answer.Overtaken), ask, want, document)
 	}
 
-	// A comment on text stands under the block its part_of names and under nothing else: its
-	// issue's hang comes after its part_of hang, so it takes no comment that holds a part_of.
 	{
 		const key = "HANG-2"
 		f.issue(key, "")
