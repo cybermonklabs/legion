@@ -328,6 +328,28 @@ class GateCommandTest(unittest.TestCase):
         self.assertEqual(err, "second judge gemini-pro shares the google family with a model under test\n")
         self.assertEqual(self.client.records, {})
 
+    def test_scratch_gate_reports_kappa_with_or_without_a_stored_sample(self):
+        out, _ = self.gate()
+        self.assertIn(f"second judge {OTHER_MODEL}: linear weighted kappa n/a over 0 pairs", out)
+        slug = "judge2-sample-v2-jsonl"
+        artifacts = f"/api/v1/issues/{ISSUE}/artifacts"
+        self.client.routes[artifacts].append({"kind": "file", "slug": slug, "versions": [{"number": 1}]})
+        self.client.routes[f"{artifacts}/{slug}/versions/1"] = json_lines(
+            {"pair": f"{self.held[0]}|{ITEM}", "score": 3, "model": OTHER_MODEL},
+            {"pair": f"{self.tuning}|{BAD}", "score": 0, "model": OTHER_MODEL},
+        )
+        out, _ = self.gate()
+        self.assertIn(f"second judge {OTHER_MODEL}: linear weighted kappa 1.000 over 2 pairs", out)
+
+    def test_ungraded_items_refusal_names_only_tuning_pairs_in_gate_and_dry_run(self):
+        full = self.write_run("ungraded", "full", {self.held[0]: ("issue:ACME-3",), self.tuning: ("issue:ACME-4",)})
+        for extra in ((), ("--dry-run", "--record-issue", DRY_ISSUE)):
+            with self.subTest(dry_run=bool(extra)):
+                out, err = self.gate(*extra, options=self.options | {"--change-full": full}, status=1)
+                self.assertEqual(out, "")
+                self.assertEqual(err, f"Ungraded items (2):\n{self.tuning} issue:ACME-4\nUngraded items, held-out: 1\n")
+                self.assertEqual(self.client.records, {})
+
     def test_refuses_invalid_judging_options_before_any_write(self):
         for judge, option, value, message in (
             (True, "--judge-workers", "0", "--judge-workers must be positive"),
@@ -395,6 +417,7 @@ class GateCommandTest(unittest.TestCase):
                          LEGION_GATEWAY_KEY_INFRA="stand-in-key")):
             out, _ = self.invoke([*args, *(word for pair in options.items() for word in pair)])
         self.assertIn("Gate verdict: pass", out)
+        self.assertIn(f"second judge {header()['judge_model']}: linear weighted kappa 0.000 over 200 pairs", out)
         judge = Judge(OTHER_MODEL, JudgePrompt.parse(PROMPT))
         [artifact] = self.client.records[artifact_path(ISSUE, judge.filename)]
         self.assertEqual({json.loads(line)["item"] for line in artifact.splitlines()}, {ITEM, BAD})
@@ -552,6 +575,8 @@ class EarlyRefusalTest(unittest.TestCase):
         rows = [agent(qid, pool={ITEM: 3})]
         set_file = root / "set.gz"
         set_file.write_bytes(data(*rows))
+        sample = root / "sample.jsonl"
+        sample.write_bytes(json_lines({"pair": f"{qid}|{ITEM}", "model": OTHER_MODEL, "score": 3}))
         baseline = root / "baseline.gz"
         write_rows(baseline, *(baseline_row(qid, mode, ITEM) for mode in MODES))
         short_baseline = root / "short-baseline.gz"
@@ -644,8 +669,15 @@ class EarlyRefusalTest(unittest.TestCase):
             case(command, "invalid cache location", "--cache", {"--cache": invalid})
             case(command, "broken symlink at cache", "--cache", {"--cache": broken})
         for command in ("score", "outcome"):
-            case(command, "unreadable local set", missing.name, {"--set-file": missing})
-            case(command, "invalid local set", "set", {"--set-file": invalid})
+            local_runs = ({"--run": f"trial={v1_full}"} if command == "score"
+                          else {"--later-full": v1_full, "--later-keywords": v1_keywords})
+            local_options = local_runs | {"--set-file": set_file, "--no-judge": True}
+            case(command, "local set without sample", "--set-file needs --sample, the second-judge sample file",
+                 local_options)
+            case(command, "sample without local set", "--sample requires --set-file", {"--sample": sample})
+            case(command, "malformed local sample", "sample line 1", local_options | {"--sample": invalid})
+            case(command, "unreadable local set", missing.name, {"--set-file": missing, "--sample": sample})
+            case(command, "invalid local set", "set", {"--set-file": invalid, "--sample": sample})
         for command in ("score", "outcome", "production"):
             case(command, "missing prompt with judging off", "judge-prompt.md",
                  {"--no-judge": True}, fixture="no prompt")
@@ -668,7 +700,7 @@ class EarlyRefusalTest(unittest.TestCase):
         case("score", "duplicate run label", "duplicate run label", {"--run": f"baseline-full={full}",
                                                                     "--baseline": baseline})
         case("score", "missing upload issue with local set", absent_issue,
-             {"--set-file": set_file, "--no-judge": True, "--set-issue": absent_issue,
+             {"--set-file": set_file, "--sample": sample, "--no-judge": True, "--set-issue": absent_issue,
               "--run": f"trial={saved('v1-stored', version=1, lines=[answer(qid, ITEM)])}"})
         for flag, bad_status in (("--later-full", bad_try), ("--later-keywords", bad_keywords)):
             case("outcome", f"missing {flag}", flag, {flag: None}, status=2)

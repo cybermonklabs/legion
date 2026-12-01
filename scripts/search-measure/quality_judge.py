@@ -91,7 +91,7 @@ def _default_second_judge(family):
     return OPENAI_SECOND_JUDGE if family == "openai" else SECOND_JUDGE
 
 
-def _checked_second_judge(judge_model, models, second_model):
+def _checked_second_judge(judge_model, models, second_model, *, from_sample=False):
     family = model_family(judge_model)
     tested_families = {model_family(model) for model in models}
     if family in tested_families:
@@ -100,6 +100,9 @@ def _checked_second_judge(judge_model, models, second_model):
         second_model = _default_second_judge(family)
     second_family = model_family(second_model)
     if second_family == family:
+        if from_sample:
+            raise ScoreRefused(f"stored second judge {second_model} shares the {family} family with judge {judge_model}. "
+                               "Use --second-judge to name a judge from another family.")
         raise ScoreRefused(f"second judge {second_model} shares the {family} family with judge {judge_model}")
     if second_family in tested_families:
         raise ScoreRefused(f"second judge {second_model} shares the {second_family} family with a model under test")
@@ -108,6 +111,7 @@ def _checked_second_judge(judge_model, models, second_model):
 
 def add_judge_arguments(parser):
     parser.add_argument("--judge-model", help="use this model instead of the set's judge")
+    parser.add_argument("--second-judge", metavar="MODEL", help="use this model instead of the sample's second judge")
     parser.add_argument("--judge-prompt", metavar="NAME",
                         help="prompt document on the set's issue (default: the document in the set header)")
     parser.add_argument("--model-under-test", action="append", metavar="MODEL",
@@ -280,18 +284,21 @@ class JudgingSetup:
     set_judge: bool
     second_model: str
     sample: dict
+    second_uses_pool: bool
     prompt: JudgePrompt | None
     gateway: _Gateway | None
     workers: int
     inputs: dict | None = field(default=None, repr=False)
 
 
-def check_judging(query_set, artifacts, *, judge_model=None, judge_prompt=None, models_under_test, no_judge=False,
-                  gateway_url=None, gateway_key_env=DEFAULT_KEY_ENV, workers=DEFAULT_WORKERS):
+def check_judging(query_set, artifacts, *, judge_model=None, judge_prompt=None, second_judge=None, models_under_test,
+                  no_judge=False, gateway_url=None, gateway_key_env=DEFAULT_KEY_ENV, workers=DEFAULT_WORKERS,
+                  sample_data=None):
     """Resolve judging before a search, item read, or write.
 
     models_under_test is the tuple from parse_models_under_test.
     Pass artifacts=None only for promptless scoring with no_judge=True.
+    Pass sample_data for a local sample or a Dispatch sample with no published prompt.
     """
     set_model = query_set.meta["judge_model"]
     model = judge_model or set_model
@@ -305,14 +312,22 @@ def check_judging(query_set, artifacts, *, judge_model=None, judge_prompt=None, 
     if workers < 1:
         raise ScoreRefused("--judge-workers must be positive")
     prompt = load_prompt(artifacts, prompt_name) if artifacts is not None else None
-    if artifacts is not None and set_judge and prompt_name != set_prompt:
+    if sample_data is None and artifacts is not None:
+        sample_data = artifacts.read_sample(query_set)
+    sample_model, sample = sample_grades(sample_data)
+    from_sample = second_judge is None and sample_model is not None
+    second_model = _checked_second_judge(model, models_under_test, sample_model if from_sample else second_judge,
+                                        from_sample=from_sample)
+    second_uses_pool = second_model == set_model
+    if prompt is not None and prompt_name != set_prompt and (set_judge or second_uses_pool):
         original = load_prompt(artifacts, set_prompt) if set_prompt in artifacts.documents else None
-        set_judge = original is not None and prompt.hash == original.hash
-    sample_model, sample = sample_grades(
-        artifacts.read_sample(query_set) if artifacts is not None and set_judge else None)
-    second_model = _checked_second_judge(model, models_under_test, sample_model)
+        matches_header = original is not None and prompt.hash == original.hash
+        set_judge = set_judge and matches_header
+        second_uses_pool = second_uses_pool and matches_header
+    if not (set_judge and second_model == sample_model):
+        sample = {}
     gateway = None if no_judge else _gateway_settings(gateway_url, gateway_key_env)
-    return JudgingSetup(model, set_judge, second_model, sample, prompt, gateway, workers)
+    return JudgingSetup(model, set_judge, second_model, sample, second_uses_pool, prompt, gateway, workers)
 
 
 def _gateway_grade(judge, user, gateway_url, key):
@@ -364,8 +379,8 @@ class JudgingResult:
     calls: int
     unjudged: dict
     refused: dict
-    second_model: str | None = None
-    agreement: str = ""
+    second_model: str
+    agreement: str
 
     def report(self, query_set, *, production=False):
         query_ids = {query.id for query in query_set.queries}
@@ -384,8 +399,7 @@ class JudgingResult:
                 visible = rows
             for (model, qid, key), reason in sorted(visible.items()):
                 print(f"  {model} {qid} {key}: {reason}")
-        if self.second_model:
-            print(f"second judge {self.second_model}: {self.agreement}")
+        print(f"second judge {self.second_model}: {self.agreement}")
 
 
 def _judgment_input(judge, artifacts, extra):
@@ -403,7 +417,7 @@ def prepare_judgments(artifacts, setup, extra):
         inputs = {}
     else:
         inputs = {setup.model: _judgment_input(Judge(setup.model, setup.prompt), artifacts, extra)}
-        if setup.gateway is not None and not setup.sample:
+        if not (setup.sample or setup.second_uses_pool):
             inputs[setup.second_model] = _judgment_input(Judge(setup.second_model, setup.prompt), artifacts, b"")
     return replace(setup, inputs=inputs)
 
@@ -470,6 +484,11 @@ def _grade(judge, artifacts, items, queries, candidates, stored, gateway, worker
     return grades, calls, unjudged, refused
 
 
+def _sample_pairs(pool):
+    pairs = sorted(pool)
+    return random.Random(4896).sample(pairs, 200) if len(pairs) > 200 else pairs
+
+
 def read_known_grades(query_set, setup):
     """Load grades without contacting the gateway or writing judgments."""
     model = setup.model
@@ -485,10 +504,19 @@ def read_known_grades(query_set, setup):
     grades = _judgment_grades(rows, original)
     unjudged = _pair_reasons(rows, rows, original, model, "unjudged")
     refused = _pair_reasons(rows, rows, original, model, "refused")
-    if setup.sample:
-        return JudgingResult(judge_id, grades, 0, unjudged, refused, setup.second_model,
-                             kappa_text(original, setup.sample))
-    return JudgingResult(judge_id, grades, 0, unjudged, refused)
+    sample = setup.sample
+    if not sample:
+        pool = original if setup.set_judge else pool_grades(query_set)
+        if setup.second_uses_pool:
+            second_grades = pool
+        elif setup.prompt is not None:
+            _, saved, _ = setup.inputs[setup.second_model]
+            second_grades = _judgment_grades(saved, {})
+        else:
+            second_grades = {}
+        sample = {pair: second_grades.get(pair) for pair in _sample_pairs(pool)}
+    return JudgingResult(judge_id, grades, 0, unjudged, refused, setup.second_model,
+                         kappa_text(original if setup.set_judge else grades, sample))
 
 
 def grade_runs(query_set, artifacts, items, candidates, setup, *, baseline_runs=()):
@@ -510,17 +538,18 @@ def grade_runs(query_set, artifacts, items, candidates, setup, *, baseline_runs=
                                              original if use_stored else {}, setup.gateway, setup.workers,
                                              inputs=setup.inputs[setup.model])
     if not sample:
-        pairs = sorted(original)
-        if len(pairs) > 200:
-            pairs = random.Random(4896).sample(pairs, 200)
-        candidates = {pair: candidates.get(pair) for pair in pairs}
-        sample, count, failures, refusals = _grade(Judge(setup.second_model, setup.prompt), artifacts, items, queries,
-                                                   candidates, {}, setup.gateway, setup.workers,
-                                                   inputs=setup.inputs[setup.second_model])
-        sample = {pair: sample[pair] for pair in pairs}
-        calls += count
-        unjudged.update(failures)
-        refused.update(refusals)
+        pairs = _sample_pairs(original)
+        if setup.second_uses_pool:
+            sample = {pair: original[pair] for pair in pairs}
+        else:
+            candidates = {pair: candidates.get(pair) for pair in pairs}
+            second_grades, count, failures, refusals = _grade(
+                Judge(setup.second_model, setup.prompt), artifacts, items, queries, candidates, {},
+                setup.gateway, setup.workers, inputs=setup.inputs[setup.second_model])
+            sample = {pair: second_grades[pair] for pair in pairs}
+            calls += count
+            unjudged.update(failures)
+            refused.update(refusals)
     # A stored sample may name a pair not in the current set's pools.
-    agreement = kappa_text({pair: grades.get(pair) for pair in original}, sample)
+    agreement = kappa_text(original if use_stored else grades, sample)
     return JudgingResult(judge.id, grades, calls, unjudged, refused, setup.second_model, agreement)

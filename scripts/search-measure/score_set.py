@@ -156,8 +156,15 @@ def _ranked_candidates(query_set, groups, keep_item, run_removals):
     return candidates
 
 
-def _judging_for(args, query_set, artifacts):
-    return check_judging(query_set, artifacts, judge_model=args.judge_model, judge_prompt=args.judge_prompt,
+def _judging_for(args, query_set, artifacts, *, promptless=False):
+    sample_path = getattr(args, "sample", None)
+    sample = None
+    if sample_path:
+        sample = sample_path.read_bytes()
+    elif promptless:
+        sample = artifacts.read_sample(query_set)
+    return check_judging(query_set, None if promptless else artifacts, judge_model=args.judge_model,
+                         judge_prompt=args.judge_prompt, second_judge=args.second_judge, sample_data=sample,
                          models_under_test=args.model_under_test, no_judge=args.no_judge,
                          gateway_url=args.gateway_url, gateway_key_env=args.gateway_key_env, workers=args.judge_workers)
 
@@ -288,7 +295,7 @@ def _score(args):
         except UngradedItems as error:
             missing.update(error.pairs)
     if missing:
-        raise UngradedItems(missing)
+        raise UngradedItems(missing, held_out_ids={query.id for query in query_set.queries if query.held_out})
     scoring.print_judging(query_set, args.seed)
     failure_counts = {label: group_failure_counts(query_set, side.failed_queries) for label, side in scored.items()}
     for label in runs:
@@ -476,12 +483,11 @@ def _gate(args):
     client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
     query_set, artifacts = _scoring_set(args, client)
     # A scratch gate can use stored grades without publishing a prompt.
-    grading_artifacts = artifacts
     set_prompt = query_set.meta["judge_prompt"]
-    if (args.no_judge and not args.judgments and args.set_issue != REFERENCE_SET_ISSUE
-            and args.judge_prompt in (None, set_prompt) and set_prompt not in artifacts.documents):
-        grading_artifacts = None
-    judging = _judging_for(args, query_set, grading_artifacts)
+    promptless = (args.no_judge and not args.judgments and args.set_issue != REFERENCE_SET_ISSUE
+                  and args.judge_prompt in (None, set_prompt) and set_prompt not in artifacts.documents)
+    grading_artifacts = None if promptless else artifacts
+    judging = _judging_for(args, query_set, artifacts, promptless=promptless)
     require_issue(client, args.issue)
     if args.dry_run:
         require_issue(client, args.record_issue)
@@ -548,6 +554,7 @@ def _outcome_arguments(parser, *, allow_local_set=False):
     source.add_argument("--set-version", type=int)
     if allow_local_set:
         source.add_argument("--set-file", type=Path)
+        parser.add_argument("--sample", type=Path, help="second-judge JSON Lines sample for --set-file")
     parser.add_argument("--baseline", type=Path, help="use local baseline answers instead of the set issue's artifact")
     parser.add_argument("--items", type=Path)
     parser.add_argument("--judgments", type=Path, help="use extra grades from a local judgments file")
@@ -584,6 +591,7 @@ def main(argv=None):
     source = score.add_mutually_exclusive_group()
     source.add_argument("--set-version", type=int)
     source.add_argument("--set-file", type=Path)
+    score.add_argument("--sample", type=Path, help="second-judge JSON Lines sample for --set-file")
     score.add_argument("--run", metavar="LABEL=PATH", action="append", default=[])
     score.add_argument("--baseline", type=Path)
     score.add_argument("--compare", nargs=2, metavar=("A", "B"))
@@ -630,6 +638,11 @@ def main(argv=None):
     try:
         if hasattr(args, "model_under_test"):
             args.model_under_test = parse_models_under_test(args.model_under_test)
+        if args.command in ("score", "outcome"):
+            if args.set_file and not args.sample:
+                raise ScoreRefused("--set-file needs --sample, the second-judge sample file")
+            if args.sample and not args.set_file:
+                raise ScoreRefused("--sample requires --set-file")
         if args.command == "gate":
             return _gate(args)
         if args.command == "gate-check":

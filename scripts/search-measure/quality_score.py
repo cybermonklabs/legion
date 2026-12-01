@@ -22,10 +22,15 @@ class ScoreRefused(ValueError):
 
 
 class UngradedItems(ScoreRefused):
-    def __init__(self, pairs):
+    def __init__(self, pairs, *, held_out_ids=()):
         self.pairs = frozenset(pairs)
-        details = "\n".join(f"{qid} {key}" for qid, key in sorted(self.pairs))
-        super().__init__(f"Ungraded items ({len(self.pairs)}):\n{details}")
+        lines = [f"Ungraded items ({len(self.pairs)}):"]
+        visible = [(qid, key) for qid, key in sorted(self.pairs) if qid not in held_out_ids]
+        lines.extend(f"{qid} {key}" for qid, key in visible)
+        held_out = len(self.pairs) - len(visible)
+        if held_out:
+            lines.append(f"Ungraded items, held-out: {held_out}")
+        super().__init__("\n".join(lines))
 
 
 @dataclass(frozen=True)

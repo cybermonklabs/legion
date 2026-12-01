@@ -10,8 +10,8 @@ from pathlib import Path
 from dispatch_read import ReadOnlyDispatch, SEARCH_USER_AGENT
 from quality_dispatch import SetArtifacts, write_artifact
 from quality_run import RunRefused
-from quality_score import (Estimate, ScoreRefused, format_failed_counts, group_failure_counts, paired_differences,
-                           print_run_details, query_half_summary, score_runs)
+from quality_score import (Estimate, ScoreRefused, UngradedItems, format_failed_counts, group_failure_counts,
+                           paired_differences, print_run_details, query_half_summary, score_runs)
 from quality_set import CLASSES
 
 GATE_RECORD = "search-gate-record.json"
@@ -115,7 +115,10 @@ def mode_numbers(paired, aimed, class_sizes):
 
 def compare(query_set, runs, judge_id, grades, aimed, **options):
     """Score a main/build pair and report rank losses without exposing held-out IDs."""
-    sides = score_runs(query_set, runs, judge_id, grades, **options)
+    try:
+        sides = score_runs(query_set, runs, judge_id, grades, **options)
+    except UngradedItems as error:
+        raise UngradedItems(error.pairs, held_out_ids={query.id for query in query_set.queries if query.held_out}) from None
     main, change = sides["main"], sides["change"]
     failures = {side: query_half_summary(query_set, scored.failed_queries.keys()) for side, scored in sides.items()}
     counts = {side: group_failure_counts(query_set, scored.failed_queries) for side, scored in sides.items()}

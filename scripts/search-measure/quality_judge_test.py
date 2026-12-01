@@ -250,8 +250,9 @@ class JudgeTest(unittest.TestCase):
         header_path = "/api/v1/artifacts/parcel-rubric/text"
         self.routes[header_path] = {"markdown": "# Missing prompt blocks"}
         name, path = self.add_prompt(PROMPT)
-        out, _ = self.score("--judge-model", OTHER_MODEL, "--judge-prompt", name, line=answer("A001", ITEM))
-        self.assertIn(f"Judge {OTHER_MODEL}@{JudgePrompt.parse(PROMPT).hash}:", out)
+        run_model = "cohere/parcel-judge"
+        out, _ = self.score("--judge-model", run_model, "--judge-prompt", name, line=answer("A001", ITEM))
+        self.assertIn(f"Judge {run_model}@{JudgePrompt.parse(PROMPT).hash}:", out)
         self.assertIn(path, self.reads)
         self.assertNotIn(header_path, self.reads)
 
@@ -279,7 +280,7 @@ class JudgeTest(unittest.TestCase):
         out, _ = self.score("--judge-prompt", name, "--baseline", str(baseline), line=answer("A001", ITEM))
         self.assertIn(path, self.reads)
         self.assertIn("/api/v1/artifacts/parcel-rubric/text", self.reads)
-        self.assertNotIn(f"/api/v1/issues/{ISSUE}/artifacts/judge2-sample-v1-jsonl/versions/1", self.reads)
+        self.assertIn(f"/api/v1/issues/{ISSUE}/artifacts/judge2-sample-v1-jsonl/versions/1", self.reads)
         self.assertIn("Opened items graded 2 or 3: 0 of 4 graded", out)
         pool = {(query.id, key) for query in query_set.queries for key in query.pool}
         for model, pairs in ((SET_MODEL, pool | {("A001", key) for key in full[:10]}), (OTHER_MODEL, pool)):
@@ -296,9 +297,11 @@ class JudgeTest(unittest.TestCase):
             )
         # A local set still needs the named document and its judgments, even if the header's document is absent.
         self.documents.pop(0)
+        self.reads.clear()
         out, _ = self.local_score("--judge-prompt", name, line=answer("A001", ITEM))
         self.assertIn(f"{SET_MODEL}@{prompt.hash}: 0 judge calls", out)
         self.assertIn("Opened items graded 2 or 3: 0 of 4 graded", out)
+        self.assertNotIn(f"/api/v1/issues/{ISSUE}/artifacts/judge2-sample-v1-jsonl/versions/1", self.reads)
 
     def test_promptless_scoring_refuses_an_alternate_prompt_by_name(self):
         with self.assertRaisesRegex(ScoreRefused, "parcel-alternate.md"):
@@ -397,8 +400,11 @@ class JudgeTest(unittest.TestCase):
 
         self.reply = reply
         later = "issue:ACME-13"
-        out, _ = self.score("--judge-model", OTHER_MODEL, "--baseline", str(baseline), line=answer("A001", later))
-        self.assertIn(f"second judge {SET_MODEL}: linear weighted kappa 1.000 over 3 pairs", out)
+        name, _ = self.add_prompt(PROMPT)
+        out, _ = self.score("--judge-model", OTHER_MODEL, "--second-judge", SET_MODEL, "--judge-prompt", name,
+                            "--baseline", str(baseline), line=answer("A001", later))
+        self.assertIn("/api/v1/artifacts/parcel-rubric/text", self.reads)
+        self.assertIn(f"second judge {SET_MODEL}: linear weighted kappa 0.000 over 3 pairs", out)
         first = {(row["query"], row["item"]): row["grade"]
                  for row in map(json.loads, self.artifact(OTHER_MODEL).read_bytes().splitlines())}
         expected = {("A001", key) for key in (*full[:10], opened, "issue:ACME-12", later)} | {
@@ -406,12 +412,58 @@ class JudgeTest(unittest.TestCase):
         }
         self.assertEqual(first.keys(), expected)
         self.assertEqual(sum(call["model"] == OTHER_MODEL for call in self.calls), len(expected))
-        self.assertEqual(sum(call["model"] == SET_MODEL for call in self.calls), 3)
+        self.assertFalse(any(call["model"] == SET_MODEL for call in self.calls))
         self.assertEqual(first["A001", opened], 1)
         relevant_agent_pools = [qid for qid, key in (("A001", opened), ("A002", ITEM)) if first[qid, key] >= 2]
         self.assertEqual(relevant_agent_pools, ["A002"])
         self.assertIn("Opened items graded 2 or 3: 1 of 2 graded", out)
         self.assertIn("Named items graded 2 or 3: 1 of 1 graded", out)
+        self.assertEqual(len(self.written()), 1)
+        self.assertFalse(self.artifact(SET_MODEL).exists())
+
+    def test_no_judge_compares_a_new_judge_with_the_saved_second_judge_on_shared_pairs(self):
+        run_model = "cohere/parcel-judge"
+        prompt = JudgePrompt.parse(PROMPT)
+        self.put("judge2-sample-v1.jsonl", json_lines({"pair": f"A003|{ITEM}", "model": OTHER_MODEL, "score": 0}))
+        first_grades = quality_judge.pool_grades(read_set(self.set_bytes(), ISSUE))
+        first_grades["A001", EXTRA_A] = 3
+        second_grades = {("A001", ITEM): 3, ("A002", ITEM): 1, ("A001", EXTRA_A): 0}
+        for model, grades in ((run_model, first_grades), (OTHER_MODEL, second_grades)):
+            self.put(Judge(model, prompt).filename, json_lines(*(
+                {"query": qid, "item": item, "grade": grade, "model": model, "prompt": prompt.hash, "at": STAMP}
+                for (qid, item), grade in grades.items()
+            )))
+        out, _ = self.score("--judge-model", run_model, "--no-judge", line=answer("A001", EXTRA_A))
+        self.assertIn(f"Judge {run_model}@{prompt.hash}: 0 judge calls", out)
+        self.assertIn(f"second judge {OTHER_MODEL}: linear weighted kappa 1.000 over 2 pairs", out)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.written(), [])
+
+    def test_run_judge_in_stored_second_judges_family_refuses_before_item_reads(self):
+        run_model = "openai/gpt-4"
+        out, err = self.score("--judge-model", run_model, expected=1)
+        self.assertEqual(out, "")
+        self.assertIn(f"stored second judge {OTHER_MODEL} shares the openai family with judge {run_model}", err)
+        self.assertIn("--second-judge", err)
+        self.assertFalse(any(path in self.reads for path in (f"/api/v1/issues/{key[6:]}"
+                                                            for key in (ITEM, EXTRA_A, EXTRA_B))))
+        self.assertFalse((self.directory / "cache").exists())
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.written(), [])
+
+    def test_second_judge_override_grades_the_drawn_pairs_in_its_own_document(self):
+        model, second = "openai/gpt-4", "cohere/parcel-judge"
+        self.put("set-v1.jsonl.gz", data(
+            agent(pool={ITEM: 3, EXTRA_A: 0}), agent("A002", pool={ITEM: 3}), meta={**header(), "judge_model": SET_MODEL}))
+        self.reply = lambda payload: json.dumps({
+            "score": 0 if "Issue ACME-2 " in payload["messages"][1]["content"] else 3,
+        })
+        out, _ = self.score("--judge-model", model, "--second-judge", second, line=answer("A001", EXTRA_B))
+        self.assertIn(f"second judge {second}: linear weighted kappa 1.000 over 3 pairs", out)
+        rows = list(map(json.loads, self.artifact(second).read_bytes().splitlines()))
+        self.assertCountEqual([(row["query"], row["item"], row["grade"], row["model"]) for row in rows],
+                              [("A001", ITEM, 3, second), ("A001", EXTRA_A, 0, second), ("A002", ITEM, 3, second)])
+        self.assertEqual(sum(call["model"] == second for call in self.calls), 3)
         self.assertEqual(len(self.written()), 2)
 
     def test_new_judge_grades_raw_baseline_hits_but_only_scored_trial_hits(self):
@@ -425,7 +477,7 @@ class JudgeTest(unittest.TestCase):
              "degraded": None, "results": [[excluded, "ACME-4"]] if qid == "A001" else []}
             for mode in ("full", "keywords_only") for qid in ("A001", "A003")
         ))))
-        self.score("--judge-model", OTHER_MODEL, "--baseline", str(baseline),
+        self.score("--judge-model", OTHER_MODEL, "--second-judge", SET_MODEL, "--baseline", str(baseline),
                    line=answer("A003", excluded, ITEM))
         rows = list(map(json.loads, self.artifact(OTHER_MODEL).read_bytes().splitlines()))
         self.assertEqual({row["query"] for row in rows if row["item"] == excluded}, {"A001"})
@@ -553,6 +605,7 @@ class JudgeTest(unittest.TestCase):
         self.reply = reply
         options = ("score", "--set-issue", ISSUE, "--run", f"main={main}", "--run", f"change={change}",
                    "--compare", "main", "change", "--model-under-test", "gemini-2", "--judge-model", OTHER_MODEL,
+                   "--second-judge", SET_MODEL,
                    "--gateway-key-env", KEY_ENV, "--cache", str(self.directory / "cache"), "--no-save")
         out, _ = self.command(*options)
         _, change_report = out.split("change: degraded")
@@ -649,7 +702,12 @@ class JudgeTest(unittest.TestCase):
     def local_score(self, *args, **kwargs):
         local_set = self.directory / "local-set.gz"
         local_set.write_bytes(self.set_bytes())
-        return self.score("--set-file", str(local_set), "--no-judge", *args, **kwargs)
+        local_sample = self.directory / "local-sample.jsonl"
+        local_sample.write_bytes(json_lines(
+            {"pair": f"A001|{ITEM}", "model": OTHER_MODEL, "score": 1},
+            {"pair": f"A002|{ITEM}", "model": OTHER_MODEL, "score": 3},
+        ))
+        return self.score("--set-file", str(local_set), "--sample", str(local_sample), "--no-judge", *args, **kwargs)
 
     def write_local_judgments(self, *rows):
         path = self.directory / "local-judgments.jsonl"
@@ -710,6 +768,7 @@ class JudgeTest(unittest.TestCase):
     def test_local_set_can_name_its_own_judge_without_artifacts(self):
         out, _ = self.local_score("--judge-model", SET_MODEL, line=answer("A001", ITEM))
         self.assertIn("Opened items graded 2 or 3: 3 of 4 graded", out)
+        self.assertIn(f"second judge {OTHER_MODEL}: linear weighted kappa -1.000 over 2 pairs", out)
         self.assertNotIn(f"/api/v1/issues/{ISSUE}/artifacts", self.reads)
 
     def test_local_set_can_use_another_judges_stored_grades(self):
@@ -718,7 +777,7 @@ class JudgeTest(unittest.TestCase):
             {"query": query.id, "item": key, "grade": 1, "model": judge.model, "prompt": judge.prompt.hash, "at": STAMP}
             for query in read_set(self.set_bytes(), ISSUE).queries for key in query.pool
         )))
-        out, _ = self.local_score("--judge-model", OTHER_MODEL, line=answer("A001", ITEM))
+        out, _ = self.local_score("--judge-model", OTHER_MODEL, "--second-judge", SET_MODEL, line=answer("A001", ITEM))
         self.assertIn(f"Judge {judge.id}: 0 judge calls; 0 unjudged pairs", out)
         self.assertIn("Opened items graded 2 or 3: 0 of 4 graded", out)
         self.assertEqual(self.calls, [])
