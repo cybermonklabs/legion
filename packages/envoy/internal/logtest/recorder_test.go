@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -84,6 +85,39 @@ func TestARecordLoggedThroughWithKeepsItsLevel(t *testing.T) {
 	var rec logtest.Recorder
 	slog.New(&rec).With("a", 1).Warn("w")
 	requireRecords(t, rec.Records(), wantRecord{"w", slog.LevelWarn, []kept{value("a", int64(1))}})
+}
+
+// A record handed to a derived handler keeps the time and the caller it was made with, as the
+// recorder keeps them for a record handed to it directly.
+func TestADerivedHandlersRecordKeepsItsTimeAndCaller(t *testing.T) {
+	t.Parallel()
+	var rec logtest.Recorder
+	at := time.Date(2026, time.January, 2, 3, 4, 5, 6, time.UTC)
+	const caller uintptr = 42
+	handler := rec.WithAttrs([]slog.Attr{slog.Int("a", 1)}).WithGroup("g")
+	if err := handler.Handle(t.Context(), slog.NewRecord(at, slog.LevelInfo, "m", caller)); err != nil {
+		t.Fatalf("Handle: %v", err)
+	}
+	records := rec.Records()
+	if len(records) != 1 {
+		t.Fatalf("the recorder kept %d records; want 1", len(records))
+	}
+	if got := records[0]; !got.Time.Equal(at) || got.PC != caller {
+		t.Errorf("the record's time and caller are %v and %d; want %v and %d", got.Time, got.PC, at, caller)
+	}
+}
+
+// A derived logger keeps a record of every level, below Info too, as the recorder itself does.
+func TestADerivedLoggerKeepsARecordOfEveryLevel(t *testing.T) {
+	t.Parallel()
+	var rec logtest.Recorder
+	logger := slog.New(&rec).WithGroup("g").With("a", 1)
+	logger.Debug("debug")
+	logger.Log(t.Context(), slog.LevelDebug-4, "below debug")
+	requireRecords(t, rec.Records(),
+		wantRecord{"debug", slog.LevelDebug, []kept{group("g", value("a", int64(1)))}},
+		wantRecord{"below debug", slog.LevelDebug - 4, []kept{group("g", value("a", int64(1)))}},
+	)
 }
 
 func TestAGroupHoldsTheAttributesOfLaterWithCallsAndTheRecordsOwn(t *testing.T) {
