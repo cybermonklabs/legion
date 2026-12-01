@@ -570,6 +570,19 @@ func TestTheTupleArmReadsABlocksTypeFromItsNode(t *testing.T) {
 		blockTypeSupertagWaitStep(t, process)
 		boot := blockTypeSupertagStop(t, process)
 		blockTypeSupertagRequireRestated(t, database, boot)
+		// No build but the one booted here has announced itself over the database it created, so the
+		// restatement above rests on the boot's read of the database as one it creates from empty
+		// alone: the newest announcement of another build that lists the capability would restate
+		// both functions whatever the boot read.
+		var others []string
+		if err := database.Pool.QueryRow(ctx, `
+			select coalesce(array_agg(commit order by seq), '{}') from server_build_announcements where commit <> $1
+		`, blockTypeSupertagCommit).Scan(&others); err != nil {
+			t.Fatalf("read the announcements over the database the boot created: %v", err)
+		}
+		if len(others) > 0 {
+			t.Errorf("builds other than the one booted announced themselves over the database it created from empty, %v, so its restatement of both functions does not rest on its read of the database as empty:\nserver log:\n%s", others, boot)
+		}
 
 		handler, _, deps := newTestServer(t, testServerOptions{store: database})
 		issue := blockTypeSupertagSeed(t, handler, database, deps, "TYPEB")
