@@ -268,11 +268,15 @@ its memory map. A server short of any of them fails the row, naming what it
 lacks.
 
 A run of more than one worker is one stack per worker, each with a Postgres, a
-file-store bucket and ports of its own, so five variables that name one of
-those are refused before anything starts:
+file-store bucket, ports and, in a bus run, a bus of its own, so six variables
+that name one of those are refused before anything starts:
 
 - `DATABASE_URL`, because each stack runs its own Postgres, whose URL the
   harness hands its servers and its psql,
+- `DISPATCH_E2E_NATS_URLS`, because each stack of a bus run runs its own
+  JetStream server, whose stream and buckets that stack's server and fake
+  listener read, so one bus would hand every stack's listener the other
+  stacks' frames,
 - `PLAYWRIGHT_BASE_URL`, because a deployed run has one server every stack
   would share,
 - `DISPATCH_E2E_REUSE_SERVERS`, because the servers a person started are one
@@ -281,7 +285,7 @@ those are refused before anything starts:
   stack's database,
 - any harness port you set yourself, because a port is one listener's.
 
-Run instead a Postgres provider with those five unset: `DISPATCH_E2E_PG_BIN`, a
+Run instead a Postgres provider with those six unset: `DISPATCH_E2E_PG_BIN`, a
 directory holding `initdb` and `pg_ctl`, or `DISPATCH_E2E_PG_IMAGE`, each of
 which is a Postgres per stack. The other way is one worker, which the config
 defaults to and the one case that takes a `DATABASE_URL`.
@@ -289,7 +293,7 @@ defaults to and the one case that takes a `DATABASE_URL`.
 variable and the reason, so you meet a sentence rather than an `EADDRINUSE`.
 The refusal is the harness's own rule, not one caller's habit: a run of more
 than one worker meets it however you started it, because one stack owns each of
-the five. CI's shard leg sets `DISPATCH_E2E_PG_BIN` and none of the five, so
+the six. CI's shard leg sets `DISPATCH_E2E_PG_BIN` and none of the six, so
 the rule reaches no job of this repository and only a run by hand.
 
 Every other mode runs on the default one worker, and so one stack: the deployed
@@ -816,8 +820,21 @@ the form passes at 200 ms or under.
 Before it sends a read, the fleet must have served a commit carrying `MERGE_SHA` for three hours:
 `/healthz`'s `fleet_commit`, the commit every live server process serves, must carry it by
 GitHub's compare (`identical` or `ahead`).
-A look that has to wait for the fleet's three hours or for the probe's lines ends on the line
-`read again at or after <time> with ...`, which names the values the next look takes, and exits 3.
+`FLEET_SINCE` is the start of a look's three hours, which this look waits out before it sends its
+probe.
+The server writes a line once, when every live server process serves one build
+(`packages/envoy/internal/dispatch/startup/started.go`):
+`msg="dispatch: every live server process serves one build; announced it"`.
+The look reads the newest such line of the deployment's container logs over the 7 days before now.
+Where that line's `commit` field names the fleet's commit, a look's three hours start at the
+moment the fleet began to serve it: `FLEET_SINCE` is the time of that log entry, a fraction of a
+second counted as a whole one.
+Where it names another commit, or the log holds no such line, `FLEET_SINCE` is the earlier look's
+value where `FLEET_COMMIT` is the fleet's commit, and now otherwise.
+A look that has to wait for the fleet's three hours ends on the line
+`production's fleet serves <commit>, and its three hours start at <FLEET_SINCE>: read again at or after <FLEET_SINCE + 3 h> with FLEET_SINCE=<FLEET_SINCE> FLEET_COMMIT=<commit>`.
+A look that has to wait for the probe's lines ends on `read again at or after <time> with ...`.
+Each line names the values the next look takes, and the look exits 3.
 A look that has to wait for the fleet to carry `MERGE_SHA` ends on a line of its own, and exits 3:
 the fleet serves no one commit, it does not carry the merge (or, with `BEFORE_DEPLOY=1`, it does),
 GitHub did not answer, or GitHub's compare says neither way.
@@ -829,16 +846,18 @@ Google Cloud project that holds the deployment's container logs.
 This public repository names no such project, so the driver refuses to start without it (exit 2).
 Each time it takes or prints is UTC to the second, `YYYY-MM-DDTHH:MM:SSZ`.
 A later look also takes the values the line of an earlier one names: `FLEET_SINCE` and
-`FLEET_COMMIT`, the time the three hours started and the commit they count for, so a deploy in
-between starts them over; or `PROBE_ID`, `PROBE_AT` and `PROBE_STOPPED`, all three or none, with
+`FLEET_COMMIT`, the time the three hours started and the commit they count for, which the look
+counts from only where the log does not say when the fleet began to serve its commit, so a deploy
+in between starts them over; or `PROBE_ID`, `PROBE_AT` and `PROBE_STOPPED`, all three or none, with
 which the look sends nothing and reads back that probe's lines.
 `BEFORE_DEPLOY=1` is for the check's negative control alone: the look then requires a commit that
 does not carry `MERGE_SHA`, and skips the three-hour wait.
 `gh` and `gcloud` run as the accounts they are signed in with.
 It exits 0 when every form's p90 is at most 200 ms; 1 when a form's p90 is over 200 ms, a line's
 status is not 200 or the first answer of a form holds no issue; 2 when the look cannot measure (an
-input unset or malformed, a first answer that is not 200, no line of the probe in the log after 10
-minutes, or a probe id of another build); and 3 for a look that waits.
+input unset or malformed, a first answer that is not 200, a `gcloud logging read` that fails, an
+announcement of the fleet's commit whose entry holds no time as Logging writes one, no line of the
+probe in the log after 10 minutes, or a probe id of another build); and 3 for a look that waits.
 A look that finds a failure exits 1 even where it would also wait.
 The first look, from the repository root; each later one adds the values the last one named:
 
@@ -866,15 +885,29 @@ the form passes at 200 ms or under.
 Before it reads the log, `/healthz`'s `fleet_commit`, the commit every live server process serves,
 must carry `MERGE_SHA` by GitHub's compare (`identical` or `ahead`), and the three hours from
 `FLEET_SINCE` must have passed.
+`FLEET_SINCE` is the start of a look's three hours, as it is for the look above.
+The server writes `msg="dispatch: every live server process serves one build; announced it"` once,
+when every live server process serves one build
+(`packages/envoy/internal/dispatch/startup/started.go`), and the look reads the newest such line of
+the deployment's container logs over the 7 days before now.
+Where that line's `commit` field names the fleet's commit, a look's three hours start at the
+moment the fleet began to serve it: `FLEET_SINCE` is the time of that log entry, a fraction of a
+second counted as a whole one.
+Where it names another commit, or the log holds no such line, `FLEET_SINCE` is the earlier look's
+value where `FLEET_COMMIT` is the fleet's commit, and now otherwise.
+The three hours the look reads are the three from `FLEET_SINCE`.
 It prints how many lines of the route the log holds in those hours, and how many of them are a
 `GET` answered 200.
 For each form the three hours hold a read of, `the full read` or `the summary`, it then prints
 `<form>: p90 N ms over M reads, at most 200 ms` or `..., over 200 ms`, and
 `<form>: smallest S bytes, largest L bytes`.
 A form the three hours hold fewer than 200 reads of adds `<form>: M reads, fewer than 200`.
-A look that has to wait for the three hours to pass, or for a form's 200 reads, ends on the line
-`read again at or after <time> with FLEET_SINCE=<time>`, which names the value the next look takes,
-and exits 3.
+A look that has to wait for the fleet's three hours ends on the line
+`production's fleet serves <commit>, and its three hours start at <FLEET_SINCE>: read again at or after <FLEET_SINCE + 3 h> with FLEET_SINCE=<FLEET_SINCE> FLEET_COMMIT=<commit>`,
+and one that has to wait for a form's 200 reads on
+`read again at or after <time> with FLEET_SINCE=<time> FLEET_COMMIT=<commit>`
+(`WINDOW_START=<time>` under `WINDOW_START`).
+Each line names the values the next look takes, and the look exits 3.
 A look that has to wait for the fleet ends on a line of its own, and exits 3: the fleet serves no
 one commit, it does not carry `MERGE_SHA`, GitHub did not answer, or GitHub's compare says neither
 way.
@@ -886,21 +919,25 @@ logs.
 This public repository names no such project, so the driver refuses to start without it (exit 2).
 It takes no bearer: `/healthz` is the one request it sends to Dispatch.
 Each time it takes or prints is UTC to the second, `YYYY-MM-DDTHH:MM:SSZ`.
-A later look also takes `FLEET_SINCE`, the start of the three hours, as the line of an earlier
-look names it: the first look names the time it ran, and a look that found fewer than 200 reads
-of a form names the end of the three hours it read, where the next three start.
+A later look also takes the values the line of an earlier one names: `FLEET_SINCE`, the start of
+the three hours, and `FLEET_COMMIT`, the commit they count for, which the look counts from where
+the log does not say when the fleet began to serve its commit, so a deploy in between starts them
+over, and where the three hours it names start after that moment.
+A look that found fewer than 200 reads of a form names the end of the three hours it read, where
+the next three start, and that value stands where it is past the announcement.
 `WINDOW_START=<time>` is for the check's negative control alone: the look then reads the three
 hours from that time, skips the test of the fleet's commit, and names `WINDOW_START` in the line
 it ends on when it waits; it refuses `WINDOW_START` beside `FLEET_SINCE`.
 `gh` and `gcloud` run as the accounts they are signed in with.
 It exits 0 when both forms are at most 200 ms over at least 200 reads each; 1 when a form's p90 is
 over 200 ms; 2 when the look cannot measure (an input unset or malformed, no answer from
-`/healthz`, a log read that failed, or a line of the route without its `status`, `elapsed_ms` and
+`/healthz`, a log read that failed, an announcement of the fleet's commit whose entry holds no
+time as Logging writes one, or a line of the route without its `status`, `elapsed_ms` and
 `bytes`); and 3 for a look that waits (a fleet that does not carry the merge or serves no one
 commit, a compare GitHub does not answer, three hours still to come, or a form with fewer than
 200 reads).
 A look that finds a failure exits 1 even where it would also wait.
-The first look, from the repository root; each later one adds the value the last one named:
+The first look, from the repository root; each later one adds the values the last one named:
 
 ```bash
 DISPATCH_URL=https://dispatch.internal.example MERGE_SHA=<merge commit> \
@@ -987,7 +1024,11 @@ It holds the check vocabulary, `pass`, `fail`, `skip`, `want_status`, `expect` a
 It also holds the steps the two looks at production share: `cannot_measure`, which ends a look
 that cannot measure with exit 2; `stamp` and `epoch`, a time as a look prints one and back again;
 `p90`; `fleet_commit`, the commit `/healthz` says the fleet serves; `carries`, GitHub's compare of
-`MERGE_SHA` with a commit; and `access_log`, the `gcloud logging read` of the access log's lines.
+`MERGE_SHA` with a commit; `container_log`, the `gcloud logging read` of Dispatch's container logs
+with the flags and terms it is given, through which `access_log` reads; `access_log`, the
+`gcloud logging read` of the access log's lines; `announcement`, the server's newest announcement
+of a build in those logs; `fleet_since`, the start of a look's three hours; and
+`fleet_waits`, the line that ends a look still waiting for the fleet's three hours (exit 3).
 `with-harness.sh` is no driver and sources none of it.
 
 `e2e/acceptance/outside-path-reach.sh` is the driver of the check `c-outside-path-reach`: it
@@ -1235,9 +1276,10 @@ every recording no row writes any more.
 
 ## Projects
 
-The suite has fifteen projects. `chromium` runs every spec except the two plain-HTTP specs, the
-three the `-alone` projects below take (`aloneProjects` in `e2e/playwright.config.ts`) and the
-stubbed layer's own ("The stubbed layer" above), which the last two projects of the list run.
+The suite has sixteen projects. `chromium` runs every spec except the two plain-HTTP specs, the
+three the `-alone` projects below take (`aloneProjects` in `e2e/playwright.config.ts`), the one
+`chromium-bus` takes (below) and the stubbed layer's own ("The stubbed layer" above), which the
+last two projects of the list run.
 `iphone` runs, from those same specs, only the tests tagged `@phone` (written at the end of the
 test's or its `test.describe`'s title). A phone width is one under 768 px. A test takes the tag
 only where the phone can change what it asserts: its layout, touch (`e2e/touch.ts`), a surface
@@ -1249,11 +1291,11 @@ that loses its tag drops out of them with no failure: read a project's rows with
 `e2e/__tests__/row-configurations.test.ts` refuses a row that runs twice in one
 engine, viewport, origin and server-process count. The iPhone project uses Chromium with iPhone
 13 viewport, touch, and user-agent emulation. A deployed run (`bun run e2e:deployed`) uses the
-same projects but the two stubbed ones and the three `-alone` ones, so its `iphone` project also
-runs only the `@phone` tests, and it holds no wall-clock row: that command names no project, and
-the three wall-clock projects are out of the default selection. Listed at this head, a deployed
-run holds 1,302 rows in 169 files, and the other 51 are a wall-clock run of its own, under the
-same base URL:
+same projects but the two stubbed ones, the three `-alone` ones and `chromium-bus`, so its
+`iphone` project also runs only the `@phone` tests, and it holds no wall-clock row: that command
+names no project, and the three wall-clock projects are out of the default selection. A deployed
+run holds every row of its projects but the wall-clock ones, which are a run of their own, under
+the same base URL:
 `bun run build:contracts && PLAYWRIGHT_BASE_URL=… bunx playwright test --config e2e/playwright.config.ts --project=chromium-alone --project=firefox-alone --project=webkit-alone --workers=1`,
 which is `bun run e2e:clock` less the SPA build that script runs first and a deployed run has
 no use for. `bunx` and not a bare `playwright`, which is on no PATH here (`command -v
@@ -1310,6 +1352,19 @@ beside them; one file in one engine is
 worker count itself rather than taking the configuration's default, and which writes the project
 as `--project=<name>`, since the option is variadic and would read the file after a space as a
 second project name.
+`chromium-bus` runs `e2e/answer-parties.bus.e2e.ts`, the rows whose claim is a delivery the
+server's outbox makes, which runs only for a server that has NATS: an answer reaching each agent
+its text names, an agent the answer named getting the next reply in the ask's thread, and the
+writing list's answer box (`BUS_BOXES`, `e2e/writing-boxes.ts`), whose answer is held to the copy
+its party gets and which `e2e/writing-surfaces.e2e.ts` therefore leaves out. A run of that
+project is a bus run: `globalSetup` gives each stack a natsd of its own before its harness
+(`e2e/harness-bus.ts`; `natsd` of `DISPATCH_E2E_BROKER_BIN_DIR` where that is set, otherwise one
+it builds into `packages/envoy/out/dispatch-e2e-bus`), whose address the stack carries as
+`DISPATCH_E2E_NATS_URLS` for its server and its fake Envoy, which reads the frames the outbox
+publishes (`GET /__fixture/bus-frames`, 409 on a listener started with no bus). A bus changes the
+server for every row of its stack, so the project sets `default: false`, `workers: 1` and
+`retries: 0`, and a run that names it beside another project is refused before anything starts.
+`bun run e2e:bus` runs it; CI runs it as a leg of the alone job.
 `bun run e2e:install` installs all three browsers.
 
 ## Accessibility and visual review
