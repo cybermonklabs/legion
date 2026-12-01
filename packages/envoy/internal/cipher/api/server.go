@@ -838,10 +838,11 @@ func bearer(r *http.Request) string {
 // maxJSONBodyBytes caps every JSON request body the broker reads, as Dispatch's own decodeJSON does.
 const maxJSONBodyBytes = 1 << 20
 
-// decodeOneJSONValue decodes r's body as exactly one JSON value into v, for readJSON and
-// readHoldBody, which each answer its error in their own refusal: at most maxJSONBodyBytes (the
-// reader's *http.MaxBytesError), no field v does not declare and nothing after the value but white
-// space (an error of its own, whatever follows the value).
+// decodeOneJSONValue decodes r's body as exactly one JSON value into v. Each caller
+// answers its error in its own refusal. It refuses fields that v does not declare.
+// It returns the reader's *http.MaxBytesError if a read runs past maxJSONBodyBytes,
+// including the read after the value. Otherwise, anything after the value but
+// white space gets an error of its own.
 func decodeOneJSONValue(w http.ResponseWriter, r *http.Request, v any) error {
 	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
 	decoder := json.NewDecoder(r.Body)
