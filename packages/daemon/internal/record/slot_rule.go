@@ -126,6 +126,21 @@ type SlotRule struct {
 	// is on, a replay opens such a retro only for a run it saw start, and the retro moves no slot and
 	// no phase, so it changes nothing R4 measures.
 	RetroAfterClose bool
+	// ConflictDefersForRound says whether a confirmed conflict in testing or reviewing, the
+	// tester's and the reviewer's rounds, or held from either, leaves the round to go on at the
+	// conflicting head, as the daemon does since cybermonklabs/legion#6233
+	// (classify.ConflictDefersForRoundUnder): the decision on the conflict asks no merge there,
+	// save in reviewing after a technical handoff at that head (classify.ConflictNeedsMergeUnder);
+	// a move into either phase withdraws the implementer's open ask (workflow's mergeForwardOnEntry
+	// and withdrawUnowed); and only an open ask of a merge forward at the head excuses a move from
+	// the pair's count, its hooks and review_round_cap (workflow's excusedByConflict). It is on in
+	// MainRule and every rule built on it, before-p0 among them, and off in the recorded rules, whose
+	// releases came before #6233: they decided a conflict in testing and reviewing by the base's
+	// rules as in any phase before the review, so the head moved back or the implementer was asked
+	// by the rule's conflict path (Conflict), kept an ask of the implementer into either phase, and
+	// excused a move at a head the record held conflicting (classify.ConflictRound), so a replay of
+	// such a window acts on the conflict and counts the move where its record did.
+	ConflictDefersForRound bool
 	// IdleReturn is how long a slot holder that waits on its children or on a person may go with
 	// no turn of any of its roles before it gives its slot back (LineFacts.IdleReturns, admit's
 	// releaseIdleSlots). Such a holder carries the mark of a release for a wait
@@ -196,16 +211,20 @@ type ConflictPath string
 
 const (
 	// ConflictMergeForward is the daemon's own (cybermonklabs/legion#4979): the issue keeps its
-	// phase and the base is merged forward (workflow's mergeForward). Up to the review the
-	// implementer is asked at once. Past it, in merging the merger is asked, and in accepting or
+	// phase and the base is merged forward (workflow's mergeForward). Before the review the
+	// implementer is asked at once, save in testing and reviewing under a rule that defers a
+	// conflict for the round (SlotRule.ConflictDefersForRound), where the round goes on at the
+	// head. Past it, in merging the merger is asked, and in accepting or
 	// retro, where the merge comes next before merging (classify.MergeComesNext), the head is
 	// recorded conflicting, nobody is asked, and the issue's move into merging asks the merger.
 	ConflictMergeForward ConflictPath = "merge_forward"
 	// ConflictMovesBack moves the issue back to implementing by workflow.TriggerConflict, from
-	// accepting, retro and merging as from testing and reviewing.
+	// accepting, retro and merging as from testing and reviewing, where a rule that defers no
+	// conflict for the round (SlotRule.ConflictDefersForRound off) decides it.
 	ConflictMovesBack ConflictPath = "moves_back_conflict"
 	// ConflictChecksRed moves the issue back to implementing by workflow.TriggerChecksRed, from
-	// accepting, retro and merging as from testing and reviewing.
+	// accepting, retro and merging as from testing and reviewing, where a rule that defers no
+	// conflict for the round (SlotRule.ConflictDefersForRound off) decides it.
 	ConflictChecksRed ConflictPath = "moves_back_checks_red"
 	// ConflictImplementerMergesForward is cybermonklabs/legion#4464 without #4979, the path of
 	// commit bafd3618: the issue keeps its phase in every phase, accepting, retro and merging
@@ -224,13 +243,15 @@ const (
 // first (cybermonklabs/legion#5365) and, within one priority, work that came back goes first,
 // oldest first, then the line by rank; a P0 issue starts outside the cap, under the P0 bound in
 // force (StartsNow, R10, which cybermonklabs/legion#5488 brought), and every other start takes a
-// slot of the cap; a conflicting head keeps its phase while the base is merged forward,
-// and past the review waits for merging, where the merger merges it (cybermonklabs/legion#4979);
-// the close of an issue whose newest run started and had no retro opens that retro after the
-// close (RetroAfterClose, which cybermonklabs/legion#5630 brought); and no slot goes back because
-// its holder is idle. Its commit is the commit the rule was first written as a value at; the rule
-// is the daemon's at the tool's commit, which each replay run records, so since
-// cybermonklabs/legion#4592 it moves a started parent with an open child into awaiting_children.
+// slot of the cap; a conflicting head keeps its phase while the base is merged forward, in
+// testing and reviewing leaves the round to go on at that head (ConflictDefersForRound, which
+// cybermonklabs/legion#6233 brought), and past the review waits for merging, where the merger
+// merges it (cybermonklabs/legion#4979); the close of an issue whose newest run started and had no
+// retro opens that retro after the close (RetroAfterClose, which cybermonklabs/legion#5630
+// brought); and no slot goes back because its holder is idle. Its commit is the commit the rule
+// was first written as a value at; the rule is the daemon's at the tool's commit, which each
+// replay run records, so since cybermonklabs/legion#4592 it moves a started parent with an open
+// child into awaiting_children.
 var MainRule = SlotRule{
 	Name:   "main",
 	Commit: "0d3786da536722f2eb26a793ab1b9827b6e90f47",
@@ -248,6 +269,7 @@ var MainRule = SlotRule{
 	ReleaseAtReady:           false,
 	StartsNow:                true,
 	RetroAfterClose:          true,
+	ConflictDefersForRound:   true,
 	IdleReturn:               0,
 }
 
@@ -421,9 +443,11 @@ func (r SlotRule) ChildrenFirstCandidates(issues []Issue, gates map[string]TreeG
 // (WaitStopsPhase, OpenChildHoldsAcceptance), and starts a P0 issue
 // outside the cap since cybermonklabs/legion#5488 (StartsNow), which the comparison ran as the
 // candidates p0-at-once and, with idle-return-1h's idle return, p0-idle before that change merged,
-// and opens the retro after the close of an issue whose run had none since
-// cybermonklabs/legion#5630 (RetroAfterClose); each candidate, built from the daemon's own, keeps
-// all four changes, and the recorded rules, whose releases came before them, keep none.
+// opens the retro after the close of an issue whose run had none since
+// cybermonklabs/legion#5630 (RetroAfterClose), and leaves the tester's and the reviewer's round
+// to go on at a conflicting head since cybermonklabs/legion#6233 (ConflictDefersForRound); each
+// candidate, built from the daemon's own, keeps all five changes, and the recorded rules, whose
+// releases came before them, keep none.
 // `legion replay rules` prints them. Each answer is built afresh, so a caller that changes a rule
 // it was handed changes no other caller's.
 func SlotRules() []SlotRule {
@@ -472,8 +496,10 @@ func everyWorkflowPhase() []phase.Phase {
 // line stands by no priority (PriorityFirst), as every release before #5365's, no open child
 // stops a started parent's phase (WaitStopsPhase) or holds an acceptance
 // (OpenChildHoldsAcceptance), as in every release before #4592's, no P0 issue starts outside
-// the cap (StartsNow), as in every release before #5488's, and no close opens a retro after it
-// (RetroAfterClose), as in every release before #5630's.
+// the cap (StartsNow), as in every release before #5488's, no close opens a retro after it
+// (RetroAfterClose), as in every release before #5630's, and a conflict in testing or reviewing
+// moves back there as from any later phase (ConflictDefersForRound), as in every release before
+// #6233's.
 func windowOneRule() SlotRule {
 	return mainRuleWith("legion-v20.42.5", func(rule *SlotRule) {
 		rule.Commit = conflictMovesBackCommit
@@ -483,6 +509,7 @@ func windowOneRule() SlotRule {
 		rule.OpenChildHoldsAcceptance = false
 		rule.StartsNow = false
 		rule.RetroAfterClose = false
+		rule.ConflictDefersForRound = false
 	})
 }
 
@@ -493,7 +520,8 @@ func windowOneRule() SlotRule {
 // path of a conflicting head, move the issue back to implementing by workflow's TriggerChecksRed;
 // the line stands by no priority (PriorityFirst), no open child stops a started parent's phase
 // (WaitStopsPhase) or holds an acceptance (OpenChildHoldsAcceptance), no P0 issue starts
-// outside the cap (StartsNow), and no close opens a retro after it (RetroAfterClose).
+// outside the cap (StartsNow), no close opens a retro after it (RetroAfterClose), and a conflict in
+// testing or reviewing moves back there as from any later phase (ConflictDefersForRound).
 func windowTwoRule() SlotRule {
 	return mainRuleWith("legion-v19.57.3", func(rule *SlotRule) {
 		rule.Commit = awaitingMergeCommit
@@ -506,6 +534,7 @@ func windowTwoRule() SlotRule {
 		rule.OpenChildHoldsAcceptance = false
 		rule.StartsNow = false
 		rule.RetroAfterClose = false
+		rule.ConflictDefersForRound = false
 	})
 }
 
@@ -516,7 +545,9 @@ func windowTwoRule() SlotRule {
 // where main leaves a conflict in accepting or retro to wait for merging and asks the merger there.
 // Its line stands by no priority (PriorityFirst), no open child stops a started parent's phase
 // (WaitStopsPhase) or holds an acceptance (OpenChildHoldsAcceptance), no P0 issue starts
-// outside the cap (StartsNow), and no close opens a retro after it (RetroAfterClose).
+// outside the cap (StartsNow), no close opens a retro after it (RetroAfterClose), and a conflict in
+// testing or reviewing is acted on there as in any phase before the review
+// (ConflictDefersForRound).
 func windowThreeRule() SlotRule {
 	return mainRuleWith("legion-v22.14.1", func(rule *SlotRule) {
 		rule.Commit = implementerMergesForwardCommit
@@ -526,6 +557,7 @@ func windowThreeRule() SlotRule {
 		rule.OpenChildHoldsAcceptance = false
 		rule.StartsNow = false
 		rule.RetroAfterClose = false
+		rule.ConflictDefersForRound = false
 	})
 }
 

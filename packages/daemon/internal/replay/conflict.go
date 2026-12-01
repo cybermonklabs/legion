@@ -1599,14 +1599,25 @@ func (d *driver) keepConflict(p *piece) error {
 //   - Under a rule whose conflicting head keeps its phase, the engine asks a role to merge the base
 //     forward (record.SlotRule.MergeForwardAsker): the issue keeps its phase, and the role asked
 //     runs a merge-forward segment (openMergeForward, assumption 23). Under main's path
-//     (record.ConflictMergeForward) that is the implementer in testing and reviewing and the merger
-//     in merging; under legion-v22.14.1's (record.ConflictImplementerMergesForward) it is the
-//     implementer in every phase, accepting and retro too, as at bafd3618.
+//     (record.ConflictMergeForward) that is the implementer in a phase before the review and the
+//     merger in merging; under legion-v22.14.1's (record.ConflictImplementerMergesForward) it is
+//     the implementer in every phase, testing, reviewing, accepting and retro too, as at bafd3618.
 //   - Under main's path, in accepting and retro, the engine records the head conflicting and asks
 //     nobody (record.SlotRule.ConflictWaitsForMerging): neither the architect's acceptance nor retro
 //     needs a head that merges, so the conflict waits for merging, where the issue's move asks the
 //     merger to merge the base forward (workflow's mergeForwardOnEntry). The issue keeps its phase
 //     and its work goes on (waitForMerging).
+//   - Under a rule that defers a conflict for the round (record.SlotRule.ConflictDefersForRound,
+//     main's and the candidates' since cybermonklabs/legion#6233), in testing and reviewing, the
+//     engine records the head conflicting and asks nobody either (classify.ConflictDefersForRound):
+//     the tester's and the reviewer's round goes on at that head. The daemon asks for the merge
+//     only after the reviewer's technical handoff at that head, once a read of GitHub's merge state
+//     finds a required check with no result there (classify.ConflictNeedsMergeUnder), or at the
+//     issue's move into merging. The replay reads no merge state of GitHub, so no such read comes:
+//     the conflict waits for merging as one in accepting or retro does, through the issue's moves
+//     between testing and reviewing too (waitForMerging, waitMoves), and is no refused move. Under
+//     the recorded rules, whose releases came before #6233, the conflict there is acted on by the
+//     rule's path as above.
 //
 // A conflict the replay so leaves to the merger, in merging or waiting for it, is counted
 // (Divergence.ConflictsToMerger). A conflict the daemon does not act on is counted as a refused
@@ -1680,15 +1691,17 @@ func (d *driver) conflictFor(p *piece, kept, cut bool, attribution ...string) (b
 		}
 		d.openMergeForward(p, kept, asked, cut, source)
 		return true, nil
-	case record.StandsIn(*issue, phase.Accepting, phase.Retro) && classify.ConflictRound(*after) && d.rule.ConflictWaitsForMerging():
+	case classify.ConflictRound(*after) && d.rule.ConflictWaitsForMerging() &&
+		(record.StandsIn(*issue, phase.Accepting, phase.Retro) || classify.ConflictDefersForRoundUnder(d.rule, *issue)):
 		d.used[3] = true
 		d.counters.ConflictsToMerger++
 		d.used[assumeConflictToMerger] = true
+		inRound := classify.ConflictDefersForRoundUnder(d.rule, *issue)
 		if cut {
-			d.waiting[p.issue] = waitingConflict{drew: p, round: d.mergeForwardRound(p, kept), kept: kept, source: source}
+			d.waiting[p.issue] = waitingConflict{drew: p, round: d.mergeForwardRound(p, kept), kept: kept, source: source, inRound: inRound}
 			return true, nil
 		}
-		return true, d.waitForMerging(p, kept, source)
+		return true, d.waitForMerging(p, kept, inRound, source)
 	}
 	trigger, to := workflow.TriggerConflict, p.phase
 	switch d.rule.Conflict {
@@ -1838,29 +1851,32 @@ func (d *driver) openMergeForward(p *piece, kept bool, role claim.Role, cut bool
 	d.openPiece(forward, d.clock.Instant(), false)
 }
 
-// waitingConflict is a conflict past the review the daemon leaves to wait for merging under main's
-// path (assumption 37): one made in accepting or retro, where the engine records the head
-// conflicting and asks nobody (classify.ConflictNeedsMerge, record.SlotRule.ConflictWaitsForMerging),
-// until the issue's move into merging asks its merger to merge the base forward (workflow's
-// mergeForwardOnEntry). drew is the piece whose stretch made it, and round the recorded
-// implementing round the merger's merge forward lasts as, drawn when the conflict came
-// (mergeForwardRound).
+// waitingConflict is a conflict the daemon leaves to wait for merging under main's path
+// (assumption 37): one made in accepting or retro, where the engine records the head conflicting
+// and asks nobody (classify.ConflictNeedsMerge, record.SlotRule.ConflictWaitsForMerging), or, under
+// a rule that defers a conflict for the round (record.SlotRule.ConflictDefersForRound), one made
+// in testing or reviewing (inRound), until the issue's move into merging asks its merger to merge
+// the base forward (workflow's mergeForwardOnEntry). drew is the piece whose stretch made it, and
+// round the recorded implementing round the merger's merge forward lasts as, drawn when the
+// conflict came (mergeForwardRound).
 type waitingConflict struct {
-	drew   *piece
-	round  *piece
-	kept   bool
-	source string
+	drew    *piece
+	round   *piece
+	kept    bool
+	source  string
+	inRound bool
 }
 
-// waitForMerging plays a conflict made at the end of p's stretch in accepting or retro, which the
-// daemon leaves to wait for merging (conflictFor): the issue keeps its phase, and its work goes on
-// as though the stretch had drawn no conflict, past the recorded loop where the record ended the
-// stretch in a conflict (stretchEnds), and otherwise by its recorded move (enterRecorded). The
-// conflict waits for the issue's move into merging (mergerMergesForward), unless a move back to a
-// phase before accepting ends the stretch first (waitMoves); the round of the merger's merge
-// forward is drawn now, when the conflict comes, as an immediate merge forward's is.
-func (d *driver) waitForMerging(p *piece, kept bool, source string) error {
-	d.waiting[p.issue] = waitingConflict{drew: p, round: d.mergeForwardRound(p, kept), kept: kept, source: source}
+// waitForMerging plays a conflict made at the end of p's stretch in accepting or retro, or in
+// testing or reviewing under a rule that defers it for the round (inRound), which the daemon leaves
+// to wait for merging (conflictFor): the issue keeps its phase, and its work goes on as though the
+// stretch had drawn no conflict, past the recorded loop where the record ended the stretch in a
+// conflict (stretchEnds), and otherwise by its recorded move (enterRecorded). The conflict waits
+// for the issue's move into merging (mergerMergesForward), unless a move back to an earlier phase
+// ends the stretch first (waitMoves); the round of the merger's merge forward is drawn now, when
+// the conflict comes, as an immediate merge forward's is.
+func (d *driver) waitForMerging(p *piece, kept, inRound bool, source string) error {
+	d.waiting[p.issue] = waitingConflict{drew: p, round: d.mergeForwardRound(p, kept), kept: kept, source: source, inRound: inRound}
 	if p.move().Source.Way == MoveDraw {
 		return d.stretchEnds(p)
 	}
@@ -1869,16 +1885,23 @@ func (d *driver) waitForMerging(p *piece, kept bool, source string) error {
 
 // waitMoves follows a conflict of key that waits for merging (waitingConflict) through the issue's
 // move into to: it waits on through accepting, retro, merging and a hold, and is over at the move
-// to done. A move into an earlier phase ends the stretch that made it before any merger was asked,
-// and the work goes on from a head of its own (headOfItsOwn), as after a conflict's move back: the
-// stretch that follows draws its own conflict.
+// to done. One the tester's or the reviewer's round deferred (waitingConflict.inRound) waits on
+// through testing and reviewing too, as the daemon that deferred it defers it again at the move
+// into either (workflow's mergeForwardOnEntry). A move into an earlier phase ends the stretch that
+// made it before any merger was asked, and the work goes on from a head of its own (headOfItsOwn),
+// as after a conflict's move back: the stretch that follows draws its own conflict.
 func (d *driver) waitMoves(key string, to phase.Phase) error {
-	if _, waits := d.waiting[key]; !waits {
+	waiting, waits := d.waiting[key]
+	if !waits {
 		return nil
 	}
 	switch to {
 	case phase.Accepting, phase.Retro, phase.Merging, phase.Held:
 		return nil
+	case phase.Testing, phase.Reviewing:
+		if waiting.inRound {
+			return nil
+		}
 	case phase.Done:
 		delete(d.waiting, key)
 		return nil

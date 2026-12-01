@@ -308,11 +308,13 @@ type Divergence struct {
 	// the replay's draws took away from the record and added to it (assumption 3).
 	SkippedLoops int `json:"skippedLoops"`
 	AddedLoops   int `json:"addedLoops"`
-	// ConflictsToMerger is how many conflicts past the review, drawn or kept, the daemon the replay
-	// runs left to the merger, where a daemon before cybermonklabs/legion#4979 moved the issue back
-	// to implementing or asked the implementer (assumption 37): one in merging whose merger was asked
+	// ConflictsToMerger is how many conflicts, drawn or kept, the daemon the replay runs left to
+	// the merger, where a daemon before cybermonklabs/legion#4979 moved the issue back to
+	// implementing or asked the implementer (assumption 37): one in merging whose merger was asked
 	// to merge the base forward, and one in accepting or retro, which waits for merging, where the
-	// merger is asked (driver.conflictFor).
+	// merger is asked; and, under a rule that defers a conflict for the round since
+	// cybermonklabs/legion#6233 (record.SlotRule.ConflictDefersForRound), one in testing or
+	// reviewing, which waits for merging the same way (driver.conflictFor).
 	ConflictsToMerger int `json:"conflictsToMerger"`
 	// HeldSignOffs is how many sign-offs the engine held behind a member beneath, each applied
 	// again at the member's leave.

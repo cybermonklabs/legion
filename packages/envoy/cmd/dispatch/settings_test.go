@@ -39,7 +39,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -496,6 +495,7 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 	}
 
 	cases := map[string]func(t *testing.T){
+		"DISPATCH_MERGE_WINDOW_REPOS": TestMergeWindowRepositoriesSetting,
 		"DATABASE_URL": func(t *testing.T) {
 			if boot := resolveWith(t, map[string]string{"DATABASE_URL": " postgres://from-the-table "}); boot.DatabaseURL != "postgres://from-the-table" {
 				t.Errorf("DatabaseURL = %q", boot.DatabaseURL)
@@ -1324,7 +1324,7 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			_, url := testnats.Start(t)
 			_, pemText := githubapptest.Key(t)
 			reconciler, err := ciReconciler(startDispatchStream(t, []string{url}, nil), &store.Store{},
-				&auth.AppConfig{ClientID: "Iv1.reviewer", PEM: pemText}, "", boot.ReviewerAppID, "", cireconcile.Interval, &registeredInstance{}, refs.Renames{}, nil)
+				&auth.AppConfig{ClientID: "Iv1.reviewer", PEM: pemText}, "", boot.ReviewerAppID, "", cireconcile.Interval, &registeredInstance{}, nil, newCIVerifyWatch())
 			if err != nil || reconciler == nil {
 				t.Fatalf("build the CI reconcile pass: %+v, %v", reconciler, err)
 			}
@@ -1350,7 +1350,7 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			_, url := testnats.Start(t)
 			_, pemText := githubapptest.Key(t)
 			reconciler, err := ciReconciler(startDispatchStream(t, []string{url}, nil), &store.Store{},
-				&auth.AppConfig{ClientID: "Iv1.verdict", PEM: pemText}, "", "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, refs.Renames{}, nil)
+				&auth.AppConfig{ClientID: "Iv1.verdict", PEM: pemText}, "", "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, nil, newCIVerifyWatch())
 			if err != nil || reconciler == nil {
 				t.Fatalf("build the CI reconcile pass: %+v, %v", reconciler, err)
 			}
@@ -1828,6 +1828,40 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 		"DISPATCH_WEB_DIST": func(t *testing.T) {
 			if dir, err := defaultWebDistDir(resolveWith(t, map[string]string{"DISPATCH_WEB_DIST": "/srv/dispatch/dist"}).WebDist); err != nil || dir != "/srv/dispatch/dist" {
 				t.Errorf("web dist = %q, %v", dir, err)
+			}
+		},
+		"DISPATCH_API_V1_END": func(t *testing.T) {
+			// The instant as time.RFC3339 reads it, its offset kept and whitespace at either end
+			// ignored; unset or empty, /api/v1 has no end.
+			want := time.Date(2027, time.January, 1, 9, 0, 0, 0, time.FixedZone("", 9*60*60))
+			boot := resolveWith(t, map[string]string{"DISPATCH_API_V1_END": " 2027-01-01T09:00:00+09:00 "})
+			if _, offset := boot.APIV1End.Zone(); !boot.APIV1End.Equal(want) || offset != 9*60*60 {
+				t.Errorf("APIV1End = %v (offset %ds), want %v", boot.APIV1End, offset, want)
+			}
+			for _, unset := range []string{"", " "} {
+				if boot := resolveWith(t, map[string]string{"DISPATCH_API_V1_END": unset}); !boot.APIV1End.IsZero() {
+					t.Errorf("DISPATCH_API_V1_END=%q: APIV1End = %v, want no end", unset, boot.APIV1End)
+				}
+			}
+			// A value time.RFC3339 does not read refuses the boot, a date alone and a time with no
+			// offset among them, rather than serve /api/v1 past an end the deployment set.
+			for _, invalid := range []string{"2027-01-01", "2027-01-01T00:00:00", "next year"} {
+				refusedWith(t, map[string]string{"DISPATCH_API_V1_END": invalid}, fmt.Sprintf("DISPATCH_API_V1_END=%q is not an RFC 3339 time", invalid))
+			}
+			// The router main serves holds the /api/v1 paths to it: with the end a day ahead an
+			// unknown path's 404 carries Sunset naming it, and with it a day back the path is 410.
+			unknownPathUnder := func(end time.Time) *httptest.ResponseRecorder {
+				boot := resolveWith(t, map[string]string{"DISPATCH_API_V1_END": end.Format(time.RFC3339)})
+				response := httptest.NewRecorder()
+				routerFor(t, boot, routes.AppContextOptions{}).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/no-such-route", nil))
+				return response
+			}
+			ahead := time.Now().Add(24 * time.Hour).Truncate(time.Second)
+			if response := unknownPathUnder(ahead); response.Code != http.StatusNotFound || response.Header().Get("Sunset") != ahead.UTC().Format(http.TimeFormat) {
+				t.Errorf("the end a day ahead: GET /api/v1/no-such-route answered %d with Sunset %q, want 404 with %q", response.Code, response.Header().Get("Sunset"), ahead.UTC().Format(http.TimeFormat))
+			}
+			if response := unknownPathUnder(time.Now().Add(-24 * time.Hour)); response.Code != http.StatusGone || errorCode(response) != "API_V1_ENDED" {
+				t.Errorf("the end a day back: GET /api/v1/no-such-route answered %d %s, want 410 API_V1_ENDED", response.Code, response.Body.String())
 			}
 		},
 		"DISPATCH_FILE_STORE_BUCKET": func(t *testing.T) {
@@ -2498,16 +2532,16 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				t.Error("unset: CreateStaged true")
 			}
 			refusedWith(t, map[string]string{"DISPATCH_TEST_CREATE_STAGED": "1"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_CREATE_STAGED")
-			// Its reader: a process started with it takes a plan that puts owner, which its
+			// Its reader: a process started with it takes a plan that puts merges, which its
 			// manifest stages for the next version, into a document that holds none. The same
 			// process started without it refuses that plan. A subprocess runs the shipped manifest
 			// alone, so this case writes the element that manifest stages now, and moves to the next
-			// staged element at each version that makes owner creatable; pmdoc's
+			// staged element at each version that makes merges creatable; pmdoc's
 			// TestATestProcessCreatesAStagedElementOnlyWhenTold holds the hook on a made-up element.
 			t.Run("process", func(t *testing.T) {
 				plan, err := json.Marshal(map[string]string{
 					"name":    "plan.md",
-					"content": ":::plan_task{#default owner=\"architect\"}\nShip it.\n:::\n",
+					"content": ":::plan_task{#default merges=\"true\"}\nShip it.\n:::\n",
 				})
 				if err != nil {
 					t.Fatal(err)

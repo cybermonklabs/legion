@@ -911,9 +911,10 @@ The issue keeps its phase and goes on with its work: past the loop that the reco
 When the issue moves into merging, the daemon asks the merger to merge the base forward, and the replay adds a merge-forward segment of the merger's before the issue's merging work, as long as the implementing round that it drew when the conflict came (assumption 23).
 A move back to a phase before accepting ends such a conflict before any merger is asked, and the work goes on from a head of its own, as after a conflict's move back.
 In merging, the daemon asks the merger to merge the base forward at once, and the merge-forward segment is the merger's.
-In testing and reviewing, the daemon asks the implementer.
+In testing and reviewing, the daemon has asked nobody since cybermonklabs/legion#6233: the tester's or the reviewer's round goes on at the conflicting head, and the daemon asks for the merge only after the reviewer's technical handoff at that head, once a read of GitHub's merge state finds a required check with no result there, or when the issue moves into merging.
+The replay reads no merge state of GitHub, so such a conflict waits for merging as one in accepting or retro does, also through the issue's moves between testing and reviewing, and a move back to implementing ends it.
 Under `legion-v20.42.5` and `legion-v19.57.3`, whose conflicting head moves back, the daemon moves the issue back to implementing from testing, reviewing, accepting, retro and merging, as the releases that ran those rules did.
-Under `legion-v22.14.1`, the daemon keeps the phase in every phase and asks the implementer to merge the base forward at once, as release 22.14.1 did, so the merge-forward segment is the implementer's, in accepting, retro and merging too.
+Under `legion-v22.14.1`, the daemon keeps the phase in every phase and asks the implementer to merge the base forward at once, as release 22.14.1 did, so the merge-forward segment is the implementer's, in testing, reviewing, accepting, retro and merging.
 `run` asks nothing outside: no Dispatch, no GitHub and no NATS.
 
 The daemon records what each holder of a gated tree's work took of its approved design, and its outbox tells a holder what changed when a person approves a later version.
@@ -1677,10 +1678,10 @@ The daemon runs `main`, and a replay runs the rule that you name through the sam
 
 | Rule | What it is | Commit |
 | --- | --- | --- |
-| `main` | The daemon's own rule, with no slot past the review, the slot given back on a link wait and a children wait, a started parent with an open child moved into `awaiting_children`, which keeps no slot (cybermonklabs/legion#4592), the line by priority first and returned issues first within one priority, a P0 issue started outside the cap under the P0 bound (cybermonklabs/legion#5488), the retro of a started run that had none opened after its close (cybermonklabs/legion#5630), and a conflicting head that keeps its phase. | `0d3786da` |
-| `legion-v20.42.5` | The rule of releases 20.25.1 and 20.42.5, with the slot choices of `main` but no open child that stops a started parent's phase or holds its acceptance, the line by no priority, no P0 issue started outside the cap, no retro opened after a close, and a conflicting head that moves back to implementing. | `958173da` |
-| `legion-v19.57.3` | The rule of release 19.57.3, with a slot kept in every phase until the merger's ready mark in merging, no slot given back on a wait, no open child that stops a started parent's phase or holds its acceptance, the line by no priority, no P0 issue started outside the cap, no retro opened after a close, and red checks that move back to implementing. | `9542c6fb` |
-| `legion-v22.14.1` | The rule of release 22.14.1, with the slot choices of `main` but no open child that stops a started parent's phase or holds its acceptance, the line by no priority, no P0 issue started outside the cap, no retro opened after a close, and a conflicting head that keeps its phase in every phase, accepting, retro and merging too, while the implementer merges the base forward at once (cybermonklabs/legion#4464 without #4979). | `bafd3618` |
+| `main` | The daemon's own rule, with no slot past the review, the slot given back on a link wait and a children wait, a started parent with an open child moved into `awaiting_children`, which keeps no slot (cybermonklabs/legion#4592), the line by priority first and returned issues first within one priority, a P0 issue started outside the cap under the P0 bound (cybermonklabs/legion#5488), the retro of a started run that had none opened after its close (cybermonklabs/legion#5630), a conflict in testing or reviewing that waits for the round (cybermonklabs/legion#6233), and a conflicting head that keeps its phase. | `0d3786da` |
+| `legion-v20.42.5` | The rule of releases 20.25.1 and 20.42.5, with the slot choices of `main` but no open child that stops a started parent's phase or holds its acceptance, the line by no priority, no P0 issue started outside the cap, no retro opened after a close, no conflict that waits for the round, and a conflicting head that moves back to implementing. | `958173da` |
+| `legion-v19.57.3` | The rule of release 19.57.3, with a slot kept in every phase until the merger's ready mark in merging, no slot given back on a wait, no open child that stops a started parent's phase or holds its acceptance, the line by no priority, no P0 issue started outside the cap, no retro opened after a close, no conflict that waits for the round, and red checks that move back to implementing. | `9542c6fb` |
+| `legion-v22.14.1` | The rule of release 22.14.1, with the slot choices of `main` but no open child that stops a started parent's phase or holds its acceptance, the line by no priority, no P0 issue started outside the cap, no retro opened after a close, no conflict that waits for the round, and a conflicting head that keeps its phase in every phase, testing, reviewing, accepting, retro and merging too, while the implementer merges the base forward at once (cybermonklabs/legion#4464 without #4979). | `bafd3618` |
 | `keep-past-review` | `main` with the slot kept in accepting, retro and merging, so that a send-back past the review finds its issue with its slot; a parent with an open child still moves into `awaiting_children`, from accepting too, and gives its slot back, as under `main`. | `0d3786da` |
 | `blockers-first` | `main` with each issue that a started issue waits on placed first among the issues that have not started. | `0d3786da` |
 | `returned-by-rank` | `main` with a returned issue placed in the line by its board rank, not by the time at which it gave its slot back. | `0d3786da` |
@@ -1716,6 +1717,7 @@ main (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
   the slot goes back at the ready mark: false
   a P0 starts outside the cap: true
   a close opens the retro of a started run that had none: true
+  a conflict in testing or reviewing waits for the round: true
   an idle wait on children or a person gives the slot back after: 0s
 
 legion-v20.42.5 (commit 958173da0ea4cd03290a1964edf9eb92e6685200)
@@ -1732,6 +1734,7 @@ legion-v20.42.5 (commit 958173da0ea4cd03290a1964edf9eb92e6685200)
   the slot goes back at the ready mark: false
   a P0 starts outside the cap: false
   a close opens the retro of a started run that had none: false
+  a conflict in testing or reviewing waits for the round: false
   an idle wait on children or a person gives the slot back after: 0s
 
 legion-v19.57.3 (commit 9542c6fbbecd184ccee73523ab3defa39d6cf23a)
@@ -1748,6 +1751,7 @@ legion-v19.57.3 (commit 9542c6fbbecd184ccee73523ab3defa39d6cf23a)
   the slot goes back at the ready mark: true
   a P0 starts outside the cap: false
   a close opens the retro of a started run that had none: false
+  a conflict in testing or reviewing waits for the round: false
   an idle wait on children or a person gives the slot back after: 0s
 
 legion-v22.14.1 (commit bafd3618eb58722419c77f34174c1b77525c891b)
@@ -1764,6 +1768,7 @@ legion-v22.14.1 (commit bafd3618eb58722419c77f34174c1b77525c891b)
   the slot goes back at the ready mark: false
   a P0 starts outside the cap: false
   a close opens the retro of a started run that had none: false
+  a conflict in testing or reviewing waits for the round: false
   an idle wait on children or a person gives the slot back after: 0s
 
 keep-past-review (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
@@ -1780,6 +1785,7 @@ keep-past-review (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
   the slot goes back at the ready mark: false
   a P0 starts outside the cap: true
   a close opens the retro of a started run that had none: true
+  a conflict in testing or reviewing waits for the round: true
   an idle wait on children or a person gives the slot back after: 0s
 
 blockers-first (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
@@ -1796,6 +1802,7 @@ blockers-first (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
   the slot goes back at the ready mark: false
   a P0 starts outside the cap: true
   a close opens the retro of a started run that had none: true
+  a conflict in testing or reviewing waits for the round: true
   an idle wait on children or a person gives the slot back after: 0s
 
 returned-by-rank (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
@@ -1812,6 +1819,7 @@ returned-by-rank (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
   the slot goes back at the ready mark: false
   a P0 starts outside the cap: true
   a close opens the retro of a started run that had none: true
+  a conflict in testing or reviewing waits for the round: true
   an idle wait on children or a person gives the slot back after: 0s
 
 cover (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
@@ -1828,6 +1836,7 @@ cover (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
   the slot goes back at the ready mark: false
   a P0 starts outside the cap: true
   a close opens the retro of a started run that had none: true
+  a conflict in testing or reviewing waits for the round: true
   an idle wait on children or a person gives the slot back after: 0s
 
 wait-grace (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
@@ -1844,6 +1853,7 @@ wait-grace (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
   the slot goes back at the ready mark: false
   a P0 starts outside the cap: true
   a close opens the retro of a started run that had none: true
+  a conflict in testing or reviewing waits for the round: true
   an idle wait on children or a person gives the slot back after: 0s
 
 wait-grace-1h (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
@@ -1860,6 +1870,7 @@ wait-grace-1h (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
   the slot goes back at the ready mark: false
   a P0 starts outside the cap: true
   a close opens the retro of a started run that had none: true
+  a conflict in testing or reviewing waits for the round: true
   an idle wait on children or a person gives the slot back after: 0s
 
 returned-by-first-slot (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
@@ -1876,6 +1887,7 @@ returned-by-first-slot (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
   the slot goes back at the ready mark: false
   a P0 starts outside the cap: true
   a close opens the retro of a started run that had none: true
+  a conflict in testing or reviewing waits for the round: true
   an idle wait on children or a person gives the slot back after: 0s
 
 rework-first (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
@@ -1892,6 +1904,7 @@ rework-first (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
   the slot goes back at the ready mark: false
   a P0 starts outside the cap: true
   a close opens the retro of a started run that had none: true
+  a conflict in testing or reviewing waits for the round: true
   an idle wait on children or a person gives the slot back after: 0s
 
 rework-first-keep (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
@@ -1908,6 +1921,7 @@ rework-first-keep (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
   the slot goes back at the ready mark: false
   a P0 starts outside the cap: true
   a close opens the retro of a started run that had none: true
+  a conflict in testing or reviewing waits for the round: true
   an idle wait on children or a person gives the slot back after: 0s
 
 arrival-order (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
@@ -1924,6 +1938,7 @@ arrival-order (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
   the slot goes back at the ready mark: false
   a P0 starts outside the cap: true
   a close opens the retro of a started run that had none: true
+  a conflict in testing or reviewing waits for the round: true
   an idle wait on children or a person gives the slot back after: 0s
 
 before-p0 (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
@@ -1940,6 +1955,7 @@ before-p0 (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
   the slot goes back at the ready mark: false
   a P0 starts outside the cap: false
   a close opens the retro of a started run that had none: true
+  a conflict in testing or reviewing waits for the round: true
   an idle wait on children or a person gives the slot back after: 0s
 
 idle-return-1h (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
@@ -1956,6 +1972,7 @@ idle-return-1h (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
   the slot goes back at the ready mark: false
   a P0 starts outside the cap: true
   a close opens the retro of a started run that had none: true
+  a conflict in testing or reviewing waits for the round: true
   an idle wait on children or a person gives the slot back after: 1h0m0s
 
 signals (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
@@ -1972,6 +1989,7 @@ signals (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
   the slot goes back at the ready mark: false
   a P0 starts outside the cap: true
   a close opens the retro of a started run that had none: true
+  a conflict in testing or reviewing waits for the round: true
   an idle wait on children or a person gives the slot back after: 0s
   admits below P0 by signals: ceiling
 
@@ -1989,6 +2007,7 @@ signals-backoff (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
   the slot goes back at the ready mark: false
   a P0 starts outside the cap: true
   a close opens the retro of a started run that had none: true
+  a conflict in testing or reviewing waits for the round: true
   an idle wait on children or a person gives the slot back after: 0s
   admits below P0 by signals: backoff
 ```
@@ -2027,8 +2046,8 @@ Each line of a rule gives one choice:
   `cover` lets an issue that a waiter waits on start on that waiter's slot, whatever the cap says, one cover for each holder.
 
 - `a conflicting head`: `merge_forward` keeps the phase and asks the implementer, or in merging the merger, to merge the base forward.
-  Under `merge_forward`, a conflict in accepting or retro keeps its phase and waits for merging, where the merger merges the base forward (assumption 37).
-  `moves_back_conflict` moves the issue back to implementing by the trigger `conflict`, and `moves_back_checks_red` by the trigger `checks_red`, from testing, reviewing, accepting, retro and merging.
+  Under `merge_forward`, a conflict in accepting or retro keeps its phase and waits for merging, where the merger merges the base forward (assumption 37), and so does one in testing or reviewing under a rule whose conflict waits for the round.
+  `moves_back_conflict` moves the issue back to implementing by the trigger `conflict`, and `moves_back_checks_red` by the trigger `checks_red`, from accepting, retro and merging, and from testing and reviewing under a rule whose conflict does not wait for the round.
   `implementer_merges_forward` keeps the phase in every phase and asks the implementer to merge the base forward at once, in accepting, retro and merging too.
 
 - `the slot goes back at the ready mark`: whether an issue in merging gives its slot back at the merger's ready mark, under a rule that keeps a slot in merging.
@@ -2041,6 +2060,11 @@ Each line of a rule gives one choice:
   The replay finishes that start without acting, since the issue is out of the workflow, and ends the retro at its bound, as the daemon does where nobody reports it.
   `main` opens one, and so does every rule built on it, `before-p0` among them; the rules of the recorded windows do not, because their releases closed every claim of an issue at its close and at its tree's linger, so a replay under one of them closes those claims where its record did.
   A replay opens such a retro only for a run that it saw start, and the retro moves no slot and no phase, so it changes nothing that the scorecard measures.
+
+- `a conflict in testing or reviewing waits for the round`: whether a confirmed conflict in testing or reviewing leaves the tester's or the reviewer's round to go on at the conflicting head (cybermonklabs/legion#6233).
+  Where it does, the daemon asks nobody to merge the base forward there, save after the reviewer's technical handoff at that head, and a move into either phase withdraws the implementer's open ask; only an open ask excuses a move from the pair counts, the hooks and `review_round_cap`.
+  The replay reads no merge state of GitHub, so such a conflict waits for merging as one in accepting or retro does (assumption 37), and no move is refused for it.
+  `main` defers it, and so does every rule built on it, `before-p0` among them; the rules of the recorded windows do not, because their releases came before that change: they move the issue back or ask the implementer in testing and reviewing by their conflict path, keep an ask of the implementer into either phase, and excuse a move at a head that the record holds conflicting, so a replay under one of them acts on such a conflict where its record did.
 
 - `an idle wait on children or a person gives the slot back after`: how long a holder that waits on its children or on a person goes with no turn of any of its roles before it gives its slot back.
   `0s` gives no slot back for that.
@@ -3261,7 +3285,8 @@ A merge forward shorter than a conflict's implementing round makes the conflict 
 
 **Evidence in a recorded window.** _The recorded conflict loops._
 A window of a release whose conflicting head moves back holds each conflict loop: the move back by `conflict`, and the implementing round after it.
-Under `main`, a drawn conflict keeps its phase, and the replay adds a merge-forward segment, with the worker that the daemon asks in a turn: the implementer in testing and reviewing, and the merger in merging.
+Under `main`, a drawn conflict keeps its phase, and the replay adds a merge-forward segment, with the worker that the daemon asks in a turn: the implementer in a phase before the review, and the merger in merging.
+Under `main`, a conflict in testing or reviewing asks nobody (assumption 37), as one in accepting or retro does.
 Under `main`, a conflict in accepting or retro waits for merging, and its merge-forward segment, the merger's, runs when the issue moves into merging, with a length that the replay draws when the conflict comes (assumption 37).
 Under `legion-v22.14.1`, the segment is the implementer's in every phase, and it runs at once.
 The replay draws the length of that segment from the implementing rounds of the recorded conflict loops that left the same phase, among the loops whose work the record shows ending.
@@ -3514,7 +3539,7 @@ A supervision fault that the record holds shows as the claim failure, retry or h
 A fault that a rule would bring on more or less often is not drawn, which favours a rule that runs more issues at once.
 
 **Evidence in a recorded window.** _The supervision facts that the replay leaves out._
-The replay leaves out the facts of a claim's readiness, of its task's confirmation, of a lost session and of a fault of the session store.
+The replay leaves out the facts of a claim's readiness, of its task's confirmation, of a lost session, of a fault of the session store and of a claim write that the store refused.
 It also leaves out a silent worker, a stalled background job, an entry sweep, a memory kill in an issue's pod or in the controller's, a full volume, a listener's wake and a pod's backstop.
 It enters each recorded `supervise: claim failed` line at its offset in the segment of its issue.
 The trace also keeps the logged cause and time of each process death or refused start it can read.
@@ -3569,14 +3594,14 @@ If a completion would fail on a head that moved under another rule, the replay m
 From the daemon's log, count the completions that it refused for a moved head, against the merges into the base while the worker ran.
 A count that grows with the merges shows the refusals that a rule with longer work would meet.
 
-### Assumption 33: The repairs a boot or a read of the repository mapping makes, a merger the cutover left released, a design gate's request found again, a repository's mapping changed, change nothing of a window
+### Assumption 33: The repairs a boot or a read of the repository mapping makes, a merger the cutover left released, an owner's acceptance an earlier release left with no owner at work, a design gate's request found again, a repository's mapping changed, change nothing of a window
 
 The tool's own.
 Sound for a window recorded under one release and one repository mapping.
 A repair that the record made shows as its own move or start, which the replay enters as recorded.
 
 **Evidence in a recorded window.** _The repair facts that the replay leaves out._
-The replay leaves out the cutover's repair of a released merger, and a design gate's request found again.
+The replay leaves out the cutover's repair of a released merger, the boot's repair of an owner's acceptance that an earlier release left with no owner at work, and a design gate's request found again.
 The parts of `window.json` give the release that ran each part of the window.
 
 **If it is wrong.**
@@ -3738,6 +3763,9 @@ A rule that names another path answers by that path, as the release that ran the
 `legion-v22.14.1` keeps the phase and asks the implementer to merge the base forward at once, as release 22.14.1 did before cybermonklabs/legion#4979.
 So a replay of a window under the rule that recorded it plays each conflict past the review that it draws or keeps as the record does, and this assumption does not move it.
 Under `main` or a candidate built on it, a conflict in accepting or retro keeps its phase and runs no loop.
+Since cybermonklabs/legion#6233 the daemon also records a conflict in testing or reviewing and asks nobody: the tester's or the reviewer's round goes on at the head, and the merger merges the base forward when the issue moves into merging.
+It asks earlier only after the reviewer's technical handoff at that head, on a read of GitHub's merge state, which a replay never makes, so under `main` and each candidate such a conflict waits for merging as one in accepting or retro does.
+The recorded rules, whose releases came before that change, act on such a conflict by their path, as anywhere before the review.
 The work that the issue goes on with after the loop then opens at once, earlier than the record shows it.
 A version or a registration of the root's design that its architect made in that work keeps its recorded time and does not move with the work.
 Such an act opens or closes the tree's design gate, which holds the first start of every member of the tree and the start of its merger.
@@ -3899,7 +3927,7 @@ Across the days of several windows, compare how many issues of the highest prior
 
 Wrong where the base branch's rules let a conflicting head wait.
 The daemon reads the rules of the base branch with each conflicting read, and it asks no merge forward while every required check is green and no rule asks the branch to be current.
-A replay gives the engine no such rules, so under `main` it asks a merge forward of each drawn conflict before merging at once.
+A replay gives the engine no such rules, so under `main` it asks a merge forward of each drawn conflict before the review at once, outside testing and reviewing, where the daemon asks none whatever the rules (assumption 37).
 So `main` and the rules built on it are charged a merge forward that the daemon asks later or not at all, which disfavours them.
 
 **Evidence in a recorded window.** _The conflicts that need no merge yet._
@@ -3920,7 +3948,7 @@ If the base branch's rules let a conflicting head wait, the replay moves the mea
 - Slots: Up for the slot-hours in a turn, because the implementer is in a turn for each merge forward.
 
 **The reading that would test it.** _The two lines side by side._
-In a window of a release that reads the base branch's rules, count the lines `workflow: a confirmed conflict needs no merge yet` in testing and reviewing against the lines `workflow: merge forward asked`.
+In a window of a release that reads the base branch's rules, count the lines `workflow: a confirmed conflict needs no merge yet` before the review, outside testing and reviewing, against the lines `workflow: merge forward asked`.
 
 ### Assumption 43: An answer at its recorded offset from its question can come at an hour at which the record shows no answers
 

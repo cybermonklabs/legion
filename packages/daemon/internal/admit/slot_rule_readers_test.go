@@ -226,10 +226,16 @@ func statusIn(stands phase.Phase) string {
 //     retro or merging moves the issue back or asks the implementer at once. Rows: the four rows of
 //     the conflict path past the review below, one for each path, each a confirmed conflict in each
 //     of the three phases (pastReviewConflictOutcome).
-//   - workflow's mergeForwardLanded (merge_forward.go) reads the issue's own walk: a merge forward
-//     that lands under an issue whose reviewer step already ran asks the reviewer to read it,
-//     because the issue stands on a review of the older head. The task's line decides it, and no
-//     rule does. No row.
+//   - classify.ConflictNeedsMergeUnder, through classify.ConflictDefersForRoundUnder, reads whether
+//     the rule defers a confirmed conflict in testing and reviewing for the round
+//     (record.SlotRule.ConflictDefersForRound, cybermonklabs/legion#6233): under the daemon's own
+//     the round goes on at the head, and under a recorded rule the conflict is decided there by the
+//     base's rules and acted on by the rule's path. A row, in testing (roundConflictOutcome), and
+//     the two rows of the conflict path in testing, whose move back needs the choice off too.
+//     Workflow's mergeForwardOnEntry and withdrawUnowed read the same choice at a move into either
+//     phase, and its excusedByConflict at a move's counts, through the same seam; no rows of their
+//     own, as workflow's TestARecordedRuleKeepsTheImplementersAskIntoTheRound and
+//     TestARecordedRuleExcusesAMoveAtAConflictingHead hold them.
 //   - workflow's startHeldRetro and beneathRetro (retro_hold.go) read the workflow: whether the
 //     parent is still in the workflow (record.InWorkflow) and whether its task's last step is the
 //     owner's acceptance. The hold before the retro stands in place of a phase that keeps no slot
@@ -811,22 +817,31 @@ func slotRuleReaders() []slotRuleReader {
 				"opens under a full cap and the line moves, and one whose phase keeps a slot is held by the cap and the line is stopped",
 		},
 		slotRuleReader{
+			// In testing a rule's conflict path is read only where the rule defers no conflict for
+			// the round, as each recorded rule that moves a conflicting head back does
+			// (record.SlotRule.ConflictDefersForRound), so each of these two rows changes both.
 			reader:  "the conflict path: move back by conflict",
-			changes: []string{"Conflict"},
-			rule:    ruleWith("main with a conflict that moves back", func(rule *record.SlotRule) { rule.Conflict = record.ConflictMovesBack }),
+			changes: []string{"Conflict", "ConflictDefersForRound"},
+			rule: ruleWith("main with a conflict that moves back", func(rule *record.SlotRule) {
+				rule.Conflict, rule.ConflictDefersForRound = record.ConflictMovesBack, false
+			}),
 			outcome: conflictOutcome,
 			main:    "ACME-150 stands in testing; no phase move was logged",
 			changed: "ACME-150 stands in implementing; the phase moved by conflict",
-			why:     "a confirmed conflict keeps the phase and merges the base forward, or moves the issue back to implementing by the rule's trigger",
+			why: "a confirmed conflict in testing keeps the phase under main, which defers it for the round, or, under a rule that " +
+				"defers none, moves the issue back to implementing by the rule's trigger",
 		},
 		slotRuleReader{
 			reader:  "the conflict path: move back by checks_red",
-			changes: []string{"Conflict"},
-			rule:    ruleWith("main with a conflict that moves back by red checks", func(rule *record.SlotRule) { rule.Conflict = record.ConflictChecksRed }),
+			changes: []string{"Conflict", "ConflictDefersForRound"},
+			rule: ruleWith("main with a conflict that moves back by red checks", func(rule *record.SlotRule) {
+				rule.Conflict, rule.ConflictDefersForRound = record.ConflictChecksRed, false
+			}),
 			outcome: conflictOutcome,
 			main:    "ACME-150 stands in testing; no phase move was logged",
 			changed: "ACME-150 stands in implementing; the phase moved by checks_red",
-			why:     "a confirmed conflict keeps the phase and merges the base forward, or moves the issue back to implementing by the rule's trigger",
+			why: "a confirmed conflict in testing keeps the phase under main, which defers it for the round, or, under a rule that " +
+				"defers none, moves the issue back to implementing by the rule's trigger",
 		},
 		slotRuleReader{
 			// The row under main of the conflict path past the review. A rule that names no conflict
@@ -1266,6 +1281,19 @@ func slotRuleReaders() []slotRuleReader {
 			why: "under main the close of a run that started and had no retro opens that retro after the close, as the daemon does " +
 				"since cybermonklabs/legion#5630; under a rule of a release before it, as each recorded rule is, the close opens none",
 		},
+		slotRuleReader{
+			// A root in testing whose head a second read confirms conflicting with a base that
+			// requires a check the head has not passed.
+			reader:  "classify.ConflictNeedsMergeUnder in testing: the tester's round goes on at a conflicting head",
+			changes: []string{"ConflictDefersForRound"},
+			rule:    ruleWith("main with no conflict deferred for the round", func(rule *record.SlotRule) { rule.ConflictDefersForRound = false }),
+			outcome: roundConflictOutcome,
+			main:    "ACME-150's conflict in testing waits for the round: it stands in testing and nobody is asked to merge forward",
+			changed: "ACME-150's conflict in testing is acted on at once",
+			why: "under main a confirmed conflict in testing leaves the tester's round to go on at its head, as the daemon does since " +
+				"cybermonklabs/legion#6233; under a rule of a release before it, as each recorded rule is, the conflict needs the merge " +
+				"there and the rule's own conflict path acts on it at once: the implementer is asked, or the issue moves back",
+		},
 	)
 	return append(rows, signalRuleReaders()...)
 }
@@ -1285,12 +1313,11 @@ func retroAfterCloseWord(t *testing.T, pool *pgxpool.Pool, key string) string {
 	return fmt.Sprintf("the close of %s opens %d retro after it, with %d retro_bound row", key, opened, bounds)
 }
 
-// conflictOutcome is the outcome of the two rows of the conflict path in testing: a root in testing
-// holding its slot, whose open pull request's head GitHub reads conflicting twice a minute apart
-// against a base that requires a check the head has not passed, so the conflict is confirmed and
-// needs the merge (workflow's mergeability, classify.ConflictNeedsMergeUnder). The engine's own log
-// says which move it made ("workflow: phase changed").
-func conflictOutcome(t *testing.T, rule record.SlotRule) string {
+// conflictInTesting seeds a root in testing holding its slot, whose open pull request's head GitHub
+// reads conflicting twice a minute apart against a base that requires a check the head has not
+// passed, so the conflict is confirmed (workflow's mergeability, classify.ConflictNeedsMergeUnder),
+// under rule. It answers the pool and the engine's own log.
+func conflictInTesting(t *testing.T, rule record.SlotRule) (*pgxpool.Pool, *bytes.Buffer) {
 	t.Helper()
 	pool := migratedPool(t)
 	const key = "ACME-150"
@@ -1309,7 +1336,38 @@ func conflictOutcome(t *testing.T, rule record.SlotRule) string {
 			Number: 150, Base: "main", HeadSHA: "head", Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
 			ReadAt: fixedNow.Add(after), Rules: &record.BaseRules{Required: []string{"ci"}}})
 	}
-	return phaseWord(t, pool, key) + "; " + movesWord(phaseMoves(t, &logged))
+	return pool, &logged
+}
+
+// conflictOutcome is the outcome of the two rows of the conflict path in testing: the confirmed
+// conflict of conflictInTesting, which needs the merge under a rule that defers no conflict for
+// the round. The engine's own log says which move it made ("workflow: phase changed").
+func conflictOutcome(t *testing.T, rule record.SlotRule) string {
+	t.Helper()
+	pool, logged := conflictInTesting(t, rule)
+	return phaseWord(t, pool, "ACME-150") + "; " + movesWord(phaseMoves(t, logged))
+}
+
+// roundConflictOutcome is the outcome of the row of the deferral for the round: whether the
+// confirmed conflict of conflictInTesting waits for the round, the issue still in testing and
+// nobody asked to merge the base forward (record.MergeForward), or is acted on at once, by the
+// rule's own conflict path: the issue moved back, or a role asked. The words name no path, so the
+// row holds under each kept rule that defers no conflict for the round, whichever path it runs.
+func roundConflictOutcome(t *testing.T, rule record.SlotRule) string {
+	t.Helper()
+	pool, _ := conflictInTesting(t, rule)
+	asked := false
+	inTx(t, pool, func(tx pgx.Tx) {
+		pr, err := record.NewStore().PullRequest(context.Background(), tx, "ACME-150")
+		if err != nil || pr == nil {
+			t.Fatalf("read the pull request of ACME-150: %+v, %v", pr, err)
+		}
+		asked = pr.MergeForward != nil
+	})
+	if issue(t, pool, "ACME-150").Phase == phase.Testing && !asked {
+		return "ACME-150's conflict in testing waits for the round: it stands in testing and nobody is asked to merge forward"
+	}
+	return "ACME-150's conflict in testing is acted on at once"
 }
 
 // pastReviewIssues is the issues of the rows of the conflict path past the review, one in each

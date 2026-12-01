@@ -135,6 +135,28 @@ func TestTheRecordedRulesRunNoRetroAfterAClose(t *testing.T) {
 	}
 }
 
+// The daemon leaves the tester's and the reviewer's round to go on at a head a confirmed conflict
+// holds, withdraws the implementer's ask on a move into either phase, and excuses a move from the
+// pair's count, its hooks and review_round_cap only for an open ask of a merge forward, since
+// cybermonklabs/legion#6233 brought it: the rule it is built with (MainRule), the zero rule that
+// names none, and every rule the repository keeps that is the daemon's own with another choice
+// changed, before-p0 among them, do. The rules the recorded windows' daemons ran, whose releases
+// came before #6233 and acted on a conflict in testing and reviewing by their conflict path, do
+// not (ConflictDefersForRound off), and workflow's TestARecordedRuleActsOnAConflictInTheRound
+// holds a conflict under them to that.
+func TestTheRecordedRulesDeferNoConflictForTheRound(t *testing.T) {
+	t.Parallel()
+	if !MainRule.ConflictDefersForRound || !(SlotRule{}).OrMain().ConflictDefersForRound {
+		t.Errorf("the daemon's own rule defers no conflict for the round, and it defers one since cybermonklabs/legion#6233")
+	}
+	off := map[string]bool{"legion-v19.57.3": true, "legion-v20.42.5": true, "legion-v22.14.1": true}
+	for _, rule := range SlotRules() {
+		if rule.ConflictDefersForRound == off[rule.Name] {
+			t.Errorf("the rule %q defers a conflict for the round: %t, want %t", rule.Name, rule.ConflictDefersForRound, !off[rule.Name])
+		}
+	}
+}
+
 // mainOfTheClone is the name the repository's clone gives the main branch, origin/main where it
 // holds it and main otherwise, and skips t where the clone holds no history to read: git is not
 // there, the directory is in no git clone, the clone is shallow, or it holds no main.

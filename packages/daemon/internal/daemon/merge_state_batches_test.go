@@ -285,12 +285,11 @@ func pushOntoMain(t *testing.T, pool *store.Pool, w *workflowRuntime, after stri
 }
 
 // A push to a base owes a read of the merge state of every open pull request on it whose issue
-// stands past implementing (classify.MergeStateReadOwed), and the daemon reads them in GraphQL
+// is still in the workflow. The daemon reads them in GraphQL
 // queries that ask for those pull requests alone, by number, baseReadChunk to a query (two here):
 // no listing of the base's open pull requests, which on a busy repository GitHub cannot answer
 // within its 10 s, and no GET /pulls/{number} of each. Each owed pull request's answer is applied
-// as that GET's would be - the record holds GitHub's state - and a pull request the push owes no
-// read, one in implementing, is never asked for.
+// as that GET's would be. A backlog issue's pull request on the same base is not read.
 func TestABasePushReadsItsOwedPullRequestsByNumberInChunks(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -298,7 +297,8 @@ func TestABasePushReadsItsOwedPullRequestsByNumberInChunks(t *testing.T) {
 	seedOnMain(t, pool, "CAPTURE-2", 87, phase.Testing, "testing", "V")
 	seedOnMain(t, pool, "CAPTURE-3", 88, phase.Testing, "testing", "W")
 	seedOnMain(t, pool, "CAPTURE-4", 89, phase.Implementing, "in_progress", "X")
-	states := map[int]string{86: "BLOCKED", 87: "BEHIND", 88: "UNSTABLE", 89: "DIRTY"}
+	seedOnMain(t, pool, "CAPTURE-5", 90, phase.Implementing, "backlog", "Y")
+	states := map[int]string{86: "BLOCKED", 87: "BEHIND", 88: "UNSTABLE", 89: "BEHIND", 90: "DIRTY"}
 	rig := newBatchRig(t, pool, func(_ int32, asked []int, _ http.Header) (int, string) {
 		var nodes []map[string]any
 		for _, number := range asked {
@@ -309,7 +309,8 @@ func TestABasePushReadsItsOwedPullRequestsByNumberInChunks(t *testing.T) {
 	rig.w.baseChunk = 2
 
 	pushOntoMain(t, pool, rig.w, "main-2")
-	want := map[string]record.MergeState{"CAPTURE-1": record.MergeStateBlocked, "CAPTURE-2": record.MergeStateBehind, "CAPTURE-3": record.MergeStateUnstable}
+	want := map[string]record.MergeState{"CAPTURE-1": record.MergeStateBlocked, "CAPTURE-2": record.MergeStateBehind,
+		"CAPTURE-3": record.MergeStateUnstable, "CAPTURE-4": record.MergeStateBehind}
 	testwait.Eventually(t, "the owed pull requests to hold GitHub's answers and the batch to end", func() bool {
 		for issue, state := range want {
 			if recordedPull(t, pool, issue).MergeState != state {
@@ -318,18 +319,17 @@ func TestABasePushReadsItsOwedPullRequestsByNumberInChunks(t *testing.T) {
 		}
 		return rig.ended()
 	})
-	if asked := rig.askedOf(); len(asked) != 2 || !slices.Equal(asked[0], []int{86, 87}) || !slices.Equal(asked[1], []int{88}) {
-		t.Fatalf("the push asked GitHub for %v, want two queries, [86 87] and [88]: the owed pull requests by number, two to a query", asked)
+	if asked := rig.askedOf(); len(asked) != 2 || !slices.Equal(asked[0], []int{86, 87}) || !slices.Equal(asked[1], []int{88, 89}) {
+		t.Fatalf("the push asked GitHub for %v, want two queries, [86 87] and [88 89]", asked)
+	}
+	if pr := recordedPull(t, pool, "CAPTURE-5"); pr.MergeState != record.MergeStateClean || pr.Mergeability != record.MergeabilityMergeable || pr.ConflictRead != nil {
+		t.Fatalf("the backlog pull request holds %s/%s and conflict read %+v, want no new read", pr.Mergeability, pr.MergeState, pr.ConflictRead)
 	}
 	if got := rig.rest.Load(); got != 0 {
 		t.Fatalf("the push made %d REST reads, want none", got)
 	}
-	if pr := recordedPull(t, pool, "CAPTURE-4"); pr.MergeState != record.MergeStateClean || pr.Mergeability != record.MergeabilityMergeable || pr.ConflictRead != nil {
-		t.Fatalf("the pull request of the issue in implementing holds %s/%s, first read %+v; want it left as it was: the push owes it no read",
-			pr.Mergeability, pr.MergeState, pr.ConflictRead)
-	}
 	read := loggedMessages(t, rig.logs.String(), "github: read the merge state of pull requests on a base by number")
-	if len(read) != 2 || read[0]["asked"] != float64(2) || read[1]["asked"] != float64(1) || read[0]["base"] != "main" {
+	if len(read) != 2 || read[0]["asked"] != float64(2) || read[1]["asked"] != float64(2) || read[0]["base"] != "main" {
 		t.Fatalf("the batch logged %v, want one line for each of its two queries on main", read)
 	}
 }

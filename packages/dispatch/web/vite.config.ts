@@ -1,4 +1,5 @@
 import { createRequire } from "node:module";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
@@ -10,6 +11,7 @@ import {
   viteBundleInputs,
   viteRuntimeGeneratedCode,
 } from "../../../scripts/third-party-notices";
+import { precompressAssets } from "./src/precompressed-assets";
 
 /**
  * `decode-named-character-reference`'s DOM-free implementation, which micromark decodes every
@@ -95,9 +97,27 @@ function thirdPartyNoticesFile(): { page: Plugin; worker: () => Plugin } {
 
 const notices = thirdPartyNoticesFile();
 
+/**
+ * Writes a brotli and a gzip copy beside each JavaScript, CSS and SVG file of the build worth
+ * compressing (src/precompressed-assets.ts), which Dispatch sends to a browser that takes that
+ * encoding. It is in the page's plugin list alone: the page's build writes each worker bundle into
+ * the same assets directory as files of its own bundle, so one pass once it has written them
+ * covers every file.
+ */
+const precompressedAssets: Plugin = {
+  name: "precompressed-assets",
+  apply: "build",
+  async writeBundle(options) {
+    if (options.dir === undefined) {
+      throw new Error("precompressed-assets: the build names no output directory");
+    }
+    await precompressAssets(join(options.dir, "assets"));
+  },
+};
+
 export default defineConfig({
   root: "web",
-  plugins: [react(), tailwindcss(), notices.page],
+  plugins: [react(), tailwindcss(), notices.page, precompressedAssets],
   // The Mermaid worker (features/refs/mermaid-render.worker.ts) is created with
   // `{ type: "module" }`, so it is bundled as an ES module.
   worker: { format: "es", plugins: () => [notices.worker()] },

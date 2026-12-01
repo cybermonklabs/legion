@@ -41,6 +41,7 @@ import {
   secondaryButtonCompact,
   textMutedOnSurface,
 } from "../../theme/classes";
+import { isRawColorUtility } from "../../theme/raw-color-pattern";
 import { ComponentPicker } from "../architecture/ComponentPicker";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { ConnectionDot } from "../doc/ConnectionDot";
@@ -86,7 +87,6 @@ import {
   openAsk,
   priorities,
   proofDocument,
-  RAW_COLOR_PATTERN,
   SPEC_ID,
   STALLED_SESSION,
   type Surface,
@@ -280,6 +280,7 @@ function answerDefaults(): void {
     markdown: "The live document",
     token: "sha256:spec-text",
     version: null,
+    unsettled: true,
   });
   stubs.getDocumentRead.mockImplementation(async (id) => ({
     artifact_id: id,
@@ -931,6 +932,7 @@ const MOUNTS: readonly Mount[] = [
     node: () => (
       <IssueLabels
         disabled={false}
+        externalLinks={[]}
         issueKey="CORE-1"
         labels={["api", "frontend"]}
         onSave={async () => undefined}
@@ -1236,6 +1238,7 @@ const labelsEmptyAndSaving: Mount = {
     <>
       <IssueLabels
         disabled={false}
+        externalLinks={[]}
         issueKey="CORE-1"
         labels={[]}
         onSave={async () => undefined}
@@ -1244,6 +1247,7 @@ const labelsEmptyAndSaving: Mount = {
       />
       <IssueLabels
         disabled={false}
+        externalLinks={[]}
         labels={["api"]}
         onSave={async () => undefined}
         project="CORE"
@@ -1902,6 +1906,7 @@ const LONG_VALUES: ReadonlyMap<Mount, Mount> = new Map([
     node: () => (
       <IssueLabels
         disabled={false}
+        externalLinks={[]}
         issueKey="CORE-1"
         labels={[LONG.label, "api"]}
         onSave={async () => undefined}
@@ -1923,6 +1928,7 @@ const LONG_VALUES: ReadonlyMap<Mount, Mount> = new Map([
       <>
         <IssueLabels
           disabled={false}
+          externalLinks={[]}
           issueKey="CORE-1"
           labels={[]}
           onSave={async () => undefined}
@@ -1931,6 +1937,7 @@ const LONG_VALUES: ReadonlyMap<Mount, Mount> = new Map([
         />
         <IssueLabels
           disabled={false}
+          externalLinks={[]}
           labels={[LONG.label]}
           onSave={async () => undefined}
           project="CORE"
@@ -1938,6 +1945,7 @@ const LONG_VALUES: ReadonlyMap<Mount, Mount> = new Map([
         />
         <IssueLabels
           disabled={false}
+          externalLinks={[]}
           labels={[LONG.label]}
           onSave={async () => undefined}
           project="CORE"
@@ -2316,7 +2324,7 @@ function pageLook(className: string): PageLook | undefined {
   for (const token of tokens(className)) {
     const { utility, variants } = splitToken(token);
     if (variants.some((variant) => FOCUS_VARIANTS.includes(variant))) continue;
-    if (RAW_COLOR_PATTERN.test(utility)) return undefined;
+    if (isRawColorUtility(utility)) return undefined;
     const colour = /^(bg|text)-(.+)$/.exec(utility);
     if (colour?.[2] === undefined || !Object.hasOwn(PAGE_COLORS, colour[2])) continue;
     (colour[1] === "bg" ? bg : text).set(variants.join(":"), colour[2]);

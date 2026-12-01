@@ -30,7 +30,8 @@ import { expectConsecutiveLinksClear, expectUncovered } from "./layout";
 import { connect, watchLiveSockets } from "./live-socket-watch";
 import { FRONT_LIVE_VIEW, frontLiveView } from "./live-views";
 import { selectMention } from "./mention";
-import { MESSAGE_REFUSED, navigateInApp, refusePosts } from "./sends";
+import { keyboardFollowsFocus, PHONE_KEYBOARD } from "./phone-keyboard";
+import { dropPicture, MESSAGE_REFUSED, navigateInApp, pastePicture, refusePosts } from "./sends";
 import { expect, type Locator, type Page, type TestInfo, test } from "./test";
 import { asUser } from "./users";
 
@@ -375,49 +376,8 @@ async function rebuildThroughResubscribe(
   await dropAgentStreamViewers(sessionID);
 }
 
-/** What a phone's keyboard leaves of the `iphone` project's 664 px page: about half of it, as a
- *  phone's keyboard with its row of suggestions takes. */
-const KEYBOARD_LEAVES = 328;
-
-/** The page's one keyboard, as iOS Safari raises it, tied to focus as on the phone: up as a
- *  textarea takes focus, and down a task after none has one, as a real keyboard closes after the
- *  blur and never inside it. Only the visual viewport changes: it is `height` px tall, panned
- *  `offsetTop` px down the page, as Safari pans it to show a low box. A later call changes the
- *  keyboard the next focus raises. */
-async function keyboardFollowsFocus(page: Page, height: number, offsetTop = 0): Promise<void> {
-  await page.evaluate(
-    (keyboard) => {
-      const viewport = window.visualViewport;
-      if (viewport === null) throw new Error("no visualViewport");
-      const held = window as unknown as { __keyboard?: { height: number; offsetTop: number } };
-      const installed = held.__keyboard !== undefined;
-      held.__keyboard = keyboard;
-      if (installed) return;
-      const follow = () => {
-        const now = held.__keyboard;
-        if (document.activeElement instanceof HTMLTextAreaElement && now !== undefined) {
-          Object.defineProperty(viewport, "height", { configurable: true, get: () => now.height });
-          Object.defineProperty(viewport, "offsetTop", {
-            configurable: true,
-            get: () => now.offsetTop,
-          });
-        } else {
-          Reflect.deleteProperty(viewport, "height");
-          Reflect.deleteProperty(viewport, "offsetTop");
-        }
-        viewport.dispatchEvent(new Event("resize"));
-      };
-      // A focus that goes to a textarea raises the keyboard at once; any other focus change
-      // closes it a task later, after the tap that made it has landed.
-      document.addEventListener("focusin", (event) => {
-        if (event.target instanceof HTMLTextAreaElement) follow();
-        else setTimeout(follow);
-      });
-      document.addEventListener("focusout", () => setTimeout(follow));
-    },
-    { height, offsetTop }
-  );
-}
+/** What a phone's keyboard leaves of the `iphone` project's 664 px page: about half of it. */
+const KEYBOARD_LEAVES = 664 - PHONE_KEYBOARD;
 
 /** iOS Safari's keyboard comes up as the composer takes focus. In the same task as its resize
  *  event (a deferred write would leave a frame with the composer behind the keyboard), `<main>`
@@ -912,7 +872,11 @@ test("the composer completes the session's slash commands and sends a picked one
 
     await input.fill("/");
     const list = page.getByRole("listbox", { name: "Slash commands" });
+    // The three modes this session takes lead the list, then its own commands.
     await expect(list.getByRole("option")).toHaveText([
+      /^Send\s*delivery mode/,
+      /^Aside\s*delivery mode/,
+      /^BTW\s*delivery mode/,
       /^\/compact/,
       /^\/skill:dispatch/,
       /^\/new\s*terminal only/,
@@ -935,6 +899,122 @@ test("the composer completes the session's slash commands and sends a picked one
         message: "/compact",
         payload: expect.objectContaining({ delivery: expect.objectContaining({ mode: "steer" }) }),
       });
+  } finally {
+    await context.close();
+  }
+});
+
+// The `/` list is also where the delivery mode is picked, for a reader whose hands are on the
+// keyboard: it offers every mode the session takes, and a pick sets the header's "Send as" and
+// writes nothing at all into the message, where a command pick writes `/name `.
+test("the live view's slash list offers each delivery mode, and a pick sets Send as and writes no text", async ({
+  browser,
+}) => {
+  // A session of its own: the relay's replay is process-global, and the planner's is the one
+  // other rows read. This one advertises all three modes and publishes no commands.
+  const everyMode: FakeSession = {
+    ...planner,
+    session_id: "01a0e0c1-0000-7000-8000-00000000d111",
+    title: "Every mode",
+  };
+  await setLiveSessions([planner, everyMode]);
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.goto(`/agents/${everyMode.session_id}/live`);
+    const composer = page.getByTestId("agent-composer");
+    const input = composer.locator("textarea");
+    const mode = page.getByRole("combobox", { name: "Delivery mode" });
+    await expect(mode).toHaveValue("steer");
+
+    await input.fill("/");
+    const list = page.getByRole("listbox", { name: "Slash commands" });
+    await expect(list.getByRole("option")).toHaveText([
+      /^Send\s*delivery mode/,
+      /^Aside\s*delivery mode/,
+      /^BTW\s*delivery mode/,
+    ]);
+
+    // Typed on, the list narrows to the one mode whose name starts with it; picking it sets the
+    // header's mode and leaves the box empty, with no `/btw` for the session to read.
+    await input.pressSequentially("bt");
+    await expect(list.getByRole("option")).toHaveText([/^BTW\s*delivery mode/]);
+    await input.press("Enter");
+    await expect(input).toHaveValue("");
+    await expect(list).toHaveCount(0);
+    await expect(mode).toHaveValue("btw");
+    await expect(input).toHaveAttribute("placeholder", /delivered as BTW/);
+
+    // Nothing went out: the pick is a choice, not a message.
+    expect(await getSentMessages()).toEqual([]);
+    // And the box, given words, sends them: the record read empty above is the one this
+    // session's sends land in, so its emptiness is the pick's and not a record nothing reaches.
+    await input.fill("note the flaky test for later");
+    await input.press("Enter");
+    await expect
+      .poll(async () => (await getSentMessages()).map((sent) => sent.message))
+      .toEqual(["note the flaky test for later"]);
+  } finally {
+    await context.close();
+  }
+});
+
+// A session that refuses a steer - a Claude Code session does - advertises fewer modes, and the
+// list offers only what it takes, as the header's select does.
+test("the live view's slash list offers only the modes a session that takes fewer advertises", async ({
+  browser,
+}) => {
+  const asideOnly: FakeSession = {
+    ...planner,
+    capabilities: ["aside"],
+    session_id: "01a0e0c1-0000-7000-8000-00000000d222",
+    title: "Aside only",
+  };
+  await setLiveSessions([planner, asideOnly]);
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.goto(`/agents/${asideOnly.session_id}/live`);
+    const input = page.getByTestId("agent-composer").locator("textarea");
+    await input.fill("/");
+    const list = page.getByRole("listbox", { name: "Slash commands" });
+    await expect(list.getByRole("option")).toHaveText([/^Aside\s*delivery mode/]);
+  } finally {
+    await context.close();
+  }
+});
+
+// A picture a person has in hand reaches the session the way it reaches an issue: pasted or
+// dropped into the box it is being written in. It uploads to the session's own artifacts and its
+// Markdown line joins the draft, after whatever was already typed.
+test("a picture pasted into the live view and one dropped on it upload to the session and join the draft", async ({
+  browser,
+}) => {
+  const withFiles: FakeSession = {
+    ...planner,
+    session_id: "01a0e0c1-0000-7000-8000-00000000d333",
+    title: "Files",
+  };
+  await setLiveSessions([planner, withFiles]);
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.goto(`/agents/${withFiles.session_id}/live`);
+    const composer = page.getByTestId("agent-composer");
+    const input = composer.locator("textarea");
+    await input.fill("Look at this:");
+
+    // The reference the draft gains names the session as the file's owner: only an upload
+    // Dispatch stored under this session answers with `dispatch://agent/<id>/artifact/…@v1`.
+    const pasted = `![shot.png](dispatch://agent/${withFiles.session_id}/artifact/shot-png@v1)`;
+    await pastePicture(input, "shot.png");
+    await expect(input).toHaveValue(`Look at this: ${pasted}`);
+
+    // The drop is taken by the composer itself, which is where a file dragged onto the box
+    // lands: the input is assistant-ui's and carries no handler of its own.
+    const dropped = `![floor.png](dispatch://agent/${withFiles.session_id}/artifact/floor-png@v1)`;
+    await dropPicture(composer, "floor.png");
+    await expect(input).toHaveValue(`Look at this: ${pasted} ${dropped}`);
   } finally {
     await context.close();
   }

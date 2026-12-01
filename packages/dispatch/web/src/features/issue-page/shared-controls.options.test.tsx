@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
   act,
   type BoundFunctions,
-  // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for a blur while the window has no focus and an Escape that ends an IME composition, neither of which user-event has a form for
+  // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for a blur while the window has no focus, which user-event has no form for
   fireEvent,
   type queries,
   type RenderResult,
@@ -15,6 +15,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
 import { graphNode } from "../../__tests__/graph-fixture";
+import { COMPOSING, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { artifact as specDocument } from "../../__tests__/proof-document";
 import { answerIssuePatches } from "../../__tests__/send-answers";
@@ -227,6 +228,7 @@ beforeEach(() => {
       markdown: "The live document",
       token: "sha256:spec-text",
       version: null,
+      unsettled: true,
     }),
     getDocumentRead: spyOn(api, "getDocumentRead").mockImplementation(async (id) => ({
       artifact_id: id,
@@ -1482,6 +1484,7 @@ test("chipClassName replaces the chip's class and lets labels wrap", async () =>
     <IssueLabels
       chipClassName={chipClassName}
       disabled={false}
+      externalLinks={[]}
       labels={["api", "frontend"]}
       onSave={async () => undefined}
       project="CORE"
@@ -1542,6 +1545,7 @@ test("inside NoTooltips a label chip wraps a long label and is never cut", () =>
           <IssueLabels
             chipClassName={chipClassName}
             disabled={false}
+            externalLinks={[]}
             labels={[long]}
             onSave={async () => undefined}
             project="CORE"
@@ -1593,6 +1597,7 @@ test("inside NoTooltips the empty labels control says Add a label", () => {
         const view = draw(
           <IssueLabels
             disabled={false}
+            externalLinks={[]}
             issueKey={issueKey}
             labels={[]}
             onSave={async () => undefined}
@@ -1651,6 +1656,7 @@ test("inside NoTooltips the saving labels control is named by its visible words"
         const view = draw(
           <IssueLabels
             disabled={false}
+            externalLinks={[]}
             issueKey={issueKey}
             labels={labels}
             onSave={async () => undefined}
@@ -2391,6 +2397,7 @@ test("the default shapes keep their recorded class strings", async () => {
       <div data-case="labels">
         <IssueLabels
           disabled={false}
+          externalLinks={[]}
           labels={["api"]}
           onSave={async () => undefined}
           project="CORE"
@@ -2400,6 +2407,7 @@ test("the default shapes keep their recorded class strings", async () => {
       <div data-case="rail labels">
         <IssueLabels
           disabled={false}
+          externalLinks={[]}
           labels={["api"]}
           onSave={async () => undefined}
           project="CORE"
@@ -5544,6 +5552,7 @@ test("inside NoTooltips Rebuild keeps its focus until the rebuilt document is re
             markdown: "The live document",
             token: "sha256:spec-text",
             version: null,
+            unsettled: true,
           });
           await waitFor(() => expect(rebuild.isConnected).toBe(false));
           await settleReads();
@@ -5810,7 +5819,8 @@ interface DraftControl {
 }
 
 /** Each control a reader types or picks a draft in that its own Escape closes: the route and
- *  parent editors, and the repository box opened from a row of Details. */
+ *  parent editors. The repository box opened from a row of Details takes the same keys in
+ *  `RepoControl.test.tsx`, marked either way. */
 const DRAFT_CONTROLS: readonly DraftControl[] = [
   ...FIELD_EDITORS.map(
     ([field, label]): DraftControl => ({
@@ -5829,26 +5839,6 @@ const DRAFT_CONTROLS: readonly DraftControl[] = [
       surface: "inside",
     })
   ),
-  {
-    draft: "acme/web",
-    fieldOf: (view) =>
-      within(view.container).queryByRole("combobox", { name: "Repository of CORE-1" }),
-    node: <RepoControl inRow issueKey="CORE-1" project="CORE" repo={null} resolvedRepo={null} />,
-    open: async (view, user, draft) => {
-      const scope = within(view.container);
-      const none = scope.getByRole("button", {
-        name: `${CONTROL_LABELS.none}, Repository of CORE-1`,
-      });
-      // The sheet's first focus lands on the row's text before the case presses anything.
-      await waitFor(() => expect(document.activeElement).toBe(none));
-      await settleReads();
-      await user.keyboard("{Enter}");
-      const box = scope.getByRole("combobox", { name: "Repository of CORE-1" }) as HTMLInputElement;
-      await user.keyboard(draft);
-      return box;
-    },
-    surface: "inside",
-  },
 ];
 
 // An Escape that ends an IME composition gives up what the reader was composing, not the control
@@ -5880,8 +5870,7 @@ test("an Escape that ends an IME composition leaves each open control and its dr
       expect(field.value).toBe(control.draft);
       expect(document.activeElement).toBe(field);
 
-      // user-event has no form for this: it cannot mark a key as an IME composition.
-      fireEvent.keyDown(field, { isComposing: true, key: "Escape" });
+      pressInputMethodKey(field, "Escape", COMPOSING);
       await settleReads();
       expect(control.fieldOf(view)).toBe(field);
       expect(field.value).toBe(control.draft);

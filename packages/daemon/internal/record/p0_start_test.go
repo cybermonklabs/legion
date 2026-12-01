@@ -71,29 +71,30 @@ func TestTheCapCountsTheHoldersBelowP0AndTheP0BoundTheRest(t *testing.T) {
 		{keptRule(t, "before-p0"), SlotHolders{Capped: 4}},
 		{keptRule(t, "legion-v20.42.5"), SlotHolders{Capped: 4}},
 	} {
-		if got := heldUnder(tc.rule, HoldersOf(issues, own)); got != tc.want {
+		if got := countedUnder(tc.rule, HoldersOf(issues, own)); got != tc.want {
 			t.Errorf("under the rule %q the holders count %+v, want %+v", tc.rule.Name, got, tc.want)
 		}
 		var added SlotHolders
 		for _, issue := range []Issue{root, child, urgent, high} {
 			added.Add(issue)
 		}
-		if got := heldUnder(tc.rule, added); got != tc.want {
+		if got := countedUnder(tc.rule, added); got != tc.want {
 			t.Errorf("under the rule %q the holders added one by one count %+v, want %+v as HoldersOf counts them", tc.rule.Name, got, tc.want)
 		}
-		if empty := heldUnder(tc.rule, HoldersOf(issues, nil)); empty != (SlotHolders{}) {
+		if empty := countedUnder(tc.rule, HoldersOf(issues, nil)); empty != (SlotHolders{}) {
 			t.Errorf("under the rule %q no slot counts %+v holders, want none", tc.rule.Name, empty)
 		}
 	}
 	lowered := withPriority(urgent, P2)
-	if got := heldUnder(MainRule, HoldersOf([]Issue{root, child, lowered, high}, own[:4])); got != (SlotHolders{Capped: 3, P0: 1}) {
+	if got := countedUnder(MainRule, HoldersOf([]Issue{root, child, lowered, high}, own[:4])); got != (SlotHolders{Capped: 3, P0: 1}) {
 		t.Errorf("with ACME-3 lowered to P2 while it holds its slot, the holders count %+v under main, want 3 of the cap's and 1 P0", got)
 	}
 }
 
-// heldUnder is held as the cap and a P0 bound count it under rule: the holders the cap counts
-// (SlotRule.CapCounted), and the rest, the P0 holders that started outside it.
-func heldUnder(rule SlotRule, held SlotHolders) SlotHolders {
+// countedUnder is held as the cap and a P0 bound count it under rule: the holders the cap counts
+// (SlotRule.CapCounted), and the rest, the P0 holders that started outside it. It is no heldUnder,
+// which names the outbox's lease test in store.go.
+func countedUnder(rule SlotRule, held SlotHolders) SlotHolders {
 	capped := rule.CapCounted(held)
 	return SlotHolders{Capped: capped, P0: held.Total() - capped}
 }

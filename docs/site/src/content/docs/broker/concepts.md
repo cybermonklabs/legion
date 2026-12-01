@@ -80,7 +80,9 @@ and refuses it on every other route with `403 READ_ONLY_TOKEN`. The Envoy listen
 NATS auth service refuses a connection that presents it as `not_a_session`
 ([Operate](/legion/broker/operate/#what-to-run)). That token reads every read of Dispatch that
 needs no OAuth scope, for every project: each issue, closed and iceboxed ones included, with its
-documents, comments and asks. No setting holds a read entry to some projects.
+documents, comments and asks. That includes a project's architecture at
+`GET /api/v2/projects/{key}/architecture` or its deprecated `/api/v1` path.
+No setting holds a read entry to some projects.
 
 Any trade but a job entry's may also ask for the OAuth scope `read` (`scope=read`), whatever its
 subject. That includes a pod's token under any other entry, an account entry that names no person
@@ -92,9 +94,10 @@ the narrowed word of the one it would have had: `read-named`, `read-person` or `
 holds `read`, and `person` beside it when it acts for a person, never `approve` and never
 `legion-status`, so a Legion daemon's read token writes no status either. The trade may
 also name a cut (`as_of`), the past time the token reads at: an RFC 3339 time no later than the
-trade. Dispatch answers a token with a cut as of its cut on each route that answers `as_of`, and
-`GET /api/v1/whoami` names the cut. Every other read refuses the token with
-`403 AS_OF_TOKEN_NOT_SERVED`. A trade that asks for no scope gets the token it always got
+trade. Dispatch answers a token with a cut as of its cut on each `/api/v1` route that answers
+`as_of`, and `GET /api/v1/whoami` and `GET /api/v2/me` name the cut. Every other read, each other
+`/api/v2` read among them, refuses the token with `403 AS_OF_TOKEN_NOT_SERVED`: no `/api/v2` route
+answers `as_of`. A trade that asks for no scope gets the token it always got
 (`packages/envoy/internal/cipher/oauth/exchange.go`, `decide`).
 
 A read trade makes, moves and extends no launcher credential, and its answer names none. A
@@ -1607,10 +1610,12 @@ follow the session that asked, so a person's other session sees the request but 
 grant, and a session that resumes on another box gets its own grant back even after another
 session of that person enrolled first.
 A claim is the one owner a grant follows.
-A role's next pod comes up under a session of its own, which the carry cannot follow, so the next
-enrollment of a claim also takes the grants and the pending requests a dormant enrollment of that
-claim still holds, after the carry has taken what its own session left; a pod of the claim that is
-still running keeps what it holds (`enroll.go`, `adopt`).
+A role's next pod resumes the claim's session, and the carry follows it there.
+A claim that comes back in a new session is one the carry cannot follow.
+So the next enrollment of a claim also takes the grants and the pending requests that a dormant
+enrollment of that claim still holds.
+It takes them after the carry has taken what its own session left.
+A pod of the claim that is still running keeps what it holds (`enroll.go`, `adopt`).
 The next pod can also come up before the pod before it is ended, when the daemon's revoke lands late
 or never and the old enrollment lives until its lease lapses.
 Then the end of the old enrollment, when it comes, hands what it holds to the running pod of the
@@ -1927,8 +1932,9 @@ the token it holds into every later allowed request while the grant lives; it ne
 token. The broker logs each such token's SHA-256 and the thumbprint of the key it is bound to
 (`broker: minted a grant's token`), one line per token it mints, never the token.
 Dispatch holds that token to its approve
-routes, and to the answer of an approval request among the asks, and answers every other route
-`403 APPROVE_ONLY_TOKEN` before it runs, the mint and the change of a personal token among them.
+routes, on `/api/v1` and on `/api/v2`, and to the answer of an approval request among the asks, and
+answers every other route `403 APPROVE_ONLY_TOKEN` before it runs, the mint and the change of a
+personal token among them.
 The block's `allow` list narrows what reaches Dispatch by method and path prefix alone (`POST
 /api/v1/artifacts/`, `POST /api/v1/asks/` and the like), so a request under one of those prefixes
 that is no approve route, a document's comment or an ask's decline among them, reaches Dispatch,
@@ -2573,6 +2579,19 @@ a machine login made under its own credential, a person's revoke from their mach
 service's token login included, `judge:<model id>` for one the model judge made, or `broker`. No
 record, event or audit row ever holds a secret value.
 [Operating the broker](/legion/broker/operate/#the-audit-record) shows how to read them.
+
+The database holds the table to appends (migration `0054_audit_append_only`): it refuses every
+`UPDATE`, `DELETE` and `TRUNCATE` of `audit` with SQLSTATE `23514`, one that matches no row
+included, from every role that neither owns the table nor is a superuser. The owner is the broker's
+own login, since it runs the migrations, and its statements are refused the same way while the
+trigger stands, but the owner can disable or drop the trigger, and so can a superuser; no code of
+the broker does so. A release writes its `grant.used` row in the same transaction that, holding
+the grant's row, finds the grant still live and still that session's, and the session still live.
+A revoke, an end of the session, a lapsed lease, an adoption or the grant's own expiry that lands
+while the release reads or mints its values releases nothing and writes no `grant.used` row: the
+session, or the airlock's proxy, is answered `GRANT_NOT_LIVE`, and a GitHub token minted for it is
+given back, as for any release that fails. An end of the session that comes during that last
+check waits for it.
 
 A quarterly **access review** reads those rows over `GET /v1/grant-log`, the one route the caller
 name `access-review` reaches (`BROKER_API_ACCOUNTS`; the names `dispatch` and `listener` do not

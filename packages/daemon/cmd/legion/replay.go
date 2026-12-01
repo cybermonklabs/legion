@@ -1632,6 +1632,7 @@ func newReplayRulesCommand(stdout, _ io.Writer) *cobra.Command {
 			fmt.Fprintf(stdout, "  the slot goes back at the ready mark: %t\n", rule.ReleaseAtReady)
 			fmt.Fprintf(stdout, "  a P0 starts outside the cap: %t\n", rule.StartsNow)
 			fmt.Fprintf(stdout, "  a close opens the retro of a started run that had none: %t\n", rule.RetroAfterClose)
+			fmt.Fprintf(stdout, "  a conflict in testing or reviewing waits for the round: %t\n", rule.ConflictDefersForRound)
 			fmt.Fprintf(stdout, "  an idle wait on children or a person gives the slot back after: %s\n", rule.IdleReturn)
 			if rule.Signals != signals.Off {
 				fmt.Fprintf(stdout, "  admits below P0 by signals: %s\n", rule.Signals)
@@ -1661,6 +1662,7 @@ type slotRuleView struct {
 	ReleaseAtReady           bool                `json:"releaseAtReady"`
 	StartsNow                bool                `json:"startsNow"`
 	RetroAfterClose          bool                `json:"retroAfterClose"`
+	ConflictDefersForRound   bool                `json:"conflictDefersForRound"`
 	IdleReturn               string              `json:"idleReturn"`
 	Signals                  signals.Mode        `json:"signals,omitempty"`
 }
@@ -1671,7 +1673,7 @@ func slotRuleViewOf(rule record.SlotRule) slotRuleView {
 		ChildrenWaitGivesBack: rule.ChildrenWaitGivesBack, WaitGrace: rule.WaitGrace.String(), WaitStopsPhase: rule.WaitStopsPhase,
 		OpenChildHoldsAcceptance: rule.OpenChildHoldsAcceptance, Order: rule.Order, PriorityFirst: rule.PriorityFirst, Take: rule.Take,
 		Conflict: rule.Conflict, ReleaseAtReady: rule.ReleaseAtReady, StartsNow: rule.StartsNow, RetroAfterClose: rule.RetroAfterClose,
-		Signals: rule.Signals, IdleReturn: rule.IdleReturn.String()}
+		ConflictDefersForRound: rule.ConflictDefersForRound, Signals: rule.Signals, IdleReturn: rule.IdleReturn.String()}
 }
 
 // missingFlag is the first of names cmd was not given, "" when each was.

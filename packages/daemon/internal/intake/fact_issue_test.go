@@ -33,6 +33,7 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"ClaimFailed":             ClaimFailed{Issue: issue},
 		"SessionLost":             SessionLost{Issue: issue},
 		"SessionStoreFault":       SessionStoreFault{Issue: issue},
+		"ClaimWriteRefused":       ClaimWriteRefused{Issue: issue},
 		"MemoryGuardKill":         MemoryGuardKill{Issue: issue},
 		"VolumeNearFull":          VolumeNearFull{Issue: issue},
 		"ClaimReady":              ClaimReady{Issue: issue},
@@ -73,7 +74,7 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"BasePush":                    BasePush{},
 		"DaemonBooted":                DaemonBooted{},
 		"CutoverMergerRepair":         CutoverMergerRepair{},
-		"MergeHoldsChanged":           MergeHoldsChanged{},
+		"OwnersAcceptanceRepair":      OwnersAcceptanceRepair{},
 		"ListenerWake":                ListenerWake{},
 	}
 	for name, fact := range namesOne {

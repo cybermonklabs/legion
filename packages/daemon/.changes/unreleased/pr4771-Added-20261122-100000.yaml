@@ -57,7 +57,13 @@ body: |-
     `awaiting_children`, as the daemon does since #4592, and the rules of the recorded windows do
     not; under `cover` such a parent keeps its phase, and its child starts on the parent's slot
     and holds it for the parent, the parent's wait counts among the waits, and the record names
-    the slot it gives for that wait `children_wait`. Among the candidates, `keep-past-review` keeps
+    the slot it gives for that wait `children_wait`. The daemon's own rule and every candidate also
+    leave the tester's and the reviewer's round to go on at a head that a confirmed conflict holds,
+    as the daemon does since #6233, and `rules` prints that choice as `a conflict in testing or
+    reviewing waits for the round` (`conflictDefersForRound` in `--json`); the rules of the
+    recorded windows move the issue back or ask the implementer there, as their releases did, and
+    a replay under a rule that defers it leaves such a conflict to wait for merging. Among the
+    candidates, `keep-past-review` keeps
     the slot in accepting, retro and merging too, `blockers-first` places each issue that a started
     issue waits on first, `returned-by-rank` places returned work by its board rank,
     `wait-grace` and `wait-grace-1h` keep a holder's slot through a wait on another issue for its

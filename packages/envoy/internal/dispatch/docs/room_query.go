@@ -34,8 +34,9 @@ import (
 //	answer: {"id": query id, "p": answering process id, "holds": bool, "actors": [actor, ...],
 //	         "updates": base64 of a Yjs update, "too_large": bool, "part": n, "last": bool}
 //
-// Every member but the asker answers every query (roomSyncMembers): a member holding no room of
-// the document answers {"holds": false} at once. A "flush" asks the member's room for its pending
+// Every member but the asker answers every query (roomSyncMembers): a member holding no resident
+// room of the document answers {"holds": false} at once, or {"holds": true} to a "holds" query
+// while a room of it is still loading there. A "flush" asks the member's room for its pending
 // appends at once, so a batch of its keystrokes lingering for more of them goes rather than
 // waiting its linger out (askRoomAppends), and is answered only once every update the member's
 // room applied before the query arrived has left its room's unstored updates - appended, or
@@ -155,13 +156,16 @@ func newRoomQueries(service *Service) *roomQueries {
 	return &roomQueries{service: service, pending: make(map[string]*pendingRoomQuery)}
 }
 
-// roomQueryMembersStatement reads the members (roomSyncMembersStatement) and, when $2 is true,
-// whether the connection reading them holds room $1's advisory lock (lockDocumentRoom, which takes
-// pg_advisory_xact_lock on hashtext of the id: Postgres shows that bigint key's high half as the
-// lock's classid and its low half as its objid, objsubid 1). One statement, one round trip: a flush
-// reads both from inside the asker's transaction.
+// roomQueryMembersStatement reads the members (roomSyncMembersStatement), each once: a process
+// whose listener redialed while Postgres still keeps its old backend (until TCP keepalive finds the
+// dead peer) holds two listener connections, and counted twice it would hide a live process that
+// is no member (holdRoomForRebuild). When $2 is true it also reads whether the connection reading
+// them holds room $1's advisory lock (lockDocumentRoom, which takes pg_advisory_xact_lock on
+// hashtext of the id: Postgres shows that bigint key's high half as the lock's classid and its low
+// half as its objid, objsubid 1). One statement, one round trip: a flush reads both from inside
+// the asker's transaction.
 const roomQueryMembersStatement = `
-	select coalesce(array_agg(application_name order by application_name), '{}'),
+	select coalesce(array_agg(distinct application_name order by application_name), '{}'),
 	       $2::boolean and exists (
 	           select 1 from pg_locks
 	           where locktype = 'advisory' and pid = pg_backend_pid() and granted and objsubid = 1
@@ -181,39 +185,50 @@ func readRoomQueryMembers(ctx context.Context, q Queryer, room string, checkLock
 
 // ask sends a kind query about room to every other member, read through q, and returns the whole
 // answers that arrive within answerWait on the service's clock. asked says whether any other
-// member was there to ask.
+// member was there to ask. It is askMembers without the members it read and those that did not
+// answer.
+func (r *roomQueries) ask(ctx context.Context, q Queryer, room, kind string) (answers []roomAnswer, asked bool, err error) {
+	answers, members, _, err := r.askMembers(ctx, q, room, kind)
+	self := r.service.processID
+	return answers, slices.ContainsFunc(members, func(member string) bool { return member != self }), err
+}
+
+// askMembers is ask, and also answers the members it read, this process among them while its
+// listener is connected, and names each other member whose whole answer did not arrive
+// (unanswered), for a caller that may not go on without every answer (holdRoomForRebuild).
 // A query this process could not send, or whose answers it could not hear - its own listener is
-// not connected, so it is no member - is logged and answered by nobody; only a failed read of the
-// members, which leaves a transaction q belongs to aborted, is an error.
+// not connected, so it is no member - is logged and answered by nobody, so every other member is
+// unanswered; only a failed read of the members, which leaves a transaction q belongs to aborted,
+// is an error.
 //
 // A flush is never sent while q's connection holds room's advisory lock: every member's append
 // waits for that lock, so no member could answer before the wait ran out. A caller that asks for a
 // flush holding it is a mistake in this package's lock order (see joinLiveWrite), logged at ERROR,
 // and the flush is skipped.
-func (r *roomQueries) ask(ctx context.Context, q Queryer, room, kind string) (answers []roomAnswer, asked bool, err error) {
+func (r *roomQueries) askMembers(ctx context.Context, q Queryer, room, kind string) (answers []roomAnswer, members, unanswered []string, err error) {
 	self := r.service.processID
 	members, locked, err := readRoomQueryMembers(ctx, q, room, kind == roomQueryFlush)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, nil, err
 	}
 	others := slices.DeleteFunc(slices.Clone(members), func(member string) bool { return member == self })
 	if len(others) == 0 {
-		return nil, false, nil
+		return nil, members, nil, nil
 	}
 	if locked {
-		slog.Error("dispatch: a document room flush was asked for while holding the document's advisory lock, which every other process's append waits on; the flush is skipped",
+		r.service.log().Error("dispatch: a document room flush was asked for while holding the document's advisory lock, which every other process's append waits on; the flush is skipped",
 			"room", room)
-		return nil, true, nil
+		return nil, members, others, nil
 	}
 	if !slices.Contains(members, self) {
-		slog.Warn("dispatch: this process's room-sync listener is not connected, so it cannot hear the other processes answer a document room query; it goes on without them",
+		r.service.log().Warn("dispatch: this process's room-sync listener is not connected, so it cannot hear the other processes answer a document room query; it goes on without them",
 			"room", room, "kind", kind, "members", others)
-		return nil, true, nil
+		return nil, members, others, nil
 	}
 	query := roomQuery{ID: uuid.NewString(), Sender: self, Room: room, Kind: kind}
 	payload, err := json.Marshal(query)
 	if err != nil {
-		return nil, true, fmt.Errorf("encode a document room query: %w", err)
+		return nil, members, others, fmt.Errorf("encode a document room query: %w", err)
 	}
 	pending := &pendingRoomQuery{waiting: make(map[string]*roomAnswerParts, len(others)), done: make(chan struct{})}
 	for _, member := range others {
@@ -230,11 +245,11 @@ func (r *roomQueries) ask(ctx context.Context, q Queryer, room, kind string) (an
 	started := r.service.clock.Now()
 	if err := r.service.roomSyncSender.Notify(ctx, documentQueryChannel, string(payload)); err != nil {
 		if ctx.Err() != nil {
-			return nil, true, ctx.Err()
+			return nil, members, others, ctx.Err()
 		}
-		slog.Warn("dispatch: send a document room query to the other processes; going on without their answers",
+		r.service.log().Warn("dispatch: send a document room query to the other processes; going on without their answers",
 			"room", room, "kind", kind, "error", err)
-		return nil, true, nil
+		return nil, members, others, nil
 	}
 	timer := r.service.clock.NewTimer(r.answerWait())
 	defer timer.Stop()
@@ -242,7 +257,7 @@ func (r *roomQueries) ask(ctx context.Context, q Queryer, room, kind string) (an
 	case <-pending.done:
 	case <-timer.C():
 	case <-ctx.Done():
-		return nil, true, ctx.Err()
+		return nil, members, others, ctx.Err()
 	}
 	r.mu.Lock()
 	answers = pending.answers
@@ -250,16 +265,16 @@ func (r *roomQueries) ask(ctx context.Context, q Queryer, room, kind string) (an
 	r.mu.Unlock()
 	if len(missing) > 0 {
 		slices.Sort(missing)
-		slog.Warn("dispatch: other processes did not answer a document room query in time; going on without them",
+		r.service.log().Warn("dispatch: other processes did not answer a document room query in time; going on without them",
 			"room", room, "kind", kind, "members", missing, "waited", r.service.clock.Now().Sub(started))
 	}
 	for _, answer := range answers {
 		if answer.tooLarge {
-			slog.Warn("dispatch: another process's room holds more not-yet-stored updates than one query shares; judging without them",
+			r.service.log().Warn("dispatch: another process's room holds more not-yet-stored updates than one query shares; judging without them",
 				"room", room, "process", answer.process, "limit_bytes", roomShareLimit)
 		}
 	}
-	return answers, true, nil
+	return answers, members, missing, nil
 }
 
 // answer is documentAnswerChannel's handler, on room sync's answer lane: it files one part of a
@@ -269,7 +284,7 @@ func (r *roomQueries) ask(ctx context.Context, q Queryer, room, kind string) (an
 func (r *roomQueries) answer(_ context.Context, payload string) {
 	var part roomAnswerPart
 	if err := json.Unmarshal([]byte(payload), &part); err != nil || part.ID == "" || part.Part < 0 {
-		slog.Debug("dispatch: drop a document room answer that does not parse", "error", err)
+		r.service.log().Debug("dispatch: drop a document room answer that does not parse", "error", err)
 		return
 	}
 	r.mu.Lock()
@@ -291,7 +306,7 @@ func (r *roomQueries) answer(_ context.Context, payload string) {
 	}
 	answer, err := parts.assemble()
 	if err != nil {
-		slog.Debug("dispatch: drop a document room answer that does not decode", "process", part.Process, "error", err)
+		r.service.log().Debug("dispatch: drop a document room answer that does not decode", "process", part.Process, "error", err)
 		return
 	}
 	delete(pending.waiting, part.Process)
@@ -330,11 +345,13 @@ func (p *roomAnswerParts) assemble() (roomAnswer, error) {
 // query is documentQueryChannel's handler, on room sync's query lane. This process's own queries
 // are dropped. A holds or share query is answered here; a flush waits for the room's appends on a
 // goroutine of its own, bounded by answerWait on the service's clock, so a slow flush never
-// holds up the next query.
+// holds up the next query. A holds query is answered for a room still loading as for a resident
+// one (roomHeld): a load has read the history a rebuild would replace (holdRoomForRebuild). A room
+// still loading has no document to flush or share from, so those kinds answer it as none.
 func (r *roomQueries) query(ctx context.Context, payload string) {
 	var query roomQuery
 	if err := json.Unmarshal([]byte(payload), &query); err != nil || query.ID == "" || query.Room == "" {
-		slog.Debug("dispatch: drop a document room query that does not parse", "error", err)
+		r.service.log().Debug("dispatch: drop a document room query that does not parse", "error", err)
 		return
 	}
 	if query.Sender == r.service.processID {
@@ -343,7 +360,7 @@ func (r *roomQueries) query(ctx context.Context, payload string) {
 	s := r.service
 	live := s.srv.GetDoc(query.Room)
 	if live == nil {
-		r.send(ctx, query, roomAnswerPart{}, nil, nil)
+		r.send(ctx, query, roomAnswerPart{Holds: query.Kind == roomQueryHolds && s.roomHeld(query.Room)}, nil, nil)
 		return
 	}
 	answer := roomAnswerPart{Holds: true}
@@ -351,7 +368,7 @@ func (r *roomQueries) query(ctx context.Context, payload string) {
 	case roomQueryShare:
 		updates, err := s.unstoredShare(query.Room, live)
 		if err != nil {
-			slog.Warn("dispatch: merge a document room's not-yet-stored updates to share with another process; sharing none",
+			r.service.log().Warn("dispatch: merge a document room's not-yet-stored updates to share with another process; sharing none",
 				"room", query.Room, "error", err)
 			updates = nil
 		}
@@ -371,7 +388,7 @@ func (r *roomQueries) query(ctx context.Context, payload string) {
 			flushed, cancel := s.clock.WithTimeout(ctx, r.answerWait())
 			defer cancel()
 			if err := awaitStored(flushed, s.instanceOf(live), classes); err != nil {
-				slog.Warn("dispatch: a document room's updates were not stored in time to answer another process's flush; it is left unanswered",
+				r.service.log().Warn("dispatch: a document room's updates were not stored in time to answer another process's flush; it is left unanswered",
 					"room", query.Room, "asker", query.Sender, "waiting", len(classes), "error", err)
 				return
 			}
@@ -387,9 +404,9 @@ func (r *roomQueries) query(ctx context.Context, payload string) {
 // production, and in a test a fake the test moves, so a send it holds ends only where it moves it.
 func (r *roomQueries) send(ctx context.Context, query roomQuery, answer roomAnswerPart, actors []model.Actor, updates []byte) {
 	answer.ID, answer.Process = query.ID, r.service.processID
-	payloads, err := roomAnswerPayloads(answer, actors, base64.StdEncoding.EncodeToString(updates))
+	payloads, err := roomAnswerPayloads(r.service.logger, answer, actors, base64.StdEncoding.EncodeToString(updates))
 	if err != nil {
-		slog.Error("dispatch: encode a document room answer", "room", query.Room, "error", err)
+		r.service.log().Error("dispatch: encode a document room answer", "room", query.Room, "error", err)
 		return
 	}
 	sending, cancel := r.service.clock.WithTimeout(ctx, roomSyncSendTimeout)
@@ -397,7 +414,7 @@ func (r *roomQueries) send(ctx context.Context, query roomQuery, answer roomAnsw
 	for _, payload := range payloads {
 		if err := r.service.roomSyncSender.Notify(sending, documentAnswerChannel, payload); err != nil {
 			if !errors.Is(err, context.Canceled) {
-				slog.Warn("dispatch: answer another process's document room query", "room", query.Room, "asker", query.Sender, "error", err)
+				r.service.log().Warn("dispatch: answer another process's document room query", "room", query.Room, "asker", query.Sender, "error", err)
 			}
 			return
 		}
@@ -407,8 +424,8 @@ func (r *roomQueries) send(ctx context.Context, query roomQuery, answer roomAnsw
 // roomAnswerPayloads packs answer with actors and updates (base64) into the fewest notification
 // payloads each within roomSyncPayloadLimit: the actors first, whole, then the updates cut across
 // as many parts as they fill, each part numbered and the last flagged. An actor whose entry alone
-// does not fit is dropped with a WARN.
-func roomAnswerPayloads(answer roomAnswerPart, actors []model.Actor, updates string) ([]string, error) {
+// does not fit is dropped with a WARN, to logger, the answering service's (logTo).
+func roomAnswerPayloads(logger *slog.Logger, answer roomAnswerPart, actors []model.Actor, updates string) ([]string, error) {
 	var payloads []string
 	part := answer
 	part.Part, part.Actors, part.Updates, part.Last = 0, nil, "", false
@@ -447,7 +464,7 @@ func roomAnswerPayloads(answer roomAnswerPart, actors []model.Actor, updates str
 			}
 			part.Actors = nil
 		}
-		slog.Warn("dispatch: drop an actor too large for a document room answer", "kind", actor.Kind, "id", actor.ID)
+		logTo(logger).Warn("dispatch: drop an actor too large for a document room answer", "kind", actor.Kind, "id", actor.ID)
 	}
 	// The updates field's own framing, `,"updates":""`; base64 needs no JSON escaping.
 	const updatesFraming = len(`,"updates":""`)

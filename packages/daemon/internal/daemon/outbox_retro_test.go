@@ -673,9 +673,9 @@ func TestARetroAfterACloseSurvivesARestart(t *testing.T) {
 // close opens both for the implementer (INFRA-5602's s12). Each start is delivered in turn: the
 // one queued behind the other's running turn waits until that turn ends, and the report a turn
 // makes is routed by what it names and what its claim serves: the look's report names its check
-// (checkOpenedAt, which main's #5463 made the one field that selects a check report) and goes to
-// the check, the retro's names none and, from the claim serving the retro, goes to the retro —
-// whichever start came first.
+// (checkOpenedAt, which main's #5463 made the one field that selects a check report) and gives the
+// look id its task gave (checkLookID), and goes to the check, the retro's names none and, from the
+// claim serving the retro, goes to the retro — whichever start came first.
 func TestARetroAndALookOfOneClaimAreServedInTurn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -696,14 +696,14 @@ func TestARetroAndALookOfOneClaimAreServedInTurn(t *testing.T) {
 
 			retroRow := retroStart(t, root, claim.RoleImplementer, run, 78)
 			lookRow := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleImplementer,
-				Generation: root.Generation, CheckLook: 1, CheckOpenedAt: check.OpenedAt, Task: "Production check of " + root.Key}, time.Now())
+				Generation: root.Generation, CheckLook: 1, CheckOpenedAt: check.OpenedAt, LookID: checkLookID, Task: "Production check of " + root.Key}, time.Now())
 			lookRow.ID = 79
 			first, second := lookRow, retroRow
 			if tc.retroFirst {
 				first, second = retroRow, lookRow
 			}
 			opened := check.OpenedAt
-			lookReport := api.HandoffCompleteRequest{Summary: "production carries the merge", Verdict: "pass", CheckOpenedAt: &opened}
+			lookReport := api.HandoffCompleteRequest{Summary: "production carries the merge", Verdict: "pass", CheckOpenedAt: &opened, LookID: checkLookID}
 			report := func(row record.OutboxRow) api.HandoffCompleteRequest {
 				if row.ID == retroRow.ID {
 					return retroReport()

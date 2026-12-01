@@ -92,6 +92,9 @@ var OutboxHandling = map[RowKind]RowHandling{
 		Does: "pauses the issue's segment the role works, keeping the rest of its length, and ends its turn, as the move into awaiting_children that wrote the row stops the phase (cybermonklabs/legion#4592); the claim keeps its state, and the return's start resumes the segment"},
 	{Kind: record.OutboxKindSupervise, Op: "release"}:    {Way: OutboxFinished, Assumption: assumeWorkspaceInSegment},
 	{Kind: record.OutboxKindSupervise, Op: "pause_stop"}: {Way: OutboxFinished, Assumption: assumeWorkspaceInSegment},
+	// The end of the task of a production check's look (workflow's retireLook, op retire_look):
+	// no production check runs in a replay, so no look's task is ever given and none ends.
+	{Kind: record.OutboxKindSupervise, Op: "retire_look"}: {Way: OutboxFinished, Assumption: assumeNoProductionCheck},
 
 	{Kind: record.OutboxKindDispatchMessage}:  {Way: OutboxFinished, Assumption: assumeNoticesChangeNothing},
 	{Kind: record.OutboxKindNotice}:           {Way: OutboxFinished, Assumption: assumeNoticesChangeNothing},
@@ -101,9 +104,6 @@ var OutboxHandling = map[RowKind]RowHandling{
 	{Kind: record.OutboxKindUpdateAsk}:        {Way: OutboxFinished, Assumption: assumeNoticesChangeNothing},
 	{Kind: record.OutboxKindMergeForward}:     {Way: OutboxFinished, Assumption: assumeNoticesChangeNothing},
 	{Kind: record.OutboxKindPhaseEnded}:       {Way: OutboxFinished, Assumption: assumeNoticesChangeNothing},
-	// The message that tells the merger of an issue in merging that the project's merge holds
-	// changed (record.MergeHoldsChanged), which no fact a replay applies writes (FactSources).
-	{Kind: record.OutboxKindMergeHoldsChanged}: {Way: OutboxFinished, Assumption: assumeNoticesChangeNothing},
 
 	{Kind: record.OutboxKindPendingBasisSeed}: {Way: OutboxFinished, Assumption: assumeNoBasis},
 	{Kind: record.OutboxKindReparentSeed}:     {Way: OutboxFinished, Assumption: assumeNoBasis},
@@ -636,12 +636,13 @@ func (d *driver) applyEcho(key string, raw json.RawMessage) error {
 
 // superviseRow runs a supervise row as the daemon's executor does (internal/daemon's supervise),
 // its fences first: a pause's stop and an idle pod's release are finished under the assumption of
-// a pod's own work; a row of an issue the replay does not record finishes; a close of a tree runs
+// a pod's own work, and the end of a production check look's task under the assumption that no
+// check runs; a row of an issue the replay does not record finishes; a close of a tree runs
 // on its linger's fence and a stop of a tree the issue has left on that tree; every other row
 // finishes where it serves an earlier generation, a phase the issue has left or an entry its role
 // has left, or names another tree.
 func (d *driver) superviseRow(row record.OutboxRow, payload record.SuperviseRequest) error {
-	if payload.Op == "pause_stop" || payload.Op == "release" {
+	if payload.Op == "pause_stop" || payload.Op == "release" || payload.Op == "retire_look" {
 		return d.finishUnder(row, RowKind{Kind: record.OutboxKindSupervise, Op: payload.Op})
 	}
 	issue, err := d.recorded(row.Issue)

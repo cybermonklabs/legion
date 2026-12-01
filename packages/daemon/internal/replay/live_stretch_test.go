@@ -93,17 +93,19 @@ func TestAStretchPastASkippedLoopDoesNotDrawAgainAtALaterPhase(t *testing.T) {
 
 // A stretch whose conflict the daemon answers with a merge forward keeps its phase and goes on past
 // its recorded loop in the same live stretch (mergedForward, stretchEnds), which draws no more. The
-// test replays skippedLoopContinuationWindow under main, whose conflicting head in testing keeps its
-// phase while the implementer merges the base forward, at the seeds 1 to 6: each of ACME-1 to
-// ACME-4 draws once in the run, whichever its first draw made, and some conflict among them is
-// merged forward. It fails where a stretch merged forward past its loop draws again at its review's
-// rejection, and where no stretch of ACME-1 to ACME-4 is merged forward at any of the six seeds.
+// test replays skippedLoopContinuationWindow under legion-v22.14.1, whose conflicting head in
+// testing keeps its phase while the implementer merges the base forward, at the seeds 1 to 6: each
+// of ACME-1 to ACME-4 draws once in the run, whichever its first draw made, and some conflict among
+// them is merged forward. It fails where a stretch merged forward past its loop draws again at its
+// review's rejection, and where no stretch of ACME-1 to ACME-4 is merged forward at any of the six
+// seeds. main asks no merge forward in testing since cybermonklabs/legion#6233
+// (record.SlotRule.ConflictDefersForRound), so the rule that still does is the one replayed here.
 func TestAStretchMergedForwardPastARecordedLoopDrawsOnce(t *testing.T) {
 	t.Parallel()
 	window := skippedLoopContinuationWindow(t)
 	mergedForward := 0
 	for seed := int64(1); seed <= 6; seed++ {
-		draws, out := drawsOfRun(t, window, "main", drawnConflictBranch, seed)
+		draws, out := drawsOfRun(t, window, "legion-v22.14.1", drawnConflictBranch, seed)
 		log := replayLog(t, out)
 		for i := 1; i <= 4; i++ {
 			key := fmt.Sprintf("ACME-%d", i)

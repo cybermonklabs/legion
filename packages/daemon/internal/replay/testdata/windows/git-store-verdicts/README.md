@@ -99,17 +99,18 @@ ACME-1 runs as above: its read at 10:15 is clean, its slot goes back at 10:30, a
 
 - **10:20, ACME-2's stretch 1 ends.**
   The store answers conflict, n = 1, as above.
-  Under `main`, a conflicting head in reviewing keeps its phase while its implementer merges the base forward for the implementing round of the drawn loop, 15 minutes (10:20 to 10:35), on ACME-2's slot.
-  When the merge forward lands at 10:35, the recorded move `review_rejected` enters with no second read of that piece: ACME-2 moves to implementing at 10:35, testing 10:50, reviewing 11:05, accepting 11:20 (slot back), retro 11:35, merging 11:50.
+  Under `main`, a conflicting head in reviewing keeps its phase and its review goes on: since cybermonklabs/legion#6233 the daemon asks nobody to merge the base forward there, and the conflict waits for merging (assumption 37).
+  So the recorded move `review_rejected` enters at once, at 10:20, and ACME-2 moves to implementing, which ends the waiting conflict before any merger is asked; its work goes on from a head of its own.
+  ACME-2 then runs as the record shows: implementing 10:20, testing 10:35, reviewing 10:50, accepting 11:05 (slot back), retro 11:20, merging 11:35.
 
-- **12:05, ACME-2's merge** (recorded move at 11:50).
-  The head that stands at 11:50 is `a9a3e0f7…`.
-  Since the merge forward landed at 10:35, the replay's base took #11 at 11:15 alone, which does not meet `shelf/stock.go`: no touching merge.
-  The store answers clean, n = 0, and ACME-2 merges at 12:05.
+- **11:50, ACME-2's merge** (recorded move at 11:50).
+  The head that stands at 11:50 is `a9a3e0f7…`, whose merge base is #20's commit.
+  The replay's base took #11 at 11:15 after it, which changes `aisle/sort.go` alone and does not meet `shelf/stock.go`: no touching merge.
+  The store answers clean, n = 0, and ACME-2 merges at 11:50.
 
 **The counts.**
-Four reads of acme/widgets: 3 clean (ACME-1 at 10:15 and 11:15, ACME-2 at 12:05), 1 conflict (ACME-2 at 10:20), and no unanswered read.
-The merge forward that the answered read began ran from 10:20 to 10:35: `gitLoopHours` is 0.25 answered and 0 drawn.
+Four reads of acme/widgets: 3 clean (ACME-1 at 10:15 and 11:15, ACME-2 at 11:50), 1 conflict (ACME-2 at 10:20), and no unanswered read.
+The answered conflict began no merge forward and no loop: `gitLoopHours` is 0 answered and 0 drawn.
 
 ## The scorecard under `legion-v20.42.5`, worked by hand
 
@@ -149,38 +150,58 @@ None.
 
 ## The scorecard under `main`, worked by hand
 
-ACME-2's conflict keeps reviewing and takes a 15-minute merge forward (10:20 to 10:35) instead of the 45 minutes of the moved-back loop and re-entered review (10:20 to 11:05), so ACME-2 finishes 30 minutes sooner.
+ACME-2's conflict asks nobody, so its recorded `review_rejected` enters at 10:20 and ACME-2 runs as the record shows from there, where under `legion-v20.42.5` the moved-back loop and the re-entered review took 45 minutes (10:20 to 11:05) first: ACME-2 finishes 45 minutes sooner than under that rule.
 
 **Slots.**
-ACME-1 09:00 to 10:30 (90 minutes), ACME-2 09:05 to 11:20 (135): 2 slots, waits 0 and 0, median 0; `firstSlot` as above.
+ACME-1 09:00 to 10:30 (90 minutes), ACME-2 09:05 to 11:05 (120): 2 slots, waits 0 and 0, median 0; `firstSlot` as above.
 
 **Slot-hours.**
-225 minutes in a turn: `slotHoursInTurn` 3.75 hours, `slotHoursNoTurn` 0.
+210 minutes in a turn: `slotHoursInTurn` 3.5 hours, `slotHoursNoTurn` 0.
 
 **In flight.**
-ACME-1 09:00 to 11:15 (135 minutes), ACME-2 09:05 to 12:05 (180): 315 minutes, 5.25 hours, an average of 315/240 = 1.3125, at most 2 (09:05 to 11:15).
+ACME-1 09:00 to 11:15 (135 minutes), ACME-2 09:05 to 11:50 (165): 300 minutes, 5 hours, an average of 300/240 = 1.25, at most 2 (09:05 to 11:15).
 
 **Done and work left.**
-ACME-1 at 11:15, ACME-2 at 12:05 (`done` 2); `workLeft` 0.
+ACME-1 at 11:15, ACME-2 at 11:50 (`done` 2); `workLeft` 0.
 
 **Started work without a slot.**
 0 in both readings.
 
 **Past the review.**
-ACME-1 10:30 to 11:15 (45 minutes) and ACME-2 11:20 to 12:05 (45), never at once, with no slot: `pastReviewNotHolding` 90 minutes, 1.5 hours, an average of 0.375, at most 1; `pastReviewHolding` 0.
+ACME-1 10:30 to 11:15 (45 minutes) and ACME-2 11:05 to 11:50 (45), both at once from 11:05 to 11:15, with no slot: `pastReviewNotHolding` 90 minutes, 1.5 hours, an average of 0.375, at most 2; `pastReviewHolding` 0.
 
 **Priority taken.**
 0.
 
 **Loops.**
-`conflict`: ACME-2's merge forward 10:20 to 10:35, 1 round, 0.25 hours.
-`review_changes`: ACME-2 from the move back at 10:35 to its return to reviewing at 11:05, 1 round, 0.5 hours.
+No `conflict` round: the conflict began no merge forward and no loop.
+`review_changes`: ACME-2 from the move back at 10:20 to its return to reviewing at 10:50, 1 round, 0.5 hours.
 
 **Waits.**
 None.
 
 **Assumptions.**
-As above, plus 23 (merge forward): [1, 2, 3, 9, 13, 18, 23]; `scenario` is `none`.
+As above: [1, 2, 3, 9, 13, 18]; `scenario` is `none`.
+The conflict rests on assumption 37 too, which comes after the assumptions that a scorecard names.
+
+## What moved with cybermonklabs/legion#6233
+
+Before cybermonklabs/legion#6233, `main` asked ACME-2's implementer at the conflict in reviewing at 10:20 to merge the base forward, for the drawn loop's implementing round, 15 minutes, and the recorded `review_rejected` entered only when that merge forward landed at 10:35.
+Since it, the daemon defers a conflict in testing and reviewing for the round (`record.SlotRule.ConflictDefersForRound`, on in `main`), so nobody is asked at 10:20 and `review_rejected` enters at once; the move into implementing ends the waiting conflict, and every later act of ACME-2 comes 15 minutes sooner.
+The run under `legion-v20.42.5`, which defers no conflict for the round, does not move.
+
+| value under `main` | before | after | why |
+| --- | --- | --- | --- |
+| `doneAt` ACME-2 | 12:05 | 11:50 | no 15-minute merge forward before `review_rejected` |
+| `slotHoursInTurn` | 3.75 | 3.5 | ACME-2 gives its slot back at 11:05, not 11:20 |
+| `inFlight` | 5.25 hours, average 1.3125 | 5 hours, average 1.25 | ACME-2 is in flight to 11:50, not 12:05 |
+| `pastReviewNotHolding.max` | 1 | 2 | ACME-2 is past its review from 11:05, while ACME-1 is to 11:15 |
+| `loops` `conflict` | 1 round, 0.25 hours | none | no merge forward runs |
+| `assumptions` | [1, 2, 3, 9, 13, 18, 23] | [1, 2, 3, 9, 13, 18] | no merge forward runs, so not 23 |
+| run.json `gitLoopHours` answered | 0.25 | 0 | the answered conflict began no merge forward |
+| the line of ACME-2's merge read | at 12:05 | at 11:50 | ACME-2 reaches its merge 15 minutes sooner |
+
+`pastReviewNotHolding` keeps 1.5 hours and an average of 0.375, and `review_changes` keeps 1 round and 0.5 hours: each span moves 15 minutes and keeps its length.
 
 ## The signals, worked by hand
 

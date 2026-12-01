@@ -570,11 +570,15 @@ func openLoopWindow(t *testing.T) Window {
 // loop's turns, from 09:30 to 09:40 and from 09:45 on; ACME-2's stretch draws no conflict and goes
 // on past its loop, running its testing after the loop, 30 minutes, to its tester's pass at 09:50;
 // and the run counts one conflict kept and names assumption 35. Under main at seed 1, ACME-1 keeps
-// its conflict as a merge forward asked at 09:30, which lasts as its own loop's implementing round,
-// unended, and never lands. The test fails for a replay that moves either issue otherwise or at
-// other moments, starts or ends ACME-1's implementer's turns from 09:30 to 10:00 otherwise, counts
-// other than one conflict kept or does not name assumption 35, and for a replay under main that
-// asks ACME-1's merge forward at another moment or lands it.
+// its conflict, which waits for merging, since main defers a conflict in testing for the round
+// (cybermonklabs/legion#6233): no merge forward is asked, and the run leaves two conflicts to the
+// merger, that one and ACME-3's, drawn in reviewing at 10:45. Under legion-v22.14.1 at seed 1,
+// which defers none, ACME-1 keeps its conflict as a merge
+// forward asked at 09:30, which lasts as its own loop's implementing round, unended, and never
+// lands. The test fails for a replay that moves either issue otherwise or at other moments, starts
+// or ends ACME-1's implementer's turns from 09:30 to 10:00 otherwise, counts other than one
+// conflict kept or does not name assumption 35, for a replay under main that asks ACME-1's merge
+// forward, and for one under legion-v22.14.1 that asks it at another moment or lands it.
 func TestAStretchWhoseLoopRunsToTheWindowsEndKeepsItsConflict(t *testing.T) {
 	t.Parallel()
 	replayDSN(t)
@@ -604,11 +608,24 @@ func TestAStretchWhoseLoopRunsToTheWindowsEndKeepsItsConflict(t *testing.T) {
 	}
 	t.Run("main", func(t *testing.T) {
 		t.Parallel()
-		_, log, _ := replay(t, "main", 1)
+		result, log, _ := replay(t, "main", 1)
+		asked := linesAt(log, func(line replayLine) bool { return line.Msg == mergeForwardAskedLine && line.Issue == "ACME-1" })
+		if len(asked) > 0 {
+			t.Errorf("under main the merge forward of ACME-1 was asked at %s, want none: its kept conflict in testing waits for merging",
+				describeTimes(asked))
+		}
+		if result.Divergence.ConflictsToMerger != 2 {
+			t.Errorf("under main the run left %d conflicts to the merger, want 2: ACME-1's kept one in testing and ACME-3's drawn one in reviewing",
+				result.Divergence.ConflictsToMerger)
+		}
+	})
+	t.Run("legion-v22.14.1", func(t *testing.T) {
+		t.Parallel()
+		_, log, _ := replay(t, "legion-v22.14.1", 1)
 		asked := linesAt(log, func(line replayLine) bool { return line.Msg == mergeForwardAskedLine && line.Issue == "ACME-1" })
 		landed := linesAt(log, func(line replayLine) bool { return line.Msg == mergeForwardLandedLine && line.Issue == "ACME-1" })
 		if !slices.EqualFunc(asked, []time.Time{clock(9, 30)}, time.Time.Equal) || len(landed) > 0 {
-			t.Errorf("under main the merge forward of ACME-1 was asked at %s and landed at %s, want asked at 09:30 and never landed",
+			t.Errorf("under legion-v22.14.1 the merge forward of ACME-1 was asked at %s and landed at %s, want asked at 09:30 and never landed",
 				describeTimes(asked), describeTimes(landed))
 		}
 	})

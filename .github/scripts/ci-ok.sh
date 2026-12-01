@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ci-ok is one of the two checks main's ruleset requires of ci.yaml's router, and this script is
+# ci-ok is one of the checks main's ruleset requires of ci.yaml's router, and this script is
 # its verdict. `.github/workflows/ci.yaml#ci-ok` job runs it over `toJSON(needs)`, needing every job of the file
 # but itself and those CI_OK_EXEMPT names, and fails when this script does, so the job's own
 # check run carries the verdict — and a job's check run is in its run's own check suite, where a
@@ -66,7 +66,10 @@
 #                      otherwise needs no list: `changes` sets its output false there, as it does
 #                      for the slow suites on a pull request without the label full-ci or the
 #                      job's own lane:<output>, whose skip this verdict accepts and whose line
-#                      says the pull request held it back.)
+#                      says the pull request held it back. It also sets dispatch-browser-pr's
+#                      output false on a pull request whose run selects the full dispatch-browser
+#                      lane, which runs the subset's rows on the same head: that skip's line names
+#                      the full lane's coverage, and it gets no not-run line.)
 #   ALWAYS_RUN         a JSON array of the jobs no `changes` output gates, `changes` among them:
 #                      each runs on every change, so ci-ok passes only when it succeeded, and a
 #                      skip, a cancellation or an absence fails. ci.yaml's env names them in

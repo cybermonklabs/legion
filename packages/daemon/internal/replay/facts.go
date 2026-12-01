@@ -276,6 +276,7 @@ var FactSources = map[string]FactSource{
 	"TaskConfirmed":             {Way: FactLeftOut, Assumption: assumeSupervisionSettles},
 	"SessionLost":               {Way: FactLeftOut, Assumption: assumeSupervisionSettles},
 	"SessionStoreFault":         {Way: FactLeftOut, Assumption: assumeSupervisionSettles},
+	"ClaimWriteRefused":         {Way: FactLeftOut, Assumption: assumeSupervisionSettles},
 	"WorkerSilent":              {Way: FactLeftOut, Assumption: assumeSupervisionSettles},
 	"WorkerBackgroundStalled":   {Way: FactLeftOut, Assumption: assumeSupervisionSettles},
 	"EntrySweep":                {Way: FactLeftOut, Assumption: assumeSupervisionSettles},
@@ -285,6 +286,7 @@ var FactSources = map[string]FactSource{
 	"ListenerWake":              {Way: FactLeftOut, Assumption: assumeSupervisionSettles},
 	"PodBackstopDue":            {Way: FactLeftOut, Assumption: assumeSupervisionSettles},
 	"CutoverMergerRepair":       {Way: FactLeftOut, Assumption: assumeBootRepairsNothing},
+	"OwnersAcceptanceRepair":    {Way: FactLeftOut, Assumption: assumeBootRepairsNothing},
 	"GateRequestFound":          {Way: FactLeftOut, Assumption: assumeBootRepairsNothing},
 	"CheckReport":               {Way: FactLeftOut, Assumption: assumeNoProductionCheck},
 	"CheckLookEnded":            {Way: FactLeftOut, Assumption: assumeNoProductionCheck},
@@ -314,11 +316,6 @@ var FactSources = map[string]FactSource{
 	"PendingBasisRead": {Way: FactLeftOut, Assumption: assumeNoBasis},
 	"BasisChangesRead": {Way: FactLeftOut, Assumption: assumeNoBasis},
 	"ReparentRead":     {Way: FactLeftOut, Assumption: assumeNoBasis},
-
-	// An event of the project's merge holds document (cybermonklabs/legion#4065): a recorded
-	// window holds the project's issue events alone, and the fact only tells the architects in
-	// accepting and the mergers in merging, so none comes to it.
-	"MergeHoldsChanged": {Way: FactLeftOut, Assumption: assumeNoticesChangeNothing},
 
 	// The daemon's pass at a linger deadline the admission block reads (internal/daemon's
 	// wakeAtLingerDeadlines, cybermonklabs/legion#4432), whose whole work is to write that block and

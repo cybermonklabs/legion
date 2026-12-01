@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -77,6 +78,7 @@ func withLegionAgent(t *testing.T, d *listenerDeps, entry legionagents.Entry) *l
 // place is not the agent connected; a send that carried "handoff": false, and one to a project
 // that last said answering: false, are stored for the session and answered stopped.
 func TestASendToAStoppedLegionAgentTheKnownStoreHoldsIsHandedToItsDaemon(t *testing.T) {
+	t.Parallel()
 	rig := newKnownSessionRig(t)
 	const agent = "ses_known_stopped_impl"
 	agents := withLegionAgent(t, rig.deps, legionAgentEntry(agent, "INFRA-204", "implementer"))
@@ -176,10 +178,11 @@ func sendMarkedByDispatch(t *testing.T, mux *http.ServeMux, principal, target, r
 // role's kept lane, and nothing stored on the session's own subject.
 //
 // The control is the same send once the project says it does not answer: no daemon answers for the
-// role's agent, so the message is kept on the role's kept lane for the role's next holder, 202
-// kept, as #4387 keeps a marked send whose role's claim does not name its target, and nothing more
-// is handed off.
+// role's agent, and the send names no source session, so nothing is kept and it is refused 404
+// with the outcome role_no_source_session (handOffOrKeepRoleSend), as a role publish that names
+// none is, and nothing more is handed off.
 func TestADispatchSendMarkedWithAStoppedRoleIsHandedToItsDaemon(t *testing.T) {
+	t.Parallel()
 	rig := newKnownSessionRig(t)
 	const principal = "system:serviceaccount:dispatch:example-dispatch"
 	useDispatchPrincipal(rig.deps, principal)
@@ -211,12 +214,12 @@ func TestADispatchSendMarkedWithAStoppedRoleIsHandedToItsDaemon(t *testing.T) {
 	}
 
 	stateAnswering(t, agents, false)
-	kept := sendMarkedByDispatch(t, rig.mux, principal, agent, role, "are you back?")
-	if kept.status != http.StatusAccepted || !kept.Kept || kept.KeptUntil == 0 || kept.Recipient != agent {
-		t.Fatalf("control: the same send once the project does not answer: status %d, body %s; want 202 kept for the role's next holder",
-			kept.status, kept.raw)
+	refused := sendMarkedByDispatch(t, rig.mux, principal, agent, role, "are you back?")
+	if refused.status != http.StatusNotFound || !strings.Contains(refused.raw, "nothing was kept, because the send names no source_session") {
+		t.Fatalf("control: the same send once the project does not answer: status %d, body %s; want 404 saying nothing was kept because the send names no source_session",
+			refused.status, refused.raw)
 	}
-	waitForKeptRoleMessage(t, client, role, kept.EventID)
+	assertNothingKept(t, client, role)
 	if count, _ := handoffs(t, client, agent); count != 1 {
 		t.Fatalf("control: the stream holds %d hand-offs for %s, want only the send's while its project answered", count, agent)
 	}
@@ -230,6 +233,7 @@ func TestADispatchSendMarkedWithAStoppedRoleIsHandedToItsDaemon(t *testing.T) {
 // holds one hand-off for each. Before, the marked send's answer left recipient_state out, which
 // @legion/envoy-client reads as live.
 func TestAHandedOffSendAnswersItsRecipientGoneOnBothSendPaths(t *testing.T) {
+	t.Parallel()
 	rig := newKnownSessionRig(t)
 	const principal = "system:serviceaccount:dispatch:example-dispatch"
 	useDispatchPrincipal(rig.deps, principal)

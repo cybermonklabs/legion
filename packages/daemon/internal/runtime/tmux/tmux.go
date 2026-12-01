@@ -439,7 +439,9 @@ func (r *Runtime) LaunchBound() time.Duration { return 0 }
 // PodDrift is nil: a pane is not a place built from a configuration — it has no pod, no image and
 // no template — so no process of this runtime ever drifts from one, and no update round is ever
 // opened over a pane.
-func (r *Runtime) PodDrift(context.Context, runtime.Known) ([]string, error) { return nil, nil }
+func (r *Runtime) PodDrift(context.Context, runtime.Known) (runtime.DriftReasons, error) {
+	return nil, nil
+}
 
 // PodRepository is "": a pane shares no place with the other processes of its issue — there is
 // no pod here, and nothing a repository was cloned into once and for all — so this runtime
