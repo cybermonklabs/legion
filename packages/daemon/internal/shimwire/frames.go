@@ -987,7 +987,8 @@ type WorkspaceWorkResult struct {
 // workspace.StartAtBranch).
 // The daemon names the two branches, the merged head and the budget, never a command or a path: the
 // shim works in the one workspace its environment names, with the jj and the git credential its
-// role already works with.
+// role already works with. It refuses, before any command runs, a Bookmark that is not the issue's
+// own branch, as it refuses such a branch of an adoption (internal/shim's adoptsBranch).
 type StartAtBranch struct {
 	ID         string `json:"id"`
 	Bookmark   string `json:"bookmark"`
