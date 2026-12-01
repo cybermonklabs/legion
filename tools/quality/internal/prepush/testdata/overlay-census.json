@@ -4470,6 +4470,61 @@
       "job": "build",
       "step": "Warn before a served TLS leaf expires",
       "trees": 75
+    },
+    {
+      "key": ".github/workflows/ci-job-lint.yaml|private-names|421ab73a127f0f89",
+      "class": "check",
+      "reason": "",
+      "rule": "the same script as the marked step main renamed: the repository's private-name check, a check",
+      "rests_on": ".github/workflows/ci-job-lint.yaml (private-names/Check no file names the private deployment repository, company, internal host or tailnet host, check)",
+      "file": ".github/workflows/ci-job-lint.yaml",
+      "job": "private-names",
+      "step": "Check no file names the private deployment repository, company, internal host, tailnet host, or a term of the deployment's own list",
+      "trees": 238
+    },
+    {
+      "key": ".github/workflows/codeql.yaml|analyze|2606f7eed2e0242e",
+      "class": "out-of-scope",
+      "reason": "behavior",
+      "rule": "the Go extraction main replaced with its own step: CodeQL's analysis, product behavior",
+      "rests_on": ".github/workflows/codeql.yaml (analyze/Extract the Go code for CodeQL, out-of-scope: behavior)",
+      "file": ".github/workflows/codeql.yaml",
+      "job": "analyze",
+      "step": "Build the Go modules for CodeQL",
+      "trees": 148
+    },
+    {
+      "key": ".github/workflows/docs-site.yaml|private-names|592b8f0b44a4cc35",
+      "class": "out-of-scope",
+      "reason": "reads a product build",
+      "rule": "the same script as the marked step main renamed: the built site's private-name check, which reads a product build",
+      "rests_on": ".github/workflows/docs-site.yaml (private-names/Check the built site has no private name, internal host or tailnet host, out-of-scope: reads a product build)",
+      "file": ".github/workflows/docs-site.yaml",
+      "job": "private-names",
+      "step": "Check the built site has no private name, internal host, tailnet host, or term of the deployment's own list",
+      "trees": 238
+    },
+    {
+      "key": ".github/workflows/dequeued.yaml|cancel-dequeued|37db4660cde2001a",
+      "class": "out-of-scope",
+      "reason": "merge queue",
+      "rule": "a pull_request_target workflow main has since removed (#6266): it cancels a removed merge group's run, an act of the merge queue, as the marked tree's merge-queue steps are",
+      "rests_on": ".github/workflows/ci.yaml (pr-title/Refuse a re-run attempt of a merge-group run, out-of-scope: merge queue)",
+      "file": ".github/workflows/dequeued.yaml",
+      "job": "cancel-dequeued",
+      "step": "Cancel the removed group's ci.yaml run",
+      "trees": 154
+    },
+    {
+      "key": ".github/workflows/dequeued.yaml|cancel-dequeued|6f7d3afc3b53f7e9",
+      "class": "out-of-scope",
+      "reason": "merge queue",
+      "rule": "a pull_request_target workflow main has since removed (#6266): it cancels a removed merge group's run, an act of the merge queue, as the marked tree's merge-queue steps are",
+      "rests_on": ".github/workflows/ci.yaml (pr-title/Refuse a re-run attempt of a merge-group run, out-of-scope: merge queue)",
+      "file": ".github/workflows/dequeued.yaml",
+      "job": "cancel-dequeued",
+      "step": "Cancel the removed group's ci.yaml run",
+      "trees": 274
     }
   ]
 }

@@ -25,14 +25,19 @@ func censusKey(s *run.Step) string {
 }
 
 // TestOverlayCensusDump lists, for each tree under QUALITY_PARITY_CENSUS_TREES (each a directory
-// holding a recorded tree's .github), every step no marked step matches, once each by its census
-// key, into QUALITY_PARITY_CENSUS_OUT as JSON lines: the rows the overlay census classifies.
+// holding a recorded tree's .github), every step no marked step matches, of the pull request's
+// workflows and of the pull_request_target ones, once each by its census key, into
+// QUALITY_PARITY_CENSUS_OUT as JSON lines: the rows the overlay census classifies.
 func TestOverlayCensusDump(t *testing.T) {
 	trees, out := os.Getenv("QUALITY_PARITY_CENSUS_TREES"), os.Getenv("QUALITY_PARITY_CENSUS_OUT")
 	if trees == "" || out == "" {
 		t.Skip("set QUALITY_PARITY_CENSUS_TREES and QUALITY_PARITY_CENSUS_OUT")
 	}
 	marked, err := Load(context.Background(), repoRoot(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	markedTarget, err := LoadTarget(context.Background(), repoRoot(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,21 +52,26 @@ func TestOverlayCensusDump(t *testing.T) {
 	}
 	rows := map[string]*row{}
 	for _, e := range entries {
-		var unclassified []string
-		plan, err := overlayLoader(marked, &unclassified)(context.Background(), filepath.Join(trees, e.Name()))
-		if err != nil {
-			t.Errorf("%s: %v", e.Name(), err)
-			continue
-		}
-		for _, s := range plan.Steps {
-			if !slices.Contains(unclassified, s.Identity) {
+		for _, o := range []struct {
+			marked run.CIPlan
+			loader func(run.CIPlan, *[]string) func(context.Context, string) (run.CIPlan, error)
+		}{{marked, overlayLoader}, {markedTarget, overlayTargetLoader}} {
+			var unclassified []string
+			plan, err := o.loader(o.marked, &unclassified)(context.Background(), filepath.Join(trees, e.Name()))
+			if err != nil {
+				t.Errorf("%s: %v", e.Name(), err)
 				continue
 			}
-			k := censusKey(s)
-			if rows[k] == nil {
-				rows[k] = &row{Key: k, File: s.File, Job: s.Job, Name: s.Name, Uses: s.Uses, Run: s.Run, With: s.With}
+			for _, s := range plan.Steps {
+				if !slices.Contains(unclassified, s.Identity) {
+					continue
+				}
+				k := censusKey(s)
+				if rows[k] == nil {
+					rows[k] = &row{Key: k, File: s.File, Job: s.Job, Name: s.Name, Uses: s.Uses, Run: s.Run, With: s.With}
+				}
+				rows[k].Trees = append(rows[k].Trees, e.Name())
 			}
-			rows[k].Trees = append(rows[k].Trees, e.Name())
 		}
 	}
 	f, err := os.Create(out)
