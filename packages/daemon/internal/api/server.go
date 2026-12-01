@@ -110,8 +110,9 @@ type Options struct {
 	// controller secret route answers `legion controller start`. The empty list gates no step.
 	Steps []record.DesignStep
 	// Deployment is the roles a step of this deployment names, each with its type
-	// (config.Config.Deployment): Legion's own and each role of `roles`. register_plan judges a
-	// plan against it. A server given none takes Legion's own (plan.BuiltinRoles).
+	// (config.Config.Deployment): Legion's own and each role the deployment defines.
+	// register_plan judges a plan against it. A server given none takes Legion's own
+	// (plan.BuiltinRoles).
 	Deployment plan.Deployment
 	// WatchedWorkflows are the project's `watched_workflows` (config.Project.WatchedWorkflows), in
 	// the order the file names them: what the controller's registration answers both launch forms

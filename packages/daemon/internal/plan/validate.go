@@ -452,13 +452,14 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 // task that no task needs (Sinks), more than one task that merges (Merging), a role block, and,
 // for each task, `needs`, `owner`, a task that is a part of another (Places), each key but the
 // owner's on acceptance, acceptance with no key, a role named at two steps, no implementer, each
-// step of a role that reads the implementer's pull request with no implementer step before it, and
-// each step after the implementer's whose role d gives the type implementation, since Legion's
-// retro is done by the implementer. Its steps stand in any other order: the planner at any place,
-// the tester, the reviewer and the acceptance in any order after the implementer, and a role of
-// the deployment at any place. A task that names no steps runs the project's default steps, which
-// the configuration loader holds to these same checks, so none of its step causes apply. Its
-// reasons are bounded as reasons bounds each kind.
+// step of a role that reads the implementer's pull request with no implementer step before it,
+// and each step after the implementer's whose role d gives the type implementation, since
+// Legion's retro is done by the implementer. Its steps stand in any other order: the planner at
+// any place, the tester, the reviewer and the acceptance in any order after the implementer, a
+// role of the deployment of the type implementation before the implementer, and a role of the
+// deployment of another type at any place. A task that names no steps runs the project's default
+// steps, which the configuration loader holds to these same checks, so none of its step causes
+// apply. Its reasons are bounded as reasons bounds each kind.
 func Supported(p Plan, d Deployment) []Refusal {
 	var found reasons
 	if len(p.Tasks) > 1 {
@@ -511,8 +512,8 @@ func taskReasons(t Task, d Deployment, found *reasons) {
 // The implementer's move on waits for that pull request (the workflow's guard hasOpenOrMergedPR),
 // so such a step with no implementer step before it has no pull request to read, and this release
 // refuses it; a later release that gives such a step another pull request to read takes it. A
-// role of the deployment reports pass or fail and reads no pull request, so it stands anywhere.
-// The role decides, never the step's type.
+// role of the deployment reports pass or fail and reads no pull request, so it needs no
+// implementer before it. The role decides, never the step's type.
 var readsPullRequest = map[string]bool{"tester": true, "reviewer": true, "acceptance": true}
 
 // stepReasons adds Supported's causes in the steps of t to found, in this order: each step's key,
@@ -556,23 +557,17 @@ func stepReasons(t Task, d Deployment, found *reasons) {
 		found.yet(noImplementer, t.ID, func() string { return fmt.Sprintf("task %s has no step implementer.", t.ID) })
 	}
 	for i, step := range t.Steps {
-		if step.Role == "implementer" {
-			break
-		}
-		if readsPullRequest[step.Role] {
-			found.yet(readsBeforeImplementer, t.ID, func() string {
-				word := quoted(step.String())
-				return fmt.Sprintf("step %d of task %s names %s, and no step before it names the role implementer, whose pull request %s reads; a role of this deployment that reports pass or fail needs none.",
-					i+1, t.ID, word, word)
-			})
-		}
-	}
-	if implementerAt == 0 {
-		return
-	}
-	for i, step := range t.Steps[implementerAt:] {
-		at := implementerAt + i + 1
-		if step.Role != "implementer" && d.Roles[step.Role].Type == TypeImplementation {
+		at := i + 1
+		switch {
+		case implementerAt == 0 || at < implementerAt:
+			if readsPullRequest[step.Role] {
+				found.yet(readsBeforeImplementer, t.ID, func() string {
+					word := quoted(step.String())
+					return fmt.Sprintf("step %d of task %s names %s, and no step before it names the role implementer, whose pull request %s reads; a role of this deployment that reports pass or fail needs none.",
+						at, t.ID, word, word)
+				})
+			}
+		case at > implementerAt && step.Role != "implementer" && d.Roles[step.Role].Type == TypeImplementation:
 			found.yet(implementationAfter, t.ID, func() string {
 				return fmt.Sprintf("task %s names %s at step %d, a step of the type implementation after the step implementer at step %d, and Legion's retro is done by the implementer in this release.",
 					t.ID, quoted(step.Role), at, implementerAt)

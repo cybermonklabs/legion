@@ -163,22 +163,40 @@ func TestRegisterPlanTakesAPlanAndRefusesWithReasons(t *testing.T) {
 	assertProcessedEvent(t, h, "plan:LEGION-208:1:"+planDoc+":4")
 }
 
-// register_plan judges a plan against the deployment the server is given (Options.Deployment),
-// the roles the daemon's settings define: with checker in it, `implementer checker` is taken;
-// without it, the plan is refused naming checker; and `reviewer implementer` is refused with the
-// reason of a step that reads a pull request before the implementer, whatever the deployment.
+// deploymentWith is Legion's own roles of a step and one role of the deployment, name, of the
+// type typ.
+func deploymentWith(name string, typ plan.Type) plan.Deployment {
+	roles := plan.BuiltinRoles()
+	roles[name] = plan.RoleDef{Name: name, Type: typ}
+	return plan.Deployment{Roles: roles}
+}
+
+// register_plan judges a plan against the deployment the server is given (Options.Deployment):
+// with checker in it, `implementer checker` is taken; without it, the plan is refused naming
+// checker; and `reviewer implementer` is refused with the reason of a step that reads a pull
+// request before the implementer, whatever the deployment. A server given no deployment judges
+// against Legion's own roles alone, and answers as a server given them does: checker refused,
+// `reviewer implementer` refused, `implementer reviewer` taken. A role of the deployment of the
+// type implementation after the implementer is refused, since Legion's retro is done by the
+// implementer.
 func TestRegisterPlanTakesARoleTheDeploymentDefines(t *testing.T) {
 	readsBeforeTheImplementer := PlanReason{Task: "a", Reason: "step 1 of task a names reviewer, and no step before it names the role implementer, whose pull request reviewer reads; a role of this deployment that reports pass or fail needs none. This release of Legion does not carry it out yet."}
+	checkerUndefined := PlanReason{Task: "a", Reason: "step 2 of task a names the role checker, which neither the deployment nor the plan defines."}
+	checker := deploymentWith("checker", plan.TypeTesting)
 	for _, tc := range []struct {
 		name       string
 		deployment plan.Deployment
 		steps      string
 		refused    []PlanReason
 	}{
-		{"checker in the deployment", checkerDeployment(), "implementer checker", nil},
-		{"checker in no deployment", plan.Deployment{Roles: plan.BuiltinRoles()}, "implementer checker",
-			[]PlanReason{{Task: "a", Reason: "step 2 of task a names the role checker, which neither the deployment nor the plan defines."}}},
-		{"a review before the implementer", checkerDeployment(), "reviewer implementer", []PlanReason{readsBeforeTheImplementer}},
+		{"checker in the deployment", checker, "implementer checker", nil},
+		{"checker not in the deployment", plan.Deployment{Roles: plan.BuiltinRoles()}, "implementer checker", []PlanReason{checkerUndefined}},
+		{"a review before the implementer", checker, "reviewer implementer", []PlanReason{readsBeforeTheImplementer}},
+		{"checker with no deployment given", plan.Deployment{}, "implementer checker", []PlanReason{checkerUndefined}},
+		{"a review before the implementer with no deployment given", plan.Deployment{}, "reviewer implementer", []PlanReason{readsBeforeTheImplementer}},
+		{"implementer reviewer with no deployment given", plan.Deployment{}, "implementer reviewer", nil},
+		{"a coder after the implementer", deploymentWith("coder", plan.TypeImplementation), "implementer coder",
+			[]PlanReason{{Task: "a", Reason: "task a names coder at step 2, a step of the type implementation after the step implementer at step 1, and Legion's retro is done by the implementer in this release. This release of Legion does not carry it out yet."}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, facts, statuses := planHarness(t)

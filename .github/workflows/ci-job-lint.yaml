@@ -32,13 +32,6 @@ on:
           the release-path check below run when that filter matched.
         type: string
         required: true
-    secrets:
-      PRIVATE_NAME_TERMS:
-        description: >-
-          The deployment's own private names, one a line, which the private-names job below
-          checks for (.github/scripts/check-private-names.sh's fifth rule, whose header says what
-          an unset list does on each event).
-        required: false
 
 # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
@@ -107,6 +100,12 @@ jobs:
 
       - name: Check no current file names the pre-split Oh My Pi plugin
         run: .github/scripts/check-plugin-names.sh
+
+      # A marker of a thing kept for one release can be added or moved in any file, so the check
+      # that holds every marker to packages/dispatch/e2e/acceptance/root-deletes.txt runs here, on
+      # every change. It reads text alone, so no Go test compiles for it.
+      - name: Check every thing kept for one release is listed and marked
+        run: .github/scripts/check-kept-for-one-release.sh
 
       # Biome's own rule refuses the `fireEvent` import under packages/dispatch/web/src, and a file
       # that needs it keeps one `biome-ignore` naming that file's reasons. The rule reads imports,
@@ -401,10 +400,10 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The repository's private-name check, in a job of its own: it reads the deployment's term list
-  # (PRIVATE_NAME_TERMS), and no job that runs dependency code holds that list, as the lint job
-  # above does (bun install, Biome, go). This one checks the repository out and runs that shell
-  # script alone.
+  # The repository's private-name check, in a job of its own, which runs that shell script alone:
+  # this file is a pull request's own, so the job holds no secret and runs the rules the script
+  # spells (PRIVATE_NAME_PUBLIC_ONLY). .github/workflows/private-names.yaml checks the head with the
+  # deployment's term list, from main's copy of the script.
   private-names:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -415,10 +414,9 @@ jobs:
         with:
           persist-credentials: false
 
-      # By the checkout's own path, the form every job that holds the list runs the check by.
-      - name: Check no file names the private deployment repository, company, internal host, tailnet host, or a term of the deployment's own list
+      - name: Check no file names the private deployment repository, company, internal host or tailnet host
         env:
-          PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+          PRIVATE_NAME_PUBLIC_ONLY: 'yes'
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh"
 
