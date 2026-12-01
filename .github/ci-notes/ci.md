@@ -3177,6 +3177,14 @@ for a job with no artifact covers the lost record. The one thing the
 pool changes for a harness is PYTHONUNBUFFERED=1, so that a Python program's lines reach the log
 when it prints them rather than when it ends and carry their own times.
 
+envoy-go-checks also keeps the runner's load beside that record. Its step "Sample the runner's load
+while the harnesses run" starts .github/scripts/runner-load.sh before the first harness is queued,
+and the step "Stop sampling the runner's load" stops it before the upload: one line a second of
+/proc/stat's processor ticks, forks and run queue and the kernel's pressure stall totals, which the
+same artifact carries as `runner-load.tsv`. So an entry whose CPU is far below its wall is read
+against what the runner did over its interval, never guessed at. The sampler decides nothing
+either: its stop step has `continue-on-error: true`.
+
 ## Why the daemon's Go suite is a job of its own
 
 The Go daemon's own suite: the plain step, the race step and the Stage 1 proof, with the
@@ -4296,7 +4304,8 @@ run compiles it. One step after another, only the first suite that built each pa
 Queued in the pool, the four Dispatch suites of 2026-11-27 started within 16 s of each other and
 each compiled ./cmd/dispatch again (66.8, 31.2, 16.3 and 16.6 s of CPU, job 140590752284), and a
 compile beside the suites shares the processors with rows that read real clocks. So the job
-compiles each command once, before the pool starts any suite.
+compiles each command once, before the pool starts any suite, ./cmd/ci-report and ./cmd/spec-check
+among them, which the fixture CI job's suite builds beside the CI-result stack's four.
 
 The suites are queued longest first by each suite's wall in the pool after that build, so that
 the shorter ones fill the other cores around the longest. For ten of them that wall is the
@@ -4308,7 +4317,10 @@ The three that joined the job after that probe are placed by their walls in job 
 the CI-result suite 56.3 s, queued after claude-envoy's stall, and the role topics 16.4 s and the
 refused result 17.0 s, queued after the comment mention. The result-role suite joined the job
 after that job and has no wall measured in the pool yet; it is queued last, after the
-moved-approval advice, the suite whose rows it is built like.
+moved-approval advice, the suite whose rows it is built like. The fixture CI job's suite
+(ci-report.live.test.ts and ci-report-long-output.live.test.ts in one bun test) took 30 s as a
+step after the CI-result suite in run 46101801634, and is queued after the broker credential
+tests.
 
 The suites run in two legs, because one job of all fourteen ran past the 5 minutes R5 of
 dispatch://INFRA-5794/spec#b-r5 sets for envoy-session-stall: 4.65 to 5.28 minutes over six runs
@@ -4330,8 +4342,10 @@ Dispatch server, the NATS auth service or the CI-result stack, and alone pays th
 80 s, before about 60 s of pool. It holds this change's two suites that start a Dispatch server
 too, so ten: the session state rig's second rig, across an outage of the bus (45.6 s in the pool
 of job 141848084995, run 46417706833, at cf408b43e309), and the approved-version bytes (9.8 s
-there). Each suite is in exactly one leg, by its step's
-`if: matrix.leg`, and each leg queues its own longest first.
+there). `main`'s #6576 added the fixture CI job's suite after those six runs; it starts the
+CI-result stack and builds ./cmd/ci-report and ./cmd/spec-check, so it is in leg 2 too, which
+holds eleven (43.5 s of wall in the pool of `main`'s job 142776185447, at 30788f552). Each suite
+is in exactly one leg, by its step's `if: matrix.leg`, and each leg queues its own longest first.
 
 The bus-outage rig is queued in leg 2 after the CI-result suite, the one suite of that leg with a
 longer wall, since it waits out the same windows as the first rig, a twenty-second outage and a
@@ -4345,7 +4359,7 @@ rig's 45.6 s and the approved-version bytes' 9.8 s, measured there for the first
 on a full queue. Laid out on six slots in the same order, those walls end at 118.7 s, the
 smoke's own wall, with at most three cores' worth of the suites' CPU running at once; a seventh
 slot shortens nothing, since the smoke starts first and ends last. In the legs, leg 1's six suites
-all start at once, and leg 2's ten start six at a time, longest first.
+all start at once, and leg 2's eleven start six at a time, longest first.
 
 ## Why a Go test step runs its go test under gotestsum, and a merge group runs a failed test once more
 

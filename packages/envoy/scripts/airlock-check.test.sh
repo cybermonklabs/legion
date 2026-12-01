@@ -295,8 +295,6 @@ output="$(k47_kind <(printf '{"kinds": [], "profiles": []}'))"
 label="control: a file with no anthropic kind reads as nothing"
 check test -z "$output"
 
-# Broker lines: three carried calls naming the way mint, three refusals naming an allow rule, one
-# mint line with a hash, and lines of another secret and another host the reader must leave out.
 n=AIRLOCK_ANTHROPIC_NARROWED
 hash="$(printf '%s' 'sk-ant-oat01-fix-not-a-secret' | sha256sum | cut -d' ' -f1)"
 {
@@ -323,8 +321,6 @@ output="$lines"
 label="control: carried lines that name no way and a refusal that names no allow rule are not counted as such"
 check test "$(k47_field "$lines" allowed_mint) $(k47_field "$lines" refused_rule)" = "0 3"
 
-# The Admin API stand's records and the exchange's list: three allowed requests carrying one token
-# the exchange answered for svac_x, against a placeholder and a refused request reaching the stand.
 printf '[{"access_token":"sk-ant-oat01-fix-not-a-secret","expires_in":3600,"service_account_id":"svac_x"},{"access_token":"sk-ant-oat01-oth-not-a-secret","expires_in":3600,"service_account_id":"svac_y"}]\n' >"$k47/tokens.json"
 jq -n '[("GET /v1/organizations/workspaces"), ("POST /v1/organizations/workspaces"), ("DELETE /v1/organizations/workspaces/w1")]
   | map(split(" ") | {method: .[0], path: .[1], query: "", host: "api.anthropic.com", header: {Authorization: ["Bearer sk-ant-oat01-fix-not-a-secret"]}, body: ""})' >"$k47/api.json"
@@ -342,7 +338,6 @@ output="$api"
 label="control: a refused request that reached the stand with a placeholder is counted as both"
 check test "$(k47_field "$api" refused_reached) $(k47_field "$api" placeholders)" = "1 1"
 
-# The exchange's records against the iam stand's list.
 printf '[{"account":"a@p.iam.gserviceaccount.com","audience":"https://api.anthropic.com","token":"idt-1"}]\n' >"$k47/identities.json"
 jq -n '[{method: "POST", path: "/v1/oauth/token", body: ({grant_type: "g", assertion: "idt-1", organization_id: "org", federation_rule_id: "fdrl_r", service_account_id: "svac_x", workspace_id: "wrkspc_w"} | tojson)}]' >"$k47/exchange.json"
 exchanges="$(k47_exchanges "$k47/exchange.json" "$k47/identities.json" a@p.iam.gserviceaccount.com svac_x org fdrl_r wrkspc_w)"
@@ -354,7 +349,6 @@ output="$exchanges"
 label="control: an exchange that names another organization is not read as matching"
 check test "$(k47_field "$exchanges" matching)" = 0
 
-# The token search, and the list the rules test reads tags from.
 printf 'X=sk-ant-oat01-a\n' >"$k47/env-with.txt"
 printf 'X=agent-secrets-placeholder-a\n' >"$k47/env-without.txt"
 output="$(k47_hits "$k47/env-with.txt") / $(k47_hits "$k47/env-without.txt") / $(k47_hits "$k47/nothing-here")"
