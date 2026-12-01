@@ -46,6 +46,19 @@ const (
 	threeDocumentsPlanAsk         = ":::ask{#q-plan urgency=\"med\"}\nWhich step drains the queue?\n\n- The first.\n- The last.\n:::\n"
 )
 
+// The documents of the case of TestTheTreeReadAnswersTheAsksOfOneEditInTheirDocumentsOrder whose
+// two asks stand in two documents of one band in one issue room
+// (requireTheAsksOfTwoDocumentsOfOneBand): two notes documents of RankBandOther, the earlier one
+// holding three paragraphs before its ask and the later one holding one paragraph before its ask
+// so the earlier document's ask block gets a later text_rank than the later document's, and the
+// ask block an edit then adds at the end of each.
+const (
+	oneBandFirstNotes  = "The first note's first paragraph.\n\nThe first note's second paragraph.\n\nThe first note's third paragraph.\n"
+	oneBandSecondNotes = "The second note's one paragraph.\n"
+	oneBandFirstAsk    = ":::ask{#q-first urgency=\"med\"}\nWhich note settles first?\n\n- The earlier.\n- The later.\n:::\n"
+	oneBandSecondAsk   = ":::ask{#q-second urgency=\"med\"}\nWhich note settles second?\n\n- The earlier.\n- The later.\n:::\n"
+)
+
 // TestTheTreeReadAnswersTheAsksOfOneEditInTheirDocumentsOrder is c-ordered-read's case of the
 // order of the asks one edit writes (refs.CompareSiblings). An issue is created, born converted
 // and unconverted alike, whose spec (askOrderSpec) holds four `:::ask` blocks, so one
@@ -81,6 +94,12 @@ const (
 // Verification document's ask before the plan's. Its control has refs.DocumentPlace compare the
 // document's id and then the path, and each read then answers the plan's ask first and fails,
 // naming both asks.
+//
+// A fourth case holds two asks of two documents of one band in one issue room
+// (requireTheAsksOfTwoDocumentsOfOneBand): the document created first has the later ref_key and
+// the later block text_rank, while every read answers the ask of the document created first first.
+// Its control drops the created time from refs.DocumentPlace.compare, and each read then answers
+// the later-created document's ask first and fails, naming both asks and both documents.
 func TestTheTreeReadAnswersTheAsksOfOneEditInTheirDocumentsOrder(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -140,6 +159,7 @@ func TestTheTreeReadAnswersTheAsksOfOneEditInTheirDocumentsOrder(t *testing.T) {
 		})
 	}
 	t.Run("three documents of one room", requireTheAsksOfThreeDocumentsInTheOrderOfTheirBands)
+	t.Run("two documents of one band", requireTheAsksOfTwoDocumentsOfOneBand)
 }
 
 // requireTheAsksOfThreeDocumentsInTheOrderOfTheirBands is the case of
@@ -252,6 +272,129 @@ func requireTheAsksOfThreeDocumentsInTheOrderOfTheirBands(t *testing.T) {
 					read.name, key, planAsk, plan.refKey, ask.ask, ask.block, ask.document.refKey, madeAt.UTC().Format(time.RFC3339Nano),
 					ask.ask, ask.name, plan.refKey, ask.document.refKey)
 			}
+		}
+	}
+}
+
+// requireTheAsksOfTwoDocumentsOfOneBand is the case of
+// TestTheTreeReadAnswersTheAsksOfOneEditInTheirDocumentsOrder whose two asks stand in two documents
+// of one band in one issue room, made at one time by one settlement of that room. No API route puts
+// two documents of one band into one room: documentJoinsIssueRoom joins only spec, verification-md
+// and plan-md, conversionDocumentsStatement takes only those three bands and clears artifacts.role,
+// and no route sets artifacts.role independently of slug. The database schema and room layout
+// (roomLayoutSQL) admit non-role documents (RankBandOther) in document_rooms, so the test creates
+// z-notes.md and then a-notes.md on a converted issue through the upload route and joins both to
+// the issue's room through document_rooms, then edits both fragments and settles the room through
+// the product.
+//
+// z-notes-md is created before a-notes-md while its ref_key sorts after a-notes-md's, and z-notes-md
+// holds three paragraphs before q-first while a-notes-md holds one before q-second so q-first's
+// text_rank sorts after q-second's. The test fails unless both documents stand in the issue's room
+// and in one band, unless both asks are made at one time, unless each block stands at the top level
+// of its own document, unless z-notes-md was created before a-notes-md while a-notes-md's ref_key
+// sorts before z-notes-md's, and unless q-second's text_rank sorts before q-first's: else an order
+// by ref_key or by path alone would answer them as the created time does and the case would prove
+// nothing. Every read the four-ask case reads answers q-first's ask before q-second's.
+func requireTheAsksOfTwoDocumentsOfOneBand(t *testing.T) {
+	ctx := context.Background()
+	seedHandler, database, seedDeps := newTestServer(t, testServerOptions{settle: time.Hour})
+	createReferenceAPIProject(t, seedHandler, "ASKB")
+	key := createDigestIssue(t, seedHandler, database, "ASKB", "Two questions of one band", threeDocumentsSpec, false).Key
+	uploadAs(t, seedHandler, key, "z-notes.md", "", "alice")
+	uploadAs(t, seedHandler, key, "a-notes.md", "", "alice")
+	if err := seedDeps.Docs.SettleIssueDocuments(ctx, key); err != nil {
+		t.Fatalf("settle the initial documents of %s: %v", key, err)
+	}
+	awaitNoSettlementOwed(t, database)
+	spec := readDecisionDocument(t, database, key, "spec")
+	first := readDecisionDocument(t, database, key, "z-notes-md")
+	second := readDecisionDocument(t, database, key, "a-notes-md")
+	if _, err := database.Pool.Exec(ctx, `
+		insert into document_rooms (artifact_id, room) values ($1::uuid, $3::uuid), ($2::uuid, $3::uuid)
+	`, first.id, second.id, spec.room); err != nil {
+		t.Fatalf("join %s and %s to the room %s of %s: %v", first.refKey, second.refKey, spec.room, key, err)
+	}
+	first = readDecisionDocument(t, database, key, "z-notes-md")
+	second = readDecisionDocument(t, database, key, "a-notes-md")
+	if first.room != spec.room || second.room != spec.room {
+		t.Fatalf("the documents %s (room %s) and %s (room %s) of %s do not both stand in the issue's room %s: this case proves nothing",
+			first.refKey, first.room, second.refKey, second.room, key, spec.room)
+	}
+	// A fresh server loads the issue room over the new layout (roomLayoutSQL) with both fragments.
+	handler, _, deps := newTestServer(t, testServerOptions{store: database, settle: time.Hour})
+	settle := func(key string) {
+		t.Helper()
+		if err := deps.Docs.SettleIssueDocuments(ctx, key); err != nil {
+			t.Fatalf("settle the documents of %s: %v", key, err)
+		}
+		awaitNoSettlementOwed(t, database)
+	}
+	for _, write := range []struct {
+		name, markdown string
+	}{{"z-notes.md", oneBandFirstNotes}, {"a-notes.md", oneBandSecondNotes}} {
+		if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/artifacts",
+			map[string]any{"name": write.name, "content": write.markdown}, "alice"); response.Code != http.StatusCreated {
+			t.Fatalf("seed paragraphs in %s of %s: status=%d body=%s", write.name, key, response.Code, response.Body.String())
+		}
+	}
+	settle(key)
+	for _, write := range []struct {
+		document decisionDocument
+		markdown string
+	}{{first, oneBandFirstAsk}, {second, oneBandSecondAsk}} {
+		if response := editDocument(t, handler, write.document.id, insertAtEnd(write.markdown)); response.Code != http.StatusOK {
+			t.Fatalf("add an ask block at the end of %s: status=%d body=%s", write.document.refKey, response.Code, response.Body.String())
+		}
+	}
+	settle(key)
+	firstAsk := askOfBlock(t, database, key, "q-first")
+	secondAsk := askOfBlock(t, database, key, "q-second")
+	madeAt, firstNode := askMadeAt(t, database, firstAsk, "q-first")
+	if !firstNode.Equal(madeAt) {
+		t.Fatalf("the ask %s of q-first of %s was made at %s and its node at %s: want one time, as one settlement of the issue's room opens it, without which this case proves nothing",
+			firstAsk, key, madeAt, firstNode)
+	}
+	if row, node := askMadeAt(t, database, secondAsk, "q-second"); !row.Equal(madeAt) || !node.Equal(madeAt) {
+		t.Fatalf("the ask %s of q-second of %s was made at %s (its node at %s), and the ask %s of q-first at %s: want one time, as one settlement of the issue's room opens both, without which this case proves nothing",
+			secondAsk, key, row, node, firstAsk, madeAt)
+	}
+	firstParent, firstRank := askBlockPlace(t, database, firstAsk, "q-first")
+	secondParent, secondRank := askBlockPlace(t, database, secondAsk, "q-second")
+	if firstParent != graphstore.KindArtifact+":"+first.refKey || secondParent != graphstore.KindArtifact+":"+second.refKey {
+		t.Fatalf("the text_parents of q-first and q-second of %s are %s and %s, want the nodes of their own documents %s and %s: this case proves nothing",
+			key, firstParent, secondParent, first.refKey, second.refKey)
+	}
+	if !(secondRank < firstRank) {
+		t.Fatalf("the block q-first in %s holds the text_rank %q and q-second in %s holds %q, want q-second's before q-first's so that an order by path alone answers q-second first: this case proves nothing",
+			first.refKey, firstRank, second.refKey, secondRank)
+	}
+	var firstBand, secondBand string
+	var firstCreated, secondCreated time.Time
+	if err := database.Pool.QueryRow(ctx, `
+		select `+refs.DocumentBandSQL("f")+`, f.created_at, `+refs.DocumentBandSQL("s")+`, s.created_at
+		from artifacts f, artifacts s
+		where f.id = $1::uuid and s.id = $2::uuid`, first.id, second.id).Scan(&firstBand, &firstCreated, &secondBand, &secondCreated); err != nil {
+		t.Fatalf("read the bands and created times of %s and %s of %s: %v", first.refKey, second.refKey, key, err)
+	}
+	if firstBand != secondBand || firstBand != string(refs.RankBandOther) {
+		t.Fatalf("the documents %s and %s of %s stand in bands %q and %q, want both in band %q: this case proves nothing",
+			first.refKey, second.refKey, key, firstBand, secondBand, string(refs.RankBandOther))
+	}
+	if !firstCreated.Before(secondCreated) {
+		t.Fatalf("the document %s of %s was created at %s and %s at %s, want %s first: this case proves nothing",
+			first.refKey, key, firstCreated, second.refKey, secondCreated, first.refKey)
+	}
+	if !(second.refKey < first.refKey) {
+		t.Fatalf("the ids of the documents of %s are %s and %s, want %s before %s so that an order by ref_key answers q-second first: this case proves nothing",
+			key, first.refKey, second.refKey, second.refKey, first.refKey)
+	}
+	for _, read := range askOrderReads(t, handler, database, key) {
+		if at, after := askPositions(t, read, key, firstAsk, secondAsk); after < at {
+			t.Errorf("%s of %s answers the ask %s of q-second in %s (created at %s) before the ask %s of q-first in %s (created at %s), both documents of band %q and both asks made at %s by one settlement of the issue's room: want the ask %s of %s first, as two documents of one band stand by when each was created, whatever their ids %s and %s and their text ranks %q and %q say",
+				read.name, key, secondAsk, second.refKey, secondCreated.UTC().Format(time.RFC3339Nano),
+				firstAsk, first.refKey, firstCreated.UTC().Format(time.RFC3339Nano),
+				firstBand, madeAt.UTC().Format(time.RFC3339Nano),
+				firstAsk, first.refKey, second.refKey, first.refKey, secondRank, firstRank)
 		}
 	}
 }
