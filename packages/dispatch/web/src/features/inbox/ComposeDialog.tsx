@@ -74,9 +74,9 @@ interface ComposedSend {
  * (`broadcastRows`) never lists it and its Retry, Restore draft and move to the broadcast's page
  * stay that page's alone. The open dialog shows the write itself - Send held while it is out, its
  * refusal beside Send - so a refusal of a write it ran leaves the store at once (`inline`). A write
- * a reload took up is no longer inline, since the dialog that ran it has gone: a refusal of it
- * stays in the store, with Retry and Discard, until the reader takes one. A reload makes it again
- * under its key, and Dispatch answers the repeat with what the first made.
+ * a reload takes up runs again under its key and Dispatch answers the repeat with what the first
+ * made. It is no longer inline, so a refusal stays in the store, but neither the Agents strip nor
+ * the pending-writes indicator shows it: it still has the dialog's kind and composer presentation.
  */
 const composeBroadcast = defineBroadcastKind<ComposedSend>({
   kept: shape.record({ input: keptBroadcastInput }) satisfies Shape<ComposedSend>,
@@ -292,6 +292,8 @@ const STATE_WORDS: Record<RecipientState, string> = {
  * refused past `MAX_BROADCAST_RECIPIENTS`. The dialog keeps the issue and the message, so they
  * stay when a recipient is added or taken off, across one and two and back. Escape, Cancel or the
  * backdrop ask before they discard the message.
+ * While a send to two or more is out, Cancel, Escape and the backdrop do not close it: the dialog
+ * is the only place that shows these writes while they are out and if they are refused.
  *
  * Send is held by `aria-disabled` until the server answers; on an error it comes back with the
  * error. The answer draws each recipient's outcome in the place of the form, with Done first, and
@@ -333,11 +335,12 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
     composition.setDraft(next);
     setConfirmingDiscard(false);
   };
-  /** Escape, Cancel and a click on the backdrop. Over a message not yet sent they ask `Discard
-   *  draft?`, as the one-recipient composer does over its own draft, and Keep leaves the message
-   *  as it was. An empty message, or the outcomes in the form's place, closes at once, and so does
-   *  a second ask. */
+  /** Escape, Cancel and a click on the backdrop do nothing while a multi-recipient send is out.
+   *  Over a message not yet sent they ask `Discard draft?`, as the one-recipient composer does
+   *  over its own draft. Keep leaves the message as it was. An empty message, the outcomes in
+   *  the form's place, or a second ask closes the dialog at once. */
   const closeOrAsk = () => {
+    if (out !== null) return;
     if (sent !== null || body.trim() === "" || confirmingDiscard) {
       onClose();
       return;
@@ -405,10 +408,16 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
     return agent.state === "unresponsive" ? "unresponsive" : "running";
   };
 
+  const beginSend = (key: string) => {
+    // If Send was pressed with a discard prompt open, take away its Discard control.
+    setConfirmingDiscard(false);
+    setRefusal(null);
+    setOut(key);
+  };
+
   const sendBroadcast = (send: BroadcastSend) => {
     if (out !== null) return;
-    setRefusal(null);
-    setOut(send.key);
+    beginSend(send.key);
     composition.pressed();
     const planned = new Map(composed.plan.excluded.map((item) => [item.sessionID, item.reason]));
     const order = [...recipients];
@@ -461,8 +470,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
       plainDelivery: delivery,
       replyTo: null,
     });
-    setRefusal(null);
-    setOut(request.sendKey);
+    beginSend(request.sendKey);
     writes
       .run({
         detail: {
@@ -665,6 +673,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
               ) : null}
               <div className="flex justify-end">
                 <button
+                  aria-disabled={out !== null}
                   className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText}`}
                   onClick={closeOrAsk}
                   type="button"

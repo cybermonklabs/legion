@@ -464,6 +464,55 @@ test("the focus goes to Done once a broadcast's answer lands", async () => {
   }
 });
 
+test("Cancel, Escape and the backdrop keep the dialog open while sending to two", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<BroadcastCreated>();
+  const createBroadcast = spyOn(api, "createBroadcast").mockReturnValue(answer.promise);
+  const dialog = renderDialog();
+  try {
+    await pickRecipients(user, ["Planner", "Reviewer"]);
+    await write(user, "Broadcast message", "Status, please.");
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByText("Discard draft?")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Send to 2" }));
+    await screen.findByRole("button", { name: "Sending…" });
+
+    const pane = screen.getByRole("dialog", { name: "New message" });
+    const cancel = within(pane).getByRole("button", { name: "Cancel" });
+    const backdrop = pane.parentElement?.previousElementSibling;
+    if (!(backdrop instanceof HTMLElement)) throw new Error("the dialog draws no backdrop");
+
+    expect(cancel).toHaveAttribute("aria-disabled", "true");
+    expect(cancel).not.toBeDisabled();
+    const expectKeptOpen = () => {
+      expect(pane).toBeVisible();
+      expect(dialog.onClose).not.toHaveBeenCalled();
+      expect(within(pane).queryByText("Discard draft?")).toBeNull();
+    };
+    expectKeptOpen();
+    await user.click(cancel);
+    expectKeptOpen();
+    expect(cancel).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expectKeptOpen();
+    await user.click(backdrop);
+    expectKeptOpen();
+
+    answer.reject(
+      new ApiError(400, { code: "BROADCAST_EMPTY", error: "No session can receive it" })
+    );
+    await screen.findByText(/No session can receive it/);
+    expect(cancel).not.toHaveAttribute("aria-disabled", "true");
+    await user.click(cancel);
+    expect(within(pane).getByText("Discard draft?")).toBeVisible();
+    await user.click(within(pane).getByRole("button", { name: "Discard" }));
+    expect(dialog.onClose).toHaveBeenCalledTimes(1);
+  } finally {
+    dialog.restore();
+    createBroadcast.mockRestore();
+  }
+});
+
 // The outcomes are drawn from the answer first, and redrawn from the send's own read
 // once it answers a state the answer did not: a broadcast's from GET /api/v1/broadcasts/{id},
 // where a copy taken reads sent, one stored reads stored for later, and one refused reads failed
