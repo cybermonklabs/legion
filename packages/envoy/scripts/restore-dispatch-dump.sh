@@ -67,7 +67,7 @@ pg_url_run "$admin_url" psql --quiet --set=ON_ERROR_STOP=1 \
 pg_url_run "$database_url" restore_into
 # pg_restore loads every table's rows before it makes the triggers, so no row it loads leaves the
 # mark Dispatch's background backlink count keeps each issue's count by. Every issue is marked
-# instead (backlink_mark_every_issue, migration 20261130180342), and a server's worker counts each
+# instead (backlink_mark_every_issue, migration 20261201201940), and a server's worker counts each
 # one again, a key the restore removed losing its stored count. A dump made before that migration
 # holds no stored count and no such function, and is restored as before. A mark that fails fails
 # the script, which then prints no DATABASE_URL.

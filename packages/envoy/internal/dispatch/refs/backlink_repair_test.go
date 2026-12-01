@@ -40,7 +40,7 @@ import (
 
 // backlinkBaseNewestMigration is the newest migration of the base the count kept in the
 // background stands on (63ade0de of cybermonklabs/legion): the schema of a dump made before the
-// count's own migration, 20261130180342_backlink_counts.
+// count's own migration, 20261201201940_backlink_counts.
 const backlinkBaseNewestMigration = 20261129030553
 
 // commitWithTriggersOff commits write in one transaction whose session_replication_role is

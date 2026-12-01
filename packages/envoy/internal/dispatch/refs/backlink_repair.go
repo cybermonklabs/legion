@@ -13,7 +13,7 @@ import (
 // issue (MarkEveryIssue), and each worker then counts every issue again: an issue the write
 // changed is counted as it is now, and a key the write removed from issues loses its stored
 // counts. A rewriting migration marks twice in its own transaction, once before its first change
-// and once as its last statement (migration 20261130180342 says why), and the store's
+// and once as its last statement (migration 20261201201940 says why), and the store's
 // TestEveryMigrationThatRewritesACountedRelationMarksEveryIssue holds each such migration to both.
 // Logical replication into the counted relations is not supported: its apply fires row triggers
 // and no statement trigger.
@@ -21,7 +21,7 @@ import (
 // MarkEveryIssue writes, through q, one raw mark naming every issue for counting again, with
 // reason as its op: every key of issues, and every issue_key a definition holds a stored count of,
 // so a key a bulk load removed from issues is marked too and its count pass deletes its counts
-// (backlink_mark_every_issue, migration 20261130180342). It notifies the mark loops at q's commit.
+// (backlink_mark_every_issue, migration 20261201201940). It notifies the mark loops at q's commit.
 // `envoy-dispatch mark-backlink-counts` calls it after a bulk load with the triggers off, and
 // packages/envoy/scripts/restore-dispatch-dump.sh calls the function itself after its restore.
 func MarkEveryIssue(ctx context.Context, q Execer, reason string) error {

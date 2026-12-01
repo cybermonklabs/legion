@@ -1,4 +1,4 @@
--- 20261130180342_backlink_counts.up.sql — the tables of the issue's backlink count kept in the
+-- 20261201201940_backlink_counts.up.sql — the tables of the issue's backlink count kept in the
 -- background, and the triggers that mark, in the same transaction, every write of what it counts.
 --
 -- Why it exists. The issue read counts what references the issue with refs.backlinkCountSQL

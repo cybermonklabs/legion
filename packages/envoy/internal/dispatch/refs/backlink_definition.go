@@ -36,7 +36,7 @@ import (
 //     whatever outputs it gives: each stored part is keyed by the author the SQL renders, and the
 //     read finds its reader's part through the same rule, so a changed rule is counted again rather
 //     than trusted.
-//   - The catalog's part: backlink_count_fingerprint_of (migration 20261130180342_backlink_counts)
+//   - The catalog's part: backlink_count_fingerprint_of (migration 20261201201940_backlink_counts)
 //     over the build's own three lists, as the catalog reads it: each listed relation's kind and
 //     listed columns, each listed view's columns and query, each listed function's definition, and
 //     the text of every backlink_mark_* trigger and of the function it runs.

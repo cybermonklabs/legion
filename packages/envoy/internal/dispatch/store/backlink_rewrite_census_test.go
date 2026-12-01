@@ -14,9 +14,9 @@ import (
 )
 
 // backlinkMarksVersion is the migration that makes the backlink count's marks, the triggers that
-// mark each write of what the count reads (20261130180342_backlink_counts). The census below holds
+// mark each write of what the count reads (20261201201940_backlink_counts). The census below holds
 // every migration numbered after it.
-const backlinkMarksVersion = 20261130180342
+const backlinkMarksVersion = 20261201201940
 
 // backlinkMarkTrigger is a mark's insert trigger as a migration creates it, which names the
 // relation it marks: the counted relations are the ones a migration gives such a trigger.
