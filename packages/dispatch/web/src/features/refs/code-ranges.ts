@@ -56,15 +56,22 @@
  * (`MAX_BLOCK_NESTING`, which says how blocks are counted), so a line of thousands of markers
  * opens at most a hundred containers.
  *
- * What it deliberately does not read. Each of these was measured on 2026-11-11 against three
- * parsers - goldmark 1.8.6 with the footnote, table and linkify extensions; this editor's own
- * parse (`proof.parseMarkdown`, remark and Milkdown's commonmark preset); and `pmdoc.Parse`,
- * the server's Milkdown-matched goldmark - on a body holding one reference, and what each
- * answered is written beside it. What keeps each of them out is written in its own bullet: for
- * the first, that the parsers disagree with one another and pmdoc refuses the body; for the
- * rest, that reading them would cost both readers a parse they do not make. A
- * shape every parser reads alike and this reader does not is a defect, and is fixed rather
- * than listed here.
+ * What it deliberately does not read. Each entry names what it was measured against, writes what
+ * each reader answered beside it, and says in its own bullet what keeps the shape out. The table's
+ * rows, the block of HTML or link reference definition with a line under it, and the tab stops
+ * were measured against three parsers - goldmark 1.8.6 with the footnote, table and linkify
+ * extensions; this editor's own parse (`proof.parseMarkdown`, remark and Milkdown's commonmark
+ * preset); and `pmdoc.Parse`, the server's Milkdown-matched goldmark - on a body holding one
+ * reference. The fence line inside a block of HTML was measured against the server's display read
+ * (`pmdoc.ReadForDisplay` with `DisplayLatest`), which draws what a reader is shown, on texts
+ * holding no reference. What keeps the table's rows out is that the parsers disagree with one
+ * another and pmdoc refuses the body; what keeps the rest out is that reading them would cost both
+ * readers a parse they do not make. A shape every parser reads alike and this reader does not is a
+ * defect, and is fixed rather than listed here, unless reading it needs that parse: the blocks of
+ * HTML. A block of HTML opens at one of seven kinds of line and runs to that kind's own end, a
+ * comment's over blank lines to the line holding `-->`, and every line inside it is its text; no
+ * reader here keeps that state of the block a line stands in, so a shape that turns on it is
+ * listed, with the reader that answers for it where a wrong answer is drawn.
  *
  *   - A table's rows, with an indented line under them: this reader and goldmark read that line
  *     as the paragraph's own text, this editor's parse reads it as a code block, and pmdoc
@@ -85,17 +92,18 @@
  *   - A fence line inside a block of HTML. To CommonMark a line that opens a block of HTML - a
  *     tag such as `<details>`, or a comment - starts a block that runs to its own end, a blank
  *     line or the line holding `-->`, and no line inside it opens a code block; this reader
- *     reads no block of HTML, so a fence line there opens one. Measured on 2026-12-01 against
- *     the server's display read (`pmdoc.ReadForDisplay` with `DisplayLatest`):
+ *     reads no block of HTML, so a fence line there opens one. Measured against the server's
+ *     display read (`pmdoc.ReadForDisplay` with `DisplayLatest`):
  *     "<details>\n```\nx\n```\n</details>" draws one HTML node of the whole text and no code,
  *     where this reader answers a fenced code block from the first fence line through the
  *     second, [10, 20); and "<!-- note\n```\n-->\n\nprose" draws an HTML node of its first
  *     three lines and a paragraph `prose`, where this reader answers a fenced code block that
  *     nothing closes, from the fence line to the end of the text, [10, 24), `-->` and `prose`
  *     in it. So a reference written in those lines is read as code (`isInCode`) where the
- *     display read draws no code at all. It stays unread because the block of HTML around it
- *     is; the server's `pmdoc.SearchSnippet` checks its answer against the display read
- *     instead.
+ *     display read draws no code at all. Every parser reads those lines alike, and it stays
+ *     unread because the block of HTML around it is; the server's `pmdoc.SearchSnippet`, which
+ *     cuts a body at the server's ranges, holds its answer to the places the display read itself
+ *     draws code at instead.
  *   - Tab stops a container's marker splits. A tab is measured to the next four-column stop, but
  *     one straddling a container's own content column is taken whole by that container, so a tab
  *     after a list marker is the item's indentation rather than indented code inside it. All

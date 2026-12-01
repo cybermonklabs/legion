@@ -1,6 +1,8 @@
 package text
 
 import (
+	"encoding/json"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -90,63 +92,33 @@ func TestCodeRangesTellABlockFromASpan(t *testing.T) {
 	}
 }
 
-// Inline raw HTML and an autolink hide what they hold, as CommonMark reads them: a `<` outside a
-// code span that opens one is read to its end, and no backtick inside it opens a span, while a
-// span that opens before the `<` holds it. Each row's want is what pmdoc.ReadForDisplay and the
-// browser editor's parse draw as code there (measured 2026-12-01), and the dashboard's
-// codeRanges is held to the same rows (code-ranges.test.ts). No row holds a closing tag, whose
-// grammar admits no backtick: TestCodeRangesReadInlineHTMLOnlyWhereItEnds reads one.
-func TestCodeRangesHideWhatInlineHTMLHolds(t *testing.T) {
-	for _, test := range []struct {
-		name, body string
-		want       []string
-	}{
-		{"an open tag holding a backtick in an attribute value", "x <a title='`'> `y` z", []string{"`y`"}},
-		{"an open tag of several attributes, spaced around its `=`", "x <a b c = '`' /> `y` z", []string{"`y`"}},
-		{"an open tag crossing a line", "x <a\ntitle=\"`\"> `y` z", []string{"`y`"}},
-		{"a comment", "x <!-- ` --> `y` z", []string{"`y`"}},
-		{"a comment closing at its first `-->`", "x <!-- `-->` `a*` w", []string{"` `"}},
-		{"a processing instruction", "x <? ` ?> `y` z", []string{"`y`"}},
-		{"a declaration", "x <!DOCTYPE `> `y` z", []string{"`y`"}},
-		{"a declaration at a lowercase letter", "x <!doctype `> `y` z", []string{"`y`"}},
-		{"a CDATA section", "x <![CDATA[ ` ]]> `y` z", []string{"`y`"}},
-		{"a URI autolink", "x <http://a.example/`> `y` z", []string{"`y`"}},
-		{"an email autolink", "x <a`b@example.com> `y` z", []string{"`y`"}},
-		{"a code span opening before the `<` and holding it", "x `<!--` y <!-- ` --> `z`", []string{"`<!--`", "`z`"}},
-		{"an open tag crossing a quoted line, past its marker", "> x <a\n> title='`'> `y` z", []string{"`y`"}},
-		{"a declaration crossing a quoted line, past its marker", "> x <!A\n> `b` > `y` z", []string{"`y`"}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			if got := codeTexts(test.body); !reflect.DeepEqual(got, test.want) {
-				t.Errorf("codeRanges(%q) reads the code %q; want %q", test.body, got, test.want)
-			}
-		})
+// The Go reader's half of the shared code range table: in each body, whose inline raw HTML or
+// autolinks decide where a code span opens, codeRanges reads the code its row lists, which is what
+// pmdoc.ReadForDisplay and the browser editor's parse draw as code there. The table is generated
+// from `DISPATCH_CODE_RANGES` in `@legion/contracts`, which
+// `packages/contracts/src/dispatch-code-ranges.test.ts` holds this file to, and the dashboard's
+// codeRanges walks the same rows (code-ranges.test.ts); the table's doc comment says what each
+// group of rows shows.
+func TestCodeRangesMatchTheSharedCodeTable(t *testing.T) {
+	raw, err := os.ReadFile("testdata/dispatch-code-ranges.json")
+	if err != nil {
+		t.Fatalf("read table: %v", err)
 	}
-}
-
-// A `<` opens a construct only where one ends, and a construct ends where its own closer does:
-// a closing tag, which holds no backtick, ends at its `>`; `<!-->` and `<!--->` are whole
-// comments; and a `<` whose construct breaks off - at a backtick a tag or an email address
-// cannot hold, behind a backslash, or at the end of the paragraph - is text, and the backticks
-// after it open spans as they would with no `<` there. Each row's want is what
-// pmdoc.ReadForDisplay and the browser editor's parse draw as code (measured 2026-12-01).
-func TestCodeRangesReadInlineHTMLOnlyWhereItEnds(t *testing.T) {
-	for _, test := range []struct {
-		name, body string
-		want       []string
-	}{
-		{"a closing tag crossing a line", "x </a\n    > `y` z", []string{"`y`"}},
-		{"no closing tag: a backtick after its space", "x </a `y` z>", []string{"`y`"}},
-		{"the comment `<!-->`", "x <!--> `y` -->", []string{"`y`"}},
-		{"the comment `<!--->`", "x <!---> `y` -->", []string{"`y`"}},
-		{"no open tag: a backtick in an unquoted value", "x <a b=`> `y` z", []string{"`> `"}},
-		{"no email autolink: a label ending in `-`", "x <a`b@c-.d> `y` z", []string{"`b@c-.d> `"}},
-		{"an escaped `<`", "x \\<!-- ` --> `y` z", []string{"` --> `"}},
-		{"a comment no `-->` closes inside its paragraph", "x <!-- `y`\n\n-->", []string{"`y`"}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			if got := codeTexts(test.body); !reflect.DeepEqual(got, test.want) {
-				t.Errorf("codeRanges(%q) reads the code %q; want %q", test.body, got, test.want)
+	var rows []struct {
+		Name string   `json:"name"`
+		Body string   `json:"body"`
+		Code []string `json:"code"`
+	}
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		t.Fatalf("parse table: %v", err)
+	}
+	if len(rows) == 0 {
+		t.Fatal("the shared code range table is empty")
+	}
+	for _, row := range rows {
+		t.Run(row.Name, func(t *testing.T) {
+			if got := codeTexts(row.Body); !reflect.DeepEqual(got, row.Code) {
+				t.Errorf("codeRanges(%q) reads the code %q; want %q", row.Body, got, row.Code)
 			}
 		})
 	}

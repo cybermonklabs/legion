@@ -3,9 +3,10 @@
  * three contexts (a fenced code block, an indented code block, a code span), the containers each
  * is read inside, and the edges of each rule. Two deciders read exactly this and must agree
  * character for character - `packages/envoy/internal/dispatch/text/code.go` and
- * `packages/dispatch/web/src/features/refs/code-ranges.ts` - and the table is the only place
- * both are held to one body, so an edge belongs here rather than in either language's own test,
- * where it would be run against one decider alone.
+ * `packages/dispatch/web/src/features/refs/code-ranges.ts` - and this table, with
+ * `DISPATCH_CODE_RANGES` (`dispatch-code-ranges.ts`) for the code of bodies that hold no
+ * reference, is the only place both are held to one body, so an edge belongs here rather than in
+ * either language's own test, where it would be run against one decider alone.
  */
 
 import type { DispatchTextReferenceRow } from "./dispatch-text-references";
@@ -340,7 +341,7 @@ export const CODE_CONTEXT: readonly DispatchTextReferenceRow[] = [
   // Inline raw HTML hides what it holds, as CommonMark reads it: a backtick inside an HTML
   // comment opens no span, so the party written after the comment is delivered to, and a span
   // written after it is read from its own backtick. goldmark, the browser editor's parser and
-  // pmdoc's display read each read these bodies that way (measured 2026-12-01).
+  // pmdoc's display read each read these bodies that way.
   {
     body: "Note <!-- ` --> dispatch://CORE-1 and ` here.",
     refs: ["dispatch://CORE-1"],
