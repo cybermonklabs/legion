@@ -329,18 +329,16 @@ func FlipCondition(plan *run.CIPlan, identity string) error {
 // as a failed comparison. A step that does carry a marker keeps its own.
 func overlayLoader(marked run.CIPlan, unclassified *[]string) func(context.Context, string) (run.CIPlan, error) {
 	classes := map[string]run.Marker{}
-	// moved is each marked step by its job and name alone, for a step a later change moved to
-	// another file; a job and name two marked steps share match nothing.
+	// moved is each marked step by its job and its name (else what it runs) alone, for a step a
+	// later change moved to another file; a key two marked steps of different classes share
+	// matches nothing.
 	moved := map[string]run.Marker{}
 	shared := map[string]bool{}
 	for _, s := range marked.Steps {
 		if _, ok := classes[overlayKey(s)]; !ok {
 			classes[overlayKey(s)] = s.Marker
 		}
-		if s.Name == "" {
-			continue
-		}
-		k := s.Job + "|" + s.Name
+		k := movedKey(s)
 		if prev, ok := moved[k]; ok && prev != s.Marker {
 			shared[k] = true
 		}
@@ -352,7 +350,7 @@ func overlayLoader(marked run.CIPlan, unclassified *[]string) func(context.Conte
 			if m, ok := classes[overlayKey(s)]; ok {
 				return m
 			}
-			if m, ok := moved[s.Job+"|"+s.Name]; ok && s.Name != "" && !shared[s.Job+"|"+s.Name] {
+			if m, ok := moved[movedKey(s)]; ok && !shared[movedKey(s)] {
 				return m
 			}
 			// A tool setup is a preparation, and transport out of scope, whatever tree it is in.
@@ -370,19 +368,28 @@ func overlayLoader(marked run.CIPlan, unclassified *[]string) func(context.Conte
 	}
 }
 
+// movedKey matches a step a later change moved to another file: its job and its name, else what
+// it runs.
+func movedKey(s *run.Step) string {
+	return s.Job + "|" + overlayWhat(s)
+}
+
 // overlayKey is what matches one step to the same step of another tree.
 func overlayKey(s *run.Step) string {
-	what := "name:" + s.Name
+	return s.File + "|" + s.Job + "|" + overlayWhat(s)
+}
+
+// overlayWhat is a step's name, else the action it uses, else the hash of its script.
+func overlayWhat(s *run.Step) string {
 	switch {
 	case s.Name != "":
+		return "name:" + s.Name
 	case s.Uses != "":
 		name, _, _ := strings.Cut(s.Uses, "@")
-		what = "uses:" + name
-	default:
-		sum := sha256.Sum256([]byte(s.Run))
-		what = "run:" + hex.EncodeToString(sum[:])
+		return "uses:" + name
 	}
-	return s.File + "|" + s.Job + "|" + what
+	sum := sha256.Sum256([]byte(s.Run))
+	return "run:" + hex.EncodeToString(sum[:])
 }
 
 // unclassifiedFindings is a failed comparison for each recorded step no marked step matches: CI

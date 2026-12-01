@@ -514,3 +514,32 @@ func TestOverlayMatchesAMovedStepByItsJobAndName(t *testing.T) {
 		t.Fatalf("the moved step is %+v, unclassified %v", s, unclassified)
 	}
 }
+
+// An unnamed step a later change moved to another file is matched by its job and what it runs
+// (its uses:, else its script), when one marked step alone has both.
+func TestOverlayMatchesAMovedUnnamedStepByWhatItRuns(t *testing.T) {
+	marked := routerWorkflow + "  lint:\n    needs: changes\n    uses: ./.github/workflows/ci-job-lint.yaml\n"
+	called := "on:\n  workflow_call:\njobs:\n  lint:\n    runs-on: x\n    steps:\n      # prepush: prepare\n      - run: bun install --frozen-lockfile\n      # prepush: check\n      - name: Lint\n        run: echo lint\n"
+	_, markedPlan := fixture(t, map[string]string{".github/workflows/ci.yaml": marked, ".github/workflows/ci-job-lint.yaml": called})
+	bare := strings.ReplaceAll(routerWorkflow, "      # prepush: prepare\n", "") + "  lint:\n    needs: changes\n    runs-on: x\n    steps:\n      - run: bun install --frozen-lockfile\n"
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".github", "workflows", "ci.yaml"), []byte(bare), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var unclassified []string
+	plan, err := overlayLoader(markedPlan, &unclassified)(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, st := range plan.Steps {
+		if st.Job == "lint" && st.Run == "bun install --frozen-lockfile" && st.Marker.Class != run.ClassPrepare {
+			t.Fatalf("the moved install is %+v, unclassified %v", st, unclassified)
+		}
+	}
+	if len(unclassified) != 0 {
+		t.Fatalf("unclassified %v", unclassified)
+	}
+}
