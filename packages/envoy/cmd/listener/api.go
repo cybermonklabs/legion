@@ -920,10 +920,14 @@ const senderStampReadTimeout = 1 * time.Second
 //
 // The message is stored in the form of its project: the one project of a token held to one project
 // (heldProject), which every send it makes is a message of, else the project its sender names
-// (request.Project). A send from such a token that names another project is refused 403
-// send_project_not_held. While the view of envoy_private_projects answers the project unknown, the
-// send is refused 503 private_projects_unconfirmed (refuseUnknown); while it reads the project
-// closing or private, the send is stored on private.<P>.notifications.agent.<target>
+// (request.Project). A project named that is no project key (contracts.ProjectKeyPattern) is
+// refused 400 naming the field, before anything is read or stored: such a name, a project key in
+// another case or in its private form, names no project, and read as a public one it would store
+// a closing or private project's message in the public form. A send from a token held to one
+// project that names another project is refused 403 send_project_not_held. While the view of
+// envoy_private_projects answers the project unknown, the send is refused 503
+// private_projects_unconfirmed (refuseUnknown); while it reads the project closing or private, the
+// send is stored on private.<P>.notifications.agent.<target>
 // (projectAnswer.form), its envelope's topic still the public agent subject, and so is its hand-off
 // (legionHandoffTarget.project); a send that names no project from a token that reaches more than
 // one project, and a send of a public project, keep the public subject. The wake a stopped target
@@ -984,14 +988,20 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		}
 		// The send's project: the one project of a token held to one project, which every send it
-		// makes is a message of, else the project its sender names. A send from such a token that
-		// names another project is refused 403 send_project_not_held, before anything is read or
-		// stored. The view of envoy_private_projects answers the send's project once, and that one
-		// answer decides both the 503 and the form: a project the view answers unknown is the 503
+		// makes is a message of, else the project its sender names. A name that is no project key is
+		// refused 400, and a send from such a token that names another project 403
+		// send_project_not_held, before anything is read or stored. The view of
+		// envoy_private_projects answers the send's project once, and that one answer decides both
+		// the 503 and the form: a project the view answers unknown is the 503
 		// private_projects_unconfirmed, before the sender limit's take or any read (refuseUnknown),
 		// one it answers private is stored in the private form, and a public one, or a send that
 		// names no project, in the public form.
 		project := strings.TrimSpace(request.Project)
+		if project != "" && !projectKeyPattern.MatchString(project) {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
+				fmt.Sprintf("project %q is no project key (%s): a send names its project by its key as Dispatch writes it, or names none", project, contracts.ProjectKeyPattern), "project")
+			return
+		}
 		if held := heldProject(r); held != "" {
 			if project != "" && project != held {
 				refusal := refuseEdge(http.StatusForbidden, sendProjectNotHeld,

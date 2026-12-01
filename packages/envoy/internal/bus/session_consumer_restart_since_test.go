@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The tests of the rewind rule (SetRewind): a write of a session consumer's filter that gives it
@@ -184,31 +185,82 @@ func TestEnsureRestartsAtTheRewindTimeNoHigherThanTheAckFloor(t *testing.T) {
 	requireNoMessage(t, again, 300*time.Millisecond)
 }
 
-// A filter update the rule answers a time for keeps a consumer that has examined nothing the stream
-// stored from that time on: no create is sent and the consumer's creation time stays, its filters
-// change in place, the rule is told of no restart, and the consumer delivers the message stored at
-// that time once.
-func TestRestartSinceKeepsAConsumerThatExaminedNothingStoredSinceItsTime(t *testing.T) {
+// A filter update the rule answers a time for restarts the consumer at the first message the
+// stream stored from that time on, even where the consumer's info says it has examined nothing
+// from that message on: nats-server v2.15.1 reports the delivered stream sequence from the
+// consumer's stored state, so a consumer that a pull request had look, find nothing on its
+// filters and step past the one message stored meanwhile reads as one that never looked
+// (SetRewind), and an update in place would leave it past the message for good. The pull here
+// asks after the message is stored, as a session relay's pull can, so the server may have the
+// consumer step past it; whether it did or not, the update creates the consumer again at that
+// message, the rule is told of that restart, and the consumer delivers the message once.
+func TestRestartSinceRestartsAConsumerWhoseInfoSaysItExaminedNothingStoredSinceItsTime(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
 	ctx := context.Background()
-	const session = "ses_since_kept"
+	const session = "ses_since_stepped"
 	agent := contracts.LegacyAgentSubject(session)
 	if _, err := consumers.Ensure(ctx, session, []string{agent}, 0); err != nil {
 		t.Fatalf("ensure: %v", err)
 	}
-	// No pull is open and the message is on no filter of the consumer, so the server has the
-	// consumer look for nothing: it has examined nothing from the message on.
 	unseen := publishStored(t, owner, sinceOnGained, "stored since")
+	looked := pullSession(t, consumers, session)
+	testwait.Eventually(t, "the pull request to wait at the consumer", func() bool {
+		info, err := consumers.Info(ctx, session)
+		return err == nil && info.NumWaiting > 0
+	})
+	looked.Stop()
 	before, err := consumers.Info(ctx, session)
 	if err != nil {
 		t.Fatalf("info: %v", err)
 	}
 	if before.Delivered.Stream >= unseen {
-		t.Fatalf("UNKNOWN: the consumer's delivered stream sequence is %d, at or past %d: it examined the message, so the row tests nothing", before.Delivered.Stream, unseen)
+		t.Fatalf("UNKNOWN: the consumer's info says it examined up to %d, at or past %d, so the row does not test an info that says it examined nothing", before.Delivered.Stream, unseen)
 	}
 
 	calls := rewindAt(consumers, storedAt(t, owner, sinceOnGained, unseen))
+	if err := consumers.UpdateFilter(ctx, session, []string{agent, sinceGained}); err != nil {
+		t.Fatalf("update filter: %v", err)
+	}
+	want := SessionConsumerStart{Created: true, StartSeq: unseen, StreamID: streamIDOf(t, consumers), AckFloor: unseen - 1}
+	if len(*calls) != 1 || (*calls)[0].restarted == nil || *(*calls)[0].restarted != want {
+		t.Fatalf("the rule was asked %d times and told %+v, want once and of the restart %+v", len(*calls), *calls, want)
+	}
+	after, err := consumers.Info(ctx, session)
+	if err != nil {
+		t.Fatalf("info after the update: %v", err)
+	}
+	if after.Created.Equal(before.Created) || after.Config.OptStartSeq != unseen {
+		t.Fatalf("after the update the consumer was created at %s starting at %d, want it created again at %d", after.Created, after.Config.OptStartSeq, unseen)
+	}
+	pull := pullSession(t, consumers, session)
+	if msg := next(t, pull); msg.StreamSeq != unseen || msg.Delivered != 1 {
+		t.Fatalf("after the update got seq %d delivery %d, want seq %d delivery 1", msg.StreamSeq, msg.Delivered, unseen)
+	}
+	requireNoMessage(t, pull, 300*time.Millisecond)
+}
+
+// A filter update the rule answers a time for keeps a consumer where the stream holds nothing
+// stored from that time on, read before the update and again after it (storedSinceKeep): no
+// create is sent and the consumer's creation time stays, its filters change in place, the rule is
+// told of no restart, and the consumer delivers once a message stored on the gained subject after
+// the update, and nothing stored before its own start.
+func TestRestartSinceKeepsAConsumerWhereNothingIsStoredSinceItsTime(t *testing.T) {
+	t.Parallel()
+	owner, consumers := sessionConsumersOnStream(t)
+	ctx := context.Background()
+	const session = "ses_since_kept"
+	agent := contracts.LegacyAgentSubject(session)
+	earlier := publishStored(t, owner, sinceOnGained, "stored before the time")
+	if _, err := consumers.Ensure(ctx, session, []string{agent}, 0); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	before, err := consumers.Info(ctx, session)
+	if err != nil {
+		t.Fatalf("info: %v", err)
+	}
+
+	calls := rewindAt(consumers, storedAt(t, owner, sinceOnGained, earlier).Add(time.Nanosecond))
 	consumers.SetCreateFault(func(consumer string) error {
 		t.Errorf("the update created consumer %s", consumer)
 		return errors.New("no create expected")
@@ -231,9 +283,10 @@ func TestRestartSinceKeepsAConsumerThatExaminedNothingStoredSinceItsTime(t *test
 	if got, want := slices.Sorted(slices.Values(after.Config.FilterSubjects)), targetOf(t, session, agent, sinceGained); !slices.Equal(got, want) {
 		t.Fatalf("the kept consumer filters on %v, want %v", got, want)
 	}
+	later := publishStored(t, owner, sinceOnGained, "stored after the update")
 	pull := pullSession(t, consumers, session)
-	if msg := next(t, pull); msg.StreamSeq != unseen || msg.Delivered != 1 {
-		t.Fatalf("after the update got seq %d delivery %d, want seq %d delivery 1", msg.StreamSeq, msg.Delivered, unseen)
+	if msg := next(t, pull); msg.StreamSeq != later || msg.Delivered != 1 {
+		t.Fatalf("after the update got seq %d delivery %d, want seq %d delivery 1", msg.StreamSeq, msg.Delivered, later)
 	}
 	requireNoMessage(t, pull, 300*time.Millisecond)
 }

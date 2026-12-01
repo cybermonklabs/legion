@@ -448,9 +448,9 @@ func (v *privateProjects) mayBeSeenBy(project string, projects []string, person 
 }
 
 // projectLocked is project's answer, under mu. A view that is not current answers unknown. A
-// refused or missing bucket answers public only while the view holds no key, of its copy, carried
-// or in the held set: a view that held a key and then met a refusal or a missing bucket is lost
-// (settle), so this is the one reading in which a bucket's absence means nothing is private. A
+// refused or missing bucket, a current view's states besides watched, answers public: the view is
+// in either only while it holds no key, of its copy, carried or in the held set, since a refusal
+// or a missing bucket met while it holds one settles it lost (settle), which is not current. A
 // watched copy answers private for a key with a valid value, unknown for a key with none and for
 // a key of the held set the copy does not hold, and public for every other project.
 func (v *privateProjects) projectLocked(project string) projectAnswer {
@@ -459,9 +459,7 @@ func (v *privateProjects) projectLocked(project string) projectAnswer {
 		return answer
 	}
 	if v.state != privateProjectsWatched {
-		if !v.holdsKeyLocked() {
-			answer.state = projectPublic
-		}
+		answer.state = projectPublic
 		return answer
 	}
 	if held, ok := v.values.Get(project); ok {
@@ -583,10 +581,10 @@ func (v *privateProjects) limitationLocked(person string, tokenProjects []string
 	if !v.currentLocked() {
 		return answer
 	}
+	// A refused or missing bucket is the view's state only while it holds no key: a refusal or a
+	// missing bucket met while it holds one settles it lost (settle), which is not current.
 	if v.state != privateProjectsWatched {
-		if !v.holdsKeyLocked() {
-			answer.state = limitNone
-		}
+		answer.state = limitNone
 		return answer
 	}
 	kept, ok := v.values.Get(privatebucket.LimitedMembersKey)

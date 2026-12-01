@@ -335,6 +335,7 @@ While a project answers unknown, the listener answers `503` with `Retry-After: 2
 
 - every Slack event, while any project answers unknown, since only the copy can say whose channel it is.
 
+A send whose `project` is not empty and is no project key (`^[A-Z][A-Z0-9]{1,9}$`, as Dispatch creates keys), such as the key in another case or in its private form `private.<P>`, is refused `400` with `expected: ["project"]`, and nothing is stored: such a name names no project, and read as a public one it would store a closing or private project's message in the public form.
 A send from a token held to one project that names another project is refused `403` with code `send_project_not_held`, and nothing is stored.
 A request with no secrets-broker token (the shared token, a platform identity token, or none where `/v1` is open) that acts as a session — a send or a publish naming it in `source_session`, a registration, an unsubscribe, a role claim, or a `DELETE` of its registration or its interests — is refused `403` with code `session_token_required`, naming the session and no project, when that session's registration lists a project that answers closing, private or unknown; only that session's own broker token acts as it.
 A session that registered with no broker token, or that has no registration, is served as before; a registration the listener cannot read is the `503` of a bus that did not answer.

@@ -235,9 +235,11 @@ type SendRequest struct {
 	// closing or private project of the event it delivers (a mention in a comment, a message on
 	// an issue), so the listener stores the message in that project's form,
 	// private.<P>.<S>, and keeps a role message under the same kept subject and id as Dispatch's
-	// outbox. The listener reads its absence as no project, and the
-	// message then takes the form of the project its topic or its sender's token names, if any.
-	// packages/envoy-client's send body does not write it.
+	// outbox. It is a project key as Dispatch writes it (contracts.ProjectKeyPattern), and the
+	// listener refuses 400, naming the field, a send whose Project is any other name, such as the
+	// key in another case or in its private form, with nothing stored. The listener reads its
+	// absence as no project, and the message then takes the form of the project its topic or its
+	// sender's token names, if any. packages/envoy-client's send body does not write it.
 	Project string `json:"project,omitempty"`
 }
 

@@ -30,9 +30,13 @@ body: |-
   copy never held a key reads a missing bucket, and a refusal of the bucket under its NATS grant, an
   edge listener's among them, as no project being closing or private, and logs a refusal at WARN. A
   start answers `/v1` and the webhooks `503 service starting` until the bucket's first answer. A
-  send from a token held to one project is a message of that project, and one that names another
-  project is refused `403` with reason `send_project_not_held`. A request with no broker token that
-  acts as a session whose registration lists a closing, private or unknown project is refused `403`
+  send's `project` must be a project key as Dispatch creates it, or empty: one in another case or
+  in its private form, such as `priv` or `private.PRIV`, is refused `400` with
+  `expected: ["project"]` and nothing stored, so no such spelling stores a closing or private
+  project's message in the public form. A send from a token held to one project is a message of
+  that project, and one that names another project is refused `403` with reason
+  `send_project_not_held`. A request with no broker token that acts as a session whose
+  registration lists a closing, private or unknown project is refused `403`
   with reason `session_token_required`, and a repeated publish or send answers a closing or private
   project's stored copy whole only to a broker token that sees the project.
 time: 2026-11-29T14:49:17Z
