@@ -77,8 +77,6 @@ FORCED_NAMES = re.compile(r"# FORCED: ([\w-]+(?:, [\w-]+)*) differ from the base
 
 
 def widened(path):
-    """(the filters the paths-filter step read as `'**'`, '*' for every one; or None, and why it is
-    unknown), from the first line of the file at `path`."""
     if not path:
         return None, "FILTERS_FILE is not set, so which filters were widened to every path is unknown"
     try:

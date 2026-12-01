@@ -18,6 +18,8 @@ import { refusalWithCode } from "./failures";
  * `dispatch request-approval` resolve theirs, the issue's spec by default. The version is sent in
  * the path of the versioned review route (`DispatchClient.reviewArtifact`), so a Dispatch build
  * without that route records nothing and the command says so.
+ * The body carries the calling session's existing actor; Dispatch still takes the person and
+ * the scopes from the credential, never from that body.
  *
  * What it prints of the review is what Dispatch answered: the state, the version and the actor.
  * A review that answered an open approval request records the same verdict on every document the
@@ -32,6 +34,7 @@ export async function reviewCommand(context: CommandContext): Promise<DispatchTo
   let review: ArtifactReview;
   try {
     review = await client.reviewArtifact(artifact.id, numberArg(args, "version"), {
+      actor: context.actor,
       state: stringArg(args, "verdict") as "approved" | "changes_requested",
       ...defined("reason", optionalString(args, "reason")),
     });

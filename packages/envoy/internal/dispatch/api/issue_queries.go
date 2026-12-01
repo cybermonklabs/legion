@@ -120,6 +120,11 @@ var (
 // production's counts of 2026-11-28 (2,060 rows, a walk of 6,478; build Job
 // infra-5609-r4-cuts-2b-6vfbd).
 //
+// The components terms the listing reads sort and group their issue keys in byte order, where every
+// other statement's sort them under the database's collation: the two forms answer the same, and
+// the byte order is cheaper over a list's many keys and dearer for one issue
+// (issueComponentsTermsWith).
+//
 // readAdvances false is the one listing text that answers no `advances` relation: it leaves out
 // the relation read (the reading of the log for every issue of the rows' chains) and the columns'
 // join, and keeps `subjects_chain`, which the components, repository and priority terms read too.
@@ -441,8 +446,8 @@ var issueAdvancesWalk = `advances_chain as (
 // is a comparison of bytes: production's 5,715 rows of a priority's whole list sorted in about
 // 27 ms. The groups are the same, since en_US is deterministic and so holds two keys equal exactly
 // when their bytes are; the listing joins the answer back to its rows in the same collation
-// (issueListAdvancesJoin), because Postgres compares no two texts of different implicit
-// collations.
+// (issueListAdvancesJoin), which Postgres would also take without the clause, since of two
+// implicit collations it takes the one that is not the database's default.
 func issueAdvancesChainOf(chain string) string {
 	return `advances_chain as not materialized (
 		select c.start collate "C" as start, c.key as issue_key, c.depth
@@ -1568,7 +1573,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		})
 	}
 	if parts.referencedByCount && !atCut {
-		if err := refs.QueueBacklinkCounts(first, who, "issue", []string{key}, nil, issueCounts); err != nil {
+		if err := refs.QueueBacklinkCounts(ctx, first, who, "issue", []string{key}, nil, issueCounts); err != nil {
 			return issueRead{}, err
 		}
 	}

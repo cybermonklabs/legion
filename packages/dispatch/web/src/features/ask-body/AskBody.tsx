@@ -1,38 +1,41 @@
-import { dispatchWritingBox } from "@legion/contracts";
-import { type ReactNode, useCallback, useEffect, useRef } from "react";
+import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 
 import type { ArtifactOwner, DeclineAskInput, WriteBounds } from "../../api/client";
 import type { Ask } from "../../api/types";
+import { firstFocusableIn } from "../../components/focus-place";
 import { QueryError } from "../../components/QueryError";
 import { Dot, KindBullet } from "../../components/RowMarks";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import {
-  borderDefault,
   cardHoverBorder,
   focusBorder,
   growingField,
   inlineWarningText,
-  linkHoverText,
-  linkText,
   pageHairBorder,
-  pageInkFill,
-  pageInkText,
   pageKindBullet,
   pageKindTag,
+  pagePaperBg,
+  pageStateText,
+  primaryButtonDisabled,
+  textPrimaryOnSurface,
+} from "../../theme/classes";
+import {
+  borderDefault,
+  linkHoverText,
+  linkText,
+  pageInkFill,
+  pageInkText,
   pageLineBorder,
   pageMutedText,
-  pagePaperBg,
   pageQuietText,
-  pageStateText,
   primaryButtonBg,
-  primaryButtonDisabled,
   primaryButtonEnabledHoverBg,
   textMutedOnSurface,
-  textPrimaryOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { DraftUploadStatus } from "../artifacts/ArtifactUpload";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
@@ -43,6 +46,7 @@ import { askUrgency } from "../inbox/ask-urgency";
 import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
 import type { AskAnswerForm } from "../inbox/useAskAnswerForm";
 import { AgentName, useAgentText } from "../refs/AgentName";
+import { REF_PICKER_ASK_ANSWER_WORDS } from "../refs/ref-picker";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
@@ -268,6 +272,7 @@ export function AskBody({
     startChanging,
     submit,
     submitHint,
+    takeChangeFocus,
     takeFormRefusalFocus,
     toggleOther,
     submitGuard,
@@ -306,6 +311,13 @@ export function AskBody({
     pending: mutation.isPending,
     takeFormRefusalFocus,
   });
+  // The change form takes the press's focus once, after its controls enter the page.
+  useLayoutEffect(() => {
+    const node = formRef.current;
+    if (changing && node !== null && takeChangeFocus()) {
+      firstFocusableIn(node, () => true)?.focus();
+    }
+  }, [changing, formRef, takeChangeFocus]);
   const tooltips = useTooltips();
   const holdsFocus = !tooltips;
   // Ask back instead takes the focus as it is drawn. Outside `NoTooltips` its callback is a new
@@ -419,6 +431,7 @@ export function AskBody({
                 if (!refusing) upload.paste(event, uploadOwner, ask.id);
               }
         }
+        pickerWords={REF_PICKER_ASK_ANSWER_WORDS}
         placeholder={answerPlaceholder}
         project={askDocumentProject(ask, displayedAsk, owner)}
         readOnly={holdsFocus && refusing}

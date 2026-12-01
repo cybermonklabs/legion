@@ -6,7 +6,7 @@ import type { AgentEndEvent, AgentEndMessage } from "@legion/pi-shared/pi-types"
  * hook's continuation (`willContinue`). An end that waits only on a background job's result
  * (`awaitingAsyncWork`) has settled: the job's result starts the next run, or, when the wait ends
  * with no wake, the host runs the turn's deferred `session_stop` pass and can publish the same
- * run's `agent_end` again (`session/agent-session.ts:7241-7268, 7296-7324` at the
+ * run's `agent_end` again (`session/agent-session.ts:7262-7282, 7330-7355` at the
  * pinned tag). `createRunEnds` identifies this republished end. A steered run's non-terminal
  * end sets neither flag (`AgentEndEvent`), so it reads as settled here.
  *
@@ -24,29 +24,37 @@ export function turnGoesOn(event: AgentEndEvent): boolean {
 export type RunEnd = "republished" | "own" | "no-reply";
 
 /**
- * Tells the host's republished `agent_end` from a run's own end, for one pane. The host saves for
- * a second publication only an end it goes on from (`willContinue`, `awaitingAsyncWork` among
- * them, `session/agent-session.ts:7253-7257, 7272-7284` at the pinned tag), and it publishes the
- * saved end with a copy of its array that holds the same message objects (`:7218, 7282, 7321`).
- * A run that appends a message ends on a new last message. An end is thus a republication when
- * the end before it set `willContinue` and both carry the same last message object, unless a run
- * started between them: the host drops its saved end when a run starts (`:5756-5761`).
+ * Tells the host's republished `agent_end` from a run's own end, for one pane. The host saves
+ * ends it goes on from, including waits on background jobs and taken `session_stop` continuations
+ * (`session/agent-session.ts:7274-7298, 7425-7438` at the pinned tag). A saved end's array holds the
+ * same message objects as the first publication (`:7239, 7296, 7326, 7352, 7426`). A matching last
+ * message can mark a republication only until a run starts, which clears the saved end (`:5774-5777`).
  *
- * A run that appends no reply ends on whatever the context last held (`:6178, 7218`), an earlier
+ * When a stop pass carries a reply and the host takes its continuation, the pass precedes the
+ * `willContinue` end, which has no `awaitingAsyncWork` (`:7274-7282, 7341-7352, 7389-7400`).
+ * A run started by the hidden prompt has a new custom message (`:7425-7439, 11635, 12730-12744`).
+ * If it starts no run, the host republishes the saved end as terminal without another pass
+ * (`:12701-12716, 7310-7327`). With no intervening pass or start, the same last message identifies
+ * that republication even if the reply is known.
+ * A retry's start can precede the end it retries (`:6437-6439`). A start clears any earlier pass,
+ * so such an end does not count as a taken hook continuation on the strength of that pass.
+ *
+ * A run that appends no reply ends on whatever the context last held (`:6195, 7239`), an earlier
  * run's reply, which a reader must not take for its own (`"no-reply"`). The cost cap stops such a
- * run before its model call (`:4031, 4719-4724`), and so does an expired deadline
- * (`agent/src/agent-loop.ts:1340-1344, 1526-1561`). The host takes the route
- * `no-assistant-message` for it (`:6186, 6199-6207`) and runs its `session_stop` pass with no
- * `last_assistant_message` (`:7367`) before its end (`:7258-7268`), so the pass tells such an
+ * run before its model call (`:4038, 4735-4740`), and so does an expired deadline
+ * (`agent/src/agent-loop.ts:1342-1346, 1528-1563`). The host takes the route
+ * `no-assistant-message` for it (`:6203, 6216-6224`) and runs its `session_stop` pass with no
+ * `last_assistant_message` (`:7393`) before its end (`:7279-7282`), so the pass tells such an
  * end apart (`stopPassed`), also where the retry's start reached the pane before the end it
- * retries (`:6420-6422`).
+ * retries (`:6437-6439`).
  *
- * The host publishes an end it defers on a background job before that run's pass (`:7241-7257`).
- * When a settled end has no pass before it, its run appended no reply if an earlier end carried
+ * The host publishes an end it defers on a background job before that run's pass (`:7262-7278`).
+ * When a settled end has no pass before it and is not the terminal republication of a hook
+ * continuation (`:7310-7327`), its run appended no reply if an earlier end carried
  * its last assistant message. Only an end makes a reply count as seen: `message_end` carries a
  * detached copy (`extensibility/extensions/lifecycle-mirror.ts:73-81, 142-151` via
- * `session/agent-session.ts:7429-7432`), while `agent_end` carries the context's own objects
- * (`:7218`). The replies of every end count as seen, because the host can take a failed reply
+ * `session/agent-session.ts:7458-7461`), while `agent_end` carries the context's own objects
+ * (`:7239`). The replies of every end count as seen, because the host can take a failed reply
  * out of the context before its retry (`session/turn-recovery.ts:4494-4496` and
  * `agent/src/agent.ts:1641-1646`), and the retry's end then ends on an older reply than the end
  * before it. An end the host goes on from without a background job always has a reply of its
@@ -57,19 +65,20 @@ export type RunEnd = "republished" | "own" | "no-reply";
  * from a run whose end never came, or a reply an end carried before the claim registered.
  *
  * The deferred pass of a run with no reply comes before the same end published again
- * (`:7296-7324`); that end stays a republication, since a run with no reply goes on from its end
+ * (`:7330-7355`); that end stays a republication, since a run with no reply goes on from its end
  * in no other way.
  *
  * It counts no starts against ends, because the two need not pair: a manual compaction of a
  * running run takes the session off the agent's events before it aborts that run, so that run's
- * end never comes (`session/session-maintenance.ts:1442-1444`).
+ * end never comes (`session/session-maintenance.ts:1477-1479`).
  */
 export function createRunEnds() {
   /** The last message of the newest end, while the host went on from that end and no run started
    * after it: an end it does not go on from, and a run's start, clear it. */
   let continuingLast: AgentEndMessage | undefined;
-  /** Whether that end was one the host published while it waits on a background job. */
-  let continuingAwaitsJob = false;
+  /** Whether the saved end waited on a job or took a hook continuation
+   * (`session/agent-session.ts:7274-7282, 7425-7438` at the pinned tag). */
+  let continuingKind: "job" | "hook" | undefined;
   /** This set holds the assistant messages carried by earlier ends that the plugin recorded for
    * its claim. */
   const knownReplies = new WeakSet<object>();
@@ -79,14 +88,16 @@ export function createRunEnds() {
   let passHadNoReply = false;
 
   return {
-    /** `agent_start` drops the saved end, as the host does (`session/agent-session.ts:5758-5759`).
-     * A job's result can start a run after an async-wait end (`:7241-7257`). If the cost cap stops
-     * that run before its model call (`:4719-4724`), its pass has no reply (`:7367`) and its end
+    /** `agent_start` drops the saved end, as the host does (`session/agent-session.ts:5774-5777`
+     * at the pinned tag).
+     * A job's result can start a run after an async-wait end (`:7262-7278`). If the cost cap stops
+     * that run before its model call (`:4735-4740`), its pass has no reply (`:7393`) and its end
      * carries the same last message. Without the clear, that end reads as a republication.
      * A start also clears any pass that no end followed: the host publishes no end after a
-     * deferred pass during which a wake came (`:7316-7322`), so that pass is no later run's. */
+     * deferred pass during which a wake came (`:7347-7353`), so that pass is no later run's. */
     started(): void {
       continuingLast = undefined;
+      continuingKind = undefined;
       passSeen = false;
       passHadNoReply = false;
     },
@@ -100,19 +111,23 @@ export function createRunEnds() {
       const last = event.messages?.at(-1);
       const reply = event.messages?.findLast((message) => message.role === "assistant");
       const repeats = last !== undefined && last === continuingLast;
+      const droppedHook = continuingKind === "hook" && !passSeen && event.willContinue !== true;
       const noReply = passSeen
         ? passHadNoReply
         : !turnGoesOn(event) && reply !== undefined && knownReplies.has(reply);
+      const republished = repeats && (!noReply || continuingKind === "job" || droppedHook);
+      continuingKind = undefined;
+      if (event.willContinue === true) {
+        if (event.awaitingAsyncWork === true) continuingKind = "job";
+        else if (passSeen && !passHadNoReply) continuingKind = "hook";
+      }
       passSeen = false;
       passHadNoReply = false;
-      const end: RunEnd =
-        repeats && (!noReply || continuingAwaitsJob) ? "republished" : noReply ? "no-reply" : "own";
       for (const message of event.messages ?? []) {
         if (message.role === "assistant") knownReplies.add(message);
       }
       continuingLast = event.willContinue === true ? last : undefined;
-      continuingAwaitsJob = event.willContinue === true && event.awaitingAsyncWork === true;
-      return end;
+      return republished ? "republished" : noReply ? "no-reply" : "own";
     },
   };
 }
