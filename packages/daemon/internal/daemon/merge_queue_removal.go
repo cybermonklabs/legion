@@ -246,9 +246,11 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		r.log.Info(m.claimEnded, append(m.attributes, "state", held.State)...)
 		return nil
 	}
+	var reviewerWait error
 	if m.role == claim.RoleReviewer && r.supervisor != nil && r.supervisor.deps.DeliveryWaits != nil {
-		if err := r.supervisor.deps.DeliveryWaits(held.Claim); err != nil {
-			return err
+		reviewerWait = r.supervisor.deps.DeliveryWaits(held.Claim)
+		if reviewerWait != nil && !held.Released() {
+			return reviewerWait
 		}
 	}
 	if held.Released() {
@@ -266,6 +268,8 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	// role on every attempt and wait for a session nothing brings back. A launch the wake pacing
 	// holds is waited for until it runs, the claim read again at its turn or parkedWakeBound on,
 	// whichever comes first (parkedWait).
+	// A released reviewer still needs this wake: its launch can record the pod that must
+	// be replaced. The floor wait blocks publication even if the wake has nothing to do.
 	if waits, turn, err := r.wakeForDelivery(ctx, m.token, m.what, row.HeldByPause); err != nil {
 		return err
 	} else if !turn.IsZero() {
@@ -273,6 +277,9 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 			m.what, m.role, turn.UTC().Format(time.RFC3339)))
 	} else if waits {
 		return wait.Errorf("%s waits for its %s's released pod to come back", m.what, m.role)
+	}
+	if reviewerWait != nil {
+		return reviewerWait
 	}
 	launch := r.supervisedClaim(m.token)
 	if launch.Generation == 0 {

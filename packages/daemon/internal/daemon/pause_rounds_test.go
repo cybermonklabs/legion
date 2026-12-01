@@ -894,17 +894,9 @@ func TestAPostPauseRoundReplacesABelowFloorPodThatOnlyAHeldReviewerMessageWaitsO
 	}
 	stillQueued("after the resume")
 
-	m, ok := rig.sup.Machine(token)
-	if !ok {
-		t.Fatal("the reviewer is not supervised")
-	}
-	if err := m.Handle(rig.ctx, supervise.RequestRuleResume{Claim: token, Reason: "the reviewer's start after the project's resume"}); err != nil &&
-		!errors.Is(err, runtime.ErrAwaitingPodRound) {
-		t.Fatalf("the reviewer's start into the pod below the floor answered %v, want the runtime's wait for the pod's round", err)
-	}
-	if c := rig.claimOf(reviewer); c.State != supervise.StateLaunching || c.Locator != nil || podOf(c.AwaitsPod) != podUpdatePod {
-		t.Fatalf("the reviewer's start after the resume left it %s at %+v waiting on %+v, want it launching with no process and waiting on pod %s",
-			c.State, c.Locator, c.AwaitsPod, podUpdatePod)
+	if c := rig.claimOf(reviewer); c.State != supervise.StateSuspended || c.Locator != nil || c.AwaitsPod != nil {
+		t.Fatalf("before delivery the reviewer is %s at %+v waiting on %+v, want it suspended with no separate start",
+			c.State, c.Locator, c.AwaitsPod)
 	}
 
 	lane := &outbox{pool: rig.pool, records: rig.records, project: podUpdateProject, dispatchProject: "LEGION",
@@ -918,6 +910,10 @@ func TestAPostPauseRoundReplacesABelowFloorPodThatOnlyAHeldReviewerMessageWaitsO
 	}
 	if err := lane.runRow(rig.ctx, listed[0]); err != nil {
 		t.Fatalf("run the reviewer's held merge-forward hold: %v", err)
+	}
+	if c := rig.claimOf(reviewer); c.State != supervise.StateLaunching || c.Locator != nil || podOf(c.AwaitsPod) != podUpdatePod {
+		t.Fatalf("delivery left the reviewer %s at %+v waiting on %+v, want it launching with no process and waiting on pod %s",
+			c.State, c.Locator, c.AwaitsPod, podUpdatePod)
 	}
 	if !rig.s.reviewerPods.waitsFor(podUpdateIssue, podUpdatePod) {
 		t.Fatal("delivery did not record the reviewer waiting for the below-floor pod")
@@ -933,6 +929,14 @@ func TestAPostPauseRoundReplacesABelowFloorPodThatOnlyAHeldReviewerMessageWaitsO
 		t.Fatalf("after the pause ended, the reviewer still waits for pod %s but records no replacement round: got %q, want %q",
 			podUpdatePod, c.UpdateRound, podUpdateRound)
 	}
+	// The delivery recorded a launch owed by the pause. It retains the round's grace,
+	// but not an unbounded hold on the pod.
+	rig.clockAt(podUpdateBound.Add(-time.Minute))
+	rig.tick()
+	if calls := rig.replacements(); len(calls) != 0 {
+		t.Fatalf("the pod was replaced %d times before the round's bound, want none", len(calls))
+	}
+	rig.clockAt(podUpdateBound)
 	replaced := rig.awaitReplacement(1, "through the reviewer whose start waits on it, over the ended pause's hold")
 	if got := replaced[0].Pod; got.Claim != token || got.Locator == nil || podOf(got.Locator) != podUpdatePod {
 		t.Fatalf("ReplacePod was asked %+v, want the waiting reviewer's own locator in pod %s", got, podUpdatePod)
