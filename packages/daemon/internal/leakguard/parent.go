@@ -27,9 +27,11 @@ type parentHistory struct {
 	consequence string
 }
 
-// readParent reads the direct public parent's advertised tips for this push. It fetches the
-// commit history of missing tips without haves, trees or blobs. The walk can use tips already
-// in the clone even if the fetch fails. The caller owns scratch removal.
+// readParent reads the direct public parent's advertised tips for this push.
+// It fetches only missing branch tips: branches always name commits, but a tag can name a blob
+// or a tree that Git sends when asked for its id, regardless of the filter.
+// A pushed commit reached only by a missing tag is still read by the rules.
+// The walk can use tips already in the clone even if the fetch fails. The caller owns scratch removal.
 func (g *Guard) readParent(ctx context.Context, req PushRequest, slug string) (p parentHistory) {
 	p.consequence = "only the destination's tips count as held"
 	format, err := g.git(ctx, req.Dir, "rev-parse", "--show-object-format")
@@ -51,8 +53,9 @@ func (g *Guard) readParent(ctx context.Context, req PushRequest, slug string) (p
 		p.readErr = err
 		return p
 	}
+	ids, byBranch := advertisedIDs(out)
 	var missing []string
-	p.not, missing, err = g.commitTips(ctx, req.Dir, advertisedIDs(out), fetchesNothing)
+	p.not, missing, err = g.commitTips(ctx, req.Dir, ids, fetchesNothing)
 	if err != nil {
 		p.readErr = fmt.Errorf("git cat-file of the parent's advertised tips: %w", err)
 		return p
@@ -60,6 +63,7 @@ func (g *Guard) readParent(ctx context.Context, req PushRequest, slug string) (p
 	if p.not != "" {
 		p.env = fetchesNothing
 	}
+	missing = slices.DeleteFunc(missing, func(id string) bool { return !byBranch[id] })
 	if len(missing) == 0 {
 		return p
 	}
@@ -169,8 +173,9 @@ func (g *Guard) parentScratch(ctx context.Context, url string) (string, error) {
 	return scratch, nil
 }
 
-// fetchParent fetches the missing tip ids in one bounded, anonymous read. With no haves, it
-// fetches every commit the tips reach, filtering out the trees and blobs of that history.
+// fetchParent fetches missing branch tips, which always name commits, in one bounded, anonymous
+// read: a tag can name a blob or a tree, and Git sends a requested object regardless of the filter.
+// With no haves, it fetches every commit those branch tips reach, filtering out trees and blobs.
 func (g *Guard) fetchParent(ctx context.Context, url, scratch string, missing []string) error {
 	ctx, cancel := context.WithTimeout(ctx, programbound.Of(&heldReadBound))
 	defer cancel()

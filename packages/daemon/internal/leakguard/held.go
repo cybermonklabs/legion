@@ -72,23 +72,29 @@ func (g *Guard) destinationTips(ctx context.Context, dir, url string) ([]string,
 	if status != 0 {
 		return nil, fmt.Errorf("git ls-remote %s exited %d: %s", redact.URLCredentials(url), status, gitSaid(stderr.String()))
 	}
-	return advertisedIDs(out), nil
+	ids, _ := advertisedIDs(out)
+	return ids, nil
 }
 
-// advertisedIDs takes distinct full object ids from ls-remote, in the order git printed them.
-// A line whose first field is no object id (isObjectID) holds nothing.
-func advertisedIDs(out string) []string {
-	var ids []string
-	seen := map[string]bool{}
+// advertisedIDs takes distinct full object ids from ls-remote, in the order Git printed them.
+// A line whose first field is no object id (isObjectID) holds nothing. byBranch marks whether
+// at least one branch (a ref under refs/heads/) names each id, even if a tag also names it.
+func advertisedIDs(out string) (ids []string, byBranch map[string]bool) {
+	byBranch = map[string]bool{}
 	for line := range strings.Lines(out) {
-		sha, _, _ := strings.Cut(strings.TrimRight(line, "\r\n"), "\t")
-		if !isObjectID(sha) || seen[sha] {
+		sha, ref, _ := strings.Cut(strings.TrimRight(line, "\r\n"), "\t")
+		if !isObjectID(sha) {
 			continue
 		}
-		seen[sha] = true
-		ids = append(ids, sha)
+		branch, seen := byBranch[sha]
+		if !seen {
+			ids = append(ids, sha)
+		}
+		if !branch {
+			byBranch[sha] = strings.HasPrefix(ref, "refs/heads/")
+		}
 	}
-	return ids
+	return ids, byBranch
 }
 
 // commitTips runs one cat-file --batch-check in dir with env, which fetches nothing. It hands

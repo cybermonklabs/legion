@@ -6304,10 +6304,12 @@ Each is the operator's to name, so a write gets one of four guards:
 Before the rules read a push's commits, the guard reads the destination's branches and tags with one `git ls-remote --heads --tags` of the URL git hands the hook, run outside the clone with no git configuration but the pod's GitHub credential settings on its command line, for at most two minutes (`Guard.advertised`, `packages/daemon/internal/leakguard/held.go`).
 A commit counts as one the destination holds only where a tip it advertises that the clone has reaches it, so no remote-tracking ref of the clone counts, and a read that fails refuses the push as a setup failure, exit 2.
 
-For a GitHub destination, the guard also counts as held each commit that a branch or tag tip of the destination's fork parent reaches, where that parent is public (`Guard.readParent`, `packages/daemon/internal/leakguard/parent.go`).
-It reads the destination afresh at each push, with one REST read and the guard's own token, and the parent counts only where GitHub reports a fork whose parent is public and an anonymous `git ls-remote --heads --tags` of `https://github.com/<parent>.git` succeeds.
+For a GitHub destination with a public fork parent, each commit a parent branch tip reaches also counts as held (`Guard.readParent`, `packages/daemon/internal/leakguard/parent.go`).
+A commit a parent tag tip reaches counts as held if the clone has that tip.
+The guard reads the destination afresh at each push, with one REST read and its own token, and the parent counts only where GitHub reports a fork whose parent is public and an anonymous `git ls-remote --heads --tags` of `https://github.com/<parent>.git` succeeds.
 The parent's listing and fetch send no credential and read no configuration of the clone, and the lookup, the listing and the fetch each run for at most two minutes.
-For parent tips the clone lacks, the guard fetches every commit those tips reach, without the trees or blobs of those commits, into a scratch repository named `legion-leak-parent-…` under `$TMPDIR`, and the fetch writes nothing into the clone.
+For each parent branch tip the clone lacks, the guard fetches every commit that tip reaches, without trees or blobs, into a scratch repository named `legion-leak-parent-…` under `$TMPDIR`.
+The fetch writes nothing into the clone, and the guard fetches no parent tag tip that the clone lacks.
 The guard removes that repository after the read, and one is left behind only where its removal fails or a SIGKILL, an out-of-memory kill among them, stops the guard first.
 
 A failed read of the parent refuses nothing: the guard writes one `legion leak-check:` line on standard error, which names what failed, and reads the push without it.
@@ -7369,8 +7371,10 @@ reviewer, merger):
    `git fetch origin <ref>:refs/remotes/origin/<ref>`.
    Until then a revset naming another branch's `<branch>@origin` or a tag fails.
 
-   - The leak guard counts a commit as published only where a tip the destination advertises and the clone has reaches it, or a branch or tag tip of a fork's public parent, which the guard reads with no credential and whose commits it fetches where the clone lacks the tip ([The deployment's private-name rules](#the-deployments-private-name-rules)).
-     So a push built on a destination branch the clone lacks can scan more commits, unless a tip of a public parent reaches them.
+   - The leak guard counts a commit as published if a tip the destination advertises and the clone has reaches it ([The deployment's private-name rules](#the-deployments-private-name-rules)).
+     For a fork, commits reached by a branch tip of its public parent also count, as do commits reached by a parent tag tip the clone has.
+     The guard reads the parent with no credential and fetches the commits of missing branch tips, not missing tag tips.
+     A push built on a destination branch the clone lacks can scan more commits, unless those commits count as published through the parent.
 
    The init container takes no lock and waits on no other issue pod.
    A kubelet retry finds a clone already in place and fetches its GitHub delta, after removing the

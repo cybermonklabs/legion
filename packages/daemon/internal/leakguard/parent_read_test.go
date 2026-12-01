@@ -565,6 +565,71 @@ func TestTheParentIsReadWithNoCredential(t *testing.T) {
 	}
 }
 
+// TestAParentTagTheCloneLacksIsNotFetched checks that missing tag-only ids neither put blobs
+// in the scratch nor hide commits from the rule pass.
+func TestAParentTagTheCloneLacksIsNotFetched(t *testing.T) {
+	t.Run("a blob tag beside a missing branch tip", func(t *testing.T) {
+		h := newForkHarness(t)
+		line, _ := parentProbeLine("parent-base.md", "the parent's push base")
+		h.commit(t, h.clone, "parent-base.md", line)
+		tip := h.publishParentMain(t)
+		work := filepath.Join(t.TempDir(), "parent-work")
+		h.run(h.root, "clone", "--quiet", "--no-local", "--no-tags", h.parent, work)
+		if err := os.WriteFile(filepath.Join(work, "tagged-blob"), []byte("a blob outside the commit history\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		blob := h.run(work, "hash-object", "-w", "tagged-blob")
+		h.run(work, "update-ref", "refs/tags/blob", blob)
+		h.run(work, "update-ref", "refs/tags/main-tip", tip)
+		h.run(work, "push", "--quiet", "origin", "refs/tags/blob", "refs/tags/main-tip")
+		h.commit(t, h.clone, "push.md", "a clean line\n")
+
+		err := New(h.options(t)).Push(bound(t), h.request())
+		var fetches []forkCall
+		for _, call := range h.calls(t, "git") {
+			if slices.Contains(call.Argv, "fetch") {
+				fetches = append(fetches, call)
+			}
+		}
+		if len(fetches) != 1 {
+			t.Fatalf("got %d fetches, want one for the parent's main tip %s; push: %v", len(fetches), tip, err)
+		}
+		fetch := fetches[0]
+		if want := tip + ":refs/parent/1\n"; fetch.Stdin != want {
+			t.Errorf("fetch stdin = %q, want only %q, not the tagged blob %s", fetch.Stdin, want, blob)
+		}
+		kinds := fetch.objectTypes(t)
+		if len(kinds) == 0 || slices.ContainsFunc(kinds, func(kind string) bool { return kind != "commit" }) {
+			t.Errorf("the scratch stores object types %q, want at least one commit and no other object types", kinds)
+		}
+		wantReport(t, err)
+	})
+
+	t.Run("an annotated tag whose commit alone reaches a pushed commit", func(t *testing.T) {
+		h := newForkHarness(t)
+		line, report := parentProbeLine("push-base.md", "a commit of the push")
+		h.commit(t, h.clone, "push-base.md", line)
+		work := filepath.Join(t.TempDir(), "tag-work")
+		h.run(h.root, "clone", "--quiet", "--no-local", "--no-tags", h.clone, work)
+		tip := h.commit(t, work, "tag-tip.md", "a clean line on the tag's commit\n")
+		h.run(work, "tag", "--annotate", "--message", "a parent release", "tag-only")
+		tag := h.run(work, "rev-parse", "refs/tags/tag-only")
+		h.run(work, "push", "--quiet", h.parent, "refs/tags/tag-only")
+		h.commit(t, h.clone, "push.md", "a clean line on the push's tip\n")
+
+		err := New(h.options(t)).Push(bound(t), h.request())
+		for _, call := range h.calls(t, "git") {
+			if slices.Contains(call.Argv, "fetch") {
+				t.Errorf("fetch stdin = %q, want no fetch for the tag %s or its peeled commit %s", call.Stdin, tag, tip)
+			}
+			if slices.Contains(call.Argv, "init") {
+				t.Error("the guard made a scratch repository with no missing branch tips")
+			}
+		}
+		wantReport(t, err, report)
+	})
+}
+
 // forkCloneState records the full clone's objects, refs and configuration before or after a push.
 type forkCloneState struct {
 	objects map[string][sha256.Size]byte
