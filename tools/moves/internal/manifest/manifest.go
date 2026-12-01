@@ -1,0 +1,288 @@
+// Package manifest is a move's map: the typed tools/moves/registry/<id>/manifest.json a
+// structural move ships, its parser, the enumeration of the maps a carry applies, and the path
+// patterns its fields hold.
+package manifest
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/legion/tools/moves/internal/gitx"
+	"github.com/sjawhar/legion/tools/moves/internal/refuse"
+)
+
+// RegistryDir holds one directory per move, named by the move's ID.
+const RegistryDir = "tools/moves/registry"
+
+// Kind is a move's operation.
+type Kind string
+
+// The three operations a map may name; Parse refuses any other.
+const (
+	FileRename    Kind = "file_rename"
+	FileSplit     Kind = "file_split"
+	GoDeclExtract Kind = "go_decl_extract"
+)
+
+// Manifest is one move's map. Paths are repository-relative slash paths. Reads, Writes and
+// NonGoTargets hold patterns (Match): an exact path stands for itself and everything under it.
+type Manifest struct {
+	// ID is <YYYYMMDDHHMMSS>-<slug>, the UTC second the move was made and a name; the registry
+	// directory holding the map is named by it.
+	ID   string `json:"id"`
+	Kind Kind   `json:"kind"`
+	// Sources and Destinations pair up: for file_rename each source path (a file, or a
+	// directory and everything under it) moves to the destination at the same index.
+	Sources      []string `json:"sources"`
+	Destinations []string `json:"destinations"`
+	// NonGoTargets selects the non-Go files whose text a file_rename rewrites: each source
+	// path, each old import path and each key of Symbols, matched at path boundaries.
+	NonGoTargets []string `json:"non_go_targets,omitempty"`
+	// Symbols maps an old name to its new one. A file_rename rewrites each key in its
+	// NonGoTargets as it rewrites a source path, for references written relative to a module,
+	// such as a package path in a CI legs file.
+	Symbols map[string]string `json:"symbols,omitempty"`
+	// Splitter is a file_split's command, run from the map's registry directory, and Settle the
+	// rules it declares for overlaps that only touch comments or add identical entries.
+	Splitter []string `json:"splitter,omitempty"`
+	Settle   []string `json:"settle,omitempty"`
+	// SourcePackage, DestPackage, Types, Funcs, Consts and Aliases describe a go_decl_extract.
+	SourcePackage string   `json:"source_package,omitempty"`
+	DestPackage   string   `json:"dest_package,omitempty"`
+	Types         []string `json:"types,omitempty"`
+	Funcs         []string `json:"funcs,omitempty"`
+	Consts        []string `json:"consts,omitempty"`
+	Aliases       bool     `json:"aliases,omitempty"`
+	// Reads and Writes are what the move reads and writes: Writes is the move's whole write set,
+	// which its own map test holds the move's diff to.
+	Reads  []string `json:"reads,omitempty"`
+	Writes []string `json:"writes"`
+}
+
+var idPattern = regexp.MustCompile(`^([0-9]{14})-[a-z0-9]+(?:-[a-z0-9]+)*$`)
+
+// Parse reads one map and refuses: an unknown field, an unknown kind, an ID that is not 14 UTC
+// digits naming a real second, a dash and a slug, an empty writes, an empty sources or
+// destinations, a path that is empty, absolute, unclean or leaves the tree, and a file_rename
+// whose sources and destinations differ in length.
+func Parse(data []byte) (Manifest, error) {
+	var m Manifest
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&m); err != nil {
+		return Manifest{}, fmt.Errorf("the map is not the manifest schema: %w", err)
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return Manifest{}, errors.New("the map holds more than one JSON value")
+	}
+	stamp := idPattern.FindStringSubmatch(m.ID)
+	if stamp == nil {
+		return Manifest{}, fmt.Errorf("id %q is not <YYYYMMDDHHMMSS>-<slug>: 14 UTC digits, a dash and a lower-case slug", m.ID)
+	}
+	if _, err := time.Parse("20060102150405", stamp[1]); err != nil {
+		return Manifest{}, fmt.Errorf("id %q: %s is no UTC second: %w", m.ID, stamp[1], err)
+	}
+	switch m.Kind {
+	case FileRename, FileSplit, GoDeclExtract:
+	default:
+		return Manifest{}, fmt.Errorf("kind %q is none of %s, %s and %s", m.Kind, FileRename, FileSplit, GoDeclExtract)
+	}
+	if len(m.Writes) == 0 {
+		return Manifest{}, errors.New("writes is empty: a move names every path it writes")
+	}
+	for field, paths := range map[string][]string{"sources": m.Sources, "destinations": m.Destinations} {
+		if len(paths) == 0 {
+			return Manifest{}, fmt.Errorf("%s is empty", field)
+		}
+		for _, p := range paths {
+			if err := checkPath(p); err != nil {
+				return Manifest{}, fmt.Errorf("%s: %w", field, err)
+			}
+		}
+	}
+	for field, patterns := range map[string][]string{"writes": m.Writes, "reads": m.Reads, "non_go_targets": m.NonGoTargets} {
+		for _, p := range patterns {
+			if err := checkPath(p); err != nil {
+				return Manifest{}, fmt.Errorf("%s: %w", field, err)
+			}
+		}
+	}
+	if m.Kind == FileRename {
+		if len(m.Sources) != len(m.Destinations) {
+			return Manifest{}, fmt.Errorf("a file_rename pairs sources with destinations, and it has %d sources and %d destinations", len(m.Sources), len(m.Destinations))
+		}
+		for i, source := range m.Sources {
+			if destination := m.Destinations[i]; destination == source || strings.HasPrefix(destination, source+"/") {
+				return Manifest{}, fmt.Errorf("destinations: %s is %s or under it, so the move would not be the same on a tree it already moved", destination, source)
+			}
+		}
+	}
+	return m, nil
+}
+
+func checkPath(p string) error {
+	if p == "" || p == "." || path.IsAbs(p) || path.Clean(p) != p || p == ".." || strings.HasPrefix(p, "../") {
+		return fmt.Errorf("%q is not a clean repository-relative path", p)
+	}
+	return nil
+}
+
+// Read reads and parses the map id from rev's tree.
+func Read(ctx context.Context, r *gitx.Repo, rev, id string) (Manifest, error) {
+	file := RegistryDir + "/" + id + "/manifest.json"
+	data, err := r.Run(ctx, nil, "cat-file", "blob", rev+":"+file)
+	if err != nil {
+		return Manifest{}, &refuse.Refusal{Kind: "no-move-map", Subject: file, Reason: fmt.Sprintf("%s holds no %s: %v", rev, file, err),
+			Next: "commit the map at " + file + " and run the command again"}
+	}
+	m, err := Parse(data)
+	if err != nil {
+		return Manifest{}, &refuse.Refusal{Kind: "bad-move-map", Subject: file, Reason: err.Error(), Next: "fix " + file + " and run the command again"}
+	}
+	if m.ID != id {
+		return Manifest{}, &refuse.Refusal{Kind: "bad-move-map", Subject: file, Reason: fmt.Sprintf("its id is %q, and its directory names %q", m.ID, id),
+			Next: "make the map's id and its directory's name one value"}
+	}
+	return m, nil
+}
+
+// Loaded is a map as the carry applies it: read from the target, with its registry directory and
+// the commit of the target's first-parent history that added it.
+type Loaded struct {
+	Manifest
+	Dir    string
+	Commit string
+}
+
+// RegistryIDs lists the registry directories rev's tree holds, none where it has no registry.
+func RegistryIDs(ctx context.Context, r *gitx.Repo, rev string) ([]string, error) {
+	out, err := r.Run(ctx, nil, "ls-tree", "-d", "-z", "--full-name", "--name-only", rev, "--", RegistryDir+"/")
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for name := range strings.SplitSeq(string(out), "\x00") {
+		if id, ok := strings.CutPrefix(name, RegistryDir+"/"); ok && id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
+// Enumerate lists the maps a carry over base..target applies: the registry directories target's
+// tree holds and base's does not, each read and parsed from target (never from the branch), in
+// the order the first commit of target's first-parent history that adds the directory appears.
+func Enumerate(ctx context.Context, r *gitx.Repo, base, target string) ([]Loaded, error) {
+	atTarget, err := RegistryIDs(ctx, r, target)
+	if err != nil {
+		return nil, err
+	}
+	atBase, err := RegistryIDs(ctx, r, base)
+	if err != nil {
+		return nil, err
+	}
+	var added []string
+	for _, id := range atTarget {
+		if !slices.Contains(atBase, id) {
+			added = append(added, id)
+		}
+	}
+	if len(added) == 0 {
+		return nil, nil
+	}
+	// Each first-parent commit of target after base with the files it adds under the registry,
+	// against its first parent: "\x00<commit>\x00" then its paths, oldest first.
+	out, err := r.Run(ctx, nil, "log", "--first-parent", "--diff-merges=first-parent", "--reverse", "--no-renames",
+		"--diff-filter=A", "--name-only", "-z", "--format=%x00%H", target, "^"+base, "--", RegistryDir+"/")
+	if err != nil {
+		return nil, err
+	}
+	addedBy := map[string]string{}
+	var order []string
+	commit := ""
+	for _, field := range strings.Split(string(out), "\x00") {
+		field = strings.TrimLeft(field, "\n")
+		if field == "" {
+			continue
+		}
+		if !strings.Contains(field, "/") {
+			commit = field
+			continue
+		}
+		rest, ok := strings.CutPrefix(field, RegistryDir+"/")
+		if !ok {
+			continue
+		}
+		id, _, _ := strings.Cut(rest, "/")
+		if _, seen := addedBy[id]; !seen && slices.Contains(added, id) {
+			addedBy[id] = commit
+			order = append(order, id)
+		}
+	}
+	var loaded []Loaded
+	for _, id := range order {
+		m, err := Read(ctx, r, target, id)
+		if err != nil {
+			return nil, err
+		}
+		loaded = append(loaded, Loaded{Manifest: m, Dir: RegistryDir + "/" + id, Commit: addedBy[id]})
+	}
+	for _, id := range added {
+		if _, ok := addedBy[id]; !ok {
+			return nil, &refuse.Refusal{Kind: "unordered-move-map", Subject: RegistryDir + "/" + id,
+				Reason: fmt.Sprintf("%s holds this map and %s does not, but no first-parent commit of %s after %s adds it, so its order among the moves is unknown", target, base, target, base),
+				Next:   "carry onto a target whose first-parent history holds the move's merge, such as origin/main after `git fetch origin`"}
+		}
+	}
+	return loaded, nil
+}
+
+// Match reports whether a map's pattern selects p. A pattern with no *, ? or [ is a path: it
+// selects itself and everything under it. Otherwise it is matched segment by segment with
+// path.Match, as git's glob pathspec matches: a leading or inner ** segment matches any number
+// of segments, none included, and a trailing one matches everything under the directory before
+// it, but not that directory itself.
+func Match(pattern, p string) bool {
+	if !strings.ContainsAny(pattern, "*?[") {
+		return p == pattern || strings.HasPrefix(p, pattern+"/")
+	}
+	return matchSegments(strings.Split(pattern, "/"), strings.Split(p, "/"))
+}
+
+func matchSegments(pattern, p []string) bool {
+	for len(pattern) > 0 {
+		if pattern[0] == "**" {
+			if len(pattern) == 1 {
+				return len(p) > 0
+			}
+			for skip := 0; skip <= len(p); skip++ {
+				if matchSegments(pattern[1:], p[skip:]) {
+					return true
+				}
+			}
+			return false
+		}
+		if len(p) == 0 {
+			return false
+		}
+		if ok, err := path.Match(pattern[0], p[0]); err != nil || !ok {
+			return false
+		}
+		pattern, p = pattern[1:], p[1:]
+	}
+	return len(p) == 0
+}
+
+// MatchAny reports whether any of patterns selects p.
+func MatchAny(patterns []string, p string) bool {
+	return slices.ContainsFunc(patterns, func(pattern string) bool { return Match(pattern, p) })
+}
