@@ -122,10 +122,6 @@ How it reads a step:
     test functions run, nor does an `-exec 'env GODEBUG=…'` among the go test flags, which hands a
     variable to the test binary alone. A value holding `$` and a wrapper that tuple does not name
     are refused rather than guessed at;
-  * gotestsum written out in the CI form, `gotestsum --jsonfile
-    "$RUNNER_TEMP/go-test-events/<name>.jsonl" --format standard-quiet|standard-verbose
-    --raw-command -- go test -json …`, is read as `go test …` by `ci_filter_coverage.as_go_test`,
-    also after assignments or in an xargs tail;
   * a step of a matrix job that writes `${{ matrix.<key> }}` in its run: is one step per row of
     the job's matrix, each with the row's value written in, since each row is a job of its own:
     a legs job's go test step (`go_legs.py … ${{ matrix.leg }} ${{ strategy.job-total }} |
@@ -187,7 +183,6 @@ from audited_scripts import Unreadable, names_audited, reading_of
 from go_test_steps import (FOR_LINE, NAME, NO_TEST_GO, TAGGED_TESTS, VALUE_FLAGS, WORKFLOW, Refused,
                            called_workflows, chained, expand, loop_body, passed_over, script_lines,
                            skip_names, step_workdir)
-from ci_filter_coverage import as_go_test
 from go_test_step_exceptions import EXCEPTIONS, Exception_
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -324,7 +319,7 @@ def steps_of(found: dict) -> list[Step]:
                 name = step.get("name") or f"step {index + 1}"
                 # The one test of whether a run: names an audited script, which reading_of starts
                 # from too, so a step that reaches it here is one that test names.
-                audited = bool(names_audited(as_go_test(script)))
+                audited = bool(names_audited(script))
                 if not audited and (workdir not in MODULE_DIRS
                                     or not re.search(r"\bgo\s+test\b", "\n".join(script_lines(script)))):
                     continue
@@ -384,7 +379,7 @@ def audited_step(workflow: str, job: str, name: str, workdir: str, script: str, 
     matrix row the run: is, kept on the step."""
     label = f"{workflow}'s {job} / {name}" + (f" ({row})" if row else "")
     try:
-        reading = reading_of(workdir, as_go_test(script))
+        reading = reading_of(workdir, script)
     except Unreadable as unreadable:
         raise Refused(f"{label}: {unreadable}") from None
     if reading is None:
@@ -442,8 +437,7 @@ def read_block(step: Step, lines: list[str], variables: dict[str, str],
             # An AUDITED_SCRIPTS script piped into here was resolved to its go test by audited_step
             # before this step was made. go_command reads the tail past `env`, assignments and
             # the supported wrappers.
-            # The jsonfile path is not a test argument. Remove it before expanding shell variables.
-            tail = expand(as_go_test(piped.group("test")), variables)
+            tail = expand(piped.group("test"), variables)
             words, command = go_command(tail)
             if not (len(words) > 1 and words[0] == "go" and words[1] == "test"):
                 raise Refused(f"{step.label}: `{tail}`, what this step pipes into xargs, is no go test")
@@ -467,12 +461,11 @@ def go_command(line: str) -> tuple[list[str], str]:
     with the variables it sets before it and the wrapper it runs it under dropped - and with a
     leading `env` dropped first: xargs runs a program, not a shell, so a step that must set a
     variable for the command it pipes into writes `xargs env NAME=value … <command>`, and `env`
-    changes no test the command runs, as the variables themselves do not. gotestsum written out
-    in the CI form reads as its go test (ci_filter_coverage.as_go_test)."""
+    changes no test the command runs, as the variables themselves do not."""
     rest = line.strip()
     if rest.split(None, 1)[:1] == ["env"] and len(rest.split(None, 1)) == 2:
         rest = rest.split(None, 1)[1]
-    return go_test_steps.go_command(as_go_test(rest))
+    return go_test_steps.go_command(rest)
 
 
 def parse_go_test(step: Step, text: str, appended: list[str]) -> GoTest:

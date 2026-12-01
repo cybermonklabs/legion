@@ -1,5 +1,12 @@
 package textcheck
 
+//ci:reads docs/site/src/content/docs/legion/running-legion.md TestTheOperatorGuidesSayWhatTheCodeDoes reads it under ../../../.. (shippedText)
+//ci:reads docs/site/src/content/docs/legion/concepts.md TestTheOperatorGuidesSayWhatTheCodeDoes reads it under ../../../.. (shippedText)
+//ci:reads docs/site/src/content/docs/legion/using-legion.md TestTheOperatorGuidesSayWhatTheCodeDoes reads it under ../../../.. (shippedText)
+//ci:reads docs/site/src/content/docs/legion/troubleshooting.md TestTheOperatorGuidesSayWhatTheCodeDoes reads it under ../../../.. (shippedText)
+//ci:reads docs/kubernetes.md TestTheOperatorGuidesSayWhatTheCodeDoes reads it under ../../../.. (shippedText)
+//ci:reads deploy/kubernetes/operator-route/README.md TestTheOperatorGuidesSayWhatTheCodeDoes reads it under ../../../.. (shippedText)
+
 import (
 	"strings"
 	"testing"

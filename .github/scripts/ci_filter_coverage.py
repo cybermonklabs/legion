@@ -1773,40 +1773,11 @@ def squash(text: str) -> str:
     return " ".join(text.split())
 
 
-GOTESTSUM_RUN = re.compile(
-    r'(?<![^ \t\n])gotestsum[ \t]+--jsonfile[ \t]+"\$RUNNER_TEMP/go-test-events/[A-Za-z0-9._-]+\.jsonl"'
-    r'[ \t]+--format[ \t]+standard-(?:quiet|verbose)[ \t]+--raw-command[ \t]+--'
-    r'[ \t]+go[ \t]+test[ \t]+-json(?=[ \t\n]|$)'
-)
-
-
-def as_go_test(text: str) -> str:
-    """Read gotestsum written out in the CI form as `go test`, without its added `-json`.
-
-    A Go test step of ci.yaml's run writes `go-test.sh go test <its arguments>`: go-test.sh runs
-    the command under gotestsum, which writes the run's events to
-    `$RUNNER_TEMP/go-test-events/<name>.jsonl` with go-test.sh's rerun report beside them, and
-    reduce_line reads that form past GO_TEST_WRAPPER. This reads the form gotestsum takes when a
-    step writes it out itself, `gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/<name>.jsonl"
-    --format standard-quiet|standard-verbose --raw-command -- go test -json <its arguments>`, as
-    the same `go test <its arguments>`. Keep the command's arguments and anything before the
-    prefix, such as assignments or xargs. Leave other forms alone for the caller to read or refuse.
-    """
-    return GOTESTSUM_RUN.sub("go test", text)
-
-
-def gotestsum_prefix(name: str, verbose: bool = False) -> str:
-    """The CI gotestsum command through `go test -json`, before the test arguments."""
-    format_ = "standard-verbose" if verbose else "standard-quiet"
-    return (f'gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/{name}.jsonl" '
-            f'--format {format_} --raw-command -- go test -json')
-
-
 def script_lines(text: str) -> list:
     """The lines of a run: script as bash splits them (at \\n alone), stripped of spaces and tabs,
-    comments and blank lines aside, with CI gotestsum commands read as their go test."""
+    comments and blank lines aside."""
     stripped = (line.strip(" \t") for line in text.split("\n"))
-    return [as_go_test(line) for line in stripped if line and not line.startswith("#")]
+    return [line for line in stripped if line and not line.startswith("#")]
 
 
 @functools.lru_cache(maxsize=None)
@@ -2008,7 +1979,6 @@ def reduce_line(line: str) -> tuple:
     with -race, the directory its `go -C` names or "", ""), any other as (None, None, None, None,
     None, the first reason it is not one of them)."""
     unreduced = (None, None, None, None, None)
-    line = as_go_test(line)
     special = next((c for c in line if c in NOT_SIMPLE), None)
     if special:
         return *unreduced, f"it has `{special}`"
@@ -2623,7 +2593,7 @@ def check_table(documents: dict, data, files: set, problems: list[Annotation]) -
             mine = [r for (j, ref), rs in claims.items() if j == own and step_matches(step, ref) for r in rs]
             for line in go_lines(script):
                 where = f"{where_job(path, name_there, own)} step \"{step_label(step)}\" runs `{line}`"
-                pinned = [r for r in mine if squash(as_go_test(r.text)) in squash(line)]
+                pinned = [r for r in mine if squash(r.text) in squash(line)]
                 if not pinned:
                     problems.append(error(path, f"{where}, which no Run of a gate in {GATES_DIR} lists; add it "
                                                  f"to the job's gate so its closure is computed"))
@@ -2672,9 +2642,9 @@ def check_table(documents: dict, data, files: set, problems: list[Annotation]) -
                                                  f"which is not one run: step of it; update or remove the entry"))
     for (job_id, ref), rs in claims.items():
         steps = [s for s in owner_steps(units, job_id) if step_matches(s, ref)]
-        text = squash(" ".join(as_go_test(str(s.get("run", ""))) for s in steps))
+        text = squash(" ".join(str(s.get("run", "")) for s in steps))
         for r in rs:
-            if not steps or squash(as_go_test(r.text)) not in text:
+            if not steps or squash(r.text) not in text:
                 problems.append(error(GATES_DIR, f"job {job_id} step \"{ref}\" no longer runs `{r.text}`; update or "
                                                  f"remove the Run"))
     check_script_steps(data, units, caller_jobs, inputs_of, excluded, problems)
@@ -3209,8 +3179,7 @@ def step_go_lines(document: dict, job: dict, step: dict) -> list:
     read out of it, whose SHA-256 the expansion harness checks. No script is read here: what a
     script runs depends on its control flow, which a line-by-line reading cannot see. Raises
     audited_scripts.Unreadable for a run: that names such a script in a form no entry reads."""
-    # An events filename is not a reference to an audited script, even if it shares its name.
-    run = as_go_test(str(step.get("run", "")))
+    run = str(step.get("run", ""))
     reading = reading_of(step_workdir(document, job, step), run)
     return [line for line in script_lines(run if reading is None else reading.script) if TAG_RUN_TEST.search(line)]
 
@@ -3698,56 +3667,592 @@ def check_dead_patterns(data, expander: Expander, problems: list[Annotation]) ->
 # Rule 27, what a Go test reads through `..`. A string of a Go file: a double-quoted literal with
 # its escapes, or a raw one.
 GO_STRING = r'"(?:[^"\\\n]|\\.)*"|`[^`]*`'
-# A filepath.Join or path.Join whose leading arguments are string literals, the first of them `..`
-# or `../...`: the function's name, and the literal prefix of the path it builds.
-GO_JOIN = re.compile(rf"\b((?:filepath|path)\.Join)\(\s*((?:(?:{GO_STRING})\s*,\s*)*(?:{GO_STRING}))")
-# A string literal that is a path up out of its directory, `"../..."`.
-GO_UP_LITERAL = re.compile(r'"(\.\./(?:[^"\\\n]|\\.)*)"|`(\.\./[^`]*)`')
+# A comment, a string or a rune of Go source, each taken whole: an unclosed string or rune ends at
+# its line's end, an unclosed comment or raw string at the text's.
+GO_TOKEN = re.compile(r"//[^\n]*|/\*.*?(?:\*/|\Z)|\"(?:[^\"\\\n]|\\.)*\"?|`[^`]*`?|'(?:[^'\\\n]|\\.)*'?", re.S)
+# A top-level function as gofmt writes it, at the start of a line: the receiver of a method, the
+# function's name, and the `(` its parameters open with.
+GO_FUNC = re.compile(r"^func[ \t]*(\([^)\n]*\)[ \t]*)?(\w+)[ \t]*(?:\[[^\]\n]*\][ \t]*)?(\()", re.M)
+# A function literal, and the `(` its parameters open with.
+GO_FUNC_LITERAL = re.compile(r"(?<![\w.])func[ \t]*(\()")
+# A package-level const or var of one name, alone or as a line of a group: its name; the match
+# ends where its value begins.
+GO_PACKAGE_VALUE = re.compile(r"^(?:(?:const|var)[ \t]+|\t)(\w+)(?:[ \t]+[^=\n]*?)?[ \t]*=(?!=)[ \t]*", re.M)
+# An assignment inside a function, `a := e`, `a, b = e` or `var a [T] = e`: the name a var
+# declares, or the names it assigns; the match ends where its value begins.
+GO_ASSIGN = re.compile(r"(?<![\w.)\]])(?:var[ \t]+(\w+)(?:[ \t]+[^=\n;]*?)?|((?:\w+[ \t]*,[ \t]*)*\w+))"
+                       r"[ \t]*(?::=|=(?!=))[ \t]*")
+GO_RETURN = re.compile(r"(?<![\w.])return\b")
+# A call by a name, or by a package's name and one of its names: the name, and the `(` the call's
+# arguments open with.
+GO_CALL = re.compile(r"([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?)[ \t]*(\()")
+# A filepath.Join or path.Join, and the `(` its arguments open with.
+GO_JOIN_CALL = re.compile(r"(?<![\w.])(?:filepath|path)\.Join[ \t]*(\()")
+# A `+` before a string, found in the masked code, which blanks the string's contents, so built()
+# reads in the code whether the string opens with `/`; and the name or the call whose arguments
+# hold no bracket that ends the text of its line before it: `root + "/a"`, `repoRoot(t) + "/a"`.
+GO_PLUS_STRING = re.compile(r"\+[ \t]*[\"`]")
+GO_OPERAND = re.compile(r"(?<![\w.])[A-Za-z_]\w*(?:\.\w+)*(?:[ \t]*\([^()\n]*\))?[ \t]*$")
+# A string that reads as a path below a directory: no space, no `..` or `/` to open it.
+GO_RELATIVE = re.compile(r"(?!\.\.?/|/)[\w.@+-]+(?:/[\w.@*+-]+)*/?")
+# The functions a path goes through unchanged, for this reading.
+GO_PATH_KEPT = {"filepath.Clean", "filepath.FromSlash", "filepath.ToSlash", "path.Clean"}
+# How many paths one expression can be, and how many steps deep this reading follows one.
+GO_PATH_VALUES, GO_PATH_DEPTH = 64, 12
+# What a path out of a package's directory is built from: a string that opens with `..`.
+GO_UP = re.compile(r"[\"`]\.\.")
+# A name a Go file declares at its top level, as gofmt writes it at the start of a line after the
+# first: a function, a const or a var, and a group of consts or vars, each line of whose text
+# after a newline GO_GROUPED reads. Each opens with its newline, which the search finds fast.
+GO_DECLARED = re.compile(r"\n(?:func[ \t]+(\w+)|(?:const|var)[ \t]+(\w+)|(?:const|var)[ \t]*\((.*?)\n\))", re.S)
+GO_GROUPED = re.compile(r"\n\t(\w+)")
+# A package clause.
+GO_PACKAGE = re.compile(r"^package[ \t]+(\w+)", re.M)
 
 
-def go_without_comments(text: str) -> str:
-    """Go source with every comment blanked and its strings, runes and newlines kept, so a path a
-    comment mentions is no read and a `//` inside a string is no comment."""
-    out, i, n = [], 0, len(text)
-    while i < n:
-        c = text[i]
-        if c in "\"'`":
-            end = i + 1
-            while end < n and text[end] != c and not (c != "`" and text[end] == "\n"):
-                end += 2 if c != "`" and text[end] == "\\" else 1
-            out.append(text[i:end + 1])
-            i = end + 1
-        elif text.startswith("//", i):
-            end = text.find("\n", i)
-            i = n if end < 0 else end
-        elif text.startswith("/*", i):
-            end = text.find("*/", i + 2)
-            end = n if end < 0 else end + 2
-            out.append("\n" * text.count("\n", i, end))
-            i = end
+def go_source(text: str) -> tuple:
+    """(the code, the masked code, its strings as (offset, value)) of a Go file. The code is the
+    text with every comment blanked to spaces and its strings, runes and newlines kept, so a path a
+    comment mentions is no read and a `//` inside a string is no comment; the masked code blanks
+    each string's and rune's contents too, so a bracket, a `+` or a `=` inside one is no code.
+    Both keep every offset of the text."""
+    code, masked, strings, last = [], [], [], 0
+    for match in GO_TOKEN.finditer(text):
+        token, between = match.group(0), text[last:match.start()]
+        blank = re.sub(r"[^\n]", " ", token) if "\n" in token else " " * len(token)
+        closed = len(token) > 1 and token[-1] == token[0]
+        if token[0] == "/":
+            code += [between, blank]
+            masked += [between, blank]
         else:
-            out.append(c)
+            code += [between, token]
+            masked += [between, f"{token[0]}{blank[1:-1]}{token[-1]}" if closed else token[0] + blank[1:]]
+            if closed and token[0] != "'":
+                strings.append((match.start(), token[1:-1]))
+        last = match.end()
+    code.append(text[last:])
+    masked.append(text[last:])
+    return "".join(code), "".join(masked), strings
+
+
+def go_pairs(masked: str) -> dict:
+    """{the offset of an opening bracket of masked Go code: the offset of the one that closes it}."""
+    pairs, stack = {}, []
+    for match in re.finditer(r"[(\[{}\])]", masked):
+        if match.group(0) in "([{":
+            stack.append(match.start())
+        elif stack:
+            pairs[stack.pop()] = match.start()
+    return pairs
+
+
+def go_clean(text: str) -> str:
+    """filepath.Clean of a path, the empty one left empty."""
+    return os.path.normpath(text) if text else text
+
+
+def go_join(left: str, right: str) -> str:
+    """Two elements of a filepath.Join, before it cleans them: an empty one adds nothing."""
+    return right if not left else left if not right else f"{left}/{right}"
+
+
+def go_dir(text: str) -> str:
+    """filepath.Dir of a path: all but its last element, `.` for one element, `/` for one at the root."""
+    text = go_clean(text)
+    return (text[:text.rfind("/")] or "/") if "/" in text else "."
+
+
+def go_absolute(here: str, text: str, more: bool) -> tuple:
+    """filepath.Abs of a path a test in `here` builds: `/` and the path from the repository's root,
+    or the path as it is where it leaves the repository."""
+    inside = os.path.normpath(os.path.join(here, text))
+    if text.startswith("/") or inside == ".." or inside.startswith("../"):
+        return text, more
+    return f"/{inside}", more
+
+
+def go_resolved(here: str, text: str) -> str:
+    """The repository-relative path a path a test in `here` builds names."""
+    if text.startswith("/"):
+        return os.path.normpath(text).lstrip("/") or "."
+    return os.path.normpath(os.path.join(here, text))
+
+
+def go_holds_up(text: str) -> bool:
+    """Whether a Go text holds a string that opens with `..` (GO_UP), by a faster search."""
+    return '"..' in text or "`.." in text
+
+
+def go_naming(names: set):
+    """A pattern that finds a use of one of `names`, or None for no names."""
+    return re.compile(rf"(?<![\w.])(?:{'|'.join(map(re.escape, sorted(names)))})\b") if names else None
+
+
+
+def go_capped(paths) -> tuple:
+    """The paths, each once, or none where they are more than GO_PATH_VALUES."""
+    paths = tuple(dict.fromkeys(paths))
+    return paths if len(paths) <= GO_PATH_VALUES else ()
+
+
+def go_extended(paths: tuple, values: tuple, combine) -> tuple:
+    """Each of `paths` combined with each of `values`, where it does not already go on with a value
+    this reading cannot name; one combined with no value goes on with one."""
+    out = []
+    for text, more in paths:
+        if more or not values:
+            out.append((text, True))
+        else:
+            out += [(combine(text, value), goes_on) for value, goes_on in values]
+    return go_capped(out)
+
+
+@dataclass
+class GoFile:
+    """A Go file as rule 27 reads it: its code, masked code and strings (go_source), where each of
+    its brackets closes, and each top-level function as (its name, "" for a method; its parameters'
+    names; the span of its body). The scope of a function (scope) and the file's consts and vars
+    (declared) are read when a name asks for them."""
+
+    path: str
+    here: str
+    code: str
+    masked: str
+    strings: list
+    pairs: dict
+    functions: list = field(default_factory=list)
+    starts: list = field(default_factory=list)
+    scopes: dict = field(default_factory=dict)
+    values: dict | None = None
+
+    def body(self, opened: int):
+        """The span of the body of the function whose parameters open at `opened`: the block whose
+        `{`, after a space as gofmt writes it, is on the line its parameters close on, after only
+        its results; None where the line holds none, as for a function type."""
+        close = self.pairs.get(opened)
+        if close is None:
+            return None
+        line_end = self.masked.find("\n", close)
+        start = self.masked.find(" {", close, len(self.masked) if line_end < 0 else line_end) + 1
+        results = self.masked[close + 1:start]
+        if not start or results.count("(") != results.count(")") or start not in self.pairs:
+            return None
+        return start, self.pairs[start]
+
+    def value_end(self, start: int, stops: str) -> int:
+        """Where a value that begins at `start` ends: at one of `stops`, a newline or a block's `{`
+        outside its brackets, or at a bracket that closes one it is inside. A `{` right after a word
+        or a bracket opens a composite literal (`[]string{...}`), part of the value; gofmt writes
+        a block's after a space (`range x {`)."""
+        i, n = start, len(self.masked)
+        while i < n:
+            c = self.masked[i]
+            if c in "([" or (c == "{" and self.masked[i - 1] not in " \t\n"):
+                if i not in self.pairs:
+                    return n
+                i = self.pairs[i] + 1
+            elif c in stops or c in "\n{)]}":
+                return i
+            else:
+                i += 1
+        return n
+
+    def split(self, start: int, end: int, separator: str) -> list:
+        """The spans of [start, end) between each `separator` outside its brackets."""
+        parts, i, begun = [], start, start
+        while i < end:
+            c = self.masked[i]
+            if c in "([{" and i in self.pairs:
+                i = self.pairs[i] + 1
+                continue
+            if c == separator:
+                parts.append((begun, i))
+                begun = i + 1
             i += 1
-    return "".join(out)
+        return parts + [(begun, end)]
+
+    def trimmed(self, start: int, end: int) -> tuple:
+        """[start, end) without the spaces around it or the brackets around the whole of it."""
+        while True:
+            while start < end and self.masked[start].isspace():
+                start += 1
+            while end > start and self.masked[end - 1].isspace():
+                end -= 1
+            if start < end and self.masked[start] == "(" and self.pairs.get(start) == end - 1:
+                start, end = start + 1, end - 1
+            else:
+                return start, end
+
+    def text(self, start: int, end: int) -> str:
+        """The code of [start, end) on one line, as a refusal names its source."""
+        return re.sub(r",? \)", ")", re.sub(r"\( ", "(", re.sub(r"\s+", " ", self.code[start:end].strip())))
+
+    def compared(self, offset: int, value: str) -> bool:
+        """Whether the string `value` at `offset` is one the code compares a value with, a name it
+        matches rather than a path it builds: after or before an `==` or a `!=`, or on a `case`."""
+        line_start = self.masked.rfind("\n", 0, offset) + 1
+        line_end = self.masked.find("\n", offset)
+        before = self.masked[line_start:offset]
+        after = self.masked[offset + len(value) + 2:len(self.masked) if line_end < 0 else line_end]
+        return (before.rstrip().endswith(("==", "!=")) or after.lstrip().startswith(("==", "!="))
+                or before.lstrip().startswith("case "))
+
+    def function_at(self, at: int) -> int:
+        """The place among the file's functions of the one whose body holds offset `at`, or -1."""
+        place = bisect.bisect_right(self.starts, at) - 1
+        return place if place >= 0 and at < self.functions[place][2][1] else -1
+
+    def scope(self, place: int) -> tuple:
+        """(its function literals, its assignments) of the body of the file's function at `place`:
+        each literal as (its parameters' names; the span of its body), and each assignment by each
+        name it binds, as (its offset, the names it binds, the name's place among them, the span of
+        its value, whether it ranges over that value)."""
+        if place not in self.scopes:
+            start, end = self.functions[place][2]
+            literals, assignments = [], defaultdict(list)
+            for match in GO_FUNC_LITERAL.finditer(self.masked, start, end):
+                body = self.body(match.start(1))
+                if body:
+                    literals.append((go_names(self.masked[match.start(1) + 1:self.pairs[match.start(1)]]), body))
+            for match in GO_ASSIGN.finditer(self.masked, start + 1, end):
+                names = [match.group(1)] if match.group(1) else [n.strip() for n in match.group(2).split(",")]
+                begins = match.end()
+                ranged = re.match(r"range\b[ \t]*", self.masked[begins:begins + 16])
+                begins += ranged.end() if ranged else 0
+                value_end = self.value_end(begins, ";")
+                for name_place, name in enumerate(names):
+                    assignments[name].append((match.start(), names, name_place, begins, value_end, bool(ranged)))
+            self.scopes[place] = literals, assignments
+        return self.scopes[place]
+
+    def declared(self) -> dict:
+        """{each const or var the file declares at its top level: the span of its value}."""
+        if self.values is None:
+            self.values = {}
+            for match in GO_PACKAGE_VALUE.finditer(self.masked):
+                if self.function_at(match.start()) < 0:
+                    self.values.setdefault(match.group(1), (match.end(), self.value_end(match.end(), ";")))
+        return self.values
 
 
-def go_up_reads(path: str, text: str) -> list:
-    """The paths a Go file reads up out of its own directory, as (the repository-relative path,
-    the source text it was read from): each filepath.Join or path.Join whose leading arguments are
-    string literals starting with `..`, taken as far as its literals go, and each `"../..."`
-    literal. A path the file then extends with a value it computes is read here as the directory
-    its literals reach, which is all the source says of it. Each of the two opens a string literal
-    with `..`, so a text holding neither `"..` nor `` `.. `` holds none, and is not scanned."""
-    if '"..' not in text and "`.." not in text:
-        return []
-    code, here, found = go_without_comments(text), os.path.dirname(path), []
-    for match in GO_JOIN.finditer(code):
-        parts = [part[1:-1] for part in re.findall(GO_STRING, match.group(2))]
-        if parts and (parts[0] == ".." or parts[0].startswith("../")):
-            found.append((os.path.normpath(os.path.join(here, *parts)), f"{match.group(1)}({match.group(2)})"))
-    for match in GO_UP_LITERAL.finditer(code):
-        literal = match.group(1) or match.group(2)
-        found.append((os.path.normpath(os.path.join(here, literal)), f'"{literal}"'))
+def go_file(path: str, text: str) -> GoFile:
+    """A Go file read for rule 27 (GoFile)."""
+    code, masked, strings = go_source(text)
+    f = GoFile(path, os.path.dirname(path), code, masked, strings, go_pairs(masked))
+    for match in GO_FUNC.finditer(masked):
+        body = f.body(match.start(3))
+        if body:
+            params = masked[match.start(3) + 1:f.pairs[match.start(3)]]
+            f.functions.append(("" if match.group(1) else match.group(2), go_names(params), body))
+    f.starts = [body[0] for _, _, body in f.functions]
+    return f
+
+
+def go_names(params: str) -> set:
+    """The names a parameter list declares: the first word of each of its items, so `a, b string`
+    declares a and b."""
+    return {item.split()[0] for item in params.split(",") if item.split()}
+
+
+class GoPackage:
+    """The Go files of one package, by path, as rule 27 reads the paths they build. A path out of
+    the package's directory is built from a `..` (GO_UP), so only the files that reach one are read
+    (reaching), and a file is parsed (go_file) when it is one of those or declares a name one of
+    them names; each expression is read once."""
+
+    def __init__(self, texts: dict, present: set, module: str):
+        self.module = module
+        self.texts = texts
+        self.present = present
+        self.files: dict = {}
+        self.declarers: dict | None = None
+        self.located: dict = {}
+        self.returned: dict = {}
+        self.spans: dict = {}
+        self.evaluated: dict = {}
+        self.up, self.up_names = self.reaching()
+        self.helpers: dict | None = None
+
+    def declaring(self, name: str) -> list:
+        """The files of the package that declare a name at their top level (GO_DECLARED)."""
+        if self.declarers is None:
+            self.declarers = defaultdict(list)
+            for path, text in self.texts.items():
+                for function, single, group in GO_DECLARED.findall(text):
+                    for declared in [function, single] + (GO_GROUPED.findall(group) if group else []):
+                        if declared and path not in self.declarers[declared][-1:]:
+                            self.declarers[declared].append(path)
+        return self.declarers.get(name, [])
+
+    def file(self, path: str) -> GoFile:
+        if path not in self.files:
+            self.files[path] = go_file(path, self.texts[path])
+        return self.files[path]
+
+    def reaching(self) -> tuple:
+        """(the files, the names of declarations) that reach a `..`: each file that holds one
+        (go_holds_up), each top-level function, const or var of those files whose own text holds
+        one, and each file that names one of those."""
+        held = {path for path, text in self.texts.items() if go_holds_up(text)}
+        names = {name for f in map(self.file, sorted(held))
+                 for name, (start, end) in [(n, body) for n, _, body in f.functions if n] + list(f.declared().items())
+                 if GO_UP.search(f.code, start, end)}
+        naming = go_naming(names)
+        return held | {path for path, text in self.texts.items() if path not in held and naming and
+                       any(name in text for name in names) and naming.search(text)}, names
+
+    def function(self, name: str):
+        """(the file, the place among its functions) of the package's top-level function of that
+        name, or None."""
+        if name not in self.located:
+            self.located[name] = next(((f, place) for f in map(self.file, self.declaring(name))
+                                       for place, (declared, _, _) in enumerate(f.functions) if declared == name), None)
+        return self.located[name]
+
+    def value(self, name: str):
+        """("value", the file, the span of its value) of the package's const or var of that name, or None."""
+        for f in map(self.file, self.declaring(name)):
+            if name in f.declared():
+                return ("value", f, *f.declared()[name])
+        return None
+
+    def evaluate(self, f: GoFile, start: int, end: int, depth: int = 0) -> tuple:
+        """The paths the expression at [start, end) of f can be, each as (its text, whether it goes
+        on with a value this reading cannot name): a string; a name (bound); a filepath.Join or
+        path.Join of them, taken as far as this reading names its arguments, its arguments the
+        elements of `[]string{...}` where it spreads `append([]string{...}, more...)...`;
+        filepath.Abs, filepath.Dir, filepath.Clean, filepath.FromSlash, filepath.ToSlash or
+        path.Clean of one; a `+` of them; or a call of a function of the package, which is what it
+        returns. Anything else - a parameter, a call of another package, a method - names none."""
+        start, end = f.trimmed(start, end)
+        if start >= end or depth > GO_PATH_DEPTH:
+            return ()
+        terms = f.split(start, end, "+")
+        if len(terms) > 1:
+            paths = self.evaluate(f, *terms[0], depth + 1)
+            for term in terms[1:]:
+                paths = go_extended(paths, self.evaluate(f, *term, depth + 1), str.__add__) if paths else ()
+            return paths
+        if re.fullmatch(GO_STRING, f.code[start:end]):
+            return ((f.code[start + 1:end - 1], False),)
+        call = GO_CALL.match(f.masked, start, end)
+        if call and f.pairs.get(call.start(2)) == end - 1:
+            name, args = call.group(1), f.split(call.end(2), end - 1, ",")
+            if name in ("filepath.Join", "path.Join"):
+                args = self.spread(f, *args[0]) if len(args) == 1 else args
+                paths = self.evaluate(f, *args[0], depth + 1)
+                for arg in args[1:]:
+                    paths = go_extended(paths, self.evaluate(f, *arg, depth + 1), go_join) if paths else ()
+                return tuple((go_clean(text), more) for text, more in paths)
+            if name in GO_PATH_KEPT:
+                return self.evaluate(f, *args[0], depth + 1)
+            if name == "filepath.Abs":
+                return tuple(go_absolute(f.here, *path) for path in self.evaluate(f, *args[0], depth + 1))
+            if name in ("filepath.Dir", "path.Dir"):
+                return go_capped((go_dir(text), False) for text, more in self.evaluate(f, *args[0], depth + 1)
+                                 if not more)
+            return self.returns(name, depth + 1) if "." not in name and self.function(name) else ()
+        if re.fullmatch(r"[A-Za-z_]\w*", f.masked[start:end]):
+            bound = self.bound(f, f.masked[start:end], start)
+            if bound is None:
+                return ()
+            kind, g, start, end = bound
+            return (self.elements if kind == "list" else self.evaluate)(g, start, end, depth + 1)
+        return ()
+
+    def spread(self, f: GoFile, start: int, end: int) -> list:
+        """The arguments a Join's one argument at [start, end) of f stands for: the elements of the
+        list of `append([]string{...}, more...)...`, and an empty one for what it appends, or the
+        argument itself."""
+        start, end = f.trimmed(start, end)
+        call = GO_CALL.match(f.masked, start, end - 3) if f.masked.endswith("...", start, end) else None
+        if not call or call.group(1) != "append" or f.pairs.get(call.start(2)) != end - 4:
+            return [(start, end)]
+        appended = f.split(call.end(2), end - 4, ",")
+        listed, listed_end = f.trimmed(*appended[0])
+        head = re.match(r"\[\]string\{", f.masked[listed:listed_end])
+        if not head or f.pairs.get(listed + head.end() - 1) != listed_end - 1:
+            return [(start, end)]
+        return f.split(listed + head.end(), listed_end - 1, ",") + [(end, end)] * (len(appended) > 1)
+
+    def bound(self, f: GoFile, name: str, at: int):
+        """What a name used at offset `at` of f stands for, as (its kind, the file, the span): its
+        last assignment before `at` in the innermost function around `at` that assigns it or
+        declares it a parameter (None, for a parameter), or else the package's const or var of that
+        name, a "value". Of an assignment of several names, the value at the name's place, where
+        there are as many values; an assignment of one call's values binds the first to the call.
+        A name a range binds the second of stands for each value of the list it ranges over, a
+        "list"; None where it names nothing."""
+        place = f.function_at(at)
+        if place >= 0:
+            literals, assignments = f.scope(place)
+            scopes = sorted([(start, params) for params, (start, end) in literals if start < at < end],
+                            key=lambda scope: -scope[0]) + [(f.functions[place][2][0], f.functions[place][1])]
+            for scope_start, params in scopes:
+                assigned = [a for a in assignments.get(name, ()) if scope_start < a[0] and a[4] <= at]
+                if assigned:
+                    _, names, name_place, start, end, ranged = assigned[-1]
+                    values = f.split(start, end, ",")
+                    if ranged:
+                        return ("list", f, start, end) if len(names) == 2 and name_place == 1 else None
+                    if len(values) == len(names):
+                        return ("value", f, *values[name_place])
+                    if len(values) == 1 and name_place == 0:
+                        return "value", f, start, end
+                    return None
+                if name in params:
+                    return None
+        return self.value(name)
+
+    def elements(self, f: GoFile, start: int, end: int, depth: int) -> tuple:
+        """The paths a value of the list at [start, end) of f can be: each element of a `[]T{...}`,
+        or of the list a name stands for."""
+        start, end = f.trimmed(start, end)
+        head = re.match(r"\[\][\w.*]*\{", f.masked[start:end])
+        if head and f.pairs.get(start + head.end() - 1) == end - 1:
+            return go_capped(path for element in f.split(start + head.end(), end - 1, ",")
+                             for path in self.evaluate(f, *element, depth + 1))
+        if re.fullmatch(r"[A-Za-z_]\w*", f.masked[start:end]) and depth <= GO_PATH_DEPTH:
+            bound = self.bound(f, f.masked[start:end], start)
+            return self.elements(*bound[1:], depth + 1) if bound and bound[0] == "value" else ()
+        return ()
+
+    def returns(self, name: str, depth: int) -> tuple:
+        """What a function of the package returns: the paths the first value of each return of its
+        body can be, but a return of a function literal inside it, its parameters naming none."""
+        if name not in self.returned:
+            self.returned[name] = ()  # a function that returns a call of itself returns nothing more
+            f, place = self.function(name)
+            start, end = f.functions[place][2]
+            inner = [body for _, body in f.scope(place)[0]]
+            paths = []
+            for match in GO_RETURN.finditer(f.masked, start, end):
+                if not any(s < match.start() < e for s, e in inner):
+                    first = f.split(match.end(), f.value_end(match.end(), ";"), ",")[0]
+                    paths += self.evaluate(f, *first, depth)
+            self.returned[name] = go_capped(paths)
+        return self.returned[name]
+
+    def built(self, f: GoFile, start: int = 0, end: int | None = None) -> list:
+        """The paths f builds in [start, end), as (a path it can be, whether that goes on with a
+        value this reading cannot name, the span of its source): each filepath.Join and path.Join,
+        each `+` of a name or a call and a string that opens with `/` (GO_PLUS_STRING), each `+`
+        of a string that opens with `../` and more, and each string that opens with `../`."""
+        if f.path not in self.spans:
+            spans = [(m.start(), f.pairs[m.start(1)] + 1) for m in GO_JOIN_CALL.finditer(f.masked)
+                     if m.start(1) in f.pairs]
+            for plus in GO_PLUS_STRING.finditer(f.masked):
+                if not f.code.startswith("/", plus.end()):
+                    continue
+                operand = GO_OPERAND.search(f.masked, f.masked.rfind("\n", 0, plus.start()) + 1, plus.start())
+                if operand:
+                    spans.append((operand.start(), f.value_end(operand.start(), ";,")))
+            ups = [(offset, value) for offset, value in f.strings if value.startswith("../")]
+            spans += [(offset, f.value_end(offset, ";,")) for offset, value in ups
+                      if re.match(r"[ \t]*\+(?![+=])", f.masked[offset + len(value) + 2:offset + len(value) + 8])]
+            spans = sorted(set(spans))
+            self.spans[f.path] = spans, [span[0] for span in spans], ups
+        spans, starts, ups = self.spans[f.path]
+        end = len(f.masked) if end is None else end
+        found = []
+        for span in spans[bisect.bisect_left(starts, start):bisect.bisect_left(starts, end)]:
+            if (f.path, span) not in self.evaluated:
+                self.evaluated[f.path, span] = self.evaluate(f, *span)
+            found += [(text, more, span) for text, more in self.evaluated[f.path, span]]
+        return found + [(value, False, (offset, offset + len(value) + 2)) for offset, value in ups
+                        if start <= offset < end]
+
+    def helper_roots(self) -> dict:
+        """{each function of the package that reaches a `..`: the directories its body builds a path
+        in with a value this reading cannot name, each with its source}, for the functions that
+        build one."""
+        if self.helpers is None:
+            self.helpers = {}
+            for name in sorted(self.up_names):
+                located = self.function(name)
+                if located:
+                    g, place = located
+                    roots = [(go_resolved(g.here, text), f"{name}'s {g.text(*span)}")
+                             for text, more, span in self.built(g, *g.functions[place][2]) if more]
+                    if roots:
+                        self.helpers[name] = roots
+        return self.helpers
+
+    def reads(self, path: str) -> list:
+        """The paths a Go file of the package reads, as (the repository-relative path, the source
+        text it was read from): each path it builds (built), and each string of the file that reads
+        as a path below a directory (GO_RELATIVE, no `.` or `..` among its elements) under each
+        directory outside its own that it, or a function of its package that it calls, builds a
+        path in with a value this reading cannot name - a name from a list, a parameter -, the
+        string being the value the source names, where the path names a file or a directory of the
+        repository, or is a glob. A string of the path the directory comes from is part of that
+        path, not one built under it. Under the package's module's directory or one around it, one
+        name alone names a tree as often as a file the test reads (`envoy` under packages/), so
+        there a string of two elements or more counts. A file that reaches no `..` reads none."""
+        if path not in self.up:
+            return []
+        f = self.file(path)
+        own = self.built(f)
+        found = [(go_resolved(f.here, text), f.text(*span)) for text, _, span in own]
+        roots: dict = {}
+        for text, more, span in own:
+            if more:
+                roots.setdefault(go_resolved(f.here, text), (f.text(*span), span))
+        for name, held in self.helper_roots().items():
+            if self.function(name)[0] is not f and re.search(rf"(?<![\w.]){name}[ \t]*\(", f.masked):
+                for root, source in held:
+                    roots.setdefault(root, (source, (0, 0)))
+        names = [(offset, value) for offset, value in f.strings if GO_RELATIVE.fullmatch(value)
+                 and not {".", ".."} & set(value.split("/")) and not f.compared(offset, value)]
+        for root, (source, (start, end)) in roots.items():
+            if under(root, f.here) or root == ".." or root.startswith("../"):
+                continue
+            around = under(self.module, root)
+            for offset, value in names:
+                if start <= offset < end or (around and "/" not in value.strip("/")):
+                    continue
+                read = os.path.normpath(os.path.join(root, value))
+                if read in self.present or any(c in read for c in "*?["):
+                    found.append((read, f'"{value}" under {source}'))
+        return found
+
+
+def go_test_reads(files: list, scanned: set) -> dict:
+    """{each Go file of `scanned` in a Go module: the paths it reads (GoPackage.reads)}, each read
+    with the other Go files of its directory under the same package clause, test files or not,
+    whose consts, vars and functions it may build a path from. A directory none of whose Go files
+    holds a string opening with `..` (GO_UP) holds no read."""
+    by_directory = defaultdict(list)
+    for path in files:
+        if path.endswith(".go"):
+            by_directory[os.path.dirname(path)].append(path)
+    present = set(files)  # the files and the directories of the repository
+    for path in files:
+        directory = os.path.dirname(path)
+        while directory and directory not in present:
+            present.add(directory)
+            directory = os.path.dirname(directory)
+    roots, found = go_module_roots(files), {}
+    for directory in dict.fromkeys(os.path.dirname(path) for path in files if path in scanned):
+        module = module_of(directory, roots)
+        if module is None:
+            continue
+        packages = defaultdict(dict)
+        for path in by_directory[directory]:
+            try:
+                text = (REPO / path).read_text(encoding="utf-8")
+            except (OSError, UnicodeError):
+                continue
+            clause = GO_PACKAGE.search(text)
+            if clause:
+                packages[clause.group(1)][path] = text
+        if not any(go_holds_up(text) for texts in packages.values() for text in texts.values()):
+            continue
+        for texts in packages.values():
+            package = GoPackage(texts, present, module)
+            for path in texts:
+                if path in scanned:
+                    found[path] = package.reads(path)
     return found
 
 
@@ -3789,6 +4294,15 @@ def directive_covers(d, path: str, expander: Expander) -> bool:
     return False
 
 
+def directive_leaves_out(d, path: str, expander: Expander) -> bool:
+    """Whether a //ci:reads line of a file says the test does not read `path`, a file or a
+    directory: whether the files it names are all among those one `!` glob of the line leaves out
+    of its glob, as `//ci:reads ** !docs/plans/**` says of docs/plans."""
+    named = set(expander.expand(path if path in expander.known or any(c in path for c in "*?[") else f"{path}/**"))
+    return bool(named) and any(isinstance(entry, Read) and any(named <= set(expander.expand(glob)) for glob in entry.but)
+                               for entry in d.entries)
+
+
 def check_declared_reads(data, session: Session, expander: Expander, files: list, unreduced: dict,
                          problems: list[Annotation]) -> None:
     """Rule 27: a test that reads a file outside its package through `..` names it in a //ci: line
@@ -3797,35 +4311,37 @@ def check_declared_reads(data, session: Session, expander: Expander, files: list
     job that runs the test (packages/daemon/internal/prompts/roles_test.go's three lines are the
     case this rule was written for, and packages/envoy/internal/dispatch/api/delivery_test.go's
     read of the delivery package's testdata the case of a read inside the test's module). It reads
-    each Go test file, and each Go file that holds a //ci: line, for the paths go_up_reads finds,
-    and keeps those that name a file or a directory of the repository (a path the test makes up
-    names none). A path is in the deepest module whose directory holds it, so a read into a module
-    nested in the file's (packages/envoy/infra in packages/envoy) is outside the file's module.
-    Outside the file's module, the module's own root and a directory around it are passed over (a
-    path the source finishes with a value it computes cannot be named from the source), and a path
-    none of the file's //ci: lines covers fails. Inside it, a path in the file's own package
-    directory, that directory and one around it are passed over, and so is one every gate whose
-    test runs compile the file holds through go list alone (reads_inside_module): only one that
-    some such gate's go commands do not reach, and none of the file's //ci: lines covers, fails.
-    Each names the file, the path and the source text it came from."""
+    each Go test file, and each Go file that holds a //ci: line, for the paths go_test_reads finds
+    in its source with the other Go files of its package - a filepath.Join, a path.Join, a `+` of
+    a path and a `/...` string and a `"../..."` string, through the names, the functions of its
+    package and the path functions GoPackage.evaluate follows, and the strings of the file under
+    a directory it builds a path in with a value the source does not name (GoPackage.reads) - and
+    keeps those that name a file or a directory of the repository (a path the test makes up names
+    none). A path a `!` glob of one of the file's //ci:reads lines leaves out is one that line
+    says the test does not read (directive_leaves_out). A path is in the deepest module whose
+    directory holds it, so a read into a module nested in the file's (packages/envoy/infra in
+    packages/envoy) is outside the file's module. Outside the file's module, the module's own root
+    and a directory around it are passed over (a path the source finishes with a value it computes
+    cannot be named from the source), and a path none of the file's //ci: lines covers fails.
+    Inside it, a path in the file's own package directory, that directory and one around it are
+    passed over, and so is one every gate whose test runs compile the file holds through go list
+    alone (reads_inside_module): only one that some such gate's go commands do not reach, and none
+    of the file's //ci: lines covers, fails. Each names the file, the path and the source text it
+    came from."""
     roots = go_module_roots(files)
     known = expander.known
     lines = defaultdict(list)
     for d in getattr(data, "DIRECTIVES", ()):
         lines[d.path].append(d)
     inside: dict = {}  # a file -> its reads inside its module and outside its package no line of it names
+    scanned = {path for path in files if path.endswith(".go") and (path.endswith("_test.go") or path in lines)}
+    reads = go_test_reads(files, scanned)
     for path in files:
-        if not path.endswith(".go") or not (path.endswith("_test.go") or path in lines):
-            continue
-        module = module_of(path, roots)
+        module = module_of(path, roots) if path in reads else None
         if module is None:
             continue
-        try:
-            text = (REPO / path).read_text(encoding="utf-8")
-        except (OSError, UnicodeError):
-            continue
         here, seen = os.path.dirname(path), set()
-        for read, source in go_up_reads(path, text):
+        for read, source in reads[path]:
             if read in seen or read.startswith(".."):
                 continue
             own = module_of(read, roots) == module
@@ -3835,7 +4351,7 @@ def check_declared_reads(data, session: Session, expander: Expander, files: list
             if not (read in known or expander.expand(f"{read}/**") or
                     (any(c in read for c in "*?[") and expander.expand(read))):
                 continue  # a path the test makes up (an escape it refuses, a fixture it writes)
-            if any(directive_covers(d, read, expander) for d in lines[path]):
+            if any(directive_covers(d, read, expander) or directive_leaves_out(d, read, expander) for d in lines[path]):
                 continue
             if own:
                 inside.setdefault(path, []).append((read, source))
