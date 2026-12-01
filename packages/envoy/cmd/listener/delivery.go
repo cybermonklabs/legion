@@ -655,7 +655,7 @@ type roleLaneClaims struct {
 
 // RoleClaim reads role's claim within ctx and roleHolderReadTimeout, whichever ends first.
 func (c roleLaneClaims) RoleClaim(ctx context.Context, role string) (store.RoleClaim, error) {
-	readCtx, cancel := withRoleHolderReadBound(ctx, c.clock)
+	readCtx, cancel := clock.WithShownTimeout(c.clock, ctx, roleHolderReadTimeout)
 	defer cancel()
 	return c.claims.RoleClaim(readCtx, role)
 }
