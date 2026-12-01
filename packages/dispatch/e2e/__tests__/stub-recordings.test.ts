@@ -715,6 +715,7 @@ describe("every committed recording answers the display tree of every stored tex
       "AskOptionWithTrees.description",
       "AskOptionWithTrees.label",
       "AskResolutionWithTrees.reason",
+      "AskThreadItemV2.question",
       "AskV2.question",
       "AskWriteV2.question",
       "AskWriteV2WithWriteAdviceOrSuggestionsOnlyAdvice.question",
@@ -725,6 +726,8 @@ describe("every committed recording answers the display tree of every stored tex
       "CheckResult.observed",
       "CheckV2.text",
       "CommentReadV2.body",
+      "CommentThreadV2.body",
+      "CommentV2.body",
       "CommentWithTrees.body",
       "CommentWriteResponse.body",
       "CommentWriteResponseWithWriteAdvice.body",
@@ -733,7 +736,9 @@ describe("every committed recording answers the display tree of every stored tex
       "GraphNodeRead.text",
       "MessageReadV2.body",
       "MessageReplyResult.body",
+      "MessageThreadItemV2.body",
       "MessageThreadV2.body",
+      "MessageV2.body",
       "MessageWithTrees.body",
       "MessageWithTreesWithWriteAdvice.body",
       "MyAnswerReply.body",
@@ -742,9 +747,10 @@ describe("every committed recording answers the display tree of every stored tex
       "Priority.description",
       "PriorityRow.description",
       "ReferenceRowV2.name",
+      "ReplyBlockV2.text",
       "ReplyBlockWithTrees.text",
       "RequirementCoverage.text",
-      "SearchResult.snippet",
+      "SearchResultV2.snippet",
     ]);
   });
 
