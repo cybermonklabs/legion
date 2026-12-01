@@ -784,12 +784,19 @@ test("on a phone a refused Dismiss is visible below the selection bar @phone @ph
     await expect(alert).toHaveText(`Could not dismiss 1 thread: ${WRITE_REFUSED.error}.`);
     await expect(alert).toBeVisible();
     await expect(readingView(page)).toBeVisible();
-    const barBox = await bar.boundingBox();
-    const alertBox = await alert.boundingBox();
-    if (barBox === null || alertBox === null) throw new Error("Expected the bar and the alert");
-    expect(alertBox.y, "the refusal starts below the selection bar").toBeGreaterThanOrEqual(
-      barBox.y + barBox.height
-    );
+    // The bar's bottom edge and the alert's top edge, read until the layout settles: the refusal
+    // starts at or below the bar, never under it.
+    await expect
+      .poll(
+        async () => {
+          const [barBox, alertBox] = await Promise.all([bar.boundingBox(), alert.boundingBox()]);
+          return (
+            (alertBox?.y ?? Number.NEGATIVE_INFINITY) - (barBox?.y ?? 0) - (barBox?.height ?? 0)
+          );
+        },
+        { message: "the refusal starts below the selection bar" }
+      )
+      .toBeGreaterThanOrEqual(0);
   } finally {
     await alice.close();
   }

@@ -6032,7 +6032,12 @@ test("at 390 the Inbox selection bar replaces the reading strip and preserves it
     surface.getByRole("button", { exact: true, name });
   for (const name of ["Next item", "Previous item", "More", "Back to the Inbox list"]) {
     const control = item(strip, name);
-    if (await control.isDisabled()) continue;
+    // An arrow with no row on its side is disabled, and a disabled control takes no focus.
+    const state = await settledState(`${name} in the reading strip`, [
+      ["enabled", control.and(page.locator(":enabled"))],
+      ["disabled", control.and(page.locator(":disabled"))],
+    ]);
+    if (state === "disabled") continue;
     await control.focus();
     await page.keyboard.press("x");
     await expect(item(bar, name), `${name} in the selection bar`).toBeFocused();
