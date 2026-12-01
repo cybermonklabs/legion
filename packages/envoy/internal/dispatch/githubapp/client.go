@@ -374,10 +374,12 @@ func WithLimits(limits Limits) Option {
 // call made with that token is counted under that installation and the caller kind its context
 // carries (githubrate.WithCaller). A transport alone could not do the second half, since only the
 // mint knows whose token it is. Every client of one process that calls with installation tokens
-// takes the one Counter, as Dispatch's two do (the API's, which the architecture importer and the
-// delivery intakes and reconcile share, and the CI reconcile's), because GitHub budgets the
-// installation and the reading reports what the process spent of it, whichever client spent it. A
-// nil counter counts nothing, which is a client built without the option.
+// takes the one Counter, as Dispatch's three do (the API's, which the routes and their
+// architecture importer call through; the background one, which the architecture ticker, the
+// delivery intakes and reconciles and the rate reading share (api.Deps.BackgroundGitHub); and the
+// CI reconcile's), because GitHub budgets the installation and the reading reports what the
+// process spent of it, whichever client spent it. A nil counter counts nothing, which is a client
+// built without the option.
 func WithRateCounter(counter *githubrate.Counter) Option {
 	return func(c *Client) { c.rate = counter }
 }

@@ -285,8 +285,10 @@ func hubOnStore(t *testing.T, handler http.Handler, database *store.Store, deps 
 	return rig
 }
 
-// hubAcquires is how many connections the hub's own pool has handed out so far.
-func (r *hubRig) hubAcquires() int64 { return r.hubStore.Pool.Stat().AcquireCount() }
+// hubAcquires is how many connections the pools of the hub's store have handed out so far, every
+// pool it has opened counted (acquires): the hub reads through the live pool, so the request
+// pool's count alone would stand still however much it read.
+func (r *hubRig) hubAcquires() int64 { return acquires(r.hubStore) }
 
 // changeCursor is where the running generation stands in the delivery change log.
 func (r *hubRig) changeCursor() int64 {
@@ -2280,8 +2282,21 @@ func TestAnEventAnotherTaskCommittedReachesThisHub(t *testing.T) {
 	requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, snapshot.Body, delta, "")
 }
 
-// acquires is how many connections the shared pool has handed out so far.
-func acquires(database *store.Store) int64 { return database.Pool.Stat().AcquireCount() }
+// acquires is how many connections the store's pools have handed out so far, every pool it has
+// opened counted: the hub reads through the live pool, a route through the request pool.
+func acquires(database *store.Store) int64 {
+	use := database.Pool.Use()
+	return int64(use.InUse) + use.Returned
+}
+
+// readAcquires is how many connections the pools the hub's event reads run through - the request
+// pool and the live pool - have handed out. The event log's safe horizon observes on a pool of its
+// own (store.Pool.Horizon), which a gap re-read does take, and which is the whole point of it:
+// while the horizon stands still it observes and reads nothing else.
+func readAcquires(database *store.Store) int64 {
+	use := database.Pool.Use(store.RequestsPool, store.LivePool)
+	return int64(use.InUse) + use.Returned
+}
 
 // waitConnected waits for the hub's listener to have connected and caught the change log up, for
 // the hub to hold the relay's feed, and then for the shared pool to stand still for 300 ms: the

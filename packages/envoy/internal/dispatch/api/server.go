@@ -134,10 +134,19 @@ type Deps struct {
 	// GitHub calls the GitHub App API for architecture-source access checks and the web app's
 	// GitHub reads; nil is the "no app credentials yet" state and answers ErrNoAppKey.
 	GitHub *githubapp.Client
-	// Architecture imports a project's architecture model from its configured
-	// sources; the ticker, the Refresh route, and the sync tool share it, so this process never
-	// fetches one project twice at once. The source row, not this sharing, orders every process's
-	// writes (architecture.Importer).
+	// BackgroundGitHub is the same App's client with its shared rate limits read and recorded on
+	// the background pool, which it opens at each read and write rather than when it is built
+	// (ratelimit.OnBackground), so a call through it takes no request-pool connection.
+	// cmd/dispatch's background loops (the architecture ticker, the delivery reconcile, the merge
+	// window reconcile, the intakes and the rate reading) share it, so they use one
+	// installation-token cache. It is GitHub where Deps holds no store.
+	BackgroundGitHub *githubapp.Client
+	// Architecture imports a project's architecture model from its configured sources, on the
+	// request pool, since the Refresh route and the sync tool wait on what it imports; the ticker
+	// imports through the importer cmd/dispatch derives from it on the background pool
+	// (architecture.Importer.On), which shares its flights, so this process never fetches one
+	// project twice at once. The source row, not this sharing, orders every process's writes
+	// (architecture.Importer).
 	Architecture *architecture.Importer
 	// Renames is the rename pairs the boot read (store.ReadRepoRenames). The results routes name
 	// a check's repository by its canonical name under them, and GET /api/v1/issues/resolve finds
@@ -184,6 +193,10 @@ type Deps struct {
 	// (whileCallerResolves), each closing once the caller no longer resolves, and a live socket
 	// pings its page and sends it a heartbeat frame.
 	StreamHeartbeat time.Duration
+	// TreeStores counts the stores of display trees a read left to run behind it that were
+	// skipped because as many as the background pool's half already ran (TreeStoreCounts,
+	// displayTreeReader.storeOf); nil counts nothing.
+	TreeStores *TreeStoreCounts
 	// RouteRosterTTL replaces how long a stored listener answer serves issue reads and agents
 	// lists (routeRosterTTL, issue_route_status.go). Zero keeps five seconds; only a test process
 	// sets another (cmd/dispatch: DISPATCH_TEST_ROUTE_ROSTER_TTL, under the test hooks), so a row
@@ -466,6 +479,20 @@ func NewDeps(input DepsInput) (Deps, error) {
 	if err != nil {
 		return Deps{}, err
 	}
+	// The background loops' client (Deps.BackgroundGitHub) is the same App's, with its shared rate
+	// limits read and recorded on the background pool, which it opens where it uses it, never here
+	// (ratelimit.OnBackground): NewDeps opens no pool, so a store whose pool is closed still
+	// builds, and a background pool that cannot open fails the ledger read that needed it, as it
+	// fails every other background user. It counts its calls on the process's one Counter too
+	// (githubapp.WithRateCounter): the loops spend the same installations' budget the API's client
+	// does.
+	backgroundGitHub := github
+	if input.Store != nil && input.Store.Pool != nil {
+		if backgroundGitHub, err = githubapp.New(input.App, input.GitHubAPIBase,
+			githubapp.WithRateCounter(input.GitHubRate), githubapp.WithLimits(ratelimit.OnBackground(input.Store.Pool))); err != nil {
+			return Deps{}, err
+		}
+	}
 	var agentSecretsClient *cipher.Client
 	if url := strings.TrimSpace(input.AgentSecretsURL); url != "" {
 		agentSecretsClient = cipher.New(url, input.AgentSecretsTokenFile)
@@ -489,6 +516,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Envoy:                  envoyClient,
 		Events:                 input.Events,
 		GitHub:                 github,
+		BackgroundGitHub:       backgroundGitHub,
 		Architecture:           architecture.NewImporter(input.Store, github, input.Events),
 		Renames:                input.Renames,
 		Attributor:             delivery.NewAttributor(input.Renames),
@@ -696,6 +724,9 @@ type server struct {
 	// http.Server.Shutdown finishes the requests in flight. A send bound to lifetime instead
 	// was cut off by SIGTERM, which cancels that context before the HTTP drain even begins.
 	detached backgroundWork
+	// treeStores bounds the stores of display trees this server's reads leave running behind
+	// them, and starts one store for each set of texts at a time (displayTreeReader.storeOf).
+	treeStores treeStores
 	// requestKeyRenewal and requestKeyRunLimit replace how often a running handler renews its key's
 	// lease (keyedLeaseRenewal) and how long a handler runs (keyedHandlerLimit); zero, which every
 	// server the deployment builds leaves them, keeps those. Both timers run on the server's clock
@@ -771,8 +802,8 @@ type server struct {
 	// A nil barrier leaves their scheduling and the production path unchanged.
 	readWorkers *backgroundWork
 	// relatedRecordRetrying is how many records being retried in the background (retryRecord:
-	// related_checks and near_copy_checks rows, run as detached work) hold or wait on a pool
-	// connection right now, at most relatedRecordRetryLimit.
+	// related_checks and near_copy_checks rows, run as detached work) hold or wait on a
+	// background-pool connection right now, at most relatedRecordRetryLimit.
 	relatedRecordRetrying atomic.Int32
 	// branches is what the results reads last learned about each repository's default branch
 	// (delivery.Branches), held across requests so the Verification tab's refetch on every
@@ -898,7 +929,8 @@ type Background struct {
 	// PostSystemMessage posts message on its issue under its own id (model.SystemMessage), written
 	// by actor, a system actor of Dispatch's own, through the one writer every issue message goes
 	// through (postSystemMessage, createStoredMessage), and answers the message's id; a post made
-	// again under the same id writes no second message. Dispatch's outbox posts the message that
+	// again under the same id writes no second message. It runs on the background pool, as the
+	// delivery sweep's resume does (withWorkStore). Dispatch's outbox posts the message that
 	// says a role-routed event was recorded undelivered with it (internal/dispatch/outbox,
 	// postUndeliveredNotes).
 	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
@@ -2688,15 +2720,43 @@ func (s *server) clock() clock.Clock {
 	return clock.Real()
 }
 
+// begin opens the transaction of a request: every transaction an API handler opens comes from
+// here. It opens it on the store ctx names (workStore): the request pool for every request, and
+// the background pool for the background work that runs through this server
+// (resumeOwedDeliveries, postSystemMessage).
 func (s *server) begin(ctx context.Context) (pgx.Tx, error) {
-	if s.deps.Store == nil || s.deps.Store.Pool == nil {
+	database := s.workStore(ctx)
+	if database == nil || database.Pool == nil {
 		return nil, errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}
-	tx, err := s.deps.Store.Pool.Begin(ctx)
+	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin transaction: %w", err)
 	}
 	return tx, nil
+}
+
+type workStoreKey struct{}
+
+// withWorkStore names database as the store every statement this server makes under ctx runs
+// on, in place of its own (workStore). The server's own store is the request pool's, which is
+// right for a request and wrong for background work: a loop no client waits on, running through
+// the server that answers the requests, names the background pool's store at its entry, so the
+// whole path below it - its reads, its transactions (begin) and the display trees its events
+// carry (storeDisplayTrees) - takes no connection of the request pool. The delivery sweep's
+// resume (resumeOwedDeliveries) and the outbox's post of a system message (postSystemMessage)
+// are such work.
+func withWorkStore(ctx context.Context, database *store.Store) context.Context {
+	return context.WithValue(ctx, workStoreKey{}, database)
+}
+
+// workStore is the store a statement this server makes under ctx runs on: the one ctx names
+// (withWorkStore), else the server's own.
+func (s *server) workStore(ctx context.Context) *store.Store {
+	if database, named := ctx.Value(workStoreKey{}).(*store.Store); named {
+		return database
+	}
+	return s.deps.Store
 }
 
 // readyPool is the pool a route reads through before it opens its transaction, with the

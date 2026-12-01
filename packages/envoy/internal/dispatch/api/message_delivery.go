@@ -348,19 +348,21 @@ type pendingMessageDelivery struct {
 // A send bound to resumeAttempt routes by that attempt alone, whoever holds it, as its claim
 // judges its recipient: routed by the oldest pending attempt instead - one a later retry overtook,
 // pinned to the session that held the message's role then - it would never match its own attempt,
-// and an owed attempt would be refused its send on every pass of the delivery sweep.
+// and an owed attempt would be refused its send on every pass of the delivery sweep. Both reads
+// run on the store ctx names (workStore): the request pool for a request's send, the background
+// pool for the delivery sweep's (resumeOwedDeliveries).
 func (s *server) messageDeliveryRoute(ctx context.Context, message model.Message, resumeAttempt int) (string, error) {
 	var pinned string
 	var lapsed bool
 	var err error
 	if resumeAttempt > 0 {
 		lapsed = true
-		err = s.deps.Store.Pool.QueryRow(ctx, `
+		err = s.workStore(ctx).Pool.QueryRow(ctx, `
 			select session_id from message_deliveries
 			where message_id = $1 and attempt = $2 and state = 'pending'
 		`, message.ID, resumeAttempt).Scan(&pinned)
 	} else {
-		err = s.deps.Store.Pool.QueryRow(ctx, `
+		err = s.workStore(ctx).Pool.QueryRow(ctx, `
 			select session_id, `+model.DeliveryClaimFreeSQL+`
 			from message_deliveries
 			where message_id = $1 and state = 'pending'

@@ -93,11 +93,15 @@ type loadedSource struct {
 // flight instead of each making its own set of GitHub calls, no lock is held
 // across a GitHub call, and two sources — of one project or of two — never
 // wait on each other here; the source row still orders what every process
-// writes.
+// writes. An importer On derives shares those flights, so the ticker's
+// importer and the routes' join one flight per source rather than one each.
 type Importer struct {
 	store  *store.Store
 	github *githubapp.Client
 	events *events.Broker
+	// onBackground is that store is the request pool's and every statement of this importer runs
+	// on that pool's background pool instead, opened as it runs (NewImporterOnBackground, database).
+	onBackground bool
 
 	// GitHubReads records each pass of the running import (the pass syncAllLeased runs under its
 	// lease) as the newest attempt of githubreads.ArchitectureImport, which GET /healthz answers:
@@ -108,30 +112,37 @@ type Importer struct {
 
 	// owner outlives every caller: the process stopping (Close) is the only
 	// thing that cancels a flight, since a flight runs on behalf of callers
-	// that have since left.
+	// that have since left. It, the counter, the group, the pushes and the
+	// record of ended flights below are held by pointer (the pushes map with
+	// its mutex) and carried into every importer On derives, so one process
+	// has one set of flights and push workers however many pools it syncs
+	// through, and one Close ends them all.
 	owner   context.Context
 	abandon context.CancelFunc
 	// running counts every flight and every push worker, so Close waits for both.
-	running syncCount
+	running *syncCount
 	// syncs is keyed on the source, project and repository both, not on the
 	// project: Sync answers that source's row, and SyncProject needs one
 	// result per repository. Two sources of one project cannot corrupt each
 	// other without a mutex here, because every projection takes
 	// lockProjectSources (`order by id for update`) and judges heldElsewhere
 	// inside that lock.
-	syncs singleflight.Group
+	syncs *singleflight.Group
 	// pushes holds, for each source whose push worker runs and under its
 	// syncKey, the pushes no import has covered yet (push.go). pushMu guards
 	// it, and a push's record and a worker's decision to return are both taken
 	// under it, so no push falls between a worker's last look and its exit.
-	pushMu sync.Mutex
+	// pushMu is held by pointer, as the map is by reference, so an importer On
+	// derives records its pushes under the same lock into the same map.
+	pushMu *sync.Mutex
 	pushes map[string]*pushedSource
 	// ended is, for each source a call of Sync is running for, its newest
 	// flight to have ended, on syncs' keys: what a caller that refused an
 	// older flight takes when it began after the caller's call. Sync enters
 	// its key on the way in and leaves it on the way out, so no entry
-	// outlives the calls of its key.
-	ended endedFlights
+	// outlives the calls of its key. It is held by pointer, as syncs is, so
+	// an importer On derives reads and records the same flights' ends.
+	ended *endedFlights
 
 	// afterFlightTaken runs in Sync once a caller holds the flight it waits
 	// on, joined or started; afterSyncRefusal once it has refused a flight
@@ -151,9 +162,60 @@ type Importer struct {
 func NewImporter(database *store.Store, github *githubapp.Client, broker *events.Broker) *Importer {
 	owner, abandon := context.WithCancel(context.Background())
 	return &Importer{
-		store: database, github: github, events: broker, owner: owner, abandon: abandon,
-		pushes: map[string]*pushedSource{},
+		store:   database,
+		github:  github,
+		events:  broker,
+		owner:   owner,
+		abandon: abandon,
+		running: &syncCount{},
+		syncs:   &singleflight.Group{},
+		pushMu:  &sync.Mutex{},
+		pushes:  map[string]*pushedSource{},
+		ended:   &endedFlights{},
 	}
+}
+
+// NewImporterOnBackground is NewImporter for an importer handed the request pool's store whose
+// every statement runs on that pool's background pool, opened as it runs (store.Pool.Background),
+// as every other background user of the pool opens it. A flight opens it as it starts and runs all
+// of its statements there, and a read outside a flight - SyncProject's list of the project's
+// sources, ListEnabled's, Pushed's - opens it as the read runs. Building the importer opens
+// nothing, so a store whose pool is closed still builds one, and a background pool that cannot
+// open fails the flight or the read that needed it with the open's error: nothing runs on the
+// request pool instead. The server's routes sync through NewImporter's importer on the request
+// pool (api's NewDeps), since a route's answer waits on its flight.
+func NewImporterOnBackground(database *store.Store, github *githubapp.Client, broker *events.Broker) *Importer {
+	importer := NewImporter(database, github, broker)
+	importer.onBackground = true
+	return importer
+}
+
+// database is the store a statement of the importer runs on: for an importer on the background
+// pool (NewImporterOnBackground) that pool, opened now, and the importer's own store otherwise.
+func (i *Importer) database() (*store.Store, error) {
+	if !i.onBackground {
+		return i.store, nil
+	}
+	background, err := i.store.Pool.Background()
+	if err != nil {
+		return nil, fmt.Errorf("open the background pool for the architecture import: %w", err)
+	}
+	return &store.Store{Pool: background}, nil
+}
+
+// On is this importer reading and writing through database as it is given, and calling GitHub
+// through github, instead of its own: the same event broker, flights and push workers, so a sync
+// of one source on either importer joins the other's instead of making its own set of GitHub
+// calls, and one Close ends both. cmd/dispatch runs the ticker and the imports a push starts on
+// the background pool's store this way, with a GitHub client whose shared rate limits are read
+// and recorded on that pool too (api's Deps.BackgroundGitHub). It derives that importer from the
+// routes' one, which stays on the request pool (api's NewDeps).
+func (i *Importer) On(database *store.Store, github *githubapp.Client) *Importer {
+	derived := *i
+	derived.store = database
+	derived.onBackground = false
+	derived.github = github
+	return &derived
 }
 
 // Close ends the importer's flights and push workers and waits for them:
@@ -161,8 +223,8 @@ func NewImporter(database *store.Store, github *githubapp.Client, broker *events
 // waits background.Wait and waitIntakes, then waitUntilIdle and pool.Close), and
 // a flight or a push worker runs on a context the caller's cancellation no
 // longer reaches, so without this a sync still fetching when the process stops
-// would write into a closing pool. It is safe to call twice, and on a nil
-// importer.
+// would write into a closing pool. It is safe to call twice, on an importer On
+// derived, and on a nil importer.
 func (i *Importer) Close() {
 	if i == nil {
 		return
@@ -186,7 +248,11 @@ type EnabledSource struct {
 // ListEnabled names every enabled architecture source, ordered by project and
 // then by the source's id: the ticker's work list.
 func (i *Importer) ListEnabled(ctx context.Context) ([]EnabledSource, error) {
-	rows, err := i.store.Pool.Query(ctx, `
+	database, err := i.database()
+	if err != nil {
+		return nil, fmt.Errorf("list enabled architecture sources: %w", err)
+	}
+	rows, err := database.Pool.Query(ctx, `
 		select project_key, repo from architecture_sources where enabled order by project_key, id
 	`)
 	if err != nil {
@@ -220,7 +286,11 @@ type SyncResult struct {
 // order. A source deleted while the call runs is left out. A project with no
 // source is ErrNoSource.
 func (i *Importer) SyncProject(ctx context.Context, project string) ([]SyncResult, error) {
-	rows, err := i.store.Pool.Query(ctx,
+	database, err := i.database()
+	if err != nil {
+		return nil, fmt.Errorf("list architecture sources of %s: %w", project, err)
+	}
+	rows, err := database.Pool.Query(ctx,
 		`select repo from architecture_sources where project_key = $1 order by id`, project)
 	if err != nil {
 		return nil, fmt.Errorf("list architecture sources of %s: %w", project, err)

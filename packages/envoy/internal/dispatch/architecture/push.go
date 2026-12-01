@@ -70,7 +70,7 @@ type pushedSource struct {
 // an intake hands over during that wait logs the line, a push to a repository no source is on
 // included. A failed read of the sources is the error. The line and the error show repo and
 // branch as githubapp.ShownBody shows them, because both are GitHub's text. The read is on the
-// pool, so ctx must hold no connection of it.
+// importer's pool (the background pool, in the server), so ctx must hold no connection of it.
 func (i *Importer) Pushed(ctx context.Context, repo, branch string) error {
 	if !i.HasApp() {
 		return nil
@@ -79,7 +79,12 @@ func (i *Importer) Pushed(ctx context.Context, repo, branch string) error {
 		slog.Warn(pushAfterCloseMessage, "repo", githubapp.ShownBody(repo), "branch", githubapp.ShownBody(branch))
 		return nil
 	}
-	rows, err := i.store.Pool.Query(ctx, `
+	database, err := i.database()
+	if err != nil {
+		return fmt.Errorf("read the architecture sources on %s at branch %s: %w",
+			githubapp.ShownBody(repo), githubapp.ShownBody(branch), err)
+	}
+	rows, err := database.Pool.Query(ctx, `
 		select project_key, repo from architecture_sources
 		where enabled and lower(repo) = lower($1) and branch = $2
 		order by project_key, id

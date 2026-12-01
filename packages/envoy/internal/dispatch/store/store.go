@@ -109,12 +109,13 @@ func Open(ctx context.Context, databaseURL string) (*Store, error) {
 
 // sessionSettings are the server settings every connection Dispatch opens on its database sends in
 // its startup message (applySessionSettings): every pool PoolConfig configures, Open's request pool
-// among them, and so every pool Pool.newSeparate copies from its configuration and every connection
-// opened from Pool.Config (the server process registry's pool, the migration runner's lock watch,
-// the test helpers' pools), and every connection opened from ConnConfig (Census, CheckVersions,
-// the measurements of benchtime, the reads of horizontest.Dialed). Sent at startup, a setting is
-// the session's default rather than a SET: `discard all` (pgmigrate.ResetSession) and `reset all`
-// keep it, and it replaces whatever the connection string sets for the same name.
+// among them, and so every pool Pool.newSeparate copies from its configuration, the server process
+// registry's pool among them (Pool.OpenRegistry), and every connection opened from Pool.Config
+// (the migration runner's lock watch, the test helpers' pools), and every connection opened from
+// ConnConfig (Census, CheckVersions, the measurements of benchtime, the reads of
+// horizontest.Dialed). Sent at startup, a setting is the session's default rather than a SET:
+// `discard all` (pgmigrate.ResetSession) and `reset all` keep it, and it replaces whatever the
+// connection string sets for the same name.
 //
 // jit = off. A server built with LLVM JIT (pg_jit_available(); the official postgres image and the
 // pgdg packages are) compiles a statement, again at each execution, when the planner's estimate of

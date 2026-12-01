@@ -395,10 +395,10 @@ func TestOutOfOrderCommitsOnAnotherProcessReachAnOpenSubscriptionInIDOrder(t *te
 
 // A gap held open above the safe horizon (an id still open below one that committed) has the relay
 // re-read the event log every 10-250 ms until the gap closes, for as long as the transaction
-// holding it stays open. That re-read asks only the horizon, on the horizon's own connections, and
-// reads the shared pool once the horizon has moved past the generation's cursor, so a gap a long
-// transaction holds open takes no connection a request needs. The reset check, a shared-pool
-// query, runs on the reads a notification wakes.
+// holding it stays open. That re-read asks only the horizon, on the horizon's own pool, and reads
+// the live pool once the horizon has moved past the generation's cursor, so a gap a long
+// transaction holds open takes no connection a request or an open page needs. The reset check, a
+// live-pool query, runs on the reads a notification wakes.
 func TestARelayGapRereadTakesNoSharedConnectionWhileTheHorizonStandsStill(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -425,10 +425,10 @@ func TestARelayGapRereadTakesNoSharedConnectionWhileTheHorizonStandsStill(t *tes
 		t.Fatalf("the relay published event %d while the lower id %d was still open", event.Event.ID, low)
 	case <-time.After(time.Second):
 	}
-	before := acquires(deps.Store)
+	before := readAcquires(deps.Store)
 	time.Sleep(time.Second)
-	if got := acquires(deps.Store); got != before {
-		t.Fatalf("the relay's gap re-reads took %d shared-pool connections while %d stayed open, want none", got-before, low)
+	if got := readAcquires(deps.Store); got != before {
+		t.Fatalf("the relay's gap re-reads took %d request- or live-pool connections while %d stayed open, want none", got-before, low)
 	}
 	if len(reads) != 0 {
 		t.Fatalf("the relay read the event log %d times while the gap below %d stood open, want none", len(reads), high)

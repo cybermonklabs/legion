@@ -356,19 +356,26 @@ func (ctx *AppContext) APIDeps() api.Deps {
 	return ctx.apiDeps
 }
 
-// Architecture is the shared architecture importer the HTTP routes use, so
-// the server's five-minute sync ticker, the Refresh route and the sync tool
-// drive one importer, and so share one flight per source instead of each
-// fetching that source for itself.
+// Architecture is the shared architecture importer the HTTP routes use, on the request pool: the
+// Refresh route and the sync tool drive it, and the server's five-minute sync ticker drives the
+// importer cmd/dispatch derives from it on the background pool (architecture.Importer.On), so all
+// three share one flight per source instead of each fetching that source for itself.
 func (ctx *AppContext) Architecture() *architecture.Importer {
 	return ctx.apiDeps.Architecture
 }
 
 // GitHub is the shared GitHub App client the HTTP routes use (the architecture importer, the
-// REST proxy and the Settings access checks), so LEGION-567's delivery intake and reconcile sign
-// their own calls as the same App rather than loading credentials a second time.
+// REST proxy and the Settings access checks), whose shared rate limits it reads and records on
+// the request pool.
 func (ctx *AppContext) GitHub() *githubapp.Client {
 	return ctx.apiDeps.GitHub
+}
+
+// BackgroundGitHub is the same App's client on the background pool, whose shared rate limits it
+// reads and records there (api.Deps.BackgroundGitHub): the background loops cmd/dispatch runs
+// share it rather than building a second client with an installation-token cache of its own.
+func (ctx *AppContext) BackgroundGitHub() *githubapp.Client {
+	return ctx.apiDeps.BackgroundGitHub
 }
 
 // oauthStateTTL is how long a sign-in may take between /auth/start and the issuer's callback.

@@ -49,9 +49,10 @@ const (
 	// (pgmigrate.LockTimeout), and the retry runs in the background, so no write waits on it.
 	relatedRecordRetryTimeout = 30 * time.Second
 	// relatedRecordRetryLimit is the most record retries that run at once, of both kinds. Each
-	// holds, or waits for, a connection of the shared pool for up to relatedRecordRetryTimeout,
-	// and a lock that holds up the first attempts holds up every check's: without a bound, those
-	// retries alone could take every connection the requests need.
+	// holds, or waits for, a connection of the background pool for up to
+	// relatedRecordRetryTimeout, and a lock that holds up the first attempts holds up every
+	// check's: without a bound, those retries alone could take every connection the background
+	// loops need.
 	relatedRecordRetryLimit = 4
 	// suggestionRelatedCount is "the three items most like what was just filed" (LEGION-550's spec).
 	suggestionRelatedCount = 3
@@ -492,7 +493,7 @@ func (s *server) runRelatedCheck(
 		//
 		// One check held two marks; a question's makes three. One document edit runs up to
 		// decisionBlockCheckLimit (5) checks at once, so an edit moves from 10 to 15
-		// connections of a shared pool of 64 (store.sharedPoolSize). That is accepted.
+		// connections of the request pool of 48 (store.SharedPoolSize). That is accepted.
 		var crossRead context.Context
 		if input.question {
 			read, crossErr := store.ForConcurrentRead(meaningCtx)
@@ -1092,11 +1093,11 @@ func (s *server) recordRelatedChecks(ctx context.Context, rows ...relatedCheckRe
 	if len(inserts) == 0 {
 		return
 	}
-	err := s.insertRelatedChecks(ctx, inserts)
+	err := s.insertRelatedChecks(ctx, s.deps.Store.Pool, inserts)
 	if err == nil {
 		return
 	}
-	s.retryRecord(err, func(ctx context.Context) error { return s.insertRelatedChecks(ctx, inserts) },
+	s.retryRecord(err, func(ctx context.Context, pool *store.Pool) error { return s.insertRelatedChecks(ctx, pool, inserts) },
 		"dispatch: related-item check not recorded", "rows", len(inserts))
 }
 
@@ -1105,15 +1106,20 @@ func (s *server) recordRelatedChecks(ctx context.Context, rows ...relatedCheckRe
 // (recordRelatedChecks) or a near_copy_checks row written after its create's commit
 // (recordNearCopyCheck). The retry runs on the server's lifetime bounded by
 // relatedRecordRetryTimeout, and waitBackground waits it out. At most relatedRecordRetryLimit
-// retries of either record run at once, each holding or waiting on a connection of the shared
-// pool; past them the record is dropped and logged under message with attrs, as it is when err is
-// one a retry cannot cure or the retry fails too, so a lock that holds up every record cannot take
-// the pool from the requests.
+// retries of either record run at once; past them the record is dropped and logged under message
+// with attrs, as it is when err is one a retry cannot cure or the retry fails too, so a lock that
+// holds up every record cannot take the pool from the loops that share it.
+//
+// The retry runs write on the background pool (store.Pool.Background), as every piece of work a
+// request leaves behind it does (mentionSenderPool): it runs after the request that recorded it
+// has answered, so on the request pool it would hold, for up to relatedRecordRetryTimeout, a
+// connection of the pool the requests are served from. A background pool that cannot be opened
+// drops the record, logged, as a failed retry does.
 //
 // write must be one that can run twice: pgx cancels a statement whose context ends only by a
 // cancel request it sends afterwards, and a lock released before that request arrives lets the
 // first attempt's statement land after all.
-func (s *server) retryRecord(err error, write func(context.Context) error, message string, attrs ...any) {
+func (s *server) retryRecord(err error, write func(context.Context, *store.Pool) error, message string, attrs ...any) {
 	logged := func(err error) []any { return append(slices.Clip(attrs), "error", err) }
 	if !relatedRecordRetryable(err) {
 		slog.Warn(message, logged(err)...)
@@ -1126,23 +1132,30 @@ func (s *server) retryRecord(err error, write func(context.Context) error, messa
 	}
 	s.detached.goDetached(func() {
 		defer s.relatedRecordRetrying.Add(-1)
+		background, err := s.deps.Store.Pool.Background()
+		if err != nil {
+			slog.Warn(message+": the background pool could not be opened", logged(err)...)
+			return
+		}
 		ctx, cancel := s.clock().WithTimeout(s.lifetime, relatedRecordRetryTimeout)
 		defer cancel()
-		if err := write(ctx); err != nil {
+		if err := write(ctx, background); err != nil {
 			slog.Warn(message, logged(err)...)
 		}
 	})
 }
 
-// insertRelatedChecks writes inserts' related_checks rows in a transaction of its own, in one
-// round trip between its BEGIN and its COMMIT. A batch is built for each attempt: pgx keeps what it
-// learned of a statement on the batch's queued queries, which belongs to the connection that sent
-// it. The rows are no write of the request that ran the check: they record a write that has
-// already committed and marked its key, so they are made outside its transaction, under a context
-// with the request's commit step taken off (store.WithoutBeforeCommit), so that the record never
-// marks the request's Idempotency-Key, and a failure is only logged.
-func (s *server) insertRelatedChecks(ctx context.Context, inserts [][]any) error {
-	tx, err := s.deps.Store.Pool.Begin(store.WithoutBeforeCommit(ctx))
+// insertRelatedChecks writes inserts' related_checks rows through pool, in a transaction of its
+// own, in one round trip between its BEGIN and its COMMIT: the request pool for the first attempt,
+// which the request that ran the check makes, and the background pool for the retry
+// (retryRecord). A batch is built for each attempt: pgx keeps what it learned of a statement on
+// the batch's queued queries, which belongs to the connection that sent it. The rows are no write
+// of the request that ran the check: they record a write that has already committed and marked
+// its key, so they are made outside its transaction, under a context with the request's commit
+// step taken off (store.WithoutBeforeCommit), so that the record never marks the request's
+// Idempotency-Key, and a failure is only logged.
+func (s *server) insertRelatedChecks(ctx context.Context, pool *store.Pool, inserts [][]any) error {
+	tx, err := pool.Begin(store.WithoutBeforeCommit(ctx))
 	if err != nil {
 		return fmt.Errorf("begin the related_checks rows: %w", err)
 	}

@@ -234,14 +234,14 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	h.finishRecompute(spec, cause, started, read.prs, read.runs, subscribers, sent)
 }
 
-// read is recompute's read and compute, outside the hub's lock, on g's context. Once it holds the
-// newest change position it takes over the view's marks, under the lock: every change, event and
-// subscribe that marked the view until then was committed before the reads that follow, which
-// answer it, so it clears dirty, and from there a change at or before the position marks nothing
-// (readingSeq) while what the intake hears about the view is kept for recompute to judge the
-// read's answer by (reading, recheckHeardLocked). A reset of the change log since the recompute
-// began leaves dirty set: the position may name the old log, so the marks are taken over only
-// while the generation stands at the epoch the recompute read.
+// read is recompute's read and compute, outside the hub's lock, on g's context and through the
+// live pool (liveRead). Once it holds the newest change position it takes over the view's marks,
+// under the lock: every change, event and subscribe that marked the view until then was committed
+// before the reads that follow, which answer it, so it clears dirty, and from there a change at or
+// before the position marks nothing (readingSeq) while what the intake hears about the view is
+// kept for recompute to judge the read's answer by (reading, recheckHeardLocked). A reset of the
+// change log since the recompute began leaves dirty set: the position may name the old log, so
+// the marks are taken over only while the generation stands at the epoch the recompute read.
 //
 // A view that shows the unowned P0 list then reads the open P0 issues (delivery.OpenP0Keys), which
 // recompute installs as the generation's set, so an issue whose priority, or that of an issue
@@ -252,10 +252,12 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 // read may have passed an issue's row before its event committed. A view that shows no such list
 // reads none: the set decides the marks of those views alone (showsIssue).
 func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLiveSpec, epoch int64) (deliveryViewRead, error) {
-	ctx, pool := g.readContext(), h.server.deps.Store.Pool
 	classes := spec.classes()
 	var read deliveryViewRead
-	var err error
+	ctx, pool, err := h.liveRead(g)
+	if err != nil {
+		return read, err
+	}
 	if read.seq, err = delivery.LatestChangeSeq(ctx, pool); err != nil {
 		return read, err
 	}
@@ -292,7 +294,7 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 		return read, err
 	}
 	now := h.clock.Now()
-	body, err := classes.read(h, ctx, spec, now, &read)
+	body, err := classes.read(h, ctx, pool, spec, now, &read)
 	if err != nil {
 		return read, err
 	}
@@ -301,14 +303,15 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 }
 
 // readLegionBoardView is a Legion board's read: the project's own daemon state as the Legion
-// intake recorded it. It reads no delivery settings — its own are the project's Legion setting,
-// and a deployment that configured one and not the other still shows the board. A project that
-// does not exist is loadProject's refusal, as GET /api/v1/projects/{key}/legion/board answers it.
-func (h *deliveryHub) readLegionBoardView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
-	if _, err := h.server.loadProject(ctx, h.server.deps.Store.Pool, spec.project); err != nil {
+// intake recorded it, read through pool, the live pool (liveRead), as every view's read is. It
+// reads no delivery settings — its own are the project's Legion setting, and a deployment that
+// configured one and not the other still shows the board. A project that does not exist is
+// loadProject's refusal, as GET /api/v1/projects/{key}/legion/board answers it.
+func (h *deliveryHub) readLegionBoardView(ctx context.Context, pool *store.Pool, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
+	if _, err := h.server.loadProject(ctx, pool, spec.project); err != nil {
 		return nil, err
 	}
-	board, err := h.server.readLegionBoard(ctx, spec.project)
+	board, err := h.server.readLegionBoard(ctx, pool, spec.project)
 	if err != nil {
 		return nil, err
 	}
@@ -318,25 +321,26 @@ func (h *deliveryHub) readLegionBoardView(ctx context.Context, spec deliveryLive
 	return legionBoardCompute(board, now), nil
 }
 
-// readLegionIssueView is a legion_issue view's read: GET /api/v1/issues/{key}/legion's body, through
-// the route's own readLegionIssue, so the view and the route answer one body. A key Dispatch holds
-// no issue of is that function's *apiError, NOT_FOUND in the route's words, which the hub refuses
-// the view's subscribers with once (viewReads.refusal). A project that names no daemon is the body
-// whose configured is false and never an error, so this view, unlike the board, is never refused
+// readLegionIssueView is a legion_issue view's read, through pool, the live pool (liveRead), as
+// every view's read is: GET /api/v1/issues/{key}/legion's body, through the route's own
+// readLegionIssue, so the view and the route answer one body. A key Dispatch holds no issue of is
+// that function's *apiError, NOT_FOUND in the route's words, which the hub refuses the view's
+// subscribers with once (viewReads.refusal). A project that names no daemon is the body whose
+// configured is false and never an error, so this view, unlike the board, is never refused
 // LEGION_NOT_CONFIGURED. It names no issue in read.issues: no Dispatch event moves the body, which
 // only its project's notifications and its issue's runs move (dirtyLegionProject, dirtyLegionIssue).
-func (h *deliveryHub) readLegionIssueView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
-	answer, err := h.server.readLegionIssue(ctx, spec.issue)
+func (h *deliveryHub) readLegionIssueView(ctx context.Context, pool *store.Pool, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
+	answer, err := h.server.readLegionIssue(ctx, pool, spec.issue)
 	if err != nil {
 		return nil, err
 	}
 	return answer, nil
 }
 
-// readPipelineView is a pipeline view's read: the delivery settings and the runs, jobs and merges
-// of the seven days ending on its at, or on the present for a view that names none.
-func (h *deliveryHub) readPipelineView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
-	pool := h.server.deps.Store.Pool
+// readPipelineView is a pipeline view's read, through pool, the live pool (liveRead): the delivery
+// settings and the runs, jobs and merges of the seven days ending on its at, or on the present for
+// a view that names none.
+func (h *deliveryHub) readPipelineView(ctx context.Context, pool *store.Pool, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
 	var err error
 	if read.settings, err = delivery.GetSettings(ctx, pool); err != nil {
 		return nil, err
@@ -345,7 +349,7 @@ func (h *deliveryHub) readPipelineView(ctx context.Context, spec deliveryLiveSpe
 	if spec.at != nil {
 		read.at = *spec.at
 	}
-	if read.pipe, err = h.server.readPipelinePopulation(ctx, read.settings, read.at); err != nil {
+	if read.pipe, err = h.server.readPipelinePopulation(ctx, pool, read.settings, read.at); err != nil {
 		return nil, err
 	}
 	body := deliveryPipelineCompute(read.settings, read.pipe, read.at, now)
@@ -358,11 +362,10 @@ func (h *deliveryHub) readPipelineView(ctx context.Context, spec deliveryLiveSpe
 	return body, nil
 }
 
-// readDeliveryView is a timeline or measures view's read: the delivery settings, the population
-// of its window and facets, and, where that population is labeled, the ancestors of every issue
-// it names.
-func (h *deliveryHub) readDeliveryView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
-	pool := h.server.deps.Store.Pool
+// readDeliveryView is a timeline or measures view's read, through pool, the live pool (liveRead):
+// the delivery settings, the population of its window and facets, and, where that population is
+// labeled, the ancestors of every issue it names.
+func (h *deliveryHub) readDeliveryView(ctx context.Context, pool *store.Pool, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
 	var err error
 	if read.settings, err = delivery.GetSettings(ctx, pool); err != nil {
 		return nil, err
@@ -371,7 +374,7 @@ func (h *deliveryHub) readDeliveryView(ctx context.Context, spec deliveryLiveSpe
 	if spec.preset > 0 {
 		from, to = now.Add(-spec.days()), now
 	}
-	if read.pop, err = h.server.readDeliveryPopulation(ctx, read.settings, from, to, spec.query, spec.kind == deliveryLiveTimeline); err != nil {
+	if read.pop, err = h.server.readDeliveryPopulation(ctx, pool, read.settings, from, to, spec.query, spec.kind == deliveryLiveTimeline); err != nil {
 		return nil, err
 	}
 	read.issues = map[string]struct{}{}

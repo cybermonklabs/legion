@@ -172,7 +172,7 @@ func (s *server) getLegionBoard(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	population, err := s.readLegionBoard(r.Context(), project)
+	population, err := s.readLegionBoard(r.Context(), s.deps.Store.Pool, project)
 	if err != nil {
 		if errors.Is(err, legion.ErrNoSettings) {
 			writeError(w, r, apicode.LegionNotConfigured, legionNotConfigured(requestAPIVersion(r)))
@@ -244,10 +244,11 @@ type legionBoardIssue struct {
 	priorityFrom     *string
 }
 
-// readLegionBoard reads one project's board. A project with no Legion setting is legion's
-// ErrNoSettings, which the route answers 404 and the live hub refuses the subscription with.
-func (s *server) readLegionBoard(ctx context.Context, project string) (*legionBoardPopulation, error) {
-	pool := s.deps.Store.Pool
+// readLegionBoard reads one project's board through pool: the request pool for the route, the
+// live pool for the live hub's view (readLegionBoardView). A project with no Legion setting is
+// legion's ErrNoSettings, which the route answers 404 and the live hub refuses the subscription
+// with.
+func (s *server) readLegionBoard(ctx context.Context, pool *store.Pool, project string) (*legionBoardPopulation, error) {
 	if _, err := legion.GetSettings(ctx, pool, project); err != nil {
 		return nil, err
 	}

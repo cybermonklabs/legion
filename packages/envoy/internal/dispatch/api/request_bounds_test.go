@@ -5,11 +5,16 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -204,5 +209,62 @@ func TestAWriteWhoseBeginTheDatabaseStopsAnsweringIsRefusedDatabaseBusy(t *testi
 	busy := logs.Lines("request found the database busy")
 	if !strings.Contains(busy, `reason="database stalled"`) || strings.Contains(busy, "commits nothing") {
 		t.Fatalf("logged %q, want a line naming the stall the server read and none of the handler's error", busy)
+	}
+}
+
+// lockTables takes an access exclusive lock on tables in a transaction of the test's own, so
+// every read of them waits until the returned release runs; the test's end releases it too.
+func lockTables(t *testing.T, database *store.Store, tables string) func() {
+	t.Helper()
+	ctx := context.Background()
+	locker, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig.Copy())
+	if err != nil {
+		t.Fatalf("connect the table locker: %v", err)
+	}
+	t.Cleanup(func() { _ = locker.Close(context.Background()) })
+	locked, err := locker.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the table lock: %v", err)
+	}
+	release := func() { _ = locked.Rollback(context.Background()) }
+	t.Cleanup(release)
+	if _, err := locked.Exec(ctx, `lock table `+tables+` in access exclusive mode`); err != nil {
+		t.Fatalf("lock %s: %v", tables, err)
+	}
+	return release
+}
+
+// The delivery timeline runs its reads side by side, at most two at once (deliveryReadLimit), so
+// one timeline holds at most two of the request pool's connections. Every read is held on a table
+// lock the test takes, so each read in flight holds its connection until the test lets go.
+func TestTheDeliveryTimelineHoldsAtMostTwoConnections(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	ctx := context.Background()
+	if _, err := delivery.PutSettings(ctx, database.Pool, delivery.DeliverySettings{
+		DeployRepo: "acme/widgets", DeployWorkflowPath: ".github/workflows/deploy.yml",
+		ProductionJobNames: []string{"widgets-release / widgets-release"}, PRChecksWorkflowPath: ".github/workflows/pr-checks.yml",
+		PopulationAuthors: []string{"octocat"},
+	}, model.Actor{Kind: "system", ID: "test"}); err != nil {
+		t.Fatalf("seed delivery settings: %v", err)
+	}
+	release := lockTables(t, database, "delivery_pull_requests, delivery_runs")
+
+	responses := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		responses <- sessionRequest(t, handler, http.MethodGet, "/api/v1/delivery/timeline", nil)
+	}()
+	waitForAcquiredConns(t, database, 2)
+	highWater := database.Pool.Stat().AcquiredConns()
+	for range 50 {
+		time.Sleep(5 * time.Millisecond)
+		highWater = max(highWater, database.Pool.Stat().AcquiredConns())
+	}
+	release()
+	if response := awaitResponse(t, responses); response.Code != http.StatusOK {
+		t.Fatalf("timeline: status=%d body=%s, want 200", response.Code, response.Body.String())
+	}
+	if highWater != 2 {
+		t.Fatalf("the timeline held %d request connections at once, want 2", highWater)
 	}
 }

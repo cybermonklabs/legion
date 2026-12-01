@@ -205,10 +205,22 @@ func (i *Importer) flight(ctx context.Context, project, repo string) (*syncFligh
 		return flight, i.owner.Err()
 	}
 	defer i.running.done()
+	// The flight's statements run on the importer's store, and an importer on the background pool
+	// (NewImporterOnBackground) opens that pool here, as the flight starts: a pool that cannot
+	// open is this flight's error, and none of its statements runs on the request pool instead.
+	// run is the importer on the store the flight runs on.
+	run := i
+	if i.onBackground {
+		database, err := i.database()
+		if err != nil {
+			return flight, err
+		}
+		run = i.On(database, i.github)
+	}
 	// The starter is one of several callers and may leave before the others,
 	// so its cancellation is dropped: one hang-up fails nobody else's sync.
 	detached := context.WithoutCancel(ctx)
-	// A sync opens its own transactions on the shared pool, so it is marked like an API
+	// A sync opens its own transactions on its store's pool, so it is marked like an API
 	// request: a read it makes while one is open must come from that transaction, never from a
 	// second connection (store.ErrNestedAcquire). The mark has to be the flight's own, because
 	// WithoutCancel keeps the starter's values: sharing an HTTP request's mark would make
@@ -243,7 +255,7 @@ func (i *Importer) flight(ctx context.Context, project, repo string) (*syncFligh
 	var standing *githubreads.Held
 	for {
 		try, held := githubreads.Hold(syncCtx)
-		source, err := i.syncOnce(try, base, project, repo, flight)
+		source, err := run.syncOnce(try, base, project, repo, flight)
 		if held.Reached() {
 			standing.Drop()
 			standing = held

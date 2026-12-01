@@ -27,6 +27,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -150,6 +151,9 @@ type testServerOptions struct {
 	// state (every check answers ErrNoAppKey).
 	app           *auth.AppConfig
 	githubAPIBase string
+	// githubRate is the process's count of its GitHub calls (DepsInput.GitHubRate); nil counts
+	// none.
+	githubRate *githubrate.Counter
 	// settle is the document closer delay. The default keeps settlement-dependent
 	// tests fast; a test that holds an issue row lock across the seeded spec's
 	// settlement passes a delay that cannot fire before it finishes, because that
@@ -470,6 +474,7 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 		Renames:          options.renames,
 		App:              options.app,
 		GitHubAPIBase:    options.githubAPIBase,
+		GitHubRate:       options.githubRate,
 		TestHooksEnabled: options.testHooks,
 		StreamHeartbeat:  options.streamHeartbeat,
 		EnvoyURL:         options.envoyURL,
