@@ -508,12 +508,11 @@ func askPositions(t *testing.T, read askOrderRead, key, first, second string) (a
 // only their addresses order. The asks are made at one time, and wherever the part of the place
 // that orders two neighbours leaves another key a say, that key runs against the order they stand
 // in: the ids descend all through but for the last two; from one band to the next the created
-// times descend (the paths open with their band's byte, as a block's path does, so they rise with
-// the band and cannot run against it); of the band of other documents, the one created first has
-// the later ref_key and the later path, and of the two created at one time the lower ref_key has
-// the later path. So of each two neighbours one key alone answers their order: the band, the
-// created time, the ref_key, the path or the address. Each two neighbours must stand so both ways
-// round; else the test fails, printing `refs.CompareSiblings answers <n> for the ask <id> in
+// times descend, while the paths, which open with their band's byte, rise with it; of the band of
+// other documents, the one created first has the later ref_key and the later path, and of the two
+// created at one time the lower ref_key has the later path. So of each two neighbours one key alone
+// answers their order: the band, the created time, the ref_key, the path or the address. Each two
+// neighbours must stand so both ways round; else the test fails, printing `refs.CompareSiblings answers <n> for the ask <id> in
 // <document> (band <band>, created <time>, path <path>) against the ask <id> in <document> (...),
 // and <n> the other way, both made at <time>: want the first before the second, ...`.
 func requireThePlaceOrdersTheAsksOfOneTime(t *testing.T) {
