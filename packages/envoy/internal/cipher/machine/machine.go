@@ -124,7 +124,7 @@ var (
 // replacement. Two of its three parts are this tree's:
 //
 //   - the broker's client at Dispatch gives one call 5 s (internal/dispatch/cipher's
-//     defaultTimeout), so an approve reaches the broker within 5 s of that call or not at all;
+//     CallTimeout), so an approve reaches the broker within 5 s of that call or not at all;
 //   - the broker ends every request's context 45 s after it arrives (cmd/cipherd's
 //     requestDeadline, wire.RequestDeadline, which withRequestDeadline puts on the request), so the
 //     approval's transaction, whose now() the window is measured to, begins within 45 s of the

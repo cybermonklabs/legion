@@ -84,7 +84,7 @@ const KeptAnswerTTL = time.Hour
 
 // RelayedReadBound is how long a member-kind read made for a route Dispatch's server relays may
 // run: Dispatch waits 5 seconds for the broker's whole answer (internal/dispatch/cipher's
-// defaultTimeout), and one call to Dispatch may take requestTimeout, so a read with no bound of its
+// CallTimeout), and one call to Dispatch may take requestTimeout, so a read with no bound of its
 // own could outlast the call it is made for, and the route would answer nobody rather than the
 // rows it lists without the read, the refusal, or the revoke that goes ahead. A caller bounds its
 // read with it (context.WithTimeout), and takes a read it cut short as one Dispatch did not answer.

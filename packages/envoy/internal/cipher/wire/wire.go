@@ -5,7 +5,8 @@
 // unparsed, so the shape a generated client is given has to be named from the broker's own
 // declaration rather than read off the relay. It also holds how long the broker works on one
 // request (RequestDeadline, RequestWriteMargin), which cmd/cipherd serves by and a caller of the
-// broker can count on, so the two read one figure.
+// broker can count on, so the two read one figure, and the shorter bounds of the routes whose
+// callers give up before RequestDeadline (ReleaseDeadline, RelayedDeadline, OAuthDeadline).
 //
 // It is a leaf: data and its doc comments, importing nothing of the broker's API package and
 // nothing holding a store, an OAuth client or a database.
@@ -15,7 +16,9 @@ import "time"
 
 // RequestDeadline is how long the broker lets one request's handler work: cmd/cipherd ends each
 // request's context this long after its handler starts (requestDeadline, withRequestDeadline), so
-// no write a handler makes under that context begins after it.
+// no write a handler makes under that context begins after it. It is the outer bound of every
+// route; a route whose callers give up sooner ends inside it, at its own bound (ReleaseDeadline,
+// RelayedDeadline, OAuthDeadline).
 const RequestDeadline = 45 * time.Second
 
 // RequestWriteMargin is the time past RequestDeadline that the broker's server gives a handler
@@ -28,6 +31,37 @@ const RequestDeadline = 45 * time.Second
 // RequestDeadline + RequestWriteMargin of the handler's start, whether or not that caller is still
 // waiting for the answer.
 const RequestWriteMargin = 15 * time.Second
+
+// ReleaseDeadline is how long the broker lets a release of a grant's values (POST
+// /v1/grants/{id}/values) and a reread of a secret (POST /v1/secrets/{name}/reread) work, from
+// the moment the broker's API package starts the route: authentication, the hold step and the
+// handler. Their callers give up after 30 seconds: agent-secrets and agent-secrets-helper
+// (leasetime.RenewClientTimeout) and every client of internal/cipherclient (HTTPClient). Below
+// that, a store or an upstream that stalls ends the request as the broker's own
+// context.DeadlineExceeded while its caller still waits, so the handler writes its failure line
+// and the answer is counted failed. A caller that leaves first ends it as context.Canceled, which
+// writes no line and is counted cancelled; at or past the callers' timeout every stalled request
+// would end that way, and a store that stalls on every request would leave no line at all.
+const ReleaseDeadline = 25 * time.Second
+
+// RelayedDeadline is how long the broker lets two routes Dispatch's server relays work: the list
+// of what waits on a person (GET /v1/pending) and a person's revoke of a grant (POST
+// /v1/grants/{id}/revoke-by-approver). Their one caller is Dispatch's broker client, which gives
+// each call 5 seconds (internal/dispatch/cipher's CallTimeout). It is below that timeout for the
+// reason ReleaseDeadline is below its callers': a store that stalls ends the request as the
+// broker's own context.DeadlineExceeded, with its failure line, before Dispatch gives up.
+const RelayedDeadline = 4 * time.Second
+
+// OAuthDeadline is how long the broker lets its OAuth provider's device authorization (POST
+// /v1/oauth/device_authorization), token endpoint (POST /v1/oauth/token) and revocation (POST
+// /v1/oauth/revoke) work. The shortest of their callers' timeouts is internal/oidc's TokenTimeout,
+// 10 seconds, which bounds each call of Dispatch's sign-in code flow to a broker that is its
+// issuer; the TypeScript cipher-client gives a device login's calls 15 seconds and a trade more,
+// and the Go clients 30 seconds (leasetime.RenewClientTimeout, internal/cipherclient's
+// HTTPClient). It is below the shortest for the reason ReleaseDeadline is below its callers': a
+// store that stalls ends the request as the broker's own context.DeadlineExceeded, with its
+// failure line, before the caller gives up.
+const OAuthDeadline = 8 * time.Second
 
 // PendingEntry is one undecided record in GET /v1/pending's answer: one a decision may still
 // settle, or one whose deadline passed before anybody decided it.

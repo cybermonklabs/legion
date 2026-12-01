@@ -307,9 +307,10 @@ func (s *server) rereadAfterAnswer(ctx context.Context, name string) {
 }
 
 // rereadAfterAnswerTimeout bounds the reread no caller waits on (rereadAfterAnswer): the 45 seconds
-// cmd/cipherd gives every request (its requestDeadline), which bounded this reread too while its
-// caller waited on it. A peer notice has notifyRereadTimeout of its own after the metadata merge;
-// a timeout before that merge sends no notice.
+// cmd/cipherd gives every request (its requestDeadline). The reread route's shorter bound
+// (wire.ReleaseDeadline) is for a session that waits on its reread and gives up after 30 seconds;
+// nobody waits on this one. A peer notice has notifyRereadTimeout of its own after the metadata
+// merge; a timeout before that merge sends no notice.
 const rereadAfterAnswerTimeout = 45 * time.Second
 
 // notifyPeers tells the other pods to reread name (Deps.NotifyReread) once this pod's own reread

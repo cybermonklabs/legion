@@ -2242,9 +2242,11 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 		instead := notify != ""
 		listed, err := verdicts[i].listed, verdicts[i].err
 		switch {
-		case err != nil && ctx.Err() != nil:
+		case err != nil && errors.Is(ctx.Err(), context.Canceled):
 			// The caller went away: neither clock ran out nor Dispatch failed to answer, so the
-			// row is left off a list nobody reads, and nothing is counted or logged.
+			// row is left off a list nobody reads, and nothing is counted or logged. A list whose
+			// route bound passed (wire.RelayedDeadline) is still read, and its unanswered rows are
+			// logged below as the clock of its own rows would log them.
 		case err != nil && instead && fallback.Err() != nil:
 			cut++
 		case err != nil && instead:
@@ -2267,7 +2269,7 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 // rows that name another person as responsible (listedInStead), may still start or run. It is a
 // clock from that moment, not a budget of their own: those rows are read one after another, so
 // however many there are they never take the list past it. Dispatch's Inbox waits 5 seconds for
-// the whole list (cipher.Client's defaultTimeout), and each read of Dispatch may take up to
+// the whole list (cipher.Client's CallTimeout), and each read of Dispatch may take up to
 // the project-access client's own 10, so without the clock a slow Dispatch and many other people's
 // rows could empty every Inbox. A row the clock cuts short is left off, as every such row was
 // before the fallback existed, and counted in the list's one line (logFallbackCut).
@@ -2276,11 +2278,12 @@ const listFallbackBound = 2 * time.Second
 // listOwnRowsBound is how long after a list's rows are read the reads of the reader's own rows,
 // made at once (listRowsAtOnce), may still run: the pending list's rows that name no other person as
 // responsible, and every grant the grant list asks Dispatch about. Dispatch's Inbox waits 5 seconds
-// for the whole list (cipher.Client's defaultTimeout), and one read of Dispatch may take up
+// for the whole list (cipher.Client's CallTimeout), and one read of Dispatch may take up
 // to the project-access client's own 10, so without it one project Dispatch does not answer would
-// keep every row of the list from its caller on every poll. Three seconds leaves the other two for
-// the rows' own read of the database before it and the answer's way back to Dispatch, and holds
-// the densest stored reason, 80 projects, six times over at 100 ms an answer (MaySeeAtOnce). A row
+// keep every row of the list from its caller on every poll. Three seconds leaves the rest of the
+// pending route's bound (wire.RelayedDeadline, 4 seconds) for the rows' own read of the database
+// before it, and Dispatch's last second for the answer's way back, and holds the densest stored
+// reason, 80 projects, six times over at 100 ms an answer (MaySeeAtOnce). A row
 // whose reads have not answered when it runs out is left off and logged (logRowUnanswered); a row
 // whose projects the list or the client had already answered is still listed.
 const listOwnRowsBound = 3 * time.Second
@@ -2928,7 +2931,7 @@ func (m *Machine) GrantsForApprover(ctx context.Context, approver string) ([]App
 	for i, g := range out {
 		ok, err := verdicts[i].listed, verdicts[i].err
 		switch {
-		case err != nil && ctx.Err() != nil:
+		case err != nil && errors.Is(ctx.Err(), context.Canceled):
 			// The caller went away: nothing is logged, and the grant is left off a list nobody reads.
 		case errors.Is(err, ErrProjectAccessUnavailable), errors.Is(err, errReadPanicked), err != nil && own.Err() != nil:
 			attrs := []any{"list", "grants", "grant", g.GrantID}
