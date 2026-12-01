@@ -686,6 +686,27 @@ test("the width rule finds length caps on blocks and table wrappers, not inline 
   ]);
 });
 
+// A fixed cap written in a math function is still a fixed cap: `max-w-[min(1000px,100%)]` is the
+// codebase's own idiom (`GitHubLink.tsx`), and a column capped so must fail R1's rows as one
+// capped by `max-w-[1000px]` does. A cap of percentages alone is a bubble, which the rule allows.
+test("the width rule finds a length cap written with min() or clamp() @pr", async ({ page }) => {
+  await page.setViewportSize({ height: 900, width: 1920 });
+  await page.setContent(`
+    <style>body { margin: 0; } main { padding: 24px; }</style>
+    <main data-page-column>
+      <div id="min-capped" style="max-width: min(1000px, 100%)">Capped by min()</div>
+      <div id="clamp-capped" style="max-width: clamp(0px, 100%, 62.5rem)">Capped by clamp()</div>
+      <div id="min-sized" style="width: min(1000px, 100%)">Sized by min()</div>
+      <div id="percent-only" style="max-width: min(90%, 100%)">Percentages alone</div>
+    </main>
+  `);
+  expect((await page.evaluate(measureWidths, {})).caps).toEqual([
+    { parentWidth: 1872, selector: '[id="min-capped"]', width: 1000 },
+    { parentWidth: 1872, selector: '[id="clamp-capped"]', width: 1000 },
+    { parentWidth: 1872, selector: '[id="min-sized"]', width: 1000 },
+  ]);
+});
+
 test("the width rule compares each open overlay and the sign-in card to its own 1440 px width @pr", async ({
   page,
 }) => {
