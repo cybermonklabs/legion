@@ -14,7 +14,12 @@ import {
 import { Link, useNavigate } from "react-router-dom";
 
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
-import { artifactBlocksQuery, issueCoverageQuery, issueResultsQuery } from "../../../api/queries";
+import {
+  artifactBlocksQuery,
+  issueAsksQuery,
+  issueCoverageQuery,
+  issueResultsQuery,
+} from "../../../api/queries";
 import type { Actor, DisplayTree, IssueDetails } from "../../../api/types";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import {
@@ -22,15 +27,17 @@ import {
   pageFocusedRow,
   pageHairBg,
   pageHairBorder,
-  pageInkText,
   pageKindBullet,
-  pageLineBorder,
-  pageMutedText,
   pagePaperBg,
-  pageQuietText,
   pageStateText,
   pageWordsText,
 } from "../../../theme/classes";
+import {
+  pageInkText,
+  pageLineBorder,
+  pageMutedText,
+  pageQuietText,
+} from "../../../theme/shell-classes";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { useAgentText } from "../../refs/AgentName";
 import { blockFragment } from "../../refs/block-reference";
@@ -90,7 +97,6 @@ import {
   TAB_STOP_ROW,
 } from "../tree-focus";
 import { nodesInOrder, rowKeyOf } from "../tree-keys";
-import { issueAsksQuery } from "../useIssueTree";
 import { type LineRead, useLineRefusals } from "../useLineRefusals";
 import { nodeEditable, type OnEditing, useNodeEditing } from "../useNodeEditing";
 import { moveToRow, useTreeKeymap } from "../useTreeKeymap";

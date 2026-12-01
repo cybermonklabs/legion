@@ -1837,8 +1837,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A server-side write (an agent's edit, a settlement, an import) is bound by this build's manifest alone, so one can still add such an element during a roll; a build of this manifest at an earlier version then answers `409 DOC_NEWER_CONTENT` for that document (the release before the manifest: Generations and holds, below).
   Every write path refuses an element this build reads but may not create yet (`pmdoc`, `refuseUncreatable`), unless the document already holds it, and the editor offers only the elements it may create.
   This build reads and creates `check`'s `subject` and `program`, which manifest version 6 reads and version 7 creates.
-  This build reads and creates `plan_task`'s `parent` (read from version 7, created from 8) and `owner` (read from 8, created from 9).
-  It reads `plan_task`'s `merges` from version 11 and creates it from version 12, so it refuses a write that adds `merges` to a document that does not already hold it.
+  This build reads and creates `plan_task`'s `parent` (read from version 7, created from 8), `owner` (read from 8, created from 9) and `merges` (read from 11, created from 12).
+  It reads `decision`, `reading` and `ask`'s `shaped` from manifest version 12 and creates them from version 13, so it refuses a write that adds any of those three to a document not already holding that element.
   An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
   A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (Document errors, below).
   No route repairs, replaces or rebuilds such a document, since each of those would delete the element;
@@ -1962,7 +1962,7 @@ The two-build test checks this rule (`cmd/dispatch/twobuild_*_test.go`, `go test
 ./cmd/dispatch`, CI job `dispatch-two-builds`).
 `packages/envoy/scripts/build-dispatch-build.sh` builds the previous release from its commit, and the test runs it beside this tree on one Postgres, cloned at this tree's schema, and one NATS.
 It drives each build's `dispatch` command against the other build's server, reads and edits each build's stored documents and opens their document socket on the other build, passes messages both ways while it checks that the stream and consumer settings stay as they are, races a write of each build on one issue, the previous build's committing first, boots the previous build, with its web app, while a write of this tree is between its owner lock and its write, and boots it with no web app while a write of this tree holds the gate longer than the registration's bound, which refuses that registration and keeps every heartbeat of this tree inside the live window.
-On the previous build it makes a document again where this build removed one, and removes a document this build made, once it has read whether that build writes document nodes (`twobuild_nodes_test.go`): beside a build that writes none, it holds the census to naming the removed document's node `orphaned`, the backfill to leaving it, and this build's block-index tick to curing every row the previous build left once that build stops; beside one that writes them, as this tree built as the previous build does (CI job `dispatch-two-builds-same`), it holds each node to that build's own statement and the census to naming none.
+On the previous build it makes a document again where this build removed one, and removes a document this build made, once it has read whether that build writes document nodes (`twobuild_nodes_test.go`): beside a build that writes none, it holds the census to naming the removed document's node `orphaned`, the backfill to leaving it, and this build's own passes (the block-index tick's object pass and the decisions step's phase 1) to curing every row the previous build left once that build stops; beside one that writes them, as this tree built as the previous build does (CI job `dispatch-two-builds-same`), it holds each node to that build's own statement and the census to naming none.
 It also runs the page admission across the earlier build's departure.
 Beside the previous release, a page of this tree is admitted by that release's numbers, and it stays writable throughout when they are this tree's own.
 The first rollout of the fleet's numbers needs a release before the fleet columns, so `build-dispatch-build.sh` builds the first-rollout build as well, with `--commit edb69e0d7588ec037847182e74a04a343a0664c9` (the release tagged `legion-envoy-v30.20.2`), and the test runs it and holds a page of this tree read-only while that build's process is live and writable once that process has left.
@@ -2999,6 +2999,12 @@ The release before it never reads or writes these tables, so it serves beside `0
 — its own pages are served from its own image, as before
 — and rolling Dispatch back past `0136` is an image rollback alone, with no schema to restore:
 the tables are left for the next release that carries them, whose boot prunes what no build still needs.
+
+Migration `20261130115613_dashboard_builds_last_live` adds `dashboard_builds.last_live_at`, when a server process of the build last left the registry, and a statement trigger on `server_processes` that stamps it for every build a delete takes a row of: a deregistration, or the prune of a process gone without one (`processes.PruneAge`, which stamps it ten minutes or more after the process left, never earlier).
+The live socket's retirement reads it to count its hour from when the fleet last served another build (`GET /ws/live`, below).
+The column is a plain nullable add, a catalog change that rewrites no row, and `create trigger` takes `SHARE ROW EXCLUSIVE` on `server_processes`, a few rows, for the migration's short transaction, so a heartbeat waits behind it;
+it refuses and rewrites no row, and its census answers `0`.
+The release before it names its columns in every statement on `dashboard_builds` and never reads the new one, and the trigger stamps that release's builds too as their processes leave, so the two roll side by side; rolling back past it is an image rollback alone.
 
 Migration `0137_request_keys` creates `request_keys`, the one record of every keyed write (Keyed writes, below), and its two indexes:
 `request_keys_created_at`, for the sweep that deletes a key past its 24 hours, and the partial `request_keys_owed_sends` (`created_at`, over rows with no answer yet whose recovery point names a message), for the delivery sweep's read of a keyed send whose process died before its first attempt.
@@ -4573,7 +4579,7 @@ Where a write states facts beyond its node, each such fact is a term of its own,
 
 - `blocks-child`, the child that moves issues, their documents, a block's text and rank, results and components: the text and rank values of each block whose text a version wrote; an issue's `child_of` and `needs`; an artifact's `part_of` its issue and a document version's node; a result's node with its values and tuples, its screenshots and its retraction; a component's node with its `part_of`, `depends_on` and `affects`; and a criterion's `authored_by`.
 
-- `asks-child`, the child that moves decisions, readings, asks and their answers: an ask's `answer_state`, question, options, `authored_by`, `anchored_to` and `owned_by` that `ask.opened` states, and what its other `ask.*` events state, an edit, an answer, a resolution and a follower; a Keep; and an agent's decision and its reading.
+- `asks-child`, the child that moves decisions, readings, asks and their answers: an ask's `answer_state`, question, options, `authored_by`, `anchored_to` and `owned_by` that `ask.opened` states, and what its other `ask.*` events state, an edit, an answer, a resolution and a follower; a Keep; an ask block copy's `copied_from` (`ask_copy`), and an ask node's `invalid` reason and its retraction (`ask_invalid`, over `block.invalid`); and an agent's decision and its reading.
 
 - `lenses-child`, the child that moves interactions, lenses, lens kinds, constraints and risks: an interaction and its frames, a lens and its finding blocks, a lens kind, a constraint and a risk.
 
@@ -4714,6 +4720,10 @@ It requires `btree_gin` to be applied first, as `20261127114415` does.
 Migration `20261129030553` requires `20261128205540` to be applied first.
 It adds `plan_task`'s `merges` attribute node, read from version 11 and created from version 12, and moves every block type to version 11.
 This makes `owner` creatable without changing its node.
+Migration `20261129151022` requires `20261129030553` to be applied first.
+It also sorts above `20261129073743_pull_request_window_facts`, whose `create sequence` is off the census's keep-on list ([Pre-deploy census](#pre-deploy-census)) and takes the census's size exemptions from every later pending migration, so it needs a store where `20261129073743` is applied already: its release follows `legion-envoy-v35.69.0`, and `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` takes its census with the migrations through `20261129073743` applied first.
+It makes `decision` and `reading` block types and adds their attribute nodes and `ask`'s `shaped`, each read from version 12 and created from version 13, marks `ask`'s `invalid` `markdown: false`, and moves every block type to version 12 in the same bounded shape.
+The attribute nodes of `plan_task`'s `parent`, `owner` and `merges` stay as `20261127114415`, `20261128205540` and `20261129030553` wrote them, so this makes `merges` creatable without changing its node.
 
 ### The view over the store
 
@@ -5244,12 +5254,12 @@ Each item below names a status and code, then its meaning.
 
   A repeat under a key whose first request finished, with the same method, route, path values, query, media type and body:
   the stored status, every header the first answer set and its body, and nothing runs again.
-  What a repeat answers on each route, and when a kept answer is not replayed, is `IDEMPOTENCY_KEY_HEADER`'s description in `packages/contracts/src/dispatch-api-limits.ts`.
+  What a repeat answers on each route, and when a kept answer is not replayed, is `IDEMPOTENCY_KEY_HEADER`'s description in `packages/contracts/src/dispatch-api-constants.ts`.
 
 - The first status with `ANSWER_NOT_KEPT`
 
   A repeat whose first answer Dispatch gives no copy of: one larger than the 1 MiB a key keeps, or one that holds a comment or a message that was deleted or a document version name a delete replaced.
-  What a caller does with it - what a request that wrote made is read back, and a call that wrote nothing may be sent again under a new key - is `IDEMPOTENCY_ANSWER_NOT_KEPT`'s description in `packages/contracts/src/dispatch-api-limits.ts`.
+  What a caller does with it - what a request that wrote made is read back, and a call that wrote nothing may be sent again under a new key - is `IDEMPOTENCY_ANSWER_NOT_KEPT`'s description in `packages/contracts/src/dispatch-api-constants.ts`.
 
 - `409 KEY_IN_FLIGHT`, `Retry-After: 1`
 
@@ -5449,14 +5459,22 @@ Each item below names a field of the line, then what it holds.
   `keyword` when a canceled meaning statement caused a bounded keyword read.
   `search_shape` keeps the original meaning statement's shape, even when the fallback returns hits.
 
+- `web_build`
+
+  Only on a dashboard page's line: the build the page names, its entry chunk (`/assets/index-*.js`) or, under Vite's dev server, its build id.
+  A request carries it in `Dispatch-Web-Build` (`contracts.DispatchWebBuildHeader`), on every read, write, upload and builds check the page makes; the live socket's upgrade carries it as the query parameter `web_build` (`contracts.LiveSocketWebBuildParam`), since a browser sets no header on a websocket, and the header wins where a request carries both.
+  The line reads that parameter on the live socket's line alone, and parses no other route's query for it.
+  It grants nothing: authentication and permission never read it.
+  A line with none is an agent's, a CLI's, or a page loaded from a build before pages named theirs.
+
 - `aborted`
 
   Only when the handler panicked (an artifact download whose store fails mid-stream aborts this way): `true`.
   The line is still written, and the panic still reaches the server.
 
 The four fields after `bytes` are on every line, `0` when the request spent nothing there, and they come right after it: a production look (`packages/dispatch/e2e/acceptance/priorities-production.sh`) reads `status`, `elapsed_ms` and `bytes` as fields next to each other, so no field goes between them.
-The line never carries a token, a cookie, a query string, a request body or a response body; a search's line carries `search_key` in place of its query.
-The text in it a caller wrote, `method`, `path`, a session's `caller`, `host`, `address` and `user_agent`, is each cut to 256 bytes.
+The line never carries a token, a cookie, a query string, a request body or a response body; a search's line carries `search_key` in place of its query, and a live socket's line carries `web_build` from the one query parameter that names it.
+The text in it a caller wrote, `method`, `path`, a session's `caller`, `host`, `address`, `user_agent` and `web_build`, is each cut to 256 bytes.
 
 A websocket resolves its caller again on every heartbeat, and that resolution does not change the line: it names the caller the connection was admitted as.
 
@@ -5490,7 +5508,7 @@ It also refuses `asOfCaller` on each row but `GET /api/v1/whoami` and `GET /api/
 - *Answers* (`asOfAnswers`): the route answers `as_of` and the cut of a read-only token.
   These are the routes that the list "The members an answer can leave out at a cut" names, below.
   Each declares `as_of` on its query struct (`internal/dispatch/api/routes_shapes.go`), but `GET /api/v1/search`.
-  A client sends a search at a cut to `GET /api/v1/search/results`, as it sends there each member that `GET /api/v1/search` does not declare (`everyBuildReadsSearch`, `packages/contracts/src/dispatch-api-search.ts`).
+  A client sends a search at a cut to `GET /api/v1/search/results`, as it sends there each member that `GET /api/v1/search` does not declare (`everyBuildReadsSearch`, `packages/contracts/src/dispatch-api-constants.ts`).
   `TestEveryAnswersRouteDeclaresAsOfInTheOpenAPIDocument` holds the committed OpenAPI document to these declarations.
 
 - *No history* (`asOfNoHistory`): each other GET row but whoami and `GET /api/v2/me`, every `/api/v2` row among them: `/api/v2` stands at main's freeze (R2 of dispatch://INFRA-4071/spec).
@@ -5523,6 +5541,8 @@ The separate pools `Rooms`, `RoomAppends`, `Compaction` and `Horizon` check no c
 A read at a cut reads a table outside the shadows only where that table is a base table that a shadow reads, or where `asof.MachineryTables` or `asof.CutReadTables` lists it with its reason: `TestAPastTimeStatementReadsNoShadowedTableDirectly` fails on any other table.
 A source that is not SQL (the live document room, the route roster, the Envoy listener, GitHub, the embedder) is read at a cut only through a branch of the route that reads it.
 Which nodes the reader may see is read as it stands now (`refs.VisibleKind` and `refs.VisibleEnd` over `graph_nodes`, which keeps no history), so an answer at a cut gives no node that the reader may not see today.
+An ask's answer state at a cut is the one its newest state event at the cut carries: the asks shadow names no ask node (`asksShadow`, `internal/dispatch/asof/shadows_asks.go`), so no read at a cut reads a tuple, and the shadow gives an ask whose row names its node its answer only while it is answered and its resolution only while it is resolved, as a read of the present gives that node's.
+At a cut the text route serves the newest version's markdown in the form the request reads (with or without `Dispatch-Asks: 1`), with its `asks` read the same way.
 At a cut, `GET /api/v1/issues/{key}/results` also reads nothing from GitHub, and writes no pull request head, no branch commit and no event.
 
 **The headers of an answer at a cut.**
@@ -6140,6 +6160,15 @@ Each item below names a path with its method and identity, then its purpose.
   A socket rotates with 4001 at a random age from 30 to 60 minutes, and under `DISPATCH_IDENTITY=iap` also once the IAP assertion its upgrade carried expires (reason `credential expired`, Identity, above);
   it closes with 1012 on restart, 1008 when its caller stops resolving, and 1013 when the hub queue fills.
 
+  - The page names its build in the query parameter `web_build`, the entry chunk its `index.html` loaded (`contracts.DashboardEntryChunkPattern`).
+    Its build is retired when the value is an entry chunk of at most 256 bytes, the live server processes serve exactly one dashboard build, that build's entry chunk is another, that build first started (`dashboard_builds.first_started_at`) more than an hour ago, and no other build has been served within the hour (`retiredBuild`, `api/dashboard_builds.go`).
+    A build was served at its last start (`last_started_at`, which a process's boot writes before it serves), when a process of it last left the registry (`last_live_at`, which every delete from `server_processes` stamps: a deregistration, or the prune of a process that died, which comes ten minutes or more after its last heartbeat), and at the last heartbeat of a row of it still in the registry but no longer live.
+    So the hour counts from when the fleet last served two builds: a rollout that kept two builds live for longer, a rollback to a build that first served days ago, and a rollout stopped halfway and undone, whose pages loaded the build it took back, each give the pages of the other build their hour from the moment its last process left.
+    The socket of a retired build is accepted and closed at once with 4002 (`contracts.LiveSocketBuildRetiredClose`, reason `build retired`), and the line `dispatch: live socket closed: its page's build is retired` names the live build's entry (`live_entry`); the upgrade's own request line names the page's (`web_build`).
+    It is accepted first so the page reads the code: a refused upgrade reaches a page only as 1006.
+    Every other socket is served as before: one naming the live build, a value that is no entry chunk or is longer than 256 bytes, no value (an agent's, a CLI's, a page from before pages named their build), and any socket while two builds are live, within the hour after the live build first started or after another build was last served, or when that read fails.
+    On 4002 the page stops reconnecting, every live view it holds fails with `BUILD_RETIRED` and draws its failed line, a view it opens after fails at once, and it offers Reload (`/api/v1/dashboard/builds`, below).
+
   - A page that receives an event whose type or payload it cannot read refreshes only what the ids in its JSON name (`unknownEventTargets` in `web/src/api/event-refresh.ts`): every read whose key names its issue or document, the backlink panels whose node is in either, the asks, ask threads, comments and documents whose cached answer belongs to that issue, and the question maps of the issue's documents, where a read the page holds lists that document.
     When the event names a document, they are instead the asks, ask threads, comments, documents and question maps in that document, whether or not a cached read lists it.
     An event naming only a project refreshes the reads keyed by that project alone and the project's own reads (`["project", key, …]`), not its issue lists or document summaries; one naming none refreshes nothing.
@@ -6425,6 +6454,9 @@ Each item below names a path with its method and identity, then its purpose.
   An event whose type or payload the tab cannot read offers the same Reload notice immediately, without a build check.
   Dismissing the notice keeps later unknown events from opening it again in that page.
   The tab never reloads automatically for an unknown event and keeps unsent work.
+  A live socket closed with 4002, its build retired (`/ws/live`, above), offers the same notice even where the reader dismissed it before, since the page's live updates have stopped.
+  It reloads the page at once instead while the page is hidden, holds no write still out (the page would ask to confirm leaving), no open dialog and no text field or editable region with text in it, which no store keeps across a reload (the create-issue dialog's title and spec among them), and has one of the tab's three recovery reloads in five minutes left; a storage that refuses the record of that reload offers the notice instead.
+  A reload keeps kept writes and the composers' drafts, which the tab's storage holds across it.
   While a rolling update still serves both builds, a Reload can load the old build again, which offers Reload again at the next event it cannot read; nothing is lost.
 
 - `/api/v1/issues?project=&status=&parent=&priority=&advances=&own=&updated_since=&closed_since=&closed_before=&route_status=&moved=&limit=&offset=` (GET; cookie, trusted header, or bearer)
@@ -6527,12 +6559,12 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/going/catalogue` (GET; cookie, trusted header, or bearer)
 
-  The catalogue of operations an agent may propose on Dispatch's graph: every tool spec that writes but two, of the specs agents already operate Dispatch with (`packages/contracts/src/dispatch-tools.ts`); the route's own description names no count, and the answer's rows (and `total` on `/api/v2`) are the count.
-  The two it leaves out are `dispatch_review` and `dispatch_project_update`, on purpose: a review records an approval or a changes request in a person's name, `dispatch_project_update` turns a check of a project on or off (its proven-sessions setting), and the loop that proposes operations on the graph must never propose either.
+  The catalogue of operations an agent may propose on Dispatch's graph: every tool spec that writes but the ones `goingToolsLeftOut` (`internal/dispatch/api/going_catalogue.go`) names, of the specs agents already operate Dispatch with (`packages/contracts/src/dispatch-tools.ts`); the route's own description names no count, and the answer's rows (and `total` on `/api/v2`) are the count, and it names each tool it leaves out with its reason, read from that list.
+  The loop that proposes operations on the graph must never propose any of those tools, so the catalogue leaves them out on purpose.
   Each action carries `action` (the tool's own name, such as `dispatch_issue`), its `description` (the tool spec's own, whole and unchanged, which is what a model chooses on), the `routes` it writes, each a `method` and a `pattern` of this table, the `relations` its verbs write (each a structural edge kind or a `block[]` attribute of a typed block), its `request` (the tool's own argument schema) and an `example` call that schema accepts.
   The catalogue is under the count where a model's choice falls apart, so it is read whole: it takes no query and serves no page.
   A tool naming a row this table does not hold, a row the table does not class as a write, a placeholder no argument of the tool fills, or a relation in neither edge family makes the server refuse to mount the table.
-  A write no catalogue action performs is named by the catalogue's own test instead: most are work still to do rather than an error, and the review route and the two routes of the proven-sessions setting are kept out on purpose.
+  A write no catalogue action performs is named by the catalogue's own test instead: most are work still to do rather than an error, and the writes of the tools `goingToolsLeftOut` names, with the document header's review route, are kept out on purpose.
 
 - `/api/v1/projects/{key}/related?title=&text=&exclude_issue=&exclude_issues=&keywords_only=` (GET, POST; cookie, trusted header, or bearer)
 

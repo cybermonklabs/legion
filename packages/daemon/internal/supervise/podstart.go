@@ -738,6 +738,13 @@ func podEndFor(state ClaimState, live podHoldEnd) podHoldEnd {
 // up its hold, which leaves the gate as a failed launch at the end of this decision (endPodStartWait),
 // and the pause's gate holds it in place of that wait and stops the claim for the pause in its next
 // decision, a launch owed (pauseGate, pauseStopDue).
+//
+// A grant whose start's work the issue left during the wait starts nothing either, by the rule
+// every wait's end keeps (startLeftWhileWaiting): the claim is suspended for the daemon, and the
+// hold, which the wake gave up but the machine still records, leaves the gate at the end of this
+// decision as a suspension's (endPodStartWait), so the pod goes to the next start that waits. The
+// exception is that rule's own: a claim that holds a task of work its issue still holds, queued
+// during the wait, goes on with the granted launch, for that task.
 func podStartDue(m *Machine, ctx context.Context, _ Event) error {
 	waiting := m.wake
 	if waiting == nil || waiting.podStartWait == nil {
@@ -751,7 +758,11 @@ func podStartDue(m *Machine, ctx context.Context, _ Event) error {
 		waiting.podStartWait = nil
 		return m.pauseGate(ctx, waiting, pause)
 	}
-	m.wake, m.podStartWait = nil, nil
+	m.wake = nil
+	if left, err := m.startLeftWhileWaiting(ctx, waiting.kind, waiting.again); left {
+		return err
+	}
+	m.podStartWait = nil
 	return waiting.run(ctx)
 }
 

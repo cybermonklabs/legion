@@ -487,7 +487,8 @@ out_of_workflow() {
   daemon_state | jq -e --arg k "$1" '.issues[$k].phase == "done" and .issues[$k].slot == null and .issues[$k].architect.state == "suspended"' >/dev/null
 }
 active() { daemon_state | jq -e --arg k "$1" '.admission.active | index($k) != null' >/dev/null; }
-to_backlog() { "$work/legion" issue status "$1" backlog --operator-token-file "$work/operator-token" --config "$work/legion.yaml" >/dev/null; }
+# to_backlog ISSUE moves the tree ISSUE roots to backlog from the operator shell (operator_status, lib/workflow.sh).
+to_backlog() { operator_status "$1" backlog; }
 # moved_to_backlog_by ISSUE prints `<kind>:<id>` of the newest status write to backlog on ISSUE.
 moved_to_backlog_by() {
   dispatch_events "$1" | jq -er '[.[] | select(.type == "issue.updated" and .payload.status == "backlog")] | last | "\(.actor.kind):\(.actor.id)"'

@@ -775,8 +775,8 @@ envoy's Go build, vet, format, generated-code and migration checks (envoy-go-bui
 format, generated-contract and pmdoc checks, the vet of the module as darwin compiles it,
 the edited-migrations check, and the build and pack of the envoy commands,
 with the tests of internal/dispatch/architecture/notes, internal/runnerlog,
-internal/dispatch/specgraph, cmd/architecture-check and cmd/spec-check, whose one
-run this is (envoy-go's unit step leaves them out), the architecture-note check over
+internal/dispatch/specgraph, cmd/architecture-check, cmd/spec-check and cmd/ci-report,
+whose one run this is (envoy-go's unit step leaves them out), the architecture-note check over
 this repository's own notes through the composite action
 .github/actions/architecture-check, and the spec-file check over its .dispatch/spec
 through the composite action .github/actions/spec-check. gofmt -l . walks every .go
@@ -826,13 +826,20 @@ credential_argument_test.go's credentialTextFiles lists every file git tracks or
 track, but docs/plans and docs/superpowers, which are dated history, and its
 TestNoTextGivesACredentialAsACommandArgument reads each of them.
 
-## text_checks: The seven copies of shipped texts that readExtract reads
+## text_checks: The ten copies of shipped texts that readExtract reads
 
-The seven copies of shipped texts that readExtract (waiting_line_texts_test.go)
-reads to hold them to the texts themselves: the waiting line's four, the two way
-backs' (`packages/daemon/internal/textcheck/way_back_doc_test.go#assertTheExtractIsTheGuidesBlock`) and the troubleshooting page's refusal table's
-(`packages/daemon/internal/textcheck/troubleshooting_refusals_doc_test.go#TestTheTroubleshootingRefusalsExtractIsTheGuidesRefusalTable`), each committed beside the package whose
-own check reads it. They are .txt files, which the module's `'packages/daemon/**/*.go'` in the `text_checks` filter does
+The ten copies of shipped texts that readExtract (waiting_line_texts_test.go)
+reads to hold them to the texts themselves: the waiting line's four; the two upgrade
+way backs' (`packages/daemon/internal/textcheck/way_back_doc_test.go#TestTheWayBackExtractIsTheGuidesWayBackBlock` and
+`packages/daemon/internal/textcheck/way_back_doc_test.go#TestTheArchitectEntryWayBackExtractIsTheGuidesWayBackBlock`, through
+`packages/daemon/internal/textcheck/way_back_doc_test.go#assertTheExtractIsTheGuidesBlock`); the two way backs of the store,
+the plan-needs way back's (`packages/daemon/internal/textcheck/plan_needs_way_back_doc_test.go#TestThePlanNeedsWayBackExtractIsTheGuidesWayBackBlock`,
+through the same assertTheExtractIsTheGuidesBlock) and the step-variant way back's
+(`packages/daemon/internal/textcheck/step_variant_way_back_doc_test.go#TestTheStepVariantWayBackExtractIsTheGuidesBlock`, through
+`packages/daemon/internal/textcheck/waiting_line_texts_test.go#quotedBody`); the troubleshooting page's refusal table's
+(`packages/daemon/internal/textcheck/troubleshooting_refusals_doc_test.go#TestTheTroubleshootingRefusalsExtractIsTheGuidesRefusalTable`); and the one of docs/kubernetes.md's regions
+(`packages/daemon/internal/textcheck/kubernetes_doc_extracts_test.go#TestTheKubernetesDocExtractsAreTheGuidesOwnLines`), each committed beside
+the package whose own check reads it. They are .txt files, which the module's `'packages/daemon/**/*.go'` in the `text_checks` filter does
 not match.
 
 ## dispatch_memory: `go test -tags memory ./cmd/dispatch`. memory_profile_test.go
@@ -3039,6 +3046,14 @@ for a job with no artifact covers the lost record. The one thing the
 pool changes for a harness is PYTHONUNBUFFERED=1, so that a Python program's lines reach the log
 when it prints them rather than when it ends and carry their own times.
 
+envoy-go-checks also keeps the runner's load beside that record. Its step "Sample the runner's load
+while the harnesses run" starts .github/scripts/runner-load.sh before the first harness is queued,
+and the step "Stop sampling the runner's load" stops it before the upload: one line a second of
+/proc/stat's processor ticks, forks and run queue and the kernel's pressure stall totals, which the
+same artifact carries as `runner-load.tsv`. So an entry whose CPU is far below its wall is read
+against what the runner did over its interval, never guessed at. The sampler decides nothing
+either: its stop step has `continue-on-error: true`.
+
 ## Why the daemon's Go suite is a job of its own
 
 The Go daemon's own suite: the plain step, the race step and the Stage 1 proof, with the
@@ -3141,7 +3156,8 @@ holds).
 ## The browser suite jobs: their lanes, their inputs, and why the matrix is in the called file
 
 Every browser row of the Dispatch suite, which .github/workflows/dispatch-browser.yaml
-holds: the binaries job that builds the Go commands the lanes run, the shard legs, the three
+holds: the binaries job that builds the Go commands the lanes run, the dashboard job that
+builds the SPA they serve, the shard legs, the three
 `-alone` projects a machine each, the two-process job, the fake-embedder job that runs on the
 pull-request and full lanes, the containerised visual review, and the merge job that joins the
 shard and alone reports into one and posts its caller's ci-ok report. Three jobs of this file
@@ -3222,8 +3238,8 @@ What it runs, and why it gates nothing.
 
 The reference rows' preview: every Chromium row of the eleven spec files
 the reference framework's Verification document names and the nine of the reading list's
-walk, through the `references` lane of dispatch-browser.yaml - its binaries job, its shard
-legs and its merge job, and none of its
+walk, through the `references` lane of dispatch-browser.yaml - its binaries job, its dashboard
+job, its shard legs and its merge job, and none of its
 alone, two-process, embedder or visual jobs. The pull-request lane, the dispatch-browser-pr job,
 runs only the few of those rows that carry `@pr`, so without this job a change to the
 reference framework got the rest from a run by hand.
@@ -3298,10 +3314,11 @@ envoy's Go build, vet, format, generated-code and migration checks: the Go forma
 two generated-code checks, the vet of the module as darwin compiles it, the check that no
 migration a database may have run is edited, and the build and pack of the envoy commands. It
 also runs the tests of internal/dispatch/architecture/notes, internal/runnerlog,
-internal/dispatch/specgraph, cmd/architecture-check and cmd/spec-check, whose one run this is
-(envoy-go's unit step leaves them out), the architecture-note check over this repository's own
-.dispatch/architecture through the composite action .github/actions/architecture-check, and the
-spec-file check over its .dispatch/spec through the composite action .github/actions/spec-check,
+internal/dispatch/specgraph, cmd/architecture-check, cmd/spec-check and cmd/ci-report, whose
+one run this is (envoy-go's unit step leaves them out), the architecture-note check over this
+repository's own .dispatch/architecture through the composite action
+.github/actions/architecture-check, and the spec-file check over its .dispatch/spec through the
+composite action .github/actions/spec-check,
 both of which other repositories can call. These come back on every push; the slow half, the
 envoy-go job (the module's unit tests, the container-backed NATS matrix and the integration
 suite), and the script tests, envoy-go-checks, are slow suites
@@ -3885,7 +3902,8 @@ run compiles it. One step after another, only the first suite that built each pa
 Queued in the pool, the four Dispatch suites of 2026-11-27 started within 16 s of each other and
 each compiled ./cmd/dispatch again (66.8, 31.2, 16.3 and 16.6 s of CPU, job 140590752284), and a
 compile beside the suites shares the processors with rows that read real clocks. So the job
-compiles each command once, before the pool starts any suite.
+compiles each command once, before the pool starts any suite, ./cmd/ci-report and ./cmd/spec-check
+among them, which the fixture CI job's suite builds beside the CI-result stack's four.
 
 The suites are queued longest first by each suite's wall in the pool after that build, so that
 the shorter ones fill the other cores around the longest. For ten of them that wall is the
@@ -3897,7 +3915,10 @@ The three that joined the job after that probe are placed by their walls in job 
 the CI-result suite 56.3 s, queued after claude-envoy's stall, and the role topics 16.4 s and the
 refused result 17.0 s, queued after the comment mention. The result-role suite joined the job
 after that job and has no wall measured in the pool yet; it is queued last, after the
-moved-approval advice, the suite whose rows it is built like.
+moved-approval advice, the suite whose rows it is built like. The fixture CI job's suite
+(ci-report.live.test.ts and ci-report-long-output.live.test.ts in one bun test) took 30 s as a
+step after the CI-result suite in run 46101801634, and is queued after the broker credential
+tests.
 
 ## What the refill live proof shows
 

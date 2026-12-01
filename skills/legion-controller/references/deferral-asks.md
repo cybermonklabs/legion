@@ -2,7 +2,7 @@
 
 Read this when the weekly plan says to defer a labelled root, and when a person answers a deferral ask.
 
-A labelled root the daemon queued or runs, which the weekly plan says to defer, goes to `backlog` or `icebox` at your next pass only when the plan's line names a person's request: `set_status` to `backlog` (`icebox` for longer), citing that request in a comment. A plan row with no such request moves nothing. Ask instead:
+A labelled root the daemon queued or runs, which the weekly plan says to defer, goes to `backlog` or `icebox` at your next pass only when the plan's line names a person's request: `set_status` to `backlog` (`icebox` for longer) at its `sequence` (`skill://legion-controller/references/session.md#sequence`), citing that request in a comment. A plan row with no such request moves nothing. Ask instead:
 
 1. Find your earlier ask: read the root's comments into `notes` with the `dispatch api` of step 1 of `skill://legion-controller/references/backlog-asks.md`, then list your deferral asks:
 

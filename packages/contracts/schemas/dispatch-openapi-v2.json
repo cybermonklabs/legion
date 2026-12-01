@@ -247,6 +247,54 @@
         "x-test-hook": true
       }
     },
+    "/api/v2/_test/artifacts/{id}/ask-attributes": {
+      "get": {
+        "description": "Test hook: read the attributes each ask block of a document holds in this process's live tree. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "operationId": "getApiV2TestArtifactsByIdAskAttributes",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveAskAttributes"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true
+      }
+    },
     "/api/v2/_test/artifacts/{id}/hold-persistence": {
       "post": {
         "description": "Test hook: hold this process's appends of a document's browser updates for a duration.",
@@ -1618,7 +1666,7 @@
     },
     "/api/v2/artifacts/{id}": {
       "get": {
-        "description": "Read one artifact, of any owner and any kind. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. include=text adds to each document its canonical markdown, its whole-document token, its version, the newest version whose stored markdown is that markdown, and unsettled, false there; unsettled is true when the markdown answered equals no stored version's markdown: the document holds edits no version holds yet, or its newest version was rendered by an older build; version is then the newest version, not the version of this text (unsettled is null on a row read without include=text); include=blocks adds its blocks; include=text,blocks reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown they index. A file or an image carries neither. 404 ARTIFACT_NOT_FOUND.",
+        "description": "Read one artifact, of any owner and any kind. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. include=text adds to each document its canonical markdown, its whole-document token, its version, the newest version whose stored markdown is that markdown, and unsettled, false there; unsettled is true when the markdown answered equals no stored version's markdown: the document holds edits no version holds yet, or its newest version was rendered by an older build; version is then the newest version, not the version of this text (unsettled is null on a row read without include=text); and asks, one entry per ask block in document order, its state and answer read from its ask. A reader that sends Dispatch-Asks: 1 is served markdown with none of an ask block's eight server-owned attributes, which it can upload back unchanged; a request without that header is served the form kept for one release, with selected, answer and invalid taken off every ask block and state, answered_by, answered_at, copied_from and copied_from_document as the document holds them; both forms answer the same token. include=blocks adds its blocks; include=text,blocks reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown they index. A file or an image carries neither. 404 ARTIFACT_NOT_FOUND.",
         "operationId": "getApiV2ArtifactsById",
         "parameters": [
           {
@@ -8745,7 +8793,7 @@
     },
     "/api/v2/going-actions": {
       "get": {
-        "description": "The catalogue of operations an agent may propose on Dispatch's graph, at their /api/v2 routes: every tool spec agents operate Dispatch with that writes but dispatch_review and dispatch_project_update, each carried whole - its own name (action), its own description, the arguments it takes (request), each with the bounds its spec states, min and max (a text's length in UTF-16 units, a list's count of items or a number's value, both left out where it states none), with an example call, the /api/v2 rows it writes in the order a call is matched against them (routes), and the graph relations its verbs write. A route's body is the fixed part of the body a call of it sends beside the action's arguments, such as {\"state\": \"resolved\"} on PUT /api/v2/asks/{id}/state; an argument that picks between two routes of one action is sent to neither. A review records an approval or a changes request in a person's name, dispatch_project_update turns a check of a project on or off, and the loop that proposes operations must never propose either. The actions are on one page unless the request names a limit (any of 1 or more) or an offset; {items, total, limit, offset}.",
+        "description": "The catalogue of operations an agent may propose on Dispatch's graph, at their /api/v2 routes: every tool spec agents operate Dispatch with that writes but dispatch_review, dispatch_project_update and dispatch_spec_source, each carried whole - its own name (action), its own description, the arguments it takes (request), each with the bounds its spec states, min and max (a text's length in UTF-16 units, a list's count of items or a number's value, both left out where it states none), with an example call, the /api/v2 rows it writes in the order a call is matched against them (routes), and the graph relations its verbs write. A route's body is the fixed part of the body a call of it sends beside the action's arguments, such as {\"state\": \"resolved\"} on PUT /api/v2/asks/{id}/state; an argument that picks between two routes of one action is sent to neither. It leaves them out on purpose: a review records an approval or a changes request in a person's name, dispatch_project_update turns a check of a project on or off (its proven-sessions setting), dispatch_spec_source names which repositories' approved spec a project holds (its spec sources), and the loop that proposes operations must never propose any of them. The actions are on one page unless the request names a limit (any of 1 or more) or an offset; {items, total, limit, offset}.",
         "operationId": "getApiV2GoingActions",
         "parameters": [
           {
@@ -9951,7 +9999,7 @@
     },
     "/api/v2/issues/{key}/artifacts": {
       "get": {
-        "description": "List an issue's documents, files and images, its spec among them, oldest first. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. slug=\u003cslug or file name\u003e keeps the artifacts at that slug and the documents of that exact file name, as dispatch://\u003cowner\u003e/artifact/\u003cslug\u003e names one: one row, or more where one document's file name is another's slug or documents share a file name. include=text adds to each document its canonical markdown, its whole-document token, its version, the newest version whose stored markdown is that markdown, and unsettled, false there; unsettled is true when the markdown answered equals no stored version's markdown: the document holds edits no version holds yet, or its newest version was rendered by an older build; version is then the newest version, not the version of this text (unsettled is null on a row read without include=text); include=blocks adds its blocks; include=text,blocks reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown they index. A file or an image carries neither. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=text or include=blocks, and offset; {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+        "description": "List an issue's documents, files and images, its spec among them, oldest first. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. slug=\u003cslug or file name\u003e keeps the artifacts at that slug and the documents of that exact file name, as dispatch://\u003cowner\u003e/artifact/\u003cslug\u003e names one: one row, or more where one document's file name is another's slug or documents share a file name. include=text adds to each document its canonical markdown, its whole-document token, its version, the newest version whose stored markdown is that markdown, and unsettled, false there; unsettled is true when the markdown answered equals no stored version's markdown: the document holds edits no version holds yet, or its newest version was rendered by an older build; version is then the newest version, not the version of this text (unsettled is null on a row read without include=text); and asks, one entry per ask block in document order, its state and answer read from its ask. A reader that sends Dispatch-Asks: 1 is served markdown with none of an ask block's eight server-owned attributes, which it can upload back unchanged; a request without that header is served the form kept for one release, with selected, answer and invalid taken off every ask block and state, answered_by, answered_at, copied_from and copied_from_document as the document holds them; both forms answer the same token. include=blocks adds its blocks; include=text,blocks reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown they index. A file or an image carries neither. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=text or include=blocks, and offset; {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
         "operationId": "getApiV2IssuesByKeyArtifacts",
         "parameters": [
           {
@@ -19198,7 +19246,7 @@
     },
     "/api/v2/projects/{key}/artifacts": {
       "get": {
-        "description": "List a project's documents, files and images, oldest first: its own and its issues' but the issues' specs. issue=none keeps the project's own, which no issue holds, and issue=\u003ckey\u003e one issue's. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. slug=\u003cslug or file name\u003e keeps the artifacts at that slug and the documents of that exact file name, of the owners the list holds: one row for an owner that holds one, or more where one document's file name is another's slug or documents share a file name. include=text adds to each document its canonical markdown, its whole-document token, its version, the newest version whose stored markdown is that markdown, and unsettled, false there; unsettled is true when the markdown answered equals no stored version's markdown: the document holds edits no version holds yet, or its newest version was rendered by an older build; version is then the newest version, not the version of this text (unsettled is null on a row read without include=text); include=blocks adds its blocks; include=text,blocks reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown they index. A file or an image carries neither. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=text or include=blocks, and offset; 404 PROJECT_NOT_FOUND for a project that does not exist.",
+        "description": "List a project's documents, files and images, oldest first: its own and its issues' but the issues' specs. issue=none keeps the project's own, which no issue holds, and issue=\u003ckey\u003e one issue's. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. slug=\u003cslug or file name\u003e keeps the artifacts at that slug and the documents of that exact file name, of the owners the list holds: one row for an owner that holds one, or more where one document's file name is another's slug or documents share a file name. include=text adds to each document its canonical markdown, its whole-document token, its version, the newest version whose stored markdown is that markdown, and unsettled, false there; unsettled is true when the markdown answered equals no stored version's markdown: the document holds edits no version holds yet, or its newest version was rendered by an older build; version is then the newest version, not the version of this text (unsettled is null on a row read without include=text); and asks, one entry per ask block in document order, its state and answer read from its ask. A reader that sends Dispatch-Asks: 1 is served markdown with none of an ask block's eight server-owned attributes, which it can upload back unchanged; a request without that header is served the form kept for one release, with selected, answer and invalid taken off every ask block and state, answered_by, answered_at, copied_from and copied_from_document as the document holds them; both forms answer the same token. include=blocks adds its blocks; include=text,blocks reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown they index. A file or an image carries neither. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=text or include=blocks, and offset; 404 PROJECT_NOT_FOUND for a project that does not exist.",
         "operationId": "getApiV2ProjectsByKeyArtifacts",
         "parameters": [
           {
@@ -24147,6 +24195,16 @@
       },
       "ArtifactReviewV2Input": {
         "properties": {
+          "actor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "reason": {
             "type": [
               "null",
@@ -24273,6 +24331,12 @@
         "properties": {
           "approval": {
             "$ref": "#/components/schemas/ArtifactApprovalWithTrees"
+          },
+          "asks": {
+            "items": {
+              "$ref": "#/components/schemas/TextAsk"
+            },
+            "type": "array"
           },
           "blocks": {
             "items": {
@@ -34946,6 +35010,25 @@
         ],
         "type": "object"
       },
+      "LiveAskAttributes": {
+        "additionalProperties": false,
+        "properties": {
+          "blocks": {
+            "additionalProperties": {
+              "additionalProperties": {},
+              "type": "object"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "blocks"
+        ],
+        "type": "object"
+      },
       "LiveWritePauseState": {
         "additionalProperties": false,
         "properties": {
@@ -42197,6 +42280,47 @@
         },
         "required": [
           "ok"
+        ],
+        "type": "object"
+      },
+      "TextAsk": {
+        "additionalProperties": false,
+        "properties": {
+          "answer": {
+            "type": "string"
+          },
+          "answered_at": {
+            "type": "string"
+          },
+          "answered_by": {
+            "type": "string"
+          },
+          "block_id": {
+            "type": "string"
+          },
+          "copied_from": {
+            "type": "string"
+          },
+          "copied_from_document": {
+            "type": "string"
+          },
+          "selected": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "state": {
+            "enum": [
+              "open",
+              "answered",
+              "resolved"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "block_id"
         ],
         "type": "object"
       },

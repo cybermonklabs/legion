@@ -1,0 +1,23 @@
+kind: Fixed
+body: |-
+    A workflow start no longer starts a process for work its issue has left. The outbox judged a
+    start on its own read of the issue, and a move of the issue that committed after that read
+    and before the claim was brought back left a process ready with nothing to do for as long as
+    its issue ran. A start now carries the phase and run its row was queued for, and the
+    supervisor judges them again under the claim's lock before the spawn, the resume by rule or
+    the retry changes anything, so a start the issue has left finishes its row without acting and
+    leaves the claim as it was. A launch that waited, whether at the wake pacing's turn, at the
+    pod's start gate, in a pause, before its next try after a failed one, in a retry after the
+    session store or the pod's update round refused it, or across a daemon restart or a rebuild
+    of its claim, is judged again where the wait ends: its claim is suspended for the daemon with
+    no process started, unless it holds a newer task its send would still deliver (one whose
+    phase, check look or retro still holds, or an operator's own), which the launch then goes on
+    for. A read of the issue that fails there is tried again at the probe interval, a restart's
+    relaunch included. A start that waited out the window after a refused claim write is judged
+    again at the window's end, and one its issue left leaves the claim as the start found it. An
+    operator's retry of a delayed launch runs it, judged by nothing. The claim keeps the start's
+    phase and run with its row (`claims.start_phase` and `claims.start_generation`, migration
+    20261130114611, whose header carries the way back a rollback runs first).
+time: 2026-11-30T09:34:57Z
+custom:
+    Issue: pr6451

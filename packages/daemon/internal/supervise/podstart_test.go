@@ -178,7 +178,9 @@ func TestTheFakeClockCountsAPostThatEndedItsGoroutineAsReturned(t *testing.T) {
 // reads it only then.
 func (h *harness) postsReturned() {
 	h.t.Helper()
-	testwait.Eventually(h.t, "every grant decision the pod gate posted to return", func() bool { return h.clock.waitingPosts() == 0 })
+	testwait.WithinPolling(h.t, helperWait(h.t), testwait.Poll, "every grant decision the pod gate posted to return", func() bool {
+		return h.clock.waitingPosts() == 0
+	})
 }
 
 // podRole builds the machine of role's claim of podIssue in state: queued, which a spawn starts
@@ -286,7 +288,7 @@ func (h *harness) podHolder() claim.Token {
 // was asked for earlier, and r's claim is launching, as the try wrote it before it waited.
 func (h *harness) wantWaitsForPod(r *podRole, before int) {
 	h.t.Helper()
-	testwait.Eventually(h.t, string(r.token)+"'s start to wait for its pod or to start", func() bool {
+	testwait.WithinPolling(h.t, helperWait(h.t), testwait.Poll, string(r.token)+"'s start to wait for its pod or to start", func() bool {
 		return slices.Contains(h.podWaiting(), r.token) || h.starts(r.token) > before
 	})
 	if h.starts(r.token) > before {
@@ -313,10 +315,10 @@ func (h *harness) postWaitingForPod(r *podRole, ev Event, before int) {
 // holds in the runtime is read at the door instead (podDoor.at).
 func (h *harness) wantGrantedStart(r *podRole, n int) {
 	h.t.Helper()
-	testwait.Eventually(h.t, fmt.Sprintf("%s's start %d, once the gate granted it", r.token, n), func() bool {
+	testwait.WithinPolling(h.t, helperWait(h.t), testwait.Poll, fmt.Sprintf("%s's start %d, once the gate granted it", r.token, n), func() bool {
 		return h.starts(r.token) >= n
 	})
-	r.m.Wait()
+	h.settle(r.m)
 	h.wantStarts(r.token, n)
 }
 
@@ -338,7 +340,7 @@ func (h *harness) wantStartOrder(holder *podRole, order ...waitingStart) {
 			before[w.r.token] = h.starts(w.r.token)
 		}
 		h.loadEnds(holder)
-		testwait.Eventually(h.t, "the next start into the pod", func() bool {
+		testwait.WithinPolling(h.t, helperWait(h.t), testwait.Poll, "the next start into the pod", func() bool {
 			for token, n := range before {
 				if h.starts(token) > n {
 					return true
@@ -346,13 +348,13 @@ func (h *harness) wantStartOrder(holder *podRole, order ...waitingStart) {
 			}
 			return false
 		})
-		next.r.m.Wait()
+		h.settle(next.r.m)
 		for token, n := range before {
 			if started := h.starts(token) > n; started != (token == next.r.token) {
 				h.t.Fatalf("after %s's load ended, %s started: %v; want %s alone to start", holder.token, token, started, next.r.token)
 			}
 		}
-		if err := testwait.Receive(h.t, string(next.r.token)+"'s start", next.done); err != nil {
+		if err := testwait.ReceiveWithin(h.t, helperWait(h.t), string(next.r.token)+"'s start", "the decision that raised it has not ended", next.done); err != nil {
 			h.t.Fatalf("%s's start: %v", next.r.token, err)
 		}
 		holder = next.r
@@ -406,7 +408,7 @@ func (h *harness) lastStartCall() fake.Call {
 // at is r's start reaching the door.
 func (d *podDoor) at(t *testing.T, r *podRole) {
 	t.Helper()
-	if got := testwait.Receive(t, string(r.token)+"'s start at the pod's door", d.entered); got != r.token {
+	if got := testwait.ReceiveWithin(t, helperWait(t), string(r.token)+"'s start at the pod's door", "no start of it reached the runtime", d.entered); got != r.token {
 		t.Fatalf("the start at the pod's door is %s's, want %s's", got, r.token)
 	}
 }
@@ -523,7 +525,7 @@ func (h *harness) wantClaimState(r *podRole, state ClaimState) {
 // none where it does not.
 func receive(t *testing.T, what string, done <-chan error, failed bool) {
 	t.Helper()
-	if err := testwait.Receive(t, what, done); (err != nil) != failed {
+	if err := testwait.ReceiveWithin(t, helperWait(t), what, "the decision has not ended", done); (err != nil) != failed {
 		t.Fatalf("%s answered %v, want failed=%v", what, err, failed)
 	}
 }

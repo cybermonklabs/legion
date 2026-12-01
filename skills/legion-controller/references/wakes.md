@@ -56,7 +56,7 @@ When its tree lingers (`issues.<tree>.lingerUntil`) or has closed by the time yo
 The root's architect ran out of launches or prompts; it comes only while the root's `phase` is not `done`.
 When the root reads `done` by the time you read it, the tree is out of the workflow: take nothing.
 Otherwise look for the cause: `issues.<KEY>.architect.failure`, an open `capabilities` row naming its session, its last message on the root.
-With none, or a cause that is gone, restart the tree: `set_status` the root to `backlog`, then `todo`, in the same turn.
+With none, or a cause that is gone, restart the root in the same turn (`skill://legion-controller/references/session.md#restarting-a-root`).
 When the cause stays, ask whether to move it to backlog (`skill://legion-controller/references/backlog-asks.md`).
 
 ## `worker-stalled` (architect)
