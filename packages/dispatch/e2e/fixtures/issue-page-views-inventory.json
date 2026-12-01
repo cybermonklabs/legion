@@ -1,6 +1,6 @@
 {
   "commit": "db2f36fd8acbf81b5112d80292758999eb50855d",
-  "recordedAt": "2026-12-01T07:27:18.194Z",
+  "recordedAt": "2026-12-01T12:43:06.043Z",
   "states": {
     "conversation loaded at 390×844": {
       "controls": [
@@ -61,7 +61,7 @@
           "role": "button"
         },
         {
-          "name": "Waiting on you (82)",
+          "name": "Waiting on you (80)",
           "role": "button"
         },
         {
@@ -258,7 +258,15 @@
         },
         {
           "ids": [],
+          "text": "4 rows hidden inside"
+        },
+        {
+          "ids": [],
           "text": "5 rows hidden inside"
+        },
+        {
+          "ids": [],
+          "text": "6 rows hidden inside"
         },
         {
           "ids": [],
@@ -414,7 +422,7 @@
         },
         {
           "ids": [],
-          "text": "Waiting on you (82)"
+          "text": "Waiting on you (80)"
         }
       ]
     },
@@ -473,7 +481,7 @@
           "role": "button"
         },
         {
-          "name": "Waiting on you (82)",
+          "name": "Waiting on you (80)",
           "role": "button"
         },
         {
@@ -674,7 +682,15 @@
         },
         {
           "ids": [],
+          "text": "4 rows hidden inside"
+        },
+        {
+          "ids": [],
           "text": "5 rows hidden inside"
+        },
+        {
+          "ids": [],
+          "text": "6 rows hidden inside"
         },
         {
           "ids": [],
@@ -858,7 +874,7 @@
         },
         {
           "ids": [],
-          "text": "Waiting on you (82)"
+          "text": "Waiting on you (80)"
         },
         {
           "ids": ["CONTROL_LABELS.in_short_what"],
@@ -905,7 +921,7 @@
           "role": "button"
         },
         {
-          "name": "Waiting on you (82)",
+          "name": "Waiting on you (80)",
           "role": "button"
         },
         {
@@ -1262,7 +1278,7 @@
         },
         {
           "ids": [],
-          "text": "Waiting on you (82)"
+          "text": "Waiting on you (80)"
         },
         {
           "ids": ["CONTROL_LABELS.in_short_what"],
@@ -1341,7 +1357,7 @@
           "role": "button"
         },
         {
-          "name": "Waiting on you (82)",
+          "name": "Waiting on you (80)",
           "role": "button"
         },
         {
@@ -1584,7 +1600,7 @@
         },
         {
           "ids": [],
-          "text": "Waiting on you (82)"
+          "text": "Waiting on you (80)"
         }
       ]
     },
@@ -1651,7 +1667,7 @@
           "role": "button"
         },
         {
-          "name": "Waiting on you (82)",
+          "name": "Waiting on you (80)",
           "role": "button"
         },
         {
@@ -1938,7 +1954,7 @@
         },
         {
           "ids": [],
-          "text": "Waiting on you (82)"
+          "text": "Waiting on you (80)"
         },
         {
           "ids": [],
@@ -1981,7 +1997,7 @@
           "role": "button"
         },
         {
-          "name": "Waiting on you (82)",
+          "name": "Waiting on you (80)",
           "role": "button"
         },
         {
@@ -2298,7 +2314,7 @@
         },
         {
           "ids": [],
-          "text": "Waiting on you (82)"
+          "text": "Waiting on you (80)"
         }
       ]
     },
@@ -2337,7 +2353,7 @@
           "role": "button"
         },
         {
-          "name": "Waiting on you (82)",
+          "name": "Waiting on you (80)",
           "role": "button"
         },
         {
@@ -2802,7 +2818,7 @@
         },
         {
           "ids": [],
-          "text": "Waiting on you (82)"
+          "text": "Waiting on you (80)"
         }
       ]
     },
@@ -2837,7 +2853,7 @@
           "role": "button"
         },
         {
-          "name": "Waiting on you (82)",
+          "name": "Waiting on you (80)",
           "role": "button"
         },
         {
@@ -3194,7 +3210,7 @@
         },
         {
           "ids": [],
-          "text": "Waiting on you (82)"
+          "text": "Waiting on you (80)"
         },
         {
           "ids": ["CONTROL_LABELS.in_short_what"],
@@ -3273,7 +3289,7 @@
           "role": "button"
         },
         {
-          "name": "Waiting on you (82)",
+          "name": "Waiting on you (80)",
           "role": "button"
         },
         {
@@ -3558,7 +3574,7 @@
         },
         {
           "ids": [],
-          "text": "Waiting on you (82)"
+          "text": "Waiting on you (80)"
         },
         {
           "ids": [],
@@ -3665,7 +3681,7 @@
           "role": "button"
         },
         {
-          "name": "Waiting on you (82)",
+          "name": "Waiting on you (80)",
           "role": "button"
         },
         {
@@ -3788,7 +3804,7 @@
         },
         {
           "address": "/",
-          "name": "Inbox 81"
+          "name": "Inbox 79"
         },
         {
           "address": "/pipeline",
@@ -3914,7 +3930,15 @@
         },
         {
           "ids": [],
+          "text": "4 rows hidden inside"
+        },
+        {
+          "ids": [],
           "text": "5 rows hidden inside"
+        },
+        {
+          "ids": [],
+          "text": "6 rows hidden inside"
         },
         {
           "ids": [],
@@ -4130,7 +4154,7 @@
         },
         {
           "ids": [],
-          "text": "Waiting on you (82)"
+          "text": "Waiting on you (80)"
         },
         {
           "ids": ["CONTROL_LABELS.in_short_what"],
@@ -4209,7 +4233,7 @@
           "role": "button"
         },
         {
-          "name": "Waiting on you (82)",
+          "name": "Waiting on you (80)",
           "role": "button"
         },
         {
@@ -4380,7 +4404,7 @@
         },
         {
           "address": "/",
-          "name": "Inbox 81"
+          "name": "Inbox 79"
         },
         {
           "address": "/pipeline",
@@ -4646,7 +4670,7 @@
         },
         {
           "ids": [],
-          "text": "Waiting on you (82)"
+          "text": "Waiting on you (80)"
         },
         {
           "ids": ["CONTROL_LABELS.in_short_what"],
@@ -4757,7 +4781,7 @@
           "role": "button"
         },
         {
-          "name": "Waiting on you (82)",
+          "name": "Waiting on you (80)",
           "role": "button"
         },
         {
@@ -4860,7 +4884,7 @@
         },
         {
           "address": "/",
-          "name": "Inbox 81"
+          "name": "Inbox 79"
         },
         {
           "address": "/pipeline",
@@ -5084,7 +5108,7 @@
         },
         {
           "ids": [],
-          "text": "Waiting on you (82)"
+          "text": "Waiting on you (80)"
         },
         {
           "ids": [],
@@ -5179,7 +5203,7 @@
           "role": "button"
         },
         {
-          "name": "Waiting on you (82)",
+          "name": "Waiting on you (80)",
           "role": "button"
         },
         {
@@ -5282,7 +5306,7 @@
         },
         {
           "address": "/",
-          "name": "Inbox 81"
+          "name": "Inbox 79"
         },
         {
           "address": "/pipeline",
@@ -5546,7 +5570,7 @@
         },
         {
           "ids": [],
-          "text": "Waiting on you (82)"
+          "text": "Waiting on you (80)"
         },
         {
           "ids": [],
@@ -5621,7 +5645,7 @@
           "role": "button"
         },
         {
-          "name": "Waiting on you (82)",
+          "name": "Waiting on you (80)",
           "role": "button"
         },
         {
@@ -5724,7 +5748,7 @@
         },
         {
           "address": "/",
-          "name": "Inbox 81"
+          "name": "Inbox 79"
         },
         {
           "address": "/pipeline",
@@ -6018,7 +6042,7 @@
         },
         {
           "ids": [],
-          "text": "Waiting on you (82)"
+          "text": "Waiting on you (80)"
         },
         {
           "ids": [],
@@ -6089,7 +6113,7 @@
           "role": "button"
         },
         {
-          "name": "Waiting on you (82)",
+          "name": "Waiting on you (80)",
           "role": "button"
         },
         {
@@ -6192,7 +6216,7 @@
         },
         {
           "address": "/",
-          "name": "Inbox 81"
+          "name": "Inbox 79"
         },
         {
           "address": "/pipeline",
@@ -6626,7 +6650,7 @@
         },
         {
           "ids": [],
-          "text": "Waiting on you (82)"
+          "text": "Waiting on you (80)"
         },
         {
           "ids": [],
@@ -6697,7 +6721,7 @@
           "role": "button"
         },
         {
-          "name": "Waiting on you (82)",
+          "name": "Waiting on you (80)",
           "role": "button"
         },
         {
@@ -6800,7 +6824,7 @@
         },
         {
           "address": "/",
-          "name": "Inbox 81"
+          "name": "Inbox 79"
         },
         {
           "address": "/pipeline",
@@ -7094,7 +7118,7 @@
         },
         {
           "ids": [],
-          "text": "Waiting on you (82)"
+          "text": "Waiting on you (80)"
         },
         {
           "ids": [],
@@ -7185,7 +7209,7 @@
           "role": "button"
         },
         {
-          "name": "Waiting on you (82)",
+          "name": "Waiting on you (80)",
           "role": "button"
         },
         {
@@ -7304,7 +7328,7 @@
         },
         {
           "address": "/",
-          "name": "Inbox 81"
+          "name": "Inbox 79"
         },
         {
           "address": "/pipeline",
@@ -7542,7 +7566,7 @@
         },
         {
           "ids": [],
-          "text": "Waiting on you (82)"
+          "text": "Waiting on you (80)"
         },
         {
           "ids": [],
