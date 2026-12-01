@@ -13,6 +13,7 @@ import path from "node:path";
 import { requireHostTools } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { REQUEST_TIMEOUT_MS } from "./production-dispatch";
 
 // label-texts.sh is the one entry the rig calls in a label's checkout. Each row copies it into a
 // label of its own, a directory laid out as a checkout, so the row decides what that label holds.
@@ -72,7 +73,13 @@ function committedLabel(held: readonly Test[] = tests, checkout?: string) {
 }
 
 function run(cwd: string, env: Environment, ...argv: string[]) {
-  const ran = Bun.spawnSync(argv, { cwd, env, stdout: "pipe", stderr: "pipe" });
+  const ran = Bun.spawnSync(argv, {
+    cwd,
+    env,
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: REQUEST_TIMEOUT_MS,
+  });
   return { status: ran.exitCode, stdout: ran.stdout.toString(), stderr: ran.stderr.toString() };
 }
 

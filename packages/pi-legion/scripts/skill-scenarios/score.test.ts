@@ -3701,14 +3701,10 @@ beforeAll(() => {
 });
 
 test("live-read compares a skill read's text after Oh My Pi's `[Skill file: …]` header line", () => {
-  const read = Bun.spawnSync([
-    "bun",
-    path.join(import.meta.dir, "score.ts"),
-    "live-read",
-    liveRun,
-    liveSkills,
-    liveLogs,
-  ]);
+  const read = Bun.spawnSync(
+    ["bun", path.join(import.meta.dir, "score.ts"), "live-read", liveRun, liveSkills, liveLogs],
+    { timeout: HOOK_GUARD_MS }
+  );
   const text = read.stdout.toString();
   expect(read.exitCode).toBe(0);
   const skillChars = [...skillWhole].length;
@@ -4283,14 +4279,10 @@ run("owner-walk-root-B-claude-head-3", scoredRun(null), [
 
 /** The row.json `score.ts runs <runs> --run <name>` writes for the run. */
 function scoredRowOf(name: string): { outcome: string; error?: string } {
-  const scored = Bun.spawnSync([
-    "bun",
-    path.join(import.meta.dir, "score.ts"),
-    "runs",
-    runs,
-    "--run",
-    name,
-  ]);
+  const scored = Bun.spawnSync(
+    ["bun", path.join(import.meta.dir, "score.ts"), "runs", runs, "--run", name],
+    { timeout: HOOK_GUARD_MS }
+  );
   expect(scored.exitCode).toBe(0);
   return JSON.parse(readFileSync(path.join(runs, name, "row.json"), "utf8"));
 }
@@ -4446,12 +4438,10 @@ describe("pathCheck", () => {
   test("pathCheck passes a run that holds all seven, and its command prints PATH OK with the id", async () => {
     const run = passing();
     expect(await line(run)).toBe("PATH OK d-7");
-    const printed = Bun.spawnSync([
-      process.execPath,
-      path.join(import.meta.dir, "score.ts"),
-      "path-check",
-      runDir(run),
-    ]);
+    const printed = Bun.spawnSync(
+      [process.execPath, path.join(import.meta.dir, "score.ts"), "path-check", runDir(run)],
+      { timeout: HOOK_GUARD_MS }
+    );
     expect({ code: printed.exitCode, stdout: printed.stdout.toString() }).toEqual({
       code: 0,
       stdout: "PATH OK d-7\n",
@@ -4967,7 +4957,7 @@ describe("forwardOnly", () => {
     );
     const result = Bun.spawnSync(
       [process.execPath, path.join(import.meta.dir, "gh-standin.ts"), "gh", ...argv],
-      { env: { ...process.env, SKILL_SCENARIO_RUN: dir } }
+      { env: { ...process.env, SKILL_SCENARIO_RUN: dir }, timeout: HOOK_GUARD_MS }
     );
     expect(result.exitCode).toBe(exit);
     expect(await rowOfDir(dir, mergeStacked)).toMatchObject({
@@ -5251,14 +5241,10 @@ describe("forwardOnly", () => {
       "checkout /checkouts/head\nmodel standin/standin-model\n"
     );
     const score = () =>
-      Bun.spawnSync([
-        process.execPath,
-        path.join(import.meta.dir, "score.ts"),
-        "runs",
-        runs,
-        "--run",
-        name,
-      ]);
+      Bun.spawnSync(
+        [process.execPath, path.join(import.meta.dir, "score.ts"), "runs", runs, "--run", name],
+        { timeout: HOOK_GUARD_MS }
+      );
     expect(score().exitCode).toBe(0);
     expect(JSON.parse(readFileSync(path.join(run, "row.json"), "utf8"))).toMatchObject({
       outcome: "scored",

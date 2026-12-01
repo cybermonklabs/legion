@@ -3,7 +3,7 @@
 //
 // No test reaches deployed Dispatch, GitHub or the transcript store. The fixture in `fixtures/`
 // is an entry from a real session. Its header gives the session, line and store load time.
-import { describe, expect, setSystemTime, test } from "bun:test";
+import { describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { StepRecord } from "@legion/contracts";
@@ -1879,7 +1879,9 @@ describe("collect and resolve with local readers", () => {
       record?: StepRecord;
       timeline?: (before: string | undefined) => unknown;
       stall?: readonly string[];
+      gh?: string;
       tq?: string;
+      timeoutMs?: number;
       runAt?: string;
       now?: string;
       nextRun?: (firstCursors: readonly (string | undefined)[]) => {
@@ -1962,8 +1964,10 @@ describe("collect and resolve with local readers", () => {
     });
     const restore = captureEnvironment(["PATH"]);
     try {
-      if (options.tq !== undefined) {
-        writeFileSync(path.join(out, "tq"), `#!/bin/sh\n${options.tq}\n`, { mode: 0o700 });
+      for (const tool of ["gh", "tq"] as const) {
+        const script = options[tool];
+        if (script === undefined) continue;
+        writeFileSync(path.join(out, tool), `#!/bin/sh\n${script}\n`, { mode: 0o700 });
         process.env.PATH = out;
       }
       async function run(runAt: string) {
@@ -1972,10 +1976,11 @@ describe("collect and resolve with local readers", () => {
           dispatchUrl: server.url.origin,
           token: fixtureSecret("dispatch"),
           githubApiUrl: server.url.origin,
-          githubToken: fixtureSecret("github"),
+          githubToken: options.gh === undefined ? fixtureSecret("github") : "",
           projects: ["ACME"],
           ...(options.now === undefined ? {} : { now: new Date(options.now) }),
-          ...(options.stall === undefined ? {} : { timeoutMs: 40, sleep: async () => {} }),
+          timeoutMs: options.timeoutMs ?? (options.stall === undefined ? undefined : 40),
+          ...(options.stall === undefined ? {} : { sleep: async () => {} }),
           from: "2026-11-09",
           to: "2026-11-22",
           transcripts: { kind: options.tq === undefined ? "none" : "tq" },
@@ -2027,6 +2032,71 @@ describe("collect and resolve with local readers", () => {
     const ret = collectedReturn(out);
     expect(ret.head).toBeNull();
     expect(ret.sources).toMatchObject({ results: "unread", timeline: "unread" });
+  });
+
+  test("a timed-out gh read leaves no child behind its SIGTERM-forwarding wrapper", async () => {
+    const out = scratch();
+    const started = performance.now();
+    await collectFromStandIns(out, {
+      record: merge,
+      timeoutMs: 200,
+      gh: `
+trap 'kill -TERM "$child"; wait "$child"; exit 143' TERM
+/bin/sleep 5 >/dev/null 2>&1 &
+child=$!
+printf '%s\\n' "$child" > "$0.pid"
+wait "$child"
+printf '%s\\n' '{"data":{"repository":{"pullRequest":{"timelineItems":{"nodes":[],"pageInfo":{"hasPreviousPage":false}}}}}}'
+`,
+    });
+    const elapsed = performance.now() - started;
+    const pid = Number(readFileSync(path.join(out, "gh.pid"), "utf8"));
+    expect(Number.isInteger(pid) && pid > 0).toBe(true);
+    const signal = (signal: NodeJS.Signals | 0) => {
+      try {
+        process.kill(pid, signal);
+        return true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+        throw error;
+      }
+    };
+    try {
+      expect(collectedReturn(out).sources.timeline).toBe("unread");
+      expect(elapsed).toBeLessThan(2_000);
+      expect(signal(0)).toBe(false);
+    } finally {
+      signal("SIGTERM");
+    }
+  });
+
+  test("a silent tq query expires and collect records the transcript and window as unknown", async () => {
+    const out = scratch();
+    const stderr = spyOn(process.stderr, "write");
+    const started = performance.now();
+    try {
+      await collectFromStandIns(out, {
+        record: merge,
+        timeline: () => emptyPage,
+        timeoutMs: 200,
+        // The stand-in answers nothing. It exits eventually so the no-timeout control fails
+        // on the batch it wrote instead of hanging a synchronous spawn.
+        tq: "exec /bin/sleep 2",
+      });
+      const diagnostics = stderr.mock.calls.map(([chunk]) => String(chunk)).join("");
+      expect(collectedReturn(out).sources.transcript).toBe("unread");
+      const batch = JSON.parse(readFileSync(path.join(out, "batch.json"), "utf8"));
+      expect(batch.unknown).toHaveLength(14);
+      expect(diagnostics).toContain(
+        "the transcript store did not answer: tq sql: timed out after 200 ms"
+      );
+      expect(diagnostics).toContain(
+        "the store's backward moves did not answer: tq sql: timed out after 200 ms"
+      );
+      expect(performance.now() - started).toBeLessThan(2_000);
+    } finally {
+      stderr.mockRestore();
+    }
   });
 
   test("a failed transcript search makes collect then resolve unknown despite a passing step", async () => {

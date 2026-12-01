@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { REQUEST_TIMEOUT_MS } from "./production-dispatch";
 
 // Every row runs gh-standin.ts as a scenario's agent does, a process of its own, against a run
 // directory holding the row's own fixtures.json.
@@ -27,6 +28,7 @@ function ghWith(run: string, stdin: string, ...args: string[]) {
     {
       env: { PATH: process.env.PATH ?? "", SKILL_SCENARIO_RUN: run },
       stdin: new TextEncoder().encode(stdin),
+      timeout: REQUEST_TIMEOUT_MS,
     }
   );
   return {

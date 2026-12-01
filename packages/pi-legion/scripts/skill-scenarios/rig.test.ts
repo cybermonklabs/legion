@@ -127,7 +127,11 @@ const miseData =
  * its profile's HOME and the system's PATH alone, in a workspace under this file's work directory.
  * The kept-notice row's rig.sh runs take the caller's whole environment, in this checkout's root,
  * since the label's build needs the caller's Go and Bun caches. */
-function childSpawn(argv: string[], env: Record<string, string> = {}) {
+function childSpawn(
+  argv: string[],
+  env: Record<string, string> = {},
+  timeout = REQUEST_TIMEOUT_MS
+) {
   return Bun.spawnSync(argv, {
     env: {
       ...bunCacheOff,
@@ -140,6 +144,7 @@ function childSpawn(argv: string[], env: Record<string, string> = {}) {
       ...env,
     },
     cwd: childCwd,
+    timeout,
   });
 }
 
@@ -185,7 +190,9 @@ describe("install_model_route", () => {
     );
     expect(models).toContain(`!exec ${path.join(dir, "model-key", "anthropic-key")}`);
     expect(models).toContain("https://api.anthropic.com");
-    const served = Bun.spawnSync([path.join(dir, "model-key", "anthropic-key")]);
+    const served = Bun.spawnSync([path.join(dir, "model-key", "anthropic-key")], {
+      timeout: REQUEST_TIMEOUT_MS,
+    });
     expect(served.stdout.toString().trim()).toBe("sk-ant-rig-test-0000000000000000");
     expect(existsSync(path.join(dir, "key", "anthropic-key.log"))).toBe(true);
   });
@@ -754,11 +761,10 @@ describe("safe_url", () => {
 const withoutPython = skipWithout("python3");
 const withoutLibpq =
   !withoutPython &&
-  Bun.spawnSync([
-    "python3",
-    "-c",
-    "import ctypes.util, sys; sys.exit(ctypes.util.find_library('pq') is None)",
-  ]).exitCode !== 0;
+  Bun.spawnSync(
+    ["python3", "-c", "import ctypes.util, sys; sys.exit(ctypes.util.find_library('pq') is None)"],
+    { timeout: REQUEST_TIMEOUT_MS }
+  ).exitCode !== 0;
 if (withoutLibpq) {
   console.warn(
     `Skipped the services_up rows in ${import.meta.path}. services_up reads a given Postgres ` +
@@ -1294,15 +1300,19 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
     output = "answer.json",
     env: Record<string, string> = {}
   ) =>
-    childSpawn(["bash", path.join(import.meta.dir, "rig.sh"), "judge-omp", kind, dir, output], {
-      USER: "rig",
-      SKILL_SCENARIOS_WORK: work,
-      SKILL_SCENARIOS_JUDGE_OMP: omp,
-      SKILL_SCENARIOS_JUDGE_ENV: `OUTSIDE=${outside} OPERATOR_HOME=${operatorHome} WORK=${work}`,
-      LEGION_E2E_MODEL_ROUTE: "key-file",
-      LEGION_E2E_ANTHROPIC_KEY_FILE: keyFile(0o600),
-      ...env,
-    });
+    childSpawn(
+      ["bash", path.join(import.meta.dir, "rig.sh"), "judge-omp", kind, dir, output],
+      {
+        USER: "rig",
+        SKILL_SCENARIOS_WORK: work,
+        SKILL_SCENARIOS_JUDGE_OMP: omp,
+        SKILL_SCENARIOS_JUDGE_ENV: `OUTSIDE=${outside} OPERATOR_HOME=${operatorHome} WORK=${work}`,
+        LEGION_E2E_MODEL_ROUTE: "key-file",
+        LEGION_E2E_ANTHROPIC_KEY_FILE: keyFile(0o600),
+        ...env,
+      },
+      judgeBound
+    );
   let jobs = 0;
   function judgeDir(): string {
     const dir = path.join(work, "judging", `job-${++jobs}`);
@@ -1342,15 +1352,18 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
   // 3,342.44 ms (job 126217454413, push run 41722033995). So this hook has a guard of its own, at
   // least twice the slowest pull CI read. Its one line of output is the pull's time, so each CI log
   // records one more reading. A host that skips the rows skips the pull.
+  const imageBound = 240_000;
   beforeAll(() => {
     if (skip) return;
     const start = performance.now();
-    const result = childSpawn(["bash", path.join(import.meta.dir, "rig.sh"), "judge-image"], {
-      SKILL_SCENARIOS_WORK: work,
-    });
+    const result = childSpawn(
+      ["bash", path.join(import.meta.dir, "rig.sh"), "judge-image"],
+      { SKILL_SCENARIOS_WORK: work },
+      imageBound
+    );
     console.log(`judge-omp: rig.sh judge-image took ${(performance.now() - start).toFixed(2)} ms`);
     expect(judged(result)).toEqual(judgedCleanly);
-  }, 240_000);
+  }, imageBound);
 
   // Catches: a judge session with the label's plugins, the operator's skills or the default model,
   // run outside its own directory, or with no record of its model.
@@ -1647,7 +1660,8 @@ printf 'eyJhbGciOiJub25lIn0.%s.c2ln\\n' "$payload"
           LEGION_E2E_MODEL_ROUTE: "key-file",
           LEGION_E2E_ANTHROPIC_KEY_FILE: keyFile(0o600),
           GIT_CEILING_DIRECTORIES: path.dirname(top),
-        }
+        },
+        judgeBound
       );
       expect(result.exitCode).toBe(1);
       expect(result.stderr.toString()).toContain(`cannot read the commit of ${top} with jj or git`);
@@ -4872,6 +4886,7 @@ describe("the model line of a stand-in label", () => {
       const server = Bun.spawn([process.execPath, path.join(scenarios, "model-standin.ts"), log], {
         stdout: "pipe",
         stderr: "pipe",
+        timeout: 180_000,
       });
       try {
         const reader = server.stdout.getReader();
@@ -4994,7 +5009,11 @@ describe("a kept notice", () => {
   const docker =
     !podServices &&
     Bun.which("docker") !== null &&
-    Bun.spawnSync(["docker", "info"], { stdout: "ignore", stderr: "ignore" }).exitCode === 0;
+    Bun.spawnSync(["docker", "info"], {
+      stdout: "ignore",
+      stderr: "ignore",
+      timeout: REQUEST_TIMEOUT_MS,
+    }).exitCode === 0;
   const missing = [
     omp === undefined ? "the pinned Oh My Pi (LEGION_TEST_OMP)" : undefined,
     podServices || docker
@@ -5096,6 +5115,7 @@ describe("a kept notice", () => {
         env: { ...process.env, PGPASSWORD: password },
         stdout: "ignore",
         stderr: "ignore",
+        timeout: REQUEST_TIMEOUT_MS,
       });
     }
   }
@@ -5208,6 +5228,7 @@ describe("a kept notice", () => {
       cwd: root,
       stdout: Bun.file(`${controlLog}.out`),
       stderr: Bun.file(`${controlLog}.err`),
+      timeout: 900_000,
     });
     started(control);
     // A real wait: the batch is another process, and its services file is the one signal that

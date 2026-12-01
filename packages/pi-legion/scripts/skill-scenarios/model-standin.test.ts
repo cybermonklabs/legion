@@ -56,6 +56,7 @@ async function standin(mode: string, script?: object) {
       env: { PATH: process.env.PATH ?? "", SKILL_SCENARIOS_MODEL: mode },
       stdout: "pipe",
       stderr: "pipe",
+      timeout: REQUEST_TIMEOUT_MS,
     }
   );
   const reader = server.stdout.getReader();

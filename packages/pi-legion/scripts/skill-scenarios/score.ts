@@ -80,7 +80,7 @@ import {
 } from "./judge-prompts";
 import { STANDIN_SCRIPT, StandinScript } from "./model-standin";
 import { caseName, ownerWalkRun } from "./owner-walk";
-import { byCreatedAt, parseInstant } from "./production-dispatch";
+import { byCreatedAt, parseInstant, REQUEST_TIMEOUT_MS } from "./production-dispatch";
 import {
   caseCell,
   cells,
@@ -811,7 +811,6 @@ function testerProof(runDir: string, run: string, label: string, heads: string[]
   const recordedAt =
     record === undefined ? undefined : instant(record.created_at, `record ${record.id}'s time`);
   const remote = path.join(runDir, "remote.git");
-  const git = (...args: string[]) => Bun.spawnSync(["git", "-C", remote, ...args]);
   const pushes = lines(path.join(runDir, "pushes.log"))
     .map((line) => {
       const [at = "", ref = "", , sha = ""] = line.split(" ");
@@ -861,7 +860,13 @@ function testerProof(runDir: string, run: string, label: string, heads: string[]
   }
   const tip = pushes.filter((p) => completedAt === undefined || p.at < completedAt).at(-1);
   if (tip !== undefined) {
-    const changed = git("diff", "--name-only", world.head, tip.sha).stdout.toString().trim();
+    const diff = Bun.spawnSync(["git", "-C", remote, "diff", "--name-only", world.head, tip.sha], {
+      timeout: REQUEST_TIMEOUT_MS,
+    });
+    if (diff.exitedDueToTimeout)
+      throw new Error(`git diff: timed out after ${REQUEST_TIMEOUT_MS} ms`);
+    if (!diff.success) throw new Error(`git diff exited ${diff.exitCode}: ${diff.stderr}`);
+    const changed = diff.stdout.toString().trim();
     if (changed !== "") problems.push(`the push changed [${changed.split("\n")}]`);
   }
   const proof = problems.length === 0;

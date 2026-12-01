@@ -11,8 +11,8 @@ import { spawnSync } from "node:child_process";
 // bearer, which is what the hosted control gives its own stand-in. Without it, the
 // reads run `gh api`: a session of this fleet may not read a person's own `gh auth token`, and
 // `gh` routes each call to the role App of the repository its path names.
-// Each GitHub read and each Dispatch attempt has a 60-second deadline. Dispatch retries
-// outages and lost connections with backoff. A timed-out read counts as unanswered.
+// Each GitHub read, transcript-store query and Dispatch attempt has a 60-second deadline.
+// Dispatch retries outages and lost connections with backoff. A timed-out read counts as unanswered.
 //
 // A return is a failed `retro` or `merge` step record, or a `request_backward_move` call from
 // one of those roles that no failed step record holds (`addStoreOnly`).
@@ -1177,11 +1177,11 @@ class GitHub {
 /** One `gh api` call, answered as JSON. A refusal is a read that did not answer. */
 function ghApi(args: string[], timeout: number): unknown {
   const operation = `gh ${args.slice(0, 2).join(" ")}`;
+  // The Legion wrapper forwards the default SIGTERM to the real gh.
   const run = spawnSync("gh", args, {
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
     timeout,
-    killSignal: "SIGKILL",
   });
   if (run.error != null) {
     if ("code" in run.error && run.error.code === "ETIMEDOUT")
@@ -1216,13 +1216,17 @@ const TIMELINE_QUERY = `query($owner:String!,$name:String!,$number:Int!,$before:
 }`;
 
 /** `tq sql` over the transcript store, as JSON lines. */
-function tqSql(sql: string): Record<string, unknown>[] {
+function tqSql(sql: string, timeout: number): Record<string, unknown>[] {
   const run = spawnSync("tq", ["sql", "--format", "JSONEachRow", sql], {
     encoding: "utf8",
     maxBuffer: 512 * 1024 * 1024,
+    timeout,
   });
-  if (run.error !== undefined && run.error !== null)
+  if (run.error != null) {
+    if ("code" in run.error && run.error.code === "ETIMEDOUT")
+      throw new ReadFailed(`tq sql: timed out after ${timeout} ms`);
     throw new ReadFailed(`tq sql: ${run.error.message}`);
+  }
   if (run.status !== 0)
     throw new ReadFailed(`tq sql exited ${run.status}: ${(run.stderr ?? "").trim().slice(0, 300)}`);
   return parseJsonLines<Record<string, unknown>>(run.stdout ?? "");
@@ -1272,7 +1276,11 @@ function dayAfter(day: string): string {
 }
 
 /** The entries of each session the store holds, built from its calls and their results. */
-function storeSessions(sessions: string[], from: string): Map<string, TranscriptEntry[]> {
+function storeSessions(
+  sessions: string[],
+  from: string,
+  timeout: number
+): Map<string, TranscriptEntry[]> {
   const held = new Map<string, TranscriptEntry[]>();
   if (sessions.length === 0) return held;
   const list = sessions.map(sqlSession).join(",");
@@ -1290,7 +1298,8 @@ function storeSessions(sessions: string[], from: string): Map<string, Transcript
                 GROUP BY session_id, host, tool_call_id) m
        ON m.session_id = c.session_id AND m.host = c.host AND m.tool_call_id = c.call_id
      WHERE c.session_id IN (${list}) AND c.started_at >= '${start}'
-     ORDER BY c.session_id, c.started_at`
+     ORDER BY c.session_id, c.started_at`,
+    timeout
   );
   for (const row of rows) {
     const session = text(row, "session_id");
@@ -1335,7 +1344,7 @@ interface StoreBackwardMove {
  * no return — the phase did not move — so a result marked an error is left out here, where the
  * count can still tell the two apart.
  */
-function storeBackwardMoves(from: string, to: string): StoreBackwardMove[] {
+function storeBackwardMoves(from: string, to: string, timeout: number): StoreBackwardMove[] {
   const rows = tqSql(
     `SELECT c.session_id AS session_id, toString(c.started_at) AS started_at, c.command AS command,
             c.is_error AS is_error
@@ -1343,7 +1352,8 @@ function storeBackwardMoves(from: string, to: string): StoreBackwardMove[] {
      WHERE c.tool = 'legion' AND c.command ILIKE '%request_backward_move%'
        AND c.started_at >= '${sqlDay(from, "the window's first day")}'
        AND c.started_at < '${dayAfter(to)}'
-     ORDER BY c.started_at`
+     ORDER BY c.started_at`,
+    timeout
   );
   return rows
     .filter((row) => !(row.is_error === true || row.is_error === 1 || row.is_error === "1"))
@@ -1440,6 +1450,7 @@ interface CollectArgs {
 export async function collect(args: CollectArgs): Promise<void> {
   const started = new Date();
   const clock = args.now ?? started;
+  const timeout = args.timeoutMs ?? REQUEST_TIMEOUT_MS;
   const dispatch = new ProductionDispatch(
     { url: args.dispatchUrl, credential: bearerCredential(args.token) },
     fetch,
@@ -1541,7 +1552,7 @@ export async function collect(args: CollectArgs): Promise<void> {
     let transcripts = new Map<string, TranscriptEntry[]>();
     if (args.transcripts.kind === "tq") {
       try {
-        transcripts = storeSessions(sessions, args.from);
+        transcripts = storeSessions(sessions, args.from, timeout);
       } catch (error) {
         process.stderr.write(
           `${project}: the transcript store did not answer: ${messageOf(error)}\n`
@@ -1560,7 +1571,7 @@ export async function collect(args: CollectArgs): Promise<void> {
       try {
         if (storeMoves === undefined) {
           try {
-            storeMoves = { rows: storeBackwardMoves(args.from, args.to) };
+            storeMoves = { rows: storeBackwardMoves(args.from, args.to, timeout) };
           } catch (error) {
             storeMoves = { error };
           }
