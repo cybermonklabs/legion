@@ -195,7 +195,7 @@ func newLazyVerifier(issuer string, audiences []string, failureSpacing time.Dura
 			return nil, err
 		}
 		keys.FailureSpacing = failureSpacing
-		return newWithKeys(issuer, audiences, keys), nil
+		return newWithKeys(issuer, audiences, keys, nil), nil
 	})}
 }
 

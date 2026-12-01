@@ -361,6 +361,8 @@ describe("install_model_route", () => {
 // (install-key-file-model-route.sh: the caller removes --key-dir on every exit that keeps no
 // profile). A setup that stops after the route is installed leaves no profile to use it.
 describe("a setup that fails after install_model_route", () => {
+  /** The sha256 the checkout's worker image pins the archive of its .omp-pin to. */
+  const pinDigest = "5".repeat(64);
   /** A checkout whose plugin installer and home maker do nothing, with the real key-file route. */
   function checkout(): string {
     const co = freshDir("route-checkout");
@@ -368,6 +370,13 @@ describe("a setup that fails after install_model_route", () => {
     mkdirSync(path.join(co, "skills/asd-ste100"), { recursive: true });
     writeFileSync(path.join(co, "skills/asd-ste100/SKILL.md"), "# STE\n");
     writeFileSync(path.join(co, ".omp-pin"), "omp@pin\n");
+    // The digest as the worker image holds it: set once, and named again with no value in the
+    // stage that checks the archive.
+    mkdirSync(path.join(co, "packages/daemon/docker"), { recursive: true });
+    writeFileSync(
+      path.join(co, "packages/daemon/docker/worker.Dockerfile"),
+      `ARG OMP_SHA256=${pinDigest}\nFROM scratch AS tools\nARG OMP_SHA256\n`
+    );
     // The real key-file route, with the libs it sources: model-endpoint.sh for its base URL's
     // check, and omp-home.sh for the line that shuts the setup wizard, whose make_omp_home is then
     // replaced by one that only makes the home's .omp.
@@ -429,6 +438,9 @@ describe("a setup that fails after install_model_route", () => {
     expect({ code: ok.code, stderr: ok.stderr }).toEqual({ code: 0, stderr: "" });
     expect(existsSync(path.join(kept, "profiles/probe/model-key/anthropic-key"))).toBe(true);
     expect(existsSync(path.join(kept, "profiles/probe/ready"))).toBe(true);
+    expect(readFileSync(path.join(kept, "profiles/probe/pin-sha256"), "utf8")).toBe(
+      `${pinDigest}\n`
+    );
   });
 
   /** judge_profiles and its helpers, called on the checkout $1 and the work directory $2. A row
@@ -1897,6 +1909,41 @@ const assignment = scriptAssignments(path.join(scenarios, "rig.sh"));
 const defs = (...names: string[]) => names.map((name) => fn(name)).join("\n");
 /** The sha256 of a file's bytes, in hex. */
 const sha256 = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
+/** An Oh My Pi release fakeRelease made: `base` the file:// address SKILL_SCENARIOS_OMP_RELEASES
+ * takes, `archive` the file of its linux-x64 archive, `pin` the .omp-pin that names it, `digest`
+ * the archive's sha256 (the ARG OMP_SHA256 that pins it), and `omp` the bin/omp it was packed
+ * from, an install of its build. */
+interface FakeRelease {
+  base: string;
+  archive: string;
+  pin: string;
+  digest: string;
+  omp: string;
+}
+/**
+ * An Oh My Pi release of the test's own under a file:// base, where pinned_omp_sha256 fetches one
+ * from SKILL_SCENARIOS_OMP_RELEASES: <base>/example/oh-my-pi/releases/download/v<VERSION>/
+ * omp-v<VERSION>-linux-x64.tar.gz, which holds omp-v<VERSION>-linux-x64/bin/omp with the text OMP.
+ */
+function fakeRelease(omp: string, version: string): FakeRelease {
+  const base = freshDir("omp-releases");
+  const name = `omp-v${version}-linux-x64`;
+  const install = path.join(freshDir("omp-release-install"), name);
+  mkdirSync(path.join(install, "bin"), { recursive: true });
+  writeFileSync(path.join(install, "bin/omp"), omp, { mode: 0o755 });
+  const dir = path.join(base, "example/oh-my-pi/releases/download", `v${version}`);
+  mkdirSync(dir, { recursive: true });
+  const archive = path.join(dir, `${name}.tar.gz`);
+  const packed = childSpawn(["tar", "-czf", archive, "-C", path.dirname(install), name]);
+  if (packed.exitCode !== 0) throw new Error(`tar could not pack ${archive}: ${packed.stderr}`);
+  return {
+    base: `file://${base}`,
+    archive,
+    pin: `github:example/oh-my-pi@${version}`,
+    digest: sha256(archive),
+    omp: path.join(install, "bin/omp"),
+  };
+}
 /** git in DIR, with no user or system configuration and no signing; its stdout, as it printed it.
  * A failure throws with git's stderr. */
 function git(dir: string, ...args: string[]): string {
@@ -1924,7 +1971,7 @@ function jsonLines(file: string): Record<string, unknown>[] {
 /**
  * A label's repository of two commits, the files a manifest names beside it, and a manifest that
  * uses each of C4's six verbs once. The checkout holds what cmd_profile reads of one, each a
- * stand-in: the plugin installer, the home maker, the pin and a skill.
+ * stand-in: the plugin installer, the home maker, the pin, the pin's archive digest and a skill.
  */
 function labelRepo() {
   const repo = freshDir("label-repo");
@@ -1941,6 +1988,7 @@ function labelRepo() {
   put("scripts/e2e/lib/install-plugin-profile.sh", "#!/usr/bin/env bash\nexit 0\n", 0o755);
   put("scripts/e2e/lib/omp-home.sh", 'make_omp_home() { mkdir -p "$1/.omp"; }\n');
   put(".omp-pin", "github:example/oh-my-pi@1.2.3-4\n");
+  put("packages/daemon/docker/worker.Dockerfile", `ARG OMP_SHA256=${"5".repeat(64)}\n`);
   put("skills/demo/SKILL.md", "# demo\n");
   git(repo, "add", "-A");
   git(repo, "commit", "-qm", "first");
@@ -2259,6 +2307,7 @@ describe("a label older than its entry", () => {
       ["ready", ""],
       ["checkout", `${co}\n`],
       ["pin", "github:example/oh-my-pi@1.2.3-4\n"],
+      ["pin-sha256", `${"5".repeat(64)}\n`],
       ["profile", "skills-old\n"],
     ] as const)
       writeFileSync(path.join(P, file), text);
@@ -2810,51 +2859,78 @@ describe("install_provider_route's two new forms", () => {
 });
 
 describe("rig_omp", () => {
-  // Catches: a run on an Oh My Pi other than the label's pin, which a pod's own install could be.
-  test("SKILL_SCENARIOS_OMP is refused when its version is not the pin", () => {
-    const install = freshDir("omp-install");
-    mkdirSync(path.join(install, "bin"));
-    const omp = path.join(install, "bin/omp");
-    const loose = path.join(install, "omp-1.2.3");
-    for (const file of [omp, loose])
-      writeFileSync(file, "#!/bin/sh\necho omp/1.2.3\n", { mode: 0o755 });
-    const pick = (binary: string, pin: string) =>
-      bash(`${defs("fail", "pinned_omp", "rig_omp")}\nrig_omp "$1"`, [pin], {
-        SKILL_SCENARIOS_OMP: binary,
-      });
-    expect(pick(omp, "github:example/oh-my-pi@1.2.3-7")).toEqual({
-      code: 0,
-      stdout: `${omp}\n`,
-      stderr: "",
+  // Catches: a run on another build of the pin's release than the pin's own, which a pod's own
+  // install can be. Every build of a release prints the same `omp --version`.
+  test("SKILL_SCENARIOS_OMP is refused unless it is bin/omp of the archive the pin names at its digest", () => {
+    const release = fakeRelease("#!/bin/sh\necho omp/1.2.3\n", "1.2.3-7");
+    const other = freshDir("omp-older-build");
+    mkdirSync(path.join(other, "bin"));
+    const older = path.join(other, "bin/omp");
+    writeFileSync(older, "#!/bin/sh\n# an older build of the release\necho omp/1.2.3\n", {
+      mode: 0o755,
     });
-    const other = pick(omp, "github:example/oh-my-pi@1.2.4-1");
-    expect(other.code).toBe(1);
-    expect(other.stderr).toContain(
-      `SKILL_SCENARIOS_OMP ${omp} prints --version 'omp/1.2.3', and the label's .omp-pin names github:example/oh-my-pi@1.2.4-1 (omp/1.2.4)`
-    );
-    const elsewhere = pick(loose, "github:example/oh-my-pi@1.2.3-7");
+    const loose = path.join(other, "omp-1.2.3");
+    writeFileSync(loose, readFileSync(release.omp), { mode: 0o755 });
+    // Both builds print the release alone, all `--version` could hold them to.
+    expect(
+      [release.omp, older].map((omp) => childSpawn([omp, "--version"]).stdout.toString())
+    ).toEqual(["omp/1.2.3\n", "omp/1.2.3\n"]);
+    const rigWork = freshDir("omp-work");
+    const kept = path.join(rigWork, "pinned-omp");
+    const pick = (binary: string, digest = release.digest, pin = release.pin) =>
+      bash(
+        `${defs("fail", "pinned_omp", "pinned_omp_sha256", "rig_omp")}\nwork=$1\nrig_omp "$2" "$3"`,
+        [rigWork, pin, digest],
+        { SKILL_SCENARIOS_OMP: binary, SKILL_SCENARIOS_OMP_RELEASES: release.base }
+      );
+    const accepted = { code: 0, stdout: `${release.omp}\n`, stderr: "" };
+    expect(pick(release.omp)).toEqual(accepted);
+    // The answer is kept under the work directory by the digest, and nothing of the fetch is.
+    expect(readdirSync(kept)).toEqual([release.digest]);
+    // A digest that is not the archive's refuses the archive, naming both, and keeps nothing of it.
+    const wrong = "0".repeat(64);
+    const refusedArchive = pick(release.omp, wrong);
+    expect({
+      code: refusedArchive.code,
+      named: refusedArchive.stderr.includes(
+        `has sha256 ${release.digest}, and the label's ARG OMP_SHA256 pins ${wrong}`
+      ),
+    }).toEqual({ code: 1, named: true });
+    expect(readdirSync(kept)).toEqual([release.digest]);
+    const elsewhere = pick(loose);
     expect(elsewhere.code).toBe(1);
-    expect(elsewhere.stderr).toContain("is not <dir>/bin/omp");
+    expect(elsewhere.stderr).toContain(`SKILL_SCENARIOS_OMP ${loose} is not <dir>/bin/omp`);
+    // The second call answers from the kept answer, with no fetch: the archive is gone.
+    rmSync(release.archive);
+    expect(pick(release.omp)).toEqual(accepted);
+    const refused = pick(older);
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain(
+      `SKILL_SCENARIOS_OMP ${older} has sha256 ${sha256(older)}, and the build the label's .omp-pin names, ${release.pin}, is bin/omp of the archive with sha256 ${release.digest}, whose sha256 is ${sha256(release.omp)}`
+    );
+    // A kept answer is no answer for a pin or a digest of another shape.
+    const climbing = pick(release.omp, release.digest, "github:example/..@1.2.3-7");
+    expect(climbing.code).toBe(1);
+    expect(climbing.stderr).toContain("holds 'github:example/..@1.2.3-7', which is no github:");
+    const upper = pick(release.omp, release.digest.toUpperCase());
+    expect(upper.code).toBe(1);
+    expect(upper.stderr).toContain(`holds '${release.digest.toUpperCase()}' as ARG OMP_SHA256`);
   });
 
   // Catches: a launch or a superpowers probe that asks mise for the pin's Oh My Pi where
   // SKILL_SCENARIOS_OMP names the one to run, as a build pod with no mise does.
   test("launch and install_superpowers run the Oh My Pi SKILL_SCENARIOS_OMP names, and call no mise", () => {
     const install = freshDir("omp-direct");
-    mkdirSync(path.join(install, "bin"));
-    const omp = path.join(install, "bin/omp");
-    // The pod's Oh My Pi: it prints the pin's release for --version; any other call is recorded,
-    // and leaves the probe's transcript in the session directory it is given.
-    writeFileSync(
-      omp,
+    // The pod's Oh My Pi, the pin's own build (bin/omp of the release the pin names): each call is
+    // recorded, and leaves the probe's transcript in the session directory it is given.
+    const release = fakeRelease(
       `#!/usr/bin/env bash
-if [ "\${1:-}" = --version ]; then echo omp/1.2.3; exit 0; fi
 printf '%s\\n' "$*" >>${JSON.stringify(path.join(install, "calls.txt"))}
 while [ $# -gt 0 ] && [ "$1" != --session-dir ]; do shift; done
 if [ $# -ge 2 ]; then mkdir -p "$2" && cp ${JSON.stringify(path.join(install, "probe.jsonl"))} "$2/probe.jsonl"; fi
 echo "the pod's omp ran"
 `,
-      { mode: 0o755 }
+      "1.2.3-4"
     );
     writeFileSync(
       path.join(install, "probe.jsonl"),
@@ -2870,9 +2946,10 @@ echo "the pod's omp ran"
     );
     const env = {
       PATH: `${tools}:${callerPath}`,
-      SKILL_SCENARIOS_OMP: omp,
+      SKILL_SCENARIOS_OMP: release.omp,
+      SKILL_SCENARIOS_OMP_RELEASES: release.base,
     };
-    const pin = "github:example/oh-my-pi@1.2.3-4";
+    const rigWork = freshDir("omp-direct-work");
 
     const run = freshDir("omp-direct-run");
     for (const dir of ["cwd", "sessions"]) mkdirSync(path.join(run, dir));
@@ -2882,8 +2959,8 @@ echo "the pod's omp ran"
 tmux() { case $1 in new-session) (command sleep 0.3 && bash -c "\${@: -1}") & ;; esac; }
 sleep() { command sleep 0.05; }`;
     const launched = bash(
-      `${defs("fail", "pinned_omp", "rig_omp", "launch")}\n${standIns}\nR=$1 tag=t pin=$2\nlaunch owner-walk-s1-1`,
-      [run, pin],
+      `${defs("fail", "pinned_omp", "pinned_omp_sha256", "rig_omp", "launch")}\n${standIns}\nR=$1 tag=t pin=$2 pin_sha256=$3 work=$4\nlaunch owner-walk-s1-1`,
+      [run, release.pin, release.digest, rigWork],
       env
     );
     expect({ code: launched.code, stderr: launched.stderr }).toEqual({ code: 0, stderr: "" });
@@ -2900,8 +2977,8 @@ sleep() { command sleep 0.05; }`;
     }
     writeFileSync(path.join(label, "built-from"), "checkout /x\n");
     const probed = bash(
-      `${defs("fail", "pinned_omp", "rig_omp", "install_superpowers")}\nsuperpowers_skills=(writing-plans brainstorming)\ninstall_superpowers "$1" skills-s1 "$2"`,
-      [label, pin],
+      `${defs("fail", "pinned_omp", "pinned_omp_sha256", "rig_omp", "install_superpowers")}\nsuperpowers_skills=(writing-plans brainstorming)\nwork=$4\ninstall_superpowers "$1" skills-s1 "$2" "$3"`,
+      [label, release.pin, release.digest, rigWork],
       { ...env, SKILL_SCENARIOS_SUPERPOWERS: src, USER: "rig" }
     );
     expect({ code: probed.code, stderr: probed.stderr }).toEqual({ code: 0, stderr: "" });
@@ -4391,7 +4468,6 @@ describe("the recorded plans answer", () => {
  * saw and when goes to fake-omp.jsonl.
  */
 const FAKE_OMP = String.raw`#!/usr/bin/env bash
-if [ "$1" = --version ]; then echo omp/1.2.3; exit 0; fi
 run=$SKILL_SCENARIO_RUN plan=$FAKE_OMP_PLAN
 env >"$run/fake-omp.env"
 note() { jq -cn --argjson at "$(date +%s%3N)" --argjson e "$1" '{at: $at} + $e' >>"$run/fake-omp.jsonl"; }
@@ -4456,6 +4532,10 @@ interface FakeOmpPlan {
   reports?: { running: boolean; kinds?: string[]; next?: string | null; afterMs?: number }[];
 }
 
+/** FAKE_OMP's own release, made by the first rpcRun: rig_omp holds each run's copy of FAKE_OMP to
+ * bin/omp of this archive, at the archive's digest. */
+let fakeOmpRelease: FakeRelease | undefined;
+
 /** launch_rpc BOUND START... -- THEN... on the fake Oh My Pi with PLAN, its rpc_poll 0.3 s, in a
  * run directory of its own; TRANSCRIPT, when given, is the session's transcript beforehand. PANE's
  * lines, when given, go into the pane after the run's own, and its bin goes first on the pane's
@@ -4472,6 +4552,7 @@ function rpcRun(
   pane: { bin?: string; lines?: string[] } = {}
 ) {
   const panePath = pane.bin === undefined ? callerPath : `${pane.bin}:${callerPath}`;
+  fakeOmpRelease ??= fakeRelease(FAKE_OMP, "1.2.3-4");
   const R = freshDir(name);
   const bin = path.join(R, "omp-install/bin");
   mkdirSync(bin, { recursive: true });
@@ -4505,9 +4586,9 @@ function rpcRun(
     "root=$1 R=$2 evidence=$2 work=$2/work timeout_hook=",
     defs("fail", "note"),
     '. "$root/scripts/e2e/lib/rig.sh"',
-    defs("pinned_omp", "rig_omp"),
+    defs("pinned_omp", "pinned_omp_sha256", "rig_omp"),
     `. ${JSON.stringify(path.join(scenarios, "rpc.sh"))}`,
-    "rpc_poll=0.3 rpc_ready_bound=10 omp_pid='' rpc_fd='' pin=github:example/oh-my-pi@1.2.3-4",
+    `rpc_poll=0.3 rpc_ready_bound=10 omp_pid='' rpc_fd='' pin=${fakeOmpRelease.pin} pin_sha256=${fakeOmpRelease.digest}`,
     "bound=$3",
     "shift 3",
     'launch_rpc "$bound" "$@"',
@@ -4517,6 +4598,7 @@ function rpcRun(
     [root, R, String(bound), ...files("start", starts), "--", ...files("then", thens)],
     {
       SKILL_SCENARIOS_OMP: path.join(bin, "omp"),
+      SKILL_SCENARIOS_OMP_RELEASES: fakeOmpRelease.base,
       ...(pane.bin === undefined ? {} : { PATH: panePath }),
     }
   );

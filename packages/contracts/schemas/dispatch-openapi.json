@@ -3552,7 +3552,7 @@
     },
     "/api/v1/ci-reconcile/passes": {
       "get": {
-        "description": "The CI reconcile passes of the last 24 hours, newest first: each one's id, the server process that ran it, when it started and ended, what it did (graphql_queries, graphql_points, rest_requests, rest_not_modified, heads_over_rest, records, heads, heads_known) and where it left the cursor, which is where the pass after it takes the order up: the repository, from (the number naming the page of its open pull requests, one above the last head of the page before it), number (the first pull request of that page the pass did not finish, 0 for the whole page), rest (the page is read from the repository's REST listing rather than from a query) and counted (its heads are already among the heads the cycle knows the repository has). Both the counts and the cursor are null until the pass ends. state is running, complete, deadline (its own five-minute bound cut it short), rate_limit (a shared GitHub limit ended it), cancelled (its process shut down under it) or ended_without_completing, which is a pass whose process died before it could record its end. Rows are kept for 48 hours and pruned by the pass that ends. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "description": "The CI reconcile passes of the last 24 hours, newest first: each one's id, the server process that ran it, when it started and ended, and what it did (rest_requests, the GitHub requests it sent; records, the CI records it changed; heads, the unread heads it read from GitHub whole; heads_known, the open pull request heads an event left unread for CI that it took up). The counts are null until the pass ends. state is running, complete, deadline (its own five-minute bound cut it short), rate_limit (a shared GitHub limit ended it), cancelled (its process shut down under it) or ended_without_completing, which is a pass whose process died before it could record its end. Rows are kept for 48 hours and pruned by the pass that ends. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
         "operationId": "getApiV1CiReconcilePasses",
         "parameters": [
           {
@@ -28582,25 +28582,13 @@
       },
       "PassCounts": {
         "properties": {
-          "graphql_points": {
-            "type": "integer"
-          },
-          "graphql_queries": {
-            "type": "integer"
-          },
           "heads": {
             "type": "integer"
           },
           "heads_known": {
             "type": "integer"
           },
-          "heads_over_rest": {
-            "type": "integer"
-          },
           "records": {
-            "type": "integer"
-          },
-          "rest_not_modified": {
             "type": "integer"
           },
           "rest_requests": {
@@ -28608,43 +28596,10 @@
           }
         },
         "required": [
-          "graphql_queries",
-          "graphql_points",
           "rest_requests",
-          "rest_not_modified",
-          "heads_over_rest",
           "records",
           "heads",
           "heads_known"
-        ],
-        "type": "object"
-      },
-      "PassCursor": {
-        "properties": {
-          "counted": {
-            "type": "boolean"
-          },
-          "from": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "number": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "repository": {
-            "type": "string"
-          },
-          "rest": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "repository",
-          "from",
-          "number",
-          "rest",
-          "counted"
         ],
         "type": "object"
       },
@@ -28654,16 +28609,6 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/PassCounts"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "cursor": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/PassCursor"
               },
               {
                 "type": "null"
@@ -28698,8 +28643,7 @@
           "started_at",
           "ended_at",
           "state",
-          "counts",
-          "cursor"
+          "counts"
         ],
         "type": "object"
       },
