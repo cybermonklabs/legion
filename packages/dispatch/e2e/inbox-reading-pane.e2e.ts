@@ -916,6 +916,117 @@ test("an approval whose Verification changed since its request is approved from 
   }
 });
 
+// c-approve's strip (dispatch://INFRA-6757/artifact/verification-md#b-c-approve): it names the
+// waiting document and its version, on one line beside the item's key. Row 802 reads it with the
+// key PAIR-1 and a Verification document at version 2; this row reads it with a key of ten
+// characters, as long as INFRA-6757 or LEGION-123, and a Verification document at version 12, as
+// a long review reaches, at 390 px and at 360 px, a phone's width the suite reads elsewhere
+// (`agents.e2e.ts`, "at 360 px").
+const LONG_KEY_PROJECT = "INFRAXYZ";
+
+// SLOW(>=2s): a request of two documents seeded through fourteen writes, then read at two widths.
+test("on a phone the strip's mark covers no part of a ten-character key and names a two-digit version whole @phone @phone-only", async ({
+  browser,
+}) => {
+  await createProject({ key: LONG_KEY_PROJECT, name: "Long keys" });
+  const issue = await createIssue({
+    project: LONG_KEY_PROJECT,
+    spec: PAIR_SPEC,
+    title: "A key as long as the owner's",
+  });
+  expect(issue.key, "the seeded key is not ten characters long").toHaveLength(10);
+  const spec = issue.primary_artifact_id;
+  const verification = (
+    await createIssueArtifact(issue.key, { content: PAIR_VERIFICATION, name: "verification.md" })
+  ).artifact.id;
+  await reviewArtifact(spec, { state: "approved" }, { login: "alice" });
+  const askId = withOpenedAsk(await requestApproval(spec, { include_verification: true }, session))
+    .ask.id;
+  let check = "One check.";
+  for (let version = 2; version <= 12; version += 1) {
+    const next = `One check, round ${version}.`;
+    await newVersion(verification, check, next);
+    check = next;
+  }
+  await expect
+    .poll(async () =>
+      (await getAsk(askId, { login: "alice" })).ask.approval?.documents?.map(
+        (document) => document.version
+      )
+    )
+    .toEqual([1, 12]);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    for (const width of [390, 360]) {
+      await test.step(`${width} px`, async () => {
+        await page.setViewportSize({ height: 664, width });
+        await page.goto(INBOX);
+        await selectRow(page, askId);
+        const strip = readingView(page).locator("[data-inbox-reading-bar]");
+        await expect(strip.locator("[data-request-awaits]")).toHaveText(
+          "Verification v12 awaits you"
+        );
+        // The mark is drawn, waited for above, and the strip draws nothing more after it.
+        const fit = await strip.evaluate((bar) => {
+          const title = bar.querySelector("[data-inbox-reading-title]");
+          const mark = bar.querySelector("[data-request-awaits]");
+          if (title === null || mark === null) throw new Error("the strip lost its title or mark");
+          // The right edge of every box between `node` and the strip that clips what it holds.
+          const clipOf = (node: Node): number => {
+            let right = Number.POSITIVE_INFINITY;
+            for (
+              let box = node.parentElement;
+              box !== null && box !== bar;
+              box = box.parentElement
+            ) {
+              if (getComputedStyle(box).overflowX !== "visible") {
+                right = Math.min(right, box.getBoundingClientRect().right);
+              }
+            }
+            return right;
+          };
+          // The key, the title's first text (as row 802 reads it): none of its characters that
+          // is painted stands under the mark.
+          const markLeft = mark.getBoundingClientRect().left;
+          const range = document.createRange();
+          const key = document.createTreeWalker(title, NodeFilter.SHOW_TEXT).nextNode();
+          if (key === null) throw new Error("the strip's title draws no key");
+          range.selectNodeContents(key);
+          const keyClip = clipOf(key);
+          const keyUnderMark = [...range.getClientRects()].some(
+            (rect) => rect.width > 0 && Math.min(rect.right, keyClip) > markLeft + 0.5
+          );
+          // The version: its characters are drawn whole, inside every box that clips them, and
+          // the element that holds them cuts none of its own text behind an ellipsis.
+          let versionCut = true;
+          const markText = document.createTreeWalker(mark, NodeFilter.SHOW_TEXT);
+          for (let node = markText.nextNode(); node !== null; node = markText.nextNode()) {
+            const at = node.textContent?.indexOf("v12") ?? -1;
+            const holder = node.parentElement;
+            if (at < 0 || holder === null || holder.closest(".sr-only") !== null) continue;
+            range.setStart(node, at);
+            range.setEnd(node, at + 3);
+            versionCut =
+              range.getBoundingClientRect().right > clipOf(node) + 0.5 ||
+              holder.scrollWidth > holder.clientWidth + 0.5;
+          }
+          return { keyUnderMark, versionCut };
+        });
+        // Soft: each width reports both faults, and the row reads 360 px after a fault at 390.
+        expect
+          .soft(fit.keyUnderMark, `at ${width} px the strip's mark covers the item's key`)
+          .toBe(false);
+        expect
+          .soft(fit.versionCut, `at ${width} px the strip's mark cuts the document's version`)
+          .toBe(false);
+      });
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): a request of two documents seeded through four writes, then read and approved.
 test("an approval whose spec changed since its request is approved from the Inbox @phone", async ({
   browser,
