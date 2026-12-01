@@ -1,5 +1,6 @@
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
   borderTransparent,
   focusVisibleRing,
@@ -165,9 +166,11 @@ export function IssuePresets({
     // of one that names no text field or whose field took no focus as it opened, on a control
     // outside the dialog - the menu's item under it - or gone to the page after a press on its
     // text. Whether one is open is `useDialog`'s registry's answer (`dialogOpen()`), which also
-    // decides which dialog the key closes, as Details' drawer asks it.
+    // decides which dialog the key closes, as Details' drawer asks it. An input method's Escape
+    // (`inputMethodKey`) is the input method's, and the menu stays open: the focus can be in a
+    // field while it is, as `e` opens the title's editor without closing it.
     const closeOnEscape = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape" || inDialog(event.target)) return;
+      if (event.key !== "Escape" || inputMethodKey(event) || inDialog(event.target)) return;
       if (dialogOpen()) return;
       event.preventDefault();
       setOpen(undefined);

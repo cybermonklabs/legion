@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 
 import { whoAmIQuery } from "../../../api/queries";
 import type { CommentWithTrees, IssueDetails, MessageWithTrees } from "../../../api/types";
-import { inputMethodKey } from "../../../lib/input-method-key";
+import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/classes";
 import { newestAttempt } from "../../agents/exchange-delivery";
@@ -261,18 +261,7 @@ export function OpenedRecord({
         // handled so the page's Escape does not close the record on it as well. A field holds
         // the caret where it takes typed text as the page's keys read it (`takesTypedText`), so
         // Escape on a checkbox or a button is the page's.
-        if (event.key !== "Escape") return;
-        // The Escape that ends an input method's composition is the input method's
-        // (`inputMethodKey`): it takes the caret from no field and closes nothing. The page's
-        // keymap passes over only a key marked `isComposing`, and Safari sends this one after its
-        // compositionend unmarked, at keyCode 229, so the record marks that one handled: else the
-        // page's Escape would close the dialog it was typed in - the Decline dialog an ask draws,
-        // and its note with it - or the record. A key the composition still holds keeps its
-        // default, the browser's.
-        if (inputMethodKey(event.nativeEvent)) {
-          if (!event.nativeEvent.isComposing) event.preventDefault();
-          return;
-        }
+        if (event.key !== "Escape" || inputMethodKey(event)) return;
         if (!(event.target instanceof HTMLElement) || !takesTypedText(event.target)) return;
         event.preventDefault();
         event.target.blur();
