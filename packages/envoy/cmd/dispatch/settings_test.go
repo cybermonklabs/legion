@@ -1320,10 +1320,11 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 					t.Errorf("legacy %q: VerdictAppID = %q, want an unmatched value", value, boot.VerdictAppID)
 				}
 				var warning struct {
-					Level string `json:"level"`
-					Value string `json:"value"`
+					Level   string `json:"level"`
+					Message string `json:"msg"`
+					Value   string `json:"value"`
 				}
-				if err := json.Unmarshal([]byte(logged.String()[start:]), &warning); err != nil || warning.Level != "WARN" || warning.Value != value {
+				if err := json.Unmarshal([]byte(logged.String()[start:]), &warning); err != nil || warning.Level != "WARN" || warning.Value != value || !strings.Contains(warning.Message, "DISPATCH_REVIEWER_APP_ID") {
 					t.Errorf("invalid legacy value %q: warning = %+v, decode error = %v", value, warning, err)
 				}
 			}
