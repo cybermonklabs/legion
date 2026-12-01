@@ -148,19 +148,27 @@ func decisionsFormsOwed(t *testing.T, builds *twoBuilds, artifactID string) (owe
 // indexes the document with its own pass, which states them.
 //
 // Through this build, started alone, an agent writes a spec holding the decision d1 with the
-// reading g1 in it and the ask block a1 giving shaped. The previous build then starts, and through
-// it the agent adds the decision d2, the reading g2 inside
-// d1 and shaped on the ask block a2. The test reads the version that write made:
-// d2's node is tagged block, with no value of its attributes and no decided_by or from_ask; g2's
-// node is tagged block, with no authored_by; a2's block node holds the shaped tuple the previous
-// build's pointer pass writes, and a2's ask node none; and the live queue owes the spec. It then
-// stops the previous build, as the end of a roll does, and waits for this build's drain of that
-// queue to index the spec. d2's node is then tagged decision, with its decided_by, both values, its
-// from_ask and its shaped; g2's node is tagged reading, with its authored_by; one shaped runs into
-// r2 from a2's ask node and none from a2's block node, and the row of that shaped names the ask's
-// node. d1's decided_by and from_ask stand, which the previous build's index of the version, whose
-// pairs hold neither, retracts. The author of each is the agent's session, the one writer of the
-// version that first holds the block.
+// reading g1 in it and the ask block a1 giving shaped. Once this build has settled that write, the
+// previous build starts and this build stops, as a rollback to the previous build does, and
+// through the previous build the agent adds the decision d2, the reading g2 inside d1 and shaped on
+// the ask block a2. Once the previous build has settled that write, the test reads the version the
+// spec stands at: d2's node is tagged block, with no value of its attributes and no decided_by or
+// from_ask; g2's node is tagged block, with no authored_by; a2's block node holds the shaped tuple
+// the previous build's pointer pass writes, and a2's ask node none; and the live queue owes the
+// spec. This build then starts again and the previous build stops, as the roll forward does; the
+// test waits for this build's drain of that queue to index the spec, and requires that this build
+// wrote no version of the spec since. d2's node is then tagged decision, with its decided_by, both
+// values, its from_ask and its shaped; g2's node is tagged reading, with its authored_by; one
+// shaped runs into r2 from a2's ask node and none from a2's block node, and the row of that shaped
+// names the ask's node. d1's decided_by and from_ask stand, which the previous build's index of the
+// version, whose pairs hold neither, retracts. The author of each is the agent's session, the one
+// writer of the version that first holds the block.
+//
+// Each build settles its own writes before the other serves alone. A write queues a settlement of
+// the spec, which writes a version of its own where the document changed after the write, and the
+// build that claims it states that version's typed facts with its own pass: a version this build
+// wrote after the previous build's write would state them through this build's own write, and
+// prove nothing of the catch-up.
 //
 // Beside a previous build that creates the three elements, such as this tree built as the previous
 // build, its own write states every one of those facts, and the test reads them right after it. A
@@ -211,10 +219,23 @@ func TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuil
 		t.Fatalf("bob answers a1: %s", answer)
 	}
 	uploadTypedSpec(t, current, issue.Key, typedNodesMarkdown(issue.Key, transportAsk, false))
+	settled := func(what string) {
+		testwait.Until(t, what, func() (string, bool) {
+			var owed bool
+			if err := builds.database.Pool.QueryRow(ctx, `select exists (select 1 from doc_settlements_pending where artifact_id = $1::uuid)`,
+				issue.PrimaryArtifactID).Scan(&owed); err != nil {
+				t.Fatalf("read the spec's pending settlement: %v", err)
+			}
+			return fmt.Sprintf("the spec owes a settlement %t", owed), !owed
+		})
+	}
+	settled("this build's settlement of its write of the spec")
 	builds.startPrevious(t, nil)
 	previous := builds.previous()
+	stop(t, current)
 	t.Logf("the %s, at block schema version %d, creates decision, reading and ask's shaped: %t", builds.previousName(), manifest.Version, creates)
 	uploadTypedSpec(t, previous, issue.Key, typedNodesMarkdown(issue.Key, transportAsk, true))
+	settled("the previous build's settlement of its write of the spec")
 	var version int
 	var event int64
 	if err := builds.database.Pool.QueryRow(ctx, `
@@ -229,13 +250,12 @@ func TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuil
 	session := graphstore.KindSession + ":" + typedNodesSession
 	decision, reading, store := address("d2"), address("g2"), address("a2")
 
-	when := "after this build's tick"
+	when := "after this build's drain"
 	if creates {
 		when = "after the previous build's own write"
 	} else {
-		// The version as the previous build left it, read right after that build's write: this
-		// build indexes it again only in a pass of its own owed-document duties, which run every
-		// 30 s while they have nothing to do (docs.BlockIndexReconcileInterval).
+		// The version as the previous build left it, read while this build is stopped: no pass of
+		// this build has read it yet.
 		if supertag := read.supertag(decision); supertag != refs.BlockSupertag {
 			t.Fatalf("the %s left the decision block %s it added with the supertag %s, want block: a build without the typed-node pass tags every block's node block, so this row proves nothing",
 				builds.previousName(), decision, supertag)
@@ -260,11 +280,21 @@ func TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuil
 			t.FailNow()
 		}
 
+		builds.startCurrent(t, nil)
 		stop(t, previous)
 		testwait.Until(t, fmt.Sprintf("this build's drain of the live queue to index version %d of the spec", version), func() (string, bool) {
 			owed, marked := decisionsFormsOwed(t, builds, issue.PrimaryArtifactID)
 			return fmt.Sprintf("the live queue owes the spec %t, the spec marked %t", owed, marked), !owed && !marked
 		})
+		var latest int
+		if err := builds.database.Pool.QueryRow(ctx, `select max(number) from artifact_versions where artifact_id = $1::uuid`,
+			issue.PrimaryArtifactID).Scan(&latest); err != nil {
+			t.Fatalf("read the spec's latest version: %v", err)
+		}
+		if latest != version {
+			t.Fatalf("this build wrote version %d of the spec after the previous build's version %d: its own write states the typed facts, so this row proves nothing of the catch-up",
+				latest, version)
+		}
 	}
 
 	if supertag := read.supertag(decision); supertag != refs.DecisionSupertag {
