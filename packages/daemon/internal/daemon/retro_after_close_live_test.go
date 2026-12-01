@@ -1573,12 +1573,15 @@ func (r *retroLive) releaseBy(by *retroAgent, keys ...string) {
 }
 
 // todoChild is a person's move of a new child under parent to todo, which starts its first phase;
-// it answers the child's key once it is planning.
+// it answers the child's key once it is planning. The proof reads the retro of the line of the
+// release before the retro beside the merge, whose sign-off moves the child into its retro, so the
+// child's run is one of that release (keepTodaysLine).
 func (r *retroLive) todoChild(parent string) string {
 	r.t.Helper()
 	key := r.newKey()
 	r.person(key, "todo", parent, false)
 	r.startsPlanning(key)
+	keepTodaysLine(r.t, r.st, key)
 	return key
 }
 

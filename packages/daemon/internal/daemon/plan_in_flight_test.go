@@ -272,7 +272,8 @@ func newInFlightRig(t *testing.T) *inFlightRig {
 		}
 		created, spec := r.approvedIssue(inFlightTitles[place])
 		r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": status, "labels": []string{"legion"}}, http.StatusOK, &created)
-		issue := &inFlightIssue{walkIssue: walkIssue{key: created.Key, title: inFlightTitles[place], number: int(number) + 1 + place},
+		// Each walks today's line, which an issue with no plan rows walks whatever its run's record says.
+		issue := &inFlightIssue{walkIssue: walkIssue{key: created.Key, title: inFlightTitles[place], number: int(number) + 1 + place, retroBefore: true},
 			stands: stood, sessions: map[claim.Role]inFlightSession{}}
 		r.issues = append(r.issues, issue.walkIssue)
 		r.github.open("legion/"+issue.key, issue.number)
@@ -301,10 +302,17 @@ func newInFlightRig(t *testing.T) *inFlightRig {
 	return r
 }
 
-// storeBeforeThePlans is a database of this test's own carrying every embedded migration whose
-// version is below the first one of the owner's plan (inFlightPlanMigration), applied by hand in
-// version order (applyMigrationsByHand), which is the schema the release before leaves.
+// storeBeforeThePlans is the store the release before the owner's plan leaves (storeBefore its
+// first migration, inFlightPlanMigration).
 func storeBeforeThePlans(t *testing.T) (*store.Store, string) {
+	t.Helper()
+	return storeBefore(t, inFlightPlanMigration)
+}
+
+// storeBefore is a database of this test's own carrying every embedded migration whose version is
+// below the one whose name ends suffix, applied by hand in version order (applyMigrationsByHand),
+// which is the schema the release before that migration leaves.
+func storeBefore(t *testing.T, suffix string) (*store.Store, string) {
 	t.Helper()
 	dsn := testdb.Database(t, "legion_in_flight")
 	st, err := store.Open(context.Background(), dsn)
@@ -318,12 +326,12 @@ func storeBeforeThePlans(t *testing.T) (*store.Store, string) {
 	}
 	first := 0
 	for _, migration := range all {
-		if strings.HasSuffix(migration.Name, inFlightPlanMigration) {
+		if strings.HasSuffix(migration.Name, suffix) {
 			first = migration.Version
 		}
 	}
 	if first == 0 {
-		t.Fatalf("no embedded migration ends %s, the first one of the owner's plan", inFlightPlanMigration)
+		t.Fatalf("no embedded migration ends %s", suffix)
 	}
 	var before []migrations.Migration
 	for _, migration := range all {
